@@ -24,6 +24,11 @@ Mutation table. Each mutation was made by hand, and the named test failed.
 | M7 | ``_guarded`` passes ``str(exc)`` to the log | ``test_mr14_no_answer_or_log_holds_a_value_a_token_or_the_host`` |
 | M8 | ``attach`` skips ``_refuses_cards`` | ``test_mr17_a_whatsapp_run_or_a_stream_with_no_cards_attaches_nothing`` |
 | M9 | ``connect.client_token`` keeps the old org id when the answer names none | ``test_mr5_the_token_answer_seals_the_salesforce_org_id`` |
+| M13 | ``page_answer`` drops records down to none (round 1) | ``test_mr9_non_ascii_values_never_give_an_empty_page`` |
+| M14 | ``page_answer`` has no ``SHRINK_STEPS`` | ``test_mr9_one_huge_record_is_cut_harder_and_keeps_its_full_length`` |
+| M15 | ``find_answer`` drops objects down to none | ``test_mr9_find_and_count_never_answer_empty`` |
+| M16 | ``count_answer`` drops groups down to none | ``test_mr9_find_and_count_never_answer_empty`` |
+| M17 | one text for the three causes of MR5 | ``test_mr5_each_cause_has_its_own_code_and_text`` |
 """
 from __future__ import annotations
 
@@ -447,6 +452,27 @@ async def test_mr5_the_reconnect_text_is_the_next_step_of_the_runner(monkeypatch
     assert reader.SOURCE_CHANGED is salesforce_mirror.SOURCE_CHANGED
 
 
+def test_mr5_each_cause_has_its_own_code_and_text() -> None:
+    """Round 2, F2: a credential that does not open, a credential with no org
+    id and a real change of the source give three codes and three texts.
+    Only a real change sends the admin to delete the copy."""
+    assert salesforce_mirror.source_problem(None, None) == reader.CREDENTIAL_UNREADABLE
+    assert salesforce_mirror.source_problem("https://h", None) == reader.ORG_ID_UNKNOWN
+    assert salesforce_mirror.source_problem("https://h", SF_ORG) is None
+    texts = {code: mirror_tools.refusal_text(code) for code in (
+        reader.SOURCE_CHANGED, reader.CREDENTIAL_UNREADABLE, reader.ORG_ID_UNKNOWN)}
+    assert len(set(texts.values())) == 3
+    for code, text in texts.items():
+        assert text == f"{salesforce_mirror.NEXT_STEPS[code]} Say so, and do not guess its data."
+    assert "Delete the copy, then sync again" in texts[reader.SOURCE_CHANGED]
+    for code in (reader.CREDENTIAL_UNREADABLE, reader.ORG_ID_UNKNOWN):
+        assert "Do not delete the copy" in texts[code] and "Delete the copy," not in texts[code]
+    assert "connects Salesforce again" in texts[reader.CREDENTIAL_UNREADABLE]
+    assert "Sync once more" in texts[reader.ORG_ID_UNKNOWN]
+    assert salesforce_mirror.NEXT_STEPS["needs_reconnect"] == salesforce_mirror.NEXT_STEPS[
+        reader.CREDENTIAL_UNREADABLE]
+
+
 def test_mr5_the_token_answer_seals_the_salesforce_org_id() -> None:
     """The ``id`` URL of the token answer gives the org id, in 15 characters.
     An answer with no ``id`` drops an older one, so a new org never keeps
@@ -568,7 +594,7 @@ async def test_mr9_an_answer_stops_at_the_last_whole_record_under_32_kib(
     n = len(body["records"])
     assert 0 < n < 50
     assert body["records"] == records[:n], "whole records only"
-    assert body["after"] == f"after-{n - 1}"
+    assert body["after"] == f"after-{n - 1}" and body["more"] is True
 
 
 async def test_mr9_a_1_mib_sentinel_never_reaches_the_model_whole(world, monkeypatch) -> None:
@@ -580,6 +606,130 @@ async def test_mr9_a_1_mib_sentinel_never_reaches_the_model_whole(world, monkeyp
     assert "x" * 2001 not in answer and f"[cut: {len(big)} characters in all]" in answer
     assert reader.mark_cut("abc", 9000) == "abc… [cut: 9000 characters in all]"
     assert reader.mark_cut("abc", 3) == "abc"
+
+
+#: Each script writes a character outside ASCII as 6 bytes of JSON, and an
+#: emoji as 12 (round 2, F1).
+SCRIPTS = {"hindi": "क", "tamil": "த", "japanese": "日", "emoji": "\U0001F600"}
+_FULL = 1024 * 1024
+
+
+def _wide(char: str) -> str:
+    """A value as the reader gives it: cut at 2,000 characters, with the
+    marker that names the full length."""
+    return reader.mark_cut(char * reader.CUT, _FULL)
+
+
+def _pages(records: list[dict[str, Any]], *, per_page: int = 50) -> list[dict[str, Any]]:
+    """Read *records* page by page through ``page_answer`` and the ``after``
+    cursor, as the model reads them. Returns each answer body."""
+    bodies: list[dict[str, Any]] = []
+    start = 0
+    for _ in range(len(records) + 2):
+        chunk = records[start:start + per_page]
+        page = reader.Page(object="Account", as_of=None, fields=(), records=tuple(chunk),
+                           afters=tuple(f"after-{start + i}" for i in range(len(chunk))),
+                           more=start + per_page < len(records))
+        text, held = mirror_tools.page_answer(page)
+        assert len(text.encode("utf-8")) <= mirror_tools.MAX_ANSWER_BYTES
+        body = _body(text)
+        assert held == len(body["records"]) and body["records"], "never an empty page"
+        bodies.append(body)
+        if not body["more"]:
+            assert body["after"] is None
+            break
+        assert body["after"] is not None
+        start = int(body["after"].removeprefix("after-")) + 1
+    return bodies
+
+
+@pytest.mark.parametrize("fields", [1, 3, 20])
+@pytest.mark.parametrize("script", sorted(SCRIPTS))
+def test_mr9_non_ascii_values_never_give_an_empty_page(script, fields) -> None:
+    """Round 2, F1: 5 records with 1, 3 or 20 long values outside ASCII. Each
+    answer holds a record, ``more`` and ``after`` read on, and the pages give
+    each record once."""
+    records = [{"Id": f"001A{i:014d}", "Name": f"Account {i}",
+                **{f"F{k:02d}": _wide(SCRIPTS[script]) for k in range(fields)}}
+               for i in range(5)]
+    bodies = _pages(records)
+    seen = [r["Id"] for b in bodies for r in b["records"]]
+    assert seen == [r["Id"] for r in records], "no record lost or doubled"
+    assert bodies[-1]["more"] is False
+
+
+def test_mr9_many_small_records_fit_one_page() -> None:
+    records = [{"Id": f"001A{i:014d}", "Name": f"Account {i}"} for i in range(50)]
+    (body,) = _pages(records)
+    assert len(body["records"]) == 50 and body["more"] is False and body["after"] is None
+
+
+def test_mr9_one_huge_record_is_cut_harder_and_keeps_its_full_length() -> None:
+    record = {"Id": "001A00000000000000",
+              **{f"F{k:02d}": _wide(SCRIPTS["emoji"]) for k in range(20)}}
+    page = reader.Page(object="Account", as_of=None, fields=tuple(
+        reader.Field(f"F{k:02d}", "日" * 2000, "string") for k in range(20)),
+        records=(record,), afters=("after-0",), more=True)
+    text, held = mirror_tools.page_answer(page)
+    assert held == 1 and len(text.encode("utf-8")) <= mirror_tools.MAX_ANSWER_BYTES
+    assert mirror_tools.CUT_NOTE in text[:text.index("<<<TOOL DATA ")]
+    body = _body(text)
+    shown = body["records"][0]
+    assert shown["Id"] == record["Id"], "the Id is never cut"
+    assert all(v.endswith(f"[cut: {_FULL} characters in all]") for k, v in shown.items()
+               if k != "Id"), "the marker keeps the full length"
+    assert [f["key"] for f in body["fields"]] == [f"F{k:02d}" for k in range(20)]
+    assert body["more"] is True and body["after"] == "after-0"
+    assert mirror_tools.recut("abcdef… [cut: 99 characters in all]", 3) == (
+        "abc… [cut: 99 characters in all]")
+
+
+def test_mr9_a_record_that_never_fits_gives_the_fixed_text_with_its_cursor(
+        monkeypatch) -> None:
+    monkeypatch.setattr(mirror_tools, "MAX_ANSWER_BYTES", 2500)
+    record = {"Id": "001A00000000000000",
+              **{f"F{k:02d}": _wide(SCRIPTS["emoji"]) for k in range(20)}}
+    page = reader.Page(object="Account", as_of=None, fields=(), records=(record,),
+                       afters=("after-0",), more=False)
+    assert mirror_tools.page_answer(page) == (
+        mirror_tools.TOO_LARGE_TEXT.format(after="after-0"), 0)
+
+
+def test_mr9_find_and_count_never_answer_empty(monkeypatch) -> None:
+    """Round 2, F1: one object or one group that does not fit gets its text
+    cut. ``more`` says what an answer left out."""
+    huge = tuple(reader.Field(f"F{k:02d}", _wide(SCRIPTS["japanese"]), "string")
+                 for k in range(60))
+    found = reader.Found(as_of=None, objects=(
+        reader.ObjectInfo("Account", 5, None, huge), reader.ObjectInfo("Contact", 3, None, huge)),
+        more=0)
+    text = mirror_tools.find_answer(found)
+    assert len(text.encode("utf-8")) <= mirror_tools.MAX_ANSWER_BYTES
+    body = _body(text)
+    assert [o["object"] for o in body["objects"]] == ["Account"]
+    assert body["more"] is True and body["more_objects"] == 1
+    assert len(body["objects"][0].get("fields") or []) == 60 or \
+        body["objects"][0]["fields_left_out"] == 60
+    groups = tuple((_wide(SCRIPTS["tamil"]) + str(i), 10) for i in range(50))
+    counted = reader.Counted(object="Account", as_of=None, total=600, group_by="F00",
+                             groups=groups, rest=100)
+    text = mirror_tools.count_answer(counted)
+    assert len(text.encode("utf-8")) <= mirror_tools.MAX_ANSWER_BYTES
+    body = _body(text)
+    assert body["groups"] and body["more"] is True
+    assert body["rest"] == 600 - 10 * len(body["groups"]) and body["count"] == 600
+    one = reader.Counted(object="Account", as_of=None, total=10, group_by="F00",
+                         groups=((_wide(SCRIPTS["emoji"]), 10),), rest=0)
+    body = _body(mirror_tools.count_answer(one))
+    assert len(body["groups"]) == 1 and body["more"] is False
+    # A value of 2,000 emoji is 24 KB of JSON. Under a smaller bound ONE group
+    # alone does not fit, and it is cut, not dropped.
+    monkeypatch.setattr(mirror_tools, "MAX_ANSWER_BYTES", 16 * 1024)
+    text = mirror_tools.count_answer(one)
+    assert len(text.encode("utf-8")) <= 16 * 1024 and mirror_tools.CUT_NOTE in text
+    body = _body(text)
+    assert len(body["groups"]) == 1 and body["groups"][0]["count"] == 10
+    assert body["groups"][0]["value"].endswith(f"[cut: {_FULL} characters in all]")
 
 
 # ── MR12: the time of the copy ──────────────────────────────────────────────

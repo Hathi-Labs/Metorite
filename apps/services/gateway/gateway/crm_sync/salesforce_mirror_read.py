@@ -11,8 +11,11 @@ is ONE transaction in the tenant session of the run:
    missing row, a ``disconnected`` row and a refused grant each give
    :data:`NOT_FOUND`, and so do an unknown object and an object of another
    shape. A row in ``needs_reconnect`` gives :data:`NEEDS_RECONNECT`.
-3. The source of the copy (MR5). The sealed host and the sealed Salesforce
-   org id of the credential (``salesforce_mirror.sealed_source``) must equal
+3. The source of the copy (MR5). A credential that does not open, or that
+   names no host, is :data:`CREDENTIAL_UNREADABLE`. A credential with no
+   Salesforce org id is :data:`ORG_ID_UNKNOWN` (``salesforce_mirror.source_problem``).
+   Neither one deletes anything: a connect or a sync repairs it. Then the
+   sealed host and org id (``salesforce_mirror.sealed_source``) must equal
    the ``source_host`` and the ``source_org_id`` of ``salesforce:run`` and of
    each object cursor. Else :data:`SOURCE_CHANGED`. A copy with no object
    cursor and no record is :data:`EMPTY`.
@@ -65,6 +68,8 @@ SOURCE = "salesforce"
 NOT_FOUND = "not_found"
 NEEDS_RECONNECT = "needs_reconnect"
 SOURCE_CHANGED = salesforce_mirror.SOURCE_CHANGED
+CREDENTIAL_UNREADABLE = salesforce_mirror.CREDENTIAL_UNREADABLE
+ORG_ID_UNKNOWN = salesforce_mirror.ORG_ID_UNKNOWN
 EMPTY = "empty"
 BAD_ARGUMENT = "bad_argument"
 TOO_SLOW = "too_slow"
@@ -265,6 +270,9 @@ async def _open(db: Any, caller: Any) -> _Copy:
     credential = await store.load_credential(
         db, org, salesforce_mirror.PROVIDER, salesforce_mirror.OWNING_APP)
     sealed = salesforce_mirror.sealed_source(credential)
+    problem = salesforce_mirror.source_problem(*sealed)
+    if problem is not None:
+        raise Refused(problem)
     cursors = await runs.read_cursors(db, org, salesforce_mirror.KEY_PREFIX)
     objects = {k[len(salesforce_mirror.OBJECT_KEY_PREFIX):]: c for k, c in cursors.items()
                if k.startswith(salesforce_mirror.OBJECT_KEY_PREFIX)}
@@ -273,7 +281,7 @@ async def _open(db: Any, caller: Any) -> _Copy:
         found = (await db.execute(text(_ANY_RECORD_SQL), {"org": org})).first()
         raise Refused(SOURCE_CHANGED if found is not None else EMPTY)
     stored = [c.state for c in objects.values()] + ([last.state] if last is not None else [])
-    if None in sealed or any(salesforce_mirror.stored_source(s) != sealed for s in stored):
+    if any(salesforce_mirror.stored_source(s) != sealed for s in stored):
         raise Refused(SOURCE_CHANGED)
     return _Copy(
         as_of=_stamp((last.state or {}).get("finished_at")) if last is not None else None,
@@ -585,9 +593,11 @@ async def count_records(caller: Any, sobject: Any, filters: Any = None,
 
 __all__ = [
     "BAD_ARGUMENT",
+    "CREDENTIAL_UNREADABLE",
     "EMPTY",
     "NEEDS_RECONNECT",
     "NOT_FOUND",
+    "ORG_ID_UNKNOWN",
     "SOURCE",
     "SOURCE_CHANGED",
     "TOO_SLOW",

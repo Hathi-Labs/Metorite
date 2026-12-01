@@ -29,7 +29,7 @@ lookup is replaced. No test reaches a network or holds a live credential.
 | MS1 | ``test_each_run_writes_the_sealed_host_as_source_host`` |
 | MS2 | ``test_a_run_against_another_host_stops_and_writes_nothing``, ``test_the_start_over_clears_the_source_and_a_new_run_starts``, ``test_a_copy_with_no_source_host_counts_as_changed``, ``test_a_refresh_to_another_host_during_a_run_writes_nothing_more``, ``test_a_host_change_at_a_describe_writes_no_cursor_and_sends_no_more`` |
 | MS4 | ``test_the_status_counts_each_secret_field`` |
-| MR5 (MIR-4) | ``test_each_run_writes_the_sealed_org_id_beside_the_host``, ``test_a_run_against_another_org_on_the_same_host_stops``, ``test_a_copy_with_no_org_id_counts_as_changed``, ``test_a_refresh_to_another_org_during_a_run_writes_nothing_more``, ``test_a_credential_with_no_org_id_asks_one_new_token`` |
+| MR5 (MIR-4) | ``test_a_token_with_no_org_id_stops_with_its_own_code_and_keeps_the_copy``, ``test_an_unreadable_blob_stops_with_the_reconnect_step_and_keeps_the_copy``, ``test_each_run_writes_the_sealed_org_id_beside_the_host``, ``test_a_run_against_another_org_on_the_same_host_stops``, ``test_a_copy_with_no_org_id_counts_as_changed``, ``test_a_refresh_to_another_org_during_a_run_writes_nothing_more``, ``test_a_credential_with_no_org_id_asks_one_new_token`` |
 | Review C | ``test_the_second_layer_stops_the_run_without_the_guarded_refresh`` |
 | Review D | ``test_the_retired_keys_of_a_view_leave_out_salesforce_fields``, ``test_the_field_probe_of_other_modules_leaves_out_salesforce_fields``, ``test_the_stage_options_leave_out_salesforce_fields`` |
 
@@ -669,6 +669,74 @@ async def test_a_credential_with_no_org_id_asks_one_new_token(sf, app_engine, mo
     assert await _run(sf, sf.org_a) == "ok"
     assert asked == ["token"]
     assert _cursor(sf, sf.org_a, "salesforce:run")["source_org_id"] == SF_ORG
+
+
+async def test_a_token_with_no_org_id_stops_with_its_own_code_and_keeps_the_copy(
+        sf, app_engine, monkeypatch) -> None:
+    """MR5, round 2 F2: a token answer with no ``id`` URL names no org. The
+    run stops with ``org_id_unknown``, and its next step says to sync once
+    more and not to delete the copy. Nothing is written. Mutation: let the
+    runner raise ``SourceChanged()`` with the default code."""
+    import dataclasses
+
+    from acb_common.db import tenant_session
+    from gateway.connections import api_egress, store
+    from gateway.connections.api import connect
+    from gateway.crm_sync import salesforce_mirror
+
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    before = _copy_snapshot(sf, sf.org_a)
+
+    def _no_id(credential: Any) -> Any:
+        meta = {k: v for k, v in credential.provider_meta.items()
+                if k != connect.META_SOURCE_ORG_ID}
+        return dataclasses.replace(credential, provider_meta=meta)
+
+    def _refresher(_template: Any) -> Any:
+        async def _new(credential: Any) -> Any:
+            return _no_id(credential)
+        return _new
+
+    async with tenant_engine_scope(_dsn(sf)), tenant_session(sf.org_a) as db:
+        row = await store.get(db, sf.org_a, "api:salesforce", "integrations")
+        old = await store.load_credential_locked(db, sf.org_a, row.id)
+        await store.update_tokens(db, sf.org_a, row.id, _no_id(old))
+    monkeypatch.setattr(api_egress, "refresher", _refresher)
+    sf.sf.requests.clear()
+    assert await _run(sf, sf.org_a) == "stopped"
+    last = _cursor(sf, sf.org_a, "salesforce:run")
+    assert last["code"] == salesforce_mirror.ORG_ID_UNKNOWN
+    assert sf.sf.requests == [] and _copy_snapshot(sf, sf.org_a) == before
+    state = await _call(sf, _admin(sf.org_a), "GET", "/integrations/api/salesforce/mirror")
+    step = state.json()["run"]["next_step"]
+    assert step == salesforce_mirror.NEXT_STEPS[salesforce_mirror.ORG_ID_UNKNOWN]
+    assert "Sync once more" in step and "Do not delete the copy" in step
+
+
+async def test_an_unreadable_blob_stops_with_the_reconnect_step_and_keeps_the_copy(
+        sf, app_engine) -> None:
+    """MR5, round 2 F2: a sealed blob that does not open (a changed master
+    key) stops the run with ``needs_reconnect``. Its next step says to
+    connect again and not to delete the copy. Nothing is written."""
+    from gateway.crm_sync import salesforce_mirror
+
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    before = _copy_snapshot(sf, sf.org_a)
+    with sf.admin_engine.begin() as c:
+        c.execute(text("UPDATE integration_connections SET credentials_encrypted = 'not-a-blob' "
+                       "WHERE organization_id = CAST(:o AS uuid)"), {"o": sf.org_a})
+    sf.sf.requests.clear()
+    assert await _run(sf, sf.org_a) == "stopped"
+    assert _cursor(sf, sf.org_a, "salesforce:run")["code"] == "needs_reconnect"
+    assert sf.sf.requests == [] and _copy_snapshot(sf, sf.org_a) == before
+    state = await _call(sf, _admin(sf.org_a), "GET", "/integrations/api/salesforce/mirror")
+    step = state.json()["run"]["next_step"]
+    assert step == salesforce_mirror.NEXT_STEPS[salesforce_mirror.CREDENTIAL_UNREADABLE]
+    assert "connects Salesforce again" in step and "Do not delete the copy" in step
 
 
 @pytest.mark.parametrize("shape", ["cursors_with_no_host", "records_with_no_cursor"])

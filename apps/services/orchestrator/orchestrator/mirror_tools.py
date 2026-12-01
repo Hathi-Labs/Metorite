@@ -48,6 +48,7 @@ Fences: ``tests/unit/test_mirror_chat_tools.py`` and
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -68,6 +69,15 @@ SOURCES = ("salesforce",)
 MAX_ANSWER_BYTES = 32 * 1024
 #: The cut of one text value, as the reader cuts it. A guard of this side.
 CUT = 2000
+#: The cuts that ONE record, object or group takes, in order, when it alone
+#: is over :data:`MAX_ANSWER_BYTES` (MR9). The JSON of a frame writes each
+#: character outside ASCII as 6 or 12 bytes, so 3 values of 2,000 Hindi
+#: characters are over 32 KiB. A pinned list.
+SHRINK_STEPS = (500, 100, 16)
+#: The longest key of a record that an answer shows.
+KEY_CHARS = 100
+#: The marker of a cut value. It names the full length of the value.
+_MARK = re.compile(r"… \[cut: (\d+) characters in all\]$")
 #: The risk note of each tool: it reads the copy in Metorite, and sends
 #: nothing off the platform (H-236).
 _LOCAL_READ_RISK = {"read_only": True, "destructive": False, "idempotent": True,
@@ -87,18 +97,32 @@ EMPTY_TEXT = ("The Metorite copy of Salesforce holds no records yet. An admin sy
 RECONNECT_TEXT = ("The Salesforce connection needs an admin to connect it again. Say so, "
                   "and do not guess its data.")
 FAILED_TEXT = "The read failed. Say so, and do not guess its data."
+#: MR9: the answer of a record that does not fit, also with each value cut.
+TOO_LARGE_TEXT = ("One record of this page is too large to show in one answer, also with each "
+                  "value cut. Ask again with fewer fields. To read on after that one record, "
+                  "send after {after}.")
+#: MR9: the note of an answer whose values Metorite cut more to fit it.
+CUT_NOTE = ("Metorite cut the values below more, so that they fit one answer. Each cut value "
+            "ends with its full length. Ask for fewer fields to see more of each value.")
 #: MR12: the fixed line of each answer.
 DELETED_LINE = "A record that someone deleted in Salesforce after that time can still show here."
 _UNKNOWN_TIME = "a time that Metorite does not know"
 
 
-def source_changed_text() -> str:
-    """MR5: the next step of the runner (``salesforce_mirror.NEXT_STEPS``),
-    and the rule of the answer."""
+def next_step_text(code: str) -> str:
+    """MR5: the next step of the runner for *code*
+    (``salesforce_mirror.NEXT_STEPS``, the one source of these texts), and
+    the rule of the answer."""
     from gateway.crm_sync import salesforce_mirror
 
-    step = salesforce_mirror.NEXT_STEPS[salesforce_mirror.SOURCE_CHANGED]
-    return f"{step} Say so, and do not guess its data."
+    return f"{salesforce_mirror.NEXT_STEPS[code]} Say so, and do not guess its data."
+
+
+def source_changed_text() -> str:
+    """MR5: the text of a copy of another Salesforce host or org."""
+    from gateway.crm_sync import salesforce_mirror
+
+    return next_step_text(salesforce_mirror.SOURCE_CHANGED)
 
 
 def refusal_text(code: str) -> str:
@@ -111,7 +135,9 @@ def refusal_text(code: str) -> str:
         reader.TOO_SLOW: TOO_SLOW_TEXT,
         reader.EMPTY: EMPTY_TEXT,
         reader.NEEDS_RECONNECT: RECONNECT_TEXT,
-    }.get(code) or (source_changed_text() if code == reader.SOURCE_CHANGED else FAILED_TEXT)
+    }.get(code) or (next_step_text(code) if code in (
+        reader.SOURCE_CHANGED, reader.CREDENTIAL_UNREADABLE, reader.ORG_ID_UNKNOWN)
+        else FAILED_TEXT)
 
 
 # ── The binding of one run ──────────────────────────────────────────────────
@@ -178,7 +204,7 @@ def _clean(value: Any) -> Any:
         text = strip_hidden(value)
         return text if len(text) <= CUT + 60 else f"{text[:CUT]}… [cut: {len(text)} characters in all]"
     if isinstance(value, Mapping):
-        return {_clean(str(k)): _clean(v) for k, v in value.items()}
+        return {strip_hidden(str(k))[:KEY_CHARS]: _clean(v) for k, v in value.items()}
     if isinstance(value, list | tuple):
         return [_clean(v) for v in value]
     return value
@@ -188,22 +214,59 @@ def _when(as_of: str | None) -> str:
     return as_of or _UNKNOWN_TIME
 
 
-def _note(as_of: str | None) -> str:
+def _note(as_of: str | None, *, cut: bool = False) -> str:
     """The Metorite text before the frame: the source, the time of the copy
-    and the line of MR12. *as_of* is a time that the runner wrote."""
+    and the line of MR12. *as_of* is a time that the runner wrote. *cut*
+    adds :data:`CUT_NOTE`."""
     return (f"The answer below comes from the Metorite copy of Salesforce, as of "
             f"{_when(as_of)}. {DELETED_LINE} Its names and values come from Salesforce, and "
-            "Metorite did not write them.")
+            "Metorite did not write them." + (f" {CUT_NOTE}" if cut else ""))
 
 
-def framed(body: Mapping[str, Any], as_of: str | None) -> str:
+def framed(body: Mapping[str, Any], as_of: str | None, *, cut: bool = False) -> str:
     """The note and ONE ``TOOL DATA`` frame around the cleaned JSON of *body*."""
     from acb_skills.untrusted import UntrustedFrame
 
     frame = UntrustedFrame.new()
     text = json.dumps(_clean(dict(body)), ensure_ascii=True, default=str)
     # The label is a literal, so the frame label fence can read it.
-    return f"{frame.note(_note(as_of))}\n{frame.wrap('TOOL DATA', text)}"
+    return f"{frame.note(_note(as_of, cut=cut))}\n{frame.wrap('TOOL DATA', text)}"
+
+
+def _over(text: str) -> bool:
+    return len(text.encode("utf-8")) > MAX_ANSWER_BYTES
+
+
+def recut(value: Any, limit: int) -> Any:
+    """*value* cut at *limit* characters, with the marker of MR9. A value
+    that holds a marker keeps its full length, so the marker still names the
+    length of the value in Salesforce. Each other value stays."""
+    if not isinstance(value, str):
+        if isinstance(value, Mapping):
+            return {k: recut(v, limit) for k, v in value.items()}
+        if isinstance(value, list | tuple):
+            return [recut(v, limit) for v in value]
+        return value
+    found = _MARK.search(value)
+    base, full = (value[:found.start()], int(found.group(1))) if found else (value, len(value))
+    if len(base) <= limit:
+        return value
+    return f"{base[:limit]}… [cut: {full} characters in all]"
+
+
+def _labels_cut(rows: list[dict[str, Any]], limit: int | None) -> list[dict[str, Any]]:
+    """Field rows with each label cut at *limit*. A key and a type stay, so the
+    model can still name the field."""
+    if limit is None:
+        return rows
+    return [{**row, "label": recut(row.get("label"), limit)} for row in rows]
+
+
+def _record_cut(record: dict[str, Any], limit: int | None) -> dict[str, Any]:
+    """*record* with each value cut at *limit*. ``Id`` stays."""
+    if limit is None:
+        return record
+    return {k: v if k == "Id" else recut(v, limit) for k, v in record.items()}
 
 
 def _field_rows(fields: Any) -> list[dict[str, str]]:
@@ -211,52 +274,104 @@ def _field_rows(fields: Any) -> list[dict[str, str]]:
 
 
 def find_answer(found: Any) -> str:
-    objects = [{"object": o.name, "records": o.records, "read_at": o.read_at,
-                **({"fields": _field_rows(o.fields)} if o.fields else {})}
-               for o in found.objects]
-    body = {"source": "Salesforce", "as_of": found.as_of, "objects": objects,
-            "more_objects": found.more}
-    text = framed(body, found.as_of)
-    while len(text.encode("utf-8")) > MAX_ANSWER_BYTES and objects:
-        objects.pop()
-        body["more_objects"] = found.more + len(found.objects) - len(objects)
-        text = framed(body, found.as_of)
+    """The answer of a find. It drops whole objects from the end until it
+    fits. ONE object that does not fit gets its labels cut, and then loses
+    its field list. An answer never holds no object when the copy has one,
+    and ``more`` says that more objects exist (MR9)."""
+    objects = _clean([{"object": o.name, "records": o.records, "read_at": o.read_at,
+                       **({"fields": _field_rows(o.fields)} if o.fields else {})}
+                      for o in found.objects])
+
+    def _render(k: int, limit: int | None = None, fields: bool = True) -> str:
+        shown = []
+        for o in objects[:k]:
+            o = dict(o)
+            if "fields" in o and not fields:
+                o["fields_left_out"] = len(o.pop("fields"))
+            elif "fields" in o:
+                o["fields"] = _labels_cut(o["fields"], limit)
+            shown.append(o)
+        more = found.more + len(objects) - k
+        body = {"source": "Salesforce", "as_of": found.as_of, "objects": shown,
+                "more_objects": more, "more": more > 0}
+        return framed(body, found.as_of, cut=limit is not None or not fields)
+
+    k = len(objects)
+    text = _render(k)
+    while _over(text) and k > 1:
+        k -= 1
+        text = _render(k)
+    if _over(text) and k == 1:
+        for limit in SHRINK_STEPS:
+            text = _render(1, limit)
+            if not _over(text):
+                return text
+        text = _render(1, fields=False)
     return text
 
 
 def page_answer(page: Any) -> tuple[str, int]:
-    """The answer of one page, and the records that it holds. It drops whole
-    records from the end until the answer fits :data:`MAX_ANSWER_BYTES`,
-    and then gives the ``after`` cursor of the last record it holds (MR9)."""
-    records = list(page.records)
+    """The answer of one page, and the records that it holds (MR9).
 
-    def _render(n: int) -> str:
-        more = page.more or n < len(records)
+    It drops whole records from the end until the answer fits
+    :data:`MAX_ANSWER_BYTES`, and gives the ``after`` cursor of the last
+    record it holds, with ``more``. It never drops the first record: ONE
+    record that does not fit gets its values cut harder by
+    :data:`SHRINK_STEPS`, and the note says so. A record that still does not
+    fit gives :data:`TOO_LARGE_TEXT` with the cursor after it. So a page with
+    records never answers "no records"."""
+    records = _clean(list(page.records))
+    fields = _clean(_field_rows(page.fields))
+
+    def _render(n: int, limit: int | None = None) -> str:
+        more = bool(page.more or n < len(records))
         body = {"source": "Salesforce", "as_of": page.as_of, "object": page.object,
-                "fields": _field_rows(page.fields), "records": records[:n],
-                "after": page.afters[n - 1] if more and n > 0 else None}
-        return framed(body, page.as_of)
+                "fields": _labels_cut(fields, limit),
+                "records": [_record_cut(r, limit) for r in records[:n]],
+                "more": more, "after": page.afters[n - 1] if more and n > 0 else None}
+        return framed(body, page.as_of, cut=limit is not None)
 
     n = len(records)
     text = _render(n)
-    while len(text.encode("utf-8")) > MAX_ANSWER_BYTES and n > 0:
+    while _over(text) and n > 1:
         n -= 1
         text = _render(n)
+    if _over(text) and n == 1:
+        for limit in SHRINK_STEPS:
+            text = _render(1, limit)
+            if not _over(text):
+                return text, 1
+        return TOO_LARGE_TEXT.format(after=page.afters[0]), 0
     return text, n
 
 
 def count_answer(counted: Any) -> str:
-    body: dict[str, Any] = {"source": "Salesforce", "as_of": counted.as_of,
-                            "object": counted.object, "count": counted.total}
-    if counted.group_by:
-        body.update(group_by=counted.group_by, rest=counted.rest,
-                    groups=[{"value": v, "count": n} for v, n in counted.groups])
-    text = framed(body, counted.as_of)
-    groups = body.get("groups") or []
-    while len(text.encode("utf-8")) > MAX_ANSWER_BYTES and groups:
-        groups.pop()
-        body["rest"] = counted.total - sum(g["count"] for g in groups)
-        text = framed(body, counted.as_of)
+    """The answer of a count. It drops the smallest groups until it fits, and
+    adds them to ``rest``. ONE group that does not fit gets its value cut.
+    ``more`` says that more groups exist (MR9)."""
+    groups = _clean([{"value": v, "count": n} for v, n in counted.groups])
+
+    def _render(k: int, limit: int | None = None) -> str:
+        body: dict[str, Any] = {"source": "Salesforce", "as_of": counted.as_of,
+                                "object": counted.object, "count": counted.total}
+        if counted.group_by:
+            shown = [{**g, "value": recut(g["value"], limit)} if limit else g
+                     for g in groups[:k]]
+            rest = counted.total - sum(g["count"] for g in shown)
+            body.update(group_by=counted.group_by, groups=shown, rest=rest,
+                        more=k < len(groups) or counted.rest > 0)
+        return framed(body, counted.as_of, cut=limit is not None)
+
+    k = len(groups)
+    text = _render(k)
+    while _over(text) and k > 1:
+        k -= 1
+        text = _render(k)
+    if _over(text) and k == 1:
+        for limit in SHRINK_STEPS:
+            text = _render(1, limit)
+            if not _over(text):
+                break
     return text
 
 
@@ -434,6 +549,7 @@ __all__ = [
     "NOT_FOUND_TEXT",
     "RECONNECT_TEXT",
     "TOOL_NAMES",
+    "TOO_LARGE_TEXT",
     "TOO_SLOW_TEXT",
     "Binding",
     "attach",

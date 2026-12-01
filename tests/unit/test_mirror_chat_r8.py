@@ -15,7 +15,7 @@ test reaches a network.
 | MR5 | ``test_mr5_another_source_gives_the_reconnect_text_and_no_record`` (four cases) |
 | MR6 | ``test_mr6_a_zoho_row_under_the_module_name_never_shows`` |
 | MR7 | ``test_mr7_filters_bind_their_keys_and_values`` |
-| MR9 | ``test_mr9_a_1_mib_value_never_reaches_the_model_whole`` |
+| MR9 | ``test_mr9_a_1_mib_value_never_reaches_the_model_whole``, ``test_mr9_postgres_cuts_each_value_before_python``, ``test_mr9_non_ascii_pages_are_never_empty_and_page_to_the_end`` |
 | MR10 | ``test_mr10_pages_over_equal_times_give_each_record_once`` |
 | MR11 | ``test_mr11_a_count_is_exact_with_the_largest_groups_and_the_rest``, ``test_mr11_a_timeout_gives_the_narrow_text`` |
 | MR13 | ``test_mr13_org_b_sees_no_row_field_or_count_of_org_a`` |
@@ -268,12 +268,16 @@ async def test_mr4_a_row_to_reconnect_gives_the_reconnect_text(mr, app_engine) -
 
 
 @pytest.mark.parametrize("case", ["other_host", "other_org_same_host", "copy_with_no_org_id",
-                                  "credential_with_no_org_id"])
+                                  "credential_with_no_org_id", "credential_unreadable"])
 async def test_mr5_another_source_gives_the_reconnect_text_and_no_record(
         mr, app_engine, case) -> None:
     """The sealed host AND the sealed Salesforce org id must equal the
     ``source_host`` and ``source_org_id`` of the run and of each object. A
-    sandbox refresh keeps the host and changes the org id."""
+    sandbox refresh keeps the host and changes the org id. Round 2, F2: a
+    credential with no org id, and one that does not open, each give their
+    own text, which deletes nothing. A member with no grant still gets the
+    one not-found text."""
+    from gateway.crm_sync import salesforce_mirror_read as reader
     from orchestrator import mirror_tools
 
     _assert_non_priv(app_engine)
@@ -286,10 +290,21 @@ async def test_mr5_another_source_gives_the_reconnect_text_and_no_record(
         _q(mr, "UPDATE crm_sync_cursors SET cursor_state = cursor_state - 'source_org_id' "
                "WHERE organization_id = CAST(:o AS uuid) AND module = "
                "'salesforce:obj:Contact'", o=mr.org_a)
-    else:
+    elif case == "credential_with_no_org_id":
         await _reseal(mr, mr.org_a, source_org_id="")
-    expected = mirror_tools.source_changed_text()
-    assert "Delete the copy, then sync again" in expected
+    else:
+        _q(mr, "UPDATE integration_connections SET credentials_encrypted = 'not-a-blob' "
+               "WHERE organization_id = CAST(:o AS uuid) AND provider = 'api:salesforce'",
+           o=mr.org_a)
+    code = {"credential_with_no_org_id": reader.ORG_ID_UNKNOWN,
+            "credential_unreadable": reader.CREDENTIAL_UNREADABLE}.get(case, reader.SOURCE_CHANGED)
+    expected = mirror_tools.refusal_text(code)
+    if code == reader.SOURCE_CHANGED:
+        assert "Delete the copy, then sync again" in expected
+    else:
+        assert "Do not delete the copy" in expected
+    assert await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, perms=["integrations:use:*"],
+                       source="salesforce", object="Account") == mirror_tools.NOT_FOUND_TEXT
     for name, args in ((mirror_tools.FIND_TOOL, {}),
                        (mirror_tools.READ_TOOL, {"object": "Account"}),
                        (mirror_tools.COUNT_TOOL, {"object": "Account"})):
@@ -384,6 +399,69 @@ async def test_mr9_a_1_mib_value_never_reaches_the_model_whole(mr, app_engine) -
                                 object="Account"))
     assert all("Description" not in r for r in default["records"]), "a textarea is left out"
     assert {"Id", "Name", "Industry"} <= set(default["records"][0])
+
+
+async def test_mr9_postgres_cuts_each_value_before_python(mr, app_engine) -> None:
+    """Round 2, R1: the reader gives each value cut by Postgres, before any
+    cut of the tool. Mutation: pass ``cut=10**8`` to ``_READ_SQL``."""
+    from acb_auth import build_access
+    from acb_common.db import bind_tenant, clear_tenant, release_tenant
+    from gateway.crm_sync import salesforce_mirror_read as reader
+    from gateway.routes.api_connections import ChatCaller
+
+    _assert_non_priv(app_engine)
+    await _seed(mr, mr.org_a)
+    _q(mr, "UPDATE crm_module_records SET fields = jsonb_set(fields, '{Description}', "
+           "to_jsonb(repeat('S', 1048576))), name = repeat('N', 5000) "
+           "WHERE organization_id = CAST(:o AS uuid) AND module = 'SF_Account'", o=mr.org_a)
+    caller = ChatCaller(organization_id=mr.org_a, email=ADMIN,
+                        has_permission=build_access(ADMIN_PERMS).has)
+    clear_tenant()
+    token = bind_tenant(mr.org_a)
+    try:
+        async with tenant_engine_scope(_dsn(mr)):
+            page = await reader.read_records(caller, "Account", fields=["Description"])
+    finally:
+        release_tenant(token)
+    marker = "… [cut: 1048576 characters in all]"
+    for record in page.records:
+        assert record["Description"] == "S" * reader.CUT + marker
+        assert record["Name"] == "N" * reader.CUT + "… [cut: 5000 characters in all]"
+
+
+@pytest.mark.parametrize("fields", [1, 3, 20])
+async def test_mr9_non_ascii_pages_are_never_empty_and_page_to_the_end(
+        mr, app_engine, fields) -> None:
+    """Round 2, F1: values of Hindi, Tamil, Japanese and emoji in 1, 3 or 20
+    fields. No answer is empty, each fits 32 KiB, and ``after`` reads every
+    record once."""
+    from orchestrator import mirror_tools
+
+    _assert_non_priv(app_engine)
+    await _seed(mr, mr.org_a)
+    chars = ["क", "த", "日", "\U0001F600"]
+    keys = [f"Wide{k:02d}__c" for k in range(fields)]
+    for k, key in enumerate(keys):
+        _q(mr, "INSERT INTO crm_field_defs (organization_id, entity, key, label, type, source, "
+               "position) VALUES (CAST(:o AS uuid), 'module:SF_Account', :k, :k, 'string', "
+               "'salesforce', :pos)", o=mr.org_a, k=key, pos=100 + k)
+        _q(mr, "UPDATE crm_module_records SET fields = jsonb_set(fields, ARRAY[:k], "
+               "to_jsonb(repeat(:c, 3000))) WHERE organization_id = CAST(:o AS uuid) "
+               "AND module = 'SF_Account'", o=mr.org_a, k=key, c=chars[k % len(chars)])
+    seen: list[str] = []
+    after = None
+    for _ in range(10):
+        answer = await _tool(mr, mr.org_a, mirror_tools.READ_TOOL, source="salesforce",
+                             object="Account", fields=keys, limit=50, after=after)
+        assert len(answer.encode("utf-8")) <= mirror_tools.MAX_ANSWER_BYTES
+        body = _body(answer)
+        assert body["records"], "never an empty page while records remain"
+        seen += [r["Id"] for r in body["records"]]
+        if not body["more"]:
+            break
+        after = body["after"]
+    assert sorted(seen) == sorted(r["Id"] for r in SEED.records()["Account"])
+    assert len(seen) == len(set(seen)) == 5
 
 
 # ── MR10 ────────────────────────────────────────────────────────────────────

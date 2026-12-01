@@ -55,7 +55,9 @@ the token answer (``connect.META_SOURCE_ORG_ID``) into ``salesforce:run`` and
 into each object cursor, as ``source_org_id``, and every check above compares
 it beside the host. A credential with no org id asks for a new token once
 (:func:`_needs_refresh`), and a run whose credential still has none stops
-with :data:`SOURCE_CHANGED`. The chat reader
+with :data:`ORG_ID_UNKNOWN`, which a later sync repairs. Only a real change
+of the host or the org gives :data:`SOURCE_CHANGED`, the one code whose next
+step deletes the copy. The chat reader
 (``crm_sync/salesforce_mirror_read.py``) compares both too.
 
 **Logs.** A log line holds an object name, a count and a code. It holds no
@@ -130,6 +132,17 @@ STATUS_FAILED = "failed"
 #: The code of a run whose connection names another Salesforce org than the
 #: copy (MIR-12a, MS2).
 SOURCE_CHANGED = "source_changed"
+#: The code of a credential that Metorite cannot open or use (MR5). A new
+#: connect repairs it, and the copy stays.
+CREDENTIAL_UNREADABLE = "credential_unreadable"
+#: The code of a credential that names no Salesforce org id (MR5). The next
+#: sync asks for a new token, which names it, and the copy stays.
+ORG_ID_UNKNOWN = "org_id_unknown"
+#: The stop code of a connection that only a new connect repairs.
+NEEDS_RECONNECT = "needs_reconnect"
+_RECONNECT_STEP = (
+    "The stored Salesforce credential does not work. An admin connects "
+    "Salesforce again. Do not delete the copy.")
 
 #: The next step of a stop code that only an admin can clear. The state
 #: route shows it beside the code. It names no host and no record.
@@ -137,6 +150,11 @@ NEXT_STEPS: dict[str, str] = {
     SOURCE_CHANGED: (
         "The Salesforce connection now names another Salesforce org than the "
         "copy. Delete the copy, then sync again."),
+    CREDENTIAL_UNREADABLE: _RECONNECT_STEP,
+    NEEDS_RECONNECT: _RECONNECT_STEP,
+    ORG_ID_UNKNOWN: (
+        "The Salesforce connection does not name its Salesforce org yet. Sync "
+        "once more to read the org id. Do not delete the copy."),
 }
 
 #: The codes of a stop of the adapter that end the whole run. Any other code
@@ -190,7 +208,24 @@ class TooManyRuns(Exception):
 
 
 class SourceChanged(Exception):
-    """The credential of the run names another host than the copy (MS2)."""
+    """The credential of the run names another source than the copy (MS2,
+    MR5). *code* says why: :data:`SOURCE_CHANGED`,
+    :data:`CREDENTIAL_UNREADABLE` or :data:`ORG_ID_UNKNOWN`."""
+
+    def __init__(self, code: str = SOURCE_CHANGED) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def source_problem(host: str | None, org_id: str | None) -> str | None:
+    """The code of a sealed source that no compare can prove, or None: a
+    credential with no host is :data:`CREDENTIAL_UNREADABLE`, and one with no
+    org id is :data:`ORG_ID_UNKNOWN`. The runner and the chat reader share it."""
+    if host is None:
+        return CREDENTIAL_UNREADABLE
+    if org_id is None:
+        return ORG_ID_UNKNOWN
+    return None
 
 
 # ── The lock row ────────────────────────────────────────────────────────────
@@ -575,8 +610,9 @@ def _same_host(refresh: Any, host: str, *, org_id: str | None = None) -> Any:
 
     async def _guarded() -> SourceCredential | None:
         fresh = await refresh()
-        if fresh is not None and sealed_source(fresh) != (host, org_id):
-            raise SourceChanged()
+        found = sealed_source(fresh) if fresh is not None else None
+        if found is not None and found != (host, org_id):
+            raise SourceChanged(source_problem(*found) or SOURCE_CHANGED)
         return fresh
 
     return _guarded
@@ -663,9 +699,9 @@ def _check_source(run: _Run) -> None:
     """:class:`SourceChanged` when the credential of *run* names another host
     or another Salesforce org than the copy. A refresh during the run can
     change the credential."""
-    if (_sealed_host(run.source), _sealed_org(run.source)) != (
-            run.source_host, run.source_org_id):
-        raise SourceChanged()
+    found = (_sealed_host(run.source), _sealed_org(run.source))
+    if found != (run.source_host, run.source_org_id):
+        raise SourceChanged(source_problem(*found) or SOURCE_CHANGED)
 
 
 async def _write_run(run: _Run, status: str, code: str | None, *, final: bool) -> None:
@@ -886,6 +922,10 @@ async def execute(org: str, run_id: str) -> str:
         if isinstance(made, str):
             status = STATUS_FAILED if made == "untrusted_host" else STATUS_STOPPED
             code = made
+        elif (problem := source_problem(_sealed_host(made), _sealed_org(made))) is not None:
+            # MR5: a credential that cannot prove its org changes nothing of
+            # the copy. A later sync or connect repairs it.
+            raise SourceChanged(problem)
         elif await _source_changed(run, _sealed_host(made), _sealed_org(made)):
             # MS2: before any read of an object, and before any write of a
             # record, a field or an object cursor.
@@ -898,9 +938,9 @@ async def execute(org: str, run_id: str) -> str:
     except RunLost:
         _log.info("crm.salesforce_mirror.run_lost")
         return "lost"
-    except SourceChanged:
-        _log.warning("crm.salesforce_mirror.source_changed")
-        status, code = STATUS_STOPPED, SOURCE_CHANGED
+    except SourceChanged as exc:
+        _log.warning("crm.salesforce_mirror.source_changed code=%s", exc.code)
+        status, code = STATUS_STOPPED, exc.code
     except BudgetExhausted:
         status, code = STATUS_STOPPED, "budget"
     except SalesforceStop as exc:
@@ -1082,7 +1122,10 @@ __all__ = [
     "KEY_PREFIX",
     "MAX_RUNS",
     "MODULE_PREFIX",
+    "CREDENTIAL_UNREADABLE",
+    "NEEDS_RECONNECT",
     "NEXT_STEPS",
+    "ORG_ID_UNKNOWN",
     "SOURCE_CHANGED",
     "NoConnection",
     "RunActive",
@@ -1096,6 +1139,7 @@ __all__ = [
     "module_of",
     "run_active",
     "sealed_source",
+    "source_problem",
     "start",
     "state",
     "stored_source",
