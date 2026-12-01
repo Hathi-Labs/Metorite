@@ -552,7 +552,8 @@ row for each intake item. An edit runs it again. The rail (SF-4) and chat
 
 - **Accept a duplicate:** this writes the `duplicates` link, adds the reporter
   to the known bug, raises its report count, and closes the intake item.
-- **Accept a new bug:** this files the task where the verdict suggests.
+- **Accept a new bug:** this files the task. Today it takes the default lane
+  only (rule 16).
 - **Dismiss:** the item stays as it is.
 - An undone attach is remembered, so the same pair is never suggested again.
 
@@ -726,9 +727,9 @@ answers no rows until the owner adds an org to `TRIAGE_VERDICT_ORGS`.
 ### 3.5 In chat and over the MCP (SF-5, task 4311)
 
 A member pastes a report or forwards an email and asks "is this a known bug?"
-The assistant captures it, runs the verdict and draws one card with Accept and
-Dismiss. These call the same act as the rail. An agent gets the same verdict
-over the MCP.
+The assistant captures it, reads the verdict and draws a card for the ruling.
+Approve calls the same act as the rail. A read of the verdict over the MCP
+waits for an owner ruling (SF-5c below).
 
 The spec audit of 2026-11-29 split SF-5. A chat tool and an MCP tool can
 name only a route that is on main. `test_projects_chat_coverage.py` and
@@ -736,33 +737,61 @@ name only a route that is on main. `test_projects_chat_coverage.py` and
 
 **The similar-search doors are in SF-2 (task 4308).** SF-2 ships the route GET
 /projects/search/similar, the chat tool `find_similar_tasks` (pack
-`projects-reminders`) and the MCP tool `find_similar_tasks`. SF-5 builds none
+`projects-authority`) and the MCP tool `find_similar_tasks`. SF-5 builds none
 of them.
 
-**SF-5b: the verdict card (task 4385).** It starts when SF-3b and SF-4 merge.
+**SF-5b: the verdict card in chat (task 4385). STANDARD.** SF-3b, SF-4 and
+SF-4d are on main, so it can start. The spec audit of 2026-12-01 replaced the
+first text of this slice, because that text could not be built.
 
-- The chat tool `check_known_bug` captures the text through `capture_intake`,
-  reads the stored verdict, and shows one held `_confirm` card. Accept calls the
-  Accept route of SF-4. Dismiss calls the Dismiss route of SF-4. The card is
-  "needs the member" (`projects_ai_chat.md` §24.2), never a second answer card.
-- The MCP tool `triage_verdict` reads the same stored verdict.
-- It reads the stored verdict through one route over `read_triage_finding`
-  (§3.3b). §3.3b ships the read and the flag `TRIAGE_VERDICT_ORGS`, and no
-  route. SF-4d (task 4649) adds `GET /projects/intake/verdicts`, because the
-  Triage rail needs it first.
-  SF-5b's chat tool and MCP tool name that route, so no second route exists.
-- It needs the Accept and Dismiss routes of SF-4, with the F3 row of the new
-  `intakeApi` method in `manifest.UI_ACTIONS`
-  (`tests/unit/test_projects_ui_actions.py`).
-- Done when the scripted case passes, the vitest of the card passes, and the F3
-  row maps the SF-4 method to `check_known_bug`.
-- The owner preview of the card gates the flip of its flag (D218). The captures
-  show the duplicate verdict and the new verdict. Each is in `/chat` and in the
-  Projects rail chat, in dark and light, at 1440 and 390 px.
+- **Two steps and two cards.** A write tool shows exactly one card, and only
+  reads come before it (`tests/unit/test_projects_agent_writes.py`). So
+  `capture_intake` captures the text with its own card. Then
+  `check_known_bug(task_id)` reads the verdict of that item and shows one held
+  `_confirm` card. The card is "needs the member" (`projects_ai_chat.md`
+  §24.2), never a second answer card.
+- **The wait (PROPOSED).** A job computes the verdict after the capture. So the
+  route gets one optional `task_id` filter, with the same read rules and no
+  second route. The tool reads it again and again, for at most 45 seconds.
+- **No verdict.** The tool shows no card. It says "No verdict is available
+  yet." It names no cause, because the route answers the same empty list for
+  each cause.
+- **Approve and Reject.** `duplicate_of`: Approve calls the duplicate route of
+  SF-4 with `attach: true`. `new`: Approve calls the accept route, and the item
+  goes to the default lane (§3.4 rule 16). `related_to`: no Accept and no card
+  (§3.4 rule 21). Reject writes nothing. No server route dismisses a verdict
+  (§3.4 rule 15).
+- **Tools.** `check_known_bug` is class B. The read tool `triage_verdict` is
+  class A. It moves the verdict route from class X to class A. The route row
+  leaves `PENDING_TOOL` in `test_projects_chat_x_pin.py`. The F3 row maps
+  `intakeApi.verdicts` to `check_known_bug` in `manifest.UI_ACTIONS`.
+- **Non-goals.** No MCP tool, no new route, no Dismiss route, no suggested
+  project or epic on Accept, and no change to `TOOL_PACKS`.
+- **Done when** the new ops eval case PO-29 passes, the card vitests pass, and
+  the F3 row is in place.
+- **Preview before the merge (D218).** The two tools show in chat while
+  `TRIAGE_VERDICT_ORGS` is off. So this slice waits for the owner preview
+  before it merges. The captures show the duplicate verdict and the new
+  verdict. Each is in `/chat` and in the Projects rail chat, in dark and light,
+  at 1440 and 390 px.
+
+**Files.** `apps/skills/skill-projects/skill_projects/` (`inbox.py`,
+`manifest.py`, `__init__.py`), `routes/projects/intake.py` (the filter),
+`packages/acb_common/acb_common/app_manifests/projects.py`,
+`apps/agents/agent-projects/config.json`, `skill_families.py`, the egress pin,
+the pack `projects-authority`, `chatPlacement.ts`, `ProjectToolCards.tsx` and
+`evals/projects_ops/`.
+
+**SF-5c: the MCP read (task 4660). HIGH. It waits for an owner ruling.** D11
+says that a connected agent sees no task that waits in triage (§3.2 rule 7).
+Each subject of a verdict waits in triage.
+
+So the tool `triage_verdict` over the MCP needs the owner to relax D11 for verdicts. The question is on task
+4660.
 
 **Fences.** Run them for SF-5b:
 
-    uv run pytest tests/unit/test_mcp_edge_coverage.py tests/unit/test_projects_chat_coverage.py tests/unit/test_projects_field_parity.py tests/unit/test_projects_ui_actions.py tests/unit/test_chat_placement_classes.py tests/unit/test_projects_ops_eval.py -q
+    uv run pytest tests/unit/test_mcp_edge_coverage.py tests/unit/test_projects_chat_coverage.py tests/unit/test_projects_chat_x_pin.py tests/unit/test_projects_door_coverage.py tests/unit/test_projects_field_parity.py tests/unit/test_projects_ui_actions.py tests/unit/test_chat_placement_classes.py tests/unit/test_projects_ops_eval.py tests/unit/test_projects_agent.py tests/unit/test_projects_agent_writes.py tests/unit/test_projects_packs.py tests/unit/test_pack_guards.py tests/unit/test_pack_requests.py tests/unit/test_delegation_no_egress.py -q
     cd workbench/control_plane && npx vitest run src/lib/chatPlacement.test.ts src/lib/chatCardConformance.test.ts src/lib/cardFields.test.ts
 
 **Gates.** The build is AGENT-SAFE. Each flag flip is OWNER-GATE after the owner
@@ -792,7 +821,8 @@ its enqueue, its gate, the shared daily cap and the read
 `read_triage_finding`.
 
 **Non-goals.** No route, no UI, no chat tool and no MCP tool. SF-4 adds the
-UI, SF-4d (task 4649) adds the route, and SF-5b adds the tools. No `rule` row: ALN-7 (task 1381) writes those, and it adds its own
+UI, SF-4d (task 4649) adds the route, SF-5b adds the chat tools, and SF-5c
+holds the MCP read. No `rule` row: ALN-7 (task 1381) writes those, and it adds its own
 index. No change to `align.check` or to its dedupe key. No change to
 `verdict.py`.
 
@@ -887,7 +917,8 @@ entries: `project_id`, `subject_id`, `rule_id`, `target_task_id`,
 **The purges.** `answered_by` is the only person column. SF-4 sets the purge
 rule for the values that it writes: the accept and the dismiss of a triage
 verdict. ALN-7 sets the purge rule for the values that it writes: the answer
-to a rule finding. Until each slice lands, no code writes `answered_by`. So
+to a rule finding. Until each slice lands, no code writes `answered_by`. No
+code writes the state `accepted` or `dismissed` yet (§3.4 rule 15, §3.5). So
 the member purge (`routes/admin/members.py` `_PURGE_DELETES`) has nothing to
 delete, and this slice adds no entry.
 
@@ -992,8 +1023,8 @@ the mode `off`, the job still writes a `shadow` row for an exact hit. This is sa
 job makes no model call and spends no credit, and a `shadow` row reaches no
 one.
 
-**A dismissal, an edit and a revert.** A member dismisses the verdict of
-hash H. Then an edit makes hash H2, and the job writes an open row for H2.
+**A dismissal, an edit and a revert.** This is the rule for a later slice that
+writes a dismissal. A member dismisses the verdict of hash H. Then an edit makes hash H2, and the job writes an open row for H2.
 Then a revert makes H again. Step 5 stops the job, because the H row is
 dismissed. The open H2 row stays, and read rule 4 hides it, because its hash
 is stale.
@@ -2076,7 +2107,8 @@ the gaps as "not found", not "does not exist".
 | SF-4d | F1 | The verdict route for the Triage rail (dark) | HIGH | 4649 |
 | SF-4b | F1 | One report count, of the reports that the reader can open, for search, the relations read and the attach (BUILT) | HIGH | 4415 |
 | SF-5 | F1 | The spec split of §3.5. The similar-search doors are in SF-2 | LOW, docs | 4311 |
-| SF-5b | F1 | The verdict card in chat, and `triage_verdict` over the MCP (after SF-3b and SF-4) | STANDARD | 4385 |
+| SF-5b | F1 | The verdict card in chat (after SF-4d, with the owner preview before the merge) | STANDARD | 4385 |
+| SF-5c | F1 | `triage_verdict` over the MCP (waits for an owner ruling on D11) | HIGH | 4660 |
 | SF-6 | F2 | Owner act: the GitHub connection with issues | OWNER-GATE | 4313 |
 | SF-7 | F2 | Issues into `capture_intake` | HIGH | 4314 |
 | SF-7a | F2 | A project links to its GitHub repository (§4.2.1) | HIGH | 4380 |
