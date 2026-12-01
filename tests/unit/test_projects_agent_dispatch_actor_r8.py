@@ -632,3 +632,75 @@ def test_a_run_never_overwrites_the_assigners_correction(
             method, r.text)
     row = _comment_row(wb, cid)
     assert (row.body, row.deleted_at) == ("corrected by the editor", None)
+
+
+# ── Fix round 3 ─────────────────────────────────────────────────────────────
+
+
+def _correct(wb: Any, app: Any, body: str) -> str:
+    """The run writes *body* for the editor, and the editor corrects it."""
+    assert _post(wb, app, _as(EDITOR, AGENT), body).status_code == 201
+    cid = _comment_id(wb, body)
+    r = _call(wb, app, "PATCH", f"/projects/comments/{cid}", _as(EDITOR),
+              {"body": f"{body}, corrected"})
+    assert r.status_code == 200, r.text
+    return cid
+
+
+def test_a_run_out_of_reach_gets_404_not_the_403_of_a_correction(
+    armed, app_engine,  # noqa: F811
+) -> None:
+    """The order of MCP-G9: only a comment on a task that the run can read
+    reaches the 403. The editor corrected the agent's comment, then lost
+    sight of the task. The run's edit and delete both answer 404."""
+    wb, app = armed.wb, armed.app
+    cid = _correct(wb, app, "before the move")
+    with wb.promoted.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_project_grants WHERE project_id = "
+                       "CAST(:p AS uuid) AND subject = :e"), {"p": wb.project, "e": EDITOR})
+        c.execute(text("DELETE FROM pm_task_assignees WHERE task_id = "
+                       "CAST(:t AS uuid) AND assignee = :e"), {"t": wb.task, "e": EDITOR})
+    for method, body in (("PATCH", {"body": "the agent again"}), ("DELETE", None)):
+        r = _call(wb, app, method, f"/projects/comments/{cid}", _as(EDITOR, AGENT), body)
+        assert r.status_code == 404, (method, r.text)
+    assert _comment_row(wb, cid).body == "before the move, corrected"
+
+
+def test_a_run_waits_for_a_correction_in_flight(
+    armed, app_engine,  # noqa: F811
+) -> None:
+    """The row lock of ``_load_own_comment``. A person's correction holds the
+    row, with the mark, and has not committed. The run's edit starts then.
+    It waits for the commit, reads the mark, and answers 403. Without the
+    lock, the run reads the old row and its UPDATE overwrites the person."""
+    import threading
+
+    from gateway.routes.projects.activities import AGENT_COMMENT_NOT_OWN
+
+    wb, app = armed.wb, armed.app
+    assert _post(wb, app, _as(EDITOR, AGENT), "in flight").status_code == 201
+    cid = _comment_id(wb, "in flight")
+    held, failed = threading.Event(), []
+
+    def person() -> None:
+        try:
+            with wb.promoted.admin_engine.begin() as c:
+                c.execute(text(
+                    "UPDATE pm_activities SET body = 'the person''s words', "
+                    "meta = meta || CAST('{\"person_edited\": true}' AS jsonb) "
+                    "WHERE id = CAST(:i AS uuid)"), {"i": cid})
+                held.set()
+                threading.Event().wait(2.0)  # the run's edit starts in this window
+        except Exception as exc:  # pragma: no cover — reported below
+            failed.append(exc)
+            held.set()
+
+    writer = threading.Thread(target=person)
+    writer.start()
+    assert held.wait(10)
+    r = _call(wb, app, "PATCH", f"/projects/comments/{cid}", _as(EDITOR, AGENT),
+              {"body": "the agent's words"})
+    writer.join(15)
+    assert not failed, failed
+    assert (r.status_code, r.json().get("detail")) == (403, AGENT_COMMENT_NOT_OWN), r.text
+    assert _comment_row(wb, cid).body == "the person's words"

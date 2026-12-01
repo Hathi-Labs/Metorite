@@ -380,8 +380,16 @@ async def _load_own_comment(db: Any, activity_id: str, user: UserContext) -> Any
 
     MCP-G9 rule 1 binds a run too: once a person edited the agent's comment
     (``meta.person_edited``), the words are the person's, and the run gets
-    the 403 of a signed agent. ``FOR NO KEY UPDATE`` holds the row, so a
-    person's edit that commits first is the row that this read sees.
+    the 403 of a signed agent (:func:`_refuse_run_on_person_edit`, after the
+    reach check of the route).
+
+    ``FOR NO KEY UPDATE`` holds the row of a run. A person's edit that is in
+    flight holds the row lock and sets the mark in the same transaction. So
+    the run's read waits for that commit, then reads the row with the mark.
+    Without the lock the run reads the old row, and its UPDATE overwrites
+    the person's correction. Fence (R7):
+    ``test_projects_agent_dispatch_actor_r8.py``
+    ``test_a_run_waits_for_a_correction_in_flight``.
     """
     agent = getattr(user, "run_agent", None)
     run = isinstance(agent, str) and bool(agent)
@@ -401,11 +409,22 @@ async def _load_own_comment(db: Any, activity_id: str, user: UserContext) -> Any
     )).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Comment not found")
-    if run:
-        meta = from_jsonb(row.meta)
-        if isinstance(meta, dict) and PERSON_EDITED_KEY in meta:
-            raise HTTPException(status_code=403, detail=AGENT_COMMENT_NOT_OWN)
     return row
+
+
+def _refuse_run_on_person_edit(comment: Any, user: UserContext) -> None:
+    """MCP-G9 rule 1 for a dispatched run (H-444 gap 5): 403 when a person
+    edited the agent's comment (``meta.person_edited``).
+
+    The caller runs it AFTER ``load_visible_task``, so only a comment on a
+    task that the run can already read reaches the 403, as for a signed
+    agent. A comment out of reach stays the same 404 as no comment.
+    """
+    if not getattr(user, "run_agent", None):
+        return
+    meta = from_jsonb(comment.meta)
+    if isinstance(meta, dict) and PERSON_EDITED_KEY in meta:
+        raise HTTPException(status_code=403, detail=AGENT_COMMENT_NOT_OWN)
 
 
 async def _load_agent_comment(
@@ -623,6 +642,7 @@ async def edit_comment(
             # keeps authorship of what they wrote but not access to it.
             vis = await resolve_visibility(db, user)
             await load_visible_task(db, vis, str(comment.task_id))
+            _refuse_run_on_person_edit(comment, user)
             await assert_task_id_project_open(db, str(comment.task_id))
             # MCP-G9 fix round 1, rule 1: the words are now the person's, so
             # no agent may change this comment after this edit. H-444 gap 5:
@@ -703,6 +723,7 @@ async def delete_comment(
             comment = await _load_own_comment(db, activity_id, user)
             vis = await resolve_visibility(db, user)
             await load_visible_task(db, vis, str(comment.task_id))
+            _refuse_run_on_person_edit(comment, user)
         else:
             comment = await _load_agent_comment(
                 db, activity_id, user, agent.actor_via)

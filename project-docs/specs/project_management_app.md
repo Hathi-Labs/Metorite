@@ -1029,10 +1029,14 @@ guarantee.
 > **The comment rule.** A dispatched run may edit or delete only a comment of
 > `agent:<name>` whose `meta.on_behalf_of` is the run's own member. It never
 > changes a person's comment, the assigner's included. When a person edited
-> the agent's comment, the run gets the 403 of MCP-G9 rule 1. Its edit sets
-> no person mark, and its delete leaves the trace of a person's delete. A
-> person may edit or delete their own comment, and a comment of an agent
-> whose `meta.on_behalf_of` is that person. No other member may.
+> the agent's comment, the run gets the 403 of MCP-G9 rule 1.
+>
+> The route checks the reach of the task first, so a comment out of reach
+> stays a 404. The run reads the comment with a row lock, so it waits for a
+> correction in flight. Its edit sets no person mark, and its delete leaves
+> the trace of a person's delete. A person may edit or delete their own
+> comment, and a comment of an agent whose `meta.on_behalf_of` is that
+> person. No other member may.
 >
 > **Open after gap 5.** The notices of `routes/projects/tasks.py` (an
 > assignment and a mention in a description) still name the assigner as the
