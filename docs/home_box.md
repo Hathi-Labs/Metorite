@@ -1090,6 +1090,9 @@ then ran 10 to 50 times slower than on GitHub.
 | `ssh box 'pkill -f "<match>"'` kills its own shell. | Build the match from two parts. |
 | An agent cannot install a service on the box or delete host files. The classifier blocks both. | Give the owner the exact command. |
 | A lane restarts WSL, Docker or the box. | Never. Other lanes and the CI lane share it. |
+| A lane calls the EnterWorktree tool in a `--bg` session. | The tool stops on a permission prompt that nobody answers. Every start and resume passes `--disallowedTools EnterWorktree`. |
+| `--disallowedTools` takes a list. A note after it reads as a second tool name, and the session starts with no prompt. | Put `--` right before the note. `box.sh start` and the keeper do. |
+| A lane has a prefix other than `lane-` (for example `gcp-`), or a stopped row is newer than the live one. | The keeper reads `KEEPER_LANE_PREFIXES` and ranks a live process first. Without that it starts a duplicate lane every 30 minutes. |
 | A lane waits on the owner in its terminal. | Nobody reads a background terminal. Ask with `ask_on_task`. |
 
 ---

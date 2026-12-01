@@ -1107,6 +1107,44 @@ def test_task_4578_both_claude_commands_forbid_a_worktree_before_the_note(keeper
     assert start[-4:] == [*NO_WORKTREE, "START B"]
 
 
+def _note_follows_dashes(argv: list[str], note: str) -> None:
+    """A list option before the note needs ``--`` right before the note."""
+    assert argv[-1] == note
+    if "--disallowedTools" in argv:
+        assert argv[-2] == "--"
+        assert argv[argv.index("--disallowedTools") + 1] == "EnterWorktree"
+
+
+def test_task_4628_dashes_sit_right_before_the_note_in_every_argv(keeper, monkeypatch):
+    mod, home = keeper
+    _lanes(home, "lane-a", "lane-b")
+    (home / "lanes" / "start").mkdir()
+    (home / "lanes" / "start" / "lane-b.txt").write_text("START B\n", encoding="utf-8")
+    _transcript(home, "s-a", 5000)
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
+    mod.run_pass(json.dumps([_agent("lane-a", "s-a", "done")]), now=NOW)
+    _note_follows_dashes(calls[0], mod.NOTE)
+    _note_follows_dashes(calls[1], "START B")
+    assert "--disallowedTools" in calls[0] and "--disallowedTools" in calls[1]
+
+
+def test_task_4628_the_wake_note_names_the_worktree_script(keeper):
+    mod, _ = keeper
+    assert "never use the enterworktree" in mod.NOTE.lower()
+    assert "scripts/worktree.sh new" in mod.NOTE
+
+
+def test_task_4628_box_sh_start_forbids_the_tool_and_ends_the_list():
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[2] / "scripts/home_server/box.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "--disallowedTools EnterWorktree -- " in text
+    assert text.index("--disallowedTools EnterWorktree --") < text.index("cat ~/lanes/$name.txt")
+
+
 # --- LIMIT-1a (task 4702): the credits cause and limit-state.json --------------
 
 # The record that Claude Code 2.1.333 writes for an empty balance.
