@@ -4425,6 +4425,23 @@ def pack_tool_runs(slug: str, ctx: Mapping[str, Any] | None) -> None:
         run.ran.add(slug)
 
 
+def _viewer_turn_studio_pack(slug: str, ctx: Mapping[str, Any] | None) -> bool:
+    """True when the run binding *ctx* marks a viewer turn and *slug* is a pack
+    of the Studio owner (WS-STU F10b-3, ``ai_studio_rows/F10.md``).
+
+    The mark is ``skill_packs.VIEWER_TURN_KEY``. Only
+    ``_tool_injection._apply_tool_packs`` sets it, for a turn whose apps are
+    all install viewer apps. A turn with no mark, such as each owner turn,
+    gives False, so :func:`note_used` does not change there. Fence:
+    ``tests/unit/test_package_skill_packs_r8.py`` (the sticky cases of
+    F10b-3)."""
+    from acb_skills.skill_packs import VIEWER_TURN_KEY
+
+    if not isinstance(ctx, Mapping) or ctx.get(VIEWER_TURN_KEY) is not True:
+        return False
+    return str((SKILL_FAMILIES.get(slug) or {}).get("owner") or "") == "studio-builder"
+
+
 async def note_used(slug: str, ctx: Mapping[str, Any] | None = None) -> bool:
     """Make pack *slug* sticky: one of its tools ran in this turn, or the
     model loaded it with ``load_skill_tools`` (task 1747).
@@ -4441,6 +4458,11 @@ async def note_used(slug: str, ctx: Mapping[str, Any] | None = None) -> bool:
     (:attr:`PackRun.left`) after a tool of it started. That tool still ran,
     so the model's history shows it. The next turn then holds the pack
     again, or names it in :func:`left_line` when the cap moves it out.
+
+    WS-STU F10b-3: a viewer turn (``skill_packs.VIEWER_TURN_KEY`` in the run
+    binding) makes no pack of the Studio owner sticky
+    (:func:`_viewer_turn_studio_pack`). The next turn names no app, so it is
+    no viewer turn, and a sticky ``studio-more`` would bind its write tools.
     """
     if ctx is None:
         try:
@@ -4453,6 +4475,9 @@ async def note_used(slug: str, ctx: Mapping[str, Any] | None = None) -> bool:
     if not isinstance(run, PackRun) or not run.stored:
         return False
     if slug not in run.holds() and not (slug in run.left and slug in run.ran):
+        return False
+    if _viewer_turn_studio_pack(slug, ctx):
+        _log.info("tool_packs.viewer_not_sticky", pack=slug)
         return False
     if slug in run.noted:
         return True

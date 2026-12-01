@@ -4400,7 +4400,9 @@ _APPS_NAMED: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
 #: install viewer app (:func:`_turn_is_viewer_only`). It rides beside
 #: :data:`_APP_RECORDS_KEY`: in the build context of layer (a) and in the run
 #: binding (``PackApply.context``). A delegated or spawned run drops it
-#: (``executor._without_pack_keys``).
+#: (``executor._without_pack_keys``). The value is
+#: ``skill_packs.VIEWER_TURN_KEY``, so ``tool_packs.note_used`` reads the same
+#: mark and a viewer turn makes no Studio pack sticky.
 _APP_VIEWER_KEY = "f10b_app_viewer"
 
 #: WS-STU F10b-3. The package ids of the install viewer apps that the words of

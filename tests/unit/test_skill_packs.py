@@ -2694,3 +2694,22 @@ async def test_a_mixed_turn_keeps_the_four_record_tools(viewer_ti, studio_owner,
     assert applied is not None and ti._APP_VIEWER_KEY not in applied.context()
     names = {ti._tool_name(t) for t in agent.default_options["tools"]}
     assert {n for n in names if n.startswith("studio_")} == set(sp.OBJECT_VERB_TOOLS.values())
+
+
+def test_the_viewer_mark_has_one_key_and_skips_only_a_studio_sticky_write() -> None:
+    """Verifier finding 1, 2026-12-01. ``note_used`` reads the viewer mark by
+    ``skill_packs.VIEWER_TURN_KEY``, so it must be the key that the apply
+    writes (``_tool_injection._APP_VIEWER_KEY``). With the mark, a pack of the
+    Studio owner writes no sticky state. Another pack, and a turn with no
+    mark, write as before. Mutation: test the mark for any pack -> the CRM
+    pack reads True -> red."""
+    from orchestrator import _tool_injection as ti
+
+    assert ti._APP_VIEWER_KEY == sp.VIEWER_TURN_KEY
+    mark = {sp.VIEWER_TURN_KEY: True}
+    for slug in ("studio", "studio-more", "studio-workflows", "studio-repair"):
+        assert tp._viewer_turn_studio_pack(slug, mark) is True, slug
+        assert tp._viewer_turn_studio_pack(slug, {}) is False, slug
+        assert tp._viewer_turn_studio_pack(slug, None) is False, slug
+    assert tp._viewer_turn_studio_pack("crm", mark) is False
+    assert tp._viewer_turn_studio_pack("studio-more", {sp.VIEWER_TURN_KEY: "yes"}) is False

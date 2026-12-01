@@ -117,6 +117,7 @@ __all__ = [
     "VIEWER_NAME_MAX",
     "VIEWER_RULES_LINE",
     "VIEWER_TOOLS",
+    "VIEWER_TURN_KEY",
     "VIEWER_VERB",
     "action_tool",
     "app_skill_id",
@@ -253,6 +254,10 @@ VIEWER_VERB = "list"
 VIEWER_RULES_LINE = "This app is shared with you to read, so you cannot change its records."
 #: F10b-3. The longest name of an install viewer app, in characters.
 VIEWER_NAME_MAX = 120
+#: F10b-3. The key of the run binding that marks a viewer turn. It is the
+#: value of ``_tool_injection._APP_VIEWER_KEY``. ``tool_packs.note_used``
+#: reads it, so a viewer turn makes no Studio pack sticky.
+VIEWER_TURN_KEY = "f10b_app_viewer"
 
 
 class AppNameRefused(ValueError):
