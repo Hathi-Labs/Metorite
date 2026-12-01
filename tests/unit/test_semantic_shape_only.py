@@ -11,6 +11,13 @@ checks (no second ``LABEL_MAX``, ``number_like`` or ``_has_literal``, and one
 module that names the table), ``made_by``, the flag reader, and the migration
 text.
 
+SEM-18 (§10.9): one ``test_row_13_*`` case for each new row of the
+``shape_only`` table. Drop the check of one row, and its case fails. Move
+the floor check before the value checks, and the ``fill`` of 1.5 of
+``test_row_13_distinct_with_no_sample_is_refused_by_the_floor`` gives
+``floor``, so it fails. So do a ``distinct`` of 3, an empty ``patterns``
+and a ``len_min`` alone on an entity with no ``sample``.
+
 Mutations, each red here: drop the ``_PARAM_NAME`` full match of
 ``_params_problem`` (``Acme Ltd`` gives ``params``, not ``param_value``).
 Drop both that match and the ``number_like`` call (``2024`` gives
@@ -44,7 +51,8 @@ def _good() -> dict[str, Any]:
         "v": 1,
         "code": {
             "entities": [{"key": "Sales", "label": "Sales vouchers", "records": 120,
-                          "first_date": "2024-04-01", "last_date": "2025-03-31"}],
+                          "first_date": "2024-04-01", "last_date": "2025-03-31",
+                          "sample": 50}],
             "fields": [{"entity": "Sales", "key": "Amount", "label": "Amount",
                         "type": "currency", "fill": 0.9, "grain": "month",
                         "options": ["Open", "Closed"], "lookup": "search",
@@ -583,6 +591,128 @@ def test_row_11_a_filter_option_of_another_field_is_refused() -> None:
     assert shape_only(body) == "admin.measures:filter_option"
 
 
+# ── Row 13: the sample figures of SEM-18 (§10.9) ────────────────────────────
+#
+# ``_good()`` holds ``sample`` 50 on its entity. Each mutation drops the
+# check of one row, and its case fails.
+
+
+def _figured(**figures: Any) -> dict[str, Any]:
+    """The good body with *figures* on its field. A value of None drops the
+    key."""
+    body = _good()
+    field = body["code"]["fields"][0]
+    for key, value in figures.items():
+        if value is None:
+            field.pop(key, None)
+        else:
+            field[key] = value
+    return body
+
+
+def test_row_13_good_figures_pass() -> None:
+    body = _figured(distinct=50, len_min=1, len_max=4000,
+                    patterns=[{"word": "word", "share": 0.5}, {"word": "text", "share": 0.25},
+                              {"word": "number", "share": 0}])
+    assert shape_only(body) is None
+
+
+@pytest.mark.parametrize("sample", [-1, True, 2.5, "50", None])
+def test_row_13_sample_is_a_count(sample: Any) -> None:
+    assert shape_only(_with(("code", "entities", 0, "sample"), sample)) == (
+        "code.entities:sample")
+
+
+@pytest.mark.parametrize("distinct", [4, 0, 51, 5.0, True, "10"])
+def test_row_13_distinct_is_at_most_the_sample(distinct: Any) -> None:
+    assert shape_only(_figured(distinct=distinct)) == "code.fields:distinct"
+    assert shape_only(_figured(distinct=50)) is None
+
+
+@pytest.mark.parametrize("lengths", [
+    {"len_min": 3}, {"len_max": 3}, {"len_min": 0, "len_max": 3},
+    {"len_min": 2, "len_max": 1.5}, {"len_min": 9, "len_max": 3},
+    {"len_min": True, "len_max": 3},
+])
+def test_row_13_a_length_comes_as_a_pair_in_order(lengths: dict[str, Any]) -> None:
+    assert shape_only(_figured(distinct=20, **lengths)) == "code.fields:length"
+    assert shape_only(_figured(distinct=20, len_min=3, len_max=3)) is None
+
+
+@pytest.mark.parametrize("patterns", [
+    [], {"word": "word", "share": 1}, ["word"],
+    [{"word": "word", "share": 0.2}] * 2,
+    [{"word": w, "share": 0.1} for w in ("word", "text", "code", "date")],
+    [{"word": "rocket", "share": 0.5}], [{"word": "word", "share": 1.5}],
+    [{"word": "word", "share": "1"}], [{"word": "word"}],
+    [{"word": "word", "share": 0.5, "value": "Pune"}],
+])
+def test_row_13_a_pattern_word_is_from_the_closed_list(patterns: Any) -> None:
+    assert shape_only(_figured(patterns=patterns)) == "code.fields:patterns"
+
+
+@pytest.mark.parametrize("sample", [None, 4, 0])
+def test_row_13_a_figure_needs_its_entity_at_the_floor(sample: Any) -> None:
+    """``fill`` is a figure too, so ``_good()`` holds ``sample`` 50."""
+    for figures in ({}, {"patterns": [{"word": "word", "share": 1}]}):
+        body = _figured(**figures)
+        entity = body["code"]["entities"][0]
+        if sample is None:
+            del entity["sample"]
+        else:
+            entity["sample"] = sample
+        assert shape_only(body) == "code.fields:floor"
+
+
+def test_row_13_a_length_needs_five_distinct_values() -> None:
+    assert shape_only(_figured(len_min=3, len_max=9)) == "code.fields:floor"
+
+
+@pytest.mark.parametrize("key", ["api_token", "Password", "website_url", "hourly_rate"])
+def test_row_13_a_field_that_names_a_secret_holds_fill_only(key: str) -> None:
+    """The secret check runs before the floor: a ``patterns`` on a secret
+    field of an entity with no ``sample`` gives ``secret``."""
+    assert shape_only(_figured(key=key)) is None
+    for extra in ({"distinct": 10}, {"len_min": 3, "len_max": 4, "distinct": 10},
+                  {"patterns": [{"word": "text", "share": 1}]}):
+        assert shape_only(_figured(key=key, **extra)) == "code.fields:secret"
+    body = _figured(key=key, patterns=[{"word": "text", "share": 1}])
+    del body["code"]["entities"][0]["sample"]
+    assert shape_only(body) == "code.fields:secret"
+
+
+def test_row_13_distinct_with_no_sample_is_refused_by_the_floor() -> None:
+    """With no ``sample``, ``distinct`` has no upper bound, and the floor
+    row refuses it. The value checks run first: a ``fill`` of 1.5 still
+    gives ``fill``."""
+    body = _figured(distinct=500)
+    del body["code"]["entities"][0]["sample"]
+    assert shape_only(body) == "code.fields:floor"
+    body = _figured(fill=1.5)
+    del body["code"]["entities"][0]["sample"]
+    assert shape_only(body) == "code.fields:fill"
+    for figures, code in (({"distinct": 3}, "distinct"), ({"patterns": []}, "patterns"),
+                          ({"len_min": 4}, "length")):
+        body = _figured(**figures)
+        del body["code"]["entities"][0]["sample"]
+        assert shape_only(body) == f"code.fields:{code}"
+
+
+def test_row_13_an_entity_key_that_is_not_a_text_gives_the_key_error() -> None:
+    """``shape_only`` reads the ``sample`` of each entity first. An entity
+    whose ``key`` is a list, with a count in ``sample``, gives the key error
+    and never a ``TypeError``. So does a field whose ``entity`` is a list.
+    Mutation: drop the ``str`` check of ``_samples``, and the first case
+    raises."""
+    body = _good()
+    body["code"]["entities"][0]["key"] = ["Sales"]
+    assert shape_only(body) == "code.entities:key"
+    # No ``options``: ``_declared_options`` (SEM-12) has the same fault for
+    # a field with options. That repair is not part of SEM-18.
+    body = _figured(entity=["Sales"], options=None)
+    assert shape_only(body) == "code.fields:key"
+
+
 # ── The source checks ───────────────────────────────────────────────────────
 
 
@@ -643,7 +773,8 @@ def test_no_write_function_takes_an_org_or_a_version_to_insert() -> None:
     of a new draft."""
     import inspect
 
-    for fn in (sm.save_draft, sm.accept_part, sm.approve, sm.read_approved):
+    for fn in (sm.save_draft, sm.accept_part, sm.approve, sm.read_approved, sm.read_shape,
+               sm.read_model_row):
         params = set(inspect.signature(fn).parameters)
         assert not params & {"org", "organization_id", "org_id", "tenant"}, fn.__name__
     assert "version" not in inspect.signature(sm.save_draft).parameters
@@ -705,8 +836,97 @@ async def test_with_the_flag_off_a_write_refuses_off_and_sends_no_table_sql(
                             "ab" * 16, False)
     assert str(err.value) == "off"
     assert await sm.read_approved(db, "22222222-2222-2222-2222-222222222222") is None
+    assert await sm.read_shape(db, "22222222-2222-2222-2222-222222222222", "ab" * 32) is None
+    assert await sm.read_model_row(db, "22222222-2222-2222-2222-222222222222") is None
+    assert await sm.read_model_row(db, "22222222-2222-2222-2222-222222222222", 1) is None
     assert not any("connection_semantic_models" in s or "integration_connections" in s
                    for s in db.sql)
+
+
+async def test_read_shape_with_a_bad_id_or_hash_sends_no_table_sql(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "*", raising=False)
+    db = _Fake("11111111-1111-1111-1111-111111111111")
+    assert await sm.read_shape(db, "not-a-uuid", "ab" * 32) is None
+    for bad in ("not a hash", "AB" * 32, None, 7):
+        assert await sm.read_shape(db, "22222222-2222-2222-2222-222222222222", bad) is None
+    assert not any("connection_semantic_models" in s for s in db.sql)
+
+
+async def test_read_model_row_with_a_bad_id_or_version_sends_no_table_sql(monkeypatch) -> None:
+    """B3 (SEM-13e-2). Mutation: drop the check of the id or the version, and
+    a statement on the table goes out."""
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "*", raising=False)
+    db = _Fake("11111111-1111-1111-1111-111111111111")
+    assert await sm.read_model_row(db, "not-a-uuid") is None
+    assert await sm.read_model_row(db, "not-a-uuid", 1) is None
+    for bad in (0, -1, True, "1", 1.0):
+        assert await sm.read_model_row(db, "22222222-2222-2222-2222-222222222222", bad) is None
+    assert not any("connection_semantic_models" in s for s in db.sql)
+
+
+# ── SEM-13e-1: the reads (§10.10, B3 and B4) ───────────────────────────────
+
+#: The reads of the table, and the one module that may call each. SEM-13e-2
+#: adds ``read_model_row``. SEM-16 edits this map if it needs a read.
+_READ_CALLERS = {"read_shape": {"connections/profiler.py"},
+                 "read_model_row": {"connections/profiler.py"}}
+
+
+def test_only_the_profiler_calls_read_shape() -> None:
+    """B4 (D-SEM-11): no read of a draft reaches the chat. Mutation: call
+    ``read_shape`` or ``read_model_row`` from another module under
+    ``apps/`` or ``packages/``, and this fails."""
+    for name, allowed in _READ_CALLERS.items():
+        word = re.compile(rf"\b{name}\b")
+        hits: set[str] = set()
+        for top in (_ROOT / "apps", _ROOT / "packages"):
+            for path in top.rglob("*.py"):
+                if path == _WRITER:
+                    continue
+                if word.search(path.read_text(encoding="utf-8")):
+                    hits.add(path.relative_to(_GATEWAY).as_posix()
+                             if path.is_relative_to(_GATEWAY) else str(path))
+        assert hits == allowed, (name, hits)
+
+
+def test_each_read_statement_names_the_bound_org() -> None:
+    """B3. FORCE RLS keeps a read to the bound org, so the R8 case of
+    another org stays green with no ``_BOUND_ORG`` filter. This case fences
+    the filter. Mutation: drop it from ``_SHAPE_SQL`` or ``_READ_SQL``, and
+    this fails. SEM-13e-2 adds ``_MODEL_ROW_SQL`` and ``_TOP_ROW_SQL``."""
+    reads = {"_READ_SQL": sm._READ_SQL, "_SHAPE_SQL": sm._SHAPE_SQL,
+             "_MODEL_ROW_SQL": sm._MODEL_ROW_SQL, "_TOP_ROW_SQL": sm._TOP_ROW_SQL}
+    for name, sql in reads.items():
+        assert f"WHERE organization_id = {sm._BOUND_ORG}" in sql, name
+        assert "connection_id = CAST(:cid AS uuid)" in sql, name
+    # Each statement of the module that names the table names the bound org.
+    for name in dir(sm):
+        sql = getattr(sm, name)
+        if name.endswith("_SQL") and isinstance(sql, str) and sm.TABLE in sql:
+            assert f"organization_id = {sm._BOUND_ORG}" in sql, name
+
+
+def test_read_shape_reads_no_body_and_any_state() -> None:
+    """§10.10: ``read_shape`` gives the version, the state and ``made_by``,
+    never a body, of the highest version of the hash in any state."""
+    sql = sm._SHAPE_SQL
+    assert "body" not in sql and "state =" not in sql
+    assert "shape_hash = :hash" in sql and "ORDER BY version DESC LIMIT 1" in sql
+    assert set(sm.ShapeRow.__dataclass_fields__) == {"version", "state", "made_by"}
+
+
+def test_read_model_row_takes_no_lock_and_any_state() -> None:
+    """§10.10 D9: the read of a body takes no lock, and reads a row in any
+    state. ``_ROW_SQL`` of the writer takes ``FOR UPDATE``, so the read
+    does not use it."""
+    for sql in (sm._MODEL_ROW_SQL, sm._TOP_ROW_SQL):
+        assert not re.search(r"\bFOR\s+(UPDATE|NO KEY|SHARE|KEY SHARE)\b", sql)
+        assert "state =" not in sql
+        assert "body" in sql and "shape_hash" in sql
+    assert "version = :version" in sm._MODEL_ROW_SQL
+    assert "ORDER BY version DESC LIMIT 1" in sm._TOP_ROW_SQL
+    assert set(sm.ModelRow.__dataclass_fields__) == {
+        "version", "state", "made_by", "shape_hash", "body"}
 
 
 async def test_a_body_that_is_not_shape_only_is_refused_before_any_table_sql(
@@ -747,7 +967,15 @@ def test_the_migration_holds_the_shape_of_section_10_4() -> None:
     assert "UNIQUE (organization_id, connection_id, version)" in sql
     for name in ("approval_pair", "draft_unapproved", "approved_set"):
         assert f"connection_semantic_models_{name} CHECK" in sql
-    assert "FORCE  ROW LEVEL SECURITY" in sql and "WITH CHECK" in sql
+    # Comment lines are out, so a comment cannot satisfy the next asserts.
+    code = re.sub(r"(?m)^\s*--.*$", "", sql)
+    assert "FORCE  ROW LEVEL SECURITY" in code
+    # The one fence of the policy. The R8 template replays generated/04, so
+    # a policy dropped from this file turns no R8 case red. Mutation: delete
+    # the CREATE POLICY statement, or one of its two clauses.
+    own = r"\(organization_id = current_setting\(''app\.tenant_id'', true\)::uuid\)"
+    assert re.search(r"EXECUTE format\(\s*'CREATE POLICY %I ON %I '\s*"
+                     rf"'USING\s+{own} '\s*'WITH CHECK {own}',", code)
     assert "DROP TABLE" not in sql.upper().replace("DROP POLICY", "")
 
 

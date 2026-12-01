@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import base64
 import os
+import time
 from typing import Any
 
 from acb_common import get_logger, get_settings
@@ -114,6 +115,16 @@ INTEGRATION_ENV_MAP: dict[str, dict[str, str]] = {
     # reserved. Fence: `tests/unit/test_integrations_mail_app_keys.py`.
 }
 
+#: Seconds that :meth:`ProviderKeyStore.provider_key` remembers a MISS, and
+#: "no sole organization". Task 4382 (H-43b). With BYOK on, a miss is the
+#: normal state of an organization that brought no key for a provider.
+#: Without this cache, each such model call opened a new database connection
+#: (``connect_timeout`` 5 s). A ``put`` or ``delete`` in this process clears
+#: the entry at once. A write in another process is seen when the entry ends.
+#: Only the model-call path keeps a miss. An integration read through
+#: :meth:`ProviderKeyStore.get` sees a new row at once, as before.
+MISS_TTL_S = 60.0
+
 #: The ``credential_type`` of a built-in integration key. Startup loads
 #: only this type.
 BUILTIN_INTEGRATION_TYPE = "integration"
@@ -134,6 +145,16 @@ class ProviderKeyStore:
         # "openai" would be served the first tenant's decrypted key straight
         # from memory, without a query ever running.
         self._cache: dict[tuple[str, str], str] = {}
+        # Task 4382 (H-43b): ``(organization_id, provider)`` → the monotonic
+        # time at which a remembered miss ends. The SAME key as ``_cache``,
+        # for the same reason: a miss of org A never answers for org B.
+        self._miss: dict[tuple[str, str], float] = {}
+        # The monotonic time until which ``_resolve_org(None)`` answers ""
+        # (no sole organization) from memory. Only that answer is kept. A
+        # remembered sole org would keep answering for up to the TTL after a
+        # second organization signs up, which is the leak MT-0d fails closed
+        # against. A remembered "" can only fail closed for longer.
+        self._no_sole_org_until = 0.0
 
     @property
     def _f(self) -> Fernet:
@@ -185,7 +206,9 @@ class ProviderKeyStore:
 
         return await asyncio.to_thread(_sync)
 
-    async def _resolve_org(self, organization_id: str | None) -> str:
+    async def _resolve_org(
+        self, organization_id: str | None, *, keep_none: bool = False,
+    ) -> str:
         """The organization a credential read/write belongs to. Fails CLOSED.
 
         MT-0d (``saas_multitenancy.md`` §6.3). ``provider_keys`` was
@@ -207,19 +230,46 @@ class ProviderKeyStore:
         """
         if organization_id:
             return str(organization_id)
+        if keep_none and time.monotonic() < self._no_sole_org_until:
+            return ""
         rows = await self._execute(
             "SELECT id FROM organization WHERE (SELECT count(*) FROM organization) = 1"
         )
-        return str(rows[0]["id"]) if rows else ""
+        if not rows:
+            # Task 4382: a model call with no bound tenant on a pooled box
+            # asks this each time. With *keep_none*, remember the "" (fail
+            # closed) for the TTL. A sole org is never remembered.
+            if keep_none:
+                self._no_sole_org_until = time.monotonic() + MISS_TTL_S
+            return ""
+        return str(rows[0]["id"])
 
-    async def get(self, provider: str, organization_id: str | None = None) -> str:
+    def _miss_cached(self, cache_key: tuple[str, str]) -> bool:
+        """Whether a miss of *cache_key* is remembered and has not ended."""
+        until = self._miss.get(cache_key)
+        if until is None:
+            return False
+        if time.monotonic() < until:
+            return True
+        self._miss.pop(cache_key, None)
+        return False
+
+    async def get(
+        self, provider: str, organization_id: str | None = None,
+        *, keep_miss: bool = False,
+    ) -> str:
         """Return the plain-text API key for a provider, or '' if not set.
 
         MT-0d: scoped to *organization_id*, or to the sole organization when it
         is omitted (see :meth:`_resolve_org` — that resolution fails closed once
         a second tenant exists).
+
+        Task 4382 (H-43b): with *keep_miss* (the model-call path,
+        :meth:`provider_key`), a miss (no row, or a row that does not decrypt)
+        is remembered for :data:`MISS_TTL_S` under ``(org, provider)``, so the
+        next miss reads no SQL. :meth:`put` and :meth:`delete` clear it.
         """
-        org = await self._resolve_org(organization_id)
+        org = await self._resolve_org(organization_id, keep_none=keep_miss)
         if not org:
             _log.warning("key_store.no_tenant_resolved", provider=provider)
             return ""
@@ -227,6 +277,8 @@ class ProviderKeyStore:
         cache_key = (org, provider)
         if cache_key in self._cache:
             return self._cache[cache_key]
+        if keep_miss and self._miss_cached(cache_key):
+            return ""
 
         rows = await self._execute(
             "SELECT encrypted FROM provider_keys "
@@ -235,6 +287,8 @@ class ProviderKeyStore:
             provider=provider,
         )
         if not rows:
+            if keep_miss:
+                self._miss[cache_key] = time.monotonic() + MISS_TTL_S
             return ""
 
         try:
@@ -243,6 +297,8 @@ class ProviderKeyStore:
             return plain
         except Exception:
             _log.warning("key_store.decrypt_failed", provider=provider)
+            if keep_miss:
+                self._miss[cache_key] = time.monotonic() + MISS_TTL_S
             return ""
 
     def encrypt(self, plain_text: str) -> str:
@@ -315,6 +371,7 @@ class ProviderKeyStore:
             service=svc,
         )
         self._cache[(org, provider)] = api_key
+        self._miss.pop((org, provider), None)
         _log.info("key_store.put", provider=provider,
                    credential_type=credential_type)
 
@@ -331,7 +388,32 @@ class ProviderKeyStore:
             provider=provider,
         )
         self._cache.pop((org, provider), None)
+        self._miss.pop((org, provider), None)
         _log.info("key_store.delete", provider=provider)
+
+    async def delete_custom_service(
+        self, service_id: str, *, organization_id: str,
+    ) -> None:
+        """Remove each ``custom:<service_id>:*`` key of ONE organization.
+
+        Bug 3766 (S1d). ``organization_id`` is required, and there is no
+        sole-organization fallback, so a call with no tenant removes nothing.
+        It decrypts no row.
+        """
+        if not organization_id:
+            raise ValueError("delete_custom_service requires an organization_id")
+        org = str(organization_id)
+        rows = await self._execute(
+            "DELETE FROM provider_keys "
+            " WHERE organization_id = :org_id AND starts_with(provider, :prefix) "
+            " RETURNING provider",
+            org_id=org,
+            prefix=f"custom:{service_id}:",
+        )
+        for row in rows:
+            self._cache.pop((org, row["provider"]), None)
+            self._miss.pop((org, row["provider"]), None)
+        _log.info("key_store.delete_custom_service", service=service_id, removed=len(rows))
 
     async def _decrypt_rows(self, org: str, rows: list[dict[str, Any]]) -> dict[str, str]:
         """Decrypt ``(provider, encrypted)`` rows, using and filling the cache.
@@ -352,6 +434,7 @@ class ProviderKeyStore:
                     base64.urlsafe_b64decode(row["encrypted"])
                 ).decode("utf-8")
                 self._cache[cache_key] = plain
+                self._miss.pop(cache_key, None)
                 result[provider] = plain
             except Exception:
                 _log.warning("key_store.decrypt_failed", provider=provider)
@@ -503,8 +586,16 @@ class ProviderKeyStore:
         connection. Every call sends the platform key, exactly as production
         did before task 625. The reason: old rows are copies of operator keys
         (migration 158 gave them to the org with slug ``default``, and the
-        first-boot seed copies the env). A stale row must not win for live
-        speech-to-text while no member can see or delete it.
+        first-boot seed copied the env until task 4382 removed it). A stale
+        row must not win for live speech-to-text while no member can see or
+        delete it.
+
+        With BYOK on, a miss is remembered for :data:`MISS_TTL_S` (task 4382),
+        so a call for a bound organization that brought no key opens no
+        connection. A call with no bound tenant still runs the sole-org query
+        each time while exactly one organization exists, because a sole org is
+        never remembered (:meth:`_resolve_org`). With two or more, the "no sole
+        org" answer is remembered for the same TTL.
 
         A stored value that fails layer A (``acb_common.env_guard``) is not
         sent, because a control character in a header is an injection. A store
@@ -518,7 +609,9 @@ class ProviderKeyStore:
         key = ""
         if byok_reads_store():
             try:
-                key = (await self.get(provider, organization_id=organization_id)).strip()
+                key = (await self.get(
+                    provider, organization_id=organization_id, keep_miss=True,
+                )).strip()
             except Exception as exc:  # the platform key still answers
                 _log.warning(
                     "key_store.provider_key_unavailable",

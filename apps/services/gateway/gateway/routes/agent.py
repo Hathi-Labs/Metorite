@@ -894,7 +894,7 @@ _AGENT_REGISTRY: list[dict] = [
             "create a lead, move a deal to another stage, log a note, call, "
             "meeting or task, and convert a lead into a deal — each write asks "
             "the acting user to approve it first and does nothing if nobody is "
-            "there to ask. It cannot delete a CRM record."
+            "there to ask."
         ),
         "tags": ["crm", "sales", "pipeline", "leads", "deals", "apps"],
         "status": "live",
@@ -1530,7 +1530,44 @@ async def _guard_run_thread(
     )
     if room is not None and not room.can_send:
         raise HTTPException(status_code=room.refusal_status, detail=room.denied("send messages"))
+    await _refuse_forward_thread(thread_id, org)
     await _prepare_if_new_thread(room, thread_id, org, user, agent_name)
+
+
+#: The answer of a web door to a thread that holds a forwarded WhatsApp turn
+#: (WS-WB WB-45, ``whatsapp_bots.md`` §14.3).
+FORWARD_THREAD_REFUSAL = (
+    "This chat holds a message that was forwarded on WhatsApp. "
+    "Start a new chat to go on in the web app."
+)
+
+
+async def _refuse_forward_thread(thread_id: str | None, organization_id: str | None) -> None:
+    """Refuse a web run in a thread that holds a forwarded WhatsApp turn.
+
+    WS-WB WB-45. Only for an org of ``WHATSAPP_FORWARD_GUARD_ORGS``. The web
+    chat sends each turn of the thread as a plain member turn, so a web run
+    would read the forward as the member's words, with writes on and in each
+    delegation head. The WhatsApp run frames the forward and marks it
+    (``handoff.FOREIGN_TURNS``). A web run does neither, so it does not
+    start. With the flag off, this reads no row and changes nothing. The
+    org is the session's (R5). A fault of the read refuses (fail closed).
+    Fence: ``tests/unit/test_wa_forward_path.py``.
+    """
+    if not thread_id or not organization_id:
+        return
+    from gateway.routes.whatsapp_channel import flags as _wa_flags
+
+    if not _wa_flags.forward_guard_on(organization_id):
+        return
+    from gateway.routes.whatsapp_channel.bot_run import thread_holds_forward
+
+    if await thread_holds_forward(str(organization_id), thread_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"error": "forwarded_thread", "message": FORWARD_THREAD_REFUSAL,
+                    "threadId": thread_id},
+        )
 
 
 def _room_agents(
@@ -3270,6 +3307,8 @@ async def run_agent_stream_endpoint(
     )
     if room is not None and not room.can_send:
         raise HTTPException(status_code=room.refusal_status, detail=room.denied("send messages"))
+    # WS-WB WB-45: no web run in a thread that holds a forwarded WhatsApp turn.
+    await _refuse_forward_thread(req.thread_id, _room_org)
 
     agent_name = _address_agent(req, room, _room_org)
     # Org access control, enforcement seam 2: the picker is filtered, but the

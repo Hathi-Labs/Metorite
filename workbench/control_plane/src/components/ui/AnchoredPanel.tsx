@@ -46,7 +46,7 @@
  * the wheel reads as a crash.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { PREVENT_OUTSIDE_CLICK } from "@/lib/outsideClick";
@@ -206,18 +206,71 @@ export function panelBox(
   };
 }
 
+/**
+ * How a panel that runs off the window gets back inside (task 4735).
+ *
+ * `pin` names the window edge the panel then hangs from, 8px clear.
+ * `maxWidth` is the panel's measured width, and never more than the window
+ * less 16px. So a caller's own max width still holds, and a long label in a
+ * `truncate` span gets cut while a `shrink-0` hint beside it stays.
+ */
+export interface PanelFit {
+  pin: "left" | "right";
+  maxWidth: number;
+}
+
+/** The gap between a pinned panel and the window edge, in px. */
+const EDGE = 8;
+
+/**
+ * Does the panel, as drawn, run off the window? Null when it is inside, so a
+ * panel that fits keeps the style it always had. Pure, so it is testable.
+ */
+export function panelFit(
+  measured: { left: number; right: number; width: number },
+  viewportWidth: number,
+): PanelFit | null {
+  if (measured.left >= 0 && measured.right <= viewportWidth) return null;
+  return {
+    pin: measured.right > viewportWidth ? "right" : "left",
+    maxWidth: Math.max(0, Math.min(measured.width, viewportWidth - 2 * EDGE)),
+  };
+}
+
 /** The portalled element's style. `start` hangs from the left edge. */
 export function panelStyle(
   box: PanelBox,
   align: "start" | "end",
   maxHeight: number,
+  fit: PanelFit | null = null,
 ): React.CSSProperties {
-  return {
-    ...(align === "end" ? { right: box.right } : { left: box.left }),
+  const vertical = {
     ...(box.bottom === null ? { top: box.top } : { bottom: box.bottom }),
-    minWidth: box.width,
     maxHeight: Math.min(maxHeight, box.height),
   };
+  if (fit) {
+    return {
+      ...(fit.pin === "right" ? { right: EDGE } : { left: EDGE }),
+      ...vertical,
+      // ⚠️ CSS lets `min-width` beat `max-width`. A trigger wider than the
+      // room would push the panel off the window again.
+      minWidth: Math.min(box.width, fit.maxWidth),
+      maxWidth: fit.maxWidth,
+    };
+  }
+  return {
+    ...(align === "end" ? { right: box.right } : { left: box.left }),
+    ...vertical,
+    minWidth: box.width,
+  };
+}
+
+/**
+ * What a fit was measured against. A new key means a new measure. The
+ * window's width is in it too, because `right` is measured from that edge.
+ */
+function fitKey(box: PanelBox): string {
+  return `${box.left}:${box.right}:${box.width}`;
 }
 
 export function AnchoredPanel({
@@ -232,6 +285,10 @@ export function AnchoredPanel({
   variant = "panel",
 }: AnchoredPanelProps) {
   const [box, setBox] = useState<PanelBox | null>(null);
+  const panel = useRef<HTMLDivElement | null>(null);
+  const [fit, setFit] = useState<{ key: string; fit: PanelFit } | null>(null);
+  // A fit holds only for the anchor box it was measured against.
+  const applied = box && fit && fit.key === fitKey(box) ? fit.fit : null;
 
   const place = useCallback(() => {
     if (!anchor) return;
@@ -261,13 +318,26 @@ export function AnchoredPanel({
     if (!open) setBox(null);
   }, [open]);
 
+  useLayoutEffect(() => {
+    // Task 4735: measure the panel as drawn, before paint. One that runs
+    // off the window hangs from that window edge, and no wider than the
+    // window. A fit stays while the anchor's left, right and width stay, so
+    // a scroll does not drop it. A new box drops it, and this measures the
+    // panel again as it hangs from the anchor.
+    const node = panel.current;
+    if (!box || !node || applied) return;
+    const next = panelFit(node.getBoundingClientRect(), window.innerWidth);
+    if (next) setFit({ key: fitKey(box), fit: next });
+  }, [box, applied]);
+
   if (!open || !box) return null;
 
   return createPortal(
     <div
       {...panelProps}
       {...(variant === "panel" ? { [PREVENT_OUTSIDE_CLICK]: "" } : {})}
-      style={panelStyle(box, align, maxHeight)}
+      ref={panel}
+      style={panelStyle(box, align, maxHeight, applied)}
       className={`fixed ${PANEL_LAYERS[layer]} ${PANEL_SURFACES[variant]} ${className}`}
     >
       {children}

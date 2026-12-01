@@ -9,7 +9,8 @@ statement. The real ``apply.py`` runs on it.
 
 This file proves:
 
-- the registry ships empty, and the contract types are frozen;
+- the registry ships ``ops_post_stock`` only (OPM-1c), and the contract types
+  are frozen;
 - each refusal of the proposal comes before ``apply_writes``: a non-list, a
   malformed item, an undeclared (object, op), 51 writes, an object that the
   package lacks;
@@ -90,14 +91,18 @@ class FakeStore:
         self.calls: list[tuple[Any, ...]] = []
         self.objects = objects
         self.viewers: list[Viewer] = []
+        #: OPM-1a. The ``logic_module`` of each ``apply_writes`` call.
+        self.modules: list[str | None] = []
 
     async def get_object_by_name(self, db: Any, name: str, *, package_id: str) -> Any:
         self.calls.append(("get_object", name, package_id))
         return SimpleNamespace(id=f"oid-{name}", name=name) if name in self.objects else None
 
     async def apply_writes(self, db: Any, actor: str, *, package_id: str, writes: list[Any],
-                           viewer: Viewer, via: Any = None) -> list[Any]:
+                           viewer: Viewer, via: Any = None,
+                           logic_module: str | None = None) -> list[Any]:
         self.calls.append(("apply_writes", len(writes), via))
+        self.modules.append(logic_module)
         self.viewers.append(viewer)
         return [SimpleNamespace(id=f"rid-{i}") if w.op != "delete" else True
                 for i, w in enumerate(writes)]
@@ -155,8 +160,20 @@ def _apply(proposed: Any, *, store: FakeStore | None = None, preview: bool = Fal
 
 
 def test_the_registry_ships_empty() -> None:
-    assert logic.MODULES == {}
+    """OPM-1c: the registry ships the one first-party module ``ops_post_stock``,
+    under the org lock and the flag ``OPS_APPS_ORGS``, and nothing else. The name
+    stays, so the fence of B4a stays where it was."""
+    assert set(logic.MODULES) == {"ops_post_stock"}
+    module = logic.MODULES["ops_post_stock"]
+    assert (module.lock, module.flag) == ("org", "OPS_APPS_ORGS")
     assert logic.LOGIC_CLASS == "B"
+
+
+def test_each_key_of_the_registry_is_the_name_of_its_module() -> None:
+    """OPM-1a. The store matches an object ``writer`` to ``module.name``, and a
+    ``logic:<name>`` action finds the module by its key. The two must agree."""
+    for key, module in logic.MODULES.items():
+        assert key == module.name, key
 
 
 def test_the_contract_types_are_frozen() -> None:
@@ -171,7 +188,10 @@ def test_the_contract_types_are_frozen() -> None:
 def test_the_module_package_touches_no_table_and_no_network() -> None:
     """The fence: the contract file imports no engine, no session, no SQL and
     no HTTP client. ``apply.py`` imports the exception base of the driver only."""
-    for path in (logic.__file__, logic_apply.__file__):
+    from gateway.studio.logic import ops_post_stock, stock_math
+
+    for path in (logic.__file__, logic_apply.__file__, ops_post_stock.__file__,
+                 stock_math.__file__):
         text = Path(path).read_text(encoding="utf-8")
         for word in ("create_async_engine", "tenant_session", "httpx", "requests", "import text",
                      "from sqlalchemy import", "psycopg", "redis"):
@@ -302,7 +322,7 @@ def test_the_module_gets_two_arguments_and_no_session() -> None:
     assert isinstance(got[0], EchoInput) and callable(got[1])
     assert not isinstance(got[1], FakeDb) and not hasattr(got[1], "execute")
     assert list(inspect.signature(logic.LogicModule).parameters) == [
-        "name", "input_model", "reads", "writes", "run", "title"]
+        "name", "input_model", "reads", "writes", "run", "title", "lock", "flag"]
 
 
 # ── the batch ──────────────────────────────────────────────────────────────

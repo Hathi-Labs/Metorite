@@ -320,6 +320,44 @@ async def _meeting_org(meeting_id: str) -> str | None:
     return str(rows[0].organization_id)
 
 
+async def job_meeting_org(meeting_id: str, job: str) -> str | None:
+    """The org that a background job of this meeting binds, or None (task 4778).
+
+    A spawned notes job (``run_transcription``, ``generate_notes``, the bot
+    poller) calls this at its entry, then ``bind_tenant`` the answer and
+    ``release_tenant`` in ``finally``, as ``routes/github/webhook.py`` does.
+    The org comes from ``_meeting_org`` and never from request input (R5).
+
+    Fail closed, and never raise. It answers None, and logs, when:
+
+    * the meeting does not resolve (no row, a non-UUID id, a definer that
+      cannot see, or the database is down). The job then writes nothing.
+    * a tenant is already bound and it is not the meeting's org. A job never
+      acts in one tenant on the meeting of another.
+    """
+    from acb_common.db import current_tenant
+
+    mid = _canonical_meeting_id(str(meeting_id or ""))
+    org: str | None = None
+    if mid is not None:
+        try:
+            org = await _meeting_org(mid)
+        except Exception as exc:  # the database is down: write nothing
+            _log.warning("notes.job_org_lookup_failed", job=job,
+                         error=str(exc)[:200])
+            org = None
+    if org is None:
+        _log.warning("notes.job_org_unresolved", job=job,
+                     meeting_id=str(meeting_id)[:64])
+        return None
+    ambient = current_tenant()
+    if ambient and str(ambient) != org:
+        _log.warning("notes.job_org_mismatch", job=job,
+                     meeting_id=str(meeting_id)[:64])
+        return None
+    return org
+
+
 @router.get("/meetings/{meeting_id}/live/wanted", response_model=LiveWanted)
 async def read_live_wanted(
     meeting_id: str,

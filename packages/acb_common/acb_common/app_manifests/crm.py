@@ -65,12 +65,26 @@ _CONNECTION = (
     "agent. The door stays off."
 )
 
-#: An export file is a download of the app. The door gives the records. The
-#: chat may export records as a file (DOC-6, owner 2026-11-28), and an outside
-#: agent may not.
-_EXPORT = (
-    "An export file is a download of the app. The door reads the records through "
-    "its own ops."
+#: P-3g (task 3957): the CSV file of a list is a download of the app's Export
+#: menu, the exempt kind ``download``. The chat makes the same records as a
+#: file with make_document (DOC-6), and the rows never pass through the model.
+#: An outside agent reads the records through the door's own ops.
+_CSV = (
+    "The CSV file of a list is a download of the app's Export menu. The chat "
+    "makes the same records as a file with make_document (format spreadsheet, "
+    "chat_parity.md DOC-6), so no row passes through the model."
+)
+
+#: P-3h (task 3958, owner answer e060acd8, 2026-12-01): the stage import reads
+#: Zoho with the global env credential of ``apps/services/ingestion/ingestion/sources/zoho/client.py``
+#: (``ZOHO_REFRESH_TOKEN``), not with the tenant's own token. Its
+#: ``?apply=true`` is an owner gate (``work_plan.md`` §6 (d)).
+_STAGE_IMPORT = (
+    "The Zoho stage import reads Zoho with the global env credential "
+    "(apps/services/ingestion/ingestion/sources/zoho/client.py, "
+    "ZOHO_REFRESH_TOKEN), not with the "
+    "tenant's own token, and its apply=true is an owner gate (work_plan.md "
+    "§6 (d)). Owner answer e060acd8 on task 3958."
 )
 
 #: DOC-6: the Excel file of a CRM query. No UI action sends it. The platform
@@ -106,6 +120,13 @@ _PACKAGE_FIELDS = (
     "(package_host.md §8.3). No chat tool reaches it yet. PKG-14b adds the "
     "tool with the record sheet, and moves this row."
 )
+
+#: WS-OPS OPM-1b: the dark catalog product, behind CRM_PRODUCTS_ORGS.
+_PRODUCTS = (
+    "WS-OPS OPM-1b: the dark catalog product (operations_apps.md §5.1), with "
+    "no UI. No chat tool reaches it yet. The slice that adds the UI adds the "
+    "tool, and moves this row."
+)
 CRM = App(
     id="crm",
     name="CRM",
@@ -124,9 +145,11 @@ CRM = App(
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/leads/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
               sandbox_write=True),
-        Route("DELETE", "/crm/leads/{record_id}", "", "C", planned="CRM-M2c", off_door=_DOOR_WRITE),
+        # P-3g (task 3957): the delete, on one card, on `_LISTED_WRITES`.
+        Route("DELETE", "/crm/leads/{record_id}", "crm_delete_record", "C",
+              off_door=_DOOR_WRITE),
         Route("POST", "/crm/leads", "create_lead", "B", off_door=_DOOR_WRITE, sandbox_write=True),
-        Route("GET", "/crm/export/leads.csv", "", "A", planned="CRM-M2l", off_door=_EXPORT),
+        Route("GET", "/crm/export/leads.csv", "", "X", reason=_CSV),
         Route("GET", "/crm/export/leads.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/deals", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
@@ -137,10 +160,12 @@ CRM = App(
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/deals/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
               sandbox_write=True),
-        Route("DELETE", "/crm/deals/{record_id}", "", "C", planned="CRM-M2c", off_door=_DOOR_WRITE),
+        # P-3g (task 3957): the delete, on one card, on `_LISTED_WRITES`.
+        Route("DELETE", "/crm/deals/{record_id}", "crm_delete_record", "C",
+              off_door=_DOOR_WRITE),
         Route("POST", "/crm/deals", "", "B", planned="CRM-M2c", off_door=_DOOR_WRITE,
               sandbox_write=True),
-        Route("GET", "/crm/export/deals.csv", "", "A", planned="CRM-M2l", off_door=_EXPORT),
+        Route("GET", "/crm/export/deals.csv", "", "X", reason=_CSV),
         Route("GET", "/crm/export/deals.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/contacts", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
@@ -152,11 +177,12 @@ CRM = App(
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/contacts/{record_id}", "crm_update_record", "B", off_door=_DOOR_WRITE,
               sandbox_write=True),
-        Route("DELETE", "/crm/contacts/{record_id}", "", "C",
-              planned="CRM-M2c", off_door=_DOOR_WRITE),
+        # P-3g (task 3957): the delete, on one card, on `_LISTED_WRITES`.
+        Route("DELETE", "/crm/contacts/{record_id}", "crm_delete_record", "C",
+              off_door=_DOOR_WRITE),
         Route("POST", "/crm/contacts", "", "B", planned="CRM-M2c", off_door=_DOOR_WRITE,
               sandbox_write=True),
-        Route("GET", "/crm/export/contacts.csv", "", "A", planned="CRM-M2l", off_door=_EXPORT),
+        Route("GET", "/crm/export/contacts.csv", "", "X", reason=_CSV),
         Route("GET", "/crm/export/contacts.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/organizations", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
@@ -168,11 +194,12 @@ CRM = App(
               off_door=_DOOR_WRITE, sandbox_write=True),
         Route("PATCH", "/crm/organizations/{record_id}", "crm_update_record", "B",
               off_door=_DOOR_WRITE, sandbox_write=True),
-        Route("DELETE", "/crm/organizations/{record_id}", "", "C",
-              planned="CRM-M2c", off_door=_DOOR_WRITE),
+        # P-3g (task 3957): the delete, on one card, on `_LISTED_WRITES`.
+        Route("DELETE", "/crm/organizations/{record_id}", "crm_delete_record", "C",
+              off_door=_DOOR_WRITE),
         Route("POST", "/crm/organizations", "", "B", planned="CRM-M2c", off_door=_DOOR_WRITE,
               sandbox_write=True),
-        Route("GET", "/crm/export/organizations.csv", "", "A", planned="CRM-M2l", off_door=_EXPORT),
+        Route("GET", "/crm/export/organizations.csv", "", "X", reason=_CSV),
         Route("GET", "/crm/export/organizations.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/export/all.zip", "", "X", reason=_DOWNLOAD),
         Route("GET", "/crm/export/workbook.xlsx", "", "X", reason=_SPREADSHEET),
@@ -189,6 +216,9 @@ CRM = App(
         Route("GET", "/crm/organizations/{record_id}/package-fields", "", "X", reason=_PACKAGE_FIELDS),
         Route("PUT", "/crm/organizations/{record_id}/package-fields/{install_id}/{field_key}", "",
               "X", reason=_PACKAGE_FIELDS),
+        # ── products.py (WS-OPS OPM-1b, dark behind CRM_PRODUCTS_ORGS) ──
+        Route("GET", "/crm/products", "", "X", reason=_PRODUCTS),
+        Route("POST", "/crm/products", "", "X", reason=_PRODUCTS),
         # ── owners ──
         Route("GET", "/crm/owners", "crm_list_owners", "A", off_door=_DOOR_READ, sandbox=True),
         # ── activities ──
@@ -281,10 +311,11 @@ CRM = App(
               off_door=_DOOR_READ, sandbox=True),
         Route("GET", "/crm/modules/{module}/records/{record_id}", "crm_get_module_record", "A",
               off_door=_DOOR_READ, sandbox=True),
-        Route("GET", "/crm/modules/{module}/records/{record_id}/timeline", "", "A",
-              planned="CRM-M2l", off_door=_DOOR_READ, sandbox=True),
-        Route("PATCH", "/crm/modules/{module}/records/{record_id}", "", "B",
-              planned="CRM-M2d", off_door=_DOOR_WRITE, sandbox_write=True),
+        # P-3g (task 3957): the timeline read, and the edit on one card.
+        Route("GET", "/crm/modules/{module}/records/{record_id}/timeline",
+              "crm_module_timeline", "A", off_door=_DOOR_READ, sandbox=True),
+        Route("PATCH", "/crm/modules/{module}/records/{record_id}",
+              "crm_update_module_record", "B", off_door=_DOOR_WRITE, sandbox_write=True),
         # ── aggregate ──
         Route("GET", "/crm/aggregate", "crm_aggregate", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/aggregate/stage-dwell", "crm_stage_dwell", "A", off_door=_DOOR_READ,
@@ -294,13 +325,17 @@ CRM = App(
         Route("POST", "/crm/analysis/rerun", "crm_rerun_analysis", "B", off_door=_AI_RUN),
         Route("GET", "/crm/analysis/status", "crm_analysis_status", "A", off_door=_DOOR_READ),
         # ── connection ──
-        Route("GET", "/crm/connection", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
+        # P-3h (task 3958): the chat reads the Zoho connection.
+        Route("GET", "/crm/connection", "crm_zoho_connection", "A", off_door=_DOOR_READ),
         Route("POST", "/crm/connection/zoho/start", "", "X", reason=_OAUTH),
         # ── oauth ──
         Route("GET", "/crm/oauth/zoho/callback", "", "X", reason=_OAUTH),
         # ── connection ──
-        Route("POST", "/crm/connection/disconnect", "", "C",
-              planned="CRM-M2k", off_door=_CONNECTION),
+        # P-3h (task 3958, owner answer e060acd8): no CRM tool. The org-admin
+        # tool disconnect_integration (PAR-6a, task 3109) disconnects the Zoho
+        # row, and the integrations route reuses this CRM disconnect.
+        Route("POST", "/crm/connection/disconnect", "disconnect_integration", "C",
+              off_door=_CONNECTION),
         # ── cutover ──
         Route("GET", "/crm/cutover/preview", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
         Route("POST", "/crm/cutover/start", "", "C", planned="CRM-M2k", off_door=_CONNECTION),
@@ -309,10 +344,12 @@ CRM = App(
         # ── deals ──
         Route("GET", "/crm/deals/{deal_id}/contacts", "crm_deal_contacts", "A",
               off_door=_DOOR_READ, sandbox=True),
-        Route("POST", "/crm/deals/{deal_id}/contacts", "", "B",
-              planned="CRM-M2d", off_door=_DOOR_WRITE, sandbox_write=True),
-        Route("DELETE", "/crm/deals/{deal_id}/contacts/{contact_id}", "", "B",
-              planned="CRM-M2d", off_door=_DOOR_WRITE),
+        # P-3g (task 3957): the add and the removal, each on one card. The
+        # DELETE is on `_LISTED_WRITES` (apps/AGENTS.md).
+        Route("POST", "/crm/deals/{deal_id}/contacts", "crm_add_deal_contact", "B",
+              off_door=_DOOR_WRITE, sandbox_write=True),
+        Route("DELETE", "/crm/deals/{deal_id}/contacts/{contact_id}",
+              "crm_remove_deal_contact", "B", off_door=_DOOR_WRITE),
         # ── digests ──
         # P-3f (task 3956): the chat reads the weekly digests.
         Route("GET", "/crm/digests", "crm_list_digests", "A", off_door=_DOOR_READ),
@@ -393,7 +430,7 @@ CRM = App(
         # ── reset ──
         Route("POST", "/crm/reset", "", "C", planned="CRM-M2k", off_door=_CONNECTION),
         # ── import ──
-        Route("POST", "/crm/import/zoho/stages", "", "B", planned="CRM-M2k", off_door=_CONNECTION),
+        Route("POST", "/crm/import/zoho/stages", "", "X", reason=_STAGE_IMPORT),
         # ── mapping ──
         # P-3 (task 3954): the chat reads the suggestions, and uses, undoes and
         # dismisses one on one card.
@@ -406,13 +443,16 @@ CRM = App(
         Route("POST", "/crm/mapping/suggestions/{slot}/dismiss", "crm_decide_suggestion", "B",
               off_door=_DECISION),
         # ── sync ──
-        Route("GET", "/crm/sync/status", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
+        # P-3h (task 3958): the chat reads the sync, starts a run on one card,
+        # and holds one module on one card. The PUT is on `_LISTED_WRITES`.
+        Route("GET", "/crm/sync/status", "crm_sync_status", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/sync/short-reads", "crm_list_modules", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/sync/mirror-age", "crm_list_module_records", "A",
               also=("crm_list_records", "crm_aggregate"), off_door=_DOOR_READ),
-        Route("GET", "/crm/sync/health", "", "A", planned="CRM-M2l", off_door=_DOOR_READ),
-        Route("POST", "/crm/sync/zoho", "", "C", planned="CRM-M2k", off_door=_CONNECTION),
-        Route("PUT", "/crm/sync/modules/{key}", "", "B", planned="CRM-M2k", off_door=_CONNECTION),
+        Route("GET", "/crm/sync/health", "crm_sync_health", "A", off_door=_DOOR_READ),
+        Route("POST", "/crm/sync/zoho", "crm_sync_now", "C", off_door=_CONNECTION),
+        Route("PUT", "/crm/sync/modules/{key}", "crm_set_module_sync", "B",
+              off_door=_CONNECTION),
         # ── terms ──
         Route("GET", "/crm/terms/resolve", "crm_aggregate", "A", off_door=_DOOR_READ),
         # ── verified questions (WS-SEM SEM-8) ──

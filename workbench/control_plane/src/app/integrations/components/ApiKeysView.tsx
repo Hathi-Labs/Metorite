@@ -9,6 +9,9 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { IntegrationStatus } from "@/app/api/integrations/status/route";
 import type { AgentEntry } from "@/app/api/agent/list/route";
 import GitHubAccountBadge from "@/components/GitHubAccountBadge";
+import GitHubRepoList from "@/components/GitHubRepoList";
+import type { GitHubAccount } from "@/lib/githubConnect";
+import { repoListReads } from "@/lib/githubRepos";
 import FilterPills from "@/components/FilterPills";
 import { Input } from "@/components/ui/Input";
 import { appConnection, orgKeyConfigured, rowsForTile, tileDrawn, type Connection } from "../lib/connections";
@@ -21,8 +24,9 @@ import { addApiLabel } from "../lib/apiConnect";
 import { SERVICE_PARAM } from "../lib/views";
 import { useSearchParams } from "next/navigation";
 import { ConnectApiModal } from "./ApiConnect";
+import ServiceLogo from "./ServiceLogo";
 import Modal from "@/components/ui/Modal";
-import { ONLY_A_MANAGER, autoPick, keysGate, writeFailureText, type KeysGate } from "../lib/honest";
+import { ONLY_A_MANAGER, autoPick, keyRowState, keysGate, needsNoKey, writeFailureText, type KeysGate } from "../lib/honest";
 
 /**
  * API-5: the cache key of the Zoho Books status. It sits under `integrations:`,
@@ -82,32 +86,6 @@ const CAT_COLORS: Record<string, string> = {
   custom:        "bg-secondary text-muted-foreground border-border",
 };
 
-const KNOWN_DOMAINS: Record<string, string> = {
-  "zoho-crm":        "zoho.com",
-  "apollo":          "apollo.io",
-  "google-maps":     "google.com",
-  "instantly":       "instantly.ai",
-  "gmail-oauth":     "mail.google.com",
-  "microsoft-oauth": "outlook.office.com",
-  "whatsapp":        "whatsapp.com",
-  "smtp":            "",
-  "github":          "github.com",
-  "serpapi":         "serpapi.com",
-  "apify":           "apify.com",
-  "anymailfinder":   "anymailfinder.com",
-  "google-sheets":   "sheets.google.com",
-};
-
-/** Direct logo URLs for services where domain-based favicon/clearbit heuristics fail.
- *  These are official or reliable CDN-hosted SVG/PNG logos. */
-const KNOWN_LOGOS: Record<string, string> = {
-  // Google services — the favicon for mail.google.com returns the generic Google "G",
-  // so we use Gmail's own static icon.
-  "gmail-oauth":   "https://ssl.gstatic.com/ui/v1/icons/mail/rfr/gmail.ico",
-  // Microsoft / Outlook
-  "microsoft-oauth": "https://outlook.live.com/favicon.ico",
-};
-
 const DISCOVER_SUGGESTIONS = [
   "Microsoft", "Google", "Atlassian",
   "Notion", "Slack", "HubSpot",
@@ -127,46 +105,21 @@ const CATEGORY_FALLBACK: Record<string, { icon: string; color: string }> = {
   storage:       { icon: "HardDrive",     color: "text-sky-400" },
 };
 
-function logoUrls(domain: string): string[] {
-  if (!domain) return [];
-  return [
-    `https://www.google.com/s2/favicons?domain=${domain}&sz=128`,
-    `https://logo.clearbit.com/${domain}`,
-    `https://icons.duckduckgo.com/ip3/${domain}.ico`,
-  ];
-}
-
-function ServiceLogo({
+/** The one `ServiceLogo`, with the fallback icon of the category. */
+function CategoryLogo({
   service, label, domain, category, size = "md",
 }: {
   service?: string; label: string; domain?: string; category: string; size?: "sm" | "md" | "lg";
 }) {
-  // 1) Direct known logo (bypasses domain heuristics for Gmail, Outlook, etc.)
-  const knownLogo = service ? KNOWN_LOGOS[service] : undefined;
-  // 2) Domain-based fallbacks (Google favicons → Clearbit → DuckDuckGo)
-  const resolvedDomain = KNOWN_DOMAINS[service ?? ""] ?? domain ?? "";
-  const domainUrls = logoUrls(resolvedDomain);
-  // Combine: try the known logo first, then domain-based fallbacks
-  const urls = knownLogo ? [knownLogo, ...domainUrls] : domainUrls;
-
-  const [urlIdx, setUrlIdx] = useState(0);
-  const px = size === "sm" ? 24 : size === "lg" ? 40 : 32;
-  const currentUrl = urls[urlIdx];
-
-  if (currentUrl) {
-    return (
-      // eslint-disable-next-line @next/next/no-img-element
-      <img src={currentUrl} alt={label} onError={() => setUrlIdx((i) => i + 1)}
-        width={px} height={px} className="object-contain rounded shrink-0" />
-    );
-  }
   const fb = CATEGORY_FALLBACK[category];
-  const fbName = fb?.icon ?? "Puzzle";
-  const fbColor = fb?.color ?? "text-muted-foreground";
-  return <Icon name={fbName} size={px} className={`${fbColor} shrink-0`} />;
+  return (
+    <ServiceLogo service={service} label={label} domain={domain} size={size}
+      fallbackIcon={fb?.icon ?? "Puzzle"} fallbackClass={fb?.color ?? "text-muted-foreground"} />
+  );
 }
 
-function ApiTile({ api, selected, showStatus, onClick }: { api: ApiEntry; selected: boolean; showStatus: boolean; onClick: () => void }) {
+export function ApiTile({ api, selected, showStatus, onClick }: { api: ApiEntry; selected: boolean; showStatus: boolean; onClick: () => void }) {
+  const state = keyRowState(api);
   return (
     <button onClick={onClick}
       className={`text-left w-full p-4 rounded-xl border transition-all ${
@@ -175,14 +128,14 @@ function ApiTile({ api, selected, showStatus, onClick }: { api: ApiEntry; select
           : "border-border bg-card hover:border-primary/40 hover:bg-secondary/30"
       }`}>
       <div className="flex items-start justify-between mb-3">
-        <ServiceLogo service={api.service} label={api.label} domain={api.domain} category={api.category} />
-        {showStatus ? <span className={`w-2 h-2 mt-1 rounded-full shrink-0 ${api.configured ? "bg-success" : "bg-muted"}`} /> : null}
+        <CategoryLogo service={api.service} label={api.label} domain={api.domain} category={api.category} />
+        {showStatus ? <span className={`w-2 h-2 mt-1 rounded-full shrink-0 ${state.connected ? "bg-success" : "bg-muted"}`} /> : null}
       </div>
       <div className="font-medium text-sm text-foreground leading-tight break-words">{api.label}</div>
       <div className="text-[10px] text-muted-foreground mt-0.5 capitalize">{api.category}</div>
       {showStatus ? (
-        <div className={`mt-2 text-[10px] font-medium ${api.configured ? "text-success" : "text-muted-foreground"}`}>
-          {api.configured ? "● Connected" : "○ Not set up"}
+        <div className={`mt-2 text-[10px] font-medium ${state.connected ? "text-success" : "text-muted-foreground"}`}>
+          {state.connected ? "●" : "○"} {state.tile}
         </div>
       ) : null}
     </button>
@@ -384,6 +337,11 @@ export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
   const [mode, setMode]         = useState<"info" | "edit">(api.configured ? "info" : "edit");
   const [testing, setTesting]   = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; detail: string } | null>(null);
+  // SF-7a: a change of the GitHub connection reads the repositories again.
+  const [repoRead, setRepoRead] = useState(0);
+  // SF-7a repair 1: the card's account read. The repo list reads only when it
+  // says that the App is there, so a dark org sends no list read.
+  const [githubAccount, setGithubAccount] = useState<GitHubAccount | null>(null);
 
   useEffect(() => { setMode(api.configured ? "info" : "edit"); setTestResult(null); }, [api.service, api.configured]);
 
@@ -406,16 +364,16 @@ export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
     <div className="flex flex-col h-full">
       <div className="flex items-start justify-between p-5 border-b border-border shrink-0">
         <div className="flex items-start gap-3">
-          <ServiceLogo service={api.service} label={api.label} domain={api.domain} category={api.category} size="lg" />
+          <CategoryLogo service={api.service} label={api.label} domain={api.domain} category={api.category} size="lg" />
           <div>
             <div className="font-semibold text-foreground">{api.label}</div>
             <div className="text-xs text-muted-foreground capitalize mt-0.5">{api.category}</div>
             <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
               {gate.showStatus ? (
                 <>
-                  <span className={`w-1.5 h-1.5 rounded-full ${api.configured ? "bg-success" : "bg-muted"}`} />
-                  <span className={`text-xs ${api.configured ? "text-success" : "text-muted-foreground"}`}>
-                    {api.configured ? "Connected" : "Not configured"}
+                  <span className={`w-1.5 h-1.5 rounded-full ${keyRowState(api).connected ? "bg-success" : "bg-muted"}`} />
+                  <span className={`text-xs ${keyRowState(api).connected ? "text-success" : "text-muted-foreground"}`}>
+                    {keyRowState(api).panel}
                   </span>
                 </>
               ) : null}
@@ -473,7 +431,18 @@ export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
             {ONLY_A_MANAGER}
           </p>
         ) : api.service === "github" ? (
-          <GitHubAccountBadge integration={api} onRefresh={onRefresh} />
+          <>
+            <GitHubAccountBadge
+              integration={api}
+              onAccount={setGithubAccount}
+              onRefresh={() => {
+                // A disconnect changes the repositories, so they read again.
+                setRepoRead((n) => n + 1);
+                onRefresh();
+              }}
+            />
+            {repoListReads(githubAccount) ? <GitHubRepoList key={repoRead} /> : null}
+          </>
         ) : api.service === ZOHO_SERVICE ? (
           // Zoho connects inside the CRM app (D96). No customer OAuth app.
           <ZohoInCrm connected={api.configured} connection={api.appConnection ?? null} />
@@ -686,7 +655,7 @@ function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSaved: () 
                     <button key={r.service_id} onClick={() => toggle(r.service_id)}
                       className={`text-left p-3 rounded-xl border transition-all ${isSel ? "border-primary bg-primary/5 ring-1 ring-primary/20" : "border-border hover:border-primary/40 hover:bg-secondary/30"}`}>
                       <div className="flex items-start gap-2.5">
-                        <ServiceLogo service={r.service_id} label={r.label} domain={r.domain} category={r.category} size="sm" />
+                        <CategoryLogo service={r.service_id} label={r.label} domain={r.domain} category={r.category} size="sm" />
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="font-medium text-sm text-foreground">{r.label}</span>
@@ -735,7 +704,7 @@ function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSaved: () 
                 </div>
               )}
               <div className="flex items-start gap-3">
-                <ServiceLogo service={current.service_id} label={current.label} domain={current.domain} category={current.category} size="lg" />
+                <CategoryLogo service={current.service_id} label={current.label} domain={current.domain} category={current.category} size="lg" />
                 <div className="flex-1 min-w-0">
                   <div className="font-semibold text-foreground">{current.label}</div>
                   <div className="text-xs text-muted-foreground capitalize">{current.category}</div>
@@ -863,7 +832,7 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
           const rows = rowsForTile(orgRows, unavailable, a.service);
           return {
             ...base,
-            configured: orgKeyConfigured(rows, a.service, a.configured),
+            configured: needsNoKey(a) ? a.configured : orgKeyConfigured(rows, a.service, a.configured),
             appConnection: appConnection(rows, a.service),
           };
         }).filter((a) => tileDrawn(a.service, a.configured)),
@@ -900,7 +869,7 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
   });
 
   const selectedApi = selected ? (apis.find((a) => a.service === selected) ?? null) : null;
-  const connectedCount = apis.filter((a) => a.configured).length;
+  const connectedCount = apis.filter((a) => keyRowState(a).connected).length;
   const catCounts: Record<string, number> = { all: apis.length };
   for (const a of apis) catCounts[a.category] = (catCounts[a.category] ?? 0) + 1;
 

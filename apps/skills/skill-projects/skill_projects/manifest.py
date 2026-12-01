@@ -285,6 +285,12 @@ MANIFEST: tuple[Route, ...] = (
     Route("PATCH", "/projects/comments/{activity_id}", "edit_comment", "B"),
     Route("DELETE", "/projects/comments/{activity_id}", "delete_comment", "C"),
     Route("POST", "/projects/activities/{activity_id}/revert", "revert_activity", "C"),
+    # ── github_repo.py (WS-SF SF-7a, task 4380) ──────────────────────────
+    # One tool sets or clears the repository of a project. It reads the link
+    # before its card. Dark behind GITHUB_APP_ENABLED and GITHUB_APP_ORGS.
+    Route("GET", "/projects/nodes/{project_id}/github-repo", "set_project_github_repo", "B"),
+    Route("PUT", "/projects/nodes/{project_id}/github-repo", "set_project_github_repo", "B"),
+    Route("DELETE", "/projects/nodes/{project_id}/github-repo", "set_project_github_repo", "B"),
     # ── admin.py — statuses, status sets, types ──────────────────────────
     Route("GET", "/projects/nodes/{project_id}/statuses", "vocabulary", "A"),
     Route("POST", "/projects/nodes/{project_id}/statuses", "create_status", "B"),
@@ -961,6 +967,8 @@ COMPOSITE: dict[str, frozenset[str]] = {
     # id. Each also reads the project (project_summary's route).
     "save_as_template": frozenset({"list_templates", "project_summary"}),
     "create_project_from_template": frozenset({"list_templates", "project_summary"}),
+    # SF-7a: before the card, the tool reads the project, to name it.
+    "set_project_github_repo": frozenset({"project_summary"}),
     # SW-43c: before the card, the tool reads the task, the runs of the task
     # and the one run, to name the question and the answer.
     "change_agent_answer": frozenset({"task_detail", "agent_runs"}),
@@ -1048,6 +1056,9 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "limit": "needs_attention",
     },
     # ── tasks ────────────────────────────────────────────────────────────
+    ("PUT", "/projects/nodes/{project_id}/github-repo"): {
+        "full_name": "set_project_github_repo.repository",
+    },
     ("GET", "/projects/tasks"): {
         "project_id": "list_tasks.project_id",
         "include_subtree": "list_tasks.include_subtree",
@@ -1774,7 +1785,15 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     ("POST", "/projects/decisions/{decision_id}/answer"): {
         "reason": "The chat answer carries no reason. The card shows the option only."
     },
+    ("PUT", "/projects/nodes/{project_id}/github-repo"): {
+        "repo_id": "The picker of the screen sends the id. The chat sends full_name.",
+    },
     ("GET", "/projects/tasks"): {
+        "from_issues": (
+            "The Issues filter of the project list and board (SF-7a, task 4380). "
+            "It is page state of that view. The chat reads the same tasks with "
+            "list_tasks, with no filter for the repository."
+        ),
         "assigned": _AUDIT_FILTER_REASON,
         "created_after": _AUDIT_FILTER_REASON,
         "has_parent": _AUDIT_FILTER_REASON,
@@ -2227,6 +2246,11 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
 UI_ACTIONS: dict[str, str] = {
     # ── projectsApi: the tree and the roll-ups ───────────────────────────
     "projectsApi.tree": "projects_tree",
+    # SF-7a (task 4380): the GitHub repository dialog. One tool reads the link,
+    # sets it and clears it.
+    "projectsApi.githubRepo": "set_project_github_repo",
+    "projectsApi.linkGithubRepo": "set_project_github_repo",
+    "projectsApi.unlinkGithubRepo": "set_project_github_repo",
     "projectsApi.summary": "project_summary",
     "projectsApi.node": "project_summary",
     "projectsApi.portfolio": "project_summary",

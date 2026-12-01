@@ -274,25 +274,20 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.chat_tools_warm_skipped", error=str(exc)[:200])
 
-    # Seed the encrypted store from the env on first boot, and load the
-    # built-in integration credentials.
+    # Load the built-in integration credentials.
     #
-    # H4: lifespan startup — there is no request, no session and no bound
-    # tenant. D58.2 (task 625): NO provider key goes into a process global
-    # here. Each direct model call takes its own organization's key per call
-    # (`acb_llm.client.call_credentials`). `configure_integrations` still
-    # writes `os.environ` for integration credentials; that is task 3176
-    # (IN-3), not this site. MT-1j slice 5 records this site rather than
-    # threading a guessed tenant through it (`saas_multitenancy.md` §11).
+    # Lifespan startup: there is no request, no session and no bound tenant.
+    # D58.2 (task 625): NO provider key goes into a process global here. Each
+    # direct model call takes its own organization's key per call
+    # (`acb_llm.client.call_credentials`). Task 4382 (H-43b) removed the
+    # first-boot seed that copied the env provider keys into the store of the
+    # sole organization: a platform key lives in the env only, so a rotated
+    # key reaches every call, and no organization looks as if it brought a
+    # key it did not. `configure_integrations` still writes `os.environ` for
+    # integration credentials. That is task 3176 (IN-3), not this site.
     try:
-        from acb_llm.key_store import PROVIDER_ENV_VARS, get_key_store
+        from acb_llm.key_store import get_key_store
         store = get_key_store()
-        existing = await store.get_all()
-        if not existing:
-            for provider, env_var in PROVIDER_ENV_VARS.items():
-                val = os.environ.get(env_var, "")
-                if val and val.strip():
-                    await store.put(provider, val.strip())
         await store.configure_integrations()
         _log.info("gateway.keys_loaded_from_store")
     except Exception as exc:
@@ -633,6 +628,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.graph_connection_jobs_skipped", error=type(exc).__name__)
     try:
+        # The profile of a connection (WS-SEM SEM-13e-3,
+        # gateway/connections/profile_job.py) registers its detached kind and
+        # its weekly seed hook at import. Dark: each start needs
+        # CONNECTION_MODEL_ORGS. Its own try, as above.
+        from gateway.connections import profile_job as _profile_job  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.profile_jobs_skipped", error=type(exc).__name__)
+    try:
         # The failure sync kind, its seed hook and its prune hook register at
         # import (WS-TOF TOF-2e, gateway/failures/sync.py). Dark: each needs
         # TOOL_FAILURE_TASKS and the three ids. Its own try, for the reason above.
@@ -948,6 +951,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             stop_runs as stop_whatsapp_bot_runs,
         )
         await stop_whatsapp_bot_runs()
+    except Exception:
+        pass
+
+    # WS-WB WB-1c: wait for each org send write that outlived a cancel of its
+    # caller. Meta already has those messages. Bounded to 2 s with the grace
+    # for each cancel, and a write that does not end logs `record_failed`
+    # (whatsapp_bots.md §14.3 WB-1c). The restart gap counts the 2 s
+    # (test_gateway_drain.py).
+    try:
+        from gateway.routes.whatsapp.org_send import drain_pending_writes
+        await drain_pending_writes()
     except Exception:
         pass
 
