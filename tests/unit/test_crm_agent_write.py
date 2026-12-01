@@ -66,6 +66,8 @@ from tests.unit._crm_record_fakes import NOT_MINE as NOT_RECORD
 from tests.unit._crm_record_fakes import record_answer
 from tests.unit._crm_rules_views_fakes import NOT_MINE, rules_views_answer, said
 from tests.unit._crm_studio_fakes import NOT_STUDIO, studio_answer
+from tests.unit._crm_sync_fakes import NOT_MINE as NOT_SYNC
+from tests.unit._crm_sync_fakes import sync_answer
 
 #: WS-24c slice 2: an empty internal token sends no ``Authorization`` header.
 #: These tests set one, and check the exact bearer.
@@ -194,6 +196,10 @@ def _setup(call: dict) -> Any:
     record = record_answer(call)
     if record is not NOT_RECORD:
         return record
+    # P-3h (task 3958): the Zoho connection and the mirror sync.
+    synced = sync_answer(call)
+    if synced is not NOT_SYNC:
+        return synced
     if path.startswith(("/crm/statuses/", "/crm/lost-reasons")) and method in ("POST", "PATCH"):
         # CRM-M2e (task 3951): the set-up writes answer the row they wrote.
         made = path.rsplit("/", 1)[-1] if method == "PATCH" else str(uuid4())
@@ -537,6 +543,14 @@ _CARD_MUST_NAME["crm_delete_record"] = "«Acme pumps AMC»"         # the deal t
 _CARD_MUST_NAME["crm_update_module_record"] = "«South» → «North»"
 _CARD_MUST_NAME["crm_add_deal_contact"] = "«Asha Iyer»"           # the contact who joins
 _CARD_MUST_NAME["crm_remove_deal_contact"] = "«Ravi K»"           # the contact who goes
+
+
+# P-3h (task 3958): Sync now and the hold of one module. Each reads the health first.
+_WRITE_TOOLS += ["crm_sync_now", "crm_set_module_sync"]
+_CALLS["crm_sync_now"] = lambda: _M.crm_sync_now()
+_CALLS["crm_set_module_sync"] = lambda: _M.crm_set_module_sync("Invoices", True)
+_CARD_MUST_NAME["crm_sync_now"] = "1200 of 5000 used in the last 24 hours"  # the credits
+_CARD_MUST_NAME["crm_set_module_sync"] = "the module «Invoices»"   # the module that changes
 
 
 def test_the_call_table_covers_every_write_tool() -> None:
