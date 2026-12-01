@@ -1018,7 +1018,7 @@ async def check_known_bug(task_id: str) -> str:
         card["duplicate of"] = f"#{other.get('task_number')} {data(other.get('title'))}"
         card["if you approve"] = (
             "mark this item a duplicate of the known bug, archive it, and attach it "
-            "as a report. an undo puts it back in the queue"
+            "as a report. An undo puts it back in the queue"
         )
         title = "Attach this report to the known bug?"
         path = f"/projects/intake/{tid}/duplicate"
