@@ -57,7 +57,7 @@ vi.mock("react", () => {
 const runHook = useAgentMachines;
 
 /** Mounts the hook. `step` renders until it is stable and moves the clock. */
-function mount() {
+function mount(limitsOn = false) {
   let enabled = true;
   let read: MachinesRead = { kind: "loading" };
   const render = () => {
@@ -65,7 +65,7 @@ function mount() {
       hooks.at = 0;
       hooks.dirty = false;
       hooks.effects = [];
-      read = runHook(enabled).read;
+      read = runHook(enabled, limitsOn).read;
       if (!hooks.dirty) hooks.effects.forEach((effect) => effect());
     } while (hooks.dirty);
   };
@@ -124,6 +124,24 @@ describe("the requests of the machine read (LIMIT-1c)", () => {
     const hook = mount();
     await hook.step(3 * MACHINES_REREAD_MS + SLACK_MS);
     expect(fetcher).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    ["a failed first read", fail],
+    ["a good first read with no machine row", ok([])],
+  ])("reads again on the map sign after %s", async (_name, first) => {
+    fetcher.mockImplementationOnce(first).mockImplementation(ok([row({ limits: [LIMIT] })]));
+    const hook = mount(true);
+    await hook.step(MACHINES_REREAD_MS + SLACK_MS);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(hook.read().kind).toBe("ready");
+  });
+
+  it("never repeats a 404, also with the map sign", async () => {
+    fetcher.mockImplementation(() => Promise.resolve(new Response("", { status: 404 })));
+    const hook = mount(true);
+    await hook.step(5 * MACHINES_REREAD_MS);
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   it("keeps trying after a failed reread, and shows no old limit", async () => {

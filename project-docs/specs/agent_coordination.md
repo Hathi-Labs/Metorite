@@ -1613,7 +1613,7 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 - `MachineLimit.tsx` draws the badge for the panel and for both maps. On a node card the words wrap, so the reset time is never cut.
 - The chip also shows in the outline, the phone cards, the details, the node sheet and the run panel. A card with the chip shows no role chip, so its foot fits.
 - A machine node takes the limits of the records that match a session on its own host (`sessionsOfMachine`). With "Group by machine" on the whole map, a lane on another host hangs under its orchestrator. The limit of that host then shows in the Machines panel and on the paused lane only.
-- The machine read repeats each 60 seconds while the tab shows, only after a read with a `limits` key on a row. A failed read drops each limit.
+- The machine read repeats each 60 seconds while the tab shows. It repeats only after a read with a `limits` key on a row, or while a map answer holds the `paused_limit` key. A failed read drops each limit.
 - The SW-103 map reads the machines only when a session has the `paused_limit` key. With the flag off, the page sends no extra request.
 - **Accepted.** Two members with one host label share one node of the SW-103 map, and its badge can name both accounts.
 - The summary, tree and session reads of the map send `paused_limit` (the LIMIT-1b fix of 2026-12-01), so the lens map shows the chip too.

@@ -9,10 +9,13 @@
  * is "error", and the map shows its calm failure line.
  *
  * LIMIT-1c (task 4704): the read repeats while the tab shows, so a limit badge
- * appears and clears with no reload. It repeats only while a row has the
- * `limits` key. The server leaves that key out while `AGENT_LIMIT_ALERTS_ORGS`
- * is off, so a dark organization gets no extra request. A disabled read keeps
- * no record, so no old limit comes back.
+ * appears and clears with no reload. It repeats only on a sign that the server
+ * speaks of limits: a row with the `limits` key, or a map answer with the
+ * `paused_limit` key (`limitsOn`). The map sign covers a first read that failed
+ * and an organization whose first box did not report yet. The server leaves
+ * both keys out while `AGENT_LIMIT_ALERTS_ORGS` is off, so a dark organization
+ * gets no extra request. A disabled read keeps no record, so no old limit comes
+ * back.
  */
 import { useCallback, useEffect, useState } from "react";
 
@@ -61,10 +64,10 @@ export async function readAgentMachines(fetcher: typeof fetch = fetch): Promise<
 
 /**
  * The machine read, and `reload` to read it again. Off by default with
- * `enabled` false. While `readsAgain` holds, it reads again each
- * `MACHINES_REREAD_MS`.
+ * `enabled` false. While `limitsOn` or `readsAgain` holds, it reads again each
+ * `MACHINES_REREAD_MS`. A 404 ("off") never repeats.
  */
-export function useAgentMachines(enabled = true): { read: MachinesRead; reload: () => void } {
+export function useAgentMachines(enabled = true, limitsOn = false): { read: MachinesRead; reload: () => void } {
   const [read, setRead] = useState<MachinesRead>({ kind: "loading" });
   const [tick, setTick] = useState(0);
   // A disabled read drops its answer at once. The next enable starts from "loading".
@@ -80,7 +83,7 @@ export function useAgentMachines(enabled = true): { read: MachinesRead; reload: 
     };
   }, [enabled, tick]);
   const reload = useCallback(() => setTick((n) => n + 1), []);
-  const repeats = enabled && readsAgain(read);
+  const repeats = enabled && read.kind !== "off" && (limitsOn || readsAgain(read));
   useEffect(() => {
     if (!repeats) return undefined;
     const timer = window.setInterval(() => {

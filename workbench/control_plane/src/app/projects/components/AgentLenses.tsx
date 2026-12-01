@@ -339,11 +339,13 @@ export function AgentLenses({
    */
   const [byMachine, setByMachine] = useState(false);
   /** MCAP-3: the Machines panel, and the machine that its row picked. A 404 of the read hides every part of it. */
-  const ownMachines = useAgentMachines(machinesRead === undefined);
+  const map = read.kind === "ready" ? read.map : null;
+  /** LIMIT-1c: a session with the `paused_limit` key says that the limit flag is on. */
+  const limitsOn = map?.sessions.some((s) => "paused_limit" in s) ?? false;
+  const ownMachines = useAgentMachines(machinesRead === undefined, limitsOn);
   const machines = machinesRead ? { read: machinesRead, reload: ownMachines.reload } : ownMachines;
   const [machinesOpen, setMachinesOpen] = useState(false);
   const [machineId, setMachineId] = useState<string | null>(null);
-  const map = read.kind === "ready" ? read.map : null;
   const questions = useQuestionTexts(map, projectId);
   const signedIn = useAccess().access.email;
   const me = viewerEmail ?? signedIn;

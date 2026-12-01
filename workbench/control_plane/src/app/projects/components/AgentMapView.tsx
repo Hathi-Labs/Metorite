@@ -804,7 +804,7 @@ export function AgentMapView({
   // LIMIT-1c: only a machine node shows a limit, so the record reads only while
   // the canvas groups by machine. With the flag off, no session has the key.
   const limitsOn = map?.sessions.some((s) => "paused_limit" in s) ?? false;
-  const own = useAgentMachines(machinesRead === undefined && byMachine && !phone && limitsOn);
+  const own = useAgentMachines(machinesRead === undefined && byMachine && !phone && limitsOn, limitsOn);
   const machines = machinesRead ?? own.read;
   const records = machines.kind === "ready" ? machines.data.machines : null;
   const limitsOf = useMemo<LimitsOf | undefined>(
