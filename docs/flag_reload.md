@@ -80,6 +80,18 @@ each call. For a listed org it also answers `detail=summary` and `session=`
 (`agent_coordination.md` §3.12.9). A reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`), after the owner preview.
 
+`AGENT_LIMIT_ALERTS_ORGS` turns on the Claude limit of a machine for each org
+(`agent_coordination.md` §3.12.20, LIMIT-1b). For a listed org, the machine
+record keeps the `limits` of a report, and `GET /agent-machines` returns them.
+A run that matches a limit reads `paused_limit`, and the sweep of SW-10a sends
+it no `agent_quiet` nudge. Each incident sends one bell.
+
+`*` lists every org, and the default is empty. Empty means each write sets the
+three limit columns to NULL, and each field is absent or null. The route still
+needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
+`acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads it. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_QUESTIONS_ORGS` changes who may answer an agent's question
 (`external_agent_access.md` §12.8). A reload changes how the flip applies, and
 it does not change who may flip it. The flip stays OWNER-GATE
@@ -955,6 +967,13 @@ Its one reader is
 `gateway.routes.projects.flags.similar_tasks_allowed`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`SPECIALISTS_RETIRED_ORGS` makes the chat of each listed org run with no
+Email or Projects specialist in a pack-turn run (`one_assistant_context.md`
+§10.7, RSA-2). `*` lists every org, and the default is empty. Its one reader
+is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
+asks it at the start of each run, so a reload applies to the next run. Any
+value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
+
 `STUDIO_APP_SKILLS_ORGS` opens the skill of a live Studio app in the chat of
 the member who owns the app (`ai_studio_rows/F10.md`, F10b-1). A turn that
 names the app loads the pack of its skill and the record tools that it needs.
@@ -1004,6 +1023,15 @@ An `org` need fails in an org with no approved org install. It fails in a privat
 Since I9b-1, a need that names `scopes` also fails closed when the connected row holds fewer scopes, or none. The GitHub App row writes empty scopes, and Zoho records the requested set. An unapproved `org` need always reads "an admin must approve this app", whatever the rows say.
 
 Before a flip, count five things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows. Count the connected rows of each provider whose `scopes` is empty. Count the versions whose `connections` name `scopes`, with the scope names of each.
+
+`STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
+(`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
+action makes a PDF of one record and puts it in a `file` field of that record.
+`*` lists every org, and the default is empty. Empty means each render gets
+`source_not_open`, and the catalog lists no render row. Its one reader is
+`gateway.routes.studio.flags.documents_allowed`, and each request asks it. The
+door also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_DOOR_OPS_ORGS` opens the door op of the Studio action door
 (`ai_studio.md` §14 B2b-2). For each listed org, a class A `<app>.<op>`
