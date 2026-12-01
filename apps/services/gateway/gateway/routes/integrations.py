@@ -1595,14 +1595,23 @@ _BARE_HOST_RE = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*")
 
 
 def _is_https_url(value: str) -> bool:
-    """True for an ``https://`` URL with a host, no space and no backslash."""
+    """True for an ``https://`` URL with a host, no space and no backslash.
+
+    The host part is ASCII, with no ``@`` and no ``%``. User information such as
+    ``https://good.com@evil.com/`` hides the real host, and so do an encoded
+    character and a letter that looks like another letter.
+    """
     if "\\" in value or any(ch.isspace() or not ch.isprintable() for ch in value):
         return False
     try:
         parts = urlsplit(value)
-        return parts.scheme == "https" and bool(parts.hostname)
+        host = parts.hostname
     except ValueError:
         return False
+    netloc = parts.netloc
+    if "@" in netloc or "%" in netloc or not netloc.isascii():
+        return False
+    return parts.scheme == "https" and bool(host)
 
 
 def _is_bare_host(value: str) -> bool:
