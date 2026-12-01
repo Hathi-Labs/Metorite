@@ -25,6 +25,7 @@ import asyncio
 import contextlib
 import re
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -36,6 +37,7 @@ pytest.importorskip("sqlalchemy")
 from acb_auth import UserContext, UserRole, build_access
 from acb_common import get_settings
 from fastapi import HTTPException
+from gateway.package_host import resolve
 from gateway.package_host.viewer import InstalledApp
 from gateway.routes.studio import files
 from gateway.studio import files_store, reach
@@ -80,16 +82,23 @@ def _record(data: dict[str, Any] | None = None) -> Record:
                   created_at=None, updated_at=None)  # type: ignore[arg-type]
 
 
-def _file(mime: str = "application/pdf", name: str = "Invoice 1.pdf") -> files_store.RecordFile:
+#: D13c round 2. The publish of the live version, and a file made after it.
+PUBLISHED = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+
+
+def _file(mime: str = "application/pdf", name: str = "Invoice 1.pdf",
+          made: datetime = PUBLISHED + timedelta(minutes=5)) -> files_store.RecordFile:
     return files_store.RecordFile(id=FID, name=name, mime=mime, size_bytes=3,
-                                  content=b"abc", created_at=None)  # type: ignore[arg-type]
+                                  content=b"abc", created_at=made)
 
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """Studio on. Each store call is a stand-in that records its name."""
     w = SimpleNamespace(trace=[], reach=None, record=_record(), obj=_obj(), file=_file(),
-                        slots=[], slot_ok=True)
+                        slots=[], slot_ok=True,
+                        live=resolve.LiveVersion(version=1, published_at=PUBLISHED,
+                                                 manifest=_MANIFEST))
     monkeypatch.setattr(get_settings(), "studio_orgs", ORG)
 
     @contextlib.asynccontextmanager
@@ -121,12 +130,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         w.slots.append((org, wanted))
         yield wanted and w.slot_ok
 
+    async def _live(db: Any, *, app_id: str) -> Any:
+        w.trace.append("live")
+        assert app_id == PID
+        return w.live
+
     monkeypatch.setattr(files, "_tenant_session", _session)
     monkeypatch.setattr(files, "reach_package", _reach)
     monkeypatch.setattr(files.objects_store, "get_object_by_name", _get_object)
     monkeypatch.setattr(files.objects_store, "get_record", _get_record)
     monkeypatch.setattr(files.files_store, "read_file", _read)
     monkeypatch.setattr(files, "_reader_slot", _slot)
+    monkeypatch.setattr(files._resolve, "live_version", _live)
     return w
 
 
@@ -252,7 +267,27 @@ def test_a_viewer_reads_when_the_install_declares_get_and_the_key(world) -> None
     world.reach = _viewer()
     status, _ = _call()
     assert status == 200
-    assert world.trace == ["session", "reach", "object", "record", "file"]
+    assert world.trace == ["session", "reach", "object", "live", "record", "file"]
+
+
+def test_a_viewer_reads_only_at_the_live_version_and_only_a_newer_file(world) -> None:
+    """D13c round 2 (P0). A viewer of an older version, and a file made before
+    the publish of the live version, each get 404 with no read of the bytes'
+    owner view. The owner reads each, with no read of the live version.
+    Mutation: drop either check in ``files._read``, and this goes red."""
+    world.reach = _viewer()
+    world.live = resolve.LiveVersion(version=2, published_at=PUBLISHED, manifest=_MANIFEST)
+    assert _call() == (404, "Not found")
+    assert "record" not in world.trace
+    world.live = resolve.LiveVersion(version=1, published_at=PUBLISHED, manifest=_MANIFEST)
+    world.file = _file(made=PUBLISHED - timedelta(seconds=1))
+    assert _call() == (404, "Not found")
+    world.live = None
+    assert _call() == (404, "Not found")
+    world.trace.clear()
+    world.reach = _owner()
+    assert _call()[0] == 200
+    assert "live" not in world.trace
 
 
 def test_a_many_field_holds_a_list_of_ids(world) -> None:

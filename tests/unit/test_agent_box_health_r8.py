@@ -240,6 +240,20 @@ def _capacity_migration_path() -> Path:
     return found[0]
 
 
+#: LIMIT-1b. The phrase that finds the limits migration by content (R1).
+_LIMITS_MARK = "ADD COLUMN IF NOT EXISTS limits_notified"
+
+
+def _limits_migration_path() -> Path:
+    """The migration that adds the limit columns, found by CONTENT (R1)."""
+    found = [
+        p for p in sorted(_MIGRATIONS.glob("[0-9]*_*.sql"))
+        if _LIMITS_MARK in p.read_text(encoding="utf-8")
+    ]
+    assert len(found) == 1, [p.name for p in found]
+    return found[0]
+
+
 def test_the_capacity_migration_adds_the_ten_columns() -> None:
     """MCAP-1: each field of ``agent_oauth.BOX_CAPACITY_KEYS`` is one nullable
     column, with no default and no backfill."""
@@ -366,6 +380,11 @@ def test_one_channel_writes_the_machine_record() -> None:
         _migration_path().relative_to(_REPO).as_posix(),
         # MCAP-1 (task 4489): the capacity columns.
         _capacity_migration_path().relative_to(_REPO).as_posix(),
+        # LIMIT-1b (task 4703, §3.12.20 rule 5): the one server match of a
+        # run to the limit of its machine. It reads the record, and it writes
+        # nothing. The write stays in box_health.py.
+        "apps/services/gateway/gateway/routes/projects/limit_pause.py",
+        _limits_migration_path().relative_to(_REPO).as_posix(),
     }, sorted(hits)
 
 
@@ -569,6 +588,9 @@ _SLICE_FILES = (
     "scripts/machine_health/com.metorite.machine-health.plist",
     "tests/unit/test_agent_box_health_r8.py",
     "tests/unit/test_machine_health_report.py",
+    # LIMIT-1b (task 4703): the lanes take the same rule.
+    "apps/services/gateway/gateway/routes/projects/limit_pause.py",
+    "tests/unit/test_agent_limit_alerts_r8.py",
 )
 
 
@@ -1454,10 +1476,33 @@ class TestTheCapacityFields:
         for name in ("agent_box_health_capacity", "agent_box_health_os",
                      "agent_box_health_labels"):
             assert (name, True) in before, name
-        assert cols[-10:] == list(agent_oauth.BOX_CAPACITY_KEYS)
+        # LIMIT-1b adds its three columns after the ten of MCAP-1.
+        start = cols.index(agent_oauth.BOX_CAPACITY_KEYS[0])
+        assert cols[start:start + 10] == list(agent_oauth.BOX_CAPACITY_KEYS)
         with live.admin.begin() as c:
             _exec_file(c, str(_capacity_migration_path()))
         assert shape() == before and columns() == cols
+
+    async def test_the_limits_migration_runs_twice(self, live):
+        """LIMIT-1b. A second run of the limits file adds nothing, and its
+        CHECK stays one valid constraint."""
+        from tests.unit._tenant_ladder import _exec_file
+
+        def shape() -> list[tuple[Any, ...]]:
+            with live.admin.connect() as c:
+                return [tuple(r) for r in c.execute(text(
+                    "SELECT conname, convalidated FROM pg_constraint"
+                    " WHERE conrelid = to_regclass('agent_box_health')"
+                    " UNION ALL SELECT column_name, true FROM information_schema.columns"
+                    " WHERE table_name = 'agent_box_health' ORDER BY 1")).all()]
+
+        before = shape()
+        assert ("agent_box_health_limits", True) in before
+        for name in ("limits", "limits_at", "limits_notified"):
+            assert (name, True) in before, name
+        with live.admin.begin() as c:
+            _exec_file(c, str(_limits_migration_path()))
+        assert shape() == before
 
 
 def test_the_edge_keeps_each_value_in_its_shape() -> None:
@@ -1478,8 +1523,9 @@ def test_the_edge_keeps_each_value_in_its_shape() -> None:
     assert box["ci_lane_busy"] is None and box["leases"] == {"db": 2}
     assert box["idle_counts"] == {"S1": {"did": 0, "would": 3}}
     assert isinstance(box["member"], dict)
+    # LIMIT-1b: the gateway sent no `limits`, so the edge omits the key too.
     assert set(box) == set(tools.LIST_AGENT_MACHINES.output_schema["properties"][
-        "machines"]["items"]["properties"])
+        "machines"]["items"]["properties"]) - {"limits"}
     # MCAP-1: a capacity value out of its shape reads None, and the text of a
     # box (the label, the version) leaves as untrusted text only.
     for key in agent_oauth.BOX_CAPACITY_KEYS:

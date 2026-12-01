@@ -6,7 +6,7 @@
  * no view to a node and reads no page of the manifest (PKG-8 owns that).
  */
 import type { FieldSpec } from "./fieldCheck";
-import { FIELD_TYPE_LIST, extrasOf } from "./blocks";
+import { type RelationNames, FIELD_TYPE_LIST, displayValue, extrasOf } from "./blocks";
 import { boardBlock, MAX_CARD_FIELDS } from "./boardModel";
 import type { FieldType } from "./manifest";
 import { readActions, type DeclaredAction, type ObjectRow, type PackageAccess } from "./realDoor";
@@ -156,11 +156,18 @@ export function titleKeyOf(fields: readonly FieldSpec[]): string | null {
   return (fields.find((f) => f.type === "text" && !f.many) ?? fields[0])?.key ?? null;
 }
 
-/** The words that name a record in a list or a dialog. */
-export function recordTitle(fields: readonly FieldSpec[], row: Record<string, unknown>): string {
+/**
+ * The words that name a record in a list or a dialog. A relation title reads the names of the
+ * linked records (REL-R2, `relationText`). A record with no title text is named by its id.
+ */
+export function recordTitle(
+  fields: readonly FieldSpec[], row: Record<string, unknown>, names?: RelationNames,
+): string {
   const key = titleKeyOf(fields);
+  const field = fields.find((f) => f.key === key);
   const v = key ? row[key] : undefined;
-  return typeof v === "string" && v.trim() ? v.trim() : String(row.id ?? "");
+  const words = field?.type === "relation" ? displayValue(field, v, names) : typeof v === "string" ? v.trim() : "";
+  return words || String(row.id ?? "");
 }
 
 /** The picks for the package, the object and the record, from the query. */

@@ -189,6 +189,15 @@ def installed(rows: list[resolve.InstallRow], app_id: str) -> InstalledApp | Non
     return None
 
 
+def version_app(app_id: str, version: int, manifest: Any) -> InstalledApp | None:
+    """The app *app_id* at *version* with its stored *manifest*, read as a
+    viewer of that version reads it, or None for a manifest that is not a JSON
+    object. WS-STU D13c builds a PDF through it, so the PDF is at most as wide
+    as a viewer of the live version."""
+    found = _manifest(manifest)
+    return None if found is None else InstalledApp(id=app_id, version=version, manifest=found)
+
+
 async def installed_app(db: Any, *, viewer: str, app_id: str) -> InstalledApp | None:
     """The installed version of *app_id* that *viewer* sees, or None.
 

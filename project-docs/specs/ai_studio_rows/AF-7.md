@@ -20,7 +20,7 @@ A count must name a declared object. A page with a `layout` takes a `header` but
 
 **The edits.** `draftEdit.ts` removes a view from the sections too, and drops a section with no cell left. A removed object takes the header count that names it, and the sentence stays.
 
-**Not built.** The IDE has no editor for `header` and `sections`, so a member writes them in the manifest. `studio_describe` and the G1 skeleton do not offer them yet. `tabEdit`, `layoutEdit`, `frameEdit` and `dropModel` do not edit a page of sections. A sign-out does not clear the fold keys. Fences: `test_studio_manifest.py` (the caps), `pageModelSections.test.ts`, `sectionFold.test.ts`, `StudioSection.test.tsx`, `StudioPageHeader.test.ts` and `draftEditSections.test.ts`
+**Not built.** The IDE has no editor for `header` and `sections`, so a member writes them in the manifest. STU-AF7c teaches them to Mira, and the G1 skeleton writes no pages. `tabEdit`, `layoutEdit`, `frameEdit` and `dropModel` do not edit a page of sections. A sign-out does not clear the fold keys. Fences: `test_studio_manifest.py` (the caps), `pageModelSections.test.ts`, `sectionFold.test.ts`, `StudioSection.test.tsx`, `StudioPageHeader.test.ts` and `draftEditSections.test.ts`
 
 ## Follow-ups (STU-AF7b, task 4365)
 
@@ -35,6 +35,16 @@ The warning reads the draft in the browser. A chat tool does not show it. The st
 **A page with sections takes no change of layout.** `setPageLayout` returns the same draft, so the page loses no section, title or view. `presetDrops` returns 0. The Layout part of the Pages tab shows one sentence, and it sends the member to the Code tab.
 
 **Fences.** `test_studio_manifest.py` holds the refusals of `count.label` and two pinned hashes. A change of a page default or a cell default makes the second hash fail. A new key of a page makes it fail too. `draftProblems.test.ts` holds the warning. `layoutEdit.test.ts` and `CellsEditor.test.tsx` hold the sections rules.
+
+## Mira learns the keys (STU-AF7c, task 4365 item 4)
+
+🔨 **BUILT, dark.** No migration and no flag.
+
+**The tool texts.** The `frame` part of `studio_describe` states the rules of `header` and `sections`. It gives the five caps from the model constants, and one `sections_example`. The rules of the `studio` pack send Mira to that part for page headers and folding sections.
+
+**The editor.** On a page with sections, the Columns picker of the Pages tab is off. One sentence says why, and it sends the member to the Code tab. The floor of the columns reads no section, so a smaller value could cut under a span.
+
+**Fences.** `test_studio_frame_tools.py` validates the example, each cap and each refusal against A2. `CellsEditor.test.tsx` holds the picker.
 
 ## Done when
 

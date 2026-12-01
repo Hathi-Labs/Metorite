@@ -1,0 +1,15 @@
+{
+  "_about": "LIMIT-1b (agent_coordination.md §3.12.20 rule 5). Pairs of a run name and a machine or lane name, and whether they match after a trim and a case fold. The server match (limit_pause.limit_match_sql) and the host-chip match (hostLabelMatches in lib/agentTree.ts) read the same list. ASCII only, because the Postgres case fold of a letter outside ASCII depends on the collation.",
+  "pairs": [
+    {"a": "VJ PC", "b": "VJ PC", "match": true},
+    {"a": " VJ PC ", "b": "vj pc", "match": true},
+    {"a": "metorite-home", "b": "METORITE-HOME", "match": true},
+    {"a": "lane-1", "b": "  Lane-1", "match": true},
+    {"a": "lane-1", "b": "lane-2", "match": false},
+    {"a": "lane-1", "b": "lane-10", "match": false},
+    {"a": "vj", "b": "vj pc", "match": false},
+    {"a": "VJ  PC", "b": "VJ PC", "match": false},
+    {"a": "", "b": "", "match": false},
+    {"a": "  ", "b": "", "match": false}
+  ]
+}
