@@ -10,12 +10,19 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import ViewChips from "@/components/ViewChips";
-import { clearAll, invalidate } from "@/lib/dataCache";
+import { clearAll, invalidate, peek, put } from "@/lib/dataCache";
 import {
   COUNT_CONCURRENCY,
+  COUNT_FRESH_MS,
   COUNT_SETTLE_MS,
+  COUNT_TIMEOUT_MS,
+  countMark,
   countsByChip,
   createLimiter,
+  dropCounts,
+  markCountsStale,
+  offerCount,
+  takeListTotal,
   watchCounts,
   withinCap,
   type CountTarget,
@@ -23,6 +30,8 @@ import {
 
 import * as api from "../lib/api";
 import type { FieldDef } from "../lib/fields";
+import { listQuery } from "../lib/filters";
+import { moduleListQuery } from "../lib/modules";
 import { applyView, type SavedFilters, type SavedView } from "../lib/savedViews";
 import type { DealPipeline } from "../lib/types";
 import { DEFAULT_VIEW, parseView, serializeView, type CrmView } from "../lib/urlState";
@@ -30,6 +39,7 @@ import {
   VIEW_COUNT_CAP,
   countTargets,
   defaultCountRequest,
+  feedListTotals,
   readCount,
   savedCountRequest,
   type CountContext,
@@ -498,13 +508,15 @@ describe("the count reads", () => {
     expect(done).toEqual(["second"]);
   });
 
-  it("maps each count to its chip, and leaves out a chip with none", () => {
+  it("maps each target to its chip, with null for a count it has not got", () => {
     const targets = [manual("a").target, manual("b").target, { ...manual("c").target, id: null }];
     const map = countsByChip(targets, { [targets[0].key]: 0, [targets[1].key]: null, [targets[2].key]: 7 });
     expect([...map.entries()]).toEqual([
       ["a", 0],
+      ["b", null],
       [null, 7],
     ]);
+    expect(countsByChip(targets, {}).get("a")).toBeNull();
   });
 });
 
@@ -604,8 +616,351 @@ describe("the chip", () => {
     const page = read("../page.tsx");
     expect(page).toContain("useCrmViewCounts({");
     expect(page.match(/counts=\{viewCounts\}/g)).toHaveLength(2);
-    expect(page).toContain("invalidate(api.VIEW_COUNT_PREFIX)");
+    expect(page).toContain("dropCounts(api.VIEW_COUNT_PREFIX)");
     expect(read("./CrmViewBar.tsx")).toContain("counts={counts}");
     expect(read("./ModuleList.tsx")).toContain("counts={counts}");
+  });
+});
+
+// ── Repair round 1 (VERIFY FAIL at 6b41bba4d) ───────────────────────────────
+
+/** A fetch that answers each URL with `answer(url)`, and keeps the URLs. */
+function stubFetch(answer: (url: string) => unknown) {
+  const urls: string[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    urls.push(`${init?.method ?? "GET"} ${url}`);
+    const body = answer(url);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    } as Response;
+  }) as typeof fetch;
+  return { urls, restore: () => (globalThis.fetch = original) };
+}
+
+describe("F1: a chip agrees with the list that it opened", () => {
+  const SCOPE = "ann@x.test|org-a";
+  const mine = saved({ owner: "me" }, { id: "mine", entity: "contacts", name: "Mine" });
+  const onScreen: CrmView = { ...DEFAULT_VIEW, tab: "contacts", layout: "list" };
+  let values: Record<string, number | null>;
+  const stops: Array<() => void> = [];
+  let total = 8;
+  let stub: ReturnType<typeof stubFetch>;
+
+  /** Watch the chips of Contacts as the hook does, with the list reads as the feed. */
+  function mount() {
+    const targets = countTargets({
+      scope: "contacts",
+      memberScope: SCOPE,
+      views: [mine],
+      activeId: null,
+      view: onScreen,
+      me: "ann@x.test",
+      ctx: CTX,
+    });
+    const watch = watchCounts(targets, (key, value) => {
+      values[key] = value;
+    });
+    const off = feedListTotals(SCOPE, "contacts", (key, t, mark) =>
+      takeListTotal(watch, targets, key, t, mark),
+    );
+    stops.push(watch, off);
+    const chip = (id: string | null) => values[targets.find((t) => t.id === id)!.key];
+    return { targets, watch, chip };
+  }
+  const counted = () => stub.urls.filter((u) => u.includes("page_size=1")).length;
+  /** The list read that a click on the chip of `saved` sends. */
+  const openList = (view: SavedView | null) =>
+    api.listRecords(
+      "contacts",
+      listQuery("contacts", view ? parseView(serializeView(applyView(view))) : onScreen, 1, 50),
+    );
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    values = {};
+    total = 8;
+    stub = stubFetch(() => ({ rows: [], total }));
+  });
+  afterEach(async () => {
+    for (const stop of stops.splice(0)) stop();
+    stub.restore();
+    clearAll();
+    await vi.advanceTimersByTimeAsync(COUNT_SETTLE_MS * 2);
+    vi.useRealTimers();
+  });
+
+  it("the verifier's case: a contact lands, 33 s pass, a click on Mine shows 9 on both", async () => {
+    const { chip } = mount();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([chip(null), chip("mine")]).toEqual([8, 8]);
+    expect(counted()).toBe(2);
+    total = 9; // another member adds a contact that Ann owns
+    await vi.advanceTimersByTimeAsync(33_000);
+    const page = await openList(mine);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(page.total).toBe(9);
+    // Mine takes the list's own total. All is older than the fresh window, so it reads again.
+    expect(chip("mine")).toBe(9);
+    expect(chip(null)).toBe(9);
+    expect(counted()).toBe(3);
+  });
+
+  it("a list read inside the fresh window gives its chip the total, and reads nothing", async () => {
+    const { chip } = mount();
+    await vi.advanceTimersByTimeAsync(0);
+    total = 9;
+    await vi.advanceTimersByTimeAsync(5_000);
+    await openList(mine);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chip("mine")).toBe(9);
+    expect(chip(null)).toBe(8);
+    expect(counted()).toBe(2);
+  });
+
+  it("an hour with no list read costs no request: no timer polls", async () => {
+    mount();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(counted()).toBe(2);
+  });
+
+  it("a search being typed, or a sort, feeds the chip only when the request is the same", async () => {
+    const { chip } = mount();
+    await vi.advanceTimersByTimeAsync(0);
+    total = 3;
+    await api.listRecords("contacts", listQuery("contacts", { ...onScreen, owner: "me", q: "ac" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chip("mine")).toBe(8);
+    total = 9;
+    await api.listRecords(
+      "contacts",
+      listQuery("contacts", { ...onScreen, owner: "me", sort: "email", dir: "desc" }, 3, 50),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chip("mine")).toBe(9);
+  });
+
+  it("a list read of another list, and a count read, feed no chip", async () => {
+    const { chip } = mount();
+    await vi.advanceTimersByTimeAsync(0);
+    total = 40;
+    await api.listRecords("leads", { page: 1, page_size: 50 });
+    await readCount({ kind: "list", entity: "contacts", query: { page: 1, page_size: 1 } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chip(null)).toBe(8);
+  });
+
+  it("a module answer of near spellings feeds no chip", async () => {
+    const heard: Array<string | null> = [];
+    stops.push(feedListTotals(SCOPE, "module:Products", (key) => heard.push(key)));
+    stub.restore();
+    stub = stubFetch(() => ({ rows: [{}], total: 3, near: ["Pump"] }));
+    await api.listModuleRecords("Products", moduleListQuery({ q: "pmup", sort: null, dir: "asc" }));
+    expect(heard).toEqual([]);
+    stub.restore();
+    stub = stubFetch(() => ({ rows: [{}], total: 3 }));
+    await api.listModuleRecords("Products", moduleListQuery({ q: "pump", sort: null, dir: "asc" }));
+    expect(heard).toHaveLength(1);
+  });
+
+  it("an offer is refused after a drop, and under a newer count", async () => {
+    const key = `${api.VIEW_COUNT_PREFIX}t:offer`;
+    const before = countMark();
+    dropCounts(api.VIEW_COUNT_PREFIX);
+    expect(offerCount(key, 5, before)).toBe(false);
+    expect(peek(key)).toBeUndefined();
+    const mark = countMark();
+    await vi.advanceTimersByTimeAsync(10);
+    put(key, 6);
+    expect(offerCount(key, 5, mark)).toBe(false);
+    expect(peek(key)?.data).toBe(6);
+    expect(offerCount(key, Number.NaN, countMark())).toBe(false);
+    expect(offerCount(key, 7, countMark())).toBe(true);
+  });
+
+  it("the end of a sync keeps the numbers, and the next list read reads each again", async () => {
+    const { chip, watch } = mount();
+    await vi.advanceTimersByTimeAsync(0);
+    total = 12;
+    await vi.advanceTimersByTimeAsync(1_000);
+    markCountsStale(api.VIEW_COUNT_PREFIX);
+    watch.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    // A refresh before the mark is still fresh, after the mark it is not.
+    expect(counted()).toBe(4);
+    expect([chip(null), chip("mine")]).toEqual([12, 12]);
+  });
+
+  it("the page wires the feed and marks the end of a sync", () => {
+    expect(read("../lib/useCrmViewCounts.ts")).toContain("feedListTotals(memberScope, scope, onTotal)");
+    const page = read("../page.tsx");
+    expect(page).toContain("markCountsStale(api.VIEW_COUNT_PREFIX)");
+    expect(page).toContain("dropCounts(api.VIEW_COUNT_PREFIX)");
+  });
+});
+
+describe("F3 to F5: failed, hung and overtaken reads", () => {
+  let values: Record<string, number | null>;
+  const stops: Array<() => void> = [];
+  const watch = (targets: CountTarget[]) => {
+    const stop = watchCounts(targets, (key, value) => {
+      values[key] = value;
+    });
+    stops.push(stop);
+    return stop;
+  };
+  const flush = () => vi.advanceTimersByTimeAsync(0);
+  beforeEach(() => {
+    vi.useFakeTimers();
+    values = {};
+  });
+  afterEach(async () => {
+    for (const stop of stops.splice(0)) stop();
+    clearAll();
+    await vi.advanceTimersByTimeAsync(COUNT_SETTLE_MS * 2);
+    vi.useRealTimers();
+  });
+
+  it("F3: a CRM write reads a failed count again", async () => {
+    const a = manual("a");
+    watch([a.target]);
+    await flush();
+    a.calls[0].reject(new Error("503"));
+    await flush();
+    const stub = stubFetch(() => ({ id: "l1" }));
+    try {
+      await api.patchRecord("leads", "l1", { name: "x" });
+    } finally {
+      stub.restore();
+    }
+    await vi.advanceTimersByTimeAsync(COUNT_SETTLE_MS);
+    expect(a.calls).toHaveLength(2);
+    a.calls[1].resolve(3);
+    await flush();
+    expect(values[a.target.key]).toBe(3);
+  });
+
+  it("F3: a list read does not ask a count that failed a short time ago", async () => {
+    const a = manual("a");
+    const w = watchCounts([a.target], () => undefined);
+    stops.push(w);
+    await flush();
+    a.calls[0].reject(new Error("503"));
+    await flush();
+    w.refresh();
+    await flush();
+    expect(a.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(COUNT_FRESH_MS);
+    w.refresh();
+    await flush();
+    expect(a.calls).toHaveLength(2);
+    a.calls[1].resolve(1);
+    await flush();
+  });
+
+  it("F4: two hung reads free their slots after the time limit, and their fetch is aborted", async () => {
+    expect(COUNT_TIMEOUT_MS).toBe(15_000);
+    const signals: AbortSignal[] = [];
+    const hung = (id: string): CountTarget => ({
+      id,
+      key: `crm:count:t:${id}`,
+      read: (signal) => {
+        signals.push(signal);
+        return new Promise<number>(() => undefined);
+      },
+    });
+    const c = manual("c");
+    watch([hung("a"), hung("b"), c.target]);
+    await flush();
+    expect(c.calls).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(c.calls).toHaveLength(1);
+    expect(signals.map((sig) => sig.aborted)).toEqual([true, true]);
+    expect(values["crm:count:t:a"]).toBeNull();
+    c.calls[0].resolve(2);
+    await flush();
+    expect(values[c.target.key]).toBe(2);
+  });
+
+  it("F4: the count read gives the signal to the fetch", async () => {
+    let seen: AbortSignal | null | undefined;
+    const original = globalThis.fetch;
+    globalThis.fetch = (async (_: RequestInfo | URL, init?: RequestInit) => {
+      seen = init?.signal;
+      const body = { rows: [], total: 1 };
+      return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) } as Response;
+    }) as typeof fetch;
+    try {
+      const abort = new AbortController();
+      await readCount({ kind: "list", entity: "leads", query: { page: 1, page_size: 1 } }, abort.signal);
+      expect(seen).toBe(abort.signal);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it("F5: a read that writes overtake each time shows no number, though it answered", async () => {
+    const a = manual("a");
+    watch([a.target]);
+    await flush();
+    // `read` asks again after each write, 3 times, and then answers with no entry.
+    for (let i = 0; i < 4; i += 1) {
+      invalidate(a.target.key);
+      a.calls[i].resolve(7);
+      await flush();
+    }
+    expect(a.calls).toHaveLength(4);
+    expect(peek(a.target.key)).toBeUndefined();
+    expect(values[a.target.key]).toBeNull();
+  });
+});
+
+describe("F2: a chip keeps room for its number", () => {
+  const noop = () => undefined;
+  const draw = (counts?: ReadonlyMap<string | null, number | null>) =>
+    renderToStaticMarkup(
+      createElement(ViewChips as never, {
+        allLabel: "All leads",
+        views: [saved({}, { id: "a", name: "Hot" }), saved({}, { id: "b", name: "Cold" })],
+        activeId: null,
+        dirty: "blank",
+        isAdmin: false,
+        counts,
+        onSelect: noop,
+        onSave: async () => undefined,
+        onUpdate: async () => undefined,
+        onReset: noop,
+        onRename: async () => undefined,
+        onShare: async () => undefined,
+        onDelete: async () => undefined,
+        deleteCopy: () => ({ title: "t", body: "b" }),
+      }),
+    );
+  const slots = (html: string) =>
+    [...html.matchAll(/<span class="([^"]*)" data-testid="view-count">([^<]*)</g)].map((m) => ({
+      cls: m[1],
+      text: m[2],
+    }));
+
+  it("a pending or failed count keeps an empty room of the same width as a number", () => {
+    const pending = slots(draw(new Map<string | null, number | null>([[null, null], ["a", 12]])));
+    expect(pending.map((s) => s.text)).toEqual(["", "12"]);
+    expect(pending[0].cls).toBe(pending[1].cls);
+    expect(pending[0].cls).toContain("tabular-nums");
+    expect(pending[0].cls).toMatch(/\bmin-w-\[\d+ch\]/);
+  });
+
+  it("a chip that cannot have a count keeps no room", () => {
+    expect(slots(draw(new Map<string | null, number | null>([["a", null]])))).toHaveLength(1);
+  });
+
+  it("the same markup as before the counts, with no counts", () => {
+    const html = draw();
+    expect(html).not.toContain("view-count");
+    expect(html).not.toContain("tabular-nums");
   });
 });

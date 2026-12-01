@@ -15,7 +15,10 @@
  * Save open a small dialog, so a click away cannot lose a name.
  *
  * `counts` puts a number after a chip: the records that its view lists
- * (CRM-UI-3). A chip that the map does not hold shows no number.
+ * (CRM-UI-3). A chip that the map holds keeps room for the number, also
+ * while the value is null (pending or failed), so a chip does not move when
+ * its count comes. The room is empty then. A chip that the map does not hold
+ * keeps no room. With no `counts`, the chips draw as before.
  *
  * It is generic on purpose. An app passes its default label, its views, and
  * the callbacks. It owns no fetch and no table. The CRM is the first user.
@@ -67,11 +70,21 @@ export type ViewChipsProps<V extends SavedView> = {
   trailing?: ReactNode;
   /** Names the strip for a screen reader. */
   stripLabel?: string;
-  /** The count of each chip, by view id (null: the default view). */
-  counts?: ReadonlyMap<string | null, number>;
+  /**
+   * The chips that can have a count, by view id (null: the default view).
+   * The value is the count, or null while there is none to show.
+   */
+  counts?: ReadonlyMap<string | null, number | null>;
 };
 
 type Menu = { id: string; x: number; y: number; keyboard: boolean };
+
+/**
+ * The room of a chip's count (CRM-UI-3). Tabular digits in a fixed least
+ * width hold a count up to "9,999" with no move. A longer count widens the
+ * chip once.
+ */
+export const COUNT_SLOT = "inline-block min-w-[5ch] text-left text-[11px] tabular-nums text-muted-foreground";
 
 export default function ViewChips<V extends SavedView>({
   allLabel,
@@ -172,10 +185,10 @@ export default function ViewChips<V extends SavedView>({
               {chip.label}
               {counts?.has(chip.id) ? (
                 <span
-                  className="text-[11px] tabular-nums text-muted-foreground"
+                  className={COUNT_SLOT}
                   data-testid="view-count"
                 >
-                  {counts.get(chip.id)!.toLocaleString("en-US")}
+                  {counts.get(chip.id)?.toLocaleString("en-US") ?? ""}
                 </span>
               ) : null}
             </Button>

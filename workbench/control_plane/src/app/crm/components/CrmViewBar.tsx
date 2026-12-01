@@ -42,7 +42,7 @@ export type CrmViewBarProps = {
   isAdmin: boolean;
   me?: string | null;
   /** The count of each view chip (CRM-UI-3). */
-  counts?: ReadonlyMap<string | null, number>;
+  counts?: ReadonlyMap<string | null, number | null>;
   /** The pipeline picker, when the org has two or more pipelines. */
   picker?: ReactNode;
   /** The List and Board switch, for a list that has a board. */

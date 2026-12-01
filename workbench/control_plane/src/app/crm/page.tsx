@@ -128,6 +128,7 @@ import { plusLabel } from "./lib/reports";
 import { useCompactMoney } from "./lib/useCompactMoney";
 import { setRefusalSink, useCrmStore } from "./lib/store";
 import { invalidate } from "@/lib/dataCache";
+import { dropCounts, markCountsStale } from "@/lib/savedViews/counts";
 import { useLiveRefresh } from "@/lib/liveRefresh";
 import type { EntitySlug, Lead, Status } from "./lib/types";
 import {
@@ -477,7 +478,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
 
   /** What the Refresh button re-reads — one branch per kind of tab. */
   function reload(): void {
-    invalidate(api.VIEW_COUNT_PREFIX);
+    dropCounts(api.VIEW_COUNT_PREFIX);
     setCountReload((n) => n + 1);
     if (boardOn) {
       if (view.tab === "leads") void store.loadLeadBoard(loadView);
@@ -553,6 +554,15 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     },
     reloadToken: countReload,
   });
+  // The end of a sync can change any count. The numbers stay, because the
+  // list on screen is as old. The next list read reads them again.
+  const syncEnd = ctx.sync?.finished_at ?? null;
+  const seenSyncEnd = useRef(syncEnd);
+  useEffect(() => {
+    if (syncEnd === seenSyncEnd.current) return;
+    seenSyncEnd.current = syncEnd;
+    markCountsStale(api.VIEW_COUNT_PREFIX);
+  }, [syncEnd]);
 
   /** The rail rows of the generic modules (CRM-Q6b), and where a lookup opens. */
   const railModules = {

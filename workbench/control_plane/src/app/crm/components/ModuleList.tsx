@@ -158,7 +158,7 @@ export default function ModuleList({
   /** The member picked columns. The page tells the view bar. */
   onColumnsPicked: (keys: string[]) => void;
   /** The count of each view chip (CRM-UI-3). The page reads them. */
-  counts?: ReadonlyMap<string | null, number>;
+  counts?: ReadonlyMap<string | null, number | null>;
 }) {
   const list = useModuleList(module, view, reloadToken);
   const owners = useOwners(true);
