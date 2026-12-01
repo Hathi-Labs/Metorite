@@ -1474,7 +1474,9 @@ def _risk() -> dict[str, bool]:
 
 def build_tool_open(org: str | None) -> bool:
     """The four switches of decision 12 for *org*. The org is the bound
-    tenant, never input. A fault reads as off. The injection reads the same
+    tenant, never input. A fault reads as off. The scope switch is the one
+    gate ``sandbox_broker.tools_enabled``, which also refuses an org in
+    ``user_tool_disabled_orgs`` (SBX-6a). The injection reads the same
     four through their own owners (``_tool_injection._build_tool_withheld``)."""
     try:
         from acb_auth.sandbox_capabilities import door_orgs
@@ -1485,7 +1487,7 @@ def build_tool_open(org: str | None) -> bool:
         if not who or not bool(getattr(settings, "user_tool_find_enabled", False)):
             return False
         doors = door_orgs()
-        return (sb.maf_coding_scope_allows(sb.TOOLS_TARGET, who)
+        return (sb.tools_enabled(who)
                 and (who in doors or "*" in doors) and sb.egress_enabled(settings))
     except Exception:
         return False
