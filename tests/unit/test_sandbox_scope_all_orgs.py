@@ -198,3 +198,17 @@ def test_every_tools_caller_uses_the_one_gate() -> None:
         assert len(fns) == 1, (rel, name)
         calls = {_call_name(c) for c in ast.walk(fns[0]) if isinstance(c, ast.Call)}
         assert "tools_enabled" in calls, f"{rel}::{name} does not call tools_enabled"
+
+
+def test_a_fault_in_the_gate_reads_as_off(tools_settings: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Done-when 1, the fault half. A settings read that raises must close the
+    gate. Mutation: turn the final ``except`` of ``tools_enabled`` into
+    ``return True`` -> red."""
+    tools_settings("tools:*")
+    assert sb.tools_enabled(ORG)
+
+    def boom() -> Any:
+        raise RuntimeError("settings read failed")
+
+    monkeypatch.setattr(sb, "get_settings", boom)
+    assert sb.tools_enabled(ORG) is False
