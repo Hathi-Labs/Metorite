@@ -237,7 +237,7 @@ def test_a_slot_set_with_a_live_user_stays_and_a_free_one_goes(box):
         f"metorite-scratch-console-s2\t{path}\trunning",
         f"metorite-scratch-tenant-s2\t{path}\trunning",
         f"metorite-scratch-console-s4\t{path}\trunning",
-        f"metorite-scratch-tenant-s4\t\trunning",
+        "metorite-scratch-tenant-s4\t\trunning",
         f"metorite-scratch-console-s5\t{path}\trunning",
         f"metorite-scratch-console-s3\t{path}\trunning",
         f"metorite-scratch-tenant-s3\t{path}\trunning",

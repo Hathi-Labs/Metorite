@@ -880,11 +880,7 @@ def recheck_lane_process(
     chain = _ancestors(by_pid, pid)
     if chain is None:
         return False, "a parent is missing from ps"
-    # A session under a session of the lane (`claude -p` of the lane) is of the lane too.
-    ours = set(sessions)
-    for x in rows:
-        if is_claude_session(x.cmd) and any(a.pid in sessions for a in _ancestors(by_pid, x.pid) or []):
-            ours.add(x.pid)
+    ours = _lane_sessions(by_pid, sessions)
     roots = [a.pid for a in chain if is_claude_session(a.cmd)]
     if roots:
         if all(r in ours for r in roots):
@@ -892,19 +888,37 @@ def recheck_lane_process(
         return False, "under a session of another lane"
     if not all(_argv0(a.cmd) in WRAPPERS for a in chain):
         return False, "a parent that is not a shell"
-    kids: dict[int, list[Proc]] = {}
-    for x in rows:
-        kids.setdefault(x.ppid, []).append(x)
     env = Env(procs=rows, uid=me, environ_of=environ_of, cwd_of=cwd_of)
+    claim = _other_claim(env, p, chain, ours, cwd)
+    if claim:
+        return False, claim
+    return True, f"an orphan in {cwd}"
+
+
+def _lane_sessions(by_pid: dict[int, Proc], sessions: set[int]) -> set[int]:
+    """The sessions of a lane, and each session under one (a `claude -p` of the lane)."""
+    ours = set(sessions)
+    for x in by_pid.values():
+        if is_claude_session(x.cmd) and any(a.pid in sessions for a in _ancestors(by_pid, x.pid) or []):
+            ours.add(x.pid)
+    return ours
+
+
+def _other_claim(env: Env, p: Proc, chain: list[Proc], ours: set[int], cwd: str) -> str:
+    """Why a session that is not of the lane claims the orphan `p`, or ""."""
+    by_pid = {x.pid: x for x in env.procs}
+    kids: dict[int, list[Proc]] = {}
+    for x in env.procs:
+        kids.setdefault(x.ppid, []).append(x)
     cpid = _claude_pid(env, p, chain, kids)
     if cpid is not None and cpid not in ours:
         root = by_pid.get(cpid)
         if root is not None and is_claude_session(root.cmd) and root.age + 5 >= p.age:
-            return False, f"an orphan of session {cpid}, which is not of the lane"
-    for s in rows:
-        if s.uid == me and is_claude_session(s.cmd) and s.pid not in ours and _works_in(env, s, kids, cwd):
-            return False, f"an orphan in {cwd}, where session {s.pid} of another lane works"
-    return True, f"an orphan in {cwd}"
+            return f"an orphan of session {cpid}, which is not of the lane"
+    for s in env.procs:
+        if s.uid == env.uid and is_claude_session(s.cmd) and s.pid not in ours and _works_in(env, s, kids, cwd):
+            return f"an orphan in {cwd}, where session {s.pid} of another lane works"
+    return ""
 
 
 def collect_procs(env: Env, claude_dir: Path) -> None:

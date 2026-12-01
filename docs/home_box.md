@@ -545,8 +545,13 @@ To stop the watch, run `bash scripts/home_server/orch_watch.sh disable`.
 
 ### 3.11 A lane's life: states, release, next task (LANE-LIFE, task 4589)
 
-**Status: PROPOSED design (LANE-LIFE-0). Nothing is built.** The owner asked
-for it on 2026-11-30. A lane that ends its work gives back its resources, so
+**Status: LANE-LIFE-1 and LANE-LIFE-2 are BUILT. LANE-LIFE-3 to -5 are
+PROPOSED.** LANE-LIFE-2 (task 4630) adds `lane_release.sh`, the
+`metorite-lane` file of `worktree.sh new`, the `scratch_starter` label of
+`dev_db.sh` and `recheck_lane_process` of `reaper.py`. The release acts
+only when `KEEPER_LIFE_MODE` is `on`, and that flip is an `enforcement-flip`
+(§3.11.9). An unset mode runs `dry`, and `off` refuses with exit 2. The owner
+asked for this design on 2026-11-30. A lane that ends its work gives back its resources, so
 other work can use them or start on the same lane. A lane that is stuck
 or waits starts again, so its work merges. No lane stays stuck.
 

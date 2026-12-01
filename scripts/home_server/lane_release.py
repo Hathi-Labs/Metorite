@@ -171,34 +171,40 @@ class Release:
 
     # -- the run -----------------------------------------------------------
 
-    def run(self) -> int:
+    def read_inputs(self) -> tuple[int, str, list[dict], list[reaper.Proc]]:
+        """(0 or an exit code, the state of the lane, the agent rows, the ps rows)."""
         try:
             text = (self.lanes_dir / "state.tsv").read_text(encoding="utf-8")
         except OSError:
             self.say("cannot read state.tsv: nothing changed")
-            return EXIT_UNREAD
+            return EXIT_UNREAD, "", [], []
         row = read_states(text).get(self.lane)
         if row is None:
             self.say("state.tsv has no row for this lane: nothing changed")
-            return EXIT_UNREAD
+            return EXIT_UNREAD, "", [], []
         agents = self.agents()
         if agents is None:
             self.say("cannot read claude agents: nothing changed")
-            return EXIT_UNREAD
+            return EXIT_UNREAD, "", [], []
         procs = self.procs()
         if procs is None or self.uid is None:
             self.say("cannot read /proc: nothing changed")
-            return EXIT_UNREAD
+            return EXIT_UNREAD, "", [], []
+        return 0, row[0], agents, procs
 
+    def run(self) -> int:
+        rc, state, agents, procs = self.read_inputs()
+        if rc:
+            return rc
         # Step 1. Never during a turn of the lane.
         sessions = [a for a in agents if isinstance(a, dict) and str(a.get("name") or "") == self.lane]
-        if row[0] == "working":
+        if state == "working":
             self.say("state.tsv says working: nothing changed")
             return EXIT_WORKING
-        for a in sessions:
-            if a.get("status") == "busy" or a.get("state") == "working":
-                self.say(f"session {a.get('id') or a.get('sessionId')} is busy: nothing changed")
-                return EXIT_WORKING
+        busy = [a for a in sessions if a.get("status") == "busy" or a.get("state") == "working"]
+        if busy:
+            self.say(f"session {busy[0].get('id') or busy[0].get('sessionId')} is busy: nothing changed")
+            return EXIT_WORKING
         live: set[int] = set()
         for a in sessions:
             pid = a.get("pid")
@@ -227,18 +233,7 @@ class Release:
             r for r in runs
             if _plain(r.get("agent_host")) == self.machine and _plain(r.get("agent_label")) == self.lane
             and r.get("status") in RUN_STATUSES]
-        by_run = {t["path"] for t in idle_work.trees_of_runs(trees, mine or [])}
-        ours: list[dict] = []
-        for t in trees:
-            if t.get("primary"):
-                continue
-            owner = self.lane_file(t["path"])
-            if owner and owner != self.lane:
-                if t["path"] in by_run:
-                    self.refuse(t["path"], f"its metorite-lane file names {owner}")
-                continue
-            if owner or t["path"] in by_run:
-                ours.append(t)
+        ours = self.lane_trees(trees, mine or [])
 
         protect = self.protected(procs)
         if self.premerge_runs(procs, [t["path"] for t in ours], live, protect):
@@ -263,6 +258,23 @@ class Release:
         self.remove_trees(free)  # step 6
         self.release_runs(mine, live, recent)  # step 7
         return self.finish()  # step 8
+
+    def lane_trees(self, trees: list[dict], mine: list[dict]) -> list[dict]:
+        """The worktrees of the lane (§3.11.2): its metorite-lane file names the
+        lane, or an open run of the lane maps to it and no file names another lane."""
+        by_run = {t["path"] for t in idle_work.trees_of_runs(trees, mine)}
+        ours: list[dict] = []
+        for t in trees:
+            if t.get("primary"):
+                continue
+            owner = self.lane_file(t["path"])
+            if owner and owner != self.lane:
+                if t["path"] in by_run:
+                    self.refuse(t["path"], f"its metorite-lane file names {owner}")
+                continue
+            if owner or t["path"] in by_run:
+                ours.append(t)
+        return ours
 
     def protected(self, procs: list[reaper.Proc]) -> set[int]:
         """The release itself and each of its ancestors."""
