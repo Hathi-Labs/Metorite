@@ -233,7 +233,7 @@ class DispatchCap:
 
 
 def dispatch_cap() -> DispatchCap:
-    """The cap's three defaults, in one place. The owner confirms them (task 4693).
+    """The cap's three defaults, in one place. The owner confirmed them on 2026-12-01 (task 4693, answer 59d4bf30).
 
     The limit is the chat cap of a member (``CHAT_MAX_RUNS_PER_MEMBER``, D-3),
     read through its one reader. No cap applies to the org as a whole.
