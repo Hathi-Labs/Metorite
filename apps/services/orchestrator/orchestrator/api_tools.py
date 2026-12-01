@@ -213,10 +213,13 @@ def _answer(out: Mapping[str, Any], *, first_party: bool) -> str:
     ONE untrusted frame (§2.4)."""
     if first_party:
         return json.dumps(out, ensure_ascii=False)
-    from acb_skills.untrusted import GENERIC_LABEL, UntrustedFrame
+    from acb_skills.untrusted import UntrustedFrame
 
     frame = UntrustedFrame.new()
-    return f"{frame.note(_DOCUMENT_WHAT)}\n{frame.wrap(GENERIC_LABEL, json.dumps(out, ensure_ascii=True))}"
+    body = json.dumps(out, ensure_ascii=True)
+    # The label is a literal, so the frame label fence can read it. It is the
+    # generic label (``untrusted.GENERIC_LABEL``).
+    return f"{frame.note(_DOCUMENT_WHAT)}\n{frame.wrap('TOOL DATA', body)}"
 
 
 async def _guarded(tool: str, call: Callable[[], Any]) -> tuple[Any, str | None]:
