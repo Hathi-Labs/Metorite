@@ -86,6 +86,11 @@ interface Props {
    * see the task" says that the person cannot open the task.
    */
   peopleOnly?: boolean;
+  /**
+   * AP-9c (P1-4): take the focus when the field mounts. "Wait on someone"
+   * sets it, so the key `W` and the button both put the caret in "Who".
+   */
+  focusOnMount?: boolean;
 }
 
 export function AssigneePicker({
@@ -102,6 +107,7 @@ export function AssigneePicker({
   taskId,
   assigned,
   peopleOnly = false,
+  focusOnMount = false,
 }: Props) {
   const [open, setOpen] = useState(false);
   /** The field the portalled list measures from. State, not a ref, so the
@@ -125,6 +131,14 @@ export function AssigneePicker({
    */
   const [failed, setFailed] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // AP-9c (P1-4): once, when the input first mounts.
+  const focused = useRef(false);
+  useEffect(() => {
+    if (!focusOnMount || !field || focused.current) return;
+    focused.current = true;
+    field.focus();
+  }, [focusOnMount, field]);
 
   useEffect(() => {
     if (!open) return;

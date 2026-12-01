@@ -158,3 +158,36 @@ export function withdrawConfirm(name: string): { title: string; body: string } {
     body: `${who} stops seeing it. This cannot be undone. Ask again if you still need an answer.`,
   };
 }
+
+/** The part of an element that the focus rules read. A test passes a fake. */
+export interface Focusable {
+  isConnected: boolean;
+  focus: (options?: FocusOptions) => void;
+  tagName?: string;
+}
+
+/**
+ * AP-9c (P1-4): the control that opened the form, or `null`. The page body
+ * opens nothing, so it is never the opener. An element that cannot take the
+ * focus back is not one either.
+ */
+export function openerOf(el: unknown): Focusable | null {
+  if (!el || typeof (el as Partial<Focusable>).focus !== "function") return null;
+  const tag = String((el as Partial<Focusable>).tagName ?? "").toUpperCase();
+  if (tag === "BODY" || tag === "HTML") return null;
+  return el as Focusable;
+}
+
+/**
+ * AP-9c (P1-4): give the focus back after Cancel or Send. The opener gets it
+ * when it is still on the page. Else the "Wait on someone" button gets it, so
+ * the focus never falls to the page body. Returns the element that got it.
+ */
+export function focusAfterClose(
+  opener: Focusable | null,
+  fallback: Focusable | null,
+): Focusable | null {
+  const target = opener?.isConnected ? opener : fallback?.isConnected ? fallback : null;
+  target?.focus({ preventScroll: false });
+  return target;
+}

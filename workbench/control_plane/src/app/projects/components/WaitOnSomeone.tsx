@@ -87,6 +87,7 @@ export function WaitOnSomeone({ taskId, onSent, onCancel }: Props) {
         {ASK_COPY.who}
         <AssigneePicker
           peopleOnly
+          focusOnMount
           value={typed}
           disabled={busy}
           ariaLabel="Who to ask"
