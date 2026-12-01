@@ -1015,8 +1015,9 @@ guarantee.
 > header is forged.
 >
 > **Done when, the rest of the run.** A field change of a dispatched run never
-> folds into a prior row (`record_field_change`). A notification that the run
-> causes names `agent:<name>` as its actor. A link and a reminder of the run
+> folds into a prior row (`record_field_change`). A comment notice and a
+> mention notice of a comment, or of a comment edit, name `agent:<name>` as
+> the actor. A link and a reminder of the run
 > keep the source `chat`. A child of the run (`call_agent`,
 > `call_agents_parallel`, `call_agent_background`) writes as
 > `agent:<child>`, for the same assigner.
@@ -1026,11 +1027,18 @@ guarantee.
 > or on a member request, changes nothing.
 >
 > **The comment rule.** A dispatched run may edit or delete only a comment of
-> `agent:<name>`. It never changes a person's comment, the assigner's
-> included. Its edit sets no person mark, and its delete leaves the trace of
-> a person's delete. A person may edit or delete their own comment, and a
-> comment of an agent whose `meta.on_behalf_of` is that person. No other
-> member may.
+> `agent:<name>` whose `meta.on_behalf_of` is the run's own member. It never
+> changes a person's comment, the assigner's included. When a person edited
+> the agent's comment, the run gets the 403 of MCP-G9 rule 1. Its edit sets
+> no person mark, and its delete leaves the trace of a person's delete. A
+> person may edit or delete their own comment, and a comment of an agent
+> whose `meta.on_behalf_of` is that person. No other member may.
+>
+> **Open after gap 5.** The notices of `routes/projects/tasks.py` (an
+> assignment and a mention in a description) still name the assigner as the
+> actor. That file is in an open pull request, so a follow-up task changes
+> them. A child of `call_agent_background` outlives the parent run and keeps
+> its own `RUN_AGENT`. Its reach does not change, and gap 4 must bound it.
 >
 > **Fence:** `tests/unit/test_projects_agent_dispatch_actor_r8.py` (R8, the
 > real `get_current_user`). Verify with

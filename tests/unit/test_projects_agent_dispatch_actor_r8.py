@@ -589,3 +589,46 @@ def test_a_child_of_a_dispatched_run_writes_as_the_child(
         f"Title by {child}": (f"agent:{child}", f"dispatch:{child}", EDITOR)
         for child in ("child-now", "child-later")
     }, rows
+
+
+# ── Fix round 2 ─────────────────────────────────────────────────────────────
+
+
+def test_a_run_for_another_member_cannot_reach_the_editors_agent_comment(
+    armed, app_engine,  # noqa: F811
+) -> None:
+    """P1. The same agent, dispatched by the colleague, cannot edit or delete
+    the agent's comment written for the editor. Both answer 404, and the row
+    does not change."""
+    wb, app = armed.wb, armed.app
+    assert _post(wb, app, _as(EDITOR, AGENT), "for the editor only").status_code == 201
+    cid = _comment_id(wb, "for the editor only")
+    for method, body in (("PATCH", {"body": "by the colleague's run"}), ("DELETE", None)):
+        r = _call(wb, app, method, f"/projects/comments/{cid}", _as(OTHER, AGENT), body)
+        assert r.status_code == 404, (method, r.text)
+    row = _comment_row(wb, cid)
+    assert (row.created_by, row.body, row.deleted_at) == (
+        f"agent:{AGENT}", "for the editor only", None)
+    assert dict(row.meta or {})["on_behalf_of"] == EDITOR
+
+
+def test_a_run_never_overwrites_the_assigners_correction(
+    armed, app_engine,  # noqa: F811
+) -> None:
+    """P2. The editor corrects the agent's comment. A later run of the agent
+    for the editor may neither edit nor delete it: the 403 of MCP-G9 rule 1,
+    and the words stay the editor's."""
+    from gateway.routes.projects.activities import AGENT_COMMENT_NOT_OWN
+
+    wb, app = armed.wb, armed.app
+    assert _post(wb, app, _as(EDITOR, AGENT), "draft by the agent").status_code == 201
+    cid = _comment_id(wb, "draft by the agent")
+    r = _call(wb, app, "PATCH", f"/projects/comments/{cid}", _as(EDITOR),
+              {"body": "corrected by the editor"})
+    assert r.status_code == 200, r.text
+    for method, body in (("PATCH", {"body": "the agent again"}), ("DELETE", None)):
+        r = _call(wb, app, method, f"/projects/comments/{cid}", _as(EDITOR, AGENT), body)
+        assert (r.status_code, r.json().get("detail")) == (403, AGENT_COMMENT_NOT_OWN), (
+            method, r.text)
+    row = _comment_row(wb, cid)
+    assert (row.body, row.deleted_at) == ("corrected by the editor", None)

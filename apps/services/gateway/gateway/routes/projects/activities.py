@@ -372,13 +372,23 @@ async def _load_own_comment(db: Any, activity_id: str, user: UserContext) -> Any
     is deliberately no override.
 
     H-444 gap 5 (D-PM-9). A call of a dispatched run (``user.run_agent``) may
-    change only a comment of ``agent:<run_agent>``, never a person's comment,
-    and not the assigner's either. A person may change their own comment and
-    a comment that an agent wrote on their behalf (``_PERSON_AUTHOR_SQL``).
+    change only a comment of ``agent:<run_agent>`` written on behalf of the
+    run's own member (``meta.on_behalf_of``). It never changes a person's
+    comment, the assigner's included, nor the agent's comment for another
+    member. A person may change their own comment and a comment that an agent
+    wrote on their behalf (``_PERSON_AUTHOR_SQL``).
+
+    MCP-G9 rule 1 binds a run too: once a person edited the agent's comment
+    (``meta.person_edited``), the words are the person's, and the run gets
+    the 403 of a signed agent. ``FOR NO KEY UPDATE`` holds the row, so a
+    person's edit that commits first is the row that this read sees.
     """
     agent = getattr(user, "run_agent", None)
-    if isinstance(agent, str) and agent:
-        rule, who = "lower(created_by) = :who", f"agent:{agent}".lower()
+    run = isinstance(agent, str) and bool(agent)
+    if run:
+        rule = ("lower(created_by) = :who AND lower(meta ->> 'on_behalf_of') = :member"
+                " FOR NO KEY UPDATE")
+        who = f"agent:{agent}".lower()
     else:
         rule, who = _PERSON_AUTHOR_SQL, actor(user).lower()
     row = (await db.execute(
@@ -387,10 +397,14 @@ async def _load_own_comment(db: Any, activity_id: str, user: UserContext) -> Any
             "AND type = 'comment' AND deleted_at IS NULL "
             f"AND {rule}"
         ),
-        {"aid": activity_id, "who": who},
+        {"aid": activity_id, "who": who, "member": actor(user).lower()},
     )).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Comment not found")
+    if run:
+        meta = from_jsonb(row.meta)
+        if isinstance(meta, dict) and PERSON_EDITED_KEY in meta:
+            raise HTTPException(status_code=403, detail=AGENT_COMMENT_NOT_OWN)
     return row
 
 
