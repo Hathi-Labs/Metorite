@@ -15,6 +15,7 @@
 
 import { mcpName, type Connection } from "./connections";
 import { productName } from "@/lib/brand";
+import type { PickOption } from "@/lib/subjectPicker";
 
 export type AccessMode = "everyone" | "chosen" | "admins";
 
@@ -313,11 +314,8 @@ export interface AccessPerson {
   status?: string;
 }
 
-export interface PickOption {
-  value: string;
-  label: string;
-  hint: string;
-}
+// The picker's row and its filter are shared with Knowledge (KB-2r1).
+export { filterChoices, type PickOption } from "@/lib/subjectPicker";
 
 /**
  * The teams of the picker. A picked slug that the list does not hold stays as
@@ -363,12 +361,6 @@ export function personChoices(
     .filter((email) => !known.has(email))
     .map((email) => ({ value: email, label: email, hint: loaded ? "Not in the member list" : "" }));
   return [...rest, ...out];
-}
-
-export function filterChoices(options: readonly PickOption[], query: string): PickOption[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return [...options];
-  return options.filter((o) => `${o.label} ${o.value} ${o.hint}`.toLowerCase().includes(q));
 }
 
 // ── After a write ─────────────────────────────────────────────────────────

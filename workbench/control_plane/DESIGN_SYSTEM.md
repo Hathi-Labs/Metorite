@@ -563,6 +563,10 @@ Check `src/components/` before writing a tab bar, filter pills or a page header.
   phone swipes it. `FilterPills` and the Email quick filters use it. Use it for
   any chip row that can outgrow its pane, and do not write a second one.
 * `PageHeader` — the page's title, subtitle and whole-surface actions.
+* `SubjectPicker` — the one picker of teams and people, with a checkbox on
+  each row (KB-2r1). Integrations "Who can use" and Knowledge "Who can see"
+  use it. `trailing` puts one control at the end of a ticked row. Its pure
+  rules are in `lib/subjectPicker.ts`. Do not write a second picker.
 * A page grid inside an app follows its container width with `@container`
   queries, as the Projects reports and `genUITemplates` do. The window width
   does not show the shell rail or a side column.

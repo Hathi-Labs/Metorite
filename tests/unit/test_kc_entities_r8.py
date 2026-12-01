@@ -589,6 +589,8 @@ async def test_a_product_follows_its_space(ns, app_engine) -> None:  # noqa: F81
     assert product["ref_table"] == "kb_entities" and product["ref_id"] == product["id"]
 
     member_email = _address("member")
+    # KB-2r1: the grant PUT below names an active member only.
+    _add_member(ns, ns.org_a, member_email)
     member = _principal(member_email, ns.org_a)
     assert await _listed(ns, member, "product") == []
     assert await _get_status(ns, member, product["id"]) == 404

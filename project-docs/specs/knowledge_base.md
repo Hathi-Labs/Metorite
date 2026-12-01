@@ -5,6 +5,13 @@ The owner accepted every proposal of §15 and every default of §16 the same
 day ("Go with defaults"), recorded as **D104**. Board row **WS-61**.
 Verified against the code on 2026-10-25.
 
+**KB-2r1 is BUILT, 2026-12-01** (task 836, no migration, no flag). It adds
+the "Who can see" section of Space settings and the read
+`GET /knowledge/spaces/{id}/grants`. A save checks for a known group and an
+active member, and it locks the space row. KB-2r2,
+the archive of a space, is not built (task 4775). See the KB-2r1 row of the
+wave 2 table.
+
 **KR-ZERO is BUILT, 2026-11-12** (branch `mt-bdf0d8ea-kr-zero`, no
 migration, behind `CONTEXT_RECENCY`, Metorite task 2974). A zero answer of
 `GET /search/company` asks again with each word alone. The answer says what
@@ -2166,7 +2173,8 @@ Four builders work at once, so they keep out of each other's files.
 | **KB-2o** | Labels on pages, a labels list and a page of the pages with one label |
 | **KB-2c** | Files: attachments, video, audio and PDF blocks, and draw.io and Excalidraw blocks that save as attachments. After AM-5 and H-322 |
 | **KB-2q** ✅ BUILT 2026-11-05 (task #835, no migration) | Added 2026-10-27, owner report. Make and edit a space, frontend only. The gateway has `POST /knowledge/spaces` and `PATCH /knowledge/spaces/{id}`, and no UI calls them. A `+` beside the Spaces heading and a command-bar act for a holder of `knowledge:manage`. Space settings in the space menu: name, icon and purpose. The form says: "Make a space when a different group of people needs to see it. For a new topic, make a page." |
-| **KB-2r** | Added 2026-10-27. Who can see a space: a panel over `PUT /knowledge/spaces/{id}/grants`, with the existing subject picker and no second grant picker. A plain-words summary of the grants. Archive a space: a new manager-only route that sets `archived_at`, and the pages leave the index in the same transaction (§4.2). Restore from an Archived spaces view. The `me` space has no panel and no archive. Risk tier HIGH (visibility). R8 proves a hidden space hides its pages from the page reads and from search |
+| **KB-2r1** ✅ BUILT 2026-12-01 (task 836, no migration, AGENT-SAFE, rung 2, demo task 2921) | Split from KB-2r on 2026-12-01. Who can see a space. A "Who can see" section in Space settings, for a manager of the space only. The `me` space has no section. It reads the new `GET /knowledge/spaces/{id}/grants`: 404 for a space the caller cannot open, 403 without manage, 422 for a `me` space. The answer holds the grants, the groups and the active members of the org. The section says the effect in plain words, for example "Everyone in Acme can read. Sales can edit." It uses the one shared picker `components/SubjectPicker.tsx`, lifted from Integrations "Who can use". Only a holder of `knowledge:manage` gets the Everyone control. A save that removes Everyone asks first. `PUT` locks the space row, refuses an unknown group and an email that is not an active member with 422, and lets a grant whose subject left stay at its level or lower. Risk tier HIGH (visibility). **Done when:** a manager limits HR policies to `group:hr`. A member outside HR gets 404 on the space and on each published page, and search finds none of them. A draft keeps today's rule: its author and its named reviewers still see it. **Tests:** `tests/unit/test_kb_space_grants_r8.py` (R8), `src/app/knowledge/lib/spaceAccess.test.ts`, `e2e/knowledge-space-access.spec.ts` |
+| **KB-2r2** (task 4775, not built, AGENT-SAFE, rung 2, demo task 2921) | Split from KB-2r on 2026-12-01. Archive a space and restore it. It waits on two owner decisions: the draft rule (does an archived space hide a draft from its author and its reviewers) and who may archive (a space manager, or only `knowledge:manage`). A new route sets `archived_at`. The seam change: add `archived_at IS NULL` to BOTH `visible_pages_clause` and `readable_spaces_clause`. Add no filter in a route. The archive deletes the `kb_chunks` rows of the space in the same transaction. A restore puts the pages back in the index. An "Archived spaces" view lists them for a manager. The `me` space has no archive. Risk tier HIGH (visibility). **Done when:** after an archive, no page of the space opens, lists or shows in search for any member. After a restore, each page that was visible shows again and search finds it. **Tests:** `tests/unit/test_kb_space_archive_r8.py` (R8), `src/app/knowledge/lib/spaceArchive.test.ts`, `e2e/knowledge-space-archive.spec.ts` |
 | **KB-2s** ✅ BUILT 2026-11-04 (task #837, no migration) | Added 2026-10-27. "My notes" shows in the rail and the switcher from the first open, with an empty state and New page. The first write still makes the `me` row (§4.1) |
 
 

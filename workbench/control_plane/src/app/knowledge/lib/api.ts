@@ -21,7 +21,9 @@ import type {
   PageWritten,
   SearchAnswer,
   Space,
+  SpaceLevel,
 } from "./types";
+import type { SpaceAccessRead, SpaceGrant } from "./spaceAccess";
 import type { PageVersionBody } from "./history";
 import type { Proposal } from "./review";
 import { updatedAfter, type SearchFilters } from "./searchFilters";
@@ -93,6 +95,22 @@ export function createSpace(body: SpaceCreateBody): Promise<Space> {
 /** Rename, re-icon or change the purpose. The gateway asks for manage on the space. */
 export function updateSpace(id: string, body: Partial<SpaceCreateBody>): Promise<Space> {
   return call<Space>(`/spaces/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) });
+}
+
+/** KB-2r1: who can see a space. The gateway answers only for a manager of it. */
+export function getSpaceAccess(id: string): Promise<SpaceAccessRead> {
+  return call<SpaceAccessRead>(`/spaces/${encodeURIComponent(id)}/grants`);
+}
+
+/** KB-2r1: replace the grants of a space. The gateway checks each subject. */
+export function saveSpaceAccess(
+  id: string,
+  grants: { subject: string; level: SpaceLevel }[],
+): Promise<{ space_id: string; grants: SpaceGrant[] }> {
+  return call<{ space_id: string; grants: SpaceGrant[] }>(`/spaces/${encodeURIComponent(id)}/grants`, {
+    method: "PUT",
+    body: JSON.stringify({ grants }),
+  });
 }
 
 /**

@@ -31,6 +31,7 @@ CALLS: list[tuple[str, str, dict[str, Any] | None]] = [
     ("GET", "/knowledge/spaces", None),
     ("POST", "/knowledge/spaces", {"name": "Ops"}),
     ("PATCH", f"/knowledge/spaces/{OTHER}", {"name": "Ops"}),
+    ("GET", f"/knowledge/spaces/{OTHER}/grants", None),
     ("PUT", f"/knowledge/spaces/{OTHER}/grants", {"grants": []}),
     ("GET", "/knowledge/pages", None),
     ("GET", f"/knowledge/pages/{OTHER}", None),

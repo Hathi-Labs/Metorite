@@ -893,6 +893,10 @@ async def test_a_space_manager_cannot_grant_org(ns, app_engine) -> None:  # noqa
     _assert_non_priv(app_engine)
     admin = _principal(_address("admin"), ns.org_a, CAPABILITY)
     lead_email, peer_email = _address("lead"), _address("peer")
+    # KB-2r1: a new group or email in a PUT must exist in the org.
+    _add_member(ns, ns.org_a, lead_email)
+    _add_member(ns, ns.org_a, peer_email)
+    _add_group(ns, ns.org_a, "eng", [])
     lead = _principal(lead_email, ns.org_a)
     space = await _space(ns, admin, "Team", [{"subject": lead_email, "level": "manage"}])
     path = f"/knowledge/spaces/{space}/grants"

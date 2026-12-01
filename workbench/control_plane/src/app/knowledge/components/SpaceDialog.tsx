@@ -5,8 +5,10 @@
  * with two modes: `new` makes a team space, and `edit` changes the name, the
  * icon and the purpose of one that exists.
  *
- * The form has no who-can-see control: that is KB-2r. A new space starts with
- * no grants, so its manager sees it and nobody else does yet.
+ * A new space starts with no grants, so its manager sees it and nobody else
+ * does yet. In `edit` mode, a manager of the space also gets the "Who can
+ * see" section below the form (KB-2r1, `SpaceAccessPanel`), with its own
+ * save. A `me` space never gets it (`spaceAccess.hasAccessPanel`).
  *
  * ⚠️ A `me` space and the stand-in "My notes" never reach `edit`
  * (`spaceForm.canEditSpace`), so the stand-in id never goes to the gateway.
@@ -20,6 +22,7 @@ import Input, { Textarea } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 
 import { KnowledgeError, createSpace, updateSpace } from "../lib/api";
+import { hasAccessPanel } from "../lib/spaceAccess";
 import {
   DEFAULT_SPACE_ICON,
   SPACE_ADVICE,
@@ -30,6 +33,7 @@ import {
   patchSpaceBody,
 } from "../lib/spaceForm";
 import type { Space } from "../lib/types";
+import SpaceAccessPanel from "./SpaceAccessPanel";
 
 /** What the dialog is for. `null` closes it. */
 export type SpaceDialogTarget = { mode: "new" } | { mode: "edit"; space: Space } | null;
@@ -50,10 +54,18 @@ export default function SpaceDialog({
       onClose={onClose}
       title={target?.mode === "edit" ? "Space settings" : "New space"}
       icon={target?.mode === "edit" ? "Settings" : "FolderPlus"}
-      size="sm"
+      size={target?.mode === "edit" && hasAccessPanel(target.space) ? "md" : "sm"}
       closeLabel="Cancel"
     >
-      {target ? <SpaceForm key={target.mode === "edit" ? target.space.id : "new"} target={target} onClose={onClose} onSaved={onSaved} /> : null}
+      {target?.mode === "edit" && hasAccessPanel(target.space) ? (
+        // One scroll box: the settings form, then "Who can see" with its own save.
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          <SpaceForm key={target.space.id} target={target} onClose={onClose} onSaved={onSaved} />
+          <SpaceAccessPanel key={`access-${target.space.id}`} space={target.space} />
+        </div>
+      ) : target ? (
+        <SpaceForm key={target.mode === "edit" ? target.space.id : "new"} target={target} onClose={onClose} onSaved={onSaved} />
+      ) : null}
     </Modal>
   );
 }

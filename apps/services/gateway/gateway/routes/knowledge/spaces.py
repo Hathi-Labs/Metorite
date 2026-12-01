@@ -1,14 +1,16 @@
-"""The four space routes of ``/knowledge`` (WS-61 KB-1).
+"""The five space routes of ``/knowledge`` (WS-61 KB-1, KB-2r1).
 
 Spec: ``project-docs/specs/knowledge_base.md`` §4.1 and §5.3.
 
     GET   /knowledge/spaces               the spaces the caller can open
     POST  /knowledge/spaces               make a team space (knowledge:manage)
     PATCH /knowledge/spaces/{id}          rename, re-icon, change the purpose
+    GET   /knowledge/spaces/{id}/grants   the "Who can see" panel (never on chat)
     PUT   /knowledge/spaces/{id}/grants   replace the grants (never on chat)
 
 A space the caller cannot open answers 404, never 403. A space the caller
-can open but not manage answers 403 on a write. A ``me`` space gets no grant.
+can open but not manage answers 403 on a grant read and on a write. A ``me``
+space gets no grant.
 """
 
 from __future__ import annotations
@@ -179,6 +181,57 @@ async def update_space(
     return core.space_dict(space, "manage")
 
 
+@router.get("/spaces/{space_id}/grants")
+async def read_space_grants(
+    space_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The "Who can see" panel of a space (KB-2r1). Needs ``manage`` on it.
+
+    It returns the grants, the groups and the active members of the org,
+    and the facts the panel needs to say what it may do. ``known`` is false
+    on a grant whose group or person no longer exists. A manager can keep
+    such a grant at its level, lower it, or remove it
+    (:func:`core.check_grant_subjects`). ``can_change_org`` is true only for
+    a holder of ``knowledge:manage``, the one who may change ``org``.
+    """
+    async with core._tenant_session() as db:
+        space = await core.load_space(db, user, space_id)
+        if space is None:
+            raise core.not_found()
+        if space.kind == "me":
+            raise HTTPException(status_code=422, detail="A 'me' space has no grants.")
+        if await core.space_level(db, user, space) != "manage":
+            raise core.forbidden("Reading the grants of a space needs manage on it.")
+        grants = await core.read_grants(db, user, str(space.id))
+        groups = await core.org_groups(db, core.org_of(user))
+        members = await core.active_members(db, user)
+        org_name = await core.org_display_name(db, user)
+        live = {g["slug"].lower() for g in groups}
+        emails = {m["email"] for m in members}
+        stale = [g["subject"] for g in grants if "@" in g["subject"]
+                 and g["subject"] not in emails]
+        # The member list has a cap, so ask again for an address not in it.
+        found = await core.member_emails(db, user, stale)
+    for grant in grants:
+        subject = grant["subject"]
+        if subject.startswith("group:"):
+            grant["known"] = subject.split(":", 1)[1] in live
+        elif "@" in subject:
+            grant["known"] = subject in emails or subject in found
+        else:
+            grant["known"] = True
+    return {
+        "space_id": str(space.id),
+        "grants": grants,
+        "groups": groups,
+        "members": members,
+        "org_name": org_name,
+        "owner_email": space.owner_email,
+        "can_change_org": core.is_manager(user),
+    }
+
+
 @router.put("/spaces/{space_id}/grants")
 async def replace_grants(
     space_id: str,
@@ -189,6 +242,11 @@ async def replace_grants(
 
     A ``me`` space gets no grant (§4.1): to share a page from it, the member
     moves the page.
+
+    KB-2r1: the space row is locked first, so two saves at the same time run
+    one after the other, and the second reads what the first wrote. A new
+    group must exist in the org, and a new email must be an active member.
+    A grant whose subject no longer exists may stay, at its level or lower.
     """
     grants = core.clean_grants(body.grants)
     async with core._tenant_session() as db:
@@ -200,15 +258,18 @@ async def replace_grants(
                 status_code=422,
                 detail="A 'me' space cannot get grants. Move the page to share it.",
             )
+        await core.lock_space(db, user, str(space.id))
         if await core.space_level(db, user, space) != "manage":
             raise core.forbidden("Changing the grants of a space needs manage on it.")
         # §5.2: to grant `org` on a space is an admin act with a blast radius.
         # A `manage` grant on the space may change its groups and emails, and
         # only `knowledge:manage` may add, change or remove the `org` subject.
         current = await core.read_grants(db, user, str(space.id))
-        before = core.org_grant([(g["subject"], g["level"]) for g in current])
+        stored = [(g["subject"], g["level"]) for g in current]
+        before = core.org_grant(stored)
         if core.org_grant(grants) != before and not core.is_manager(user):
             raise core.forbidden("Granting 'org' on a space needs knowledge:manage.")
+        await core.check_grant_subjects(db, user, grants, stored)
         await db.execute(
             text("DELETE FROM kb_space_grants "
                  "WHERE organization_id = CAST(:org AS uuid) "

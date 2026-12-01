@@ -63,6 +63,8 @@ from gateway.routes.projects.core import (
     _MY_GROUPS_SQL,
     ACTOR_VIA,
     capture_actor_via,
+    org_groups,
+    unknown_group_sentence,
     validate_grant_subject,
 )
 from sqlalchemy import text
@@ -596,6 +598,119 @@ def clean_grants(grants: list[Any]) -> list[tuple[str, str]]:
         seen.add(subject)
         out.append((subject, level))
     return out
+
+
+#: KB-2r1: lock one space row, so two grant writes on it run one after the
+#: other. ``FOR NO KEY UPDATE`` and not ``FOR UPDATE``: a page insert takes
+#: ``FOR KEY SHARE`` on its space through the foreign key, and this lock
+#: must not make it wait.
+_LOCK_SPACE_SQL = (
+    "SELECT id FROM kb_spaces "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:sid AS uuid) "
+    "FOR NO KEY UPDATE"
+)
+
+#: KB-2r1: the most members that the "Who can see" panel lists.
+MAX_PANEL_MEMBERS = 1000
+
+
+async def lock_space(db: Any, user: UserContext, space_id: str) -> None:
+    """Lock the space row until the transaction ends (KB-2r1).
+
+    Call it after :func:`load_space` says the caller can open the space. A
+    second grant write on the same space waits here, then reads the grants
+    that the first one wrote.
+    """
+    await db.execute(text(_LOCK_SPACE_SQL), {"org": org_of(user), "sid": space_id})
+
+
+async def active_members(db: Any, user: UserContext) -> list[dict[str, str]]:
+    """The active members of the caller's organization, for the panel.
+
+    Each is ``{"email", "display_name"}``, the email folded (R10). Identity
+    only: no role, no permission. The same set that
+    :func:`check_grant_subjects` accepts, so the panel offers what a save
+    takes. The statement names the organization from the session, never
+    from the request.
+    """
+    rows = (await db.execute(
+        text("SELECT lower(email) AS email, display_name FROM app_user "
+             "WHERE organization_id = CAST(:org AS uuid) AND status = 'active' "
+             "ORDER BY lower(COALESCE(NULLIF(display_name, ''), email)) "
+             "LIMIT :n"),
+        {"org": org_of(user), "n": MAX_PANEL_MEMBERS},
+    )).fetchall()
+    return [
+        {"email": str(r.email), "display_name": str(r.display_name or r.email)}
+        for r in rows
+    ]
+
+
+async def member_emails(db: Any, user: UserContext, emails: list[str]) -> set[str]:
+    """The addresses of *emails* that are active members of the caller's org."""
+    if not emails:
+        return set()
+    rows = (await db.execute(
+        text("SELECT lower(email) AS email FROM app_user "
+             "WHERE organization_id = CAST(:org AS uuid) AND status = 'active' "
+             "AND lower(email) = ANY(CAST(:emails AS text[]))"),
+        {"org": org_of(user), "emails": emails},
+    )).fetchall()
+    return {str(r.email) for r in rows}
+
+
+async def check_grant_subjects(
+    db: Any, user: UserContext, grants: list[tuple[str, str]],
+    stored: list[tuple[str, str]],
+) -> None:
+    """422 when a grant names a group or a person that this org does not have.
+
+    *grants* come from :func:`clean_grants`, so the grammar is already
+    checked. ``group:<slug>`` must name a group of the caller's org, and an
+    email must be an active member of it. Both reads name the organization
+    of the session (R5, R11).
+
+    A stale subject is one in *stored* that no longer exists. It may stay at
+    its stored level or a lower one, or go, so a manager can still save the
+    panel. A raise of its level is a new grant, and gets the same 422 as an
+    unknown subject: a group made again with the same slug, or a person who
+    joins again, must not get more than the space gave before.
+    """
+    before = dict(stored)
+    groups = await org_groups(db, org_of(user))
+    known_groups = {g["slug"].lower() for g in groups}
+    members = await member_emails(db, user, [s for s, _ in grants if "@" in s])
+    for subject, level in grants:
+        if subject == "org":
+            continue
+        is_group = subject.startswith("group:")
+        name = subject.split(":", 1)[1] if is_group else subject
+        if (name in known_groups) if is_group else (subject in members):
+            continue
+        was = before.get(subject)
+        if was is not None and LEVEL_RANK[level] <= LEVEL_RANK.get(was, 0):
+            continue
+        if was is not None:
+            raise HTTPException(
+                status_code=422,
+                detail=(f"{subject} no longer exists in this organization. "
+                        "Keep it at its level, lower it, or remove it."),
+            )
+        if is_group:
+            raise HTTPException(status_code=422, detail=unknown_group_sentence(name, groups))
+        raise HTTPException(
+            status_code=422,
+            detail=f"{subject} is not an active member of this organization.",
+        )
+
+
+async def org_display_name(db: Any, user: UserContext) -> str | None:
+    """The name of the caller's organization, for the words of the panel."""
+    name = (await db.execute(
+        text("SELECT display_name FROM organization WHERE id = CAST(:org AS uuid)"),
+        {"org": org_of(user)},
+    )).scalar()
+    return str(name) if name else None
 
 
 async def write_grants(

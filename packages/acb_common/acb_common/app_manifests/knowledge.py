@@ -43,6 +43,14 @@ _GRANT_REASON = (
     "and a person applies it in the app."
 )
 
+#: KB-2r1: the "Who can see" panel reads the grants, the groups and the
+#: members for a person who manages the space. The chat writes no grant, so
+#: it has no use for this read.
+_GRANT_READ_REASON = (
+    "KB-2r1: the read of the Who can see panel. D-PM-40: the chat does not "
+    "write grants, so a person reads and changes them in the app."
+)
+
 #: F2 (§8.1): the agent never publishes. A person decides in the app.
 _DECIDE_REASON = (
     "D-KB-4 and F2: an agent never publishes. A person accepts or rejects a "
@@ -145,6 +153,8 @@ KNOWLEDGE = App(
         Route("POST", "/knowledge/spaces", "create_space", "C", off_door=_WAITS_FOR_P1B),
         Route("PATCH", "/knowledge/spaces/{space_id}", "edit_space", "C",
               off_door=_WAITS_FOR_P1B),
+        Route("GET", "/knowledge/spaces/{space_id}/grants", "", "X",
+              reason=_GRANT_READ_REASON),
         Route("PUT", "/knowledge/spaces/{space_id}/grants", "", "X", reason=_GRANT_REASON),
         # ── Pages ──
         # PAR-3b (task 3901).
