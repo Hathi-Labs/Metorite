@@ -114,6 +114,9 @@ no PC and no person. One pass:
       ``<row id> <lane> starting <ISO>`` to ``queue-taken.tsv``, and after it
       ``<row id> <lane> <session id, - or failed> <ISO>``. A row with any taken
       line never starts again. No row fits ``lane-orch`` or ``lane-merge*``.
+      Under the lock, the take drops each lane that this pass woke or started,
+      and each lane with a live session in a fresh ``claude agents`` read. The
+      cap counts that read plus the note starts of this pass.
     - **The release.** A free lane with a session gets one
       ``lane_release.sh <lane>`` while it stays free, and one release runs in a
       pass, for at most 300 s. ``release: started`` is saved first, so a pass
@@ -1963,9 +1966,10 @@ def row_brief(row: QueueRow) -> str:
 def fenced_brief(text: str) -> list[str]:
     """The brief as untrusted data between two marks. A line that starts with
     ``Dispatched by`` or with a mark goes, so the brief cannot name a dispatcher
-    or close the block."""
+    or close the block. A mark inside a line becomes ``[brief mark]``."""
     keep = [
-        ln for ln in text.splitlines()
+        ln.replace(BRIEF_OPEN, "[brief mark]").replace(BRIEF_CLOSE, "[brief mark]")
+        for ln in text.splitlines()
         if not ln.lstrip().startswith(("Dispatched by", BRIEF_OPEN, BRIEF_CLOSE))
     ]
     return [
@@ -2000,6 +2004,8 @@ def _take(
     book: dict,
     now: float,
     mode: str,
+    touched: frozenset[str] = frozenset(),
+    began: int = 0,
 ) -> str | None:
     """Take the oldest open row that fits a free lane, and start the lane. At most
     one row in a pass. Returns the lane that it tried to start, or None.
@@ -2012,7 +2018,13 @@ def _take(
     starts the row twice. A person adds the row again with ``queue.sh add``.
     ``state[lane]`` is set before the start, so a failed lane waits 30 minutes.
     ``lane_rules()`` (a ``git show``) runs BEFORE the lock. The lock holds
-    through the start."""
+    through the start.
+
+    The plan of ``cands`` is older than the wakes of this pass. So under the
+    lock it drops each lane in ``touched`` (a wake, a resume, a start from a
+    note or an orch wake of this pass). In mode ``on`` it reads
+    ``claude agents --json`` again and drops each lane with a live session.
+    The cap counts that fresh read plus ``began``, the starts of this pass."""
     fit = [r for r in read_queue(LANES_DIR / "queue.tsv")
            if r.row_id not in taken_ids(LANES_DIR / "queue-taken.tsv")
            and any(r.lane in (x, "*") for x in cands)]
@@ -2023,6 +2035,12 @@ def _take(
         if not got:
             log("life-act take: queue.lock is held, so no take in this pass")
             return None
+        fresh = read_agents() if mode == "on" else agents
+        if fresh is None:
+            log("life-act take: claude agents cannot be read again, so no take in this pass")
+            return None
+        alive = {n for n, a in newest_per_lane(fresh).items() if pid_alive(a.get("pid"))}
+        cands = [x for x in cands if x not in touched and x not in alive]
         taken = taken_ids(LANES_DIR / "queue-taken.tsv")
         for row in read_queue(LANES_DIR / "queue.tsv"):
             if row.row_id in taken:
@@ -2034,7 +2052,7 @@ def _take(
             if mem < MEM_FLOOR_MB:
                 log(f"life-act take: MemAvailable {mem} MB is under {MEM_FLOOR_MB} MB, row {row.row_id} waits")
                 return None
-            live, cap = live_lanes(agents), lane_cap()
+            live, cap = live_lanes(fresh) + began, lane_cap()
             if live >= cap:
                 log(f"life-act take: {live} live lanes, the cap is {cap}, row {row.row_id} waits")
                 return None
@@ -2185,7 +2203,15 @@ def _release_once(lane: str, rec: dict, plan: LifePlan, state: dict, t0: float) 
 
 
 def life_acts(
-    plan: LifePlan, agents: list[dict], busy: set[str], projects: Path, state: dict, now: float, t0: float
+    plan: LifePlan,
+    agents: list[dict],
+    busy: set[str],
+    projects: Path,
+    state: dict,
+    now: float,
+    t0: float,
+    touched: frozenset[str] = frozenset(),
+    began: int = 0,
 ) -> None:
     """The acts of a :class:`LifePlan`. They run AFTER the wakes and after the
     write of keeper-state.json, and each act fits in what is left of the pass.
@@ -2201,7 +2227,7 @@ def life_acts(
         if _left(t0) < TAKE_NEEDS_S:
             log("life-act take: too little time left in the pass, so it waits")
         else:
-            started = _take(plan.cands, agents, state, plan.book, now, plan.mode)
+            started = _take(plan.cands, agents, state, plan.book, now, plan.mode, touched, began)
     released = False
     for lane, a, live, rec in plan.free:
         if lane == started or a is None or lane not in plan.fresh:
@@ -2263,10 +2289,18 @@ def _life(
 
 
 def _life_acts(
-    plan: LifePlan, agents: list[dict], busy: set[str], projects: Path, state: dict, now: float, t0: float
+    plan: LifePlan,
+    agents: list[dict],
+    busy: set[str],
+    projects: Path,
+    state: dict,
+    now: float,
+    t0: float,
+    touched: frozenset[str] = frozenset(),
+    began: int = 0,
 ) -> None:
     try:
-        life_acts(plan, agents, busy, projects, state, now, t0)
+        life_acts(plan, agents, busy, projects, state, now, t0, touched, began)
     except Exception as exc:  # an act must never stop the keeper
         log(f"life-act error: {exc!r}")
     _save_state(state)
@@ -2283,22 +2317,26 @@ def _fresh_starts(
     notes: dict[str, str],
     skip: set[str],
     capped: bool,
-) -> None:
+) -> tuple[set[str], int]:
     """Start each lane of :func:`plan_fresh` from its start note. ``capped``
-    (LANE-LIFE mode ``on``) holds the cap of live lanes of the take too."""
+    (LANE-LIFE mode ``on``) holds the cap of live lanes of the take too.
+    Returns (each lane that it tried to start, the count of starts with exit 0)."""
     began = 0
+    tried: set[str] = set()
     for name, note in plan_fresh(
         agents, state, now, skip_lanes=skip, only_lanes=lanes, busy=busy, notes=notes
     ):
         if capped and live_lanes(agents) + began >= lane_cap():
             log(f"skip start {name}: the cap of live lanes is {lane_cap()} (decision 5)")
             continue
+        tried.add(name)
         rc, why = _start(name, note)
         log(f"start {name} reason=fresh start exit={rc}{why}")
         if rc == 0:
             began += 1
             state[name] = now
             wakes.append((name, "", "fresh start"))
+    return tried, began
 
 
 def run_pass(
@@ -2383,8 +2421,8 @@ def run_pass(
     for name in sorted(lanes - set(newest_per_lane(agents)) - fresh_skip - busy):
         if name not in notes:
             log(f"no session of {name} and no start note in lanes/start, so no start")
-    _fresh_starts(agents, state, now, wakes, lanes=lanes, busy=busy, notes=notes,
-                  skip=fresh_skip, capped=bool(life and life.mode == "on"))
+    tried, began = _fresh_starts(agents, state, now, wakes, lanes=lanes, busy=busy, notes=notes,
+                                 skip=fresh_skip, capped=bool(life and life.mode == "on"))
     _orch_wake(
         agents,
         state,
@@ -2403,7 +2441,10 @@ def run_pass(
     if life is not None:
         # The acts run last: a slow release can never cost a lane its wake,
         # and keeper-state.json is on disk before each act.
-        _life_acts(life, agents, busy, projects, state, now, t0)
+        # Each lane that a step of this pass touched: the planned wakes (also a
+        # failed one), the note starts it tried, and lane-orch.
+        touched = frozenset({w[0] for w in wakes} | tried | {ORCH_LANE})
+        _life_acts(life, agents, busy, projects, state, now, t0, touched, began)
     return wakes
 
 
