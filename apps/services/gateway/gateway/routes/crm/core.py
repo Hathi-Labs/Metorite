@@ -2785,6 +2785,14 @@ MIRROR_RECORD_TABLES: frozenset[str] = frozenset({
     "crm_module_records",
 })
 
+#: Targets that the guard refuses on a CREATE only (WS-OPS OPM-1b). They are no
+#: table. The catalog product is a Studio record of the system package
+#: ``crm``. In Mirror mode Zoho owns the products: the sync mirrors its
+#: ``Products`` module into ``crm_module_records``. So a new product is made in
+#: Zoho, and ``POST /crm/products`` gives 409 ``mirror_mode_create``.
+CATALOG_PRODUCT = "studio:crm.product"
+MIRROR_CREATE_ONLY: frozenset[str] = frozenset({CATALOG_PRODUCT})
+
 #: Pipeline settings. In Mirror mode the provider owns the stage picklist and
 #: the deal pipelines (WS-53 CRM-Q2).
 MIRROR_SETTINGS_TABLES: frozenset[str] = frozenset({
@@ -2889,6 +2897,8 @@ async def assert_writable(
 
     * a write to a row with ``ext_source`` set: 409 ``mirrored_record``;
     * a new lead, deal, contact or company: 409 ``mirror_mode_create``;
+    * a new catalog product (:data:`MIRROR_CREATE_ONLY`, OPM-1b): 409
+      ``mirror_mode_create``. Only a create of it is guarded;
     * a write to pipeline settings: 409 ``mirror_mode_settings``, except an
       edit whose every column is in :data:`MIRROR_OVERLAY_COLUMNS` (CRM-C3);
     * an activity with ``ext_source`` NULL passes (§3.3).
@@ -2902,6 +2912,7 @@ async def assert_writable(
     guarded = (
         table in MIRROR_RECORD_TABLES or table in MIRROR_SETTINGS_TABLES
         or table == "crm_activities"
+        or (table in MIRROR_CREATE_ONLY and creating)
     )
     if not guarded or not await is_mirror_mode(db, organization_id, lock=True):
         return

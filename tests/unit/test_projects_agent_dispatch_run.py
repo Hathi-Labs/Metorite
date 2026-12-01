@@ -270,12 +270,13 @@ async def _settle() -> None:
 
 def _assign(
     board: SimpleNamespace, *, before_settle: list[Any] | None = None,
-    member: str | None = None,
+    member: str | None = MEMBER,
 ) -> None:
     """The event ``PUT /tasks/{id}/assignees`` emits, through the real sink.
 
     *member* (H-240) is the assigner the gateway's emitter writes from the
-    session. ``None`` sends the event with no member key at all.
+    session. ``None`` sends the event with no member key at all. The cap of
+    H-444 gap 1 refuses that event, so the default names a member.
     """
     from gateway.routes.projects import agent_dispatch
 
@@ -503,16 +504,17 @@ def test_the_run_of_a_member_who_may_not_open_the_task_changes_nothing(
     assert "not visible to you" in told, told
 
 
-def test_a_run_with_no_member_has_no_acting_user_and_writes_nothing(
+def test_an_event_with_no_member_starts_no_run_and_writes_nothing(
     people, model, gateway, app_engine,  # noqa: F811
 ) -> None:
     """An event with no member (an outside agent, a service caller, a
-    suspended member) runs as before H-240: no member, and each gateway call
-    refuses before it leaves the run."""
+    suspended member). Before H-444 gap 1 it started a run with no acting
+    user. Now the cap refuses it: the model is never called, no gateway call
+    leaves, and the task gets one ``capped`` row
+    (`test_projects_agent_dispatch_cap_r8.py`)."""
     model.steps.append(_comment_step(people))
-    _assign(people)
-    assert set(model.who) == {("", "", "")}, model.who
+    _assign(people, member=None)
+    assert model.who == [] and model.bodies == []
     assert gateway == []
     assert _comments(people) == []
-    told = json.dumps(model.bodies[-1]["messages"])
-    assert "No acting user" in told, told
+    assert [r.meta.get("state") for r in _timeline(people)] == ["capped"]

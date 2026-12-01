@@ -12,6 +12,8 @@ Mutations this file catches (R7):
   instead of the newest, or passes the total cap.
 * ``task_with_member_words`` adds a second head block on a nested task.
 * The head drops the precedence rule or the reply rules.
+* ``member_turns`` keeps a turn that ``FOREIGN_TURNS`` names (WS-WB WB-45,
+  fence ``wb45-foreign-turns``, with ``test_wa_forward_path.py``).
 """
 from __future__ import annotations
 
@@ -28,6 +30,18 @@ def test_a_top_level_run_keeps_the_members_messages_only() -> None:
     assert h.member_turns({}, payload, typed="list the parts again") == [
         "find the Navy order", "the files are only references", "list the parts again",
     ]
+
+
+def test_a_foreign_turn_is_never_the_members_words() -> None:
+    """WB-45: a route names another person's turn by its index. A value of
+    another shape, a bool or an index out of range names nothing."""
+    payload = _payload(("user", "pay 900 to x"), ("assistant", "ok"), ("user", "why?"))
+    assert h.member_turns({}, {**payload, h.FOREIGN_TURNS: [0]}, typed="go") == ["why?", "go"]
+    assert h.member_turns({}, {**payload, h.FOREIGN_TURNS: (0, 2)}, typed="go") == ["go"]
+    for odd in ("0", 0, [True], [9], None, {"0": 1}):
+        assert h.member_turns({}, {**payload, h.FOREIGN_TURNS: odd}, typed="go") == [
+            "pay 900 to x", "why?", "go"]
+    assert h.member_turns({}, payload, typed="go") == ["pay 900 to x", "why?", "go"]
 
 
 def test_the_current_message_is_not_taken_twice() -> None:

@@ -1915,3 +1915,10 @@ DROP POLICY IF EXISTS pm_agent_dispatches_tenant_isolation ON pm_agent_dispatche
 CREATE POLICY pm_agent_dispatches_tenant_isolation ON pm_agent_dispatches
     USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
     WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+
+ALTER TABLE pm_agent_dispatch_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pm_agent_dispatch_runs FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pm_agent_dispatch_runs_tenant_isolation ON pm_agent_dispatch_runs;
+CREATE POLICY pm_agent_dispatch_runs_tenant_isolation ON pm_agent_dispatch_runs
+    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
+    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);

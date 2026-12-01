@@ -119,7 +119,7 @@ export const GENERATED_JOBS: readonly ShellJob[] = [
     label: "Review connections",
     words: ["connections", "review", "integrations", "reconnect", "health", "status"],
     app: "/integrations",
-    href: "/integrations",
+    href: "/integrations?view=connections",
     icon: "Plug",
     feature: "integrations",
   },
