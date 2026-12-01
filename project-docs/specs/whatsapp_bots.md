@@ -4,7 +4,7 @@
 
 **On `main`.** WB-1a (task 2652, migration 562) adds the org number record, `wa_event` and the org branch of the webhook. WB-1b (task 4634, migration 566) adds the account events, the resolver by account id, the verified org connect and the contact with no phone. WB-1c (task 4635, no migration) adds the one send function of an org number.
 
-**Not on `main`.** WB-5a (task 2656, migration 574) is built on PR 3330, not merged. It adds the hand-over setting, the state columns of `wa_chats` and the intake source `whatsapp`. Part 1 of WB-5b (task 2656, migration 576), the consumer, is built dark on its branch, not merged. The acts of part 2 are not built (§14.3).
+**Not on `main`.** WB-5a (task 2656, migration 574) is built on PR 3330, not merged. It adds the hand-over setting, the state columns of `wa_chats` and the intake source `whatsapp`. Part 1 of WB-5b (task 2656, migration 576), the consumer, is built dark on its branch, not merged. Its fences are `test_wa_handover_r8.py` and `test_wa_handover.py`. The acts of part 2 are not built (§14.3).
 
 **The verify stamp.** The verifier checked WB-1a to WB-1c against code on 2026-12-01 at `origin/main` `9493ed4fb`. Nobody checked WB-5a and WB-5b part 1 on `main` yet, only on their branches.
 
@@ -787,7 +787,7 @@ Fences (R7):
 
 - Media is fetched inside 5 minutes, capped by the plan and stored through the Files seam. A voice note gets a transcript.
 
-**WB-5. The hand-over.** Task 2656. Tier HIGH, because the fixed reply goes to outside people. Two slices, WB-5a and WB-5b. The audit of commit `5b4be9f16` (2026-12-01) returned GO-NARROWED. WB-5a is built dark (migration 574). WB-5b builds on WB-5a, with the done-when below.
+**WB-5. The hand-over.** Task 2656. Tier HIGH, because the fixed reply goes to outside people. Two slices, WB-5a and WB-5b. The audit of commit `5b4be9f16` (2026-12-01) returned GO-NARROWED. WB-5a is built dark (migration 574). Part 1 of WB-5b, the consumer, is built dark (migration 576). WB-5b builds on WB-5a, with the done-when below.
 
 **The setting.** One org setting `whatsapp_handover`, with the shape `{project_id, reply_text?}`. It names no group: the project grants already decide who sees the task (D12), and a group belongs to WB-48 and FO-72.
 
@@ -820,11 +820,11 @@ Part 2 builds the three acts (take, hand back and resolve) and their routes. Unt
 
 **The one ledger writer.** `org_events.py` stays the one writer of `wa_event`. It holds each function that changes a ledger row: the claim, the end of a row, and the end of a stale row. `org_handover.py` calls those functions and holds no SQL on `wa_event`. So the rule in `apps/services/gateway/AGENTS.md`, the header of migration 562 and the docstring of `org_events.py` stay true. WB-5b updates that docstring to name the consumer as a caller.
 
-**The consumer.** A sweep after the 200 of the webhook, never in the webhook transaction.
+**The consumer.** A sweep after the 200 of the webhook, never in the webhook transaction. Built dark in part 1 (`org_handover.consume_once`, `consume_org` and `start_consumer`).
 
 - `main.py` starts the sweep and stops it at shutdown, beside the retention sweep of `org_events`. The sweep runs every 5 seconds. It is not the 3600-second loop of `org_events.SWEEP_EVERY_S`.
 - Each pass binds each org that is on the flag, in turn. With the flag off for an org, the sweep claims nothing, makes nothing and sends nothing.
-- It sends one reply at a time, with no parallel sends in one org pass. Or it runs under the background cap of the seam (`acb_common.db.mark_background`). A write waits up to 30 seconds for the outbound lock of its account. With that wait, nine sends at once on one locked account took the whole pool (7 + 2). A send on another account then got `read_failed`. A test holds the lock of one account, runs the consumer, and shows that a send on another account still reads and records.
+- It sends one reply at a time, with no parallel sends in one org pass. The loop also runs under the background cap of the seam (`acb_common.db.mark_background`). A write waits up to 30 seconds for the outbound lock of its account. With that wait, nine sends at once on one locked account took the whole pool (7 + 2). A send on another account then got `read_failed`. A test holds the lock of one account, runs the consumer, and shows that a send on another account still reads and records.
 - Each pass reads at most 20 `received` rows of kind `message` for each org, oldest first.
 - It finds the message of a ledger row from `wa_event.event_id`. It splits the id at the first `:` into the number id and the `wamid`. Then it joins `wa_messages` on `(account_id, wa_message_id)` for the `chat_id`. A hashed id (`:sha256:`), or no matching message, ends `ignored` with `no_message_ref`. WB-1a ingest stays as it is.
 - It holds no transaction across the send. It completes on a pool of one connection.
@@ -991,8 +991,8 @@ SELECT count(*) FROM pm_intake i
 
 Fences (R7):
 
-- `tests/unit/test_wa_handover_r8.py` (planned), as a role that is not a superuser and has no BYPASSRLS. It skips nothing. It holds each rule of the order of the checks, the claim, the stale rule and the daily cap. It holds the late rule after a resolve and after a hand back. It also holds each act with its codes, twenty messages at once, a replay, and the two orgs. It holds a deleted hand-over task, from a `pending` and from an `open` thread. Each act then gives 404, and the next message opens a new task and one new reply. It holds a merged hand-over task. The next message comments on the target and moves `handover_task_id` to it, and each act reads the target.
-  Part 1 holds the consumer cases of this list. Part 2 adds the cases of the acts.
+- `tests/unit/test_wa_handover_r8.py`, as a role that is not a superuser and has no BYPASSRLS. It skips nothing. It holds each rule of the order of the checks, the claim, the stale rule and the daily cap. It holds the late rule after a resolve and after a hand back. It also holds each act with its codes, twenty messages at once, a replay, and the two orgs. It holds a deleted hand-over task, from a `pending` and from an `open` thread. Each act then gives 404, and the next message opens a new task and one new reply. It holds a merged hand-over task. The next message comments on the target and moves `handover_task_id` to it, and each act reads the target.
+  Part 1 holds the consumer cases of this list, built. Part 2 adds the cases of the acts. The suite also holds the cancel during the send, the poison row and a pool of one connection. It holds a send on another account while the consumer waits on the outbound lock.
 - `tests/unit/test_wa_handover.py` holds the pure cases. These are the fence escape with three backticks in the text, the text cap, the no-phone predicate, and a log line with no text.
 - The AST check of `test_wa_send_function.py` holds the shutdown order. `main.py` awaits the stop of the consumer before `drain_pending_writes`. The stop has a bound (`org_handover.CONSUMER_STOP_S`), and `test_gateway_drain.py` adds it to the restart gap.
 - `tests/unit/test_wa_send_function.py`: the AST fence refuses a call of `send_from_org_number` that sits lexically inside a session block (§14.3 WB-1c). It also refuses a caller function with a parameter named `db`, `session`, `conn`, `connection` or `tx`.
@@ -1212,3 +1212,4 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 - 2026-12-01: the owner accepted the three recommended answers on task 2656. So §16 marks Q-WB-4, Q-WB-5 and Q-WB-6 DECIDED.
 - 2026-12-01: the fix round of the verifier (task 2656). The shutdown drain has a bound on each cancel too (1.5 + 0.5 seconds), and the restart gap counts it. The caller scan sees a reach by an attribute. §14.3 names the gaps of the session scan as advisory. WB-5 sends one reply at a time, or under the background cap.
 - 2026-12-01: the audit of WB-5b returned GO-NARROWED after six doc edits, and WB-5b splits into two pull requests. §14.3 now holds the poison row, the order of the writes under a race and the one comment writer. It also holds no event at Rung 2, the lost task and the kept task id. The late rule reads the whole second, and the no-phone rule reads the sender too. The index gets its own migration.
+- 2026-12-01: part 1 of WB-5b, the consumer, is built dark (migration 576). The stop of the consumer has a bound of 0.5 seconds, and it runs before the drain of the send writes. The restart gap counts it.
