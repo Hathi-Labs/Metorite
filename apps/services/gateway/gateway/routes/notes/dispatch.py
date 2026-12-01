@@ -42,14 +42,16 @@ The member checks the mailbox and closes the item with the reject button.
 Reject answers 409 on a live claim. ``_claim_refusal`` says which case a
 refused claim is in.
 
-**One act per commitment** (task 4829). A regenerate extracts the items
-again, so one commitment can have more than one row. ``commitment_of`` and
-``same_commitment`` compare an item with the ACTED rows of its meeting (a
-ref or a claim in ``dispatch_ref``, or the status ``created``).
-``generate_notes`` does not insert a SAME item. It inserts a MAYBE item (an
-email to the same person, from the same transcript lines, in other words)
-with ``DUPLICATE_ITEM``. ``_dispatch`` and ``approve_action`` call
-``is_repeat`` before any act, so a repeat acts on nothing on any path.
+**A regenerate holds a repeat email** (task 4829). A regenerate extracts the
+items again, so one email commitment can come back as a new row, in other
+words. When an email row of the meeting acted, ``generate_notes`` inserts a
+new email item to the same recipient, or to a recipient that
+``check_recipient`` does not know, as a HELD draft: ``dispatch_error`` is
+``DUPLICATE_ITEM``. The rule reads no text and no segment id (``hold_email``).
+``_claim`` never takes a held row, and approve refuses it, so no click,
+approve-all, background run or chat tool acts on it. The member sees it,
+checks the Sent folder, and closes it with reject. Task and document items
+are not held: a second task or a draft document reaches no person.
 
 ``triggered_by`` is not decoration. ``auto_dispatch`` is reached from notes
 generation, notes generation is reached from ``POST /meetings/{id}/summarize``
@@ -260,135 +262,6 @@ def _address_key(address: str) -> str:
     return a.lower() if a.isascii() else a
 
 
-# ── The identity of a commitment (task 4829) ────────────────────────────────
-#
-# A regenerate extracts the action items again, and the model can word a
-# commitment in a new way each time. A stored key cannot see that, so the
-# identity is a compare of two items, from the columns that exist: the kind,
-# the recipient of an email, the content words of the text, and the cited
-# transcript segments. No migration.
-
-_WORD_RX = re.compile(r"\w+")
-
-#: Words that carry no commitment.
-_FILLER = frozenset((
-    "a", "an", "the", "to", "of", "for", "and", "or", "on", "in", "at", "by",
-    "with", "from", "about", "into", "over", "this", "that", "these", "those",
-    "it", "its", "we", "i", "you", "he", "she", "they", "them", "him", "her",
-    "his", "their", "our", "your", "my", "me", "us", "is", "are", "be",
-    "been", "will", "would", "should", "shall", "can", "could", "may",
-    "might", "must", "please", "also", "just", "then", "all", "any", "some",
-    "so", "as", "up", "re", "fw", "fwd",
-))
-
-#: The verbs of an email item. "Send Dev the list" and "Email the list to
-#: Dev" are the same commitment.
-_MAIL_VERBS = frozenset((
-    "send", "sends", "sent", "sending", "email", "emails", "emailed",
-    "emailing", "mail", "mails", "mailed", "mailing", "share", "shares",
-    "shared", "sharing", "forward", "forwards", "forwarded", "reply",
-    "replies", "follow", "followup", "message", "messages", "write", "writes",
-    "drop", "ping", "loop", "circulate",
-))
-
-#: The share of the smaller word set that must match, for near-equal text.
-SAME_TEXT_SHARE = 0.6
-
-#: ``same_commitment`` answers. SAME: the regenerate does not insert the
-#: item. MAYBE: an email to the same person that cites the same transcript
-#: segment, in other words. The regenerate inserts it with
-#: ``DUPLICATE_ITEM``, and no path acts on it.
-SAME = "same"
-MAYBE = "maybe"
-
-
-@dataclass(frozen=True)
-class Commitment:
-    """What one action item commits to, for a compare (task 4829)."""
-
-    kind: str
-    #: The compare key of the recipient of an email. Empty for a task, a
-    #: document, or an email with no recipient.
-    recipient: str
-    #: The content words: no filler, no mail verb, no name of the recipient.
-    words: frozenset[str]
-    #: The cited transcript segment ids.
-    segments: frozenset[str]
-
-
-def _raw_words(text_: str | None) -> list[str]:
-    return _WORD_RX.findall((text_ or "").casefold())
-
-
-def _stem(word: str) -> str:
-    """A plural and its singular are one word: ``lists`` is ``list``."""
-    if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
-        return word[:-1]
-    return word
-
-
-def commitment_of(
-    kind: str | None, description: str | None, payload: dict | None,
-    segment_ids: list | None, attendees: list | None,
-) -> Commitment:
-    """The identity of one action item (task 4829)."""
-    kind = kind if kind in KINDS else "task"
-    drop = set(_FILLER)
-    recipient = ""
-    if kind == "email":
-        hint = str((payload or {}).get("email_to") or "").strip()
-        address = resolve_recipient(hint, attendees)
-        recipient = _address_key(address) if address else hint.casefold()
-        drop |= _MAIL_VERBS | set(_raw_words(hint)) | set(_raw_words(address))
-        for a in attendees or []:
-            if not isinstance(a, dict) or not address:
-                continue
-            if _address_key(str(a.get("email") or "")) == _address_key(address):
-                drop |= set(_raw_words(str(a.get("name") or "")))
-    words = frozenset(
-        _stem(w) for w in _raw_words(description) if w not in drop
-    )
-    return Commitment(
-        kind, recipient, words,
-        frozenset(str(s) for s in (segment_ids or [])),
-    )
-
-
-def _near_equal(a: frozenset[str], b: frozenset[str]) -> bool:
-    small = min(len(a), len(b))
-    shared = len(a & b)
-    return shared >= min(2, small) and shared >= SAME_TEXT_SHARE * small
-
-
-def same_commitment(new: Commitment, old: Commitment) -> str | None:
-    """``SAME``, ``MAYBE`` or None: is ``new`` the commitment of ``old``?
-
-    * Two kinds are two commitments.
-    * A task or a document: SAME when the text is near-equal. A wrong SAME
-      loses only a duplicate task or a draft document.
-    * An email: two known recipients that differ are two commitments. Else
-      SAME when the text is near-equal, or when both texts name only the
-      recipient. MAYBE when the item cites a segment of ``old``, or when one
-      text names only the recipient. MAYBE is the conservative answer for
-      mail: a second mail to the same person is the harm.
-    """
-    if new.kind != old.kind:
-        return None
-    if new.kind != "email":
-        if not new.words or not old.words:
-            return SAME if new.words == old.words else None
-        return SAME if _near_equal(new.words, old.words) else None
-    if new.recipient and old.recipient and new.recipient != old.recipient:
-        return None
-    if not new.words and not old.words:
-        return SAME
-    if new.words and old.words and _near_equal(new.words, old.words):
-        return SAME
-    if not new.words or not old.words or (new.segments & old.segments):
-        return MAYBE
-    return None
-
-
 def slugify(title: str, max_len: int = 60) -> str:
     """Filesystem-safe slug for a generated document name."""
     s = re.sub(r"[^a-z0-9]+", "-", (title or "").casefold()).strip("-")
@@ -445,56 +318,58 @@ def _payload_dict(action) -> dict:
     return raw if isinstance(raw, dict) else {}
 
 
-#: The rows of a meeting that acted, or can have acted (task 4829): a result
-#: or a claim in ``dispatch_ref``, a legacy ``resulting_task_id``, or the
-#: status ``created``. A rejected row with no ref never acted. A rejected
+#: The email rows of a meeting that acted, or can have acted (task 4829): a
+#: result or a claim in ``dispatch_ref``, a legacy ``resulting_task_id``, or
+#: the status ``created``. A rejected row with no ref never acted. A rejected
 #: row with a ref (a closed UNSURE email, a closed draft) did.
-_ACTED_SQL = (
-    "SELECT id, kind, description, payload, segment_ids FROM action_item "
-    "WHERE meeting_id = :mid AND (dispatch_ref IS NOT NULL "
+_ACTED_EMAIL_SQL = (
+    "SELECT payload FROM action_item WHERE meeting_id = :mid "
+    "AND kind = 'email' AND (dispatch_ref IS NOT NULL "
     "OR resulting_task_id IS NOT NULL OR status IN ('created', 'approved'))"
 )
 
 
-async def acted_commitments(
-    db, meeting_id: str, attendees: list, *, skip_id: str | None = None,
-) -> list[Commitment]:
-    """The commitments of the acted rows of one meeting (task 4829)."""
+async def acted_email_recipients(
+    db, meeting_id: str, attendees: list, owner_email: str | None,
+) -> set[str] | None:
+    """The address keys that an acted email row of the meeting went to
+    (task 4829). None when no email row of the meeting acted. An acted row
+    with no address adds no key."""
     rows = (
-        await db.execute(text(_ACTED_SQL), {"mid": meeting_id})
+        await db.execute(text(_ACTED_EMAIL_SQL), {"mid": meeting_id})
     ).fetchall()
-    return [
-        commitment_of(r.kind, r.description, _payload_dict(r),
-                      r.segment_ids, attendees)
-        for r in rows if str(r.id) != skip_id
-    ]
+    if not rows:
+        return None
+    keys: set[str] = set()
+    for r in rows:
+        check = check_recipient(
+            _payload_dict(r).get("email_to"), attendees, owner_email)
+        if check.address:
+            keys.add(_address_key(check.address))
+    return keys
 
 
-def repeat_level(new: Commitment, acted: list[Commitment]) -> str | None:
-    """The strongest answer of ``same_commitment`` over the acted rows."""
-    levels = {same_commitment(new, old) for old in acted}
-    return SAME if SAME in levels else (MAYBE if MAYBE in levels else None)
+def hold_email(
+    email_to: str | None, attendees: list | None, owner_email: str | None,
+    acted: set[str] | None,
+) -> bool:
+    """True when a regenerate must insert a new email item HELD (task 4829).
 
-
-async def is_repeat(db, action, attendees: list | None = None) -> bool:
-    """True when ``action`` is a commitment that already acted in its
-    meeting (task 4829). ``_dispatch`` and ``approve_action`` ask before any
-    act, so a copy that an old regenerate left, or a race, acts on nothing.
-    ``attendees`` is read from the meeting when the caller has none."""
-    meeting_id = str(action.meeting_id)
-    if attendees is None:
-        att = (
-            await db.execute(
-                text("SELECT attendees FROM meeting WHERE id = :id"),
-                {"id": meeting_id},
-            )
-        ).fetchone()
-        attendees = _attendees_list(att)
-    acted = await acted_commitments(db, meeting_id, attendees,
-                                    skip_id=str(action.id))
-    mine = commitment_of(action.kind, action.description, _payload_dict(action),
-                         action.segment_ids, attendees)
-    return repeat_level(mine, acted) is not None
+    ``acted`` is the answer of ``acted_email_recipients``. With no acted
+    email row, nothing is held. Else the item is held when its recipient is
+    a recipient of an acted row, or when ``check_recipient`` does not know
+    it (no address, or an address that is not an attendee or the owner).
+    The rule reads no text and no segment id. A model can word one
+    commitment in many ways, in any language, and a re-transcribe gives new
+    segment ids. So a changed item to the same person is held too. It is
+    never dropped: the member sees it and decides.
+    """
+    if acted is None:
+        return False
+    check = check_recipient(email_to, attendees, owner_email)
+    if not check.sendable or not check.address:
+        return True
+    return _address_key(check.address) in acted
 
 
 # ── Email dispatch ──────────────────────────────────────────────────────────
@@ -789,10 +664,13 @@ async def _dispatch_document(
 #: queue on its lock, and the second one sees the claim of the first and
 #: matches no row. A stale claim of a task or a document item is taken again
 #: (see ``CLAIM_STALE_SECONDS``). A claim of an email item never is.
+#: Task 4829: a HELD row (``dispatch_error`` is ``DUPLICATE_ITEM``) is never
+#: taken, so the claim cannot clear the marker.
 _CLAIM_SQL = (
     "UPDATE action_item SET dispatch_ref = :claim, dispatched_at = now(), "
     "dispatch_error = NULL "
     "WHERE id = :id AND status = 'draft' AND resulting_task_id IS NULL "
+    "AND dispatch_error IS DISTINCT FROM :held "
     "AND (dispatch_ref IS NULL OR (kind <> 'email' "
     "AND dispatch_ref LIKE :claim_like "
     "AND dispatched_at < now() - CAST(:stale AS integer) * interval '1 second')) "
@@ -812,7 +690,7 @@ async def _claim(action_id: str, *, bound: bool = False) -> str | None:
         row = (
             await db.execute(
                 text(_CLAIM_SQL),
-                {"claim": claim, "id": action_id,
+                {"claim": claim, "id": action_id, "held": DUPLICATE_ITEM,
                  "claim_like": f"{CLAIM_PREFIX}%",
                  "stale": CLAIM_STALE_SECONDS},
             )
@@ -843,6 +721,8 @@ async def _claim_refusal(action_id: str, *, bound: bool = False) -> str:
         ).fetchone()
         if row is None:
             msg = "This item is gone. Refresh the page."
+        elif row.status == "draft" and row.dispatch_error == DUPLICATE_ITEM:
+            msg = DUPLICATE_ITEM  # Task 4829: a held repeat.
         elif row.status != "draft" or not is_claim(row.dispatch_ref):
             msg = CLAIM_DONE
         elif row.kind == "email" and (row.dispatch_error or row.stale):
@@ -1024,12 +904,6 @@ async def _dispatch(
     # commit, the provider call, the document write.
     done: dict = {}
     try:
-        # Task 4829: a commitment that acted in another row of the meeting
-        # never acts again. The check runs under the claim, before any
-        # outside act, so the claim is released with DUPLICATE_ITEM.
-        async with _dispatch_session(bound) as db:
-            if await is_repeat(db, action, _attendees_list(meeting)):
-                raise DispatchError(DUPLICATE_ITEM)
         if kind == "task":
             async with _dispatch_session(bound) as db:
                 task_id = await _create_task_from_action(db, owner, action)
@@ -1156,9 +1030,11 @@ async def auto_dispatch(meeting_id: str, triggered_by: str) -> dict:
                     _ACTION_COLS
                     + "WHERE meeting_id=:mid AND status='draft' "
                     "AND dispatch_ref IS NULL AND resulting_task_id IS NULL "
+                    "AND dispatch_error IS DISTINCT FROM :held "
                     "AND confidence >= :min ORDER BY created_at"
                 ),
-                {"mid": meeting_id, "min": MIN_AUTO_CONFIDENCE},
+                {"mid": meeting_id, "min": MIN_AUTO_CONFIDENCE,
+                 "held": DUPLICATE_ITEM},
             )
         ).fetchall()
 

@@ -44,14 +44,17 @@ class ApproveResponse(BaseModel):
     resulting_task_id: str | None = None
 
 
-#: The text of an item that repeats a commitment that already acted in the
-#: same meeting (task 4829). A regenerate inserts a possible repeat with this
-#: text, and ``_dispatch`` and approve refuse a repeat with it. No path acts
-#: on such an item. The member does the follow-up by hand when it is new.
+#: The marker and the text of a HELD email item (task 4829). A regenerate
+#: writes it into ``dispatch_error`` of a new email item when an email of
+#: the meeting acted already, to the same or an unknown recipient. The claim
+#: never takes a held row, and approve refuses it. So no path acts on it.
+#: The text holds no brand name on purpose: it is the marker too, so a
+#: change of the brand must not change it.
 DUPLICATE_ITEM = branded(
-    "This item looks like a follow-up that Metorite did already for this "
-    "meeting, so Metorite will not do it again. If it is a new follow-up, do "
-    "it from your mailbox or in My work. Then close this item with the "
+    "This meeting already has a sent or drafted email to this person, or "
+    "the address is not an attendee of the meeting. So no click sends this "
+    "item. Look in the Sent and Drafts folders of your mailbox. If this "
+    "email is new, send it from your mailbox. Then close this item with the "
     "reject (X) button."
 )
 
@@ -145,7 +148,7 @@ async def _load_action(db, action_id: str, owner_email: str | None):
             text(
                 "SELECT a.id, a.meeting_id, a.description, a.confidence, "
                 "a.status, a.due_hint, a.segment_ids, a.resulting_task_id, "
-                "a.kind, a.dispatch_ref, a.payload "
+                "a.kind, a.dispatch_ref, a.dispatch_error "
                 "FROM action_item a JOIN meeting m ON m.id = a.meeting_id "
                 f"WHERE a.id = :id AND {OWNED_MEETING_PREDICATE}"
             ),
@@ -182,12 +185,9 @@ async def approve_action(
             # Task 4778: a dispatch holds the item. Do not write over its
             # claim, because the dispatch can then not record its result.
             raise HTTPException(status_code=409, detail=CLAIM_BUSY)
-        # Task 4829: a commitment that acted in another row of the meeting
-        # (a copy that a regenerate before the fix left) makes no task. The
-        # chat tool ``notes_approve_action`` calls this route.
-        from gateway.routes.notes import dispatch as notes_dispatch
-
-        if await notes_dispatch.is_repeat(db, action):
+        # Task 4829: a HELD repeat (the marker that a regenerate wrote) acts
+        # on nothing. The chat tool ``notes_approve_action`` calls this route.
+        if action.dispatch_error == DUPLICATE_ITEM:
             raise HTTPException(status_code=409, detail=DUPLICATE_ITEM)
         task_id = await _create_task_from_action(db, user.email or "anonymous", action)
         # `dispatch_ref`, never `resulting_task_id`: that column's foreign key
@@ -201,9 +201,10 @@ async def approve_action(
                     "UPDATE action_item SET status='created', dispatch_ref=:tid, "
                     "dispatched_at=now(), dispatch_error=NULL WHERE id=:id "
                     "AND (dispatch_ref IS NULL OR dispatch_ref = :tid) "
+                    "AND dispatch_error IS DISTINCT FROM :held "
                     "RETURNING id"
                 ),
-                {"tid": task_id, "id": action_id},
+                {"tid": task_id, "id": action_id, "held": DUPLICATE_ITEM},
             )
         ).fetchone()
         if marked is None:
@@ -304,9 +305,11 @@ async def approve_all(
                     notes_dispatch._ACTION_COLS
                     + "WHERE meeting_id=:mid AND status='draft' "
                     "AND resulting_task_id IS NULL AND dispatch_ref IS NULL "
+                    "AND dispatch_error IS DISTINCT FROM :held "
                     "AND confidence >= :min"
                 ),
-                {"mid": meeting_id, "min": body.min_confidence},
+                {"mid": meeting_id, "min": body.min_confidence,
+                 "held": DUPLICATE_ITEM},
             )
         ).fetchall()
     created: list[str] = []

@@ -1,49 +1,27 @@
-"""Task 4829 (HIGH, real mail): a regenerate never makes a second act (R8).
+"""Task 4829 (HIGH, real mail): a regenerate never sends an email twice (R8).
 
 The fault: ``summaries.generate_notes`` deleted only the unclaimed drafts.
 It kept each row with a ``dispatch_ref`` (sent, drafted, or claimed and
-UNSURE). Then it inserted EVERY extracted item again, with no compare. So
-after an email went out, a regenerate (the Regenerate button, a template
-change, a re-transcribe, the meeting-bot ingest) put a fresh draft of the
-same commitment on the list. A click or approve-all sent the same mail to the
-same person again.
+UNSURE). Then it inserted EVERY extracted item again. So after an email went
+out, a regenerate (the Regenerate button, a template change, a re-transcribe,
+the meeting-bot ingest) put a fresh draft of the same email on the list. A
+click or approve-all sent the same mail to the same person again.
 
-The fix (``dispatch.commitment_of`` and ``dispatch.same_commitment``):
-
-* A regenerate does not insert an item that is the same commitment as an
-  ACTED row of the meeting. An acted row has a ``dispatch_ref`` (a result or
-  a claim), a ``resulting_task_id``, or the status ``created``.
-* An email item is the same commitment when the recipient matches and the
-  text is near-equal, or when it cites a transcript segment of the acted row.
-  A reworded email to the same attendee is the same commitment, and it is
-  not inserted.
-* ``_dispatch`` and ``approve_action`` check the acted rows again before any
-  act. So a copy that a regenerate before this fix left, or a race, acts on
-  nothing, and the row says ``DUPLICATE_ITEM``.
+The fix (``dispatch.hold_email``, review round 1 of task 4829): when an email
+row of the meeting acted already, a regenerate inserts a new email item to
+the same recipient, or to a recipient that ``check_recipient`` does not
+know, as a HELD draft. Its ``dispatch_error`` is ``DUPLICATE_ITEM``. The
+claim never takes a held row, and approve refuses it. The rule reads no
+text and no segment id, so a rewording, another language, a changed item
+and a re-transcribe are all held. A held item is never dropped: the member
+sees it and decides. The first generate holds nothing. A task or a document
+item is never held, because a second task or a draft document reaches no
+person.
 
 The suite runs ``generate_notes`` and the real routes on the phase-4
 promoted two-org catalog of ``test_h3_rls_promotion_rehearsal``, as the
 NON-privileged app role, so FORCE RLS binds. Only the mailbox, the model, the
 blob store and the audit sink are fakes. No mail leaves.
-
-Fences (R7):
-
-* ``notes-regen-sent`` (G1): send, regenerate. No new draft, and a click or
-  approve-all sends nothing more.
-* ``notes-regen-unsure`` (G2, G3): an UNSURE item, open or closed by reject,
-  and a regenerate. Nothing sends again.
-* ``notes-regen-reworded`` (G4): a reworded email to the same attendee is
-  not inserted.
-* ``notes-regen-changed`` (G5): a changed item and an item to another
-  attendee still appear, and each sends once.
-* ``notes-regen-task-doc`` (G6): a task and a document, then a regenerate.
-  No second task and no second document.
-* ``notes-regen-in-flight`` (G7): a regenerate while a click holds its
-  claim. One mail.
-* ``notes-regen-legacy-copy`` (G8): a copy that an old regenerate left acts
-  on nothing, on each path.
-* ``notes-regen-new-segments`` (G9): a re-transcribe or a bot ingest gives
-  new segment ids. The text match still holds.
 
 Run (a PRIVATE ladder database)::
 
@@ -53,6 +31,7 @@ Run (a PRIVATE ladder database)::
 Without the database every test here SKIPS, and the run reads green. A skip
 is not a pass.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -106,6 +85,10 @@ EMAIL = _item("Send Dev the price list")
 REWORDED = _item("Email the updated price list to Dev", to=ATTENDEE, refs=[2])
 #: A changed commitment to the same attendee.
 CHANGED = _item("Send Dev the signed contract", refs=[0])
+#: A second, real commitment to the same attendee, from the same line.
+SAME_LINE = _item("Send Dev the signed contract", refs=[1])
+#: Another wording from another line.
+OTHER_LINE = _item("Share pricing with Dev", refs=[0])
 #: The same words to another attendee.
 TO_PRIYA = _item("Send Priya the price list", to="Priya")
 TASK = _item("Book the venue for the pilot", "task", refs=[0])
@@ -162,6 +145,13 @@ def rig(promoted, monkeypatch):  # noqa: F811
                 {"name": "Dev", "email": ATTENDEE},
                 {"name": "Priya", "email": PRIYA}])})
         _segments(c, p.org_b, mid)
+        # The background run wants every kind, so a held row would act if
+        # the run could take it.
+        c.execute(text(
+            "INSERT INTO copilot_config (organization_id, owner_email, "
+            "auto_dispatch_tasks, auto_dispatch_emails, auto_dispatch_docs) "
+            "VALUES (CAST(:o AS uuid), :e, false, true, false)"),
+            {"o": p.org_b, "e": owner})
         c.execute(text(
             "INSERT INTO email_accounts (user_id, provider, email_address, "
             "credentials_encrypted, is_default, organization_id) VALUES "
@@ -172,6 +162,7 @@ def rig(promoted, monkeypatch):  # noqa: F811
     state: dict[str, Any] = {
         "box": _Mailbox(), "notes": {}, "blobs": [], "auto": [],
         "p": p, "owner": owner, "meeting": mid,
+        "real_auto": dispatch.auto_dispatch,
     }
 
     @asynccontextmanager
@@ -216,6 +207,8 @@ def rig(promoted, monkeypatch):  # noqa: F811
                   {"m": mid})
         c.execute(text("DELETE FROM email_accounts WHERE user_id = :u"),
                   {"u": owner})
+        c.execute(text("DELETE FROM copilot_config WHERE owner_email = :e"),
+                  {"e": owner})
         c.execute(text("DELETE FROM app_user WHERE email = :e"), {"e": owner})
 
 
@@ -280,10 +273,24 @@ def _rows(rig: Any) -> list[Any]:
             "ORDER BY created_at, description"), {"m": rig.meeting}))
 
 
-def _open_drafts(rig: Any) -> list[Any]:
-    """The rows that a click or approve-all can still act on."""
+_HELD = getattr(actions, "DUPLICATE_ITEM", "<DUPLICATE_ITEM is not built>")
+
+
+def _drafts(rig: Any) -> list[Any]:
+    """Every draft with no ref: open and held."""
     return [r for r in _rows(rig)
             if r.status == "draft" and r.dispatch_ref is None]
+
+
+def _open_drafts(rig: Any) -> list[Any]:
+    """The drafts that a click can act on: not held."""
+    return [r for r in _drafts(rig) if r.dispatch_error != _HELD]
+
+
+def _held(rig: Any) -> list[str]:
+    """The descriptions of the held drafts."""
+    return sorted(r.description for r in _drafts(rig)
+                  if r.dispatch_error == _HELD)
 
 
 def _only(rig: Any, description: str) -> str:
@@ -292,14 +299,34 @@ def _only(rig: Any, description: str) -> str:
 
 
 async def _every_path(rig: Any) -> None:
-    """A click on each open draft, then approve-all with no confidence floor.
-    This is what a member does after a regenerate."""
+    """What a member can do after a regenerate: a click on EVERY draft (held
+    too), approve-all with no confidence floor, the chat tool's approve on
+    each held draft, and the background run."""
+    from fastapi import HTTPException
+
+    held = [r.id for r in _drafts(rig) if r.dispatch_error == _HELD]
     async with _member(rig):
-        for row in _open_drafts(rig):
+        for row in _drafts(rig):
             await dispatch.dispatch_action(row.id, user=_user(rig))
         await actions.approve_all(
             rig.meeting, actions.BulkApproveRequest(min_confidence=0.0),
             user=_user(rig))
+        for aid in held:
+            with pytest.raises(HTTPException):
+                await actions.approve_action(aid, user=_user(rig))
+    await _auto_run(rig)
+
+
+async def _auto_run(rig: Any) -> None:
+    """The real ``auto_dispatch``. Its session is unbound until slice B2 of
+    task 4778, so it runs on the owner URL, as in the dispatch-once suite."""
+    token = bind_tenant(rig.p.org_b)
+    try:
+        url = rig.p.admin_engine.url.render_as_string(hide_password=False)
+        async with tenant_engine_scope(url):
+            await rig.real_auto(rig.meeting, rig.owner)
+    finally:
+        release_tenant(token)
 
 
 def _tasks(rig: Any) -> int:
@@ -323,15 +350,13 @@ async def _send_first(rig: Any, items: list[dict[str, Any]]) -> str:
 async def test_g1_a_sent_email_then_a_regenerate_never_sends_again(rig) -> None:
     assert await _send_first(rig, [EMAIL]) == "sent:msg-1"
     await _regenerate(rig, [EMAIL])
-    new = _open_drafts(rig)
+    held = _held(rig)
     await _every_path(rig)
     assert len(rig.box.sent) == 1, (
-        f"a regenerate made a new draft {[r.description for r in new]} and "
-        f"the same mail went {len(rig.box.sent)} times")
-    assert new == [], "a regenerate put a sendable copy of a sent email on the list"
+        f"a regenerate put a sendable copy on the list and the same mail "
+        f"went {len(rig.box.sent)} times")
     assert rig.box.drafts == []
-    assert [(r.description, r.status) for r in _rows(rig)] == [
-        (EMAIL["description"], "created")]
+    assert held == [EMAIL["description"]], "the copy is not held, or was dropped"
     assert rig.auto, "generate_notes did not reach auto_dispatch"
 
 
@@ -342,16 +367,13 @@ async def test_g2_an_unsure_email_then_a_regenerate_never_sends(rig) -> None:
     rig.box.fail_sends = 1
     assert await _send_first(rig, [EMAIL]) == dispatch.UNSURE_EMAIL
     await _regenerate(rig, [EMAIL])
-    new = _open_drafts(rig)
+    held = _held(rig)
     await _every_path(rig)
     assert rig.box.calls == 1, (
         f"an UNSURE email was tried again after a regenerate "
         f"({rig.box.calls} send calls)")
-    assert new == []
     assert rig.box.drafts == []
-    [row] = _rows(rig)
-    assert actions.is_claim(row.dispatch_ref)
-    assert row.dispatch_error == dispatch.UNSURE_EMAIL
+    assert held == [EMAIL["description"]]
 
 
 async def test_g3_an_unsure_email_closed_by_reject_then_a_regenerate(rig) -> None:
@@ -361,46 +383,114 @@ async def test_g3_an_unsure_email_closed_by_reject_then_a_regenerate(rig) -> Non
         await actions.reject_action(_only(rig, EMAIL["description"]),
                                     user=_user(rig))
     await _regenerate(rig, [EMAIL])
-    new = _open_drafts(rig)
+    held = _held(rig)
     await _every_path(rig)
     assert rig.box.calls == 1, "a closed UNSURE email came back and sent"
-    assert new == []
     assert rig.box.drafts == []
+    assert held == [EMAIL["description"]]
 
 
-# ── G4: a reworded email to the same attendee ────────────────────────────────
+# ── G4, P5: other words to the same attendee ─────────────────────────────────
 
 
-async def test_g4_a_reworded_email_to_the_same_attendee_is_not_a_draft(rig) -> None:
+@pytest.mark.parametrize("item", [REWORDED, OTHER_LINE],
+                         ids=["reworded-by-address", "other-line"])
+async def test_g4_p5_other_words_to_the_same_attendee_are_held(rig, item) -> None:
     assert await _send_first(rig, [EMAIL]) == "sent:msg-1"
-    await _regenerate(rig, [REWORDED])
-    new = _open_drafts(rig)
+    await _regenerate(rig, [item])
+    held = _held(rig)
     await _every_path(rig)
     assert len(rig.box.sent) == 1, "a reworded copy of a sent email went again"
-    assert new == []
     assert rig.box.drafts == []
+    assert held == [item["description"]], "the reworded item is not held, or dropped"
 
 
-# ── G5: a changed item still appears ─────────────────────────────────────────
+# ── G5, P4: a changed item to the same person is held, never dropped ─────────
 
 
-async def test_g5_a_changed_item_and_another_attendee_still_send(rig) -> None:
+async def test_g5_a_changed_item_is_held_and_another_attendee_sends(rig) -> None:
     assert await _send_first(rig, [EMAIL]) == "sent:msg-1"
     await _regenerate(rig, [EMAIL, CHANGED, TO_PRIYA])
-    assert sorted(r.description for r in _open_drafts(rig)) == sorted(
-        [CHANGED["description"], TO_PRIYA["description"]])
+    held = _held(rig)
+    assert [r.description for r in _open_drafts(rig)] == [TO_PRIYA["description"]]
     await _every_path(rig)
-    assert [s["to"] for s in rig.box.sent] == [[ATTENDEE], [ATTENDEE], [PRIYA]]
-    assert _open_drafts(rig) == []
-    # A second regenerate adds nothing: all three acted.
-    await _regenerate(rig, [EMAIL, CHANGED, TO_PRIYA])
-    assert _open_drafts(rig) == []
+    assert [s["to"] for s in rig.box.sent] == [[ATTENDEE], [PRIYA]]
+    assert held == sorted([EMAIL["description"], CHANGED["description"]])
 
 
-# ── G6: a task and a document ────────────────────────────────────────────────
+async def test_p4_q4_after_q3_is_held_and_visible(rig) -> None:
+    q3 = _item("Send Dev the Q3 pricing deck")
+    q4 = _item("Send Dev the Q4 pricing deck")
+    assert await _send_first(rig, [q3]) == "sent:msg-1"
+    await _regenerate(rig, [q3, q4])
+    held = _held(rig)
+    await _every_path(rig)
+    assert len(rig.box.sent) == 1
+    assert held == sorted([q3["description"], q4["description"]]), (
+        "the Q4 item was dropped or is sendable")
 
 
-async def test_g6_a_task_and_a_document_act_once_over_a_regenerate(rig) -> None:
+# ── P1, P2: the first generate holds nothing ─────────────────────────────────
+
+
+async def test_p1_two_emails_to_one_attendee_from_one_line_both_send(rig) -> None:
+    await _regenerate(rig, [EMAIL, SAME_LINE])
+    await _every_path(rig)
+    assert [s["to"] for s in rig.box.sent] == [[ATTENDEE], [ATTENDEE]], (
+        "the first generate refused a real second email")
+    assert _held(rig) == []
+
+
+async def test_p2_emails_to_two_attendees_both_send(rig) -> None:
+    await _regenerate(rig, [EMAIL, TO_PRIYA])
+    await _every_path(rig)
+    assert sorted(s["to"][0] for s in rig.box.sent) == sorted([ATTENDEE, PRIYA])
+    assert _held(rig) == []
+
+
+# ── P7: a look-alike or an unknown recipient after an act ────────────────────
+
+
+@pytest.mark.parametrize("to", [
+    "dev@acme-4829.t\u0435st",  # a Cyrillic e
+    "someone from finance",
+    "outsider@evil-4829.test",
+    None,
+], ids=["look-alike", "unresolvable-name", "outsider", "no-recipient"])
+async def test_p7_an_unknown_recipient_is_held_after_an_act(rig, to) -> None:
+    item = _item("Send the price list", to=to)
+    assert await _send_first(rig, [EMAIL]) == "sent:msg-1"
+    await _regenerate(rig, [item])
+    held = _held(rig)
+    await _every_path(rig)
+    assert len(rig.box.sent) == 1 and rig.box.drafts == []
+    assert held == [item["description"]]
+
+
+# ── Any language ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("words", [
+    "देव को मूल्य सूची भेजें",
+    "给Dev发送价格表",
+    "Dev die Preisliste schicken",
+], ids=["hindi", "cjk", "german"])
+async def test_another_language_to_the_same_attendee_is_held(rig, words) -> None:
+    item = _item(words, refs=[2])
+    assert await _send_first(rig, [EMAIL]) == "sent:msg-1"
+    await _regenerate(rig, [item])
+    held = _held(rig)
+    await _every_path(rig)
+    assert len(rig.box.sent) == 1 and rig.box.drafts == []
+    assert held == [words], "the item was dropped or is sendable"
+
+
+# ── G6: a task and a document are not held ───────────────────────────────────
+
+
+async def test_g6_a_task_and_a_document_are_not_held(rig) -> None:
+    """A second task or a draft document reaches no person, so a regenerate
+    does not hold them. Approve-all makes a second one. That is the rule."""
     await _regenerate(rig, [TASK, DOC])
     async with _member(rig):
         first = await actions.approve_all(
@@ -409,11 +499,23 @@ async def test_g6_a_task_and_a_document_act_once_over_a_regenerate(rig) -> None:
     assert len(first.created) == 2
     assert _tasks(rig) == 1 and len(rig.blobs) == 1
     await _regenerate(rig, [TASK, DOC])
-    new = _open_drafts(rig)
-    await _every_path(rig)
-    assert _tasks(rig) == 1, "a regenerate made a second task"
-    assert len(rig.blobs) == 1, "a regenerate made a second document"
-    assert new == []
+    assert _held(rig) == []
+    assert sorted(r.description for r in _open_drafts(rig)) == sorted(
+        [TASK["description"], DOC["description"]])
+    async with _member(rig):
+        again = await actions.approve_all(
+            rig.meeting, actions.BulkApproveRequest(min_confidence=0.0),
+            user=_user(rig))
+    assert len(again.created) == 2
+    assert _tasks(rig) == 2 and len(rig.blobs) == 2
+    assert rig.box.sent == [] and rig.box.drafts == []
+
+
+async def test_g6b_a_task_after_a_sent_email_is_not_held(rig) -> None:
+    assert await _send_first(rig, [EMAIL]) == "sent:msg-1"
+    await _regenerate(rig, [EMAIL, TASK])
+    assert _held(rig) == [EMAIL["description"]]
+    assert [r.description for r in _open_drafts(rig)] == [TASK["description"]]
 
 
 # ── G7: a regenerate while a click holds its claim ───────────────────────────
@@ -438,97 +540,38 @@ async def test_g7_a_regenerate_during_a_claimed_send_sends_once(rig) -> None:
 
     res, _ = await asyncio.gather(_click(), _regen_soon())
     assert res.dispatch_ref == "sent:msg-1"
-    new = _open_drafts(rig)
+    held = _held(rig)
     await _every_path(rig)
     assert len(rig.box.sent) == 1, "a regenerate during a claimed send sent twice"
-    assert new == []
+    assert held == [EMAIL["description"]]
 
 
 # ── G8: a copy that an old regenerate left ───────────────────────────────────
 
 
-async def test_g8_a_legacy_copy_acts_on_nothing(rig) -> None:
-    from fastapi import HTTPException
-
+async def test_g8_a_legacy_copy_is_held_by_the_next_regenerate(rig) -> None:
+    """A regenerate before this fix left an open copy. The next regenerate
+    deletes it, as an open draft, and inserts the item again HELD."""
     assert await _send_first(rig, [EMAIL]) == "sent:msg-1"
-    # The row that a regenerate before this fix inserted.
-    copy = str(uuid.uuid4())
     with rig.p.admin_engine.begin() as c:
         c.execute(text(
-            "INSERT INTO action_item (id, meeting_id, organization_id, "
+            "INSERT INTO action_item (meeting_id, organization_id, "
             "description, confidence, status, kind, payload) VALUES "
-            "(CAST(:a AS uuid), CAST(:m AS uuid), CAST(:o AS uuid), :d, 0.95, "
-            "'draft', 'email', CAST(:p AS jsonb))"),
-            {"a": copy, "m": rig.meeting, "o": rig.p.org_b,
-             "d": REWORDED["description"],
+            "(CAST(:m AS uuid), CAST(:o AS uuid), :d, 0.95, 'draft', 'email', "
+            "CAST(:p AS jsonb))"),
+            {"m": rig.meeting, "o": rig.p.org_b, "d": REWORDED["description"],
              "p": json.dumps({"email_to": ATTENDEE})})
-    async with _member(rig):
-        click = await dispatch.dispatch_action(copy, user=_user(rig))
-        bulk = await actions.approve_all(
-            rig.meeting, actions.BulkApproveRequest(min_confidence=0.0),
-            user=_user(rig))
-        # The chat tool ``notes_approve_action`` calls this route.
-        try:
-            approved: Any = await actions.approve_action(copy, user=_user(rig))
-        except HTTPException as exc:
-            approved = exc
-    assert len(rig.box.sent) == 1, "a legacy copy of a sent email went again"
-    assert rig.box.drafts == []
-    assert _tasks(rig) == 0, "approve made a task of a legacy copy"
-    want = getattr(actions, "DUPLICATE_ITEM", "<DUPLICATE_ITEM is not built>")
-    assert click.dispatch_ref is None
-    assert click.dispatch_error == want
-    assert bulk.created == []
-    assert isinstance(approved, HTTPException), approved
-    assert (approved.status_code, approved.detail) == (409, want)
-    with rig.p.admin_engine.connect() as c:
-        row = c.execute(text(
-            "SELECT status, dispatch_ref, dispatch_error FROM action_item "
-            "WHERE id = CAST(:a AS uuid)"), {"a": copy}).one()
-    assert (row.status, row.dispatch_ref, row.dispatch_error) == (
-        "draft", None, want)
-    # The member closes it with reject.
-    async with _member(rig):
-        out = await actions.reject_action(copy, user=_user(rig))
-    assert out.status == "rejected"
-
-
-# ── G10: a possible repeat is shown, and never acts ──────────────────────────
-
-
-async def test_g10_a_possible_repeat_shows_and_never_acts(rig) -> None:
-    """Other words, the same attendee, the same transcript line: the member
-    sees the item with ``DUPLICATE_ITEM``, and no path sends it."""
-    from fastapi import HTTPException
-
-    maybe = _item("Share pricing with Dev", refs=[1])
-    assert await _send_first(rig, [EMAIL]) == "sent:msg-1"
-    await _regenerate(rig, [maybe])
-    want = getattr(actions, "DUPLICATE_ITEM", "<DUPLICATE_ITEM is not built>")
-    aid = _only(rig, maybe["description"])
-    with rig.p.admin_engine.connect() as c:
-        held = c.execute(text(
-            "SELECT status, dispatch_ref, dispatch_error FROM action_item "
-            "WHERE id = CAST(:a AS uuid)"), {"a": aid}).one()
+    await _regenerate(rig, [REWORDED])
+    held = _held(rig)
     await _every_path(rig)
-    async with _member(rig):
-        try:
-            approved: Any = await actions.approve_action(aid, user=_user(rig))
-        except HTTPException as exc:
-            approved = exc
-    assert len(rig.box.sent) == 1, "a possible repeat of a sent email went"
-    assert rig.box.drafts == []
-    assert _tasks(rig) == 0
-    assert (held.status, held.dispatch_ref, held.dispatch_error) == (
-        "draft", None, want)
-    assert isinstance(approved, HTTPException), approved
-    assert approved.status_code == 409
+    assert len(rig.box.sent) == 1, "a legacy copy of a sent email went again"
+    assert held == [REWORDED["description"]]
 
 
-# ── G9: new segment ids (a re-transcribe, the meeting-bot ingest) ────────────
+# ── G9, P6: a re-transcribe or the meeting-bot ingest ────────────────────────
 
 
-async def test_g9_new_segment_ids_still_match_by_text(rig) -> None:
+async def test_g9_p6_new_segment_ids_and_new_words_are_held(rig) -> None:
     assert await _send_first(rig, [EMAIL]) == "sent:msg-1"
     # ``run_transcription`` (the upload, the re-transcribe and the bot
     # ingest) replaces the segments, so the ids of the old row cite nothing.
@@ -537,11 +580,43 @@ async def test_g9_new_segment_ids_still_match_by_text(rig) -> None:
             "DELETE FROM transcript_segment WHERE meeting_id = CAST(:m AS uuid)"),
             {"m": rig.meeting})
         _segments(c, rig.p.org_b, rig.meeting)
-    await _regenerate(rig, [EMAIL])
-    new = _open_drafts(rig)
+    await _regenerate(rig, [REWORDED])
+    held = _held(rig)
     await _every_path(rig)
     assert len(rig.box.sent) == 1
-    assert new == []
+    assert held == [REWORDED["description"]]
+
+
+# ── G10: what each path answers on a held row ────────────────────────────────
+
+
+async def test_g10_each_path_refuses_a_held_row_and_reject_closes_it(rig) -> None:
+    from fastapi import HTTPException
+
+    assert await _send_first(rig, [EMAIL]) == "sent:msg-1"
+    await _regenerate(rig, [CHANGED])
+    aid = _only(rig, CHANGED["description"])
+    async with _member(rig):
+        click = await dispatch.dispatch_action(aid, user=_user(rig))
+        bulk = await actions.approve_all(
+            rig.meeting, actions.BulkApproveRequest(min_confidence=0.0),
+            user=_user(rig))
+        # The chat tool ``notes_approve_action`` calls this route.
+        try:
+            approved: Any = await actions.approve_action(aid, user=_user(rig))
+        except HTTPException as exc:
+            approved = exc
+    await _auto_run(rig)
+    assert len(rig.box.sent) == 1 and rig.box.drafts == []
+    assert _tasks(rig) == 0, "approve made a task of a held item"
+    assert (click.dispatch_ref, click.dispatch_error) == (None, _HELD)
+    assert bulk.created == []
+    assert isinstance(approved, HTTPException), approved
+    assert (approved.status_code, approved.detail) == (409, _HELD)
+    assert _held(rig) == [CHANGED["description"]], "a path cleared the marker"
+    async with _member(rig):
+        out = await actions.reject_action(aid, user=_user(rig))
+    assert out.status == "rejected"
 
 
 def test_this_suite_is_in_the_r8_must_run_list() -> None:

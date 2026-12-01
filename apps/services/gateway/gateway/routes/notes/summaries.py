@@ -234,7 +234,7 @@ async def _replace_action_items(
     """Replace the draft action items of a meeting with the extracted ones.
 
     Runs inside the write block of ``generate_notes``, in its session.
-    Answers the count of skipped and held repeats (task 4829).
+    Answers the count of held email items (task 4829). No item is dropped.
     """
     # Regenerate draft action items: drop prior drafts not yet turned
     # into tasks; keep any already created/approved (HITL, slice 2).
@@ -252,24 +252,27 @@ async def _replace_action_items(
         ),
         {"id": meeting_id},
     )
-    # Task 4829: compare each extracted item with the rows that
-    # acted. SAME is not inserted, so no second draft of a sent,
-    # drafted, claimed or UNSURE commitment appears. MAYBE (an email
-    # to the same person, from the same transcript lines, in other
-    # words) is inserted with DUPLICATE_ITEM, and no path acts on it.
+    # Task 4829: when an email of this meeting acted already (sent,
+    # drafted, claimed or UNSURE), a new email item to the same recipient,
+    # or to a recipient that `check_recipient` does not know, is inserted
+    # HELD: `dispatch_error` is DUPLICATE_ITEM, and no path acts on it. The
+    # rule reads no text and no segment id (`dispatch.hold_email`). Task
+    # and document items are never held: a second task or a draft
+    # document reaches no person.
     from gateway.routes.notes import dispatch as notes_dispatch
 
-    att = (
+    m = (
         await db.execute(
-            text("SELECT attendees FROM meeting WHERE id=:id"),
+            text("SELECT attendees, owner_email FROM meeting WHERE id=:id"),
             {"id": meeting_id},
         )
     ).fetchone()
-    attendees = notes_dispatch._attendees_list(att)
-    acted = await notes_dispatch.acted_commitments(
-        db, meeting_id, attendees
+    attendees = notes_dispatch._attendees_list(m)
+    owner_email = m.owner_email if m is not None else None
+    acted = await notes_dispatch.acted_email_recipients(
+        db, meeting_id, attendees, owner_email
     )
-    repeats = {"skipped": 0, "held": 0}
+    repeats = {"held": 0}
     for a in data.get("action_items") or []:
         if not isinstance(a, dict):
             continue
@@ -293,15 +296,9 @@ async def _replace_action_items(
             val = str(a.get(key) or "").strip()
             if val:
                 payload[key] = val[:200]
-        level = notes_dispatch.repeat_level(
-            notes_dispatch.commitment_of(
-                kind, desc[:2000], payload, sids, attendees),
-            acted,
-        )
-        if level == notes_dispatch.SAME:
-            repeats["skipped"] += 1
-            continue
-        if level == notes_dispatch.MAYBE:
+        held = kind == "email" and notes_dispatch.hold_email(
+            payload.get("email_to"), attendees, owner_email, acted)
+        if held:
             repeats["held"] += 1
         await db.execute(
             text(
@@ -323,11 +320,10 @@ async def _replace_action_items(
                         if a.get("due_hint") else None),
                 "kind": kind,
                 "payload": json.dumps(payload),
-                "held": (DUPLICATE_ITEM
-                         if level == notes_dispatch.MAYBE else None),
+                "held": DUPLICATE_ITEM if held else None,
             },
         )
-    if repeats["skipped"] or repeats["held"]:
+    if repeats["held"]:
         _log.info("notes.regenerate_repeats", meeting_id=meeting_id,
                   **repeats)
     return repeats
@@ -348,10 +344,10 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
     A meeting that does not resolve, or an ambient tenant of another org,
     writes nothing. No block commits by itself: a commit ends ``SET LOCAL``.
 
-    Task 4829: a regenerate never makes a second act. An extracted item that
-    is the same commitment as an acted row (``dispatch.same_commitment``) is
-    not inserted. A possible repeat of an email is inserted with
-    ``DUPLICATE_ITEM``, and no path acts on it.
+    Task 4829: a regenerate never sends an email twice. When an email of
+    the meeting acted already, a new email item to the same or an unknown
+    recipient is inserted HELD (``dispatch.hold_email``), and no path acts
+    on it. The member sees it and decides.
     ``auto_dispatch`` runs inside the binding, but its sessions are still the
     unbound ``get_db()``, which never reads the binding. It stays dark until
     slice B2 (fence: ``tests/unit/test_notes_jobs_bound_r8.py``).
@@ -453,9 +449,8 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
                         {
                             "action_items": len(data.get("action_items") or []),
                             "decisions": len(data.get("decisions") or []),
-                            # Task 4829: the repeats of acted items.
-                            "repeats_skipped": repeats["skipped"],
-                            "repeats_held": repeats["held"],
+                            # Task 4829: the email items held.
+                            "emails_held": repeats["held"],
                         }
                     ),
                 },

@@ -147,53 +147,34 @@ def test_auto_confidence_gate_matches_bulk_approve() -> None:
     assert dispatch.MIN_AUTO_CONFIDENCE == 0.8
 
 
-# ── Task 4829: the identity of a commitment ──────────────────────────────────
+# ── Task 4829: a regenerate holds a repeat email ─────────────────────────────
 
 
-def _c(text: str, kind: str = "email", to: str | None = "Sarah",
-       segs: tuple[str, ...] = ()) -> dispatch.Commitment:
-    return dispatch.commitment_of(
-        kind, text, {"email_to": to} if to else {}, list(segs), _ATTENDEES)
+def test_no_acted_email_holds_nothing() -> None:
+    """The first generate: two emails to one person both stay sendable."""
+    assert dispatch.hold_email("Sarah", _ATTENDEES, "me@x.com", None) is False
+    assert dispatch.hold_email("nobody", _ATTENDEES, "me@x.com", None) is False
 
 
-def test_a_reworded_email_to_the_same_attendee_is_the_same_commitment() -> None:
-    sent = _c("Send Sarah the price list")
-    assert dispatch.same_commitment(_c("Send Sarah the price list"), sent) == "same"
-    # The address and the name of one attendee are one recipient.
-    again = _c("Email the updated price lists to Sarah", to="sarah@acme.com")
-    assert dispatch.same_commitment(again, sent) == "same"
+def test_an_acted_recipient_holds_each_new_email_to_it() -> None:
+    acted = {"sarah@acme.com"}
+    # Any words, any language: the rule reads no text.
+    assert dispatch.hold_email("Sarah", _ATTENDEES, "me@x.com", acted)
+    assert dispatch.hold_email("SARAH@acme.com", _ATTENDEES, "me@x.com", acted)
+    # Another known attendee, or the owner, is a normal draft.
+    assert not dispatch.hold_email("Rahul", _ATTENDEES, "me@x.com", acted)
+    assert not dispatch.hold_email("me@x.com", _ATTENDEES, "me@x.com", acted)
 
 
-def test_a_changed_email_or_another_attendee_is_a_new_commitment() -> None:
-    sent = _c("Send Sarah the price list", segs=("s1",))
-    assert dispatch.same_commitment(_c("Send Sarah the signed contract"), sent) is None
-    other = _c("Send Rahul the price list", to="Rahul", segs=("s1",))
-    assert dispatch.same_commitment(other, sent) is None
-    # Two kinds are two commitments.
-    assert dispatch.same_commitment(
-        _c("Send Sarah the price list", kind="task", to=None), sent) is None
+def test_an_unknown_or_look_alike_recipient_is_held_after_an_act() -> None:
+    acted: set[str] = set()  # an acted email with no address
+    assert dispatch.hold_email("someone from finance", _ATTENDEES, None, acted)
+    assert dispatch.hold_email(None, _ATTENDEES, None, acted)
+    assert dispatch.hold_email("ops@evil.test", _ATTENDEES, None, acted)
+    assert dispatch.hold_email("\u212arahul@fracktal.in", _ATTENDEES, None, acted)
+    assert not dispatch.hold_email("Rahul", _ATTENDEES, None, acted)
 
 
-def test_other_words_from_the_same_line_are_a_possible_repeat() -> None:
-    sent = _c("Send Sarah the price list", segs=("s1",))
-    assert dispatch.same_commitment(
-        _c("Share pricing with Sarah", segs=("s1",)), sent) == "maybe"
-    # A text that names only the recipient.
-    assert dispatch.same_commitment(_c("Email Sarah"), sent) == "maybe"
-    assert dispatch.same_commitment(_c("Email Sarah"), _c("Mail Sarah")) == "same"
-
-
-def test_a_task_is_the_same_only_by_near_equal_text() -> None:
-    old = _c("Book the venue for the pilot", kind="task", to=None)
-    assert dispatch.same_commitment(
-        _c("Book a venue for the pilot", kind="task", to=None), old) == "same"
-    assert dispatch.same_commitment(
-        _c("Book the hotel", kind="task", to=None), old) is None
-
-
-def test_repeat_level_takes_the_strongest_answer() -> None:
-    sent = _c("Send Sarah the price list", segs=("s1",))
-    maybe = _c("Share pricing with Sarah", segs=("s1",))
-    assert dispatch.repeat_level(maybe, [sent]) == "maybe"
-    assert dispatch.repeat_level(sent, [maybe, sent]) == "same"
-    assert dispatch.repeat_level(sent, []) is None
+def test_the_claim_never_takes_a_held_row() -> None:
+    sql = " ".join(dispatch._CLAIM_SQL.split())
+    assert "dispatch_error IS DISTINCT FROM :held" in sql
