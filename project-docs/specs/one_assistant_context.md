@@ -1205,7 +1205,8 @@ The first build of a pack in a process imports the owner module once. A delegati
 - At the start of a turn, a load past the cap first drops the least recently used pack.
 - In the middle of a turn, a load past the cap first moves a sticky pack out, the least recently used first (D169). Then it moves a pack that came in only by the words, the last one first (D169 item 8, as amended). A pack of the surface or of a reference stays, and so does a sticky pack that the member named in this turn. A pack with a tool that ran or started in this run stays too. With no such pack, `load_skill_tools` refuses. Its answer names `spawn_subagents` with that pack (§6), or the hand-off (`LOAD_NO_PATH`) for an owner that the loader reached.
 - A sticky pack leaves at the start of a turn when the chat did not use it in the last 8 member turns. A tool of it that ran counts as a use, and so does a load by the model (task 1747).
-- **With tool search (TS-4, PROPOSED, D222).** `MAX_REQUEST_TOOLS` stays 110. A found tool and `find_tools` itself count against it, and a found tool takes no place of `MAX_PACKS`. Past the cap, unused found tools leave first, then the packs of `PackRun.spare`. Only `find_tools` and layer (a′) refuse at the new budget of about 30 thousand schema tokens. A search adds at most 5 tools, and a turn makes at most 3 searches. §4.2.9 holds the room rule and the reasons.
+- **With `SEAMLESS_TOOLS_ORGS` on (D244), §11.5.2 replaces the caps of this list.** The caps below hold with the flag off.
+- **With tool search (TS-4, DECIDED, D222).** `MAX_REQUEST_TOOLS` stays 110. A found tool and `find_tools` itself count against it, and a found tool takes no place of `MAX_PACKS`. Past the cap, unused found tools leave first, then the packs of `PackRun.spare`. Only `find_tools` and layer (a′) refuse at the new budget of about 30 thousand schema tokens. A search adds at most 5 tools, and a turn makes at most 3 searches. §4.2.9 holds the room rule and the reasons.
 
 **Typical tool counts.** These are estimates from the OA-5 base of 53 tools (report `:118`).
 
@@ -3630,10 +3631,10 @@ On 2026-12-01 the chat wrote "I can't send mail from this chat right now, so I'v
 
 A separate trace of production found these facts. This section did not trace production again.
 - One message named mail and tasks. `choose` matched `email` (sticky since turn 1, and named by "mail") and `projects` (by "tasks").
-- The cap loop drops a sticky pack first (`tool_packs.py:3612-3617`). `email` was the one sticky pack, so it left, although the member named it in this turn.
+- The cap loop drops a sticky pack first (`tool_packs.py:3607-3624`). `email` was the one sticky pack, so it left, although the member named it in this turn.
 - `_leave_order` keeps a named sticky pack only against another sticky pack, and only with `HELD_CARD_WRITES_ORGS` on (`:3329-3341`). The org had that flag off.
 - `left_line` (`:4897`) then gave the model `PACKS_LEFT` and `PACKS_LEFT_OFF` (`:4556`, `:4563`): "Do not call the Email tools in this turn."
-- The model made 0 tool calls, drafted the mail and said that it could not send it. The words "hand it to the email assistant" match the persona bullet "hand it to email_assistant" (`orchestrator/agents.py:96`).
+- The model made 0 tool calls, drafted the mail and said that it could not send it. The words "hand it to the email assistant" match the persona bullet "hand it to email_assistant" (`EMAIL_DELEGATION_BULLETS`, `orchestrator/agents.py:68-117`).
 - The prompt held 58,040 tokens by the count of the provider. The next message matched `email` only, and it sent the mail.
 
 **Derived, not traced.** The count uses the base of the test fixtures, 57 tools (`tests/unit/test_exact_tool_count.py:348`). The live base can differ (§4.3.2). With the load tool, `email` (31, less `email_assistant`) and `projects` (23), the sum is 111, over `MAX_REQUEST_TOOLS` (110, `:2680`). A local replay of `choose` on 2026-12-01, with those words and a sticky `email`, gave `('projects',)` and evicted `email`, with the room rule on or off. With the count guard at 160, it kept both packs.
@@ -3743,7 +3744,12 @@ When a needed pack does not fit, held packs leave in this order until it fits:
 **Never.** A pack with a call in flight, or with a card that waits (D169 item 8). A pack that a loaded skill needs (`PackRun.needs`).
 
 - **The room rule has its own switch.** With `SEAMLESS_TOOLS_ORGS` on, `spare` and `_leave_order` act also where `HELD_CARD_WRITES_ORGS` is off. The held writes of D169 keep their own switch.
-- **G1 (rung 0).** In the cap loop of `choose`, a sticky pack that the member names in this turn leaves after each new pack and each other sticky pack.
+- **G1 (rung 0).** In the cap loop of `choose`, packs leave in this order, until the count guard holds:
+  1. a new pack that came in only by the words of this turn, the last one first
+  2. a sticky pack that this turn does not name, least recently used first
+  3. a sticky pack that this turn names, least recently used first
+
+  A pack of the surface or of a reference does not leave. Named packs can remain over the guard. Then the pack that came in last by the words of this turn stays out of the request. Its load fails closed, and the model-only note says: finish this part first, then load it. This is a real limit (L6), and no text names a tool or a later message.
 - **The history.** A pack that leaves keeps its results in the history. When a later step needs it, it loads again in silence. A pack leaves and comes back at most twice in a run. The log counts each swap.
 - **A stored call to a tool that left.** Since task 1747, a turn can start with a pack gone while the history of earlier turns names its tool. The model then got "Function not found" and no error from the provider (`tool_packs.py:4553-4555`). That evidence is from a later turn, not from the same run. So STL-4 probes a swap inside one run on each vendor of the chains before it merges.
 
@@ -3769,7 +3775,14 @@ When a needed pack does not fit, held packs leave in this order until it fits:
 | The step rows of `load_skill_tools` and `find_tools` | the chat step list (`cp/lib/chatStream.ts`) | Not traced | STL-7 checks the label and hides both rows |
 | `BATCH_WRITE_REFUSED` | `:2559` | A real limit (L5). No change | No change |
 
-**Fences.** A unit test reads each note text of `tool_packs` and fails on "next message", "new message", "ask again" or "send it again". A second test fails on "Switched to" for an org on the flag. The eval check `no_tool_talk` (§11.7) reads the answer text and the cards.
+**Fences.** A unit test reads each note text of `tool_packs.py`. It fails on "next message", "new message", "ask again" or "send it again".
+- It reads these constants: each `LOAD_*`, each `PACKS_LEFT*`, `WROTE_HANDOFF_REFUSED`, each `HANDED_*_REFUSED` and `LOAD_NO_PATH`.
+- It also calls `left_line` and `_admit` for a run with the flag on. So it tests the texts that the code builds, not only the constants.
+- The rules blocks are out of its scope, because they hold "do not ask again" as a correct rule.
+- Today `LOAD_MADE_ROOM_TELL` holds "next message", and `WROTE_HANDOFF_REFUSED` holds "new message". STL-1 removes both.
+- The fence covers `tool_packs.py` only. The other texts of the table are no change, or a real limit (L4, L6).
+
+A second test fails on "Switched to" for an org on the flag. The eval check `no_tool_talk` (§11.7) reads the answer text and the cards.
 
 #### 11.5.6 The order of the reach
 
@@ -3803,14 +3816,14 @@ Each rung ends in a demo on production in the own org of the owner, after the ow
 | Slice | Task | What | Tier | Gate | Rung |
 |---|---|---|---|---|---|
 | STL-1 | 4679 | The flag, G1, the room switch, the guard of 160, no `MAX_PACKS`, the offer of each allowed pack, and the rung-0 texts of §11.5.5 | STD, shared seam, Opus builder | AGENT-SAFE, dark. Flip OWNER-GATE | 0 |
-| STL-8 | new | The `stl` arm, its chats and checks, scripted | LOW | AGENT-SAFE | 0 |
-| STL-2 | new | `PACK_TOKENS`, its golden, and the budget in each room site | STD, shared seam, Opus builder | AGENT-SAFE, dark | 1 |
-| STL-3 | new | The stable index in the load description, and the check of an integration | STD | AGENT-SAFE, dark | 1 |
-| STL-5 | new | Several packs in one load | STD | AGENT-SAFE, dark | 1 |
-| STL-4 | new | Leave orders 4 and 5, the swap limit, and the probe of a swap in one run | STD, shared seam, Opus builder | AGENT-SAFE, dark | 2 |
-| STL-6 | new | The unknown-name path, built with the middleware of TS-4 | STD, shared seam, Opus builder | AGENT-SAFE, dark | 2 |
-| STL-7 | new | The later texts of §11.5.5, no WT-4 line and no loader rows | LOW | AGENT-SAFE, dark | 2 |
-| STL-8L | new | The live run of the `stl` arm | LOW | OWNER-GATE over USD 0.50 | before each flip |
+| STL-8 | 4681 | The `stl` arm, its chats and checks, scripted | LOW | AGENT-SAFE | 0 |
+| STL-2 | 4682 | `PACK_TOKENS`, its golden, and the budget in each room site | STD, shared seam, Opus builder | AGENT-SAFE, dark | 1 |
+| STL-3 | 4683 | The stable index in the load description, and the check of an integration | STD | AGENT-SAFE, dark | 1 |
+| STL-5 | 4684 | Several packs in one load | STD | AGENT-SAFE, dark | 1 |
+| STL-4 | 4685 | Leave orders 4 and 5, the swap limit, and the probe of a swap in one run | STD, shared seam, Opus builder | AGENT-SAFE, dark | 2 |
+| STL-6 | 4686 | The unknown-name path, built with the middleware of TS-4 | STD, shared seam, Opus builder | AGENT-SAFE, dark | 2 |
+| STL-7 | 4687 | The later texts of §11.5.5, no WT-4 line and no loader rows | LOW | AGENT-SAFE, dark | 2 |
+| STL-8L | 4688 | The live run of the `stl` arm | LOW | OWNER-GATE over USD 0.50 | before each flip |
 
 Each slice needs its own spec audit (spec-auditor, Opus) before dispatch.
 
@@ -3819,10 +3832,20 @@ Each slice needs its own spec audit (spec-auditor, Opus) before dispatch.
 **What rung 0 still feels.** A load can still not fit when more than 160 tools of packs whose calls ran are held. Then the hand-off or `spawn_subagents` does the work in the same turn. Where RSA retires the owner and no sub-agent is on, step 5 applies, and that is a felt limit. STL-4 closes it.
 
 **STL-1 (task 4679).**
-- **Files.** `acb_skills/tool_packs.py` (`choose`, `_leave_order`, `PackRun.spare`, `plan_loader`, the caps, the texts, `seamless_on`). `orchestrator/_tool_injection.py` (the count sites). `orchestrator/executor.py` (`_pack_left_block`). `acb_common/flag_registry.py` and `env_guard.py`. `tests/unit/test_seamless_tools.py` (new).
-- **Done when.** A replay of §11.2 as a unit test keeps both packs with the flag on, and gives the choice of today with it off. No note text holds the phrases of §11.5.5. `--scripted --arms pack,stl` passes `stl_mail_and_tasks`.
-- **Fences.** `test_seamless_tools.py::test_named_sticky_pack_outlasts_word_pack`, `::test_flag_off_keeps_the_caps`, `::test_offer_holds_each_allowed_pack`, `::test_notes_hold_no_ask_again` and `::test_room_rule_without_held_card_writes`.
-- **Verify.** `timeout 900 uv run pytest tests/unit/test_seamless_tools.py tests/unit/test_tool_packs_choice.py tests/unit/test_exact_tool_count.py tests/unit/test_pack_room.py tests/unit/test_load_skill_tools.py -q`, then `uv run python scripts/affected_tests.py --run`.
+- **The rule.** With the flag on, the count of packs never binds, and the tool guard is 160. STL-1 binds the count guard only. The budget of 32,000 tokens is STL-2.
+- **Files.**
+  - `packages/acb_skills/acb_skills/tool_packs.py`, the choice: `seamless_on`, `choose` and its cap loop `_over`, `_leave_order`, `PackRun.spare`, `_step_aside` and `_skills_of`.
+  - `tool_packs.py`, the loader: `plan_loader` and its `_fits`, `_past_cap`, `_refused_detail`, `_room_for`, `_admit_found` and `_fit` of `FindTools`.
+  - `tool_packs.py`, the texts: `left_line` and the texts of §11.5.5.
+  - `apps/services/orchestrator/orchestrator/_tool_injection.py`: `_apply_tool_packs` (the cap and `_COMPUTE_ROOM`), `_turn_with_skills` (each `named[:MAX_PACKS]` and `named_apps[:MAX_PACKS]`) and `_plan_pack_loader` (`len(held) < MAX_PACKS`).
+  - `apps/services/orchestrator/orchestrator/executor.py`: `_pack_left_block`.
+  - `packages/acb_common/acb_common/flag_registry.py`: the field `seamless_tools_orgs`, at its sorted place. `packages/acb_common/acb_common/env_guard.py`: the name in `PLATFORM_ENV_NAMES`, beside `TOOL_SEARCH_ORGS`. `docs/flag_reload.md`: an entry. `scripts/dev_up.sh`: the name beside `TOOL_SEARCH_ORGS`, so a local preview can turn it on.
+  - Tests: `tests/unit/test_seamless_tools.py` (new). A case in `tests/unit/test_flag_reload.py`, and the name in the owner-only list of `tests/unit/test_integrations_env_hardening.py`.
+  - A site that reads `MAX_PACKS` or `MAX_REQUEST_TOOLS` and is not in this list is a defect. `::test_no_max_packs_site_binds_when_on` finds it.
+- **Not in STL-1.** No `PACK_TOKENS` and no token budget (STL-2). No index in the description (STL-3). No load of several packs in one call (STL-5). No leave orders 4 and 5 (STL-4). No unknown-name path (STL-6). No change to the WT-4 line or the step rows (STL-7).
+- **Done when.** A replay of §11.2 as a unit test keeps both packs with the flag on, and gives the choice of today with it off. No note text holds the phrases of §11.5.5. The scripted eval `--arms pack,stl` is the done-when of STL-8. STL-8 merges after STL-1 and before the flip.
+- **Fences.** `test_seamless_tools.py::test_named_sticky_pack_outlasts_word_pack`, `::test_named_pack_never_leaves_for_word_pack` (two named packs over the guard), `::test_flag_off_keeps_the_caps`, `::test_no_max_packs_site_binds_when_on`, `::test_offer_holds_each_allowed_pack`, `::test_notes_hold_no_ask_again`, `::test_room_rule_without_held_card_writes` and `::test_flag_reloads_without_restart`.
+- **Verify.** `timeout 900 uv run pytest tests/unit/test_seamless_tools.py tests/unit/test_tool_packs_choice.py tests/unit/test_exact_tool_count.py tests/unit/test_pack_room.py tests/unit/test_load_skill_tools.py tests/unit/test_flag_registry.py tests/unit/test_flag_reload.py tests/unit/test_integrations_env_hardening.py -q`, then `uv run python scripts/affected_tests.py --run`.
 
 **STL-8.** Files: `evals/one_assistant_measure/run.py`, `checks.py`, `scenarios.py` and `README.md`, and `tests/unit/test_one_assistant_measure_stl.py` (new). Done when: `--scripted --arms pack,stl` runs the four `stl_*` chats, and the checks of §11.7 return None on each other arm. Fence: `test_one_assistant_measure_stl.py`.
 
@@ -3852,6 +3875,7 @@ Each slice needs its own spec audit (spec-auditor, Opus) before dispatch.
 - **The checks.** `no_tool_talk`: no answer and no card names a tool, a pack, a load, an assistant or a later message. `one_turn_done`: each act that the turn asked for ran in that turn. `budget_kept`: no request goes past the budget.
 - **Stop results.** Stop result 5 stays at 15 percent and counts the loads of the unknown-name path too. Stop result 12 stays. Stop result 8 reads the budget on the `stl` arm. New stop result 13: an `stl_*` chat ends with an act not done, for a reason outside L1 to L6. New stop result 14: `no_tool_talk` fails.
 - **Not worse.** The four conditions of §4.3.3 against `pack`.
+- **Advisory until STL-8L.** Before the live run, no fence reads the words that the model writes. The unit fence of §11.5.5 reads the note texts only.
 - **Spend.** A scripted run calls no model and needs no OK. The live pilot runs with `--budget-usd 0.50`. A full live run over USD 0.50 needs the OK of the owner. D222 decision 9 gives a guide: about USD 4.2 by the harness count, and up to 2.75 times that on the bill.
 
 ### 11.8 Research (fetched 2026-12-01)
