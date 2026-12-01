@@ -414,7 +414,14 @@ def test_r8_an_unknown_template_is_422_and_writes_nothing(world) -> None:
     assert _apps(world) == []
 
 
-def test_r8_the_route_list_is_the_registry(world) -> None:
+def test_r8_the_route_list_is_the_registry(world, monkeypatch) -> None:
+    """WS-OPS OPM-1: with `OPS_APPS_ORGS` off (the default) the route serves the
+    registry less the Operations listings. With the org on the flag it serves all."""
+    status, got = _run(world, lambda: _call("list_app_templates", world.a, ANA))
+    assert status == 200
+    assert got["templates"] == [dict(t) for t in reg.list_templates()
+                                if t["id"] not in reg.OPS_TEMPLATE_IDS]
+    monkeypatch.setattr(get_settings(), "ops_apps_orgs", world.a)
     status, got = _run(world, lambda: _call("list_app_templates", world.a, ANA))
     assert status == 200
     assert got["templates"] == [dict(t) for t in reg.list_templates()]

@@ -48,4 +48,15 @@ def template(template_id: object) -> Template | None:
     return TEMPLATES.get(template_id) if isinstance(template_id, str) else None
 
 
-__all__ = ["CLIENT_HOSTS", "TEMPLATES", "template"]
+def is_first_party(one: Template | None) -> bool:
+    """True when *one* is a T1 template: the same object that
+    :data:`TEMPLATES` holds for its id (API-4, §2.4).
+
+    A template has no tier field, so a tier never changes
+    ``connect.ops_hash``. Every other template is T2 or T3, and its text is
+    third-party text. API-8 builds the T2 store, so until then only a test
+    double is not T1."""
+    return one is not None and TEMPLATES.get(one.id) is one
+
+
+__all__ = ["CLIENT_HOSTS", "TEMPLATES", "is_first_party", "template"]

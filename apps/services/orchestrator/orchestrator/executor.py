@@ -120,6 +120,7 @@ from orchestrator._tool_injection import (
     _inject_agent_tools,
     _narrow_to_held,
     _close_mcp_tools,
+    _inject_api_connections,
     _inject_mcp_servers,
     NoEgressRefused,
     _run_covered,
@@ -2602,7 +2603,10 @@ def _log_pack_request_tools(agents: list[Any]) -> None:
     count = len(_agent_tool_names(agents[0])) if agents else 0
     # OA-8f: the load tool rides in a context provider, so no pool holds it.
     # The estimate counts it (``_apply_tool_packs``), so the true count does too.
-    if agents and _pack_loader_offer(agents[0]):
+    # STL-3: count it when it is on the run, also with an empty offer (seamless
+    # tools on, each allowed pack held). With seamless off, the loader is on
+    # the run only with an offer, so the count does not change.
+    if agents and _pack_loader(agents[0]) is not None:
         count += 1
     # WS-67 TS-2a: ``find_tools`` rides in a context provider too, and the
     # estimate counts it when the search is on (D222 decision 13).
@@ -6128,7 +6132,14 @@ async def _integration_authorizer(
         except Exception:
             pass
 
-        return lambda service: access.has(integration_use_permission(service))
+        def _authorized(service: str) -> bool:
+            return bool(access.has(integration_use_permission(service)))
+
+        # API-4 (api_connections.md §2.4): the folded check of this ONE access
+        # lookup, for the grant of an API connection (`api_connections.granted`).
+        # A deny below carries none, so it attaches no API tool.
+        _authorized.has_permission = access.has  # type: ignore[attr-defined]
+        return _authorized
     except IdentityUnavailable:
         # 🔴 A pool or connect timeout (2026-10-07). It is NOT "no member",
         # so it must not reach the `None` below, which means NO filter and
@@ -6533,14 +6544,23 @@ async def _assemble_batch_agents(
     # them. H-236: an MCP server reaches outside, so a no_egress run gets
     # none. MCP-NC1: a member's run calls a tool that can change data with
     # no card, and a run with no member refuses it (`_maf_mcp`).
-    for _a in agents if mcp is not None and not no_egress else []:
-        await _inject_mcp_servers(
-            _a, agent_name,
-            organization_id=mcp.organization_id,
-            is_authorized=mcp.is_authorized,
-            opened=mcp.opened,
-            member_present=mcp.member_present,
-        )
+    if mcp is not None and not no_egress:
+        for _a in agents:
+            await _inject_mcp_servers(
+                _a, agent_name,
+                organization_id=mcp.organization_id,
+                is_authorized=mcp.is_authorized,
+                opened=mcp.opened,
+                member_present=mcp.member_present,
+            )
+            # API-4: the shared API tools, with the same org and grant check.
+            # A holder exists only for a run that is not a batch thread.
+            await _inject_api_connections(
+                _a, agent_name,
+                organization_id=mcp.organization_id,
+                is_authorized=mcp.is_authorized,
+                no_egress=no_egress,
+            )
     return agents, md_spec, frozenset(run_tools)
 
 
@@ -8468,6 +8488,16 @@ async def run_agent_stream(
                     opened=_mcp_opened,
                     member_present=_authorizer is not None and not _batch_thread
                     and bool(_verified_run_member()),
+                )
+                # API-4 (api_connections.md §2.4): the shared API tools, with
+                # the same org and grant check. It needs a verified member, and
+                # it attaches nothing in a batch run.
+                await _inject_api_connections(
+                    _a, agent_name,
+                    organization_id=organization_id,
+                    is_authorized=_authorizer,
+                    batch_thread=_batch_thread,
+                    no_egress=_stream_no_egress,
                 )
             if _pack_apply is not None and agents:
                 # TOF-5a-1: a skill whose MCP server did not attach is a log
