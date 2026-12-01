@@ -123,6 +123,9 @@ describe("P1-1: an empty Reply is not a dead end", () => {
     expect(answerText(row, "not_me", { reply: "Yes", reason: "Try Raj" })).toBe("Try Raj");
     const panel = source("components", "DecisionPanel.tsx");
     expect(panel).toContain("const reason = answerText(row, picked, texts);");
+    // Mutation caught (delta verify): the box drew `texts.reply` for every pick.
+    expect(panel).toMatch(/<Textarea[\s\S]{0,200}value=\{reason\}/);
+    expect(panel).not.toContain("value={texts.");
     expect(panel).toContain("setTexts((t) => ({ ...t, [slot]: next }));");
     expect(panel).toContain("decisionsApi.answer(row.id, picked, reason)");
     expect(panel).not.toContain("setReason(");
@@ -216,8 +219,41 @@ describe("P1-4: the focus goes into the form and comes back", () => {
     expect(pickerTakesEscape({ key: "Enter" }, true)).toBe(false);
     const picker = source("components", "AssigneePicker.tsx");
     expect(picker).toMatch(
-      /if \(pickerTakesEscape\(e, open\)\) \{\s*e\.preventDefault\(\);\s*e\.stopPropagation\(\);\s*setOpen\(false\);/,
+      /if \(escapeClosesListOnly && pickerTakesEscape\(e, open\)\) \{\s*e\.preventDefault\(\);\s*e\.stopPropagation\(\);\s*setOpen\(false\);/,
     );
+  });
+
+  // Mutation caught (delta verify): the stop at the list for every host, so
+  // TaskCardForm never saw the first Escape and kept the typed text. Also a
+  // default of true, or TaskCardForm opting in.
+  it("stops Escape at the list in 'Wait on someone' only, so TaskCardForm still clears", () => {
+    const picker = source("components", "AssigneePicker.tsx");
+    expect(picker).toContain("escapeClosesListOnly = false,");
+    expect(picker).toMatch(
+      /if \(escapeClosesListOnly && pickerTakesEscape\(e, open\)\) \{[\s\S]{0,120}\} else if \(e\.key === "Escape"\) setOpen\(false\);/,
+    );
+    expect(source("components", "WaitOnSomeone.tsx")).toMatch(/focusRequest=\{focusRequest\}\s+escapeClosesListOnly/);
+    const card = readFileSync(join(here, "..", "..", "components", "TaskCardForm.tsx"), "utf8");
+    // The card's own key handler clears the typed text on the first Escape.
+    expect(card).toContain('if (e.key === "Escape" && typed) { onTyped(""); setLine(""); }');
+    const use = /<AssigneePicker[\s\S]*?\/>/.exec(card)?.[0] ?? "";
+    expect(use).not.toBe("");
+    expect(use).not.toContain("escapeClosesListOnly");
+    // No other host opts in.
+    for (const f of ["TaskBody.tsx", "PromoteFields.tsx", "BulkBar.tsx"]) {
+      expect(source("components", f)).not.toContain("escapeClosesListOnly");
+    }
+  });
+
+  // Mutation caught (delta verify): `formOpen` not set in `openForm` or not
+  // cleared in `closeForm`, so a second W took a new opener, or a W after
+  // Cancel kept the old one.
+  it("keeps the open state of the form in step with open and close", () => {
+    const panel = source("components", "DecisionPanel.tsx");
+    expect(panel).toMatch(
+      /const openForm = useCallback\(\(from: Element \| null\) => \{\s*opener\.current = keepOpener\(formOpen\.current, opener\.current, from\);\s*formOpen\.current = true;/,
+    );
+    expect(panel).toMatch(/const closeForm = useCallback\(\(\) => \{\s*formOpen\.current = false;/);
   });
 
   // Mutation caught (F4): the page kept the request, so a new card for the

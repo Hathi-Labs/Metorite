@@ -93,6 +93,13 @@ interface Props {
    * the menu and the button, so each one puts the caret in "Who".
    */
   focusRequest?: number;
+  /**
+   * AP-9c: with the list open, Escape closes the list and stops there, so
+   * the panel around the form stays open. Only "Wait on someone" sets it.
+   * Every other host keeps the old rule: Escape closes the list and goes on
+   * to the host (TaskCardForm clears its typed text on that same key).
+   */
+  escapeClosesListOnly?: boolean;
 }
 
 export function AssigneePicker({
@@ -110,6 +117,7 @@ export function AssigneePicker({
   assigned,
   peopleOnly = false,
   focusRequest = 0,
+  escapeClosesListOnly = false,
 }: Props) {
   const [open, setOpen] = useState(false);
   /** The field the portalled list measures from. State, not a ref, so the
@@ -217,13 +225,13 @@ export function AssigneePicker({
             setOpen(false);
             onCommitText();
           }
-          // AP-9c: the first Escape closes the open list and nothing else.
-          // The key stops here, so the panel or the dialog stays open.
-          if (pickerTakesEscape(e, open)) {
+          // AP-9c: in "Wait on someone" the first Escape closes the open
+          // list and nothing else. The key stops here, so the panel stays.
+          if (escapeClosesListOnly && pickerTakesEscape(e, open)) {
             e.preventDefault();
             e.stopPropagation();
             setOpen(false);
-          }
+          } else if (e.key === "Escape") setOpen(false);
         }}
         onBlur={() => {
           // Delay so a click on a suggestion lands before the list closes.

@@ -90,6 +90,7 @@ export function WaitOnSomeone({ taskId, onSent, onCancel, focusRequest = 1 }: Pr
         <AssigneePicker
           peopleOnly
           focusRequest={focusRequest}
+          escapeClosesListOnly
           value={typed}
           disabled={busy}
           ariaLabel="Who to ask"
