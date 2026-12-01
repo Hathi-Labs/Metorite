@@ -80,6 +80,18 @@ each call. For a listed org it also answers `detail=summary` and `session=`
 (`agent_coordination.md` §3.12.9). A reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`), after the owner preview.
 
+`AGENT_LIMIT_ALERTS_ORGS` turns on the Claude limit of a machine for each org
+(`agent_coordination.md` §3.12.20, LIMIT-1b). For a listed org, the machine
+record keeps the `limits` of a report, and `GET /agent-machines` returns them.
+A run that matches a limit reads `paused_limit`, and the sweep of SW-10a sends
+it no `agent_quiet` nudge. Each incident sends one bell.
+
+`*` lists every org, and the default is empty. Empty means each write sets the
+three limit columns to NULL, and each field is absent or null. The route still
+needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
+`acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads it. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_QUESTIONS_ORGS` changes who may answer an agent's question
 (`external_agent_access.md` §12.8). A reload changes how the flip applies, and
 it does not change who may flip it. The flip stays OWNER-GATE
