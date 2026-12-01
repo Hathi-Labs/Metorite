@@ -591,6 +591,117 @@ The Workshop checkpoints (`/api/apps/{slug}/checkpoints`) are git commits of fil
 
 **Who writes code.** Every Studio member builds with blocks. Only a member that the code right names (J7) writes files, and each other member sees the files read only. A holder of `studio:publish` approves each version with code before it reaches anybody but its author (§19.10).
 
+### 6.3a The builder for a layman (STU-IDE-UX, task 4795)
+
+**Status: PROPOSAL.** UX decisions are delegated to metorite-78 (owner, 2026-11-27). Nothing here is built until metorite-78 approves it on task 4795. The owner wrote on 2026-12-01:
+
+```text
+"Currently, the data views and all of those additional options kind of confuse me. I see the value in needing to properly organize the data so that it properly can fit within the Metorite ecosystem, so that everything is searchable by AI. But you might need to improve the way in which the development UI/UX actually looks and functions."
+```
+
+#### 6.3a.1 What the review found
+
+A review on 2026-12-01 captured the IDE of §6.3 on a dev stack. The captures cover 1440 and 390 px, in light and dark. The review also walked five jobs of a layman. Task 4795 holds the 52 captures and the full report. No model key was on the box, so each step that needs Mira was done by hand.
+
+| Job | Clicks | New terms | Dead ends |
+|---|---|---|---|
+| (a) Build a field-visit tracker from one sentence | 20, and 7 typed entries | 24 | 5 |
+| (b) Add a field | 6 | 5 | 0 |
+| (c) Add a dashboard page | 3, then a dead end | 4 | 1, total |
+| (d) Change who can see what | 2, then a dead end | 0 | 1, total |
+| (e) Publish to the team | 3 | 8 | 2 |
+
+The old App Workshop (`/build/apps/[slug]/edit`) shows about 5 new terms. It has one screen with one job. The preview is on the left, and one chat and one Publish button are on the right. "Simple" mode hides the code and the tests. Its Publish asks one plain question: "Who can use it". The IDE lost each of these.
+
+**The two P0 findings.**
+
+- **F1.** Publish never asks who gets the app. After a publish, the library says Live, Team shows 0, and the nav shows no entry. A builder thinks the team has the app, and the team does not.
+- **F2.** The IDE has no control for who sees or uses an app. The share route exists (`POST /packages/{id}/share`, J2b-2), but no IDE control calls it.
+
+**The P1 findings.**
+
+- F5: the machinery shows everywhere, with Explorer branches, field keys, `object:visit.list` and `$.actions`.
+- F6: Views adds only a Table or a Board, so a dashboard needs Mira or JSON.
+- F3: "Open app" on a draft says "no object yet" when the draft has one.
+- F4: the type menu of a new field keeps its last choice, so a text field became a date with no notice.
+- F7: each "Build it" makes a new draft, and six drafts had the same cut title.
+- F8: the sidebar notice covers the Explorer, and then the sidebar stays over it.
+- F4b: the empty dock offers tips that have nothing to do with building.
+
+#### 6.3a.2 The principles
+
+1. **The app is the screen.** The default view is the live app beside the chat. Nothing else shows until the member asks.
+2. **Talk or point.** A member changes a thing by asking Mira, or by clicking it in the preview.
+3. **The data model stays, in plain words.** Typed records keep each app searchable by AI and joined to the platform. Mira keeps the model. The member reads it as sentences, not as keys.
+4. **"Under the hood" holds the machinery.** One switch shows the Explorer, the Data, Views and Code tabs, the Problems panel and the Files. Nothing is removed. A builder who wants them gets them.
+5. **One Publish asks who gets it.** The review card says each change in plain words, shows the tests, and asks "Who can use it".
+6. **Every change can go back.** Undo is one click, and History lists each version.
+7. **Every error says what happened and what to do next,** with a "Fix it" button where one fix exists.
+8. **A custom piece is part of the app.** A screen or a module of the coding engine (§6.6) shows in the preview like any block. The plain data card names it too. Only "Under the hood" shows its files.
+
+#### 6.3a.3 The layout
+
+```text
+┌ ← Field visits  Draft ─────────── Undo · History · Share · Publish ┐
+│                                                    │ Mira           │
+│   (the live app on sample rows: its own sidebar,   │ ─────────────  │
+│    pages and record views, as a member sees it)    │ the brief, the │
+│                                                    │ plan card and  │
+│   [Select]  [+ Add]  [What this app keeps]  [⌨ ▢]  │ each change    │
+│                                                    │                │
+│   Sample data. Nothing is saved.                   │ [Technician ×] │
+│                                                    │ Ask Mira…      │
+└──────────────────────────────── Under the hood ○ ──┴────────────────┘
+```
+
+- **The top bar** holds the app name, the state, Undo, History, Share and Publish. The phone width shows labels, not icons only.
+- **Select** turns on pointing. A click on a column, a field, a block or a page attaches it to the chat as a chip, as in Lovable and Bolt. A small menu also offers the edits that need no model: Rename, Change type, Hide and Remove. Each edit uses the G3c save, with `based_on`.
+- **Add** offers a field, a page and, later, an automation. A page is a Dashboard (the `stat` and `chart` blocks of the dashboard preset), a List, a Board, a Calendar or a Form. Each choice asks one or two plain questions.
+- **What this app keeps** shows the data model as sentences. An example: "A visit has a customer, a date, a technician and an outcome." It says why: "Metorite keeps this in order, so search and Mira can find each visit." A click on a sentence selects that field in the preview.
+- **Under the hood** is a switch at the foot. It is off by default, and the IDE keeps the choice for each member. On, it shows the §6.3 layout as it is today.
+- **On a phone,** the app and the chat are two tabs.
+
+#### 6.3a.4 Publish, share and history
+
+Publish opens one review card. CE-8 (task 4798) builds the card for a version with code. This proposal adds the first step for every version:
+
+1. **What changes,** in plain words. "Adds the field Phone. Adds the page Visits this week." The card does not say "record type", "record actions" or "table in your organization".
+2. **Checks.** The tests of G10 run where they exist. A failed check shows its plain sentence and "Fix it".
+3. **Who can use it.** Only me, Specific people (the share route of J2b-2), or Everyone at the organization. The last choice asks a holder of `studio:publish` (J2b-3), and the card says so in one line.
+
+History lists each published version with its notes and "Go back to this version" (A4 rollback). Undo takes back the last change of the draft (G5).
+
+#### 6.3a.5 The fixes that need no redesign
+
+F3, F4, F4b, F7, F8, F10 and F13 are small changes on existing screens. They go first, in one slice, and D200 lets them merge after the captures.
+
+#### 6.3a.6 The targets
+
+A slice passes the walk again on the same dev stack. These counts apply with Mira live, on metorite-home:
+
+| Job | Clicks | New terms | Dead ends |
+|---|---|---|---|
+| (a) Build from one sentence | 3 or fewer | 6 or fewer | 0 |
+| (b) Add a field | 3 or fewer, by Select or by chat | 1 or fewer | 0 |
+| (c) Add a dashboard page | 3 or fewer | 1 or fewer | 0 |
+| (d) Change who can see what | 3 or fewer | 0 | 0 |
+| (e) Publish to the team | 3 or fewer | 2 or fewer | 0 |
+
+#### 6.3a.7 The ladder (D211)
+
+Each rung ends in a demo. The new layout ships dark behind `NEXT_PUBLIC_STUDIO_SIMPLE_IDE`, default off. The owner preview gates the flip (D218). After the approval, each rung gets a row in Group UX of §14 and a task under task 4795.
+
+| Rung | Slice | Demo |
+|---|---|---|
+| 1 | UX-1, the small fixes (§6.3a.5) | Walk (a) by hand has no dead end that is not Mira |
+| 2 | UX-2, Publish asks who gets it (F1, F2) | The owner publishes the tracker to one teammate, and the teammate opens it from the nav |
+| 3 | UX-3, the simple layout and "Under the hood" | The owner builds the tracker and sees only the app and Mira. One switch shows today's IDE |
+| 4 | UX-4, Select and the quick edits | The owner clicks the Technician column and renames it, with no chat |
+| 5 | UX-5, "What this app keeps" and plain problems | The owner reads the model as sentences, and a problem offers "Fix it" |
+| 6 | UX-6, Add a page | The owner adds a dashboard page with two numbers and one chart in 3 clicks |
+
+CE-8 (the review card for a version with code) joins rung 2 when CE-3 lands.
+
 ### 6.4 The engine under the builder
 
 A manifest is data, so the builder needs **no sandbox and no code run**. It is a Mira run with the builder tools (G1). That is why S0 to S3 can ship before the off-box sandbox.
