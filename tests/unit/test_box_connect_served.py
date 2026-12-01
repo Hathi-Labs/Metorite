@@ -348,6 +348,19 @@ def test_a_token_as_an_argument_is_not_printed(fresh: _Fresh, app: _App) -> None
     fresh.nothing_written()
 
 
+@pytest.mark.parametrize("shell", ["bash -x", "env SHELLOPTS=xtrace bash"])
+def test_xtrace_with_a_token_argument_prints_no_token(fresh: _Fresh, shell: str) -> None:
+    """Two mistakes at once: a traced shell, and the token as an argument.
+    The script refuses the argument, and the trace shows no token.
+
+    Mutation: drop the ``set +x`` line before the last line of the served
+    script, and bash prints the call with the token."""
+    rc, out = fresh.run(fresh.token, shell=shell)
+    assert rc == 2, out
+    _assert_no_token(out, fresh.token)
+    fresh.nothing_written()
+
+
 def test_the_help_needs_no_file(fresh: _Fresh) -> None:
     rc, out = fresh.run("--help")
     assert rc == 0, out

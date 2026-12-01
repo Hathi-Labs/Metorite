@@ -125,7 +125,7 @@ usage() {
 Options: [--url URL] [--project DIR] [--home DIR] [--config-dir DIR] [--replace] [--no-verify]
 
   --url URL         the MCP address
-  --project DIR     the folder where the agent lanes start claude
+  --project DIR     the folder where your agents start claude
   --home DIR        use DIR as HOME
   --config-dir DIR  use DIR as CLAUDE_CONFIG_DIR
   --replace         replace the old entry of this box
@@ -392,7 +392,7 @@ if ! claude mcp add-json -s user "$NAME" "$entry_json" </dev/null >/dev/null 2>&
   die "claude mcp add-json -s user $NAME failed. box.env is written. Run the script again with --replace." 6
 fi
 say "wrote the user-scope '$NAME' entry: $URL with the header helper $helper_path."
-say "a lane does not load box.env. Claude Code runs the helper when it connects."
+say "No shell loads box.env. Claude Code runs the helper when it connects."
 
 # ── 6. Verify, from the folder where the lanes start claude. ────────────────
 if [ "$VERIFY" -ne 1 ]; then

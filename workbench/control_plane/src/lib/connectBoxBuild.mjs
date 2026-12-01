@@ -110,6 +110,9 @@ export function buildConnectScript({ connectSource, helperSource, target }) {
     "}",
     dropCommentLines(connect),
     "}",
+    // Trace off BEFORE the call. With `bash -x`, bash prints the call line, and
+    // an argument on it can be a token. The function turns trace off too late.
+    "{ set +x; } 2>/dev/null",
     '{ connect_box_main "$@"; }',
   ].join("\n")}\n`;
 }

@@ -51,8 +51,8 @@ function parts(text: string) {
   return {
     wrapperTop: code(lines.slice(main, open + 1).join("\n")),
     helper: lines.slice(open + 1, close),
-    body: code(lines.slice(close + 2, -3).join("\n")),
-    wrapperEnd: lines.slice(-3),
+    body: code(lines.slice(close + 2, -4).join("\n")),
+    wrapperEnd: lines.slice(-4),
   };
 }
 
@@ -60,7 +60,9 @@ describe("the served script is the repo script", () => {
   it("adds only the wrapper around the two sources", async () => {
     const p = parts(await served());
     expect(p.wrapperTop).toEqual(["connect_box_main() {", "box_helper_source() {", "cat <<'BOX_HEADERS_EOF'"]);
-    expect(p.wrapperEnd).toEqual(["}", '{ connect_box_main "$@"; }', ""]);
+    // The `set +x` line stands before the call: with `bash -x`, bash prints the
+    // call line, and an argument on it can be a token.
+    expect(p.wrapperEnd).toEqual(["}", "{ set +x; } 2>/dev/null", '{ connect_box_main "$@"; }', ""]);
   });
 
   it("changes two lines of code of box_connect.sh, and both are build slots", async () => {

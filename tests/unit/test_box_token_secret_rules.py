@@ -505,7 +505,7 @@ def test_success_never_prints_the_token(box: Box) -> None:
     assert run.returncode == 0, out
     _assert_no_token(out, tok)
     assert "'metorite' is connected" in out
-    assert "a lane does not load box.env" in out
+    assert "No shell loads box.env" in out
     assert "set -a" not in out
 
 
