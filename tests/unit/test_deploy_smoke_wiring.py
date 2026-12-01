@@ -355,28 +355,50 @@ def app(tmp_path: Path):
     return a
 
 
-def _tmp_snapshot(skip: Path) -> set[str]:
-    """The top-level names of the system temp dir.
+def _tmp_snapshot(skip: Path) -> dict[str, float | None]:
+    """The top-level entries of the system temp dir.
 
-    The script runs with a private TMPDIR under tmp_path (see ``run``), and
-    _files_holding reads every file there. This snapshot is for a write to a
-    fixed /tmp path. It does not walk all of /tmp: on a shared box /tmp held
-    2.2 million files (aroh-dev-1, 2026-12-01, task 4665), and two walks ran
-    past 300 seconds. ``skip`` stays in the signature for the callers.
+    Each top-level FILE of this user maps to its mtime, and every other entry
+    to None. The script runs with a private TMPDIR under tmp_path (see
+    ``run``), and _files_holding reads every file there. This snapshot is for
+    a write to a fixed /tmp path. It does not walk all of /tmp: on a shared box
+    /tmp held 2.2 million files (aroh-dev-1, 2026-12-01, task 4665), and two
+    walks ran past 300 seconds.
+
+    It finds: a new top-level entry (read in full), and a rewrite of a
+    top-level file of this user. It does not find a write deep inside a /tmp
+    dir that existed before the run. Only a full walk finds that, and the
+    script writes no file of its own today. ``skip`` stays for the callers.
     """
-    return set(os.listdir("/tmp"))
+    snap: dict[str, float | None] = {}
+    uid = os.getuid()
+    with os.scandir("/tmp") as entries:
+        for e in entries:
+            try:
+                own_file = e.is_file(follow_symlinks=False) and e.stat().st_uid == uid
+                snap[e.name] = e.stat().st_mtime if own_file else None
+            except OSError:
+                snap[e.name] = None
+    return snap
 
 
-def _tmp_changed(before: set[str], skip: Path) -> list[Path]:
-    """Every file of this user under each top-level /tmp entry that the run made."""
+def _tmp_changed(before: dict[str, float | None], skip: Path) -> list[Path]:
+    """Every file of this user that the run made or rewrote at the top of /tmp,
+    and every file of this user under a top-level entry that the run made."""
     changed: list[Path] = []
-    for name in sorted(set(os.listdir("/tmp")) - before):
+    uid = os.getuid()
+    after = _tmp_snapshot(skip)
+    for name, mtime in sorted(after.items(), key=lambda kv: kv[0]):
         top = Path("/tmp") / name
+        if name in before:
+            if mtime is not None and before[name] != mtime:
+                changed.append(top)  # a top-level file of this user, rewritten
+            continue
         try:
-            if top.resolve() == skip.resolve() or top.stat().st_uid != os.getuid():
+            if top.resolve() == skip.resolve() or top.stat().st_uid != uid:
                 continue  # another process of the shared box, not the script
             paths = [top] if top.is_file() else [p for p in top.rglob("*") if p.is_file()]
-            changed += [p for p in paths if p.stat().st_uid == os.getuid()]
+            changed += [p for p in paths if p.stat().st_uid == uid]
         except OSError:
             continue  # it went away during the check: not a file of the script
     return changed
