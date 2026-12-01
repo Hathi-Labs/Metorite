@@ -217,6 +217,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "reopens": { label: "Reopens" },
   "repeat day": { label: "Repeat day" },
   "repeats": { label: "Repeats" },
+  // WS-AP AP-9d: the words of a reply to a person ask (`answer_decision`).
+  "reply": { label: "Your reply" },
   "recipient": { label: "Recipient" },
   "removed check N": { label: "Removed check", plural: "Removed checks" },
   "report": { label: "Report" },
