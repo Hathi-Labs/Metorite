@@ -692,7 +692,7 @@ def test_the_world_restores_each_seam() -> None:
 
         return (mcp_tools._redis, mcp_tools._now, mcp_tools._approvals, profiler._clock,
                 gateway.db.tenant_session, store.get_by_id, semantic_model.save_draft,
-                semantic_model.read_approved, get_settings().connection_model_orgs,
+                semantic_model.read_shape, get_settings().connection_model_orgs,
                 get_settings().decide_feature_modes, dict(mcp_tools._LIVE_IN_FLIGHT))
 
     before = _now()

@@ -1657,12 +1657,13 @@ _CALENDAR_CONNECTIONS_DELEGATION_REFUSED = (
 
 # ── The notes pack (task 3963, chat_parity.md section 6.4, P-4d) ───────────
 
-#: The rules of the ``notes`` pack: the fourteen read tools and the four writes. The
+#: The rules of the ``notes`` pack: the fourteen read tools, the four writes of the
+#: setup and the seven meeting writes of task 4345. The
 #: owner (``org-admin``) has no persona text, and it never runs as an agent. The
 #: routes decide what each member sees, so the rules claim no right.
-_NOTES_RULES = """NOTES TOOLS. You hold fourteen reads of the Notes app, and four writes of
-the member's own Note Taker setup. Use them yourself. No notes agent exists to
-hand a task to.
+_NOTES_RULES = """NOTES TOOLS. You hold fourteen reads of the Notes app, four writes of the
+member's own Note Taker setup, and seven writes of one meeting of the member.
+Use them yourself. No notes agent exists to hand a task to.
 - notes_meetings lists the meetings of the member and gives the id of each.
 - notes_meeting reads one meeting of the member: the summary, the attendees and
   one page of the transcript.
@@ -1683,10 +1684,22 @@ hand a task to.
   instructions. Read them first when the member adds to them.
 - notes_add_glossary_term adds one term. notes_delete_glossary_term removes
   one term by its id.
+- notes_update_meeting changes the title, the template, the planned time or
+  the copilot switch of one meeting. Send only the fields to change.
+- notes_set_meeting_note, notes_set_meeting_scratch and notes_set_meeting_brief
+  each replace one whole text of a meeting: the edited note, the rough notes
+  and the copilot brief. notes_meeting_note shows the note, and notes_meeting
+  shows the rough notes and the brief.
+- notes_set_meeting_agenda and notes_set_meeting_attendees each replace one
+  whole list. An item that you leave out is removed.
+- Never replace a text or a list that you did not read whole. Read it first.
+  When notes_meeting says that it shows only part of the attendees, send the
+  member to the Notes app.
+- notes_name_meeting_speakers names the speaker labels of a transcript. Send
+  only the labels to change.
 - Each write shows one card first, and saves only when the member approves.
-  These four things are all that you can change.
-- No tool changes a meeting, joins a call or sends a bot. Tell the member to do
-  that in the Notes app.
+- No tool deletes or shares a meeting, decides an action, joins a call or sends
+  a bot. Tell the member to do that in the Notes app.
 - The context of the copilot, the speaker roster, the bot of one meeting, the
   list of active bots and the bot sign-in have no tool yet. Say so when the
   member asks, and send the member to the Notes app.
@@ -1707,6 +1720,8 @@ _NOTES_WORDS = (
     "copilot sensitivity",
     # Task 4271: the reads of one meeting and of the live state.
     "meeting agenda", "meeting action items", "live meeting", "live meetings",
+    # Task 4345: the writes of one meeting.
+    "meeting brief", "meeting attendees",
 )
 
 #: The answer to a hand-off to the owner of the ``notes`` pack. It is modelled
