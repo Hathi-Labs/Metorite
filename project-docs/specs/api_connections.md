@@ -58,6 +58,16 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   `draft_unavailable`. The parent checks each field of the child's draft
   again and logs the fault class. `_snake` is now linear. This must merge
   before `API_DISCOVERY_ORGS` flips.
+- **API-8a S3c is built (task 4876).** Items 2 and 3 are new. The `source_url`
+  rule (item 1) was in S4a already, and S3c adds its missing cases. The R8 test
+  now holds the stored-size edge at 65536 (saved) and 65537 (400
+  `bad_template` `over_cap`). `chat_connections` reads in a constant number of
+  queries: `org_ids`, `store.get_many` and `api_org_templates.load_many`. The
+  fences are `test_api_org_templates.py`
+  (`test_s3c_the_chat_list_reads_in_a_constant_number_of_queries`,
+  `test_s3c_load_many_gives_the_none_of_load`) and `test_api_org_templates_r8.py`
+  (`test_s3c_the_stored_size_edge_65536_is_saved_and_65537_is_refused`,
+  `test_s3c_the_batched_read_gives_the_rows_and_the_nones_of_the_one_by_one_read`).
 
 Zoho Books is an owner priority and the first template. Verified
 against the code on 2026-11-18 (`origin/main` at `7ec269e82`). §8 records each
@@ -1088,7 +1098,7 @@ through `template.preset_operation`, from the preset names.
 | Call site | Today | S3 |
 |---|---|---|
 | `routes/api_connections.py` `_resolve` (line 273) | `api_templates.template(name)` | The loader, in the same tenant session that reads the row |
-| `routes/api_connections.py` `chat_connections` (lines 596 and 603) | The names are `sorted(TEMPLATES)` | The T1 ids and the approved ids of the org, in one tenant session |
+| `routes/api_connections.py` `chat_connections` (lines 596 and 603) | The names are `sorted(TEMPLATES)` | The T1 ids and the approved ids of the org, in one tenant session and a constant number of queries: `org_ids`, then one batched read of the connection rows and one of the template rows (S3c) |
 | `connections/api_egress.py` `ready` (line 298) | `refresher` (line 273) raises `sign_in_unsupported` for each kind but client credentials and the Zoho client | A branch for `none` and for `key_header` (below) |
 | `routes/admin/integration_access.py` (line 164) | Lists `api-<id>` for the T1 ids only | Also lists the ids of the org, so an admin can grant a group (D-API-3) |
 | `connections/api_org_read.py` (line 162) | The static call | No change. `org_read` stays T1 only |
@@ -1281,7 +1291,7 @@ three slices:
 
 **The caps.** Each cap refuses with a code that holds no input value.
 
-- The body is at most 64 KiB. A draft holds at most 50 ops, and an op at most
+- The body is at most 64 KiB, as raw request bytes and as the stored `body::text` (65536 saves, 65537 is `over_cap`). A draft holds at most 50 ops, and an op at most
   10 query keys.
 - An org holds at most 25 org templates. One more gets 409
   `too_many_templates`. The count runs under the org lock, so two connects
