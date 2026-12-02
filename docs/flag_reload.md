@@ -1192,6 +1192,21 @@ scope entry reads as off, and only a `tools:<org>` entry opens an org.
 The one reader is `orchestrator.sandbox_broker.tools_enabled`. A reload
 applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`USER_TOOL_INLINE_ORGS` turns on the inline build of a user tool for each
+listed org (`agent_sandbox.md` §12.8, SBX-20b). `*` lists every org, and
+the default is empty. It opens nothing alone. `build_tool` still needs its
+switches, and `sandbox_broker.tools_enabled` still decides.
+
+For a listed org, a `no_match` answer of `find_tools` tells the chat to
+call `build_tool` now. In a session with no mark, the build shows no card
+and uses the image packages only. A failed build writes a failure row.
+A marked session still shows the build card.
+
+The one reader is `acb_skills.user_tool_build.inline_on`. It reads the
+bound tenant only, and a fault reads as off. A reload applies a change.
+The flip stays OWNER-GATE (`enforcement-flip`). Do not turn it on before
+SBX-21 merges.
+
 `WAITING_ORGS` opens `GET /shell/waiting` and `GET /shell/waiting/count`
 (`waiting_on_me.md` §7.3). Its one reader is
 `gateway.routes.shell.waiting.waiting_allowed`. A reload applies a change. The

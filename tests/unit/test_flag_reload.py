@@ -355,6 +355,31 @@ def test_user_tool_disabled_orgs_reloads_and_its_reader_follows(env, monkeypatch
     assert not tools_enabled("globex")
 
 
+def test_user_tool_inline_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """SBX-20b, agent_sandbox.md §12.8 decision 9 (done-when 17). The reload
+    list holds the key, and the one reader of the inline build sees a change
+    with no restart. It reads the bound tenant only. Mutation: inline_on
+    reads a value cached at import -> the second assert fails."""
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_skills.user_tool_build import inline_on
+
+    assert fr.reloadable("USER_TOOL_INLINE_ORGS")
+    monkeypatch.setenv("USER_TOOL_INLINE_ORGS", "")
+    get_settings.cache_clear()
+    token = bind_tenant("acme")
+    try:
+        assert not inline_on("acme")
+        env(**{**_START, "USER_TOOL_INLINE_ORGS": "ACME"})
+        assert fr.reload_flags().applied == ("USER_TOOL_INLINE_ORGS",)
+        assert inline_on("acme")
+        assert not inline_on("globex"), "another org than the bound tenant reads as off"
+        env(**{**_START, "USER_TOOL_INLINE_ORGS": ""})
+        fr.reload_flags()
+        assert not inline_on("acme")
+    finally:
+        release_tenant(token)
+
+
 def test_chat_card_record_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-CO CO-17, chat_organization.md §16.3. The reload list holds the key,
     and the one reader of the card record switch sees a change with no restart."""

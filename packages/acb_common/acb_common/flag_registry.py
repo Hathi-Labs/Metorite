@@ -1897,6 +1897,22 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_sandbox_broker_tools.py and tests/unit/test_flag_reload.py.
     user_tool_disabled_orgs: str = ""
 
+    # ── The inline build of a user tool (SBX-20b, agent_sandbox.md §12.8) ──
+    #
+    # USER_TOOL_INLINE_ORGS: a comma list of organization ids, or `*` for
+    # each one. Empty, the default, is off. On for an org, a `no_match`
+    # answer of `find_tools` tells the chat to call `build_tool` now. The
+    # build then shows no card in a session with no mark, takes the image
+    # packages only, and writes a failure row when it fails. It opens
+    # nothing alone: `build_tool_open` and `sandbox_broker.tools_enabled`
+    # still decide. The one reader is `acb_skills.user_tool_build.inline_on`,
+    # and it reads the bound tenant only. A SIGHUP reload applies a change
+    # (`docs/flag_reload.md`). 🔴 A change on a box is gate
+    # `enforcement-flip`, and it must not turn on before SBX-21 merges.
+    # Fences: tests/unit/test_user_tool_inline_build.py and
+    # tests/unit/test_flag_reload.py.
+    user_tool_inline_orgs: str = ""
+
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
