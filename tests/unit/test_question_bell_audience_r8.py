@@ -14,11 +14,9 @@ keeps each offered address that the answer set names, through the texts that
 For me reads. The ``ask_on_task`` text (``tools.ASK_AUDIENCE_TEXT``) says the
 same and names the flag. With the flag off, the bell is as before.
 
-This is the bell row of the actor-by-read matrix (§5.13.4). Until
-``test_signal_matrix_r8.py`` (SW-128) is on main, the row lives here. The
-cell ids are ``bell × member``, ``bell × creator``, ``bell × assignee``,
-``bell × watcher``, ``bell × addressee``, ``bell × admin`` and
-``bell × viewer``.
+This file holds the bell row in depth. The matrix (``test_signal_matrix_r8.py``,
+SW-128) holds its cells ``viewer x bell`` and ``admin x bell``, and SW-126
+flips them. This file adds the creator, the assignee and the named cases.
 
 Run on a private database::
 
