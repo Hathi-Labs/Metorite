@@ -238,6 +238,7 @@ from acb_common.studio_manifest import (
     manifest_hash,
     validate_manifest,
 )
+from acb_skills.hidden_text import hidden_problem
 from sqlalchemy import text
 
 from gateway.package_host.sharing import OTHERS_SEE_THE_INSTALL
@@ -1463,6 +1464,14 @@ FILE_SECRET_TEXT = ("A file or its path holds text with the shape of a key or a 
                     "it, and keep the secret in a connection.")
 
 
+#: R2 of the G16a review. The refusal of a file body with a character that no
+#: person sees: a bidi control, a zero-width character or a TAG character
+#: ("Trojan Source"). The ONE rule is ``acb_skills.hidden_text``. It names no
+#: path and no file text.
+FILE_HIDDEN_TEXT = ("A file holds a character that no person sees, such as a bidi control, a "
+                    "zero-width space or a tag character. Nothing was saved. Remove it.")
+
+
 class FilesLimitExceeded(Exception):
     """The draft files pass a limit of ``acb_common.studio_limits``: more
     files, or more bytes of jsonb text, than the ``browser`` kind holds.
@@ -1600,6 +1609,8 @@ def check_draft_files(files: object) -> tuple[str, str]:
     encoded, sha = check_files(files)
     if any(holds_key_shape(body) for body in files.values()) or _paths_hold_key_shape(files):
         raise _bad_files("$.files", FILE_SECRET_TEXT)
+    if any(hidden_problem(body, "$.files") is not None for body in files.values()):
+        raise _bad_files("$.files", FILE_HIDDEN_TEXT)
     return encoded, sha
 
 

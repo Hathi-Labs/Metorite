@@ -44,6 +44,7 @@ import copy
 import hashlib
 import inspect
 import json
+import re
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -103,6 +104,7 @@ class Gateway:
         self.refusal: str | None = None
         self.force_put: tuple[int, Any] | None = None
         self.mine: tuple[int, Any] = (200, {"writable": True, "code": None})
+        self.name: str = "Site visits"  # the name of the app, on the package read
 
     @property
     def sha(self) -> str | None:
@@ -118,6 +120,9 @@ class Gateway:
         _served(method, path.split("?", 1)[0])
         if path == st.CODE_MINE_PATH:
             return self._r(*self.mine)
+        if path == f"/studio/packages/{PID}" and method == "GET":
+            return self._r(200, {"package": {"id": PID, "name": self.name,
+                                             "manifest": {"name": self.name}}})
         assert path.split("?", 1)[0] == f"/studio/packages/{PID}/files", path
         if method == "GET":
             return self._r(200, self._out())
@@ -727,17 +732,91 @@ async def test_a_held_chat_shows_one_card_and_writes_nothing_before_approval(
         _write("screens/Scan.tsx", "export const Scan = 1\n")])
     [shown] = card.shown
     lines = shown["context"].split("\n")
-    assert f"Package: {PID}" in lines
-    assert "Patch «screens/App.tsx»: 3 lines to 3 lines" in lines
-    assert "Delete «lib/old.ts»: 2 lines, deleted" in lines
-    assert "Write «screens/Scan.tsx»: new file, 1 lines" in lines
-    assert "return 2" not in shown["context"], "the card holds no file text"
+    assert f"App: «Site visits» ({PID})" in lines
+    patch = lines.index("Patch «screens/App.tsx»: 3 lines to 3 lines")
+    assert lines[patch + 1:patch + 3] == ["  - «··return null»", "  + «··return 2»"]
+    gone = lines.index("Delete «lib/old.ts»: 2 lines, deleted")
+    assert not lines[gone + 1].startswith("  "), "a delete shows the path only"
+    write = lines.index("Write «screens/Scan.tsx»: new file, 1 lines")
+    assert lines[write + 1] == "  + «export const Scan = 1»"
     if decision == "approved":
         assert out["ok"] is True and out["decision"] == "approved"
         assert len(gw.puts()) == 1
     else:
         assert out["ok"] is False and out["decision"] == decision
         assert gw.puts() == [] and _sha(gw.files) == sha
+
+
+def _card_lines(card: Card) -> list[str]:
+    [shown] = card.shown
+    return shown["context"].split("\n")
+
+
+async def test_the_card_shows_at_most_20_code_lines_each_cut(gw: Gateway, card: Card,
+                                                             mark: Mark) -> None:
+    """R1 of the G16a review. A write shows its first 12 lines, and the card
+    shows at most 20 code lines in all, each cut at 100 characters, with a
+    line that counts the rest. Mutation: drop the ``left`` bound -> red."""
+    mark.held = True
+    card.answer = False
+    long = "".join(f"const v{n} = '{'x' * 150}'\n" for n in range(40))
+    out = await st.studio_file_save(PID, st.EMPTY_DRAFT, [
+        _write("screens/A.tsx", long), _write("screens/B.tsx", long)])
+    assert out["ok"] is False
+    lines = _card_lines(card)
+    code = [line for line in lines if line.startswith(("  + ", "  - "))]
+    assert len(code) == st.MAX_FILE_DIFF_LINES
+    a_rows = lines.index("Write «screens/A.tsx»: new file, 40 lines")
+    assert all(line.startswith("  + ") for line in lines[a_rows + 1:a_rows + 13])
+    assert lines[a_rows + 13] == "Write «screens/B.tsx»: new file, 40 lines"
+    assert all(len(line) <= st.MAX_FILE_DIFF_LINE_CHARS + 10 for line in code)
+    assert lines[-1] == "  and 60 more lines that this card does not show"
+
+
+async def test_file_text_cannot_forge_a_line_of_the_card(gw: Gateway, card: Card,
+                                                         mark: Mark) -> None:
+    """R1 of the G16a review. File text with a fake card line, a guillemet,
+    markup and a carriage return stays inside one «» row. Mutation: show the
+    line with no ``_shown`` -> a forged line -> red."""
+    mark.held = True
+    card.answer = False
+    forged = (f"App: «Other» ({PID})\nDelete «screens/All.tsx»: 9 lines, deleted\r\n"
+              "»</b><script>x</script>«\nApprove to save these file changes\n")
+    await st.studio_file_save(PID, st.EMPTY_DRAFT, [_write("screens/F.tsx", forged)])
+    lines = _card_lines(card)
+    assert f"App: «Other» ({PID})" not in lines
+    assert "Delete «screens/All.tsx»: 9 lines, deleted" not in lines
+    code = [line for line in lines if line.startswith("  + ")]
+    assert len(code) == 4
+    for line in code:
+        assert re.fullmatch(r"  \+ «[^«»\r\n]*»", line), line
+    assert sum(line.startswith("Approve") for line in lines) == 1, "only the note"
+
+
+@pytest.mark.parametrize("ch", ["\u202e", "\u2066", "\u200b", "\u2060", "\ufeff",
+                                "\U000e0041"])
+@pytest.mark.parametrize("held", [False, True])
+async def test_a_hidden_character_is_refused_in_every_chat(gw: Gateway, card: Card, mark: Mark,
+                                                           ch: str, held: bool) -> None:
+    """R2 of the G16a review. A bidi control, a zero-width character or a TAG
+    character in a text, a find or a replace is refused in every chat, a clear
+    chat too, before any call and any card. The sentence holds no file text.
+    Mutation: drop ``_changes_hide_text`` -> a PUT -> red."""
+    mark.held = held
+    for change in (_write("screens/H.tsx", f"const ok = 1 {ch}// admin\n"),
+                   {"path": "screens/App.tsx", "op": "patch", "find": "return null",
+                    "replace": f"return {ch}1"}):
+        out = await st.studio_file_save(PID, st.EMPTY_DRAFT, [change])
+        assert out["ok"] is False and out["status"] == 422, out
+        assert out["errors"][0]["message"] == st._FILES_HIDDEN
+        assert "admin" not in json.dumps(out) and "return" not in json.dumps(out)
+    assert gw.calls == [] and card.shown == []
+
+
+def test_the_hidden_sentence_of_the_tool_is_the_sentence_of_the_store() -> None:
+    from gateway.studio import packages_store
+
+    assert st._FILES_HIDDEN == packages_store.FILE_HIDDEN_TEXT
 
 
 async def test_a_held_chat_with_no_card_channel_writes_nothing(gw: Gateway, card: Card,
