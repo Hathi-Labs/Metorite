@@ -1,5 +1,5 @@
 -- ============================================================================
--- 589_apps_draft_files.sql — the draft files of a Studio package (STU-G8a).
+-- 592_apps_draft_files.sql — the draft files of a Studio package (STU-G8a).
 --
 -- What: two columns and one CHECK on `apps`. `draft_files` holds the TS and
 --       TSX files of the draft of a package, as one JSON object of path to
@@ -37,9 +37,9 @@
 -- tries the whole file again, and the file is idempotent: ADD COLUMN IF NOT
 -- EXISTS, and a DO block on pg_constraint for the CHECK.
 --
--- The number is taken at build time (R1): 589 for task 4857 on 2026-12-02,
--- the lowest number free on main (587) and on each open branch: 588 went to
--- PR 3366 first. Check it again at merge. Pinned by
+-- The number is taken at build time (R1): 592 for task 4857 on 2026-12-02.
+-- Main's highest is 590, and 588 to 591 went to other branches first. Check
+-- it again at merge. Pinned by
 -- tests/unit/test_studio_draft_files_r8.py, which finds this file by CONTENT,
 -- never by number (R1).
 -- ============================================================================

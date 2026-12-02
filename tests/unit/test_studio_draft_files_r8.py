@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/ai_studio_rows/G8.md``, section G8a (task 4857).
 Code: ``gateway/studio/packages_store.py`` (``get_draft_files`` and
 ``save_draft_files``) and the two routes of ``gateway/routes/studio/packages.py``.
-Migration: the file that adds ``apps.draft_files`` (589 at build). This suite
+Migration: the file that adds ``apps.draft_files`` (592 at build). This suite
 finds it by CONTENT, never by number (R1). The hermetic half is
 ``test_studio_draft_files.py``.
 
