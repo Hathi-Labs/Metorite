@@ -2346,6 +2346,11 @@ constructed without one **refuses to run** rather than defaulting.
 >
 > **Risks and costs that slice 2b-1 leaves open.**
 >
+> To drop design G, revert its five commits: e592d6a0be, 74cb94243b, 9098493a55, 1339b717b6
+> and 8f13929089. That revert conflicts on two text hunks of the docs commit 0fabe326b3. They
+> are the `_STARTING_ORGS` comment in `stream_relay.py`, and the design G bullets of this
+> list. Resolve each conflict to the side from before design G.
+>
 > - In ONE process the race is closed. The design G check reserves the thread for its org
 >   in `_STARTING_ORGS`, with no await between its last read and that write. The `finally`
 >   of `start_detached` removes the reservation, so a start that fails strands no
