@@ -962,3 +962,12 @@ def test_a_comma_in_a_metadata_value_stops_infra():
     assert 'case "$v" in *,*) fail "the setting' in text
     for key in ("AROH_ORG_NAME", "AROH_ORG_DOMAIN", "AROH_ORG_ADMINS", "AROH_DEMO_EMAIL"):
         assert "," not in _prod_env()[key], key
+
+def test_the_build_heap_scales_with_the_box():
+    """The fixed 3072 MB heap ran out on aroh-prod-1 on 2026-12-02 (task 4927)."""
+    deploy = _read(GCP / "deploy.sh")
+    assert "--max-old-space-size=3072" not in deploy
+    builds = [ln for ln in deploy.splitlines() if "npm run build" in ln]
+    assert builds and all("NODE_OPTIONS=--max-old-space-size=$heap_mb" in ln for ln in builds)
+    assert "heap_mb=$(( mem_mb * 6 / 10 ))" in deploy
+    assert '[ "$heap_mb" -ge 3072 ] || heap_mb=3072' in deploy and '[ "$heap_mb" -le 8192 ] || heap_mb=8192' in deploy
