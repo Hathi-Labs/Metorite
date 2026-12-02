@@ -3161,8 +3161,8 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
         return
     wants = mode in ("direct", "spend", "preview")
     # REL-R4a: the read of a get or a list collects the core ids (the CRM, a
-    # task and a person) while the flag holds the org. Their names are read
-    # after the session below closes.
+    # task, a person and a project) while the flag holds the org. Their names
+    # are read after the session below closes.
     out.core_names = _collects_core_names(mode, org)
     # J2a: a read of a viewer takes a reader slot, and so does a door op of a
     # viewer (B2b-2b). A read of the owner takes none.
