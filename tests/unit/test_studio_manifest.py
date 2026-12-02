@@ -767,7 +767,7 @@ def test_action_class_agrees_with_the_view_source_check(uses, catalog, want):
     view source is refused exactly when `action_class` gives B or C.
     A logic action is out of this rule: STU task 4848 refuses it as a view
     source with or without a catalog, and
-    `test_a_logic_action_is_never_a_view_source_even_with_no_catalog` holds it."""
+    `test_a_logic_action_is_refused_as_a_view_source_for_each_catalog_class` holds it."""
     refused = any(e.message.startswith(SOURCE_NOT_A_READ)
                   for e in validate_manifest(_sourced(uses), catalog={**CATALOG, **catalog}))
     assert refused == (want in ("B", "C")), (uses, catalog, want)
@@ -2389,3 +2389,17 @@ def test_a_logic_action_is_never_a_view_source_even_with_no_catalog() -> None:
     d = _logic_form()
     d["views"].append({"id": "list", "block": "table", "source": {"action": "post"}})
     one(d, "$.views[1].source.action", contains=SOURCE_NOT_A_READ)
+
+
+@pytest.mark.parametrize(
+    "catalog",
+    [None, {"logic:post_stock": ""}, {"logic:post_stock": "Z"},
+     {"logic:post_stock": "A"}, {"logic:post_stock": "B"}],
+)
+def test_a_logic_action_is_refused_as_a_view_source_for_each_catalog_class(catalog) -> None:
+    """STU task 4848. Main's agreement test leaves `logic:` cases out, so this
+    test holds them: no catalog, an empty class, a bad letter, A and B all refuse.
+    Mutation: let class A pass for a logic action -> red."""
+    errors = validate_manifest(_sourced("logic:post_stock"),
+                               catalog=None if catalog is None else {**CATALOG, **catalog})
+    assert any(e.message.startswith(SOURCE_NOT_A_READ) for e in errors), catalog
