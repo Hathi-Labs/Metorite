@@ -731,6 +731,11 @@ COVERED: dict[str, str | tuple[str, str]] = {
     # PAR-9b (task 4816): the Install button of the consent screen (J6b-2). studio_install_package
     # reads the same terms, shows them on one card, and sends the POST with their consent_hash.
     "POST /api/studio/packages/{}/install": "studio_install_package",
+    # STU-I8b-2 (task 3298): Ask an admin and Withdraw on the connect line of the IDE send the
+    # two ask routes of I8b-1a. studio_connection_ask sends each one, as the member. The route
+    # decides who may ask, and the tool gives its refusal text plainly.
+    "POST /api/studio/packages/{}/connections/ask": "studio_connection_ask",
+    "DELETE /api/studio/packages/{}/connections/ask": "studio_connection_ask",
     "POST /api/studio/apps/{}/actions/{}": "studio_record_list",
     # AF-10b-2 (task 3291): the saved-view strip above a Studio list sends the four routes of
     # AF-10a. studio_view_manage (AF-10b-3) sends each one: list, save, update and delete.

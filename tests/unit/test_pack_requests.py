@@ -322,6 +322,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # PAR-9b (task 4816): the install for the org or a group, in the same pack.
     "studio_install_package": ("install the app for the organization",
                                "install the app for the group ops"),
+    # STU-I8b-2 (task 3298): the ask of an admin to connect, in the same pack.
+    "studio_connection_ask": ("ask an admin to connect gmail for my studio app",
+                              "withdraw my ask for the gmail connection"),
     # -- studio-views, the dark pack of the saved views of an app (STU-AF10b-3) --
     "studio_view_manage": ("save this view of my studio app",
                            "share the studio view with my team",

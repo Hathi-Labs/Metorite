@@ -438,9 +438,10 @@ def test_no_approval_tool_takes_an_identity_or_confirm_argument() -> None:
               "org", "organization_id", "owner", "owner_email", "user", "user_email",
               "can_publish", "right", "force", "tenant", "actor"}
     assert tuple(fn.__name__ for fn in st.STUDIO_APPROVAL_TOOLS) == (
-        *TOOLS, "studio_install_package")
+        *TOOLS, "studio_install_package", "studio_connection_ask")
     for fn in st.STUDIO_APPROVAL_TOOLS:
-        if fn is st.studio_install_package:
+        # PAR-9b and STU-I8b-2 (task 3298) hold their own arguments in their own fences.
+        if fn in (st.studio_install_package, st.studio_connection_ask):
             continue
         params = list(inspect.signature(fn).parameters)
         assert not set(params) & banned, (fn.__name__, params)

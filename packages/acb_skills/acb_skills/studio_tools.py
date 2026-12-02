@@ -7041,6 +7041,121 @@ async def studio_install_package(package_id: str, scope: str) -> dict[str, Any]:
     return _install_fail(reply, decision="approved")
 
 
+# ── The ask of an admin to connect (STU-I8b-2, task 3298) ───────────────────
+#
+# ``studio_connection_ask`` is the chat twin of Ask an admin and Withdraw on
+# the connect line of the IDE (``ConnectSheet.tsx``). It sends the two routes of
+# I8b-1a in ``gateway/routes/studio/connections.py`` as the member of the run:
+# ``POST /studio/packages/{id}/connections/ask`` with ``{"name": ...}``, or
+# ``DELETE /studio/packages/{id}/connections/ask?name=...``. The tool sends no
+# org and no member. The route decides who may ask. A refusal (``already_met``,
+# ``can_connect``, ``admin_cannot_connect``, ``not_in_draft`` and the others)
+# comes back with the route's own sentence and code.
+#
+# THE CARD RULE: the ask writes one row that the admins of the org see, with the
+# name of the member and of the app. It sends no mail and no push, and the
+# member can withdraw it. So it shows a card only where ``_must_ask()`` says
+# (D169, RX-1), as a write of a private view does. The withdraw follows the
+# same rule. Fence: ``tests/unit/test_studio_connection_ask_tool.py``.
+
+#: The longest connection name (``connections.MAX_NAME``, the CHECK of the
+#: store of an ask).
+MAX_ASK_NAME_CHARS = 60
+#: The one sentence of the sheet of the ask (``connect.ts`` ``ASK_PRIVACY``).
+ASK_PRIVACY = "Admins see your name and the name of this app."
+
+_ASK_NO_ID = ("The package id must be a UUID. Use the package_id that studio_package_get or "
+              "studio_save gave.")
+_ASK_BAD_NAME = ("Send one connection name of the draft, of 1 to 60 characters, with no "
+                 "character that no person sees.")
+_ASK_BAD_WITHDRAW = "Send withdraw as true or false."
+_ASK_MAYBE = "The ask may have worked. Read the connections of the app before you ask again."
+_ASK_NOT_FOUND = ("No app of yours has this id, or the ask of an admin is not open in your "
+                  "organization. Nothing was sent.")
+_ASK_SENT = "The admins of your organization see the ask. " + ASK_PRIVACY
+_ASK_LIVE = "You asked for this connection already. The ask keeps its time. " + ASK_PRIVACY
+_ASK_WITHDRAWN = "The ask is withdrawn. The admins no longer see it."
+_ASK_NONE = "You had no open ask for this connection, so nothing changed."
+
+
+def _ask_name(raw: Any) -> str | None:
+    """The connection name as the route takes it, or None. The route refuses
+    a name that is not 1 to 60 characters (422 ``bad_ask``). The tool also
+    refuses a name with a character that no person sees, because the admins
+    read the name."""
+    if not isinstance(raw, str) or not 1 <= len(raw) <= MAX_ASK_NAME_CHARS:
+        return None
+    if "\x00" in raw or find_hidden(raw) or raw != raw.strip():
+        return None
+    return raw
+
+
+def _ask_fail(reply: _Reply, **extra: Any) -> dict[str, Any]:
+    """The answer to a refused ask or withdraw. A refusal with a message gives
+    the route's sentence and code. A 404 names each cause, because the route
+    gives no message."""
+    if reply.status == 404:
+        return _refusal(_ASK_NOT_FOUND, status=404, **extra)
+    code, message = _detail_code(reply)
+    if message:
+        if code:
+            extra["code"] = code
+        return _refusal(_line_of(message, MAX_ERROR_MESSAGE_CHARS), status=reply.status, **extra)
+    return _fail(reply, **extra)
+
+
+@annotate(read_only=False, idempotent=True, open_world=False)
+async def studio_connection_ask(package_id: str, name: str,
+                                withdraw: bool = False) -> dict[str, Any]:
+    """Ask the admins of your organization to connect one connection that your app needs, or withdraw that ask.
+
+    Send the package id of your app and one connection name of its draft.
+    Send withdraw true to withdraw your own ask. The admins see your name and
+    the name of the app. The server decides if you may ask: it refuses a
+    connection that works now, one that you can connect yourself, and one
+    that no admin can connect. A refusal gives its own text. A second ask
+    changes nothing.
+    """
+    pid = _skill_path(package_id)
+    if pid is None:
+        return _refusal(_ASK_NO_ID)
+    clean = _ask_name(name)
+    if clean is None:
+        return _refusal(_ASK_BAD_NAME, status=422, code="bad_ask")
+    if not isinstance(withdraw, bool):
+        return _refusal(_ASK_BAD_WITHDRAW, status=422)
+    asked: dict[str, Any] = {}
+    if await _must_ask():
+        shown = _name(clean, True)
+        title = (f"Withdraw your ask to connect {shown}?" if withdraw
+                 else f"Ask an admin to connect {shown}?")
+        decision = await _decide(title, _ASK_WITHDRAWN if withdraw else ASK_PRIVACY, title)
+        if decision != "approved":
+            return _refusal(f"Nothing was sent. The decision was {decision}.", decision=decision)
+        asked = {"decision": decision}
+    try:
+        if withdraw:
+            reply = await _send(
+                "DELETE", f"/studio/packages/{pid}/connections/ask?name={quote(clean, safe='')}",
+                None, "withdraw", _ASK_MAYBE)
+        else:
+            reply = await _send("POST", f"/studio/packages/{pid}/connections/ask",
+                                {"name": clean}, "ask", _ASK_MAYBE)
+    except _Refused as exc:
+        return _refusal(str(exc), **asked)
+    if not reply.ok:
+        return _ask_fail(reply, **asked)
+    data = reply.data if isinstance(reply.data, dict) else {}
+    if withdraw:
+        gone = data.get("withdrawn") is True
+        return _result(True, [], [], status=reply.status, package_id=pid, name=clean,
+                       asked=False, withdrawn=gone,
+                       note=_ASK_WITHDRAWN if gone else _ASK_NONE, **asked)
+    new = data.get("new") is True
+    return _result(True, [], [], status=reply.status, package_id=pid, name=clean,
+                   asked=True, new=new, note=_ASK_SENT if new else _ASK_LIVE, **asked)
+
+
 # ── The read of a workflow (STB-6a, ``ai_studio.md`` §14 E13a) ──────────────
 #
 # ONE read tool over the routes of the Workflows app, as the member of the
@@ -9152,13 +9267,15 @@ STUDIO_RECORD_WRITES: frozenset[str] = frozenset(
 
 
 #: The tools of the pack ``studio-approvals``: the ask, the list, the approve
-#: and the reject of J2b-3a, then the install of PAR-9b (task 4816).
+#: and the reject of J2b-3a, then the install of PAR-9b (task 4816), then the
+#: ask of an admin to connect of STU-I8b-2 (task 3298).
 STUDIO_APPROVAL_TOOLS = (
     studio_request_approval,
     studio_list_approvals,
     studio_approve,
     studio_reject,
     studio_install_package,
+    studio_connection_ask,
 )
 
 
@@ -10459,6 +10576,7 @@ __all__ = [
     "structure_line",
     "studio_app_read",
     "studio_approve",
+    "studio_connection_ask",
     "studio_create_from_template",
     "studio_delete_package",
     "studio_describe",
