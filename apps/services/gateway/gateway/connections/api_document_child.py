@@ -33,30 +33,32 @@ one JSON object to stdout and exits 0:
 * ``{"draft": {...}}``: the fields of ``api_document.Draft``.
 * ``{"refused": {"status": int, "code": str, "extra": {...}}}``: a refusal of
   the parse or the converter.
-* ``{"fault": "memory"}`` at the memory cap, ``{"fault": "unavailable"}``
-  when the confinement cannot apply, ``{"fault": "failed"}`` for each other
-  fault.
+* ``{"fault": "memory"}`` at the memory cap of the work,
+  ``{"fault": "unavailable"}`` for each fault before the first byte of
+  stdin, ``{"fault": "failed"}`` for each other fault of the work.
 
 ``acb_skills.hidden_text`` loads ``reply_card`` for its table of hidden
 characters, and that module asks ``acb_common`` for a logger. The empty
 ``acb_common`` of the child gives :class:`_QuietLogger`, so no log module and
 no settings load. :func:`_warm` runs each import before the closing limits.
 
-**The limits**, in the order of :func:`run`: close each inherited descriptor,
+**The limits**, in the order of :func:`_prepare`: close each inherited descriptor,
 then cap the address space (:data:`MEMORY_BYTES`), the CPU time
 (:data:`CPU_SECONDS`) and the core file, and lower the priority
-(``os.nice(10)``). Then the imports and :func:`_warm`. Then
-``confine.confine(1)``: Landlock (read of the Python and library dirs only,
+(``os.nice(10)``). Then the imports and :func:`_warm`. Then, on
+Linux only, ``confine.confine(1)``: Landlock (read of the Python and library dirs only,
 no write) and the seccomp filter (no socket, no signal to another process).
 The child has one thread here, and :func:`_warm` has run each import, so no
 later step reads a file of the repo. After that: no fork, no new thread, no
 file growth and at most :data:`OPEN_FILES` descriptors. Only then does it
 read stdin. The parent also kills it at its wall-clock limit.
 
-**Fail closed** (task 4900). A kernel with no Landlock, or a filter that
-does not install, raises ``confine.Refused``. The child then reads no byte
-of the document and answers ``{"fault": "unavailable"}``, and the parent
-answers 503 ``draft_unavailable``. No test hook turns this off.
+**Fail closed** (task 4900). A system that is not Linux, a kernel with no
+Landlock, or a filter that does not install gives no confinement. So does
+each other fault before the first byte of stdin: a missing
+``child_confine.py``, an import, the warm-up or a limit. The child then
+reads no byte of the document and answers ``{"fault": "unavailable"}``, and
+the parent answers 503 ``draft_unavailable``. No test hook turns this off.
 
 Fences: ``tests/unit/test_api_discovery_draft.py`` (the ``r3_4`` and
 ``s4af`` tests).
@@ -211,9 +213,12 @@ def _answer(work: Callable[[Any, dict[str, Any], bytes], dict[str, Any]], doc: A
 
 
 def _confined(confine: Any) -> bool:
-    """``confine.confine(1)``, or False when it cannot apply. Any fault here
-    comes before the first byte of the document, so it is a fault of the
-    box, never of the document. The child then FAILS CLOSED."""
+    """``confine.confine(1)``, or False when it cannot apply. The child then
+    FAILS CLOSED. ``confine`` does nothing off Linux, so a system that is
+    not Linux, or a kernel that reports no Landlock, is False here before
+    ``confine`` runs (task 4900)."""
+    if confine.sys.platform != "linux" or confine.landlock_abi() < 1:
+        return False
     try:
         confine.confine(1)
     except Exception:  # confine.Refused, or a fault of a step: the box
@@ -221,35 +226,36 @@ def _confined(confine: Any) -> bool:
     return True
 
 
-def run(work: Callable[[Any, dict[str, Any], bytes], dict[str, Any]]) -> None:
-    """The order of the child: the descriptors, the limits, the priority,
-    the imports, the confinement, the closing limits, then stdin, *work* and
-    ONE line of JSON on stdout."""
-    confine = _load_confine()
+def _prepare() -> Any:
+    """Each step before the first byte of stdin: the confinement module, the
+    descriptors, the limits, the priority, the imports, the warm-up, the
+    confinement and the closing limits. It gives the module ``api_document``,
+    or ``None`` when a step fails. No document reaches the child before this
+    point, so a fault here is a fault of the box (task 4900)."""
     try:
+        confine = _load_confine()
         confine.close_inherited_fds()
-    except confine.Refused:
-        sys.stdout.write(json.dumps({"fault": "unavailable"}))
-        sys.stdout.flush()
-        return
-    _limit_self()
-    _lower_priority()
-    try:
+        _limit_self()
+        _lower_priority()
         _stub_packages()
         from gateway.connections import api_document as doc
 
         _warm(doc)
-    except MemoryError:
-        out: dict[str, Any] = {"fault": "memory"}
-    except Exception:  # the class only
-        out = {"fault": "failed"}
-    else:
         if not _confined(confine):
-            out = {"fault": "unavailable"}
-        else:
-            confine.close_limits()
-            _close_files()
-            out = _answer(work, doc)
+            return None
+        confine.close_limits()
+        _close_files()
+    except Exception:  # an ImportError, a MemoryError, confine.Refused: the box
+        return None
+    return doc
+
+
+def run(work: Callable[[Any, dict[str, Any], bytes], dict[str, Any]]) -> None:
+    """The order of the child: :func:`_prepare`, then stdin, *work* and ONE
+    line of JSON on stdout. Each fault of :func:`_prepare` answers
+    ``{"fault": "unavailable"}``, because it comes before the document."""
+    doc = _prepare()
+    out = {"fault": "unavailable"} if doc is None else _answer(work, doc)
     sys.stdout.write(json.dumps(out, separators=(",", ":")))
     sys.stdout.flush()
 

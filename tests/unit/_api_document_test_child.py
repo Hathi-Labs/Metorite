@@ -19,6 +19,11 @@ it is, and the production child holds no test hook. The modes:
 * ``no_landlock`` (task 4900): the real child on a kernel that reports no
   Landlock. The test child changes ``landlock_abi`` of the loaded
   confinement module to answer 0. The real child must fail closed.
+* ``not_linux`` (task 4900): the loaded confinement module sees the platform
+  ``win32``, where ``confine`` does nothing. The real child must fail closed,
+  on every system.
+* ``no_confine_file`` (task 4900): ``_load_confine`` raises ``ImportError``,
+  as when ``child_confine.py`` moved. The real child must fail closed.
 
 The production child holds no hook for these modes. Each one lives here.
 """
@@ -112,9 +117,34 @@ def _no_landlock() -> None:
     child._load_confine = _load
 
 
+def _not_linux() -> None:
+    import types
+
+    real = child._load_confine
+
+    def _load() -> Any:
+        module = real()
+        module.sys = types.SimpleNamespace(platform="win32")
+        return module
+
+    child._load_confine = _load
+
+
+def _no_confine_file() -> None:
+    def _load() -> Any:
+        raise ImportError("child_confine.py does not load")
+
+    child._load_confine = _load
+
+
 if mode == "spin":
     child.CPU_SECONDS = 1
 if mode == "no_landlock":
     _no_landlock()
+if mode == "not_linux":
+    _not_linux()
+if mode == "no_confine_file":
+    _no_confine_file()
 child.run({"spin": _spin, "sleep": _sleep, "nap": _nap, "alloc": _alloc, "env": _env,
-           "flood": _flood, "escape": _escape, "no_landlock": _escape}[mode])
+           "flood": _flood, "escape": _escape, "no_landlock": _escape, "not_linux": _escape,
+           "no_confine_file": _escape}[mode])
