@@ -460,6 +460,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.crm_mirror_sync_skipped", error=str(exc))
 
+    # Start the Salesforce mirror loop (gateway/crm_sync/salesforce_scheduler.py;
+    # spec crm_connectors.md §7.5, WS-MIR MIR-1c). It READS Salesforce into the
+    # mirror and writes nothing back. It is its own loop, apart from the Zoho
+    # loop. It always starts, and each tick reads SALESFORCE_MIRROR_ORGS, so a
+    # reload applies. With the flag empty a tick makes no DB or HTTP call.
+    try:
+        from gateway.crm_sync.salesforce_scheduler import start_salesforce_mirror_sync
+        sf_mirror_started = await start_salesforce_mirror_sync()
+        _log.info("gateway.salesforce_mirror_sync", started=sf_mirror_started)
+    except Exception as exc:
+        _log.warning("gateway.salesforce_mirror_sync_skipped", error=str(exc))
+
     # Start the Knowledge sync loop (gateway/kb_sync/scheduler.py; spec
     # knowledge_curation.md §7.2 and §22, WS-61 KC-3). It READS the Drive
     # change feed of each ready source into kb_source_nodes, metadata only.
@@ -816,6 +828,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.crm_sync.scheduler import stop_crm_mirror_sync
         await stop_crm_mirror_sync()
+    except Exception:
+        pass
+
+    # Stop the Salesforce mirror loop and wait for a run that it started.
+    try:
+        from gateway.crm_sync.salesforce_scheduler import stop_salesforce_mirror_sync
+        await stop_salesforce_mirror_sync()
     except Exception:
         pass
 
@@ -1214,12 +1233,17 @@ def docs_enabled(env: str) -> bool:
 
 _docs_enabled = docs_enabled(get_settings().acb_env)
 
+from gateway.routes.projects.run_gate import RUN_ALLOWED_ROUTES  # noqa: E402
+
 app = FastAPI(
     title="AI Company Brain — Gateway",
     version="0.0.1",
     description="Pull queries, push notifications, approvals. See project-docs/system_architecture.md §3.",
     lifespan=lifespan,
-    dependencies=[require_authenticated(public=PUBLIC_ROUTES)],
+    # H-444 gap 4: a dispatched run reaches only `RUN_ALLOWED_ROUTES`. The
+    # gate is this one dependency, so each route of the app passes it.
+    dependencies=[require_authenticated(
+        public=PUBLIC_ROUTES, run_allowed=RUN_ALLOWED_ROUTES)],
     docs_url="/docs" if _docs_enabled else None,
     redoc_url="/redoc" if _docs_enabled else None,
     openapi_url="/openapi.json" if _docs_enabled else None,

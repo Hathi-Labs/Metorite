@@ -107,6 +107,7 @@ from datetime import date
 from typing import Any, Literal
 
 import httpx
+from acb_common.brand import branded
 from acb_common.card_body import CardWontFit, card_body, one_line
 from acb_common.paging import paged
 from acb_common.settings import internal_auth_headers
@@ -322,12 +323,12 @@ _W_PRIVATE = ("Phone, emergency contact and birthday are private. Only you and a
 
 _NO_VERIFIED = ("This run has no verified member, so the brief cannot go to WhatsApp. "
                 "Nothing was sent.")
-_SEND_NO_CARD = ("This chat cannot show a card, so your brief was not sent. Use Send my "
-                 "brief now in My Profile, or ask here in the Metorite web app.")
+_SEND_NO_CARD = (branded("This chat cannot show a card, so your brief was not sent. Use Send my "
+                 "brief now in My Profile, or ask here in the Metorite web app."))
 _NOT_LINKED = ("Your WhatsApp is not linked yet, so nothing was sent. Link it in My "
                "Profile, then ask again.")
-_DAY_UNREAD = ("Metorite could not read your day in full, so nothing was sent. Ask again "
-               "in a minute.")
+_DAY_UNREAD = (branded("Metorite could not read your day in full, so nothing was sent. Ask again "
+               "in a minute."))
 _SEND_UNREACHED = ("The Reach route could not be reached, so your brief was not sent. Ask "
                    "again later.")
 _MAY_HAVE_GONE = ("The send did not answer in time, so your brief may have gone. Check "
@@ -336,8 +337,8 @@ _NOT_SENT_ACT = "Your brief was not sent."
 _WONT_FIT_SEND = "The card of the send does not fit, so your brief was not sent."
 _WINDOW_CLOSED = ("Your WhatsApp window closed while the card waited, so the send now needs "
                   "the paid template. Nothing was sent. Ask again to see the new card.")
-_WINDOW_UNREAD = ("Metorite could not read your WhatsApp window again after the card, so "
-                  "nothing was sent. Ask again to see a new card.")
+_WINDOW_UNREAD = (branded("Metorite could not read your WhatsApp window again after the card, so "
+                  "nothing was sent. Ask again to see a new card."))
 #: The words that already say that the brief did not go.
 _SAYS_UNSENT = ("nothing was sent", "was not sent")
 _UNSENT = "Nothing was sent."
@@ -350,7 +351,7 @@ SEND_CARD_TO = "To: your own WhatsApp, the number that is linked in My Profile."
 SEND_CARD_OPEN = "As: free text. Your WhatsApp window is open."
 SEND_CARD_CLOSED = ("As: the paid WhatsApp brief template, because your 24-hour window is "
                     "closed. If no template is set, nothing goes.")
-SEND_CARD_ONCE = "Metorite writes the brief when it sends. It sends once, and never again by itself."
+SEND_CARD_ONCE = branded("Metorite writes the brief when it sends. It sends once, and never again by itself.")
 
 #: The words of each ``{state, reason}`` of ``POST /reach/brief``
 #: (``gateway/reach/routes.py`` ``result_body``, ``gateway/reach/whatsapp.py``
@@ -361,14 +362,14 @@ SEND_RESULTS: dict[tuple[str, str | None], str] = {
     ("skipped", "already_sent"): ("Reach already sent your brief this minute. Check your "
                                   "WhatsApp."),
     ("skipped", "read_incomplete"): _DAY_UNREAD,
-    ("skipped", "window_closed"): ("Your WhatsApp window is closed, and no brief template is "
+    ("skipped", "window_closed"): (branded("Your WhatsApp window is closed, and no brief template is "
                                    "set, so nothing was sent. Send any message to Metorite on "
-                                   "WhatsApp, then ask again."),
+                                   "WhatsApp, then ask again.")),
     ("skipped", "no_link"): _NOT_LINKED,
     ("skipped", "channel_off"): ("The WhatsApp channel is off for your organization, so "
                                  "nothing was sent."),
-    ("skipped", "no_credentials"): ("The WhatsApp channel of Metorite is not set up, so "
-                                    "nothing was sent."),
+    ("skipped", "no_credentials"): (branded("The WhatsApp channel of Metorite is not set up, so "
+                                    "nothing was sent.")),
     ("failed", "read_failed"): ("Reach could not read your WhatsApp link, so nothing was "
                                 "sent. Ask again later."),
     ("failed", "send_retry"): ("WhatsApp did not take the message, so nothing was sent. Ask "

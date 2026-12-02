@@ -1296,3 +1296,83 @@ class TestThePoolCeilingFitsThePoolerInFront:
             "packages/acb_common/acb_common/db.py"
         ).read_text(encoding="utf-8")
         assert "pool_timeout=settings.db_pool_timeout" in src
+
+
+# ── Task 4778: the email `_get_db` stays inside the email package ───────────
+#
+# The H2 ratchet above counts `await _?get_db()`. The notes dispatch imported
+# the email `_get_db` as `_email_db`, and called `await _email_db()`. The regex
+# did not see it. So a member's click read the mailbox with no tenant bound,
+# and under FORCE RLS it failed (task 4778). This fence reads the imports, so
+# an alias does not hide the site.
+#
+# ⚠️ Limit of the scan: it reads `apps/` and `packages/`. The operator scripts
+# under `scripts/` are out of its reach. It sees an import of the name, and an
+# attribute `_get_db` on a module name that imports the email package. It does
+# not see a `getattr` with a string.
+
+_EMAIL_PACKAGE = "apps/services/gateway/gateway/routes/email/"
+_EMAIL_MODULES = frozenset({"gateway.routes.email", "gateway.routes.email.core"})
+
+
+def _email_get_db_uses(source: str) -> list[int]:
+    """The line of each use of the email `_get_db` in ``source``."""
+    tree = ast.parse(source)
+    module_names: set[str] = set()
+    lines: list[int] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                if node.module in _EMAIL_MODULES and alias.name == "_get_db":
+                    lines.append(node.lineno)
+                if f"{node.module}.{alias.name}" in _EMAIL_MODULES:
+                    module_names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in _EMAIL_MODULES and alias.asname:
+                    module_names.add(alias.asname)
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Attribute) and node.attr == "_get_db"
+                and isinstance(node.value, ast.Name)
+                and node.value.id in module_names):
+            lines.append(node.lineno)
+    return sorted(lines)
+
+
+def test_no_module_outside_the_email_package_uses_its_get_db() -> None:
+    """Outside ``routes/email``, a session comes from the seam of its own
+    package. A member route opens ``tenant_session()``. The email `_get_db` is
+    unbound, and under FORCE RLS it reads no rows or fails (task 4778)."""
+    offenders: list[str] = []
+    for base in ("apps", "packages"):
+        for path in (_REPO / base).rglob("*.py"):
+            rel = str(path.relative_to(_REPO)).replace("\\", "/")
+            if rel.startswith(_EMAIL_PACKAGE) or "node_modules" in rel:
+                continue
+            src = path.read_text(encoding="utf-8-sig")
+            if "_get_db" not in src:
+                continue
+            offenders += [f"{rel}:{n}" for n in _email_get_db_uses(src)]
+    assert offenders == [], (
+        "the unbound email `_get_db` is used outside the email package: "
+        f"{offenders}. Open the session seam of the caller's own package, "
+        "such as `_tenant_session()` for a member route."
+    )
+
+
+@pytest.mark.parametrize("source", [
+    "from gateway.routes.email.core import _get_db as _email_db\n",
+    "from gateway.routes.email.core import _get_db\n",
+    "from gateway.routes.email import _get_db\n",
+    "from gateway.routes.email import core as ec\nasync def f():\n"
+    "    return await ec._get_db()\n",
+    "import gateway.routes.email.core as ec\nasync def f():\n"
+    "    return await ec._get_db()\n",
+])
+def test_the_email_get_db_scan_can_go_red(source: str) -> None:
+    assert _email_get_db_uses(source) != []
+
+
+def test_the_email_get_db_scan_passes_the_notes_seam() -> None:
+    src = "from gateway.routes.notes.core import _get_db\n"
+    assert _email_get_db_uses(src) == []

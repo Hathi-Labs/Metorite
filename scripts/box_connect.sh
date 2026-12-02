@@ -24,6 +24,11 @@
 #      their environment. The effective entry must be the user entry, and
 #      .claude.json must hold the helper and no Authorization header.
 #
+# Before step 1, when claude is missing and a terminal exists, the script asks
+# once whether to install Claude Code with the official installer
+# (https://claude.ai/install.sh). Only y or yes installs. Nothing secret exists
+# yet at that point. No other tool is installed: python3 stays a message.
+#
 #   box_connect.sh [--url URL] [--project DIR] [--home DIR] [--config-dir DIR] [--replace] [--no-verify]
 #
 #   --url URL         the MCP address (default https://mcp.metorite.com/mcp)
@@ -97,6 +102,9 @@ PRINTABLE_RE='^[!-~]+$'
 box_token=""
 tmp_env=""
 helper_tmp=""
+# The official Claude Code installer. The script offers it when claude is missing.
+CLAUDE_INSTALL_URL='https://claude.ai/install.sh'
+claude_installer_tmp=""
 # The one command that closes the project route in a user settings file. The
 # script prints it with the file and the entry name, and never runs it.
 CLOSE_ROUTE_CMD='python3 -I -c '\''import json,os,sys; p,n=sys.argv[1:3]; d=json.load(open(p)) if os.path.exists(p) else {}; d["enabledMcpjsonServers"]=[x for x in d.get("enabledMcpjsonServers",[]) if x!=n]; d["disabledMcpjsonServers"]=sorted(set(d.get("disabledMcpjsonServers",[]))|{n}); text=json.dumps(d,indent=2); open(p,"w").write(text+"\n")'\'''
@@ -109,6 +117,9 @@ cleanup() {
   fi
   if [ -n "$helper_tmp" ] && [ -e "$helper_tmp" ]; then
     rm -f -- "$helper_tmp"
+  fi
+  if [ -n "$claude_installer_tmp" ] && [ -e "$claude_installer_tmp" ]; then
+    rm -f -- "$claude_installer_tmp"
   fi
 }
 trap cleanup EXIT
@@ -182,11 +193,89 @@ fi
 # The installer puts claude in ~/.local/bin. A shell that was open before the
 # install does not have that folder on its PATH.
 claude_off_path=0
-if ! command -v claude >/dev/null 2>&1 && [ -x "$HOME/.local/bin/claude" ]; then
-  PATH="$HOME/.local/bin:$PATH"
-  claude_off_path=1
+use_local_claude() {
+  if ! command -v claude >/dev/null 2>&1 && [ -x "$HOME/.local/bin/claude" ]; then
+    PATH="$HOME/.local/bin:$PATH"
+    claude_off_path=1
+  fi
+}
+
+# BOX-ON-1 (task 4779). Claude Code is the one tool that the script offers to
+# install. It asks once, at the terminal, and only an explicit y or yes
+# installs. The answer is never run, never printed and never a part of a
+# command. With no terminal, or with any other answer, the function returns,
+# and the check below stops the script with the old message.
+# ⚠️ This runs BEFORE the token is read. No token exists yet, and the installer
+# gets no token variable. The input of curl and of the installer is /dev/null.
+# The script downloads the installer to a temp file first, so a download that
+# stops early runs nothing. Python 3 is never installed: it stays a message.
+claude_install_ran=0
+offer_claude_install() {
+  local answer="" rc=0 dl_rc=0
+  # The served script has the terminal as /dev/tty only. In a checkout, a
+  # person answers on the terminal that is stdin, as for the token.
+  if [ "$BOX_INLINE" = 1 ]; then
+    { : </dev/tty; } 2>/dev/null || return 0
+  else
+    [ -t 0 ] || return 0
+    { : </dev/tty; } 2>/dev/null || return 0
+  fi
+  # ⚠️ The answer is read HIDDEN (read -s), as the token is. The member has
+  # been told to paste the token at the hidden prompt, and this question comes
+  # first on a box with no claude. A token pasted here must not show on the
+  # terminal, in the scrollback or in a recording.
+  printf 'Claude Code is not installed. Install it now with the official installer (%s)? [y/N]\nType y and press Enter, or just press Enter to stop. Nothing shows while you type: ' \
+    "$CLAUDE_INSTALL_URL" >/dev/tty 2>/dev/null || return 0
+  IFS= read -rs answer </dev/tty || answer=""
+  printf '\n' >/dev/tty 2>/dev/null || true
+  answer="${answer%$'\r'}"
+  answer="${answer#"${answer%%[![:space:]]*}"}"
+  answer="${answer%"${answer##*[![:space:]]}"}"
+  # A token pasted at this question is never used and never printed.
+  if [[ "$answer" =~ $TOKEN_RE || "$answer" =~ ^[A-Za-z0-9_-]{30,}$ ]]; then
+    answer=""
+    die "That looked like a token. It was not used. Run the command again after Claude Code is installed." 4
+  fi
+  case "${answer,,}" in
+    y|yes) ;;
+    *) return 0 ;;
+  esac
+  command -v curl >/dev/null 2>&1 \
+    || die "curl is not on the PATH, so the script cannot download the Claude Code installer. Install Claude Code first: curl -fsSL $CLAUDE_INSTALL_URL | bash" 4
+  claude_installer_tmp="$(mktemp "${TMPDIR:-/tmp}/claude-install.XXXXXX")" \
+    || die "could not make a temp file for the Claude Code installer." 6
+  say "downloading the Claude Code installer from $CLAUDE_INSTALL_URL ..."
+  # 20 MB is far above the size of the installer. A bigger answer is not it.
+  dl_rc=0
+  curl -fsSL --proto '=https' --tlsv1.2 --max-filesize 20000000 -o "$claude_installer_tmp" "$CLAUDE_INSTALL_URL" </dev/null || dl_rc=$?
+  if [ "$dl_rc" -eq 63 ]; then
+    die "the Claude Code installer is larger than 20 MB, so the script did not run it. Nothing was installed." 4
+  elif [ "$dl_rc" -ne 0 ]; then
+    die "the download of the Claude Code installer failed. Nothing was installed. Check the network of this box, then run the script again." 4
+  fi
+  [ -s "$claude_installer_tmp" ] \
+    || die "the download of the Claude Code installer was empty. Nothing was installed. Run the script again." 4
+  say "running the Claude Code installer..."
+  claude_install_ran=1
+  env -u "$BOX_TOKEN_VAR" bash "$claude_installer_tmp" </dev/null || rc=$?
+  rm -f -- "$claude_installer_tmp"
+  claude_installer_tmp=""
+  if [ "$rc" -ne 0 ]; then
+    die "the Claude Code installer failed (exit $rc). Install Claude Code first: curl -fsSL $CLAUDE_INSTALL_URL | bash" 4
+  fi
+}
+
+use_local_claude
+if ! command -v claude >/dev/null 2>&1; then
+  offer_claude_install
+  use_local_claude
 fi
-command -v claude >/dev/null 2>&1 || die "claude is not on the PATH. Install Claude Code first: curl -fsSL https://claude.ai/install.sh | bash" 4
+if ! command -v claude >/dev/null 2>&1; then
+  if [ "$claude_install_ran" = 1 ]; then
+    die "the Claude Code installer ran, but claude is not in $HOME/.local/bin and not on the PATH. Install Claude Code by hand, then run this script again." 4
+  fi
+  die "claude is not on the PATH. Install Claude Code first: curl -fsSL https://claude.ai/install.sh | bash" 4
+fi
 command -v python3 >/dev/null 2>&1 || die "python3 is not on the PATH. The script reads the Claude config with it. Install python3 with the package manager of this box." 4
 
 # The helper and the token file live under HOME. Claude Code runs the

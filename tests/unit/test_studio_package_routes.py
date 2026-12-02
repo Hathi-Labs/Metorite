@@ -604,6 +604,23 @@ def test_a_non_owner_is_404_before_the_body_is_parsed(world):
                               headers=_JSON).status_code == 422
 
 
+def test_a_file_body_past_the_cap_is_413_with_its_own_sentence(world):
+    """G8a. ``PUT .../files`` keeps the code ``body_too_large`` and gives a
+    sentence about files, not the manifest sentence. No session opens."""
+    pid = _create(_client(world))
+    opened = world.sessions
+    r = _client(world).put(f"/studio/packages/{pid}/files",
+                           content=b"x" * (packages.MAX_FILES_BODY_BYTES + 1), headers=_JSON)
+    assert r.status_code == 413, r.text
+    assert r.json()["detail"] == {"code": "body_too_large",
+                                  "message": packages.FILES_BODY_OVER_CAP}
+    assert "manifest" not in packages.FILES_BODY_OVER_CAP
+    assert world.sessions == opened
+    big = _client(world).put(f"/studio/packages/{pid}/draft",
+                             content=b"x" * (packages.MAX_BODY_BYTES + 1), headers=_JSON)
+    assert big.json()["detail"]["message"] == packages.BODY_OVER_CAP
+
+
 def _body_route(c: TestClient, route: str, pid: str, body: bytes) -> Any:
     if route == "draft":
         return c.put(f"/studio/packages/{pid}/draft", content=body, headers=_JSON)
@@ -925,7 +942,7 @@ def _handlers(tree: ast.Module) -> list[ast.AsyncFunctionDef]:
     return out
 
 
-def test_there_are_twenty_four_handlers():
+def test_there_are_twenty_six_handlers():
     """A5 holds six, A5c-1 adds the delete preview and the delete, WS-PKG PKG-8b
     adds the org and group install, and G5 adds one version read. STU-K1a adds the
     template list and the one-step create from a template. WS-PKG PKG-10d adds Keep
@@ -933,15 +950,17 @@ def test_there_are_twenty_four_handlers():
     and group uninstall. WS-STU J2b-1 adds the ask, the list, the approve and the
     reject of the approval for the org. WS-STU J2b-2 adds the share with people.
     WS-STU B6a adds the member of a run with no viewer. WS-STU J2b-5 adds the
-    per-person unshare. WS-STU J6b-1 adds the consent read of an install."""
+    per-person unshare. WS-STU J6b-1 adds the consent read of an install. WS-STU
+    G8a adds the read and the save of the draft files."""
     names = sorted(h.name for h in _handlers(_tree()))
     assert names == ["approve_approval", "create_from_template", "create_package",
-                     "delete_package", "delete_preview", "get_package", "get_version",
+                     "delete_package", "delete_preview", "get_draft_files", "get_package",
+                     "get_version",
                      "install_consent", "install_package", "keep_package",
                      "list_app_templates",
                      "list_approvals", "list_packages", "list_versions",
                      "package_lifetime", "publish", "reject_approval", "request_approval",
-                     "restore_package", "save_draft", "set_install_run_as",
+                     "restore_package", "save_draft", "save_draft_files", "set_install_run_as",
                      "share_package", "uninstall_package", "unshare_package"]
 
 

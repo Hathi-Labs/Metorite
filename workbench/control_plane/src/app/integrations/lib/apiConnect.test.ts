@@ -153,7 +153,6 @@ describe("the result card (IN-9)", () => {
     expect(view.title).toBe("Zoho Books is connected.");
     expect(view.lines).toEqual([
       "Connects the invoices and totals of your Zoho Books organization to Metorite.",
-      "No app or chat tool uses it yet.",
       "The chat cannot read Zoho Books yet. That comes in a later release.",
     ]);
     expect(view.lines.join(" ")).not.toContain("Mira can now");

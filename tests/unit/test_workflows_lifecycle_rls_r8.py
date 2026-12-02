@@ -1419,6 +1419,211 @@ def test_a_schedule_never_starts_a_workflow_with_a_task_node(promoted, monkeypat
     assert _fired_at(promoted, name) > armed_at  # the tick is claimed, and spent
 
 
+# ── 10. The stop rights and the audit row (STU-J3c-2) ────────────────────────
+#
+# Spec: ``ai_studio_rows/J3c.md`` decisions 6A, 6B and 6E. Code:
+# ``publish._stop_gate``, ``publish._check_stop_right`` and
+# ``publish._audit_stop``. The real handlers run as the NOBYPASSRLS role, and
+# each call binds its org as the auth layer does.
+#
+# Mutations (R7):
+#
+# * the flag check dropped in ``_stop_gate`` (each caller reaches the body
+#   check): 10.4 goes red, because the owner and the Studio holder pass with
+#   the org off the flag;
+# * the ``_audit_stop`` call of the disable dropped: 10.1 and 10.6 go red;
+# * the audit row written outside the session of the move: 10.6 goes red.
+
+
+def _wf_user(org: str, email: str, grants: list[str]):
+    from acb_auth import UserContext, UserRole, build_access
+
+    return UserContext(email=email, role=UserRole.EMPLOYEE, organization_id=org,
+                       access=build_access(["feature:workflows", *grants]))
+
+
+def _stop_orgs(monkeypatch, *orgs: str) -> None:
+    """Set ``WORKFLOW_STOP_ORGS`` for one case. No arg is the shipped default."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "workflow_stop_orgs", ",".join(orgs), raising=False)
+
+
+def _new_stop_workflow(promoted, org: str, owner: str, *, status: str = "published") -> str:
+    """A workflow with one version, owned by *owner*, for one case."""
+    wid = str(uuid.uuid4())
+    with promoted.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO workflows (id, name, description, owner_email, status, "
+            "latest_version, organization_id) VALUES (:id, :n, '', :o, :st, 1, :org)"),
+            {"id": wid, "n": f"Stop {wid[:8]}", "o": owner, "st": status, "org": org})
+    return wid
+
+
+def _stop_status(promoted, wid: str) -> str:
+    with promoted.admin_engine.connect() as c:
+        return str(c.execute(text(
+            "SELECT status FROM workflows WHERE id = CAST(:w AS uuid)"), {"w": wid}).scalar_one())
+
+
+def _stop_audit(promoted, wid: str) -> list[tuple]:
+    """The audit rows of *wid*, as the superuser: org, kind, member, op, subject."""
+    with promoted.admin_engine.connect() as c:
+        rows = c.execute(text(
+            "SELECT organization_id::text, kind, user_email, detail->>'op', "
+            "detail->>'subject', app_version FROM app_audit "
+            "WHERE app_id = CAST(:w AS uuid) ORDER BY id"), {"w": wid}).all()
+    return [tuple(r) for r in rows]
+
+
+def _stop_call(promoted, org: str, email: str, grants: list[str], act: str, wid: str):
+    """Call the real ``disable`` or ``enable`` handler. Answers the status and
+    the answer, or the detail of a refusal."""
+    from gateway.routes.workflows import publish
+
+    route = publish.disable_workflow if act == "disable" else publish.enable_workflow
+
+    async def body():
+        try:
+            return 200, await route(wid, user=_wf_user(org, email, grants))
+        except HTTPException as exc:
+            return exc.status_code, exc.detail
+
+    return _on_app_role(promoted, org, body)
+
+
+_STOP_OWNER = "maker@a.wflife.test"
+_STOP_OTHER = "other@a.wflife.test"
+
+
+@pytest.mark.parametrize("email,grants", [
+    (_STOP_OWNER, []),  # the owner, with no right
+    (_STOP_OTHER, ["studio:publish"]),  # a Studio holder who is not the owner
+    (_STOP_OTHER, ["workflows:publish"]),  # a publisher, as before
+])
+def test_10_1_each_of_the_three_stops_and_starts_with_one_audit_row(
+        promoted, monkeypatch, email, grants):
+    _stop_orgs(monkeypatch, promoted.org_a)
+    wid = _new_stop_workflow(promoted, promoted.org_a, _STOP_OWNER)
+
+    status, got = _stop_call(promoted, promoted.org_a, email, grants, "disable", wid)
+    assert status == 200, got
+    assert _stop_status(promoted, wid) == "disabled"
+    status, got = _stop_call(promoted, promoted.org_a, email, grants, "enable", wid)
+    assert status == 200 and got["already_live"] is False, got
+    assert _stop_status(promoted, wid) == "published"
+
+    assert _stop_audit(promoted, wid) == [
+        (promoted.org_a, "action", email, "workflow.disable", "workflow", 1),
+        (promoted.org_a, "action", email, "workflow.enable", "workflow", 1),
+    ]
+
+
+def test_10_2_a_no_op_writes_no_audit_row(promoted, monkeypatch):
+    _stop_orgs(monkeypatch, promoted.org_a)
+    off = _new_stop_workflow(promoted, promoted.org_a, _STOP_OWNER, status="disabled")
+    live = _new_stop_workflow(promoted, promoted.org_a, _STOP_OWNER)
+
+    assert _stop_call(promoted, promoted.org_a, _STOP_OWNER, [], "disable", off)[0] == 200
+    status, got = _stop_call(promoted, promoted.org_a, _STOP_OWNER, [], "enable", live)
+    assert status == 200 and got["already_live"] is True, got
+    assert (_stop_status(promoted, off), _stop_status(promoted, live)) == ("disabled", "published")
+    assert _stop_audit(promoted, off) == [] and _stop_audit(promoted, live) == []
+
+
+@pytest.mark.parametrize("act", ["disable", "enable"])
+def test_10_3_a_member_with_none_of_the_three_gets_403(promoted, monkeypatch, act):
+    _stop_orgs(monkeypatch, promoted.org_a)
+    start = "published" if act == "disable" else "disabled"
+    wid = _new_stop_workflow(promoted, promoted.org_a, _STOP_OWNER, status=start)
+
+    status, _ = _stop_call(promoted, promoted.org_a, _STOP_OTHER, ["feature:studio"], act, wid)
+    assert status == 403
+    assert _stop_status(promoted, wid) == start
+    assert _stop_audit(promoted, wid) == []
+
+
+@pytest.mark.parametrize("act", ["disable", "enable"])
+def test_10_4_with_the_org_off_the_flag_only_the_publisher_passes(promoted, monkeypatch, act):
+    """The shipped default: the list is empty. The owner and a Studio holder
+    get the 403 of ``require_permission``, and a move writes no audit row."""
+    _stop_orgs(monkeypatch)
+    start = "published" if act == "disable" else "disabled"
+    end = "disabled" if act == "disable" else "published"
+    wid = _new_stop_workflow(promoted, promoted.org_a, _STOP_OWNER, status=start)
+
+    for email, grants in ((_STOP_OWNER, []), (_STOP_OTHER, ["studio:publish"])):
+        status, detail = _stop_call(promoted, promoted.org_a, email, grants, act, wid)
+        assert status == 403 and "workflows:publish" in str(detail), (email, detail)
+        assert _stop_status(promoted, wid) == start
+    status, got = _stop_call(promoted, promoted.org_a, _STOP_OTHER, ["workflows:publish"],
+                             act, wid)
+    assert status == 200, got
+    assert _stop_status(promoted, wid) == end
+    assert _stop_audit(promoted, wid) == []
+
+
+@pytest.mark.parametrize("act", ["disable", "enable"])
+def test_10_5_org_b_gets_404_for_a_workflow_of_org_a(promoted, monkeypatch, act):
+    _stop_orgs(monkeypatch, promoted.org_a, promoted.org_b)
+    start = "published" if act == "disable" else "disabled"
+    wid = _new_stop_workflow(promoted, promoted.org_a, _STOP_OWNER, status=start)
+
+    # The same address as the owner, a Studio holder and a publisher, in org B.
+    for email, grants in ((_STOP_OWNER, []), (_STOP_OTHER, ["studio:publish"]),
+                          (_STOP_OTHER, ["workflows:publish"])):
+        status, _ = _stop_call(promoted, promoted.org_b, email, grants, act, wid)
+        assert status == 404, (email, grants)
+    assert _stop_status(promoted, wid) == start
+    assert _stop_audit(promoted, wid) == []
+
+
+@pytest.mark.parametrize("act", ["disable", "enable"])
+def test_10_6_a_failed_audit_insert_rolls_the_move_back(promoted, monkeypatch, act):
+    """The insert runs in the session of the move. A kind that the CHECK of
+    migration 114 refuses fails it for real, and the status stays."""
+    from gateway.routes.apps import _common
+    from gateway.routes.workflows import publish
+
+    async def refused(db, **kw):
+        await _common.record_app_audit_in(db, **{**kw, "kind": "not-a-kind"})
+
+    monkeypatch.setattr(publish, "record_app_audit_in", refused)
+    _stop_orgs(monkeypatch, promoted.org_a)
+    start = "published" if act == "disable" else "disabled"
+    wid = _new_stop_workflow(promoted, promoted.org_a, _STOP_OWNER, status=start)
+
+    with pytest.raises(Exception) as exc:
+        _stop_call(promoted, promoted.org_a, _STOP_OWNER, [], act, wid)
+    assert "app_audit" in str(exc.value) or "check" in str(exc.value).lower()
+    assert _stop_status(promoted, wid) == start
+    assert _stop_audit(promoted, wid) == []
+
+
+def test_10_7_the_auto_disable_writes_no_audit_row(promoted, monkeypatch):
+    _stop_orgs(monkeypatch, promoted.org_a)
+    _list_orgs(monkeypatch, promoted.org_a)
+    wid = _new_stop_workflow(promoted, promoted.org_a, _STOP_OWNER)
+    name = f"Stop {wid[:8]}"
+    with promoted.admin_engine.begin() as c:
+        for i in range(service.AUTO_DISABLE_AFTER):
+            c.execute(text(
+                "INSERT INTO workflow_runs (workflow_id, workflow_name, version, "
+                "trigger_kind, status, error, started_by, started_at, organization_id) "
+                "VALUES (CAST(:w AS uuid), :n, 1, 'schedule', 'failed', 'boom', "
+                "'scheduler', now() - make_interval(mins => :i), CAST(:o AS uuid))"),
+                {"w": wid, "n": name, "i": i + 1, "o": promoted.org_a})
+
+    async def body():
+        return await service.evaluate_automation_health(
+            wid, name, trigger_kind="schedule", status="failed",
+            organization_id=promoted.org_a)
+
+    assert _on_app_role(promoted, None, body) is True
+    assert _stop_status(promoted, wid) == "disabled"
+    assert _stop_audit(promoted, wid) == []
+
+
 # ── 8. CI must run this suite ────────────────────────────────────────────────
 
 

@@ -61,6 +61,7 @@ pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 from sqlalchemy import text
 
 from tests.unit import _agent_board_r8 as b
+from tests.unit._tenant_ladder import triggers_off
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -240,8 +241,7 @@ class TestWhoSeesWhat:
         # A row of B that points at the task of A never counts for A. Since
         # task 3846 a guard refuses such a row, so the admin plants it with
         # the triggers off.
-        with w.p.admin_engine.begin() as c:
-            c.execute(text("SET LOCAL session_replication_role = replica"))
+        with w.p.admin_engine.begin() as c, triggers_off(c, "pm_agent_runs"):
             c.execute(text(
                 "INSERT INTO pm_agent_runs (organization_id, task_id, member_email, "
                 "client_via, status, started_by) VALUES (CAST(:o AS uuid), CAST(:t AS uuid), "
