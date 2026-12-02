@@ -85,8 +85,8 @@ export default function FilesTab({ draft }: { draft: DraftFiles }) {
             </p>
           ) : null}
           <div className="min-h-0 flex-1" data-code-editor>
-            <CodeEditor key={`${selected}:${rev}`} path={selected} language={moduleLine ? "plaintext" : "typescript"} value={text} readOnly={locked || moduleLine !== null}
-              onChange={(t) => draft.type(selected, t)} onSave={draft.save} />
+            <FileEditor key={`${selected}:${rev}`} selected={selected} text={text} draft={draft}
+              locked={locked || moduleLine !== null} />
           </div>
         </>
       ) : (
@@ -106,5 +106,16 @@ export default function FilesTab({ draft }: { draft: DraftFiles }) {
         }}
         onCancel={() => setAsk(null)} />
     </div>
+  );
+}
+
+/**
+ * The one TypeScript editor of a draft file. `locked` is the read-only state of the tab: the gate
+ * refuses, a save is in flight, or the file is part of a module (CE-3a).
+ */
+function FileEditor({ selected, text, draft, locked }: { selected: string; text: string; draft: DraftFiles; locked: boolean }) {
+  return (
+    <CodeEditor path={selected} language="typescript" value={text} readOnly={locked}
+      onChange={(t) => draft.type(selected, t)} onSave={draft.save} />
   );
 }

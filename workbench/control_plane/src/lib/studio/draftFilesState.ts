@@ -145,8 +145,9 @@ export function savedStep(s: FilesState, r: SaveFilesResult, reloaded: LoadedFil
     case "refused": {
       // The gate closed after the read. The edit stays, and the branch turns read only.
       const loaded = s.loaded ? { ...s.loaded, writable: false, refusal: r.code } : { files: {}, sha: null, writable: false, refusal: r.code };
-      // A refused clear leaves no edit behind: the stored files are the truth.
-      const edit = s.edit && Object.keys(s.edit).length === 0 ? null : s.edit;
+      // A refused clear leaves no edit behind: the stored files are the truth. CE-3a: a clear keeps
+      // the module files, so an edit of module files only is a clear too.
+      const edit = s.edit && Object.keys(s.edit).every(isModulePath) ? null : s.edit;
       return { ...s, saving: false, loaded, edit, notice: { tone: "error", text: r.message } };
     }
     case "module_read_only":

@@ -182,4 +182,11 @@ describe("a module is read only (CE-3a)", () => {
     const s = clearStep(withModule());
     expect(s.edit).toEqual(MOD);
   });
+  it("a clear that the gate refuses deletes nothing on screen", () => {
+    const s = savingStep(clearStep(withModule()));
+    const next = savedStep(s, { kind: "refused", code: "code_off", message: STUDIO_CODE_ERRORS.code_off }, null);
+    expect(next.edit).toBeNull();
+    expect(shownFiles(next)).toEqual({ "a.ts": "A", ...MOD });
+    expect(isDirty(next)).toBe(false);
+  });
 });
