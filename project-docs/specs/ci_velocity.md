@@ -543,7 +543,7 @@ group. The shard collects only those files through `pytest_only_selected.py`.
 pytest-split stays out.
 
 On the box, one group collects in 36 s. Before, each shard collected the whole
-tree in about 3.3 min. With no `.test_durations`, or with an empty group, every
+tree in about 3.3 minutes. With no `.test_durations`, or with an empty group, every
 shard keeps the old split. The PC lane passes empty paths, so it keeps the old
 split too.
 Fence: `test_ci_unit_guard.py`.
