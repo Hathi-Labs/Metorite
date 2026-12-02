@@ -29,9 +29,10 @@
   SBX-5c2 is not built (read 2026-12-01 at `774fb29e2`). §12.7 holds the
   spec of SBX-6 (task 3805). SBX-6a (task 4799) is merged dark (PR 3380,
   `62d6b53a1`): `tools_enabled` and `user_tool_disabled_orgs`. SBX-6b (task
-  4800) is merged dark (PR 3411, `fe4a63e52`): `runnable_tool_files` and
-  `user_tool_share_orgs`. SBX-6c (task 4801) is built dark on a branch, not
-  merged: the refusal `approval_required` and `tool_version_for_review`. The SBX-1
+  4800) is merged dark (PR 3411, `fe4a63e52`). It holds
+  `runnable_tool_files` and `user_tool_share_orgs`. SBX-6c (task 4801) is
+  built dark on a branch. It holds the refusal `approval_required` and
+  `tool_version_for_review`. The SBX-1
   audit (2026-11-26, §12.1) splits SBX-1 into SBX-1a and SBX-1b.
   **D233** (2026-11-26, §0d) unpauses AI Studio, and adds the build in the same
   chat turn (SBX-20, SBX-21). SBX-20a (task 3981, 2026-12-01) is built,
@@ -5313,15 +5314,18 @@ GitHub, and a skip there fails it. Done-when 25 runs on the dev stack
 ### 12.7 SBX-6 — the review controls and the off switch of an org
 
 **Status:** SBX-6a (task 4799) is merged dark (PR 3380, `62d6b53a1`).
-SBX-6b (task 4800) is merged dark (PR 3411, `fe4a63e52`): the one run read
-`packages_store.runnable_tool_files` and the allow list
-`user_tool_share_orgs`, which stays empty (SBX-G7). SBX-6c (task 4801) is
-built dark on a branch, not merged: the refusal `approval_required` of the
-group install and the share with people, and the approver's read
-`tool_version_for_review` behind `GET /studio/approvals/{id}/versions/{n}`.
-It adds no migration and no flag. SBX-6d is not built. The spec audit of 2026-12-01 (task 3805, Opus
-spec-auditor, `774fb29e2`) wrote this section. It ships dark. Tier HIGH: a
-read across members, the sandbox gate and a run of code of another member.
+SBX-6b (task 4800) is merged dark (PR 3411, `fe4a63e52`). It holds the one
+run read `packages_store.runnable_tool_files`. It also holds the allow list
+`user_tool_share_orgs`, which stays empty (SBX-G7).
+
+SBX-6c (task 4801) is built dark on a branch. It adds the refusal
+`approval_required` of the group install and the share with people. It
+also adds the approver's read `tool_version_for_review`, behind `GET /studio/approvals/{id}/versions/{n}`.
+It adds no migration and no flag. SBX-6d is not built.
+
+The spec audit of 2026-12-01 (task 3805, Opus spec-auditor, `774fb29e2`)
+wrote this section. It ships dark. Tier HIGH: a read across members, the
+sandbox gate and a run of code of another member.
 
 SBX-6 owns these rules:
 
@@ -6837,14 +6841,17 @@ here, and each needs its own check before anyone acts on it.
 ## 16. Changelog
 
 - 2026-12-02: SBX-6c (task 4801) built dark, with no migration and no flag.
-  A code package (its live version holds `files`) gets 409
-  `approval_required` at a group install and at a share with people until
-  another holder approves its live version (`InstallTarget.approval_required`,
-  `_approval_gate`). `tool_version_for_review` and `GET
-  /studio/approvals/{id}/versions/{n}` give a holder of `studio:publish`
-  the files, the scopes, the packages and the last 5 runs of one pending
-  version. The read shows each file of a version (G8.md decision 5). The
-  refusal of an approve of a version with TS files stays.
+  A code package is a package whose live version holds `files`. Its group
+  install and its share with people get 409 `approval_required`. The 409
+  holds until another holder approves the live version. The rule is
+  `InstallTarget.approval_required`, and `_approval_gate` applies it. The
+  lock reads the live version in a second statement, so a publish during
+  the wait cannot pass the gate. A TS screen version gets the text
+  `SCREEN_REVIEW_WAITS`. `GET /studio/approvals/{id}/versions/{n}` calls
+  `tool_version_for_review`. It gives a holder of `studio:publish` one
+  pending version: the files, the scopes, the packages and the last 5 runs.
+  An archived package shows nothing. The read shows each file of a version
+  (G8.md decision 5). The refusal of an approve of a TS version stays.
 - 2026-12-02: SBX-21 spec (task 3982). §12.11 holds the full slice from the Opus
   audit of 2026-12-02. §12.8 follows the merged SBX-20b (PR 3415) and adds
   SBX-20c, the owner call O4 about outside content.

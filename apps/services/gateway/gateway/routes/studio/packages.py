@@ -1598,13 +1598,20 @@ def _approval_gate(pid: str, target: store.InstallTarget) -> None:
     code package whose live version is not ``approved`` is 409
     :data:`APPROVAL_REQUIRED`. The group install and the share with people
     call it after their row lock and before any write, so the refusal writes
-    no install, no grant and no audit row. A declarative package passes."""
+    no install, no grant and no audit row. A declarative package passes.
+
+    A live version of the TS files of a screen gets the text
+    ``store.SCREEN_REVIEW_WAITS``: no approver can approve it before L1b, so
+    "ask for the approval" would name a step that cannot succeed. The code
+    stays :data:`APPROVAL_REQUIRED` (G8.md decision 1, fail closed)."""
     if not target.approval_required:
         return
+    message = store.SCREEN_REVIEW_WAITS if target.live_screen else NEEDS_APPROVAL
     _log.info("studio.packages.approval_required", package_id=pid,
-              version=target.live_version, review_status=target.live_review)
+              version=target.live_version, review_status=target.live_review,
+              screen=target.live_screen)
     raise HTTPException(status_code=409, detail={
-        "code": APPROVAL_REQUIRED, "message": NEEDS_APPROVAL,
+        "code": APPROVAL_REQUIRED, "message": message,
         "version": target.live_version, "review_status": target.live_review})
 
 

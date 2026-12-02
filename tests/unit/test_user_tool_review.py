@@ -239,6 +239,11 @@ git checkout restored the code after it. Each named test went red.
   test_the_group_install_and_the_share_check_the_approval_before_a_write.
 * H9. tool_version_for_review checks the right after its statement.
   test_the_reader_refuses_a_caller_with_no_right_before_any_statement.
+* H10 (repair round 1). approval_required ignores live_missing.
+  test_a_live_version_with_no_row_fails_closed and
+  test_the_lock_reads_the_live_version_in_a_second_statement.
+* H11 (repair round 1). _approval_gate always sends NEEDS_APPROVAL.
+  test_a_screen_version_gets_the_text_of_the_screen_review.
 """
 
 
@@ -315,6 +320,83 @@ def test_the_gate_answers_409_approval_required_with_the_live_version() -> None:
                                    "version": 4, "review_status": "pending"}
     packages._approval_gate(SHARED_PKG, dataclasses.replace(code, live_holds_code=False))
     packages._approval_gate(SHARED_PKG, dataclasses.replace(code, live_review="approved"))
+
+
+def test_a_screen_version_gets_the_text_of_the_screen_review() -> None:
+    """Repair round 1 (review). A live version of TS screen files keeps the
+    409, but its text is ``SCREEN_REVIEW_WAITS``, the one text of the screen
+    review. "Ask for the approval" would name a step that cannot succeed."""
+    from fastapi import HTTPException
+    from gateway.routes.studio import packages
+    from gateway.studio import packages_store as store
+
+    screen = store.InstallTarget(package_id=SHARED_PKG, live_version=2, live_review="auto",
+                                 live_holds_code=True, live_screen=True)
+    with pytest.raises(HTTPException) as caught:
+        packages._approval_gate(SHARED_PKG, screen)
+    assert caught.value.status_code == 409
+    assert caught.value.detail == {"code": "approval_required",
+                                   "message": store.SCREEN_REVIEW_WAITS,
+                                   "version": 2, "review_status": "auto"}
+
+
+def test_a_live_version_with_no_row_fails_closed() -> None:
+    """Repair round 1 (verifier). A package that names a live version with
+    no version row needs the approval, whatever the other fields say."""
+    from gateway.studio import packages_store as store
+
+    lost = store.InstallTarget(package_id=SHARED_PKG, live_version=2, live_missing=True)
+    assert lost.approval_required is True
+    assert dataclasses.replace(lost, live_review="approved").approval_required is True
+    assert dataclasses.replace(lost, live_version=None).approval_required is False
+
+
+class _Rows:
+    def __init__(self, row: Any) -> None:
+        self._row = row
+
+    def first(self) -> Any:
+        return self._row
+
+
+class _TwoStatements:
+    """A fake session that gives *rows* in order and keeps each statement."""
+
+    def __init__(self, *rows: Any) -> None:
+        self.rows = list(rows)
+        self.seen: list[tuple[str, dict[str, Any]]] = []
+
+    async def execute(self, statement: Any, params: dict[str, Any]) -> Any:
+        self.seen.append((str(statement), dict(params)))
+        return _Rows(self.rows.pop(0))
+
+
+@pytest.mark.parametrize(("state", "want"), [
+    (None, {"live_missing": True, "approval_required": True}),
+    (("pending", ["tool.json", "main.py"]), {"live_holds_code": True, "live_screen": False,
+                                             "approval_required": True}),
+    (("approved", ["tool.json"]), {"live_holds_code": True, "approval_required": False}),
+    (("auto", ["src/App.tsx"]), {"live_screen": True, "approval_required": True}),
+    (("auto", None), {"live_holds_code": False, "approval_required": False}),
+])
+async def test_the_lock_reads_the_live_version_in_a_second_statement(
+        state: Any, want: dict[str, Any]) -> None:
+    """Repair round 1 (verifier, the race). ``lock_for_install`` takes the
+    row lock in one statement, then reads the state of the version that the
+    locked row names in a second statement. A missing row fails closed."""
+    from gateway.studio import packages_store as store
+
+    db = _TwoStatements((2, False), state)
+    got = await store.lock_for_install(db, "owen@x.test", SHARED_PKG)
+    assert got is not None
+    assert [s for s, _ in db.seen] == [store._INSTALL_LOCK_SQL, store._LIVE_STATE_SQL]
+    assert db.seen[1][1] == {"id": SHARED_PKG, "v": 2}
+    for key, value in want.items():
+        assert getattr(got, key) == value, key
+    none = _TwoStatements((None, False))
+    found = await store.lock_for_install(none, "owen@x.test", SHARED_PKG)
+    assert found is not None and found.approval_required is False
+    assert len(none.seen) == 1, "no live version: no second statement"
 
 
 # ── SBX-6c: the approver's read (done-when 18) ────────────────────────────

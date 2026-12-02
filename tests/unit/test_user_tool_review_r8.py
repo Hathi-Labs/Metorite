@@ -765,3 +765,111 @@ def test_the_approver_reads_one_pending_version_and_nothing_else(routes_on) -> N
     assert out["route_b"][0] == 404
     assert out["approved"] is None, "an approved version never shows"
     assert out["route_approved"][0] == 404
+
+
+# ── SBX-6c repair round 1 ──────────────────────────────────────────────────
+
+
+def test_a_publish_that_lands_during_the_lock_wait_cannot_pass_the_gate(routes_on) -> None:
+    """Repair round 1 (verifier, HIGH): the race of the install lock.
+
+    Version 1 is approved and live. Version 2 holds code and is ``pending``.
+    Session 1 (the superuser, as a publish does) takes the ``apps`` row FOR
+    UPDATE and moves ``live_version`` to 2. Session 2 runs the real group
+    install. Its lock waits for session 1. Session 1 commits. The install
+    must then read version 2 as it is, so the gate answers 409
+    ``approval_required`` and nothing is written.
+
+    R7, run on 2026-12-02. With the lock of the first build (one statement:
+    ``apps a LEFT JOIN app_versions v ... FOR KEY SHARE OF a``), the waiting
+    lock re-checks the new ``apps`` row against the old version row. The
+    join gives no version, the gate passes, and this test goes red: the
+    install answers 201 and pins the group to version 2. With
+    ``_LIVE_STATE_SQL`` as a second statement it is green."""
+    w = routes_on
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        pid = await _tool(a)
+        await approve_live(a, OWEN, pid, ABE)
+        await _second(a, pid)
+        await _ask(a, pid, 2)
+        _run_sql(w, "UPDATE apps SET live_version = 1 WHERE id = CAST(:p AS uuid)", {"p": pid})
+        body = await with_consent(a, OWEN, pid, {"scope": OPS})
+        conn = w.p.admin_engine.connect()
+        try:
+            tx = conn.begin()
+            conn.execute(text("SELECT 1 FROM apps WHERE id = CAST(:p AS uuid) FOR UPDATE"),
+                         {"p": pid})
+            conn.execute(text("UPDATE apps SET live_version = 2 WHERE id = CAST(:p AS uuid)"),
+                         {"p": pid})
+            task = asyncio.create_task(_route(
+                a, routes.install_package, package_id=pid, request=_Body(body),
+                user=_user(a, OWEN)))
+            await asyncio.sleep(1.5)
+            waited = not task.done()
+            tx.commit()
+        finally:
+            conn.close()
+        got = await asyncio.wait_for(task, timeout=30)
+        return {"pid": pid, "waited": waited, "got": got, "writes": _writes(w, pid)}
+
+    out = _go(w, go)
+    assert out["waited"], "the install lock must wait for the publish"
+    status, detail = out["got"]
+    assert status == 409, detail
+    assert detail["code"] == routes.APPROVAL_REQUIRED, detail
+    assert (detail["version"], detail["review_status"]) == (2, "pending")
+    assert out["writes"] == {"groups": [], "grants": 0, "ops": []}
+
+
+SCREEN_FILES = {"src/App.tsx": "export default function App() { return null }\n"}
+
+
+def test_a_screen_package_gets_the_text_of_the_screen_review(routes_on) -> None:
+    """Repair round 1 (review). A package whose live version holds TS screen
+    files gets 409 ``approval_required`` at a group install and at a share,
+    with the one text ``SCREEN_REVIEW_WAITS``: no approver can approve a
+    screen before L1b. Nothing is written."""
+    w = routes_on
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        pid = await _tool(a, SCREEN_FILES)
+        await _install(a, pid, OWEN)
+        return {"group": await _group(a, pid), "share": await _people(a, pid, [CAT]),
+                "writes": _writes(w, pid)}
+
+    out = _go(w, go)
+    for key in ("group", "share"):
+        status, detail = out[key]
+        assert status == 409, (key, detail)
+        assert detail == {"code": routes.APPROVAL_REQUIRED,
+                          "message": store.SCREEN_REVIEW_WAITS,
+                          "version": 1, "review_status": "auto"}, key
+    assert out["writes"] == {"groups": [], "grants": 0, "ops": []}
+
+
+def test_a_holder_reads_no_pending_version_of_an_archived_package(routes_on) -> None:
+    """Repair round 1 (review). An archived package shows no pending version
+    to the approver: the store gives None and the route gives 404."""
+    w = routes_on
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        pid = await _tool(a)
+        await _ask(a, pid, 1)
+        async with tenant_session(a) as db:
+            before = await store.tool_version_for_review(db, pid, 1, True)
+        _run_sql(w, "UPDATE apps SET status = 'archived' WHERE id = CAST(:p AS uuid)",
+                 {"p": pid})
+        async with tenant_session(a) as db:
+            after = await store.tool_version_for_review(db, pid, 1, True)
+        route = await _route(a, routes.read_approval, package_id=pid, version="1",
+                             user=_user(a, ABE))
+        return {"before": before, "after": after, "route": route}
+
+    out = _go(w, go)
+    assert out["before"] is not None, "the control reads"
+    assert out["after"] is None
+    assert out["route"][0] == 404

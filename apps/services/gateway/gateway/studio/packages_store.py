@@ -256,6 +256,7 @@ its own. The chat tool of a delete is ``acb_skills.studio_tools``
 
 from __future__ import annotations
 
+import dataclasses
 import difflib
 import hashlib
 import json
@@ -2461,14 +2462,15 @@ async def list_pending_versions(db: Any, *, can_publish: bool,
 #: the ``runtime.packages`` of its manifest (SBX-6c, ``agent_sandbox.md``
 #: §12.7 decision 11). Like :data:`_PENDING_SQL`, it does not filter on the
 #: member, because the approver is not the owner. RLS and the bound org scope
-#: it. A version in another state gives no row. A read only: no lock.
+#: it. A version in another state, and a version of an archived package, give
+#: no row. A read only: no lock.
 _REVIEW_VERSION_SQL = (
     "SELECT a.id::text, a.name, a.owner_email, v.version, v.published_by, v.published_at, "
     "v.files, v.files_sha256, v.manifest #> '{runtime,packages}' "
     "FROM app_versions v JOIN apps a ON a.id = v.app_id "
     f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
-    "AND a.format = 'manifest' AND a.id = CAST(:id AS uuid) AND v.version = :v "
-    "AND v.review_status = 'pending'"
+    "AND a.format = 'manifest' AND a.status <> 'archived' AND a.id = CAST(:id AS uuid) "
+    "AND v.version = :v AND v.review_status = 'pending'"
 )
 
 
@@ -2537,7 +2539,8 @@ async def tool_version_for_review(db: Any, package_id: str, version: int,
     *can_publish* is the check of ``studio:publish`` that the caller made.
     Anything but ``True`` raises :class:`ApprovalRefused` before any
     statement. Answers None for a version in another state, a version or a
-    package that does not exist, and a package of another org, so a holder
+    package that does not exist, an archived package and a package of
+    another org, so a holder
     learns nothing of a private package. The owner and the publisher may
     read it too: it is a read, and PKG-Q10 binds the approve. The read takes
     no lock and writes nothing."""
@@ -2929,16 +2932,23 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
 #: The row of a package that the install route holds, ``FOR KEY SHARE``. A
 #: publish takes ``FOR UPDATE`` on the same row, so the two wait for each
 #: other here, before either takes the org lock of the install store.
-#: SBX-6c joins the live version for its review state, and for whether it
-#: holds files. ``IS NOT NULL`` reads no file text. The lock holds the
-#: ``apps`` row only (``OF a``).
 _INSTALL_LOCK_SQL = (
-    "SELECT a.live_version, a.paused_at IS NOT NULL, v.review_status, "
-    "v.files IS NOT NULL FROM apps a LEFT JOIN app_versions v ON v.app_id = a.id "
-    f"AND v.version = a.live_version AND v.organization_id = {_BOUND_ORG} "
-    f"WHERE a.organization_id = {_BOUND_ORG} AND a.format = 'manifest' "
-    "AND a.owner_email = :m AND a.id = CAST(:id AS uuid) AND a.status <> 'archived' "
-    "FOR KEY SHARE OF a"
+    "SELECT live_version, paused_at IS NOT NULL FROM apps "
+    f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
+    "AND owner_email = :m AND id = CAST(:id AS uuid) AND status <> 'archived' "
+    "FOR KEY SHARE"
+)
+
+#: SBX-6c. The review state and the file paths of ONE version, read in a
+#: SECOND statement after :data:`_INSTALL_LOCK_SQL`. Under READ COMMITTED
+#: each statement takes a new snapshot, so this read sees the version row
+#: that a publish committed while the lock waited. A join in the lock
+#: statement would check the new ``apps`` row against the OLD version row,
+#: find no version, and pass the gate (review of SBX-6c, the race).
+_LIVE_STATE_SQL = (
+    f"SELECT v.review_status, {_FILE_PATHS} FROM app_versions v "
+    f"WHERE v.organization_id = {_BOUND_ORG} AND v.app_id = CAST(:id AS uuid) "
+    "AND v.version = :v"
 )
 
 
@@ -2954,8 +2964,10 @@ class InstallTarget:
     SBX-6c (``agent_sandbox.md`` §12.7 decision 7): ``live_review`` is the
     ``review_status`` of the live version, and ``live_holds_code`` is True
     when the live version holds ``files``. Such a package is a code package.
-    :attr:`approval_required` is the one rule of the group install and the
-    share with people.
+    ``live_screen`` is True when those files are the TS files of a screen
+    (:func:`holds_screen_files`). ``live_missing`` is True when the package
+    names a live version and no version row answers. :attr:`approval_required`
+    is the one rule of the group install and the share with people.
     """
 
     package_id: str
@@ -2963,13 +2975,18 @@ class InstallTarget:
     paused: bool = False
     live_review: str | None = None
     live_holds_code: bool = False
+    live_screen: bool = False
+    live_missing: bool = False
 
     @property
     def approval_required(self) -> bool:
         """True for a code package whose live version is not ``approved``
-        (§12.7 decision 7). The group install and the share with people then
+        (§12.7 decision 7), and for a live version that no row answers. That
+        fails closed. The group install and the share with people then
         answer 409 ``approval_required`` and write nothing. A declarative
         package is never refused here."""
+        if self.live_version is not None and self.live_missing:
+            return True
         return self.live_holds_code and self.live_review != "approved"
 
 
@@ -2983,6 +3000,11 @@ async def lock_for_install(db: Any, member: str, package_id: str) -> InstallTarg
     publish does. Else the FK check of the install INSERT waits for the row
     while the route holds the org lock, and the publish waits for that lock.
 
+    SBX-6c: a second statement (:data:`_LIVE_STATE_SQL`) then reads the
+    state of the version that the locked row names. The lock holds that row
+    until the caller's transaction ends, so no publish moves it after the
+    read.
+
     The lock ends with the caller's transaction. Answers None for a package
     of another member or org, an App Workshop app and an archived package.
     The read writes nothing.
@@ -2991,10 +3013,17 @@ async def lock_for_install(db: Any, member: str, package_id: str) -> InstallTarg
     row = (await db.execute(text(_INSTALL_LOCK_SQL), {"m": _member(member), "id": pid})).first()
     if row is None:
         return None
-    return InstallTarget(package_id=pid, live_version=None if row[0] is None else int(row[0]),
-                         paused=bool(row[1]),
-                         live_review=None if row[2] is None else str(row[2]),
-                         live_holds_code=bool(row[3]))
+    live = None if row[0] is None else int(row[0])
+    target = InstallTarget(package_id=pid, live_version=live, paused=bool(row[1]))
+    if live is None:
+        return target
+    state = (await db.execute(text(_LIVE_STATE_SQL), {"id": pid, "v": live})).first()
+    if state is None:
+        return dataclasses.replace(target, live_missing=True)
+    paths = state[1]
+    return dataclasses.replace(
+        target, live_review=None if state[0] is None else str(state[0]),
+        live_holds_code=paths is not None, live_screen=holds_screen_files(paths))
 
 
 # --- the kill switch of a package (J3a) --------------------------------------

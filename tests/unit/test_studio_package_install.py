@@ -470,14 +470,18 @@ def test_the_lock_reads_the_pause() -> None:
 
 
 def test_the_lock_is_key_share_on_a_live_package_of_the_member() -> None:
-    """SBX-6c joins the live version, so the lock names the ``apps`` row
-    only (``OF a``), and the join names the bound org too."""
+    """SBX-6c reads the live version in a second statement, so the lock
+    reads ``apps`` only and joins nothing (the race of the SBX-6c review)."""
     sql = store._INSTALL_LOCK_SQL
-    assert sql.endswith("FOR KEY SHARE OF a"), sql
-    for part in (f"a.organization_id = {store._BOUND_ORG}", "a.format = 'manifest'",
-                 "a.owner_email = :m", "a.id = CAST(:id AS uuid)", "a.status <> 'archived'",
-                 f"v.organization_id = {store._BOUND_ORG}"):
+    assert sql.endswith("FOR KEY SHARE"), sql
+    assert "JOIN" not in sql.upper() and "app_versions" not in sql
+    for part in (f"organization_id = {store._BOUND_ORG}", "format = 'manifest'",
+                 "owner_email = :m", "id = CAST(:id AS uuid)", "status <> 'archived'"):
         assert part in sql, part
+    state = store._LIVE_STATE_SQL
+    for part in (f"v.organization_id = {store._BOUND_ORG}", "v.app_id = CAST(:id AS uuid)",
+                 "v.version = :v"):
+        assert part in state, part
 
 
 class _NoDb:
