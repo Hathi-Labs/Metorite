@@ -621,7 +621,9 @@ jobs:
           # nothing, and no test takes more than 260 s.
           # CIV-4e-2 (task 4499). `-n 4 --dist loadfile`: the runner has 4 vCPU, so
           # 4 pytest-xdist workers run the shard's group, one FILE at a time each.
-          # pytest-split picks the group in each worker, and the result is the same.
+          # A selection, or a FULL run with no file split, lets pytest-split pick the group
+          # in each worker, and the result is the same. A FULL run with a file split
+          # (CIV-4e-4) gives each shard its own files, and no worker splits.
           # tests/conftest.py gives each worker its own R8 databases on the two
           # services (`acb_tenant_gw0`, `cc_platform_gw0`, ...). No `-x`, as above.
           # scripts/ci_pc/run_suite.sh swaps this literal for `-n 0` on the PC.
