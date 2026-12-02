@@ -620,7 +620,10 @@ describe("a long row wraps (AMR-8 review, P2)", () => {
     const cards = lanes.map((id) => card(g, id));
     expect(new Set(cards.map((n) => n.x)).size).toBe(ROW_MAX);
     expect(new Set(cards.map((n) => n.y)).size).toBe(Math.ceil(lanes.length / ROW_MAX));
-    for (const st of g.nodes.filter((n) => n.kind === "station")) expect(st.x).toBe(TREE_X.rail);
+    // AMR-24: the gap of the dispatch lanes grows with the lines, so the rail stands at TREE_X.rail or right of it, in one column.
+    const stations = g.nodes.filter((n) => n.kind === "station");
+    expect(new Set(stations.map((st) => st.x)).size).toBe(1);
+    for (const st of stations) expect(st.x).toBeGreaterThanOrEqual(TREE_X.rail);
     expectNoCardOverlap(g);
   });
 });
