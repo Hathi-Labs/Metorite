@@ -5143,6 +5143,26 @@ def _declared_actions(reply: _Reply) -> list[dict[str, str]]:
     return out
 
 
+def _named_action(reply: _Reply, action: str) -> dict[str, Any] | None:
+    """F10b-2b. The declared action of a package read whose id is *action*, as
+    ``{id, uses, set}``, or None. It reads the WHOLE ``actions`` list, a
+    set-action too, with no cut. ``set`` is the declared object, or None. The
+    match is on the id only, never on the text of ``uses``. The door checks
+    the action again on the fresh manifest, so this read sets no class."""
+    package = reply.data.get("package") if isinstance(reply.data, dict) else None
+    manifest = package.get("manifest") if isinstance(package, dict) else None
+    found = manifest.get("actions") if isinstance(manifest, dict) else None
+    for a in found if isinstance(found, list) else []:
+        if isinstance(a, dict) and a.get("id") == action:
+            uses = a.get("uses")
+            if not isinstance(uses, str) or not re.match(_USES, uses):
+                return None
+            values = a.get("set")
+            return {"id": action, "uses": uses,
+                    "set": values if isinstance(values, dict) and values else None}
+    return None
+
+
 _BAD_SCOPE = 'The scope is "org" for the admin view, or empty for your own packages.'
 _ORG_NOTE = ("Action calls count each call through the door of a package. They are not "
              "workflow runs. Use is not tracked yet.")
@@ -5529,6 +5549,15 @@ async def _record_history(pid: str, name: str, record_id: str, after: Any,
 #   of B2c-2c): the tool reads the request as the member, and takes the
 #   package and the action of the stored call when they match this tool.
 #
+# * The named action (F10b-2b). An optional ``action`` names a declared action
+#   of the package by its id, a set-action too. The tool reads it from the
+#   WHOLE manifest list (:func:`_named_action`), never from
+#   :func:`_declared_actions`, which skips each set-action. Its ``uses`` must
+#   be ``object:<object>.<verb of the tool>``, else the tool refuses and asks
+#   nothing. The door reads the action again on the fresh manifest, and it
+#   merges the ``set`` and takes the class from ``uses``. With no ``action``,
+#   the tool takes the first PLAIN action of its verb, as before.
+#
 # ⚠️ Only a 200 of a resend is a saved change. No other answer gives ``ok``
 # or ``saved`` True. No tool here names the route that decides a request, so
 # Mira cannot approve her own change. No tool here asks with a confirmation
@@ -5575,6 +5604,18 @@ _BAD_DATA_KEY = ("Each key of data is a field key: lower case letters, digits an
                  "underscores. Read the package for the keys. Nothing was sent.")
 _NO_WRITE_ACTION = ("This package declares no plain action for {uses}. Add an action with that "
                     "uses string and no set to the manifest in Studio, then try again.")
+#: F10b-2b. The refusals of a named action. Each one sends nothing and asks nothing.
+_BAD_ACTION = ("The action is the id of a declared action: lower case letters, digits and "
+               "underscores. Read the package for it. Nothing was sent.")
+_NO_NAMED_ACTION = ("This package declares no action with the id {action}. Read the package "
+                    "for its actions. Nothing was sent.")
+_ACTION_OTHER_KIND = ("The action {action} is a change of kind {found} of the object {object}. "
+                      "Nothing was sent. Call studio_record_{found} with the object {object} "
+                      "and this action.")
+_ACTION_NO_CHANGE = ("The action {action} is not a change of a record, so this tool cannot run "
+                     "it. Nothing was sent.")
+_RESEND_OTHER_ACTION = ("This request_id is for another action than {action}. Nothing was "
+                        "sent. Call again with only the request_id.")
 #: The most field keys that one refusal names. Each key and the object name
 #: hold at most 48 characters (the grammar of the manifest), so the sentence
 #: stays under :data:`MAX_ERROR_MESSAGE_CHARS`, and no cut hides the step.
@@ -5667,6 +5708,13 @@ WRITE_REFUSALS: dict[str, str] = {
                   "as an object of field keys, and a record_id as a UUID."),
     "request_refused": ("The app could not open this request now, so nothing was saved. Call "
                         "this tool again with the same values."),
+    # F10b-2b: the door's refusals of a declared set (``invoke.SET_CONFLICT``
+    # and ``invoke.BAD_SET``, F10b-2a).
+    "set_conflict": ("This action sets some fields itself, so data cannot hold them too. "
+                     "Nothing was saved and no approval was asked. Call again without those "
+                     "keys in data."),
+    "bad_set": ("This action sets fields on a change that cannot take them, so nothing was "
+                "saved. Tell the member to fix the action in the manifest in Studio."),
 }
 
 
@@ -5752,9 +5800,13 @@ def _resent(reply: _Reply, verb: str, rid: str) -> dict[str, Any]:
                    note=frame.note(f"{_SAVED_NOTE[verb]} {_RECORDS_NOTE}"))
 
 
-def _write_body(verb: str, record_id: Any, data: Any) -> dict[str, Any] | str:
+def _write_body(verb: str, record_id: Any, data: Any,
+                empty_ok: bool = False) -> dict[str, Any] | str:
     """The body of an ask, with exactly the keys of the door (``invoke._WRITE_KEYS``):
-    ``{data}``, ``{id, data}`` or ``{id}``. Or the sentence of a refusal."""
+    ``{data}``, ``{id, data}`` or ``{id}``. Or the sentence of a refusal.
+
+    F10b-2b: with *empty_ok* (a set-action), no ``data`` or ``{}`` gives
+    ``data`` ``{}``, because the door merges the declared ``set`` into it."""
     body: dict[str, Any] = {}
     if verb in ("update", "delete"):
         rec = _skill_path(record_id) if str(record_id or "").strip() else None
@@ -5763,6 +5815,8 @@ def _write_body(verb: str, record_id: Any, data: Any) -> dict[str, Any] | str:
         body["id"] = rec
     if verb in ("create", "update"):
         values = _json_arg(data, dict)
+        if values is None and empty_ok:
+            values = {}
         if values is None or values is _BAD_ARG:
             return _NO_DATA
         if not all(isinstance(k, str) and _ident(k) for k in values):
@@ -5862,11 +5916,12 @@ def _resend_target(reply: _Reply, verb: str, rid: str, pid: str | None,
 
 
 async def _resend_by_request(verb: str, rid: str, package_id: Any,
-                             object: Any) -> dict[str, Any]:
+                             object: Any, action: str = "") -> dict[str, Any]:
     """The resend of a call that names the request_id and not both the package id
     and the object name. It reads the request as the member, then sends the
     action of the stored call with ``?request_id=`` and no body, as the resend
-    with all the arguments does."""
+    with all the arguments does. F10b-2b: an *action* that the call gives must
+    be the action of the stored call."""
     pid = _skill_path(package_id) if str(package_id or "").strip() else None
     if str(package_id or "").strip() and pid is None:
         return _not_saved(_NO_PACKAGE_ID)
@@ -5878,17 +5933,84 @@ async def _resend_by_request(verb: str, rid: str, package_id: Any,
         target = _resend_target(reply, verb, rid, pid, name)
         if isinstance(target, str):
             return _not_saved(target, reply, "request_not_found" if reply.status == 404 else "")
-        subject, action = target
-        sent = await _send("POST", f"/studio/apps/{subject}/actions/{action}?request_id={rid}",
+        subject, stored = target
+        if action and action != stored:
+            return _not_saved(_RESEND_OTHER_ACTION.format(action=action))
+        sent = await _send("POST", f"/studio/apps/{subject}/actions/{stored}?request_id={rid}",
                            None, miss=_RESEND_MAYBE)
     except _Refused as exc:
         return _not_saved(str(exc))
     return _resent(sent, verb, rid)
 
 
+def _named_problem(named: dict[str, Any] | None, action: str, verb: str,
+                   name: str) -> str | None:
+    """F10b-2b. The refusal of the named action *named* for a write of *verb*
+    on the object *name*, or None. Its ``uses`` must be exactly
+    ``object:<name>.<verb>``, so a ``uses`` of another verb or object, or of
+    no object write, never runs through this tool."""
+    if named is None:
+        return _NO_NAMED_ACTION.format(action=action)
+    if named["uses"] == f"object:{name}.{verb}":
+        return None
+    found = re.match(_WRITE_USES, named["uses"])
+    if found is None:
+        return _ACTION_NO_CHANGE.format(action=action)
+    return _ACTION_OTHER_KIND.format(action=action, found=found.group(2),
+                                     object=found.group(1))
+
+
+def _action_arg(action: Any) -> str | None:
+    """F10b-2b. The id of the ``action`` argument: ``""`` when it is empty, and
+    None when it is outside the id grammar of a declared action."""
+    text_of = str(action or "").strip()
+    if not text_of:
+        return ""
+    return _ident(text_of)
+
+
+def _write_target(package: _Reply, named_id: str, verb: str, name: str, *, ask: bool,
+                  data: Any) -> tuple[str, dict[str, Any] | None] | str:
+    """The action id and the declared ``set`` of a write, or the sentence of a
+    refusal. With no *named_id*, the first PLAIN action of the verb
+    (:func:`_declared_actions`), as before F10b-2b. With one, the declared
+    action of that id (:func:`_named_action`), whose ``uses`` must fit the
+    tool. An ask of a named action with no ``set`` still needs ``data``."""
+    uses = f"object:{name}.{verb}"
+    if not named_id:
+        found = next((a["id"] for a in _declared_actions(package) if a["uses"] == uses), None)
+        return (found, None) if found is not None else _NO_WRITE_ACTION.format(uses=uses)
+    named = _named_action(package, named_id)
+    refused = _named_problem(named, named_id, verb, name)
+    if refused is not None or named is None:
+        return refused or _NO_NAMED_ACTION.format(action=named_id)
+    if ask and named["set"] is None and verb != "delete" and _json_arg(data, dict) is None:
+        return _NO_DATA
+    return named_id, named["set"]
+
+
+def _with_declared_set(body: dict[str, Any] | str,
+                       declared_set: dict[str, Any] | None) -> dict[str, Any]:
+    """F10b-2b. The body that the field check reads: the declared ``set``
+    merged into ``data``, so the set values pass the check too. A key in both
+    goes to the door as sent, and the door answers 422 ``set_conflict``."""
+    if not isinstance(body, dict):
+        return {}
+    if declared_set and isinstance(body.get("data"), dict):
+        return {**body, "data": {**body["data"], **declared_set}}
+    return body
+
+
 async def _record_write(verb: str, package_id: Any, object: Any, request_id: Any,
-                        record_id: Any = "", data: Any = None) -> dict[str, Any]:
-    """The ask or the resend of one write of *verb*. See the section above."""
+                        record_id: Any = "", data: Any = None,
+                        action: Any = "") -> dict[str, Any]:
+    """The ask or the resend of one write of *verb*. See the section above.
+
+    F10b-2b: a non-empty *action* names a declared action (:func:`_named_action`)
+    in place of the first plain action of the verb."""
+    named_id = _action_arg(action)
+    if named_id is None:
+        return _not_saved(_BAD_ACTION)
     rid: str | None = None
     if str(request_id or "").strip():
         rid = _skill_path(request_id)
@@ -5900,7 +6022,7 @@ async def _record_write(verb: str, package_id: Any, object: Any, request_id: Any
         # Fix round 1 of B2c-2c: the next turn may not hold the package id and
         # the object name, so the request_id alone is enough.
         if not (str(package_id or "").strip() and str(object or "").strip()):
-            return await _resend_by_request(verb, rid, package_id, object)
+            return await _resend_by_request(verb, rid, package_id, object, named_id)
     pid = _skill_path(package_id) if str(package_id or "").strip() else None
     if pid is None:
         return _not_saved(_NO_PACKAGE_ID)
@@ -5909,19 +6031,21 @@ async def _record_write(verb: str, package_id: Any, object: Any, request_id: Any
         return _not_saved(_NO_OBJECT_NAME)
     body: dict[str, Any] | str = {}
     if rid is None:
-        body = _write_body(verb, record_id, data)
+        # A set-action may send no data. The check after the read refuses an
+        # empty data for a named action with no set.
+        body = _write_body(verb, record_id, data, empty_ok=bool(named_id))
         if isinstance(body, str):
             return _not_saved(body)
-    uses = f"object:{name}.{verb}"
     try:
         package = await _send("GET", f"/studio/packages/{pid}", None, miss=_PKG_UNREACHED)
         if not package.ok:
             return {**_record_read_fail(package), "saved": False}
-        declared = next((a["id"] for a in _declared_actions(package) if a["uses"] == uses), None)
-        if declared is None:
-            return _not_saved(_NO_WRITE_ACTION.format(uses=uses))
+        target = _write_target(package, named_id, verb, name, ask=rid is None, data=data)
+        if isinstance(target, str):
+            return _not_saved(target)
+        declared, declared_set = target
         if rid is None:
-            wrong = _fields_problem(package, name, verb, body) if isinstance(body, dict) else None
+            wrong = _fields_problem(package, name, verb, _with_declared_set(body, declared_set))
             if wrong is not None:
                 return _not_saved(wrong)
             key, value = _ASK_MARKER
@@ -5939,7 +6063,7 @@ async def _record_write(verb: str, package_id: Any, object: Any, request_id: Any
 @annotate(read_only=False, idempotent=False, open_world=False)
 async def studio_record_create(
     package_id: str = "", object: str = "", data: dict[str, Any] | None = None,
-    request_id: str = "",
+    request_id: str = "", action: str = "",
 ) -> dict[str, Any]:
     """Add a record to an object of your Studio package, after the member approves it.
 
@@ -5948,15 +6072,18 @@ async def studio_record_create(
     asks the member and gives a request_id. The member answers on the approval
     card in the web chat, or in Integrations, AI agents, Waiting for you. After
     the member says so, call again with only the request_id. That call saves
-    the approved record once. Only a result with saved true is saved.
+    the approved record once. Only a result with saved true is saved. To run a
+    named action of the app, give its id as action. An action that sets
+    fields may take no data.
     """
-    return await _record_write("create", package_id, object, request_id, data=data)
+    return await _record_write("create", package_id, object, request_id, data=data,
+                               action=action)
 
 
 @annotate(read_only=False, idempotent=False, open_world=False)
 async def studio_record_update(
     package_id: str = "", object: str = "", record_id: str = "",
-    data: dict[str, Any] | None = None, request_id: str = "",
+    data: dict[str, Any] | None = None, request_id: str = "", action: str = "",
 ) -> dict[str, Any]:
     """Change a record of an object of your Studio package, after the member approves it.
 
@@ -5966,13 +6093,17 @@ async def studio_record_update(
     approval card in the web chat, or in Integrations, AI agents, Waiting for
     you. After the member says so, call again with only the request_id. That
     call saves the approved change once. Only a result with saved true is saved.
+    To run a named action of the app, give its id as action. An action that
+    sets fields may take no data.
     """
-    return await _record_write("update", package_id, object, request_id, record_id, data)
+    return await _record_write("update", package_id, object, request_id, record_id, data,
+                               action=action)
 
 
 @annotate(read_only=False, destructive=True, idempotent=False, open_world=False)
 async def studio_record_delete(
     package_id: str = "", object: str = "", record_id: str = "", request_id: str = "",
+    action: str = "",
 ) -> dict[str, Any]:
     """Delete a record of an object of your Studio package, after the member approves it.
 
@@ -5981,9 +6112,11 @@ async def studio_record_delete(
     gives a request_id. The member answers on the approval card in the web
     chat, or in Integrations, AI agents, Waiting for you. After the member says
     so, call again with only the request_id. That call deletes the record once.
-    Only a result with saved true deleted it.
+    Only a result with saved true deleted it. To run a named action of the
+    app, give its id as action.
     """
-    return await _record_write("delete", package_id, object, request_id, record_id)
+    return await _record_write("delete", package_id, object, request_id, record_id,
+                               action=action)
 
 
 # ── The read of a door op (STU-B2b-2c) ──────────────────────────────────────

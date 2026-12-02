@@ -1232,7 +1232,9 @@ MAX_APP_SKILLS = 100
 #: version give no row, and so does a live manifest with no ``skill`` object.
 #: It reads the name of the app, the skill, and each object with its field
 #: keys from that version, with jsonb reads, so no whole manifest leaves the
-#: database. RLS and the org filter bind both tables (R5).
+#: database. RLS and the org filter bind both tables (R5). F10b-2b: the last
+#: column is each declared action as ``[id, uses, has_set]``. ``has_set`` is
+#: true for a ``set`` that is an object with a key. No ``set`` value leaves.
 _APP_SKILLS_SQL = (
     "SELECT a.id::text, v.version, v.bundle_sha256, v.manifest->>'name', v.manifest->'skill', "
     "(SELECT coalesce(jsonb_agg(jsonb_build_array(o.value->'name', ("
@@ -1241,7 +1243,12 @@ _APP_SKILLS_SQL = (
     "THEN o.value->'fields' ELSE '[]'::jsonb END) WITH ORDINALITY AS f(value, n))) "
     "ORDER BY o.n), '[]'::jsonb) "
     "FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.manifest->'objects') = 'array' "
-    "THEN v.manifest->'objects' ELSE '[]'::jsonb END) WITH ORDINALITY AS o(value, n)) "
+    "THEN v.manifest->'objects' ELSE '[]'::jsonb END) WITH ORDINALITY AS o(value, n)), "
+    "(SELECT coalesce(jsonb_agg(jsonb_build_array(x.value->'id', x.value->'uses', "
+    "coalesce(jsonb_typeof(x.value->'set') = 'object' AND x.value->'set' <> '{}'::jsonb, false)) "
+    "ORDER BY x.n), '[]'::jsonb) "
+    "FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.manifest->'actions') = 'array' "
+    "THEN v.manifest->'actions' ELSE '[]'::jsonb END) WITH ORDINALITY AS x(value, n)) "
     "FROM apps a JOIN app_versions v ON v.app_id = a.id AND v.version = a.live_version "
     f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
     "AND a.format = 'manifest' AND a.owner_email = :m AND a.status <> 'archived' "
@@ -1266,6 +1273,9 @@ class AppSkill:
     #: F10b-3. True for a row of ``package_host/viewer.app_skills``: the
     #: installed version of an app that the member does not own.
     viewer: bool = False
+    #: F10b-2b. Each declared action of the live manifest as ``[id, uses,
+    #: has_set]``. A viewer row holds none, so its skill maps no bare id.
+    actions: Any = ()
 
 
 async def list_app_skills(db: Any, member: str) -> list[AppSkill]:
@@ -1281,7 +1291,8 @@ async def list_app_skills(db: Any, member: str) -> list[AppSkill]:
     rows = (await db.execute(text(_APP_SKILLS_SQL), {
         "m": _member(member), "lim": MAX_APP_SKILLS})).all()
     return [AppSkill(package_id=str(r[0]), name=str(r[3] or ""), version=int(r[1]),
-                     content_hash=str(r[2] or ""), skill=_jsonb(r[4]), objects=_jsonb(r[5]))
+                     content_hash=str(r[2] or ""), skill=_jsonb(r[4]), objects=_jsonb(r[5]),
+                     actions=_jsonb(r[6]))
             for r in rows]
 
 

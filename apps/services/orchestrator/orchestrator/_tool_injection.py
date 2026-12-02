@@ -5997,7 +5997,10 @@ def _build_app_skill(app: Any) -> Any | None:
     F10b-3: for an install viewer app (``app.viewer``), the actions are cut to
     the ``list`` verb first (``skill_packs.viewer_skill``). When the skill
     named actions and none is left, it writes ``executor.skill_refused`` with
-    ``action_unserved`` and the viewer mark, and gives no pack."""
+    ``action_unserved`` and the viewer mark, and gives no pack.
+
+    F10b-2b: an owner app passes its declared actions (``app.actions``), so a
+    bare id of the skill maps to its record tool. A viewer app passes none."""
     from acb_skills import skill_packs, tool_packs
 
     viewer = getattr(app, "viewer", False) is True
@@ -6009,7 +6012,8 @@ def _build_app_skill(app: Any) -> Any | None:
             return None
         built = skill_packs.build_app(
             app.package_id, app.name, app.version, app.content_hash, skill, app.objects,
-            max_tools=tool_packs.MAX_PACK_TOOLS, viewer=viewer)
+            max_tools=tool_packs.MAX_PACK_TOOLS, viewer=viewer,
+            declared_actions=() if viewer else getattr(app, "actions", ()))
     except Exception as exc:  # the class only: the text can echo a value
         _log.info("studio.app_skill.skipped", package=str(getattr(app, "package_id", "")),
                   error_type=type(exc).__name__)
