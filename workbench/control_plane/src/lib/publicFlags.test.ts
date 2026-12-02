@@ -135,6 +135,8 @@ describe("every NEXT_PUBLIC flag reaches the browser", () => {
       // `/auth/me/shell`).
       // STU-AF1: a Studio app page draws its manifest pages through StudioPage.
       "NEXT_PUBLIC_STUDIO_APP_FRAME",
+      // STU-L1a: the dark preview page of custom screens.
+      "NEXT_PUBLIC_STUDIO_CODE_SCREENS",
       // WS-66 PN-1 has NO build-time flag: the Notifications section asks the
       // gateway (`WEB_PUSH_ENABLED`, through `/api/push/public-key`).
     ];
