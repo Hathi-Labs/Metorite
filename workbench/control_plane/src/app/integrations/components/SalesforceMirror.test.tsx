@@ -10,6 +10,7 @@ import type { Connection } from "../lib/connections";
 import {
   INCLUDE_MESSAGES,
   NO_DISCOVERED,
+  OLD_RUN_NO_DISCOVERED,
   OBJECTS_MAX,
   SYNC_MESSAGES,
   TEXT_MAX,
@@ -373,9 +374,15 @@ describe("S2c1: the list of discovered objects", () => {
 
   it("with no discovered list, shows one plain line and no list", () => {
     const html = include([], { state: STATE });
-    expect(html).toContain(NO_DISCOVERED);
+    expect(html).toContain(OLD_RUN_NO_DISCOVERED);
     expect(html).not.toContain("data-mirror-include-object");
     expect(html).not.toContain("data-mirror-include-save");
+  });
+
+  it("with no discovered list and no run, shows the first-sync line", () => {
+    const html = include([], { state: parseMirrorState({ ...RAW, run: null }) });
+    expect(html).toContain(NO_DISCOVERED);
+    expect(html).not.toContain(OLD_RUN_NO_DISCOVERED);
   });
 
   it("draws no list when the panel has no include prop", () => {
@@ -466,5 +473,35 @@ describe("S2c3: each refusal shows one plain message", () => {
     const html = include(["Account"], { message: INCLUDE_MESSAGES.run_first });
     expect(html).toContain('data-mirror-message="warning"');
     expect(html).toContain(INCLUDE_MESSAGES.run_first.text);
+  });
+});
+
+describe("MIR-2d: labels and the help sentence", () => {
+  const withLabels = parseMirrorState({
+    ...RAW, discovered: ["Account", "Product2"], include: [], labels: { Account: "Account", Product2: "Product", X: "y", Bad: 5 },
+  });
+
+  it("parses labels defensively", () => {
+    expect(withLabels.labels).toEqual({ Account: "Account", Product2: "Product", X: "y" });
+    expect(parseMirrorState({ ...RAW, labels: "x" }).labels).toEqual({});
+    expect(parseMirrorState({ ...RAW, labels: { A: "z".repeat(400) } }).labels.A.length).toBe(TEXT_MAX + 1);
+  });
+
+  it("shows the label, then the API name, only when they differ", () => {
+    const html = include(["Account", "Product2"], { state: withLabels });
+    expect(html).toContain('aria-label="Include Product"');
+    expect(html).toContain("Product2</span>");
+    expect(html).toContain('aria-label="Include Account"');
+    expect(html).not.toContain('aria-label="Include Product2"');
+  });
+
+  it("shows the name alone for an older run with no labels", () => {
+    expect(include(["Account"])).toContain('aria-label="Include Account"');
+  });
+
+  it("states the help sentence and the new run_first line", () => {
+    expect(include(["Account"])).toContain(
+      "When all objects have a check, a sync also reads each new object that Salesforce adds later.");
+    expect(INCLUDE_MESSAGES.run_first.text).toBe("The list needs a newer sync. Press Sync, then choose again.");
   });
 });

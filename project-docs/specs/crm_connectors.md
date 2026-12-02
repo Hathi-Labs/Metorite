@@ -31,6 +31,7 @@ Salesforce connection sheet, dark behind the same flag.
 MIR-2b is BUILT for the backend (task 4880, §7.7), dark. A fourth route, PUT
 `include`, stores the objects to include, and a run reads only those objects.
 The screen for the list is MIR-2c (task 4908), BUILT, dark (§7.8). The neutral `Shape` moves to MIR-3.
+MIR-2d (task 4950, §7.9) adds readable labels and clearer lines to that list, BUILT, dark.
 
 MIR-1c (rung 2) is BUILT (task 4707), dark: the schedule
 (`crm_sync/salesforce_scheduler.py`), the delete feed and the id walk (§7.5).
@@ -409,6 +410,7 @@ email, and no member is ever made from a source user.
 | **MIR-2a** | 4710 | STANDARD | 1 | AGENT-SAFE | The admin screen of the mirror: status, Sync and Delete, in the connection sheet of Salesforce. UI only, no backend change | §7.6 |
 | **MIR-2b** | 4880 | HIGH | 1 | AGENT-SAFE. The flip of `SALESFORCE_MIRROR_ORGS` is OWNER-GATE | The "objects to include" setting: the include list in the `salesforce:include` cursor key and a PUT route. The `Shape` moves to MIR-3. Dark | SD1 to SD9 |
 | **MIR-2c** | 4908 | STANDARD | 1 | AGENT-SAFE | The include list in the mirror section of the connection sheet | The sheet lists `discovered` with checkboxes, Save sends the PUT, and 422 and 409 each show a message |
+| **MIR-2d** | 4950 | STANDARD | 1 | AGENT-SAFE | Readable object labels, a clear line for an old run, and a true help sentence in the include list. BUILT, dark | S2d1 to S2d3 (§7.9) |
 | **MIR-3** | 4711 | HIGH | 2 | Audit | The Salesforce mapping plan on the CRX-2 engine | A dry run and an approved plan, with Undo |
 
 **Rung 1 order.** MIR-1a, then MIR-1b. Then MIR-12a and MIR-2 in parallel.
@@ -653,6 +655,14 @@ nav entry and no new control. The state read of MIR-2b gives the data.
 | S2c4 | The new UI request has a DEBT row in `chat_parity.py`, paid by a task of the P-8 wave | `tests/unit/test_chat_parity.py` |
 
 The flip of `SALESFORCE_MIRROR_ORGS` stays an owner act, and the owner preview gates it.
+
+### 7.9 Done when, MIR-2d
+
+| # | Done when | Fence |
+|---|---|---|
+| S2d1 | The state returns `labels`, a map of API name to label for the names in `discovered`. The list shows the label, then the API name in muted text | `test_salesforce_mirror_r8.py` and `SalesforceMirror.test.tsx` |
+| S2d2 | With `discovered` null and a finished run, the line says the last sync ran before the list existed. A 409 `run_first` says the list needs a newer sync | `SalesforceMirror.test.tsx` |
+| S2d3 | The help sentence says that a sync also reads each new object when all objects have a check | `SalesforceMirror.test.tsx` |
 
 ## 8. Owner acts and open points
 
