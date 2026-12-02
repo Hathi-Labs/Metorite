@@ -28,10 +28,14 @@
  * has no px idiom for a floor that ignores density, and the SaveMark buttons
  * sit apart, so the WCAG spacing exception covers them.
  *
- * **Only the failed state may grow.** Its reason and its Try again button
- * wrap inside the width, so the failed mark can be one line taller (about
- * 40 px). A hidden reason is worse than a taller row. So a screen that
- * shows a SaveMark leaves room for a second line under it.
+ * **The failed state grows with its reason.** The reason wraps inside the
+ * width, and Try again goes under it. `failureWords` lets up to 300
+ * characters through, so the mark clamps the reason to four lines
+ * (`line-clamp-4`): about 88 px with the button at the default density.
+ * The `title` and the live region keep the full words, because the clamp
+ * hides text only from the eye. A hidden reason is worse than a taller row.
+ * So a screen that shows a SaveMark never fixes the row height: it lets the
+ * row grow, or it keeps room for a long reason.
  *
  * The text is `text-xs`, a rem step, so it follows the member's density.
  * `text-[11px]` is a px step and would not.
@@ -148,7 +152,13 @@ export default function SaveMark({ action, className }: SaveMarkProps) {
         className={`inline-flex min-w-0 items-center gap-1 break-words ${TONE[view.tone]} ${FADE} ${view.visible ? "opacity-100" : "opacity-0"}`}
       >
         {view.visible && view.kind === "saving" ? <Icon name="Loader2" size={12} className="animate-spin" /> : null}
-        <span aria-hidden={view.visible ? undefined : true}>{view.text}</span>
+        <span
+          aria-hidden={view.visible ? undefined : true}
+          title={view.kind === "failed" ? view.text : undefined}
+          className={view.kind === "failed" ? "line-clamp-4" : undefined}
+        >
+          {view.text}
+        </span>
       </span>
       {view.button === "undo" ? (
         <Button

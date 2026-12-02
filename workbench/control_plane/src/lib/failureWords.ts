@@ -24,6 +24,9 @@
  *   body, database text, a file path of the code, a URL with a key or a
  *   token, a JWT, or a bare email address.
  * - Anything else gives the caller's `fallback`, or `FAILURE_FALLBACK`.
+ * - It never throws. A throwing getter or a Proxy trap gives the fallback.
+ * - It works across realms (an iframe, a `vm` context), by the tag of
+ *   `Object.prototype.toString` and not by `instanceof` alone.
  *
  * Left out on purpose: a UUID, a host name and an IP address. Each can be
  * a fair part of a sentence ("The record 3f2a… is locked."), and no
@@ -61,7 +64,7 @@ export const REQUEST_STOPPED = "The request stopped before it finished. Try agai
 const MAX_LENGTH = 300;
 
 /** The words for a fetch that got no answer: Chrome, Firefox, Safari, Node. */
-const NETWORK = /^(?:failed to fetch|networkerror when attempting to fetch resource\.?|load failed|network ?error|fetch failed)$/i;
+const NETWORK = /^(?:failed to fetch|networkerror when attempting to fetch resource\.?|load failed|network ?error|fetch failed|network request failed)$/i;
 
 /** The names of an error that stopped before an answer. */
 const STOPPED_NAMES = new Set(["AbortError", "TimeoutError"]);
@@ -88,9 +91,15 @@ const NATIVE_CODE = /\{\s*\[native code\]\s*\}\s*$/;
  */
 function isPlatformError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
+  // The tag works across realms (an iframe, a `vm` context), where
+  // `instanceof` sees another realm's constructors and says no.
+  const tag = Object.prototype.toString.call(error);
+  if (tag === "[object DOMException]") return true;
   if (typeof DOMException !== "undefined" && error instanceof DOMException) return true;
-  if (!(error instanceof Error)) return false;
+  if (tag !== "[object Error]" && !(error instanceof Error)) return false;
   const ctor = (error as { constructor?: unknown }).constructor;
+  // `name === "Error"` keeps a plain Error of ANOTHER realm, whose
+  // constructor is not this realm's `Error` but is native code too.
   if (typeof ctor !== "function" || ctor === Error || (error as Error).name === "Error") return false;
   return NATIVE_CODE.test(Function.prototype.toString.call(ctor));
 }
@@ -118,7 +127,9 @@ const RAW: readonly RegExp[] = [
   /\b(?:internal server error|bad gateway|service unavailable|gateway time-?out)\b/i,
   // A stack line, or a JavaScript error name in front of its message.
   /\n\s*at\s/,
-  /^(?:[A-Z]\w*)?Error:/,
+  // A bare "Error:" stays: "Error: the stage name is empty." is a sentence.
+  // Database text after it is caught by the database rules.
+  /^[A-Z]\w*Error:/,
   // The engine's own phrasing, when the name was lost on the way. Each shape
   // is anchored, so a sentence such as "The name is not defined for this
   // stage." stays.
@@ -127,10 +138,19 @@ const RAW: readonly RegExp[] = [
   /^\s*[{[<]/,
   /^(?:undefined|null|NaN)$/,
   // Database text: "duplicate key value violates unique constraint …".
-  /violates [\w ]*constraint|relation "[^"]+" does not exist|\bSQLSTATE\b|duplicate key value|\b(?:psycopg|asyncpg|sqlalchemy)\b/i,
+  /violates [\w -]*constraint|relation "[^"]+" does not exist|\bSQLSTATE\b|duplicate key value|\b(?:psycopg|asyncpg|sqlalchemy)\b/i,
   // A SQL statement: upper-case SELECT … FROM with a table, then the end,
   // a ";" or a clause. "Select a stage from the list." stays.
   /\bSELECT\s+[\s\S]+?\s+FROM\s+["\w.]+(?:\s*;|\s*$|\s+(?:WHERE|JOIN|LIMIT|ORDER|GROUP)\b)/,
+  // A message that starts as a SQL statement, in any case, and carries a
+  // SQL cue: a bind parameter, a comparison, a bracket, ";", "*", CAST( or a
+  // snake_case name. "Update the stage name, then save." has no cue. A "?"
+  // is no cue, because a sentence ends with one. A bracket is one, so
+  // "Update the stage (Won) first." falls back: a rare false positive.
+  /^\s*(?:select|insert\s+into|update|delete\s+from|with)\b(?=[\s\S]*(?:\$\d|(?<![\w:]):[a-z_]\w*|%s|[=<>]|\(|;|\*|\b[a-z][a-z0-9]*_[a-z0-9_]+\b))/i,
+  // More engine and Node phrasing, at the start.
+  /^(?:Assignment to constant variable|Converting circular structure to JSON|Cannot convert undefined or null to object|Invalid or unexpected token)\b/,
+  /^(?:ENOENT|ECONNREFUSED|ETIMEDOUT|ECONNRESET|EAI_AGAIN|EACCES|EPERM|EPIPE|ENOTFOUND|EHOSTUNREACH|EADDRINUSE)\b/,
   // A file path of the code: "src/lib/api.ts", "node_modules/…", "C:\…".
   /\bnode_modules\b|(?:^|[\s("'])[A-Za-z]:\\|(?:[\w.-]+\/)+[\w.-]+\.(?:tsx?|jsx?|mjs|cjs|py|json|sql|go|rs)\b/,
   // A URL that carries a key, a token or a secret.
@@ -171,6 +191,15 @@ function nameOf(error: unknown): string | null {
  * save the stage. Try again." The caller writes it, so this function trusts it.
  */
 export function failureWords(error: unknown, fallback: string = FAILURE_FALLBACK): string {
+  // It never throws: a getter or a Proxy trap that throws gives the fallback.
+  try {
+    return wordsOf(error, fallback);
+  } catch {
+    return fallback;
+  }
+}
+
+function wordsOf(error: unknown, fallback: string): string {
   const text = messageOf(error)?.trim() ?? "";
   const name = nameOf(error);
   if ((name && NETWORK_NAMES.has(name)) || NETWORK.test(text)) return CONNECTION_DROPPED;

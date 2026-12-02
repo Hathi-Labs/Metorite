@@ -123,7 +123,7 @@ describe("the target size and the type size", () => {
     }
   });
 
-  it.each(Object.keys(STATES))("%s is at least 24 px tall (min-h-6). Only the failed state may grow by a line", (name) => {
+  it.each(Object.keys(STATES))("%s has a floor of 24 px (min-h-6). The failed state may grow with its reason", (name) => {
     const root = draw(STATES[name]).match(/^<span[^>]*class="([^"]*)"/)?.[1] ?? "";
     expect(root.split(/\s+/)).toContain("min-h-6");
   });
@@ -145,6 +145,24 @@ describe("the mark draws no focus ring, and its buttons keep theirs", () => {
       const parts = cls[1].split(/\s+/);
       expect(parts).toContain("cc-control");
       expect(parts).not.toContain("outline-none");
+    }
+  });
+});
+
+describe("a long reason", () => {
+  const long = "Another member changed this stage. Reload the page, then try again. ".repeat(4).trim();
+
+  it("shows at most four lines, and keeps the full words in the title and the live region", () => {
+    const html = draw({ ...STATES.failed, error: long });
+    const region = html.match(/<span role="status"[^>]*>([\s\S]*?)<\/span><\/span>/)?.[1] ?? "";
+    expect(region).toContain(`title="${long}"`);
+    expect(region).toContain('class="line-clamp-4"');
+    expect(region.endsWith(`>${long}`)).toBe(true);
+  });
+
+  it("clamps only the failed state", () => {
+    for (const name of ["saving", "saved", "savedUndo", "fading"]) {
+      expect(draw(STATES[name])).not.toContain("line-clamp");
     }
   });
 });

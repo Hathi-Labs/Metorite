@@ -277,3 +277,124 @@ describe("clean sentences that look a little like raw text stay", () => {
     expect(failureWords(new Error(message))).toBe(message);
   });
 });
+
+describe("Postgres constraint text (round 3)", () => {
+  it.each([
+    'null value in column "name" of relation "crm_deals" violates not-null constraint',
+    'ERROR:  null value in column "name" of relation "crm_deals" violates not-null constraint',
+    'duplicate key value violates unique constraint "crm_stages_pkey"',
+    'insert or update on table "crm_deals" violates foreign key constraint "crm_deals_stage_fkey"',
+    'new row for relation "crm_deals" violates check constraint "crm_deals_amount_check"',
+  ])("%s gives the fallback", (message) => {
+    expect(failureWords(new Error(message))).toBe(FAILURE_FALLBACK);
+  });
+
+  it("a bare Error: prefix stays, because it can start a sentence", () => {
+    expect(failureWords(new Error("Error: the stage name is empty."))).toBe("Error: the stage name is empty.");
+  });
+});
+
+describe("a SQL statement, by its structure and in any case", () => {
+  const STATEMENTS = [
+    "SELECT id FROM crm_deals WHERE org = 1",
+    "DELETE FROM crm_field_defs WHERE organization_id = CAST(:o AS uuid)",
+    "INSERT INTO crm_deals (id, name) VALUES ($1, $2)",
+    "UPDATE crm_deals SET stage = $1 WHERE id = $2",
+  ];
+  it.each([...STATEMENTS, ...STATEMENTS.map((s) => s.toLowerCase())])("%s gives the fallback", (message) => {
+    expect(failureWords(new Error(message))).toBe(FAILURE_FALLBACK);
+  });
+
+  it.each([
+    "Select a stage from the list.",
+    "Move the deal from SELECT stage to the next.",
+    "Update the stage name, then save.",
+    "Delete from the board only the lost deals.",
+    "With a plan, the deal moves faster.",
+    "Select a stage, then press Save?",
+  ])("a sentence stays: %s", (message) => {
+    expect(failureWords(new Error(message))).toBe(message);
+  });
+});
+
+describe("more engine, network and Node text when the name is lost", () => {
+  it.each([
+    "Assignment to constant variable.",
+    "Converting circular structure to JSON",
+    "Cannot convert undefined or null to object",
+    "Invalid or unexpected token",
+    "ECONNREFUSED 127.0.0.1:8000",
+    "ENOENT: no such file or directory, open '/nonexistent/zz'",
+    "ETIMEDOUT",
+  ])("%s gives the fallback", (message) => {
+    expect(failureWords(message)).toBe(FAILURE_FALLBACK);
+    expect(failureWords(new Error(message))).toBe(FAILURE_FALLBACK);
+  });
+
+  it("Network request failed is a lost connection", () => {
+    expect(failureWords(new Error("Network request failed"))).toBe(CONNECTION_DROPPED);
+  });
+
+  it("a word that only starts with E stays", () => {
+    expect(failureWords(new Error("EMAIL is a field you must fill."))).toBe("EMAIL is a field you must fill.");
+  });
+});
+
+describe("the status phrase is case-sensitive", () => {
+  it.each(["The 401 unauthorized rows were hidden.", "We moved 404 not found items."])("a sentence stays: %s", (message) => {
+    expect(failureWords(new Error(message))).toBe(message);
+  });
+
+  it.each(["401 Unauthorized", "The answer was 404 Not Found.", "502 Bad Gateway", "500 Internal Server Error"])(
+    "%s gives the fallback",
+    (message) => {
+      expect(failureWords(new Error(message))).toBe(FAILURE_FALLBACK);
+    },
+  );
+});
+
+describe("an error of another realm", () => {
+  it("an engine error of another realm gives the fallback", async () => {
+    const vm = await import("node:vm");
+    const err = vm.runInNewContext('new TypeError("Invalid URL")');
+    expect(err instanceof Error).toBe(false);
+    expect(failureWords(err)).toBe(FAILURE_FALLBACK);
+  });
+
+  it("a plain Error of another realm keeps its words", async () => {
+    const vm = await import("node:vm");
+    const err = vm.runInNewContext('new Error("The stage is locked.")');
+    expect(failureWords(err)).toBe("The stage is locked.");
+  });
+
+  it("a DOMException-tagged object gives the fallback", () => {
+    const foreign = { name: "QuotaExceededError", message: "The quota is full.", [Symbol.toStringTag]: "DOMException" };
+    expect(failureWords(foreign)).toBe(FAILURE_FALLBACK);
+  });
+});
+
+describe("failureWords never throws", () => {
+  it("a throwing getter gives the fallback", () => {
+    const bad = {
+      get message(): string {
+        throw new Error("boom");
+      },
+    };
+    expect(failureWords(bad)).toBe(FAILURE_FALLBACK);
+  });
+
+  it("a Proxy whose traps throw gives the fallback", () => {
+    const trap = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error("boom");
+        },
+        getPrototypeOf() {
+          throw new Error("boom");
+        },
+      },
+    );
+    expect(failureWords(trap, "Could not save.")).toBe("Could not save.");
+  });
+});
