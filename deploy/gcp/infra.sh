@@ -15,8 +15,9 @@
 #   bash deploy/gcp/infra.sh redeploy REF  point the VM at REF, then reset it
 #   bash deploy/gcp/infra.sh status        read the VM, the rules and the secrets
 #   bash deploy/gcp/infra.sh psc           make the PSC endpoint of the Cloud SQL instance
-#   bash deploy/gcp/infra.sh configure     write the metadata of a VM that exists, attach
-#                                          its static IP. It never starts the VM.
+#   bash deploy/gcp/infra.sh configure [REF]  write the metadata of a VM that exists, attach
+#                                          its static IP. It never starts the VM. On
+#                                          production, REF (default main) is pinned to its SHA.
 #
 # PRODUCTION (AROH-7, task 4257): put AROH_CONF=gcp.prod.conf before each
 # command. It then acts in the project aroh-prod, on aroh-prod-1 (README.md §12).
@@ -142,14 +143,32 @@ sql_private_ip() {
 
 # The instance metadata of the VM. None of it is a secret. The optional keys
 # go in only when the settings name them, so the test stack keeps its defaults.
-vm_metadata() {  # SQL_IP
-  local m="block-project-ssh-keys=TRUE,aroh-repo=$AROH_REPO,aroh-ref=$AROH_REF,aroh-sql-host=$1"
+vm_metadata() {  # SQL_IP [REF]
+  local m="block-project-ssh-keys=TRUE,aroh-repo=$AROH_REPO,aroh-ref=${2:-$AROH_REF},aroh-sql-host=$1"
   m="$m,aroh-project=$AROH_PROJECT,aroh-secret-prefix=$AROH_SECRET_PREFIX"
   [ -z "$AROH_BASE_HOST" ] || m="$m,aroh-base-host=$AROH_BASE_HOST"
   [ -z "$AROH_DEMO_EMAIL" ] || m="$m,aroh-demo-email=$AROH_DEMO_EMAIL"
   [ -z "$AROH_SEED" ] || m="$m,aroh-seed=$AROH_SEED"
   [ -z "$AROH_DEPLOYMENT_LABEL" ] || m="$m,aroh-deployment-label=$AROH_DEPLOYMENT_LABEL"
   printf '%s' "$m"
+}
+
+# pin_ref REF: the commit SHA of REF. Production never follows a branch:
+# startup.sh deploys aroh-ref at EACH boot, with its migrations, so a branch
+# name would put the newest commit on production at any restart, outside the
+# release slot and the backup rule. A SHA stays where it was put.
+pin_ref() {
+  local ref="$1" sha
+  if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then printf '%s' "$ref"; return 0; fi
+  [[ "$ref" =~ ^[A-Za-z0-9._/-]+$ ]] || fail "the ref '$ref' holds a character that is not allowed"
+  sha="$(git ls-remote "$AROH_REPO" "refs/heads/$ref" 2>/dev/null | cut -f1)"
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "the branch '$ref' is not in $AROH_REPO. Give a branch or a full commit SHA."
+  printf '%s' "$sha"
+}
+
+# The ref to write: a pinned SHA for production, the ref as given for test.
+ref_for_conf() {
+  if [ "$conf" = gcp.prod.conf ]; then pin_ref "$1"; else printf '%s' "$1"; fi
 }
 sql_has_public_ip() {
   gcloud sql instances describe "$AROH_SQL_INSTANCE" "${P[@]}" \
@@ -185,7 +204,7 @@ infra() {
     run gcloud compute firewall-rules create "$AROH_FW_DENY_INTERNAL" "${P[@]}" \
       --network="$AROH_NETWORK" --direction=INGRESS --action=DENY --priority=900 \
       --rules=all --source-ranges="$AROH_INTERNAL_DENY_RANGES" --target-tags="$AROH_TAG" \
-      --description="Aroh test stack: no other aroh subnet reaches the test box, the sandbox above all (AROH-2, task 4239)"
+      --description="Aroh: no other aroh subnet reaches $AROH_VM, the sandbox above all (AROH-2 task 4239, AROH-7 task 4257)"
   fi
   if [ "$with_iap_ssh" = 1 ]; then
     say "2b. The firewall rule $AROH_FW_IAP_SSH: TCP 22 from IAP only"
@@ -246,8 +265,9 @@ vm() {
 # configure writes its metadata and its startup script, and attaches the
 # reserved static IP $AROH_STATIC_IP_NAME. It NEVER starts the VM: the first
 # boot deploys, and a person starts it on purpose (README.md §12).
-configure() {
-  local sql_ip pub ip status nat
+configure() {  # [REF]
+  local sql_ip pub ip="" status="" nat ref
+  ref="$(ref_for_conf "${1:-$AROH_REF}")"
   say "The VM $AROH_VM: metadata, startup script and static IP (it is not started)"
   exists gcloud compute instances describe "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
     || fail "$AROH_VM does not exist. configure changes a VM that exists, and makes none."
@@ -256,11 +276,11 @@ configure() {
   [ -n "$sql_ip" ] || fail "$AROH_SQL_INSTANCE has no private address in $AROH_NETWORK yet. Run: AROH_CONF=$conf bash deploy/gcp/infra.sh psc"
   [ "$pub" != "True" ] || fail "$AROH_SQL_INSTANCE has a public IP. The epic forbids it. Stop."
   gcloud compute instances add-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
-    --metadata="$(vm_metadata "$sql_ip")" --metadata-from-file=startup-script="$here/startup.sh" >/dev/null
-  note "metadata written (aroh-sql-host=$sql_ip${AROH_BASE_HOST:+, aroh-base-host=$AROH_BASE_HOST}${AROH_SEED:+, aroh-seed=$AROH_SEED})"
+    --metadata="$(vm_metadata "$sql_ip" "$ref")" --metadata-from-file=startup-script="$here/startup.sh" >/dev/null
+  note "metadata written (aroh-ref=$ref, aroh-sql-host=$sql_ip${AROH_BASE_HOST:+, aroh-base-host=$AROH_BASE_HOST}${AROH_SEED:+, aroh-seed=$AROH_SEED})"
   [ -n "$AROH_STATIC_IP_NAME" ] || { note "no static IP in the settings, so none attached"; return 0; }
   read -r ip status < <(gcloud compute addresses describe "$AROH_STATIC_IP_NAME" --region="$AROH_REGION" "${P[@]}" \
-    --format='value(address,status)' 2>/dev/null || true)
+    --format='value(address,status)' 2>/dev/null || true) || true
   [[ "${ip:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "the static IP $AROH_STATIC_IP_NAME does not exist in $AROH_REGION"
   nat="$(gcloud compute instances describe "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
     --format='value(networkInterfaces[0].accessConfigs[0].natIP)' 2>/dev/null || true)"
@@ -301,7 +321,8 @@ psc() {
     gcloud compute addresses create "$AROH_SQL_PSC_ENDPOINT" --region="$AROH_REGION" "${P[@]}" \
       --subnet="$AROH_SUBNET" --addresses="$AROH_SQL_PSC_ADDRESS" \
       --description="PSC endpoint of $AROH_SQL_INSTANCE (AROH-7, task 4257)"
-    gcloud compute addresses update "$AROH_SQL_PSC_ENDPOINT" --region="$AROH_REGION" "${P[@]}" --update-labels="$AROH_LABELS"
+    gcloud compute addresses update "$AROH_SQL_PSC_ENDPOINT" --region="$AROH_REGION" "${P[@]}" --update-labels="$AROH_LABELS" \
+      || note "!! the address has no app=aroh label. Add it: gcloud compute addresses update $AROH_SQL_PSC_ENDPOINT --region=$AROH_REGION --project=$AROH_PROJECT --update-labels=$AROH_LABELS"
   fi
 
   say "2. The endpoint (forwarding rule) $AROH_SQL_PSC_ENDPOINT to the service attachment"
@@ -311,7 +332,8 @@ psc() {
     gcloud compute forwarding-rules create "$AROH_SQL_PSC_ENDPOINT" --region="$AROH_REGION" "${P[@]}" \
       --network="$AROH_NETWORK" --address="$AROH_SQL_PSC_ENDPOINT" --target-service-attachment="$attach" \
       --description="PSC endpoint of $AROH_SQL_INSTANCE (AROH-7, task 4257)"
-    gcloud compute forwarding-rules update "$AROH_SQL_PSC_ENDPOINT" --region="$AROH_REGION" "${P[@]}" --update-labels="$AROH_LABELS"
+    gcloud compute forwarding-rules update "$AROH_SQL_PSC_ENDPOINT" --region="$AROH_REGION" "${P[@]}" --update-labels="$AROH_LABELS" \
+      || note "!! the endpoint has no app=aroh label. Add it: gcloud compute forwarding-rules update $AROH_SQL_PSC_ENDPOINT --region=$AROH_REGION --project=$AROH_PROJECT --update-labels=$AROH_LABELS"
   fi
   local found
   found="$(sql_private_ip)"
@@ -452,6 +474,7 @@ status() {
 redeploy() {
   local ref="${1:?redeploy needs a git ref, such as a commit SHA}"
   [[ "$ref" =~ ^[A-Za-z0-9._/-]+$ ]] || fail "the ref '$ref' holds a character that is not allowed"
+  ref="$(ref_for_conf "$ref")"
   mode=apply; check
   gcloud compute instances add-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
     --metadata="aroh-ref=$ref" --metadata-from-file=startup-script="$here/startup.sh"
@@ -471,7 +494,7 @@ case "$cmd" in
   dbuser)   mode=apply; check; dbuser ;;
   status)   mode=apply; check; status ;;
   psc)      mode=apply; check; psc ;;
-  configure) mode=apply; check; configure ;;
+  configure) mode=apply; check; configure "${1:-}" ;;
   redeploy) redeploy "${1:-}" ;;
   *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, dbuser, psc, vm, configure, status or redeploy." ;;
 esac

@@ -82,18 +82,22 @@ sslmode="$(md instance/attributes/aroh-sql-sslmode)"
 sslmode="${sslmode:-verify-ca}"
 case "$sslmode" in verify-ca|require) ;; *) fail "aroh-sql-sslmode must be verify-ca or require" ;; esac
 seed="$(seed_mode)"
-demo_email="$(md instance/attributes/aroh-demo-email)"
+demo_email="$(md_key instance/attributes/aroh-demo-email)"
 # The demo seed needs its executive, so `demo` keeps the dev_up.sh default.
 # With `none` (production) there is NO default: EXECUTIVE_EMAILS stays blank
 # until the metadata names a real person, so no stand-in address gets a role.
 if [ "$seed" = demo ]; then demo_email="${demo_email:-dev@fracktal.in}"; fi
 [ -z "$demo_email" ] || [[ "$demo_email" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail "aroh-demo-email is not an address"
 case "$AROH_BRAND" in aroh|metorite) ;; *) fail "AROH_BRAND in gcp.conf must be aroh or metorite" ;; esac
+# Each checked value is read into a plain variable first: a `fail` inside a
+# command substitution of `declare -A var=(...)` does not stop the script.
+sql_ip="$(sql_host)"
+label="$(deployment_label)"
 declare -A var=(
   [APP_URL]="https://app.$base"
   [API_URL]="https://api.$base"
   [OPERATOR_URL]="https://operator.$base"
-  [SQL_HOST]="$(sql_host)"
+  [SQL_HOST]="$sql_ip"
   [SQL_SSLMODE]="$sslmode"
   [SQL_OWNER]="$AROH_SQL_OWNER"
   [SQL_APP_ROLE]="$AROH_SQL_APP_ROLE"
@@ -101,7 +105,7 @@ declare -A var=(
   [CONSOLE_DB]="$AROH_SQL_CONSOLE_DB"
   [DEMO_EMAIL]="$demo_email"
   [BRAND]="$AROH_BRAND"
-  [DEPLOYMENT_LABEL]="$(deployment_label)"
+  [DEPLOYMENT_LABEL]="$label"
 )
 
 # render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.

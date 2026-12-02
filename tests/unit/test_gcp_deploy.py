@@ -742,6 +742,9 @@ def test_prod_seeds_nothing_and_names_no_admin():
 def test_the_deploy_prints_the_probe_line():
     deploy = _read(GCP / "deploy.sh")
     assert "AROH-DEPLOYED sha=" in deploy and "AROH-PROBE sha=" in deploy
+    # The ladder's own org `default` is counted apart (130_org_access_control.sql).
+    assert "slug <> 'default'" in deploy and "default_org=$p_def" in deploy
+    assert "VALUES ('default'," in _read(ROOT / "infra" / "postgres" / "130_org_access_control.sql")
     assert "pg_stat_ssl WHERE pid = pg_backend_pid()" in deploy
     assert 'fail "AROH-PROBE: the database session is not encrypted"' in deploy
 
@@ -812,3 +815,82 @@ def test_prod_vm_finds_only_its_own_psc_address(tmp_path: Path, fr: str, found: 
     else:
         assert r.returncode != 0
         assert "has no private address yet" in r.stderr
+
+
+def test_the_seed_fails_closed_outside_the_test_project():
+    lib = _read(GCP / "lib.sh")
+    body = lib[lib.index("seed_mode() {"):lib.index("deployment_label() {")]
+    assert 'm="$(md_key instance/attributes/aroh-seed)"' in body
+    assert 'project="$(md_key project/project-id)"' in body
+    assert "AROH_DEMO_PROJECT=metorite-513907" in lib
+    assert _gcp_env()["AROH_PROJECT"] == "metorite-513907", "the demo project is the test project"
+    md_key = lib[lib.index("md_key() {"):lib.index("AROH_DEMO_PROJECT=")]
+    # 404 is "not set"; every other answer is retried, then stops the boot.
+    assert "200) cat" in md_key and "404) rm" in md_key and "fail " in md_key
+    render = _read(GCP / "render_env.sh")
+    assert 'demo_email="$(md_key instance/attributes/aroh-demo-email)"' in render
+
+
+def test_render_checks_each_value_before_the_var_table():
+    render = _read(GCP / "render_env.sh")
+    table = render[render.index("\ndeclare -A var=("):render.index(")\n\n# render TEMPLATE")]
+    assert "$(" not in table, "a fail inside $(...) of declare -A does not stop the script"
+    assert 'sql_ip="$(sql_host)"' in render and 'label="$(deployment_label)"' in render
+
+
+def test_the_vm_side_settings_match_in_both_files():
+    """render_env.sh on the VM reads gcp.conf, never gcp.prod.conf."""
+    test, prod = _gcp_env(), _prod_env()
+    for key in ("AROH_BRAND", "AROH_SQL_OWNER", "AROH_SQL_APP_ROLE", "AROH_SQL_TENANT_DB", "AROH_SQL_CONSOLE_DB"):
+        assert test[key] == prod[key], key
+
+
+_GCLOUD_LOG_STUB = r"""#!/bin/bash
+echo "$*" >> "$(dirname "$0")/gcloud.log"
+case "$*" in
+  "config get-value account"*) echo stub@example.com ;;
+  *) exit 0 ;;
+esac
+"""
+
+_GIT_STUB = r"""#!/bin/bash
+[ "$1" = ls-remote ] || exit 2
+case "$3" in refs/heads/main) printf '%s\trefs/heads/main\n' "${FAKE_SHA}" ;; *) exit 0 ;; esac
+"""
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(("conf", "pinned"), [("gcp.prod.conf", True), ("gcp.conf", False)])
+def test_production_redeploy_writes_a_sha_never_a_branch(tmp_path: Path, conf: str, pinned: bool):
+    env = _stub_env(tmp_path)
+    bin_dir = tmp_path / "bin"
+    for name, body in (("gcloud", _GCLOUD_LOG_STUB), ("git", _GIT_STUB)):
+        f = bin_dir / name
+        f.write_text(body, encoding="utf-8")
+        f.chmod(f.stat().st_mode | stat.S_IEXEC)
+    sha = "a" * 40
+    env.update({"AROH_CONF": conf, "FAKE_SHA": sha})
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "redeploy", "main"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    log = (bin_dir / "gcloud.log").read_text(encoding="utf-8")
+    meta = next(ln for ln in log.splitlines() if "add-metadata" in ln)
+    assert (f"aroh-ref={sha}" in meta) is pinned
+    assert ("aroh-ref=main" in meta) is (not pinned)
+    if pinned:
+        assert "--project=aroh-prod" in meta
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_production_refuses_a_branch_that_does_not_exist(tmp_path: Path):
+    env = _stub_env(tmp_path)
+    bin_dir = tmp_path / "bin"
+    for name, body in (("gcloud", _GCLOUD_LOG_STUB), ("git", _GIT_STUB)):
+        f = bin_dir / name
+        f.write_text(body, encoding="utf-8")
+        f.chmod(f.stat().st_mode | stat.S_IEXEC)
+    env.update({"AROH_CONF": "gcp.prod.conf", "FAKE_SHA": "a" * 40})
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "redeploy", "no-such-branch"], capture_output=True,
+                       text=True, encoding="utf-8", env=env, timeout=60)
+    assert r.returncode != 0 and "is not in" in r.stderr
+    assert not (bin_dir / "gcloud.log").exists() or "add-metadata" not in (bin_dir / "gcloud.log").read_text(encoding="utf-8")

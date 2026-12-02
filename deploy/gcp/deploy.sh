@@ -217,16 +217,21 @@ printf '\nAROH-DEPLOYED sha=%s%s\n' "$sha" "$codes"
 
 # AROH-PROBE: the database as the deploy left it, read as acb over the private
 # address. ssl is this session's own TLS state (pg_stat_ssl). organization has
-# no RLS, so its count is every tenant, and 0 proves that no seed ran.
+# no RLS, so the counts see every tenant. The migration ladder itself makes ONE
+# organization, slug `default` (infra/postgres/130_org_access_control.sql), so
+# a new database reads default_org=1. orgs counts every OTHER organization, and
+# with aroh-seed=none, orgs=0 proves that no seed and no person made one yet.
 probe_sql() {
   # shellcheck disable=SC2016  # $1 and $POSTGRES_DB expand in the acb shell
   as_acb bash -c '. "$2"; export_names "$1/.env" "${DB_ENV_NAMES[@]}"; psql -X -tA -q -F " " -v ON_ERROR_STOP=1 -d "$POSTGRES_DB"' sh "$APP" "$GCP_DIR/envfile.sh" <<'SQL' | tr -d '\r' | tail -1
-SELECT (SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()), (SELECT count(*) FROM schema_migrations), (SELECT count(*) FROM organization);
+SELECT (SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()), (SELECT count(*) FROM schema_migrations),
+       (SELECT count(*) FROM organization WHERE slug <> 'default'), (SELECT count(*) FROM organization WHERE slug = 'default');
 SQL
 }
 probe="sql=fail"
-if read -r p_ssl p_mig p_org < <(probe_sql) && [[ "$p_mig" =~ ^[0-9]+$ ]] && [[ "$p_org" =~ ^[0-9]+$ ]]; then
-  probe="sql=ok ssl=$p_ssl migrations=$p_mig orgs=$p_org"
+if read -r p_ssl p_mig p_org p_def < <(probe_sql) && [[ "$p_mig" =~ ^[0-9]+$ ]] && [[ "$p_org" =~ ^[0-9]+$ ]] \
+   && [[ "$p_def" =~ ^[0-9]+$ ]]; then
+  probe="sql=ok ssl=$p_ssl migrations=$p_mig orgs=$p_org default_org=$p_def"
 fi
 printf 'AROH-PROBE sha=%s %s sql_host=%s seed=%s brand=%s base=%s\n' \
   "$sha" "$probe" "$(sql_host)" "$SEED" "$BRAND" "${APP_URL#https://app.}"

@@ -67,20 +67,51 @@ tls_mode() {
   case "${m:-acme}" in acme|internal) printf '%s' "${m:-acme}" ;; *) fail "aroh-tls must be acme or internal" ;; esac
 }
 
+# md_key PATH: like md, but STRICT. HTTP 200 prints the value, HTTP 404 (the
+# key is not set) prints nothing, and any other answer is retried, then stops
+# the boot. md turns every error into "", and for a key that decides between
+# the demo seed and production, an error must never read as "not set".
+md_key() {
+  local out code="" _
+  out="$(mktemp -p "$AROH_RUN")"
+  for _ in 1 2 3 4 5; do
+    code="$(curl -sS -o "$out" -w '%{http_code}' -m 5 -H 'Metadata-Flavor: Google' "$MD/$1" 2>/dev/null || true)"
+    case "$code" in
+      200) cat "$out"; rm -f "$out"; return 0 ;;
+      404) rm -f "$out"; return 0 ;;
+    esac
+    sleep 2
+  done
+  rm -f "$out"
+  fail "the metadata server gave no clear answer for $1 (HTTP ${code:-none}). Stopping, to be safe."
+}
+
+# The project that the demo seed may run in: the test stack only.
+AROH_DEMO_PROJECT=metorite-513907
+
 # The demo seed (deploy.sh step 8). `demo` (the default) seeds the two
 # made-up organizations, as on the test stack. `none` seeds nothing: Aroh
-# production starts empty, and a person makes the first real organization in
-# the operator console (Ishaan, answer 145bd028, task 4257).
+# production gets no demo tenant, and a person makes the first real
+# organization in the operator console (Ishaan, answer 145bd028, task 4257).
+# It fails CLOSED: `demo` runs only in the test project, so a production VM
+# whose key cannot be read stops, and never seeds.
 seed_mode() {
-  local m
-  m="$(md instance/attributes/aroh-seed)"
-  case "${m:-demo}" in demo|none) printf '%s' "${m:-demo}" ;; *) fail "aroh-seed must be demo or none" ;; esac
+  local m project
+  m="$(md_key instance/attributes/aroh-seed)"
+  m="${m:-demo}"
+  case "$m" in demo|none) ;; *) fail "aroh-seed must be demo or none" ;; esac
+  if [ "$m" = demo ]; then
+    project="$(md_key project/project-id)"
+    [ "$project" = "$AROH_DEMO_PROJECT" ] \
+      || fail "the demo seed runs only in $AROH_DEMO_PROJECT, and this VM is in '${project:-none}'. Set aroh-seed=none."
+  fi
+  printf '%s' "$m"
 }
 
 # The deployment label that the operator console offers by default.
 deployment_label() {
   local l
-  l="$(md instance/attributes/aroh-deployment-label)"
+  l="$(md_key instance/attributes/aroh-deployment-label)"
   l="${l:-aroh-test}"
   [[ "$l" =~ ^aroh-[a-z0-9-]+$ ]] || fail "aroh-deployment-label '$l' must start with aroh-"
   printf '%s' "$l"
