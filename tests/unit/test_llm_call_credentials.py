@@ -1145,6 +1145,10 @@ _NOT_A_VERB = frozenset({
     "get_completion_messages", "get_content_from_model_response",
     "update_messages_with_model_file_ids", "convert_file_document_to_url_document",
     "get_mime_type", "calculate_request_duration", "get_audio_file_for_health_check",
+    # Price a response from the local cost map. They send no request. litellm
+    # loads them lazily, so the scan sees them only after another test used them
+    # (task 4376, shard 5 of PR 3350). The other lazy names: task 4830.
+    "completion_cost", "response_cost_calculator",
     # Build or convert a response object, or join stream chunks.
     "convert_to_model_response_object", "convert_model_response_to_streaming",
     "stream_chunk_builder", "stream_chunk_builder_text_completion", "exception_type",

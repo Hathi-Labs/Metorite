@@ -23,12 +23,17 @@ from gateway.routes.workflows.publish import PUBLISH_PERMISSION
 LIVE_ROUTES = {
     "/workflows/{workflow_id}/publish",
     "/workflows/{workflow_id}/versions/{version}/rollback",
-    "/workflows/{workflow_id}/disable",
-    # Re-enable arms the triggers again — same authority as publish, and the
-    # escape hatch out of the R2 auto-disable policy.
-    "/workflows/{workflow_id}/enable",
     # STB-6c: arming one trigger makes it live (owner decision, 2026-11-13).
     "/workflows/{workflow_id}/triggers/{kind}/state",
+}
+
+#: The stop routes. Since STU-J3c-2 they check the right in the body, because
+#: the owner of the workflow may stop it too, with the org on
+#: ``WORKFLOW_STOP_ORGS``. With the org off the flag the body check still asks
+#: for ``workflows:publish`` (``test_workflows_author_gate.py``).
+STOP_ROUTES = {
+    "/workflows/{workflow_id}/disable",
+    "/workflows/{workflow_id}/enable",
 }
 
 #: Authoring routes that must never need the publish verb — a draft fires no
@@ -80,6 +85,22 @@ def test_live_routes_all_require_publish_authority() -> None:
     for path in LIVE_ROUTES:
         assert path in routes, f"{path} is no longer registered"
         assert PUBLISH_PERMISSION in _required_permissions(routes[path]), path
+
+
+def test_stop_routes_check_the_right_in_the_body() -> None:
+    """The stop routes carry the router gate only, and each handler calls the
+    body check. Mutation: drop ``_stop_gate`` from a handler -> red."""
+    import inspect
+
+    from gateway.routes.workflows import publish
+
+    routes = _routes_by_path()
+    for path in STOP_ROUTES:
+        assert path in routes, f"{path} is no longer registered"
+        assert _required_permissions(routes[path]) == {"feature:workflows"}, path
+    for fn in (publish.disable_workflow, publish.enable_workflow):
+        src = inspect.getsource(fn)
+        assert "_stop_gate(user)" in src and "_check_stop_right(user, row)" in src, fn.__name__
 
 
 def test_publish_route_gate_rejects_a_member_without_the_permission() -> None:

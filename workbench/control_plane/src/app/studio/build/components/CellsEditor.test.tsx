@@ -177,9 +177,10 @@ describe("CellsEditor markup", () => {
 
 describe("a page with sections (STU-AF7b)", () => {
   const sections = [{ id: "open", title: "Open", cells: [{ view: "orders" }] }];
-  it("draws one sentence that names sections, and no layout picker", () => {
+  it("draws one sentence that names sections, and no layout picker, on a page that mixes sections", () => {
+    // A page of sections alone opens the sections editor (STU-AF7e, `SectionsEditor.test.tsx`).
+    expect(draw(base([{ id: "home", sections }]))).not.toContain(SECTIONS_NOTE);
     for (const page of [
-      { id: "home", sections },
       { id: "home", sections, layout: "list_detail", regions: { list: ["orders"] } },
       { id: "home", sections, cells: [{ view: "form" }] },
     ]) {

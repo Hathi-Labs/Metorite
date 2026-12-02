@@ -58,6 +58,8 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
@@ -331,12 +333,8 @@ def world():
                 f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"
             )
         )
-        c.execute(
-            text(
-                f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"
-            )
-        )
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(

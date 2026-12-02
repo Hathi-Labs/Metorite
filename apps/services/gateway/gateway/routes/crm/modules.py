@@ -204,29 +204,44 @@ _COLUMNS = (
     "ext_created_at, ext_modified_at"
 )
 
+#: MIR-1b (``crm_connectors.md`` §4.7): no read of this module returns a row
+#: or a field of the Salesforce mirror, also when a Zoho module takes a name
+#: ``SF_<Object>`` after the mirror wrote it. Each statement on
+#: ``crm_module_records`` holds :data:`NOT_SALESFORCE`, and each statement on
+#: ``crm_field_defs`` holds :data:`NOT_SALESFORCE_FIELD`. The literals match
+#: ``crm_sync.salesforce_mirror.EXT_SOURCE``. Fence:
+#: ``tests/unit/test_salesforce_mirror_r8.py``.
+NOT_SALESFORCE = "ext_source IS DISTINCT FROM 'salesforce'"
+NOT_SALESFORCE_FIELD = "source IS DISTINCT FROM 'salesforce'"
+
 _COUNTS_SQL = (
     "SELECT module, count(*) AS n FROM crm_module_records "
-    "WHERE module = ANY(CAST(:modules AS text[])) GROUP BY module"
+    "WHERE module = ANY(CAST(:modules AS text[])) "
+    "AND ext_source IS DISTINCT FROM 'salesforce' GROUP BY module"
 )
 
 #: The modules that hold a record. Row level security keeps it in the tenant.
-_HELD_SQL = "SELECT DISTINCT module FROM crm_module_records"
+_HELD_SQL = (
+    "SELECT DISTINCT module FROM crm_module_records "
+    "WHERE ext_source IS DISTINCT FROM 'salesforce'"
+)
 
 _ONE_SQL = (
     f"SELECT {_COLUMNS} FROM crm_module_records "
-    "WHERE id = CAST(:id AS uuid) AND module = :module"
+    f"WHERE id = CAST(:id AS uuid) AND module = :module AND {NOT_SALESFORCE}"
 )
 
 #: The record exists in this module (CRM-Q23a). Row level security keeps the
 #: read in the tenant.
 _EXISTS_SQL = (
     "SELECT id FROM crm_module_records "
-    "WHERE id = CAST(:id AS uuid) AND module = :module"
+    f"WHERE id = CAST(:id AS uuid) AND module = :module AND {NOT_SALESFORCE}"
 )
 
 _DEFS_SQL = (
     "SELECT key, label, type, options, source, provider_api_name, position, "
-    "visible FROM crm_field_defs WHERE entity = :entity ORDER BY position, key"
+    f"visible FROM crm_field_defs WHERE entity = :entity AND {NOT_SALESFORCE_FIELD} "
+    "ORDER BY position, key"
 )
 
 _GENERIC_TARGETS_SQL = (
@@ -561,7 +576,7 @@ async def list_modules(
 
 
 _KEYS_SQL = (
-    "SELECT key FROM crm_field_defs WHERE entity = :entity "
+    f"SELECT key FROM crm_field_defs WHERE entity = :entity AND {NOT_SALESFORCE_FIELD} "
     "AND NOT coalesce(is_system, false) AND retired_at IS NULL"
 )
 
@@ -676,7 +691,7 @@ async def list_module_records(
         query = list_contract(
             MODULE_RECORDS, q=q, sort=sort, direction=direction,
             page=page, page_size=page_size, owner=resolve_owner(owner, user),
-            extra_where=("module = :module", *extra_where),
+            extra_where=("module = :module", NOT_SALESFORCE, *extra_where),
             extra_params={"module": module, **extra_params},
         )
         total = (await db.execute(
@@ -753,7 +768,7 @@ async def _find_rows(
     query = list_contract(
         MODULE_RECORDS, q=None, sort=sort, direction=direction,
         page=page, page_size=page_size, owner=owner,
-        extra_where=("module = :module", *extra_where),
+        extra_where=("module = :module", NOT_SALESFORCE, *extra_where),
         extra_params={"module": module, **extra_params},
     )
     where, params = query.where, dict(query.params)
@@ -847,7 +862,7 @@ async def find_module_names(user: UserContext, q: str, limit: int) -> list[dict[
                     text(
                         "SELECT id, module, name, ext_modified_at "
                         f"FROM crm_module_records{DETOAST_JOIN} "
-                        f"WHERE module = :module AND {where.sql} "
+                        f"WHERE module = :module AND {NOT_SALESFORCE} AND {where.sql} "
                         "ORDER BY ext_modified_at DESC NULLS LAST, id LIMIT :limit"
                     ),
                     {**where.params, "module": module, "limit": limit},
@@ -967,7 +982,8 @@ class ModuleRecordPatch(BaseModel):
 
 _PATCH_SQL = (
     "UPDATE crm_module_records SET {assignments} "
-    "WHERE id = CAST(:id AS uuid) AND module = :module RETURNING " + _COLUMNS
+    "WHERE id = CAST(:id AS uuid) AND module = :module "
+    "AND ext_source IS DISTINCT FROM 'salesforce' RETURNING " + _COLUMNS
 )
 
 

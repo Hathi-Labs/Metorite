@@ -545,8 +545,9 @@ To stop the watch, run `bash scripts/home_server/orch_watch.sh disable`.
 
 ### 3.11 A lane's life: states, release, next task (LANE-LIFE, task 4589)
 
-**Status: LANE-LIFE-1, LANE-LIFE-2, LANE-LIFE-3 and LANE-LIFE-4 are BUILT.
-LANE-LIFE-5 is PROPOSED.** LANE-LIFE-4 (task 4632) adds the dead-lane recovery
+**Status: LANE-LIFE-1 to LANE-LIFE-4 are BUILT. LANE-LIFE-5 is BUILT (code).**
+Its install on `aroh-dev-1` waits on open decision 8 and on the `deploy` gate.
+LANE-LIFE-5 (task 4633) makes the files machine-neutral (§3.11.8). LANE-LIFE-4 (task 4632) adds the dead-lane recovery
 of §3.11.7, the `dead` event of `orch_watch.py` and the `dead` step of
 `lane-orch.md`. LANE-LIFE-3 (task 4631) adds `queue.sh add`, the take
 of a row, the gated stop of a free session, and `--model` plus
@@ -591,7 +592,7 @@ LANE-LIFE adds no new loop and no new MCP client. It joins pieces that exist.
 | `reaper.py` (CIV-14j, CIV-16) | The merged-worktree test, the stack test, `stop_process`, which checks the pid start time | `lane_release.sh` calls them for the paths of one lane only |
 | `scripts/worktree.sh remove` | Refuses a worktree with uncommitted or untracked work (LD-6) | Each removal goes through it, never with `--force` |
 | `dev_up.sh --down`, `dev_db.sh --down` | Remove a dev stack, or one scratch set | `lane_release.sh` calls them |
-| `answer_watcher.py` (task 4062) | An answer on a run of a box lane goes to `orch-events.log`, and lane-orch resumes the lane | No change. It restarts a lane that LANE-LIFE stopped while it waited on a member |
+| `answer_watcher.py` (task 4062) | An answer on a run of a box lane goes to `orch-events.log`, and lane-orch resumes the lane | No change. It restarts a lane that LANE-LIFE stopped while it waited on a member. Task 4411: a run in `answer_unread` with no activity for 2 hours has no live session. The watcher then appends one `NOTE answer-watcher FOR metorite-78` line to `merge-queue.log`. It keeps the answer ids in `notified-answers.txt` in its state directory, so each answer gives one NOTE. It posts on no run |
 
 IDLE-0 rule 4 says that `idle_work.py` never stops a lane on
 `keeper-lanes.txt`. LANE-LIFE is the keeper's own path for those lanes. So the
@@ -882,6 +883,19 @@ Only the rule-2 retry of step 1 repeats while the lane stays `dead`. Each other 
 Each machine runs the same scripts from `origin/main`, and has its own
 `~/lanes` folder, its own `state.tsv` and its own `queue.tsv`.
 
+The files are machine-neutral (LANE-LIFE-5, task 4633). No lane-life script holds
+a `/home/dev` path or the user `dev`. Paths come from `$HOME`, the git top level,
+`METORITE_REPO` and the existing `METORITE_WT_ROOT`. The default checkout stays
+`~/Metorite`. A machine with no `/proc` skips four steps of
+`lane_release.sh`: the process step, the sets step, the worktree removal and the
+runs release. Only `/proc` shows a live user of a set, a `premerge.sh` in a
+worktree, or a live session. The run says "skipped: no /proc on this machine"
+for each step, in its output and in the `release.log` line. It does the stack
+step only. That step fails safe, because `dev_up.sh` refuses a pid that it cannot
+prove is ours. A machine where
+`/proc` exists and cannot be read still exits 3. The `aroh-dev-1` user is open
+decision 8: the owner names it. Run `getent passwd` there first.
+
 | Machine | User | What runs |
 |---|---|---|
 | `metorite-home` | `dev` | The keeper timer, the classifier, the release, the queue take and the stop |
@@ -993,7 +1007,8 @@ callback address that waits too long expires.
 The per-box token of task 1819 (MCP-G17) replaces this procedure when it
 ships. `docs/box_connect.md` holds the box-token steps. A lane does not load
 `~/.config/metorite/box.env`. The user entry gets its header from the helper
-`~/.local/bin/metorite-box-headers`, so `box.sh start` needs no change. The
+`~/.local/bin/mcp-box-headers`, or the old name `metorite-box-headers`, so
+`box.sh start` needs no change. The
 OWNER STEP about the project entry of `.mcp.json` (`docs/box_connect.md` §4)
 still applies.
 

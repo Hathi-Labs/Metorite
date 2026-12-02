@@ -58,6 +58,7 @@ from acb_skills.loader import (
     load_agent,
     refuse_copilot_specialist,
 )
+from acb_common.brand import branded, product_name
 
 def _is_internal_agent(agent_name: object) -> bool:
     """True for an internal agent (the spawn worker), by name."""
@@ -738,9 +739,9 @@ MEMBER_NAME_LINE = (
     "do not write a signature block."
 )
 MEMBER_NO_NAME_LINE = (
-    "The member has no display name in Metorite. When you write an email for "
+    branded("The member has no display name in Metorite. When you write an email for "
     "the member, end with a plain close and no name. Never write a placeholder "
-    "such as [your name]."
+    "such as [your name].")
 )
 
 
@@ -5410,7 +5411,7 @@ async def _push_reviewed_run(
     :func:`_settle_agent_push`.
     """
     if not agent_dir or not _host_git_ok(agent_dir):
-        return False, "this turn has no workspace that Metorite may push from"
+        return False, branded("this turn has no workspace that Metorite may push from")
     from acb_common import git_credentials as git_auth
 
     if git_auth.pinned_remote(agent_dir) is None:
@@ -5422,12 +5423,12 @@ async def _push_reviewed_run(
         except Exception:
             pass
     if git_auth.pinned_remote(agent_dir) is None:
-        return False, "Metorite has no record of this agent's repository"
+        return False, branded("Metorite has no record of this agent's repository")
     branch = await asyncio.to_thread(git_auth.current_branch, agent_dir)
     if not branch:
         return False, "the workspace is not on a branch"
     if not since_sha:
-        return False, "Metorite could not tell which commits this turn made"
+        return False, branded("Metorite could not tell which commits this turn made")
 
     def _lines(*argv: str) -> list[str] | None:
         return git_auth.git_lines(agent_dir, list(argv))
@@ -5446,14 +5447,14 @@ async def _push_reviewed_run(
         return False, "this turn made no commit"
     fetched = await asyncio.to_thread(git_auth.fetch, agent_dir)
     if not fetched.ok:
-        return False, "Metorite could not read the remote branch"
+        return False, branded("Metorite could not read the remote branch")
     tracking = f"refs/remotes/origin/{branch}"
     has_tip = await asyncio.to_thread(_lines, "rev-parse", "--verify", "-q", tracking)
     outgoing = await asyncio.to_thread(
         _lines, "rev-list", head, *(["^" + tracking] if has_tip else ["--not", "--remotes=origin"]),
     )
     if outgoing is None:
-        return False, "Metorite could not list the commits to push"
+        return False, branded("Metorite could not list the commits to push")
     remote = git_auth.pinned_remote(agent_dir)
     details = {
         "repo": f"{remote.owner}/{remote.repo}" if remote else "",
@@ -5545,8 +5546,8 @@ async def _settle_agent_push(
                 ),
             ))
         return (
-            "Metorite did not push: only an admin of the first-party organization "
-            "or of a platform operator organization may push agent code."
+            branded("Metorite did not push: only an admin of the first-party organization "
+            "or of a platform operator organization may push agent code.")
             + _NO_PUSH_TAIL
         )
     details: dict[str, Any] = {}
@@ -5563,8 +5564,8 @@ async def _settle_agent_push(
         # (native MAF, Copilot, Tier 2, batch, sub-agent): who, which org,
         # which repo and branch, and the SHAs that went out.
         _audit_agent_push(agent_name, run_id, thread_id, details)
-        return f"Metorite pushed this turn's commits: {text}."
-    return f"Metorite did not push: {text}." + _NO_PUSH_TAIL
+        return f"{product_name()} pushed this turn's commits: {text}."
+    return f"{product_name()} did not push: {text}." + _NO_PUSH_TAIL
 
 
 def _audit_agent_push(
@@ -5612,7 +5613,7 @@ def _drop_agent_push(run_id: str, why: str) -> str | None:
     except Exception:
         return None
     _log.warning("executor.agent_push_dropped", run_id=run_id, reason=why)
-    return f"Metorite did not push, because {why}." + _NO_PUSH_TAIL
+    return f"{product_name()} did not push, because {why}." + _NO_PUSH_TAIL
 
 
 def _push_note_events(note: str | None) -> list[dict[str, Any]]:
@@ -5653,10 +5654,10 @@ async def _install_push_guard(agent_dir: str) -> None:
         pre_push = hooks_dir / "pre-push"
         if not pre_push.exists():
             pre_push.write_text(
-                "#!/bin/sh\n"
+                branded("#!/bin/sh\n"
                 "echo 'Direct push blocked: commits are queued for human approval'\n"
                 "echo 'Approve via the Metorite Control Plane inbox. Only a reviewer of agent code may tell the agent to push.'\n"
-                "exit 1\n",
+                "exit 1\n"),
                 encoding="utf-8",
             )
             pre_push.chmod(0o755)
@@ -10382,34 +10383,9 @@ async def run_agent_stream(
                         pass
 
                     try:
-                        if not inspect.iscoroutinefunction(original_fn):
-                            # Sync tools run inline and can't be interrupted by
-                            # wait_for — run them directly.
-                            result = original_fn(*args, **kwargs)
-                        elif tool_name in (
-                            "call_agent",
-                            "ask_questions",
-                            "ask_user",
-                            "request_confirmation",
-                            "emit_generative_ui",  # blocks when hitl:true
-                        ):
-                            # Long-running by design: sub-agent delegation has
-                            # its own watchdog, and the blocking HITL tools
-                            # park on a Future while the HUMAN answers (their
-                            # own budget is HITL_IDLE_TIMEOUT_SECONDS, default
-                            # 3600s). Bounding them by the 5-min per-tool
-                            # timeout cancelled the wait mid-question — the
-                            # question card vanished before the user replied.
-                            result = await original_fn(*args, **kwargs)
-                        else:
-                            # Per-tool timeout: bound async tool execution so a
-                            # hung tool (infinite loop, stuck await, network
-                            # partition) surfaces as an error instead of blocking
-                            # the whole stream until the HTTP-level abort.
-                            result = await asyncio.wait_for(
-                                original_fn(*args, **kwargs),
-                                timeout=_TOOL_EXECUTION_TIMEOUT,
-                            )
+                        result = await _shim_call(
+                            original_fn, tool_name, args, kwargs,
+                        )
                     except (ModuleNotFoundError, ImportError) as _imp_exc:
                         # Missing-dependency self-heal: an agent's requirements
                         # may have failed to install (network, apt-only lib) or a
@@ -12495,17 +12471,65 @@ def _member_words_for_run(parent: Any, event_payload: dict[str, Any]) -> str:
     return member_words(parent or {}, event_payload or {})
 
 
-def _is_hold_beat(event: Any) -> bool:
-    """True for the CRM number check's sign of life (CRM-Q29).
+#: The closed set of hold beats. ``answer_check.held`` is the CRM number
+#: check's sign of life (CRM-Q29). ``user_tool.held`` is the sign of life of
+#: a long ``build_tool`` or ``run_tool`` call (SBX-20a,
+#: ``acb_skills.progress_notice.hold_alive``). Fence:
+#: ``tests/unit/test_long_tool_liveness.py``.
+_HOLD_BEATS: frozenset[str] = frozenset({"answer_check.held", "user_tool.held"})
 
-    It says that the check holds an answer while the model writes it. It
-    resets the idle watchdog of the native loop, and it is not output, so
-    the loop shows nothing for it.
+
+def _is_hold_beat(event: Any) -> bool:
+    """True for a sign of life on the run queue (:data:`_HOLD_BEATS`).
+
+    The CRM number check sends one while it holds an answer (CRM-Q29). A
+    long user-tool call sends one each minute (SBX-20a). A beat resets the
+    idle watchdog of the native loop, and it is not output, so the loop
+    shows nothing for it.
     """
     return (
         isinstance(event, dict)
         and event.get("type") == "CUSTOM"
-        and event.get("name") == "answer_check.held"
+        and event.get("name") in _HOLD_BEATS
+    )
+
+
+#: The tools that the Tier 2 shim never cuts at ``_TOOL_EXECUTION_TIMEOUT``.
+#: Delegation has its own watchdog. The blocking HITL tools park on a Future
+#: while the HUMAN answers (their own budget is HITL_IDLE_TIMEOUT_SECONDS,
+#: default 3600s). Bounding them by the 5-min per-tool timeout cancelled the
+#: wait mid-question, and the question card vanished before the user
+#: replied. ``build_tool`` and ``run_tool`` (SBX-20a) have their own
+#: deadlines: 600 s for a build step and 900 s for a run step
+#: (``agent_sandbox.md`` §5.6). Fence: ``tests/unit/test_long_tool_liveness.py``.
+_SHIM_LONG_TOOLS: frozenset[str] = frozenset({
+    "call_agent",
+    "ask_questions",
+    "ask_user",
+    "request_confirmation",
+    "emit_generative_ui",  # blocks when hitl:true
+    "build_tool",
+    "run_tool",
+})
+
+
+async def _shim_call(original_fn: Any, tool_name: str, args: Any, kwargs: Any) -> Any:
+    """Run one tool call of the Tier 2 shim, with its time bound.
+
+    A sync tool runs inline, because ``wait_for`` cannot stop it. A tool of
+    :data:`_SHIM_LONG_TOOLS` runs with no bound of the shim. Every other
+    async tool is bound by ``_TOOL_EXECUTION_TIMEOUT``, so a hung tool
+    (infinite loop, stuck await, network partition) surfaces as an error
+    instead of blocking the whole stream until the HTTP-level abort.
+    """
+    import inspect
+
+    if not inspect.iscoroutinefunction(original_fn):
+        return original_fn(*args, **kwargs)
+    if tool_name in _SHIM_LONG_TOOLS:
+        return await original_fn(*args, **kwargs)
+    return await asyncio.wait_for(
+        original_fn(*args, **kwargs), timeout=_TOOL_EXECUTION_TIMEOUT,
     )
 
 

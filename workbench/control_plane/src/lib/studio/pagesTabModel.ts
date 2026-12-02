@@ -5,6 +5,7 @@
  * rule, as pure functions, so a test can run them with no DOM. An edit is NEVER written here. Each
  * act calls a function of `frameEdit.ts`, and `applyFrame` sends the result only when it differs.
  */
+import { codePointLength } from "./codePoints";
 import { countCanShow } from "./draftProblems";
 import { colsFloor, put } from "./frameEdit";
 import { LAYOUTS, MAX_NAV_ROWS, MAX_NAV_SECTIONS, PRESET_REGIONS, type LayoutName, type StudioManifest } from "./manifest";
@@ -66,6 +67,9 @@ function partsOf(page: PageModel): string[] {
   }
   if (page.tabs.length > 0) {
     return page.tabs.map((t) => `${t.title}: ${t.cells.map((c) => c.view).join(", ") || "no cell"}`);
+  }
+  if (page.sections.length > 0) {
+    return page.sections.map((x) => `${x.title}: ${x.cells.map((c) => c.view).join(", ")}`);
   }
   return page.cells.map((c) => (c.span > 1 ? `${c.view} (spans ${c.span})` : c.view));
 }
@@ -160,7 +164,21 @@ export const BROKEN_NOTE = "This page has tabs and cells together. Fix it in the
 /** STU-AF7b: the editor has no control for sections, and a preset holds none. */
 export const SECTIONS_NOTE = "This page uses sections, so you cannot change its layout here. Change it in the Code tab.";
 /** The floor of the columns reads no section, so the picker is off on such a page (task 4365). */
-export const SECTIONS_COLS_NOTE = "This page uses sections, so you cannot change its columns here. Change them in the Code tab.";
+export const SECTIONS_COLS_NOTE = "This page uses sections, so change its columns in the Code tab.";
+/** STU-AF7e: the sections editor says why a page of sections takes no preset and no tab. */
+export const SECTIONS_LAYOUT_WHY = "A page with sections takes no preset layout, so it keeps its sections.";
+export const SECTIONS_TABS_WHY = "A page with sections takes no tabs, so add a section instead.";
+
+/**
+ * Why the editor refuses a change of columns, of layout or of tabs on this page, or null. A page of
+ * sections refuses all three: `setPageCols`, `setPageLayout` and `addTab` return the same draft.
+ */
+export function sectionsPageWhy(manifest: unknown, pageId: string, kind: "cols" | "layout" | "tabs"): string | null {
+  const m = isObj(manifest) ? manifest : {};
+  const page = list(m.pages).find((p) => str(p.id) === pageId);
+  if (!page || !hasSections(page)) return null;
+  return kind === "cols" ? SECTIONS_COLS_NOTE : kind === "layout" ? SECTIONS_LAYOUT_WHY : SECTIONS_TABS_WHY;
+}
 export const USE_TABS_HINT = "All current cells go into the first tab. A blank title gets a default name.";
 export const TAB_NAME_HINT = "A blank title gets a default name.";
 
@@ -234,6 +252,8 @@ export interface LayoutView {
   broken: boolean;
   /** The sentence of a broken page, when it is not `BROKEN_NOTE`. */
   brokenWhy?: string;
+  /** True for a page of sections and nothing else. The sections editor draws it (STU-AF7e). */
+  sectioned?: boolean;
 }
 
 const EMPTY_LAYOUT: LayoutView = { flat: true, cols: 2, lists: [], tabCount: 0, tabFull: false, broken: false };
@@ -262,7 +282,8 @@ export function layoutView(
     const hasCells = flatCells.length > 0;
     // Before the preset test: a switch of layout keeps no section, so a page with sections takes none.
     if (hasSections(page)) {
-      return { ...EMPTY_LAYOUT, flat: !hasTabs, cols, broken: true, brokenWhy: SECTIONS_NOTE };
+      const only = !hasTabs && !hasCells && page.layout == null && page.regions == null;
+      return { ...EMPTY_LAYOUT, flat: !hasTabs, cols, broken: true, brokenWhy: SECTIONS_NOTE, ...(only ? { sectioned: true } : {}) };
     }
     const presetName = str(page.layout);
     if ((LAYOUTS as readonly string[]).includes(presetName) && !hasTabs && !hasCells) {
@@ -350,7 +371,7 @@ export const countListNote = (name: string): string =>
 export function headerTextWhy(text: unknown): string | null {
   if (typeof text !== "string" || text.trim() === "") return HEADER_BLANK;
   if (CONTROL.test(text)) return HEADER_CONTROL;
-  if ([...text].length > PAGE_CAPS.headerText) return HEADER_LONG;
+  if (codePointLength(text) > PAGE_CAPS.headerText) return HEADER_LONG;
   return null;
 }
 
@@ -358,7 +379,7 @@ export function headerTextWhy(text: unknown): string | null {
 export function countLabelWhy(label: unknown): string | null {
   if (typeof label !== "string" || label.trim() === "") return null;
   if (CONTROL.test(label)) return HEADER_CONTROL;
-  if ([...label].length > PAGE_CAPS.countLabel) return COUNT_LABEL_LONG;
+  if (codePointLength(label) > PAGE_CAPS.countLabel) return COUNT_LABEL_LONG;
   return null;
 }
 

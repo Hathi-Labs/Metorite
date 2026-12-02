@@ -30,6 +30,15 @@ writes longer, and at most :data:`MAX_MANIFEST_BYTES` bytes. So no manifest
 reaches a statement that the CHECK ``apps_manifest_package`` refuses. Each
 refusal raises one :class:`PackageStoreError` that carries every path.
 
+**A held target (REL-R4a).** A2 refuses a dotted relation target outside the
+closed list of ``ai_studio.md`` §3.1. Before REL-R4a it took each one, so a
+stored app can hold one, and a publish cannot change or drop a stored field.
+So the store gives A2 the targets that the stored app holds
+(``studio_manifest.held_targets``): the stored draft and the live version at
+a save, and the stored draft or the old version itself at a publish and a
+rollback. Only a write of this store puts a draft in place, and each write
+runs A2, so a stored manifest holds such a target only from before REL-R4a.
+
 **The slug.** Since WS-STU A3b-2 only ``apps_org_slug_key`` (org and slug)
 is unique, so a slug that org A holds never blocks a package of org B. The
 slug of a package is ``<manifest id>-<8 hex digits of the new id>``. When the
@@ -179,14 +188,19 @@ import hashlib
 import json
 import math
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from acb_common.app_manifests import crm_objects
 from acb_common.secret_shapes import looks_like_secret
-from acb_common.studio_manifest import ManifestError, manifest_hash, validate_manifest
+from acb_common.studio_manifest import (
+    ManifestError,
+    held_targets,
+    manifest_hash,
+    validate_manifest,
+)
 from sqlalchemy import text
 
 from gateway.package_host.sharing import OTHERS_SEE_THE_INSTALL
@@ -780,16 +794,17 @@ def _manifest_text(doc: dict[str, Any]) -> str:
     return encoded
 
 
-def check_manifest(doc: object) -> str:
+def check_manifest(doc: object, *, held: Collection[tuple[str, str, str]] = ()) -> str:
     """Validate *doc* as a package manifest. Answers its JSON text.
 
     The order: an object, then :func:`validate_manifest` with no catalog
     (structure only), then the checks of the JSON text. Each refusal raises
-    one :class:`PackageStoreError` with every path that A2 names.
+    one :class:`PackageStoreError` with every path that A2 names. *held* is
+    the held targets of the stored app (REL-R4a), as A2 reads them.
     """
     if not isinstance(doc, dict):
         raise _refuse("$", "A manifest is a JSON object.")
-    errors = validate_manifest(doc)
+    errors = validate_manifest(doc, held=held)
     if errors:
         raise PackageStoreError("The manifest is not valid.", errors)
     return _manifest_text(doc)
@@ -1094,7 +1109,10 @@ async def update_manifest(db: Any, member: str, package_id: str,
     The name and the description follow the new manifest. The slug, the
     visibility, the status and the format do not change. Answers None when
     no package of the member has the id: then nothing changes. A manifest
-    that fails :func:`check_manifest` raises before the database.
+    that fails :func:`check_manifest` raises before the database. One check
+    waits for the row (REL-R4a): a dotted target outside the closed list
+    passes only at a field where the stored draft or the live version holds
+    it (:func:`_check_held`).
 
     The manifest ``id`` cannot change, because the slug holds it. A new id
     raises :class:`PackageStoreError` (:data:`ID_FIXED`) and writes nothing.
@@ -1106,13 +1124,18 @@ async def update_manifest(db: Any, member: str, package_id: str,
     """
     m = _member(member)
     pid = _package_id(package_id)
-    encoded = check_manifest(manifest)
+    # Before the database, each check but the held targets (REL-R4a): the
+    # manifest may keep each dotted target that it names, for now.
+    asked = held_targets(manifest) if isinstance(manifest, dict) else frozenset()
+    encoded = check_manifest(manifest, held=asked)
     current = await get_package(db, m, pid, for_update=True)
     if current is None:
         return None
     _expect(current.manifest, expected_hash)
     if current.manifest.get("id") != manifest["id"]:
         raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
+    if asked:
+        await _check_held(db, m, current, manifest, asked)
     row = (await db.execute(text(_UPDATE_SQL), {
         "m": m, "id": pid, "manifest": encoded, "name": manifest["name"],
         "desc": manifest["purpose"]})).first()
@@ -1175,10 +1198,33 @@ def _catalog(catalog: object) -> Mapping[str, str]:
     return catalog
 
 
+async def _check_held(db: Any, m: str, current: Package, manifest: dict[str, Any],
+                      asked: frozenset[tuple[str, str, str]]) -> None:
+    """REL-R4a. Refuse each held target of *manifest* that the stored app does
+    not hold at the same field. The stored app is the stored draft and the
+    live version: a draft can drop a field that the live version still holds,
+    and the next save puts it back. The live version is read only when the
+    draft alone does not hold each target. A refusal raises A2's errors."""
+    stored = held_targets(current.manifest)
+    if asked <= stored:
+        return
+    if current.live_version is not None:
+        live = await get_version(db, m, current.id, current.live_version)
+        if live is not None and live.manifest is not None:
+            stored |= held_targets(live.manifest)
+    if not asked <= stored:
+        check_manifest(manifest, held=stored)  # raises with the path of each new target
+        raise PackageStoreError("The manifest is not valid.")  # pragma: no cover - A2 raised
+
+
 def _check_publishable(doc: dict[str, Any], catalog: Mapping[str, str]) -> str:
-    """The JSON text of *doc* after :func:`check_manifest` and A2's checks WITH the catalog."""
-    encoded = check_manifest(doc)
-    errors = validate_manifest(doc, catalog=catalog)
+    """The JSON text of *doc* after :func:`check_manifest` and A2's checks WITH the catalog.
+
+    *doc* is a stored manifest: the stored draft, or an old version for a
+    rollback. So A2 takes each held target that *doc* holds (REL-R4a)."""
+    held = held_targets(doc)
+    encoded = check_manifest(doc, held=held)
+    errors = validate_manifest(doc, catalog=catalog, held=held)
     if errors:
         raise PackageStoreError("The manifest is not valid.", errors)
     return encoded

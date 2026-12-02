@@ -197,6 +197,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 HOME = Path(os.environ.get("HOME", "~")).expanduser()
+#: The checkout that the lane-life scripts run from. METORITE_REPO names it. The default is ~/Metorite (LANE-LIFE-5).
+CHECKOUT = Path(os.environ.get("METORITE_REPO") or HOME / "Metorite")
 LANES_DIR = Path(os.environ.get("KEEPER_LANES_DIR", HOME / "lanes"))
 IDLE_S = 600
 CAP_S = 1800
@@ -1037,7 +1039,7 @@ def _start(
     stdout: list[str] | None = None,
 ) -> tuple[int, str]:
     """Start a lane fresh. Never raises. ``stdout`` collects the output of claude."""
-    cwd = str(HOME / "Metorite")
+    cwd = str(CHECKOUT)
     where = cwd if Path(cwd).is_dir() else None
     try:
         r = subprocess.run(
@@ -1981,7 +1983,7 @@ def stop_session(
 
 
 def release_script() -> Path:
-    return HOME / "Metorite" / "scripts" / "home_server" / "lane_release.sh"
+    return CHECKOUT / "scripts" / "home_server" / "lane_release.sh"
 
 
 def run_release(lane: str, mode: str, timeout: float = RELEASE_MAX_S) -> int | str | None:
@@ -2015,7 +2017,7 @@ def run_release(lane: str, mode: str, timeout: float = RELEASE_MAX_S) -> int | s
 
 def lane_rules() -> str:
     """``lane-rules.md`` from ``origin/main`` (§3.11.6). Else the checkout copy."""
-    repo = HOME / "Metorite"
+    repo = CHECKOUT
     rel = "scripts/home_server/lanes/lane-rules.md"
     try:
         r = subprocess.run(
@@ -2332,7 +2334,7 @@ DEAD_UNWOKEN_S = 2700
 def lane_mcp_script() -> Path:
     """The Metorite calls of the recovery run from the checkout, as
     ``lane_release.sh`` does. The installed keeper has no ``idle_work.py``."""
-    return HOME / "Metorite" / "scripts" / "home_server" / "lane_mcp.py"
+    return CHECKOUT / "scripts" / "home_server" / "lane_mcp.py"
 
 
 def lane_mcp(args: list[str], stdin: str = "", timeout: float = DEAD_ACT_S) -> tuple[int, str]:
