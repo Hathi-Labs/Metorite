@@ -123,6 +123,29 @@ CARD_CONTEXT_LIMIT = CARD_CLIP
 _TRUNCATED = CUT_MARK
 #: The fixed first line of every card body. The member signs as themselves.
 CARD_NOTE = "This change is recorded as yours, made through the Projects assistant."
+#: STL-7 (``one_assistant_context.md`` §11.5.5): the first line for an org on
+#: ``SEAMLESS_TOOLS_ORGS``. It names no assistant.
+CARD_NOTE_PLAIN = "This change is recorded as yours."
+
+
+def card_note() -> str:
+    """The fixed first line of the card: :data:`CARD_NOTE_PLAIN` when
+    ``SEAMLESS_TOOLS_ORGS`` names the bound tenant, else :data:`CARD_NOTE`
+    with its bytes of today (STL-7).
+
+    It calls ``acb_common.seamless_tools_flag.seamless_tools_on``, THE one
+    reader of the flag, in the package below this skill, and not
+    ``acb_skills``. The tenant is ``current_tenant()``, never request input
+    (R5). No tenant, an org that the list does not name, and a fault each give
+    :data:`CARD_NOTE`. Fence: ``tests/unit/test_projects_agent_writes.py``."""
+    try:
+        from acb_common.db import current_tenant
+        from acb_common.seamless_tools_flag import seamless_tools_on
+
+        on = seamless_tools_on(current_tenant())
+    except Exception:  # the card of today after a fault
+        return CARD_NOTE
+    return CARD_NOTE_PLAIN if on else CARD_NOTE
 
 #: How many rows one batch card may list before it refuses. A card nobody
 #: reads is not consent.
@@ -145,7 +168,8 @@ def _fields_block(
     long text may be cut (``acb_common.card_body``). A body whose short fields do
     not fit raises the refusal, in every chat.
     """
-    note = f"{CARD_NOTE}\n{lead}" if lead else CARD_NOTE
+    first = card_note()
+    note = f"{first}\n{lead}" if lead else first
     return card_body(note, _card_rows(payload, before=before))
 
 
@@ -155,7 +179,7 @@ def _fits_on_card(payload: dict[str, Any]) -> bool:
     A tool whose card IS the list of what it creates refuses instead of
     cutting it (WS-27bm S7d, §13.6 rule 8). A cut card is not consent.
     """
-    return len(_card_lines(payload)) <= CARD_CONTEXT_LIMIT - len(CARD_NOTE) - 1
+    return len(_card_lines(payload)) <= CARD_CONTEXT_LIMIT - len(card_note()) - 1
 
 
 def _card_lines(payload: dict[str, Any], *, before: dict[str, Any] | None = None) -> str:

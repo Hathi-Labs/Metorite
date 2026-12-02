@@ -314,7 +314,11 @@ def test_a_studio_tool_belongs_to_the_studio_builder() -> None:
     assert "studio_approve" in names
     # STU-AF10b-3 (task 3292): the one view tool in studio-views (45 to 46).
     assert "studio_view_manage" in names
-    assert len(names) == 46
+    # PAR-9b (task 4816): the install tool joins studio-approvals (46 to 47).
+    assert "studio_install_package" in names
+    # WS-STU G16a (task 4787): the two code tools in studio-code (47 to 49).
+    assert "studio_files" in names and "studio_file_save" in names
+    assert len(names) == 49
     for name in names:
         assert run.owner_of_tool(name) == pack.STUDIO, name
     assert run.owner_of_tool("read_email") == pack.EA
@@ -336,6 +340,8 @@ def test_the_studio_names_come_from_the_skill_families() -> None:
         | frozenset(SKILL_FAMILIES["studio-approvals"]["tools"])
         # STU-AF10b-3: the dark view pack of the same owner.
         | frozenset(SKILL_FAMILIES["studio-views"]["tools"])
+        # WS-STU G16a: the dark code pack of the same owner.
+        | frozenset(SKILL_FAMILIES["studio-code"]["tools"])
     )
     assert pack.STUDIO not in pack.OWNERS  # no specialist, no config.json
 

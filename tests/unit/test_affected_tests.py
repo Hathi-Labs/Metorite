@@ -1706,3 +1706,41 @@ def test_the_sql_glob_files_of_the_real_tree_are_no_longer_scanners() -> None:
     # CIV-33d moved the CRM route scan into test_crm_mirror_readonly_scan.py.
     for must in ("tests/unit/test_data_engine.py", "tests/unit/test_crm_mirror_readonly_scan.py"):
         assert must in scanners, must
+
+
+# CIV-34 (task 4885). A non-Python change selects the scanners of its file type.
+def test_a_non_python_change_selects_the_scanners_that_read_its_suffix(tmp_path: Path) -> None:
+    root = _gate_repo(tmp_path)
+    _write(root, "workbench/control_plane/e2e/x.spec.ts", "process.env.X\n")
+    _write(root, "scripts/run.sh", "echo\n")
+    _write(root, "docs/note.md", "text\n")
+    _write(root, "tests/unit/test_ts_walk.py", 'for r, d, f in os.walk(W):\n    f.endswith((".ts", ".tsx"))\n')
+    _write(root, "tests/unit/test_ts_glob.py", 'W.rglob("**/*.spec.ts")\n')
+    _write(root, "tests/unit/test_sh_walk.py", 'for r, d, f in os.walk(S):\n    f.endswith(".sh")\n')
+    _write(root, "tests/unit/test_ts_named.py", 'read("src/auth.ts")\n')  # names a file, scans nothing
+    ts = "workbench/control_plane/e2e/x.spec.ts"
+    for out in (sel.gate([ts], root)["files"], sel.select([ts], root)[0]):
+        assert "tests/unit/test_ts_walk.py" in out
+        assert "tests/unit/test_ts_glob.py" in out
+        assert "tests/unit/test_sh_walk.py" not in out
+        assert "tests/unit/test_ts_named.py" not in out
+    sh = sel.gate(["scripts/run.sh"], root)["files"]
+    assert "tests/unit/test_sh_walk.py" in sh
+    assert "tests/unit/test_ts_walk.py" not in sh
+    docs = sel.gate(["docs/note.md"], root)["files"]
+    assert not [f for f in docs if "_walk" in f or "_glob" in f]
+
+
+def test_a_tsx_literal_is_not_a_ts_literal() -> None:
+    assert sel.suffix_scanning_tests(["a/b.ts"], {"t": 'os.walk(W)\nx.endswith(".tsx")\n'}) == set()
+    assert sel.suffix_scanning_tests(["a/b.tsx"], {"t": 'os.walk(W)\nx.endswith(".tsx")\n'}) == {"t"}
+    assert sel.suffix_scanning_tests(["a/b.sql"], {"t": 'D.glob("*.sql")\n'}) == set()
+
+
+def test_the_real_e2e_spec_change_selects_the_env_fence() -> None:
+    """The KIT_FRAME_SHOTS red of main (PR 3409): a spec-only diff skipped it."""
+    spec = "workbench/control_plane/e2e/studio-kit-frame.spec.ts"
+    fence = "tests/unit/test_integrations_env_hardening.py"
+    assert (_ROOT / spec).exists() and (_ROOT / fence).exists()
+    assert fence in sel.gate([spec])["files"]
+    assert fence in sel.select([spec])[0]

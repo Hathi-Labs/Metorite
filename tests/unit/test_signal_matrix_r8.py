@@ -44,7 +44,8 @@ This file adds one epic over the task, for the roll-up. No second fixture set.
 * ``answer`` and ``wake``: §5.13.3 item 1. "The run's member, or the addressee
   of that question" answered. So the admin's prompt is no answer, and no wake.
 * ``bell``: SW-126, "the bell audience comes from the answer set", and FM 6.
-  The answer set of D-EA-14 holds the admin and not the watcher.
+  The bell reads the texts of For me, so it holds neither the watcher nor the
+  admin role (owner answer ``7d33be22``, task 4828). A named admin gets one.
 * analytics "on whom": FM 7. It must agree with the roll-up, so the matrix
   reads the roll-up's key ``person`` on both panels (:func:`_on_whom`).
 
@@ -195,10 +196,10 @@ READER_CELLS = [
     # The bell (agent_runs._comment). Expected: the answer set (SW-126).
     _cell("member", "bell", True),
     _cell("addressee", "bell", True),
-    _cell("viewer", "bell", False, SW126,
-          "the bell goes to task_audience, so a watcher who may not answer gets one"),
-    _cell("admin", "bell", True, SW126,
-          "the answer set holds the admin, and the bell leaves the role out (FM 6)"),
+    # SW-126 (task 4828, owner answer 7d33be22): the bell reads the texts of
+    # For me, so a watcher gets none, and a role holder gets none unless named.
+    _cell("viewer", "bell", False),
+    _cell("admin", "bell", False),
     # Analytics waiting "on whom" (analytics_waiting.questions_sql).
     _cell("member", "analytics_on_whom", False, SW121,
           "analytics waiting names the run's member, not the addressee (FM 7)"),
@@ -228,8 +229,7 @@ ANSWER_CELLS = [
     _cell("member", "wake", True),
     _cell("member", "author", "person"),
 
-    _cell("addressee", "answer", True, SW120,
-          "live_answer_sql counts a prompt by the run's member only (FM 1)"),
+    _cell("addressee", "answer", True),  # SW-120 (task 4819) fixed FM 1.
     _cell("addressee", "state", "answered"),
     _cell("addressee", "needs_agent", "answered"),
     _cell("addressee", "wake", True, SW121,
@@ -254,8 +254,9 @@ ANSWER_CELLS = [
     _cell("server", "state", "working"),
     _cell("server", "needs_agent", None),
     _cell("server", "wake", False),
-    _cell("server", "author", "system", SW123,
-          "the edge marks a server line author person (FM 9)"),
+    # SW-123 (task 4826, PR 3355) fixed FM 9. It merged nine minutes after
+    # this matrix, so the strict xfail turned main red. The cell passes now.
+    _cell("server", "author", "system"),
 ]
 
 

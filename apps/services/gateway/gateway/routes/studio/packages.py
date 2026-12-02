@@ -303,6 +303,27 @@ the Studio IDE opens with its five actions. The answer adds ``record_actions``
 with the ``added`` ids and the ``skipped`` object names (the app is too big).
 The ``based_on`` check reads the stored draft, so the addition never moves it.
 
+**The draft files (G8a, task 4857).** ``GET /packages/{id}/files`` and
+``PUT /packages/{id}/files?based_on=`` read and write the TS and TSX files of
+the draft (``store.get_draft_files`` and ``store.save_draft_files``). Only the
+owner reaches them, and each other caller gets the one 404 body. Each route
+asks ``members_holding_studio`` BEFORE it opens its session, and passes the
+answer to the store as ``studio_held`` (J7a). The store calls the code-right
+gate under the row lock, and the route answers 403 ``code_off`` or
+``code_paused``. A GET answers ``writable: false`` and the code then. A stale
+``based_on`` is 409 ``draft_changed``, and a draft over the limits is 422
+``limit_exceeded``. A save of an empty map clears the files with no gate
+(G8b decision 4). No handler of this file calls the code right itself.
+
+**A publish of the draft files (G8b, task 4858).** ``_publish_draft`` asks
+``members_holding_studio`` BEFORE it opens its session and passes
+``studio_held`` to ``store.publish_version``. The store asks the gate only
+when the draft holds files, so a manifest publish never reads it (J7a,
+acceptance 9). The body takes an optional ``files_based_on``: the
+``draft_files_sha256`` of the read. A stale value is 409 ``draft_changed``.
+A TS draft onto a stored tool is 409 ``sandbox_tool_publish_refused``.
+``routes/studio/files.py`` serves the files of a record (D13b), not these.
+
 **Create.** There is no idempotency key. A second create with the same
 manifest id by the same member answers 409 ``package_exists`` with the id of
 the first. Two creates at the same moment can both pass, and that is
@@ -374,6 +395,7 @@ from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from acb_common import studio_templates as templates
 from acb_common.studio_consent import consent, consent_hash, widens
+from acb_common.studio_limits import ERROR_CODES
 from acb_common.studio_manifest import manifest_hash
 from acb_skills.studio_tools import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
@@ -383,6 +405,7 @@ from gateway.package_host import resolve as host_resolve
 from gateway.package_host import store as host_store
 from gateway.package_host.flags import package_host_allowed
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
+from gateway.routes.projects.core import ACTOR_VIA, capture_actor_via
 from gateway.routes.studio import actions, flags, invoke  # noqa: F401  (tests patch actions)
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
@@ -390,9 +413,10 @@ from gateway.studio import catalog as studio_catalog
 from gateway.studio import objects_store
 from gateway.studio import packages_admin_list as admin_list
 from gateway.studio import packages_store as store
+from gateway.studio.access import members_holding_studio
 
 __all__ = ["ADMIN_RIGHT", "COUNTS_CHANGED", "DELETE_BUDGET_SECONDS", "DRAFT_CHANGED",
-           "MAX_BODY_BYTES", "MAX_DELETE_BODY_BYTES", "MAX_PACKAGES_PER_MEMBER", "MAX_PROBLEMS",
+           "FILES_UNNAMED", "MAX_BODY_BYTES", "MAX_DELETE_BODY_BYTES", "MAX_PACKAGES_PER_MEMBER", "MAX_PROBLEMS",
            "OWNER_ACTIVE", "SANDBOX_TOOL_PUBLISH_REFUSED", "VERSIONS_PAGE", "router"]
 
 _log = get_logger("gateway.studio.packages")
@@ -442,6 +466,10 @@ CATALOG_UNAVAILABLE = "catalog_unavailable"
 STORE_BUSY = "store_busy"
 BODY_TOO_LARGE = "body_too_large"
 DRAFT_CHANGED = "draft_changed"
+#: The ``reason`` of a 409 ``draft_changed`` when a publish of a draft with
+#: files names no ``files_based_on`` (G16a, task 4887). The code stays
+#: ``draft_changed``. A race has no ``reason``.
+FILES_UNNAMED = "files_unnamed"
 #: The 409 of a plain publish of a stored tool (SBX-5b1, ``agent_sandbox.md``
 #: §12.6 decision 12). The store raises ``ToolPublishRefused``.
 SANDBOX_TOOL_PUBLISH_REFUSED = "sandbox_tool_publish_refused"
@@ -465,6 +493,9 @@ TEMPLATE_OFF = ("This app is not open for your organization yet, so it was not p
                 "Ask an admin to turn it on.")
 CATALOG_DOWN = "The action catalog is not available now, so try the publish again later."
 BODY_OVER_CAP = "This body is too large, so send a smaller manifest."
+#: G8a. The 413 of ``PUT .../files``. The code stays ``body_too_large``.
+FILES_BODY_OVER_CAP = ("The files are too large to save in one request, so remove a file or "
+                       "make the files smaller.")
 NOT_JSON = "The body must be a JSON object."
 TOO_DEEP = "The body nests too deep to read. Flatten it."
 BAD_CURSOR = "The cursor before is a version number, so send a whole number from 1."
@@ -596,11 +627,19 @@ def _store_errors() -> Iterator[None]:
                  "message": p.message} for p in exc.problems[:MAX_PROBLEMS]],
         }) from None
     except store.DraftChanged as exc:
-        raise HTTPException(status_code=409, detail={
-            "code": DRAFT_CHANGED, "message": str(exc)}) from None
+        detail = {"code": DRAFT_CHANGED, "message": str(exc)}
+        if isinstance(exc, store.DraftFilesUnnamed):
+            detail["reason"] = FILES_UNNAMED
+        raise HTTPException(status_code=409, detail=detail) from None
     except store.ToolPublishRefused as exc:
         raise HTTPException(status_code=409, detail={
             "code": SANDBOX_TOOL_PUBLISH_REFUSED, "message": str(exc)}) from None
+    except store.CodeRefused as exc:  # G8a: the code-right gate, nothing written
+        raise HTTPException(status_code=403, detail={
+            "code": exc.code, "message": ERROR_CODES[exc.code]}) from None
+    except store.FilesLimitExceeded as exc:  # G8a: the limits of the browser kind
+        raise HTTPException(status_code=422, detail={
+            "code": exc.code, "message": ERROR_CODES[exc.code], "errors": []}) from None
     except objects_store.StoreBusy as exc:
         raise HTTPException(
             status_code=503, detail={"code": STORE_BUSY, "message": str(exc)},
@@ -622,13 +661,14 @@ async def _read_body(request: Request, cap: int = MAX_BODY_BYTES) -> bytes | Non
     return b"".join(chunks)
 
 
-async def _raw_body(request: Request, cap: int = MAX_BODY_BYTES) -> bytes:
+async def _raw_body(request: Request, cap: int = MAX_BODY_BYTES,
+                    message: str = BODY_OVER_CAP) -> bytes:
     """The bytes of the body. No session is open during the read. A body past
-    *cap* is 413, before any read of the database."""
+    *cap* is 413 with *message*, before any read of the database."""
     raw = await _read_body(request, cap)
     if raw is None:
         raise HTTPException(status_code=413, detail={
-            "code": BODY_TOO_LARGE, "message": BODY_OVER_CAP})
+            "code": BODY_TOO_LARGE, "message": message})
     return raw
 
 
@@ -778,6 +818,21 @@ def _package_exists(pid: str) -> HTTPException:
         "Save to it with PUT, or choose a new id."})
 
 
+def _draft_author(user: UserContext) -> store.Author:
+    """The author of a draft revision (G17), from the session and the bound stamp.
+
+    ``capture_actor_via`` of ``routes/projects/core.py`` binds ``X-Actor-Via``
+    for the request, bounded by ``ACTOR_VIA_PATTERN``, and a request of the
+    sandbox door binds its ticket stamp. That is the one copy of the rule. A
+    ``chat:`` stamp (Mira's ``studio_save`` sends ``chat:studio``) gives the
+    Mira author. No stamp, or a malformed one, gives the session member. The
+    store writes the session member as ``on_behalf_of`` in both cases, so the
+    header never picks a member (R5)."""
+    if ACTOR_VIA.get("").startswith("chat:"):
+        return store.MIRA_AUTHOR
+    return store.member_author(user.email)
+
+
 async def _create_checked(user: UserContext, manifest: dict[str, Any], *,
                           resume: bool = False) -> dict[str, Any]:
     """Create a private draft package of the caller from *manifest*. The create
@@ -813,7 +868,9 @@ async def _create_checked(user: UserContext, manifest: dict[str, Any], *,
                     "code": PACKAGE_LIMIT,
                     "message": f"You hold {MAX_PACKAGES_PER_MEMBER} packages, the most "
                     "that one member holds."})
-            package = await store.create_package(db, user.email, manifest)
+            # The author comes from the session and the bound stamp (G17, R5).
+            package = await store.create_package(db, user.email, manifest,
+                                                 author=_draft_author(user))
     await record_app_audit_bound(
         app_id=package.id, user_email=user.email, kind="action",
         detail={"op": "package.create",
@@ -822,7 +879,7 @@ async def _create_checked(user: UserContext, manifest: dict[str, Any], *,
     return {"package": _package_out(package)}
 
 
-@router.post("/packages", status_code=201)
+@router.post("/packages", status_code=201, dependencies=[Depends(capture_actor_via)])
 async def create_package(
     request: Request,
     user: UserContext = Depends(get_current_user),
@@ -855,7 +912,8 @@ async def list_app_templates(user: UserContext = Depends(get_current_user)) -> d
                           if _template_served(t["id"], user.organization_id)]}
 
 
-@router.post("/packages/from-template", status_code=201)
+@router.post("/packages/from-template", status_code=201,
+             dependencies=[Depends(capture_actor_via)])
 async def create_from_template(
     request: Request,
     user: UserContext = Depends(get_current_user),
@@ -955,7 +1013,7 @@ async def get_package(
     return {"package": _package_out(package), "objects": [_object_out(o) for o in objects]}
 
 
-@router.put("/packages/{package_id}/draft")
+@router.put("/packages/{package_id}/draft", dependencies=[Depends(capture_actor_via)])
 async def save_draft(
     package_id: str,
     request: Request,
@@ -978,7 +1036,9 @@ async def save_draft(
     manifest, added, skipped = complete_record_actions(manifest)
     async with _tenant_session() as db:
         with _store_errors():
+            # The author comes from the session and the bound stamp (G17, R5).
             package = await store.update_manifest(db, user.email, pid, manifest,
+                                                  author=_draft_author(user),
                                                   expected_hash=expected)
         if package is None:
             raise _not_found()
@@ -986,10 +1046,82 @@ async def save_draft(
             "record_actions": {"added": [a["id"] for a in added], "skipped": skipped}}
 
 
+async def _studio_held(user: UserContext) -> bool | None:
+    """The answer of ``members_holding_studio`` for the caller (J7a). The
+    caller asks it BEFORE it opens its session, because the resolver opens its
+    own. Fails closed: the resolver never raises, and a missing key is None."""
+    who = str(user.email or "").strip().lower()
+    held = await members_holding_studio([who], str(user.organization_id or ""))
+    return held.get(who)
+
+
+def _draft_files_out(found: store.DraftFiles) -> dict[str, Any]:
+    return {"files": found.files, "draft_files_sha256": found.sha256,
+            "writable": found.writable, "refusal": found.refusal}
+
+
+@router.get("/packages/{package_id}/files")
+async def get_draft_files(
+    package_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The draft files of a package of the caller (G8a): ``files``,
+    ``draft_files_sha256`` (the ``based_on`` of a save), ``writable`` and
+    ``refusal`` (``code_off`` or ``code_paused`` when the gate refuses).
+    Only the owner reads them. Each other caller gets the one 404 body."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            found = await store.get_draft_files(db, user.email, pid, studio_held=held)
+    if found is None:
+        raise _not_found()
+    return _draft_files_out(found)
+
+
+#: G8a. The cap of the body of a file save. The binding limit is the jsonb
+#: text of the files (``store.MAX_FILES_BYTES``). A client may escape each
+#: character that is not ASCII, so the body may be longer than that text.
+MAX_FILES_BODY_BYTES = 4 * store.MAX_FILES_BYTES
+
+
+@router.put("/packages/{package_id}/files")
+async def save_draft_files(
+    package_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+    based_on: str | None = None,
+) -> dict[str, Any]:
+    """Replace the draft files of a package of the caller (G8a). The body is
+    one JSON object of path to text. ``?based_on=`` is the
+    ``draft_files_sha256`` of the read. Leave it out only when the draft has
+    no files. A different hash is 409 ``draft_changed``. The code-right gate
+    runs under the row lock: 403 ``code_off`` or ``code_paused``. A bad path,
+    a file with a key shape or a bad body is 422, and a draft over the limits
+    is 422 ``limit_exceeded``. Each refusal writes nothing. A manifest save
+    (``PUT .../draft``) never touches the files."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    expected = _based_on(based_on, "?based_on")
+    files = _parse_json(await _raw_body(request, MAX_FILES_BODY_BYTES, FILES_BODY_OVER_CAP))
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            found = await store.save_draft_files(db, user.email, pid, files,
+                                                 expected_hash=expected, studio_held=held)
+        if found is None:
+            raise _not_found()
+    return _draft_files_out(found)
+
+
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,
                          origin: str, *, known: dict[str, str] | None = None,
                          first_of: str | None = None,
-                         template_manifest: dict[str, Any] | None = None) -> dict[str, Any]:
+                         template_manifest: dict[str, Any] | None = None,
+                         files_expected: str | None = None) -> dict[str, Any]:
     """Publish the draft of the package *pid* of the caller, project its objects
     and keep the private install, in one transaction. The publish route and the
     template route both call it: there is ONE publish path.
@@ -1004,9 +1136,16 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
     OPM-1: a draft whose manifest id is an Operations listing
     (``templates.OPS_TEMPLATE_IDS``) publishes only for an org on
     ``OPS_APPS_ORGS``. Else the answer is 422 :data:`TEMPLATE_OFF`, before
-    any write. So the publish route is no second door to the listing."""
+    any write. So the publish route is no second door to the listing.
+
+    G8b: the call asks ``members_holding_studio`` (``_studio_held``) BEFORE
+    it opens its session, and the store asks the code-right gate only when
+    the draft holds files. *files_expected* is the ``draft_files_sha256`` of
+    the read. A stale value is 409 ``draft_changed``, and a gate refusal is
+    403 ``code_off`` or ``code_paused``. Each refusal writes nothing."""
     if known is None:
         known = await _catalog()
+    held = await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():
             if first_of is not None:
@@ -1025,7 +1164,9 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                     # A PUT between the two sessions changed the draft.
                     raise _package_exists(pid)
             version = await store.publish_version(db, user.email, pid, notes, catalog=known,
-                                                  expected_hash=expected)
+                                                  expected_hash=expected,
+                                                  files_expected_hash=files_expected,
+                                                  studio_held=held)
             if version is None or version.manifest is None:
                 raise _not_found()
             result = await objects_store.sync_objects(
@@ -1051,7 +1192,10 @@ async def publish(
     """Publish the draft of a package of the caller as the next version, and
     bring the object rows to its manifest, in one transaction. With
     ``based_on`` in the body, the stored draft must still have that hash, or
-    the answer is 409 ``draft_changed`` and nothing is written."""
+    the answer is 409 ``draft_changed`` and nothing is written. G8b: with
+    ``files_based_on``, the draft files must still have that hash, with the
+    same 409. A draft that holds files asks the code-right gate again: 403
+    ``code_off`` or ``code_paused``."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
@@ -1063,8 +1207,10 @@ async def publish(
         raise _unprocessable("The release notes are text.", [
             {"path": "$.notes", "message": "The release notes are text."}])
     expected = _based_on(body.get("based_on"))
+    files_expected = _based_on(body.get("files_based_on"), "$.files_based_on")
     origin = _origin(body.get("origin"))
-    return await _publish_draft(user, pid, notes, expected, origin)
+    return await _publish_draft(user, pid, notes, expected, origin,
+                                files_expected=files_expected)
 
 
 @router.get("/packages/{package_id}/versions")
@@ -1403,8 +1549,8 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
     A paused package is 423 ``package_paused``, the code of the door of J3a,
     even with an approval. A live version that is not ``approved`` makes the
     call ask for the approval (``store.request_org_approval``), and the
-    answer is the 202 body: no install. A rejected live version is 409
-    ``review_conflict``."""
+    answer is the 202 body: no install. A rejected live version, and a live
+    version that holds TS files (G8b decision 5), is 409 ``review_conflict``."""
     if target.paused:
         raise HTTPException(status_code=PAUSED_STATUS, detail={
             "code": PACKAGE_PAUSED, "message": PAUSED_TEXT})
@@ -1973,9 +2119,11 @@ async def request_approval(
 
     ``auto`` moves to ``pending``, with one audit row in the store. A second
     ask of a ``pending`` version writes nothing and answers the same 202. An
-    ``approved`` or a ``rejected`` version is 409 ``review_conflict``. Another
-    member, another org and a version that does not exist get 404. The
-    handler takes no body."""
+    ``approved`` or a ``rejected`` version is 409 ``review_conflict``. G8b
+    decision 5: a version that holds TS files is 409 ``review_conflict`` with
+    ``store.SCREEN_REVIEW_WAITS``, and nothing is written. Another member,
+    another org and a version that does not exist get 404. The handler takes
+    no body."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):

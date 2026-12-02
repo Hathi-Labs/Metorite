@@ -29,6 +29,7 @@ lookup is replaced. No test reaches a network or holds a live credential.
 | MS1 | ``test_each_run_writes_the_sealed_host_as_source_host`` |
 | MS2 | ``test_a_run_against_another_host_stops_and_writes_nothing``, ``test_the_start_over_clears_the_source_and_a_new_run_starts``, ``test_a_copy_with_no_source_host_counts_as_changed``, ``test_a_refresh_to_another_host_during_a_run_writes_nothing_more``, ``test_a_host_change_at_a_describe_writes_no_cursor_and_sends_no_more`` |
 | MS4 | ``test_the_status_counts_each_secret_field`` |
+| MR5 (MIR-4) | ``test_a_token_with_no_org_id_stops_with_its_own_code_and_keeps_the_copy``, ``test_an_unreadable_blob_stops_with_the_reconnect_step_and_keeps_the_copy``, ``test_each_run_writes_the_sealed_org_id_beside_the_host``, ``test_a_run_against_another_org_on_the_same_host_stops``, ``test_a_copy_with_no_org_id_stops_with_the_cause_of_its_host``, ``test_a_refresh_to_another_org_during_a_run_writes_nothing_more``, ``test_a_credential_with_no_org_id_asks_one_new_token`` |
 | Review C | ``test_the_second_layer_stops_the_run_without_the_guarded_refresh`` |
 | Review D | ``test_the_retired_keys_of_a_view_leave_out_salesforce_fields``, ``test_the_field_probe_of_other_modules_leaves_out_salesforce_fields``, ``test_the_stage_options_leave_out_salesforce_fields`` |
 
@@ -47,6 +48,20 @@ MIR-1c (§7.5, SC1 to SC9) adds the schedule, the delete feed and the id walk:
 | SC9 | ``test_a_source_host_change_stops_the_run_before_a_delete`` (MIR-12a, MS2) |
 
 Each MIR-1c test names in its docstring the mutation that turns it red.
+
+MIR-2b (the include list, SD1 to SD8) adds:
+
+| Row | Tests |
+|---|---|
+| SD1 | ``test_either_flag_off_is_404_on_each_route``, ``test_a_member_with_no_manage_is_refused`` (the PUT is in ``_ROUTES``), ``test_the_include_route_writes_the_list_and_the_state_shows_it`` |
+| SD2 | ``test_each_bad_include_is_refused_and_writes_nothing``, ``test_with_no_discovered_list_the_include_route_answers_409`` |
+| SD3 | ``test_the_include_route_writes_the_list_and_the_state_shows_it`` |
+| SD4, SD8 | ``test_a_tick_reads_only_the_included_objects_and_keeps_the_others`` |
+| SD5 | ``test_a_tick_reads_only_the_included_objects_and_keeps_the_others``, ``test_an_object_put_back_needs_two_new_walks_before_a_row_goes`` |
+| SD6 | ``test_the_delete_and_the_start_over_remove_the_list_and_a_setup_change_keeps_it`` |
+| SD7 | ``test_org_b_cannot_change_or_see_the_list_of_org_a``, ``test_a_spoofed_org_in_the_request_reaches_no_list_of_another_org`` |
+
+Each MIR-2b test names in its docstring the mutation that turns it red.
 
 Each security row fails without its code. The mutation that breaks it:
 
@@ -116,6 +131,9 @@ USER_A = "005A00000000001AAA"
 USER_OUT = "005A00000000002AAA"
 T4 = "2026-01-01T13:00:00.000+0000"
 T5 = "2026-01-01T14:00:00.000+0000"
+#: The Salesforce org ids of the token answer (MIR-4, MR5).
+SF_ORG = "00D5g000004AAAA"
+SF_ORG_OTHER = "00D5g000004BBBB"
 
 REAL_CLIENT = httpx.AsyncClient
 
@@ -255,7 +273,8 @@ def _app() -> Any:
     return _APP
 
 
-async def _call(p: Any, user: Any, method: str, path: str, body: Any = None) -> httpx.Response:
+async def _call(p: Any, user: Any, method: str, path: str, body: Any = None,
+                headers: dict[str, str] | None = None) -> httpx.Response:
     """One request through the real routers, as *user*, then each run that it
     started, inside the same engine scope. The tenant comes from the user."""
     from acb_auth import get_current_user
@@ -273,7 +292,7 @@ async def _call(p: Any, user: Any, method: str, path: str, body: Any = None) -> 
         async with tenant_engine_scope(_dsn(p)):
             async with REAL_CLIENT(transport=httpx.ASGITransport(app=app),
                                    base_url="http://gateway.test") as client:
-                res = await client.request(method, path, json=body)
+                res = await client.request(method, path, json=body, headers=headers)
             tasks = [t for t in salesforce_mirror._runs.values() if t is not None]
             if tasks:
                 await asyncio.gather(*tasks)
@@ -283,16 +302,18 @@ async def _call(p: Any, user: Any, method: str, path: str, body: Any = None) -> 
 
 
 async def _connect(p: Any, org: str, *, plain_domain: str | None = None,
-                   origin: str = ORIGIN) -> None:
-    """An API-11 row of *org*, sealed as the connect route seals it. A second
-    call is a reconnect, to *origin*."""
+                   origin: str = ORIGIN, org_id: str = SF_ORG) -> None:
+    """An API-11 row of *org*, sealed as the connect route seals it, with the
+    Salesforce org id of the token answer (MR5). A second call is a
+    reconnect, to *origin* and *org_id*."""
     from acb_common.db import tenant_session
     from gateway.connections import store
     from gateway.connections.api import connect
     from gateway.connections.api.salesforce import SALESFORCE
     from gateway.crm_sources.base import SourceCredential
 
-    meta = connect.client_meta(SALESFORCE, origin, "3MVG9mirrorclient")
+    meta = {**connect.client_meta(SALESFORCE, origin, "3MVG9mirrorclient"),
+            connect.META_SOURCE_ORG_ID: org_id}
     credential = SourceCredential(
         access_token=TOKEN, refresh_token="", provider_meta=meta, client_secret=SECRET,
         expires_at=datetime.now(UTC) + timedelta(days=1))
@@ -558,6 +579,219 @@ async def test_the_start_over_clears_the_source_and_a_new_run_starts(sf, app_eng
     assert _cursor(sf, sf.org_a, "salesforce:run")["source_host"] == OTHER_ORIGIN
 
 
+async def test_each_run_writes_the_sealed_org_id_beside_the_host(sf, app_engine) -> None:
+    """MR5 (MIR-4): the run summary and each object cursor name the sealed
+    Salesforce org id. Mutation: drop ``source_org_id`` from ``_Run.summary``
+    or from the cursor state of ``_read_object`` or ``_skip``."""
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    assert _cursor(sf, sf.org_a, "salesforce:run")["source_org_id"] == SF_ORG
+    cursors = _object_cursors(sf, sf.org_a)
+    assert "salesforce:obj:Hidden__c" in cursors
+    assert {c["source_org_id"] for c in cursors.values()} == {SF_ORG}
+    state = await _call(sf, _admin(sf.org_a), "GET", "/integrations/api/salesforce/mirror")
+    assert SF_ORG not in state.text
+
+
+async def test_a_run_against_another_org_on_the_same_host_stops(sf, app_engine) -> None:
+    """MR5 (MIR-4): a sandbox refresh keeps the host and makes a new org. The
+    next run stops with ``source_changed``, sends no read and writes
+    nothing. Mutation: let ``_source_changed`` compare the host only."""
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    before = _copy_snapshot(sf, sf.org_a)
+    await _connect(sf, sf.org_a, org_id=SF_ORG_OTHER)
+    sf.sf.requests.clear()
+    assert await _run(sf, sf.org_a) == "stopped"
+    last = _cursor(sf, sf.org_a, "salesforce:run")
+    assert last["code"] == "source_changed" and last["source_org_id"] == SF_ORG
+    assert sf.sf.requests == [] and _copy_snapshot(sf, sf.org_a) == before
+
+
+@pytest.mark.parametrize("host", ["same", "other"])
+async def test_a_copy_with_no_org_id_stops_with_the_cause_of_its_host(
+        sf, app_engine, host) -> None:
+    """MR5, round 3: a copy of MIR-1b or MIR-12a names a host and no org id.
+    On the same host the run stops with ``copy_org_unknown``. It does NOT
+    adopt the org id of the credential, because a sandbox refresh keeps the
+    host and makes a new org. On another host it stops with
+    ``source_changed``. Each writes nothing. Mutations: let a missing stored
+    org id pass, or give one code for both hosts."""
+    from gateway.crm_sync import salesforce_mirror
+
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    with sf.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE crm_sync_cursors SET cursor_state = cursor_state - 'source_org_id' "
+            "WHERE organization_id = CAST(:o AS uuid) AND module LIKE 'salesforce:%'"),
+            {"o": sf.org_a})
+    if host == "other":
+        await _connect(sf, sf.org_a, origin=OTHER_ORIGIN)
+        _answer_on_the_other_host(sf.sf)
+    before = _copy_snapshot(sf, sf.org_a)
+    sf.sf.requests.clear()
+    assert await _run(sf, sf.org_a) == "stopped"
+    code = salesforce_mirror.COPY_ORG_UNKNOWN if host == "same" else "source_changed"
+    last = _cursor(sf, sf.org_a, "salesforce:run")
+    assert last["code"] == code
+    assert last.get("source_org_id") is None, "no org id is adopted"
+    assert sf.sf.requests == [] and _copy_snapshot(sf, sf.org_a) == before
+    cursors = _object_cursors(sf, sf.org_a)
+    assert all("source_org_id" not in c for c in cursors.values())
+    state = await _call(sf, _admin(sf.org_a), "GET", "/integrations/api/salesforce/mirror")
+    assert state.json()["run"]["next_step"] == salesforce_mirror.NEXT_STEPS[code]
+
+
+async def test_a_refresh_to_another_org_during_a_run_writes_nothing_more(
+        sf, app_engine, monkeypatch) -> None:
+    """MR5 (MIR-4): a refresh during the run that brings the same host and
+    another org id stops the run in the refresh, before the next request.
+    Mutation: let ``_same_host`` compare the host only, and drop the org
+    from ``_check_source``."""
+    import dataclasses
+
+    from gateway.connections.api import connect
+    from gateway.crm_sync import salesforce_mirror
+
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    real = salesforce_mirror._refresh_for
+
+    def _refresh_for(org: str, row_id: str) -> Any:
+        inner = real(org, row_id)
+        calls = {"n": 0}
+
+        async def _refresh() -> Any:
+            calls["n"] += 1
+            found = await inner()
+            if calls["n"] == 1 or found is None:
+                return found
+            meta = {**found.provider_meta, connect.META_SOURCE_ORG_ID: SF_ORG_OTHER}
+            return dataclasses.replace(found, provider_meta=meta)
+        return _refresh
+
+    monkeypatch.setattr(salesforce_mirror, "_refresh_for", _refresh_for)
+
+    def _expire_at_contact(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path.endswith("/Contact/describe"):
+            return httpx.Response(401, json=[{"errorCode": "INVALID_SESSION_ID", "message": "x"}])
+        return None
+
+    sf.sf.hook = _expire_at_contact
+    assert await _run(sf, sf.org_a) == "stopped"
+    last = _cursor(sf, sf.org_a, "salesforce:run")
+    assert last["code"] == "source_changed" and last["source_org_id"] == SF_ORG
+    assert set(_object_cursors(sf, sf.org_a)) == {"salesforce:obj:Account"}
+    assert sf.sf.requests[-1].url.path.endswith("/Contact/describe"), "no request after the 401"
+
+
+async def test_a_credential_with_no_org_id_asks_one_new_token(sf, app_engine, monkeypatch) -> None:
+    """MR5 (MIR-4): a token from before MIR-4 holds no org id. The run asks
+    for one new token, which seals it, and then reads. Mutation: drop the
+    org id case of ``_needs_refresh``."""
+    import dataclasses
+
+    from gateway.connections import api_egress
+    from gateway.connections.api import connect
+
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    asked: list[str] = []
+
+    def _refresher(_template: Any) -> Any:
+        async def _new(credential: Any) -> Any:
+            asked.append("token")
+            meta = {**credential.provider_meta, connect.META_SOURCE_ORG_ID: SF_ORG}
+            return dataclasses.replace(credential, provider_meta=meta)
+        return _new
+
+    # The blob still holds the org id of the connect helper. Seal one with none.
+    from acb_common.db import tenant_session
+    from gateway.connections import store
+
+    async with tenant_engine_scope(_dsn(sf)), tenant_session(sf.org_a) as db:
+        row = await store.get(db, sf.org_a, "api:salesforce", "integrations")
+        old = await store.load_credential_locked(db, sf.org_a, row.id)
+        meta = {k: v for k, v in old.provider_meta.items() if k != connect.META_SOURCE_ORG_ID}
+        await store.update_tokens(db, sf.org_a, row.id, dataclasses.replace(old, provider_meta=meta))
+    monkeypatch.setattr(api_egress, "refresher", _refresher)
+    assert await _run(sf, sf.org_a) == "ok"
+    assert asked == ["token"]
+    assert _cursor(sf, sf.org_a, "salesforce:run")["source_org_id"] == SF_ORG
+
+
+async def test_a_token_with_no_org_id_stops_with_its_own_code_and_keeps_the_copy(
+        sf, app_engine, monkeypatch) -> None:
+    """MR5, round 2 F2: a token answer with no ``id`` URL names no org. The
+    run stops with ``org_id_unknown``, and its next step says to sync once
+    more and not to delete the copy. Nothing is written. Mutation: let the
+    runner raise ``SourceChanged()`` with the default code."""
+    import dataclasses
+
+    from acb_common.db import tenant_session
+    from gateway.connections import api_egress, store
+    from gateway.connections.api import connect
+    from gateway.crm_sync import salesforce_mirror
+
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    before = _copy_snapshot(sf, sf.org_a)
+
+    def _no_id(credential: Any) -> Any:
+        meta = {k: v for k, v in credential.provider_meta.items()
+                if k != connect.META_SOURCE_ORG_ID}
+        return dataclasses.replace(credential, provider_meta=meta)
+
+    def _refresher(_template: Any) -> Any:
+        async def _new(credential: Any) -> Any:
+            return _no_id(credential)
+        return _new
+
+    async with tenant_engine_scope(_dsn(sf)), tenant_session(sf.org_a) as db:
+        row = await store.get(db, sf.org_a, "api:salesforce", "integrations")
+        old = await store.load_credential_locked(db, sf.org_a, row.id)
+        await store.update_tokens(db, sf.org_a, row.id, _no_id(old))
+    monkeypatch.setattr(api_egress, "refresher", _refresher)
+    sf.sf.requests.clear()
+    assert await _run(sf, sf.org_a) == "stopped"
+    last = _cursor(sf, sf.org_a, "salesforce:run")
+    assert last["code"] == salesforce_mirror.ORG_ID_UNKNOWN
+    assert sf.sf.requests == [] and _copy_snapshot(sf, sf.org_a) == before
+    state = await _call(sf, _admin(sf.org_a), "GET", "/integrations/api/salesforce/mirror")
+    step = state.json()["run"]["next_step"]
+    assert step == salesforce_mirror.NEXT_STEPS[salesforce_mirror.ORG_ID_UNKNOWN]
+    assert "Sync once more" in step and "Do not delete the copy" in step
+
+
+async def test_an_unreadable_blob_stops_with_the_reconnect_step_and_keeps_the_copy(
+        sf, app_engine) -> None:
+    """MR5, round 2 F2: a sealed blob that does not open (a changed master
+    key) stops the run with ``needs_reconnect``. Its next step says to
+    connect again and not to delete the copy. Nothing is written."""
+    from gateway.crm_sync import salesforce_mirror
+
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    before = _copy_snapshot(sf, sf.org_a)
+    with sf.admin_engine.begin() as c:
+        c.execute(text("UPDATE integration_connections SET credentials_encrypted = 'not-a-blob' "
+                       "WHERE organization_id = CAST(:o AS uuid)"), {"o": sf.org_a})
+    sf.sf.requests.clear()
+    assert await _run(sf, sf.org_a) == "stopped"
+    assert _cursor(sf, sf.org_a, "salesforce:run")["code"] == "needs_reconnect"
+    assert sf.sf.requests == [] and _copy_snapshot(sf, sf.org_a) == before
+    state = await _call(sf, _admin(sf.org_a), "GET", "/integrations/api/salesforce/mirror")
+    step = state.json()["run"]["next_step"]
+    assert step == salesforce_mirror.NEXT_STEPS[salesforce_mirror.CREDENTIAL_UNREADABLE]
+    assert "connects Salesforce again" in step and "Do not delete the copy" in step
+
+
 @pytest.mark.parametrize("shape", ["cursors_with_no_host", "records_with_no_cursor"])
 async def test_a_copy_with_no_source_host_counts_as_changed(sf, app_engine, shape) -> None:
     """MS2: a copy of MIR-1b names no host, so a run cannot prove that the
@@ -696,7 +930,7 @@ async def test_the_second_layer_stops_the_run_without_the_guarded_refresh(
     from gateway.crm_sync import salesforce_mirror
 
     _assert_non_priv(app_engine)
-    monkeypatch.setattr(salesforce_mirror, "_same_host", lambda refresh, host: refresh)
+    monkeypatch.setattr(salesforce_mirror, "_same_host", lambda refresh, host, **_k: refresh)
     await _connect(sf, sf.org_a)
     _refresh_to_the_other_host(monkeypatch)
     o = sf.sf
@@ -897,7 +1131,7 @@ async def test_a_cursor_of_another_keyset_reads_the_object_again(sf, app_engine)
     # The cursor names the host of the connection, so MS2 lets the run go on.
     _set_cursor(sf, sf.org_a, "salesforce:obj:Account",
                 {"keyset": "Id", "since": None, "after": "001A00000000000001", "done": True,
-                 "source_host": ORIGIN})
+                 "source_host": ORIGIN, "source_org_id": SF_ORG})
     assert await _run(sf, sf.org_a) == "ok"
     assert _sf_counts(sf, sf.org_a)["SF_Account"] == 3
     state = _cursor(sf, sf.org_a, "salesforce:obj:Account")
@@ -1031,6 +1265,7 @@ _ROUTES = (
     ("POST", "/integrations/api/salesforce/mirror/sync"),
     ("GET", "/integrations/api/salesforce/mirror"),
     ("DELETE", "/integrations/api/salesforce/mirror"),
+    ("PUT", "/integrations/api/salesforce/mirror/include"),
 )
 
 
@@ -1190,7 +1425,10 @@ async def _item_start_over(p: Any, org: str, ids: dict[str, str]) -> Any:
 
 async def _item_settings_counts(p: Any, org: str, ids: dict[str, str]) -> Any:
     res = await _call(p, _admin(org), "GET", "/crm/settings/counts")
-    return res.status_code, res.json()
+    body = dict(res.json())
+    # The copy has its own key, apart from `total` (SB7b checks it).
+    body.pop("salesforce_records", None)
+    return res.status_code, body
 
 
 async def _item_switch_counts(p: Any, org: str, ids: dict[str, str]) -> Any:
@@ -1267,6 +1505,23 @@ def _get_item(path: str) -> Any:
 #: ``modules.mirrored_modules``, and the CRM chat tools that read the generic
 #: store or its fields. Each runs once with no Salesforce row and once with
 #: the copy of a real run, and the two answers must be equal.
+async def test_the_counts_answer_names_the_copy_apart_from_the_total(sf, app_engine) -> None:
+    """SB7b: the dialog reads `salesforce_records`, and `total` leaves it out."""
+    _assert_non_priv(app_engine)
+    _seed_zoho(sf, sf.org_b, mode="mirror", records=True)
+    none = await _call(sf, _admin(sf.org_b), "GET", "/crm/settings/counts")
+    assert none.status_code == 200, none.text
+    assert none.json()["salesforce_records"] == 0
+    _seed_zoho(sf, sf.org_a, mode="mirror", records=True)
+    await _sf_rows(sf, sf.org_a)
+    res = await _call(sf, _admin(sf.org_a), "GET", "/crm/settings/counts")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    expected = _sf_counts(sf, sf.org_a)
+    assert body["salesforce_records"] == sum(expected.values()) > 0
+    assert body["total"] == none.json()["total"] == sum(body["counts"].values())
+
+
 SB7_ITEMS: list[tuple[str, str, bool, Any]] = [
     ("start_over", "mirror", True, _item_start_over),
     ("settings_counts_hub", "mirror", True, _item_settings_counts),
@@ -2154,7 +2409,7 @@ async def test_a_source_host_change_stops_the_run_before_a_delete(
 
     _assert_non_priv(app_engine)
     monkeypatch.setattr(salesforce_mirror, "WALK_EVERY", timedelta(0))
-    monkeypatch.setattr(salesforce_mirror, "_same_host", lambda refresh, host: refresh)
+    monkeypatch.setattr(salesforce_mirror, "_same_host", lambda refresh, host, **_k: refresh)
     await _connect(sf, sf.org_a)
     o = sf.sf
     assert await _run(sf, sf.org_a) == "ok"
@@ -2193,3 +2448,306 @@ async def test_a_source_host_change_stops_the_run_before_a_delete(
     keys = ("del_since", "del_after") if where == "feed" else ("walk_prev", "walk_done_at")
     assert {k: after.get(k) for k in keys} == {k: before.get(k) for k in keys}
     assert after["source_host"] == ORIGIN
+
+
+# ── MIR-2b: the include list (SD1 to SD8) ───────────────────────────────────
+
+INCLUDE = "/integrations/api/salesforce/mirror/include"
+STATE = "/integrations/api/salesforce/mirror"
+#: The object names that the double gives to the discovery. ``LoginHistory``
+#: is denied, so it is a skip and not a discovered name.
+DISCOVERED = ["Account", "Contact", "Hidden__c", "User"]
+
+
+def _contact_id(i: int) -> str:
+    return f"003A{i:014d}"
+
+
+def _field_counts(p: Any, org: str) -> dict[str, int]:
+    return {r.entity: int(r.n) for r in _q(
+        p, "SELECT entity, count(*) AS n FROM crm_field_defs WHERE organization_id = "
+           "CAST(:o AS uuid) AND source = 'salesforce' GROUP BY entity", o=org)}
+
+
+async def test_the_include_route_writes_the_list_and_the_state_shows_it(sf, app_engine) -> None:
+    """SD1, SD2 and SD3: the route writes the sorted names with no duplicate,
+    writes one audit line, and makes no Salesforce call. The state shows
+    ``include``, ``discovered`` and ``included`` on each object. An empty
+    list removes the key.
+
+    Red when ``_read_objects`` keeps no ``discovered`` list (the PUT then
+    answers 409), when ``clean_include`` keeps a duplicate or the order of
+    the body, when the route drops its ``_audit``, or when ``state`` drops
+    ``include``, ``discovered`` or ``included``."""
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    assert _cursor(sf, sf.org_a, "salesforce:run")["discovered"] == DISCOVERED
+    body = (await _call(sf, _admin(sf.org_a), "GET", STATE)).json()
+    assert body["include"] == [] and body["discovered"] == DISCOVERED
+    assert all(o["included"] for o in body["objects"])
+
+    sf.sf.requests.clear()
+    sf.sf.lookups.clear()
+    sf.audits.clear()
+    res = await _call(sf, _admin(sf.org_a), "PUT", INCLUDE,
+                      {"objects": ["User", "Account", "Account"]})
+    assert res.status_code == 200, res.text
+    assert res.json() == {"include": ["Account", "User"], "restored": []}
+    assert sf.sf.requests == [] and sf.sf.lookups == []
+    assert _cursor(sf, sf.org_a, "salesforce:include") == {"objects": ["Account", "User"]}
+    assert [a.action for a in sf.audits] == ["integration.salesforce_mirror.include"]
+    assert sf.audits[0].payload["objects"] == 2
+    body = (await _call(sf, _admin(sf.org_a), "GET", STATE)).json()
+    assert body["include"] == ["Account", "User"]
+    assert {o["name"]: o["included"] for o in body["objects"]} == {
+        "Account": True, "Contact": False, "Hidden__c": False, "User": True}
+
+    cleared = await _call(sf, _admin(sf.org_a), "PUT", INCLUDE, {"objects": []})
+    assert cleared.status_code == 200 and cleared.json()["include"] == []
+    assert _cursor(sf, sf.org_a, "salesforce:include") is None
+    body = (await _call(sf, _admin(sf.org_a), "GET", STATE)).json()
+    assert body["include"] == [] and all(o["included"] for o in body["objects"])
+    assert sf.sf.requests == []
+
+
+_BAD_INCLUDES: list[tuple[Any, int, str]] = [
+    ({"objects": ["Account;DROP"]}, 422, "bad_name"),
+    ({"objects": ["1Account"]}, 422, "bad_name"),
+    ({"objects": ["A" * 81]}, 422, "bad_name"),
+    ({"objects": [5]}, 422, "bad_name"),
+    ({"objects": "Account"}, 422, "bad_name"),
+    ({"objects": [f"Obj{i}" for i in range(501)]}, 422, "too_many"),
+    ({"objects": ["Account"], "org": "x"}, 422, "bad_body"),
+    (["Account"], 422, "bad_body"),
+    ({"objects": ["Opportunity"]}, 422, "unknown_object"),
+]
+
+
+@pytest.mark.parametrize(("body", "status", "code"), _BAD_INCLUDES)
+async def test_each_bad_include_is_refused_and_writes_nothing(
+        sf, app_engine, body, status, code) -> None:
+    """SD2: a name off ``objects.NAME``, more than 500 names, a bad body or a
+    name that the last discovery did not return is refused. Nothing is
+    written and no audit line goes.
+
+    Red when ``clean_include`` drops its ``fullmatch`` or its cap, when
+    ``set_include`` drops the ``unknown_object`` check, or when the route
+    reads a key other than ``objects``."""
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    sf.audits.clear()
+    sf.sf.requests.clear()
+    res = await _call(sf, _admin(sf.org_a), "PUT", INCLUDE, body)
+    assert res.status_code == status, res.text
+    assert res.json()["detail"] == code
+    assert _cursor(sf, sf.org_a, "salesforce:include") is None
+    assert sf.audits == [] and sf.sf.requests == []
+
+
+async def test_with_no_discovered_list_the_include_route_answers_409(sf, app_engine) -> None:
+    """SD2: before the first discovery no name can be checked, so a list
+    answers 409 ``run_first``. An empty list still clears.
+
+    Red when ``set_include`` drops the ``RunFirst`` check (the list is then
+    written unchecked)."""
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    res = await _call(sf, _admin(sf.org_a), "PUT", INCLUDE, {"objects": ["Account"]})
+    assert res.status_code == 409 and res.json()["detail"] == "run_first"
+    assert _cursor(sf, sf.org_a, "salesforce:include") is None
+    cleared = await _call(sf, _admin(sf.org_a), "PUT", INCLUDE, {"objects": []})
+    assert cleared.status_code == 200, cleared.text
+    assert sf.sf.requests == []
+
+
+async def test_a_tick_reads_only_the_included_objects_and_keeps_the_others(
+        sf, app_engine, monkeypatch) -> None:
+    """SD4, SD5 and SD8: a scheduled run reads only the included objects
+    that discovery returned. An object left out keeps its rows, its fields
+    and its cursor, and its delete feed and its id walk do not run. An
+    included name that discovery did not return is skipped with
+    ``not_discovered``.
+
+    Red when ``execute`` does not read ``salesforce:include`` (User is then
+    described, its delete feed removes the soft-deleted row, and its cursor
+    moves), or when ``_read_objects`` drops the ``not_discovered`` skip."""
+    from gateway.crm_sync import salesforce_mirror
+
+    _assert_non_priv(app_engine)
+    monkeypatch.setattr(salesforce_mirror, "WALK_EVERY", timedelta(0))
+    _flag(monkeypatch, sf.org_a)
+    await _connect(sf, sf.org_a)
+    assert len(await _tick(sf)) == 1
+    res = await _call(sf, _admin(sf.org_a), "PUT", INCLUDE, {"objects": ["Account", "Contact"]})
+    assert res.status_code == 200, res.text
+    # Contact leaves the Salesforce org, and a User row goes to the bin.
+    del sf.sf.objects["Contact"]
+    sf.sf.delete(USER_OUT)
+    sf.sf.objects["Account"].rows[0]["Name"] = "Account 0 renamed"
+    sf.sf.objects["Account"].rows[0]["SystemModstamp"] = T5
+    user_before = _cursor(sf, sf.org_a, "salesforce:obj:User")
+    contact_before = _cursor(sf, sf.org_a, "salesforce:obj:Contact")
+    fields_before = _field_counts(sf, sf.org_a)
+    sf.sf.requests.clear()
+    _age_run(sf, sf.org_a)
+    assert len(await _tick(sf)) == 1
+
+    paths = sf.sf.paths()
+    assert not [p for p in paths if "/sobjects/User/" in p or "/sobjects/Hidden__c/" in p]
+    queries = sf.sf.queries()
+    assert not [q for q in queries if "FROM User" in q and (
+        "IsDeleted = true" in q or "COUNT()" in q or q.startswith("SELECT Id FROM"))]
+    assert not [q for q in queries if "FROM Contact" in q]
+    assert _rows(sf, sf.org_a)[_account_id(0)].name == "Account 0 renamed"
+    assert _sf_counts(sf, sf.org_a) == {"SF_Account": 3, "SF_Contact": 2, "SF_User": 2}
+    assert _field_counts(sf, sf.org_a) == fields_before
+    assert _cursor(sf, sf.org_a, "salesforce:obj:User") == user_before
+    assert _cursor(sf, sf.org_a, "salesforce:obj:Contact") == contact_before
+    last = _cursor(sf, sf.org_a, "salesforce:run")
+    assert last["status"] == "ok" and last["skipped"]["Contact"] == "not_discovered"
+    assert last["discovered"] == ["Account", "Hidden__c", "User"]
+
+
+async def test_an_object_put_back_needs_two_new_walks_before_a_row_goes(
+        sf, app_engine, monkeypatch) -> None:
+    """SD5: when an admin puts an object back, its walk keys go, so a row
+    that a walk before the time out missed stays after the first new walk,
+    and goes after the second.
+
+    Red when ``set_include`` does not clear ``walk_prev`` of a restored
+    object (the first walk after the put back then deletes the row), or
+    when an object out of the list still runs its id walk."""
+    from gateway.crm_sync import salesforce_mirror
+
+    _assert_non_priv(app_engine)
+    monkeypatch.setattr(salesforce_mirror, "WALK_EVERY", timedelta(0))
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    gone = _contact_id(1)
+    sf.sf.purge(gone)
+    assert await _run(sf, sf.org_a) == "ok"
+    assert gone in _rows(sf, sf.org_a, "SF_Contact"), "one walk missed it"
+
+    res = await _call(sf, _admin(sf.org_a), "PUT", INCLUDE, {"objects": ["Account"]})
+    assert res.status_code == 200 and res.json()["restored"] == []
+    out = _cursor(sf, sf.org_a, "salesforce:obj:Contact")
+    assert out["walk_prev"]
+    assert await _run(sf, sf.org_a) == "ok"
+    assert gone in _rows(sf, sf.org_a, "SF_Contact"), "a left-out object ran its walk"
+    assert _cursor(sf, sf.org_a, "salesforce:obj:Contact") == out
+
+    res = await _call(sf, _admin(sf.org_a), "PUT", INCLUDE, {"objects": ["Account", "Contact"]})
+    assert res.status_code == 200 and res.json()["restored"] == ["Contact"]
+    back = _cursor(sf, sf.org_a, "salesforce:obj:Contact")
+    assert not set(salesforce_mirror.WALK_KEYS) & set(back)
+    assert {k: back.get(k) for k in ("since", "after", "done", "source_host")} == {
+        k: out.get(k) for k in ("since", "after", "done", "source_host")}
+    assert await _run(sf, sf.org_a) == "ok"
+    assert gone in _rows(sf, sf.org_a, "SF_Contact"), "one new walk missed it"
+    assert await _run(sf, sf.org_a) == "ok"
+    assert set(_rows(sf, sf.org_a, "SF_Contact")) == {_contact_id(0)}
+
+
+async def test_the_delete_and_the_start_over_remove_the_list_and_a_setup_change_keeps_it(
+        sf, app_engine) -> None:
+    """SD6: the delete of the copy and the CRM start over each remove
+    ``salesforce:include``. A setup change keeps it.
+
+    Red when ``_DELETE_CURSORS_SQL`` or ``RESET_KEEP_ROWS`` keeps the key,
+    or when ``_reset_setup`` deletes a ``salesforce:`` key."""
+    _assert_non_priv(app_engine)
+    admin = _admin(sf.org_a)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    assert (await _call(sf, admin, "PUT", INCLUDE, {"objects": ["Account"]})).status_code == 200
+    deleted = await _call(sf, admin, "DELETE", STATE)
+    assert deleted.status_code == 200, deleted.text
+    assert _cursor(sf, sf.org_a, "salesforce:include") is None
+
+    _seed_zoho(sf, sf.org_a, mode="native", records=False)
+    assert await _run(sf, sf.org_a) == "ok"
+    assert (await _call(sf, admin, "PUT", INCLUDE, {"objects": ["Account"]})).status_code == 200
+    changed = await _call(sf, admin, "PATCH", "/crm/settings", {"mode": None})
+    assert changed.status_code == 200, changed.text
+    assert _cursor(sf, sf.org_a, "salesforce:include") == {"objects": ["Account"]}
+
+    reset = await _call(sf, admin, "POST", "/crm/reset", {"confirm": "DELETE", "then": "none"})
+    assert reset.status_code == 200, reset.text
+    assert _cursor(sf, sf.org_a, "salesforce:include") is None
+
+
+async def test_org_b_cannot_change_or_see_the_list_of_org_a(sf, app_engine) -> None:
+    """SD7: the list is a row of the org of the session, under FORCE ROW
+    LEVEL SECURITY. A PUT of org B leaves the list of org A, and the state
+    of org B never shows it.
+
+    Red when ``set_include`` takes the org from the request, or when a
+    statement of the include list drops ``organization_id`` and runs with
+    the RLS off."""
+    from acb_common.db import tenant_session
+
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    a, b = _admin(sf.org_a), _admin(sf.org_b)
+    assert (await _call(sf, a, "PUT", INCLUDE, {"objects": ["Account"]})).status_code == 200
+    # Org B has no discovery of its own, so a list answers 409.
+    refused = await _call(sf, b, "PUT", INCLUDE, {"objects": ["Account"]})
+    assert refused.status_code == 409 and refused.json()["detail"] == "run_first"
+    assert (await _call(sf, b, "PUT", INCLUDE, {"objects": []})).status_code == 200
+    assert _cursor(sf, sf.org_a, "salesforce:include") == {"objects": ["Account"]}
+    seen = (await _call(sf, b, "GET", STATE)).json()
+    assert seen["include"] == [] and seen["discovered"] is None and seen["objects"] == []
+
+    await _connect(sf, sf.org_b)
+    assert await _run(sf, sf.org_b) == "ok"
+    assert (await _call(sf, b, "PUT", INCLUDE, {"objects": ["Contact"]})).status_code == 200
+    assert _cursor(sf, sf.org_a, "salesforce:include") == {"objects": ["Account"]}
+    assert (await _call(sf, a, "GET", STATE)).json()["include"] == ["Account"]
+    assert (await _call(sf, b, "GET", STATE)).json()["include"] == ["Contact"]
+    async with tenant_engine_scope(_dsn(sf)), tenant_session(sf.org_b) as db:
+        rows = (await db.execute(text(
+            "SELECT cursor_state FROM crm_sync_cursors WHERE module = 'salesforce:include'"
+        ))).fetchall()
+    assert [r.cursor_state for r in rows] == [{"objects": ["Contact"]}]
+
+
+async def test_a_spoofed_org_in_the_request_reaches_no_list_of_another_org(
+        sf, app_engine) -> None:
+    """SD7 and R5: the include route and the state take the org from the
+    session only. Org B sends the org of org A in the query, in a header and
+    in the body. The list of org A does not change, and org B never sees it.
+
+    Red when the route takes the org from the request, for example
+    ``org = request.query_params.get("org") or _organization(user)``, or
+    from a header, or reads a body key other than ``objects``."""
+    _assert_non_priv(app_engine)
+    for org in (sf.org_a, sf.org_b):
+        await _connect(sf, org)
+        assert await _run(sf, org) == "ok"
+    a, b = _admin(sf.org_a), _admin(sf.org_b)
+    assert (await _call(sf, a, "PUT", INCLUDE, {"objects": ["Account"]})).status_code == 200
+
+    res = await _call(sf, b, "PUT", f"{INCLUDE}?org={sf.org_a}", {"objects": ["Contact"]})
+    assert res.status_code == 200, res.text
+    assert _cursor(sf, sf.org_a, "salesforce:include") == {"objects": ["Account"]}
+    assert _cursor(sf, sf.org_b, "salesforce:include") == {"objects": ["Contact"]}
+
+    res = await _call(sf, b, "PUT", INCLUDE, {"objects": ["User"]},
+                      headers={"X-Organization-Id": sf.org_a})
+    assert res.status_code == 200, res.text
+    assert _cursor(sf, sf.org_a, "salesforce:include") == {"objects": ["Account"]}
+    assert _cursor(sf, sf.org_b, "salesforce:include") == {"objects": ["User"]}
+
+    # The body parser refuses any key but ``objects``.
+    res = await _call(sf, b, "PUT", INCLUDE,
+                      {"objects": ["Contact"], "organization_id": sf.org_a})
+    assert res.status_code == 422 and res.json()["detail"] == "bad_body"
+    assert _cursor(sf, sf.org_a, "salesforce:include") == {"objects": ["Account"]}
+    assert _cursor(sf, sf.org_b, "salesforce:include") == {"objects": ["User"]}
+
+    seen = await _call(sf, b, "GET", f"{STATE}?org={sf.org_a}",
+                       headers={"X-Organization-Id": sf.org_a})
+    assert seen.status_code == 200 and seen.json()["include"] == ["User"]

@@ -842,6 +842,7 @@ async def test_a_second_build_in_the_thread_gets_busy(
     monkeypatch.setattr(s, "maf_coding_scope", "tools:*")
     monkeypatch.setattr(s, "sandbox_egress_enabled", True)
     monkeypatch.setattr(s, "sandbox_egress_door_upstream", "10.0.0.5:8080")
+    monkeypatch.setattr(s, "acb_env", "dev")  # SBX-15b1 D6: a local tools start is dev only
     broker = sb.SandboxBroker(docker=FakeDocker())  # type: ignore[arg-type]
     monkeypatch.setattr(ute, "_broker", lambda: broker)
 
@@ -1954,6 +1955,7 @@ def real_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coding_sandbox_i
     monkeypatch.setattr(sb, "_process_ids", real_ids)
     monkeypatch.setattr(s, "sandbox_image", coding_sandbox_image)
     monkeypatch.setattr(s, "maf_coding_scope", "tools:*")
+    monkeypatch.setattr(s, "acb_env", "dev")  # SBX-15b1 D6: a local tools start is dev only
     monkeypatch.setattr(s, "sandbox_egress_enabled", True)
     monkeypatch.setattr(s, "sandbox_egress_allow_hosts", STUB_HOST)
     monkeypatch.setattr(ute, "INSTALL_HOSTS", (STUB_HOST,))
@@ -3682,7 +3684,7 @@ def test_member_refusal_names_no_run_bound(monkeypatch: pytest.MonkeyPatch) -> N
 #
 # Task 4295, ``agent_sandbox.md`` §12.6 decisions 4, 5, 6, 14, 15 and 17.
 # The fake half runs ``run_tool`` on the fake broker of ``engine`` and the
-# fakes of ``chat``, with a fake ``packages_store.live_tool_files`` that
+# fakes of ``chat``, with a fake ``packages_store.runnable_tool_files`` that
 # keeps the owner and org filter of the SQL. The R8 half of that SQL is
 # ``test_app_versions_files_r8.py::test_the_run_reads_only_the_live_files_of_the_member``.
 # The docker half of done-when 12 and 14 runs ``run_tool`` on a real broker,
@@ -3695,7 +3697,7 @@ OTHER_ORG = "bbbbbbbb-0000-4000-8000-0000000005b4"
 
 def _store_fake(monkeypatch: pytest.MonkeyPatch, w: Any, files: dict[str, str] | None = None,
                 **over: Any) -> None:
-    """A fake ``live_tool_files`` with the filter of its SQL: a session of
+    """A fake ``runnable_tool_files`` with the filter of its SQL: a session of
     another org, or another member, reads no row (R5). ``w.stored`` is the
     row, ``w.owner`` and ``w.store_org`` the filter, and ``w.store_reads``
     each read as (org of the session, member, package id)."""
@@ -3706,17 +3708,17 @@ def _store_fake(monkeypatch: pytest.MonkeyPatch, w: Any, files: dict[str, str] |
                               "version": 1, "files": files,
                               "files_sha256": packages_store.check_files(files)[1]}
     values.update(over)
-    w.stored = packages_store.LiveToolFiles(**values)
+    w.stored = packages_store.RunnableToolFiles(**values)
     w.owner, w.store_org, w.store_reads = ENGINE_MEMBER, ENGINE_ORG, []
 
-    async def live_tool_files(db: Any, member: str, package_id: str) -> Any:
+    async def runnable_tool_files(db: Any, member: str, package_id: str) -> Any:
         org = getattr(db, "org", None)
         w.store_reads.append((org, member, package_id))
         if (org, member, package_id) != (w.store_org, w.owner, w.stored.package_id):
             return None
         return w.stored
 
-    monkeypatch.setattr(packages_store, "live_tool_files", live_tool_files)
+    monkeypatch.setattr(packages_store, "runnable_tool_files", runnable_tool_files)
 
 
 @pytest.fixture
@@ -3926,7 +3928,7 @@ async def test_run_tool_checks_the_files_hash_before_each_run(stored_tool: Any) 
     w = stored_tool
     ute = w.ute
     good = w.stored
-    w.stored = packages_store.LiveToolFiles(**{
+    w.stored = packages_store.RunnableToolFiles(**{
         **vars(good), "files": {**good.files, "main.py": "print('changed')\n"}})
     told = await ute.run_tool(STORED_PKG, INPUTS)
     assert told == ute.RUN_REFUSED_PACKAGE.format(package=STORED_PKG,
@@ -3936,7 +3938,7 @@ async def test_run_tool_checks_the_files_hash_before_each_run(stored_tool: Any) 
         (w.broker.tool_data / "pkg").iterdir())
     w.stored = good
     assert (await ute.run_tool(STORED_PKG, INPUTS)).startswith("Version 1 of the package")
-    w.stored = packages_store.LiveToolFiles(**{**vars(good), "files_sha256": "0" * 64})
+    w.stored = packages_store.RunnableToolFiles(**{**vars(good), "files_sha256": "0" * 64})
     told = await ute.run_tool(STORED_PKG, INPUTS)
     assert ute.PKG_FILES_HASH in told and _acquired(w) == 1
 
@@ -3978,7 +3980,7 @@ async def check_run_refusal(w: Any, monkeypatch: pytest.MonkeyPatch, case: str) 
     ref, inputs = f"pkg:{STORED_PKG}", dict(INPUTS)
 
     def row(**over: Any) -> Any:
-        return packages_store.LiveToolFiles(**{**vars(good), **over})
+        return packages_store.RunnableToolFiles(**{**vars(good), **over})
 
     async def broken(db: Any, member: str, package_id: str) -> Any:
         raise ConnectionError("the database is down")
@@ -3996,7 +3998,7 @@ async def check_run_refusal(w: Any, monkeypatch: pytest.MonkeyPatch, case: str) 
             files=tool_files, files_sha256=packages_store.check_files(tool_files)[1])),
         "gate_off": lambda: monkeypatch.setattr(w.engine.settings, "sandbox_door_orgs",
                                                 OTHER_ORG),
-        "store_fault": lambda: monkeypatch.setattr(packages_store, "live_tool_files", broken),
+        "store_fault": lambda: monkeypatch.setattr(packages_store, "runnable_tool_files", broken),
     }
     if case in setups:
         setups[case]()
@@ -4061,7 +4063,7 @@ async def _find_in_new_thread(monkeypatch: pytest.MonkeyPatch, w: Any, package_i
     from tests.unit import _tool_gap_fakes as fk
 
     keep_session = common_db.tenant_session
-    keep_read = packages_store.live_tool_files
+    keep_read = packages_store.runnable_tool_files
     world = fk.install(monkeypatch, hits=[fk.hit(package_id)],
                        picks={"answer": (f"pkg:{package_id}", 0.95),
                               "category": ("documents", 0.95)})
@@ -4076,7 +4078,7 @@ async def _find_in_new_thread(monkeypatch: pytest.MonkeyPatch, w: Any, package_i
         live = ti._as_agent_tools([w.ute.run_tool])
         told = await tgp.gap_hook("count the open leads of my team", live)
     monkeypatch.setattr(common_db, "tenant_session", keep_session)
-    monkeypatch.setattr(packages_store, "live_tool_files", keep_read)
+    monkeypatch.setattr(packages_store, "runnable_tool_files", keep_read)
     assert world.records and world.records[0]["outcome"] == "reuse"
     return str(told or "")
 
@@ -4166,14 +4168,14 @@ async def _docker_run_tool(real: Any, monkeypatch: pytest.MonkeyPatch, files: di
     ute = real.ute
     monkeypatch.setattr(real.settings, "user_tool_find_enabled", True)
     monkeypatch.setattr(real.settings, "sandbox_door_orgs", real.kit.ORG_A)
-    live = packages_store.LiveToolFiles(
+    live = packages_store.RunnableToolFiles(
         package_id=package_id, status="live", paused=False, version=1, files=dict(files),
         files_sha256=packages_store.check_files(files)[1])
 
-    async def live_tool_files(db: Any, member: str, pid: str) -> Any:
+    async def runnable_tool_files(db: Any, member: str, pid: str) -> Any:
         return live if (member, pid) == (real.kit.MEMBER, package_id) else None
 
-    monkeypatch.setattr(packages_store, "live_tool_files", live_tool_files)
+    monkeypatch.setattr(packages_store, "runnable_tool_files", runnable_tool_files)
     out = SimpleNamespace(told="", lines=[])
     thread = str(uuid.uuid4())
     token = bind_tenant(real.kit.ORG_A)

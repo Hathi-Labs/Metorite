@@ -727,6 +727,45 @@ async def open_tasks(user: UserContext, ids: list[str]) -> list[dict[str, Any]]:
     ]
 
 
+# The names of projects by id (WS-STU REL-R4c-2). A Studio cell that names a
+# project shows its name to a member who can see the project. The rule is
+# `Visibility.project_clause`, the rule of `load_visible_project`. So it keeps
+# the tenant, the grants, the groups, the seal (D63), the personal space of
+# each member and the narrowing of an outside agent. It has no archived
+# filter, because `load_visible_project` has none: a member who can open an
+# archived project reads its name. A project has no assignee arm. So a member
+# who sees a task only as its assignee does not see the name of its project.
+
+_OPEN_PROJECTS_SQL = """
+SELECT id, name
+  FROM pm_projects
+ WHERE {visible}
+   AND id = ANY(CAST(:ids AS uuid[]))
+"""
+
+
+async def open_projects(user: UserContext, ids: list[str]) -> list[dict[str, Any]]:
+    """The projects of *ids* that *user* may see, as ``{id, name}``. A bad id
+    or a hidden project is left out. It reads at most :data:`MAX_OPEN` ids, in
+    one session at the seam."""
+    wanted: list[str] = []
+    for raw in ids or []:
+        try:
+            wanted.append(str(uuid.UUID(str(raw))))
+        except (ValueError, TypeError):
+            continue
+    wanted = list(dict.fromkeys(wanted))[:MAX_OPEN]
+    if not wanted:
+        return []
+    async with _tenant_session() as db:
+        vis = await resolve_visibility(db, user)
+        rows = (await db.execute(
+            text(_OPEN_PROJECTS_SQL.format(visible=vis.project_clause())),
+            {**vis.params, "ids": wanted},
+        )).fetchall()
+    return [{"id": str(r.id), "name": r.name} for r in rows]
+
+
 # ── Task references: `#171` in a chat answer (owner report, 2026-10-13) ──────
 #
 # The chat draws a bare `#171` as the task pill when it is a task the member

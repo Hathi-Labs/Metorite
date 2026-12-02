@@ -18,6 +18,10 @@ f. The migration is expand-only and tenant-scoped. One module runs SQL on the
    table. The route runs none.
 g. D13c-3. The sweep of a render names the bound org, the package, the
    object, the record and the field, and keeps the new row.
+h. D13c-3, slice 4771b. A viewer reads a file only when its row holds the
+   live version. A row of another version, or with no version, is 404 for a
+   viewer, also when it is newer than the publish. The migration that adds
+   ``app_version`` is expand only, and found by its CONTENT.
 """
 
 from __future__ import annotations
@@ -50,6 +54,11 @@ _ROUTE = _ROOT / "apps/services/gateway/gateway/routes/studio/files.py"
 _MIGRATION = next(
     p for p in sorted((_ROOT / "infra" / "postgres").glob("*.sql"))
     if "CREATE TABLE IF NOT EXISTS studio_record_files" in p.read_text(encoding="utf-8"))
+#: D13c-3, slice 4771b: the file that adds ``app_version``, found by content (R1).
+_VERSION_MIGRATION = next(
+    p for p in sorted((_ROOT / "infra" / "postgres").glob("*.sql"))
+    if "ALTER TABLE studio_record_files ADD COLUMN IF NOT EXISTS app_version"
+    in p.read_text(encoding="utf-8"))
 
 ORG = "00000000-0000-0000-0000-0000000000aa"
 PID = "00000000-0000-0000-0000-0000000000bb"
@@ -89,9 +98,10 @@ PUBLISHED = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 
 
 def _file(mime: str = "application/pdf", name: str = "Invoice 1.pdf",
-          made: datetime = PUBLISHED + timedelta(minutes=5)) -> files_store.RecordFile:
+          made: datetime = PUBLISHED + timedelta(minutes=5),
+          version: int | None = 1) -> files_store.RecordFile:
     return files_store.RecordFile(id=FID, name=name, mime=mime, size_bytes=3,
-                                  content=b"abc", created_at=made)
+                                  content=b"abc", created_at=made, app_version=version)
 
 
 @pytest.fixture
@@ -273,21 +283,33 @@ def test_a_viewer_reads_when_the_install_declares_get_and_the_key(world) -> None
 
 
 def test_a_viewer_reads_only_at_the_live_version_and_only_a_newer_file(world) -> None:
-    """D13c round 2 (P0). A viewer of an older version, and a file made before
-    the publish of the live version, each get 404 with no read of the bytes'
-    owner view. The owner reads each, with no read of the live version.
-    Mutation: drop either check in ``files._read``, and this goes red."""
+    """D13c round 2 (P0) and D13c-3. A viewer of an older version gets 404
+    before the record. A file whose row holds another version, or no version,
+    gets 404, also when the file is newer than the publish of the live version
+    (the race of a late commit). A file of the live version that is older
+    than the publish still serves: the rule compares numbers, never times.
+    The owner reads each, with no read of the live version. Mutations: drop
+    the install check, put the time compare back, or let NULL through, and
+    this goes red."""
     world.reach = _viewer()
     world.live = resolve.LiveVersion(version=2, published_at=PUBLISHED, manifest=_MANIFEST)
     assert _call() == (404, "Not found")
     assert "record" not in world.trace
     world.live = resolve.LiveVersion(version=1, published_at=PUBLISHED, manifest=_MANIFEST)
-    world.file = _file(made=PUBLISHED - timedelta(seconds=1))
+    # A file of version 0 that committed after the publish of version 1.
+    world.file = _file(made=PUBLISHED + timedelta(minutes=5), version=0)
     assert _call() == (404, "Not found")
+    # A row with no version is closed to a viewer, at any time.
+    world.file = _file(made=PUBLISHED + timedelta(minutes=5), version=None)
+    assert _call() == (404, "Not found")
+    # The live version on the row serves, also for a row older than the publish.
+    world.file = _file(made=PUBLISHED - timedelta(seconds=1), version=1)
+    assert _call()[0] == 200
     world.live = None
     assert _call() == (404, "Not found")
     world.trace.clear()
     world.reach = _owner()
+    world.file = _file(version=None)
     assert _call()[0] == 200
     assert "live" not in world.trace
 
@@ -433,11 +455,61 @@ def test_put_file_refuses_a_bad_file_before_a_statement() -> None:
             raise AssertionError("no statement")
 
     base = dict(package_id=PID, object_id=OID, record_id=RID, field_key="pdf",
-                name="a.pdf", mime="application/pdf", content=b"x")
+                name="a.pdf", mime="application/pdf", content=b"x", app_version=1)
     for change in ({"mime": "text/html"}, {"content": b"x" * 10_000_001}, {"name": ""},
-                   {"field_key": "Bad"}, {"record_id": "x"}):
+                   {"field_key": "Bad"}, {"record_id": "x"}, {"app_version": 0},
+                   {"app_version": True}, {"app_version": "1"}):
         with pytest.raises(files_store.FileStoreError):
             asyncio.run(files_store.put_file(_Db(), ANA, **{**base, **change}))
+
+
+def test_the_version_migration_is_expand_only() -> None:
+    """D13c-3, slice 4771b (R6). One nullable column with no default, a CHECK
+    that goes in only while ``pg_constraint`` lacks its name, and
+    ``lock_timeout`` before the ALTER. No drop, no rename, no change of a
+    column, and no NOT NULL. The file does not hold the text by which the
+    tests find 523, so ``_MIGRATION`` still names 523."""
+    raw = _VERSION_MIGRATION.read_text(encoding="utf-8")
+    assert _VERSION_MIGRATION != _MIGRATION
+    assert "CREATE TABLE IF NOT EXISTS studio_record_files" not in raw
+    body = "\n".join(re.sub(r"--.*$", "", line) for line in raw.splitlines())
+    assert "ALTER TABLE studio_record_files ADD COLUMN IF NOT EXISTS app_version INTEGER;" in body
+    lock = body.index("SET LOCAL lock_timeout")
+    assert lock < body.index("ALTER TABLE studio_record_files")
+    assert "conname = 'studio_record_files_app_version'" in body
+    assert "app_version IS NULL OR app_version >= 1" in body
+    upper = body.upper()
+    for word in ("DROP ", "RENAME", "ALTER COLUMN", "SET NOT NULL", "NOT NULL", "DEFAULT",
+                 "UPDATE ", "DELETE ", "CREATE TABLE"):
+        assert word not in upper, word
+
+
+def test_the_store_writes_and_reads_the_version() -> None:
+    """D13c-3, slice 4771b. ``put_file`` names the column and binds the
+    version. ``read_file`` selects it and returns it, and NULL reads as None.
+    Mutation: drop ``app_version`` from the INSERT or the SELECT, and this
+    goes red."""
+    assert "app_version) " in files_store._INSERT_SQL and ":version)" in files_store._INSERT_SQL
+    assert "created_at, app_version " in files_store._READ_SQL
+    seen: dict[str, Any] = {}
+
+    class _Db:
+        def __init__(self, row: Any) -> None:
+            self.row = row
+
+        async def execute(self, stmt: Any, params: dict[str, Any]) -> Any:
+            seen.update(params)
+            return SimpleNamespace(first=lambda: self.row)
+
+    for version in (3, None):
+        fid = asyncio.run(files_store.put_file(
+            _Db((FID,)), ANA, package_id=PID, object_id=OID, record_id=RID, field_key="pdf",
+            name="a.pdf", mime="application/pdf", content=b"x", app_version=version))
+        assert fid == FID and seen["version"] == version
+        got = asyncio.run(files_store.read_file(
+            _Db((FID, "a.pdf", "application/pdf", 1, b"x", PUBLISHED, version)),
+            package_id=PID, object_id=OID, record_id=RID, field_key="pdf", file_id=FID))
+        assert got is not None and got.app_version == version
 
 
 def test_the_drop_sql_names_the_bound_org_and_the_field() -> None:

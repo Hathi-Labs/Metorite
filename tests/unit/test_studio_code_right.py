@@ -22,8 +22,8 @@ half is ``test_studio_code_right_r8.py``.
    403 on each route. An org that ``STUDIO_ORGS`` leaves out gets 404.
 8. Each write that changes the value writes one audit line. Only
    ``routes/studio/code_settings.py`` calls the store writers (scan).
-9. No draft save and no publish reads the code right (scan here, the real
-   calls in the R8 half).
+9. No draft save and no publish reads the code right (scan here, by scope
+   since G8a, the real calls in the R8 half).
 
 **The mutations (R7).** The build report lists each mutation and the tests
 that went red.
@@ -704,14 +704,290 @@ def test_the_store_imports_the_one_groups_query_and_never_load_org_setting() -> 
     assert not any("org_group" in c for c in consts), "a copy of the groups query"
 
 
+#: G8a (task 4857). The scan of acceptance 9 reads three files. For each file
+#: it names the scopes that may name the gate (``code_right`` or
+#: ``code_refusal``), and the scopes that may name a draft-files function
+#: (``get_draft_files`` or ``save_draft_files``). A scope is a top-level
+#: function, ``Class.method``, a class body (``Class``) or ``<module>``. So
+#: only the two store functions call the gate, only the two file routes call
+#: them, and no draft save and no publish reaches the gate through them.
+#:
+#: G8b (task 4858) widens the store on purpose: ``publish_version`` asks the
+#: gate again for a draft that holds files, and ``rollback`` asks it for a
+#: target with TS files. No other function of the store, no helper and no
+#: route names the gate. A manifest publish never reaches it, because the
+#: store asks only when the draft holds files (the R8 half of acceptance 9).
+_GATE = frozenset({"code_right", "code_refusal"})
+_DRAFT_FILES = frozenset({"get_draft_files", "save_draft_files"})
+_PUBLISH_GATE = frozenset({"publish_version", "rollback"})
+_PACKAGES = "apps/services/gateway/gateway/routes/studio/packages.py"
+_PACKAGES_STORE = "apps/services/gateway/gateway/studio/packages_store.py"
+_OBJECTS_STORE = "apps/services/gateway/gateway/studio/objects_store.py"
+#: G16a (task 4787) widens the scan by exactly ONE scope: the read route
+#: ``get_my_code_right`` of ``routes/studio/code_settings.py``. That file names
+#: the module ``code_right`` in many scopes (the admin routes read and write
+#: the setting), so for that file the scan watches ``code_refusal`` alone.
+_CODE_SETTINGS = "apps/services/gateway/gateway/routes/studio/code_settings.py"
+_SCAN: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    # (the scopes that name the gate, the scopes that name a draft-files function)
+    _PACKAGES: (frozenset(), _DRAFT_FILES),
+    _PACKAGES_STORE: (_DRAFT_FILES | _PUBLISH_GATE, frozenset()),
+    _OBJECTS_STORE: (frozenset(), frozenset()),
+    _CODE_SETTINGS: (frozenset({"get_my_code_right"}), frozenset()),
+}
+#: The names that the scan watches as the gate, for each file. The default is
+#: :data:`_GATE`.
+_GATE_NAMES: dict[str, frozenset[str]] = {_CODE_SETTINGS: frozenset({"code_refusal"})}
+#: The ONE import of the gate in each file: ``(file, module, name, asname, at
+#: the module level)``. The admin routes import the module for the store.
+_ALLOWED_GATE_IMPORTS = frozenset({
+    (_PACKAGES_STORE, "gateway.studio", "code_right", None, True),
+    (_CODE_SETTINGS, "gateway.studio", "code_right", None, True),
+})
+#: G16a. Each file of ``apps`` and ``packages`` that names ``code_refusal``:
+#: the store of the gate, and the two scanned files that call it.
+_GATE_FILES = frozenset({
+    "apps/services/gateway/gateway/studio/code_right.py", _PACKAGES_STORE, _CODE_SETTINGS})
+
+
+def _gate_imports(tree: ast.Module) -> list[tuple[str, str, str | None, bool]]:
+    """Each import of the gate or of a draft-files function in *tree*, at any
+    depth: ``(module, name, asname, at the module level)``."""
+    top = {id(n) for n in tree.body}
+    found: list[tuple[str, str, str | None, bool]] = []
+    watched = _GATE | _DRAFT_FILES
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if set(a.name.split(".")) & watched:
+                    found.append(("", a.name, a.asname, id(node) in top))
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            for a in node.names:
+                if a.name in watched or set(module.split(".")) & watched:
+                    found.append((module, a.name, a.asname, id(node) in top))
+    return found
+
+
+def _scopes(tree: ast.Module) -> list[tuple[str, ast.AST]]:
+    """The scopes of *tree*: each top-level function, each method and each
+    other statement of a class body, and each other module statement. The
+    imports are left out, because :func:`_gate_imports` reads them."""
+    out: list[tuple[str, ast.AST]] = []
+    for top in tree.body:
+        if isinstance(top, ast.Import | ast.ImportFrom):
+            continue
+        if isinstance(top, ast.FunctionDef | ast.AsyncFunctionDef):
+            out.append((top.name, top))
+        elif isinstance(top, ast.ClassDef):
+            for part in (*top.decorator_list, *top.bases, *top.keywords):
+                out.append((top.name, part))
+            for item in top.body:
+                if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
+                    out.append((f"{top.name}.{item.name}", item))
+                else:
+                    out.append((top.name, item))
+        else:
+            out.append(("<module>", top))
+    return out
+
+
+def _naming(src: str, names: frozenset[str]) -> set[str]:
+    """Each scope of *src* that names one of *names*, or a local name that an
+    import gives to one of them (``import ... as``)."""
+    tree = ast.parse(src)
+    watched = set(names)
+    for module, name, asname, _top in _gate_imports(tree):
+        if asname and (name in names or set(module.split(".")) & names
+                       or set(name.split(".")) & names):
+            watched.add(asname)
+    found: set[str] = set()
+    for scope, node in _scopes(tree):
+        for sub in ast.walk(node):
+            name = (sub.id if isinstance(sub, ast.Name)
+                    else sub.attr if isinstance(sub, ast.Attribute) else None)
+            if name in watched:
+                found.add(scope)
+    return found
+
+
+def code_right_readers(src: str, names: frozenset[str] = _GATE) -> set[str]:
+    """Each scope of *src* that names the gate (``code_right``,
+    ``code_refusal`` or an alias of either). *names* narrows the watched names
+    for one file (:data:`_GATE_NAMES`)."""
+    return _naming(src, names)
+
+
+def draft_files_callers(src: str) -> set[str]:
+    """Each scope of *src* that names ``get_draft_files`` or
+    ``save_draft_files`` (or an alias of either)."""
+    return _naming(src, _DRAFT_FILES)
+
+
+def bad_gate_imports(rel: str, src: str) -> list[tuple[str, str, str | None, bool]]:
+    """Each import of the gate or of a draft-files function in *src* that is
+    not the one allowed import."""
+    return [i for i in _gate_imports(ast.parse(src)) if (rel, *i) not in _ALLOWED_GATE_IMPORTS]
+
+
 def test_no_draft_save_or_publish_reads_the_code_right() -> None:
     """Acceptance 9, the scan half. Each Studio member builds with blocks
-    (D180.1). The R8 half saves and publishes as a member without the right."""
-    for rel in ("apps/services/gateway/gateway/routes/studio/packages.py",
-                "apps/services/gateway/gateway/studio/packages_store.py",
-                "apps/services/gateway/gateway/studio/objects_store.py"):
+    (D180.1). The R8 half saves and publishes as a member without the right.
+
+    G8a narrows the scan from the file to the scope. Only the store
+    functions of the draft files name the gate, and only the two file routes
+    name those functions. The one import of the gate is the module-level
+    ``from gateway.studio import code_right`` of the store. Each other import
+    of the gate fails, and an alias (``as``) fails too."""
+    for rel, (gate_scopes, file_scopes) in _SCAN.items():
         src = (_ROOT / rel).read_text(encoding="utf-8")
-        assert "code_right" not in src and "code_refusal" not in src, rel
+        assert bad_gate_imports(rel, src) == [], rel
+        assert code_right_readers(src, _GATE_NAMES.get(rel, _GATE)) == set(gate_scopes), rel
+        assert draft_files_callers(src) == set(file_scopes), rel
+
+
+def gate_files(sources: dict[str, str]) -> set[str]:
+    """Each file of *sources* that names ``code_refusal`` in its syntax tree
+    (a name, an attribute, a def or an import)."""
+    found: set[str] = set()
+    for rel, src in sources.items():
+        if "code_refusal" not in src:
+            continue
+        for node in ast.walk(ast.parse(src)):
+            name = (node.id if isinstance(node, ast.Name)
+                    else node.attr if isinstance(node, ast.Attribute)
+                    else node.name if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+                    else None)
+            if name == "code_refusal" or (isinstance(node, ast.ImportFrom) and any(
+                    a.name == "code_refusal" for a in node.names)):
+                found.add(rel)
+    return found
+
+
+def test_only_the_scanned_files_name_the_gate() -> None:
+    """G16a: no file outside the scan names ``code_refusal``. So a new reader
+    in another file fails here, and the scan above reads each scope of the
+    files that may name it."""
+    sources = {p.relative_to(_ROOT).as_posix(): p.read_text(encoding="utf-8")
+               for p in _python_files()}
+    assert gate_files(sources) == set(_GATE_FILES)
+
+
+def test_a_second_reader_of_the_gate_fails_the_scan() -> None:
+    """G16a non-vacuity: a call of the gate in an admin route of
+    ``code_settings.py``, an alias import there, and a reader in a new file
+    each fail."""
+    src = (_ROOT / _CODE_SETTINGS).read_text(encoding="utf-8")
+    head = "    _admin_gate(user)\n    try:\n        async with _tenant_session() as db:\n"
+    assert src.count(head) == 1
+    mutated = src.replace(head, head + "            await code_right.code_refusal("
+                                       "db, user.email, studio_held=True)\n", 1)
+    readers = code_right_readers(mutated, _GATE_NAMES[_CODE_SETTINGS])
+    assert readers == {"get_my_code_right", "get_code_setting"}
+    aliased = "from gateway.studio.code_right import code_refusal as _cr\n" + src
+    assert bad_gate_imports(_CODE_SETTINGS, aliased) == [
+        ("gateway.studio.code_right", "code_refusal", "_cr", True)]
+    other = {"apps/x.py": "from gateway.studio import code_right\n"
+                          "async def f(db):\n"
+                          "    return await code_right.code_refusal(db, 'a@b.c', studio_held=True)\n"}
+    assert gate_files(other) == {"apps/x.py"}
+
+
+def _store_src() -> str:
+    return (_ROOT / _PACKAGES_STORE).read_text(encoding="utf-8")
+
+
+_UPDATE_MANIFEST_BODY = "    encoded = check_manifest(manifest, held=asked)\n    current = await get_package("
+
+
+def _in_update_manifest(src: str, line: str) -> str:
+    assert src.count(_UPDATE_MANIFEST_BODY) == 1
+    return src.replace(_UPDATE_MANIFEST_BODY, line + "\n" + _UPDATE_MANIFEST_BODY, 1)
+
+
+def test_a_manifest_save_that_reads_the_code_right_fails_the_scan() -> None:
+    """Non-vacuity: a call of the gate in ``update_manifest`` is a reader."""
+    mutated = _in_update_manifest(
+        _store_src(), "    await code_right.code_refusal(db, m, studio_held=True)")
+    assert "update_manifest" in code_right_readers(mutated)
+
+
+def test_an_aliased_import_of_the_gate_fails_the_scan() -> None:
+    """Non-vacuity: ``from gateway.studio.code_right import code_refusal as
+    _cr`` and a call of ``_cr`` in ``update_manifest``. The import fails, and
+    the call is a reader too."""
+    src = _in_update_manifest(_store_src(), "    await _cr(db, m, studio_held=True)")
+    src = src.replace("from gateway.studio import code_right, objects_store, tool_gaps\n",
+                      "from gateway.studio import code_right, objects_store, tool_gaps\n"
+                      "from gateway.studio.code_right import code_refusal as _cr\n", 1)
+    assert "_cr" in src and "code_refusal as _cr" in src
+    assert bad_gate_imports(_PACKAGES_STORE, src) == [
+        ("gateway.studio.code_right", "code_refusal", "_cr", True)]
+    assert "update_manifest" in code_right_readers(src)
+    # The routes file: any import of the gate fails, with or without an alias.
+    routes = (_ROOT / _PACKAGES).read_text(encoding="utf-8")
+    for line in ("from gateway.studio import code_right\n",
+                 "from gateway.studio import code_right as _gate\n",
+                 "import gateway.studio.code_right as _gate\n"):
+        assert bad_gate_imports(_PACKAGES, line + routes), line
+
+
+def test_a_class_method_or_module_code_that_reads_the_gate_fails_the_scan() -> None:
+    """Non-vacuity: the scan reads a class body and the module level too."""
+    base = _store_src()
+    method = base + ("\n\nclass _Probe:\n    async def run(self, db):\n"
+                     "        return await code_right.code_refusal(db, 'a@b.c', studio_held=True)\n")
+    assert "_Probe.run" in code_right_readers(method)
+    body = base + "\n\nclass _Probe2:\n    gate = code_right.code_refusal\n"
+    assert "_Probe2" in code_right_readers(body)
+    module = base + "\n_GATE = code_right.code_refusal\n"
+    assert "<module>" in code_right_readers(module)
+
+
+def test_the_g8b_widening_is_exact_and_each_other_store_function_still_fails() -> None:
+    """Non-vacuity of the G8b widening. The store names the gate in exactly
+    four scopes. A call of the gate in another store function (the helper of
+    the version INSERT, ``persist_tool``, ``approve_version`` or the shared
+    file check) is a reader that the scan names. A gate dropped from
+    ``publish_version`` or ``rollback`` also changes the set, so the scan
+    names that too."""
+    src = _store_src()
+    assert code_right_readers(src) == set(_DRAFT_FILES | _PUBLISH_GATE)
+    for fn, anchor in (
+            ("_append_version", "    params: dict[str, Any] = {\n        \"id\": pid, \"manifest\""),
+            ("persist_tool", "    m = _member(member)\n    known = _catalog(catalog)\n"),
+            ("approve_version", "    a = _member(approver)\n"),
+            ("check_draft_files", "    check_file_paths(files)\n")):
+        assert src.count(anchor) == 1, fn
+        mutated = src.replace(anchor, "    code_right.code_refusal\n" + anchor, 1)
+        assert fn in code_right_readers(mutated), fn
+    # The gate dropped from publish_version: the set changes, and the scan fails.
+    call = "            refusal = await code_right.code_refusal(db, m, studio_held=studio_held)\n"
+    assert src.count(call) == 1, "publish_version holds the one deeper call"
+    dropped = src.replace(call, "            refusal = None\n", 1)
+    assert "publish_version" not in code_right_readers(dropped)
+    # A route that names the gate fails: the routes file names it nowhere.
+    routes = (_ROOT / _PACKAGES).read_text(encoding="utf-8")
+    probe = routes.replace("    held = await _studio_held(user)\n    async with _tenant_session() as db:\n"
+                           "        with _store_errors():\n            if first_of",
+                           "    held = await _studio_held(user)\n    _g = store.code_right\n"
+                           "    async with _tenant_session() as db:\n"
+                           "        with _store_errors():\n            if first_of", 1)
+    assert probe != routes
+    assert "_publish_draft" in code_right_readers(probe)
+
+
+def test_a_manifest_save_through_get_draft_files_fails_the_scan() -> None:
+    """Non-vacuity: ``update_manifest`` that calls ``get_draft_files`` reaches
+    the gate through it, so the scan names it."""
+    mutated = _in_update_manifest(
+        _store_src(), "    await get_draft_files(db, m, pid, studio_held=True)")
+    assert "update_manifest" in draft_files_callers(mutated)
+    routes = (_ROOT / _PACKAGES).read_text(encoding="utf-8")
+    called = routes.replace("async def _publish_draft(", "async def _publish_draft_probe():\n"
+                            "    return store.save_draft_files\n\n\nasync def _publish_draft(", 1)
+    assert called != routes
+    assert "_publish_draft_probe" in draft_files_callers(called)
 
 
 # ── Finding 1: each statement names the bound org ──────────────────────────
