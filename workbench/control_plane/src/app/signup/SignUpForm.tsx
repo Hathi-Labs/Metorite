@@ -453,9 +453,16 @@ export default function SignUpForm({
               // typed letter is valid — so nothing ever told the founder
               // what an "address" is (owner feedback, 2026-08-24).
               <span className="text-xs text-muted-foreground">
-                Your organization&apos;s short, permanent ID on {productName()} —
-                filled in from your company name, e.g.{" "}
-                <span className="font-medium">acme</span> for Acme Inc.
+                {DESIGN_REFRESH ? (
+                  // AROH-8 (task 4947): the refresh keeps one short line.
+                  <>Your permanent ID, such as <span className="font-medium">acme</span>.</>
+                ) : (
+                  <>
+                    Your organization&apos;s short, permanent ID on {productName()} —
+                    filled in from your company name, e.g.{" "}
+                    <span className="font-medium">acme</span> for Acme Inc.
+                  </>
+                )}
               </span>
             )}
           </label>
@@ -503,8 +510,9 @@ export default function SignUpForm({
               // LATER is fine, or the founder reads the field as a permanent
               // commitment and picks a number to be safe.
               <span className="text-xs text-muted-foreground">
-                Sets how many seats your workspace starts with, you included.
-                You can change this later from Settings.
+                {DESIGN_REFRESH
+                  ? "You can change this later."
+                  : "Sets how many seats your workspace starts with, you included. You can change this later from Settings."}
               </span>
             )}
           </label>
