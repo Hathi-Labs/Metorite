@@ -126,6 +126,72 @@ class TestTheBomb:
         assert expanded_size(chain_bomb(30), 500) == 501
 
 
+#: The child of :class:`TestALongChainStaysSmall`. It caps its own address
+#: space at 4 GB, so a regression fails the child and never the box.
+_CHAIN_CHILD = r"""
+import json, resource, sys, tracemalloc
+resource.setrlimit(resource.RLIMIT_AS, (4 * 1024**3,) * 2)
+from customer_console import schema_budget as sb
+
+kind, n = sys.argv[1], int(sys.argv[2])
+defs = {f"D{i}": {"type": "object", "properties": {"a": {"$ref": f"#/$defs/D{i + 1}"}}}
+        for i in range(n)}
+defs[f"D{n}"] = {"type": "string"}
+if kind == "leaf":
+    for i in range(n):
+        defs[f"D{i}"]["properties"]["l"] = {"$ref": "#/$defs/Leaf"}
+    defs["Leaf"] = {"type": "string"}
+schema = {"$ref": "#/$defs/D0", "$defs": defs}
+steps = [0]
+real = sb._FastCount._enter
+def spy(self, *args):
+    steps[0] += 1
+    return real(self, *args)
+sb._FastCount._enter = spy
+tracemalloc.start()
+size = sb.expanded_size(schema)
+peak = tracemalloc.get_traced_memory()[1]
+print(json.dumps({"body": len(json.dumps(schema)), "size": size,
+                  "steps": steps[0], "peak": peak}))
+"""
+
+
+class TestALongChainStaysSmall:
+    """A chain of links with ONE ``$ref`` each and no cycle (review of
+    12d1538096). Each frame once held its own copy of the path, so n links
+    held n^2/2 names: 16,000 links (931 KB) met a 4 GB cap. The count now
+    keeps one shared path set.
+
+    Each case runs in its own process with a 4 GB address cap, not in the
+    xdist worker. ``tracemalloc`` measures the peak, so the fence reads no
+    clock."""
+
+    @staticmethod
+    def _run(kind: str, n: int) -> dict[str, int]:
+        import os
+        import subprocess
+        import sys
+
+        done = subprocess.run(
+            [sys.executable, "-c", _CHAIN_CHILD, kind, str(n)],
+            capture_output=True, text=True, timeout=300, env=os.environ.copy(), check=False,
+        )
+        assert done.returncode == 0, done.stderr[-2000:]
+        result: dict[str, int] = json.loads(done.stdout.strip().splitlines()[-1])
+        return result
+
+    @pytest.mark.parametrize(("kind", "n"), [("linear", 16_000), ("linear", 30_000),
+                                             ("leaf", 16_000)])
+    def test_memory_and_steps_stay_in_proportion(self, kind: str, n: int) -> None:
+        result = self._run(kind, n)
+        # The bodies are 1.2 to 2.4 MB, so a body of under 1 MB is inside them.
+        assert result["body"] > CAP_BYTES, result
+        assert result["steps"] <= 5 * n, result
+        assert result["peak"] < 64 * 2**20, result
+        if (kind, n) == ("linear", 16_000):
+            assert result["size"] <= CAP_BYTES, result
+
+
 class TestALiveTable:
     """A ``definitions`` table in the tree grows while litellm reads it.
 

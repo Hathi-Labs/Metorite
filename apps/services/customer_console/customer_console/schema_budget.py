@@ -211,13 +211,16 @@ def _ref_targets(node: Any, defs: Mapping[str, Any]) -> set[str]:
     return found
 
 
-def _names_that_reach_a_cycle(defs: Mapping[str, Any]) -> set[str]:
+def _names_that_reach_a_cycle(
+    defs: Mapping[str, Any],
+) -> tuple[set[str], dict[str, list[str]]]:
     """The definitions from which a cycle of ``$ref`` can be reached.
 
     The expansion of any other definition has no ``$ref`` that a path can
     cut, so its size does not depend on the path. The edges can be too many,
     never too few: an extra edge only costs a memo hit. Tarjan's method,
-    without recursion.
+    without recursion. The second answer gives the members of the cycle
+    component of each name that is on a cycle.
     """
     edges = {name: sorted(_ref_targets(body, defs)) for name, body in defs.items()}
     index: dict[str, int] = {}
@@ -267,24 +270,54 @@ def _names_that_reach_a_cycle(defs: Mapping[str, Any]) -> set[str]:
             reaches[component[child]] for m in members for child in edges[m]
             if component[child] != number
         )
-    return {name for name in edges if reaches[component[name]]}
+    members_of = {m: members for members in components for m in members}
+    return {name for name in edges if reaches[component[name]]}, members_of
+
+
+#: A cycle component up to this size keeps sizes in the memo. Its key holds
+#: the members of the component on the path, so a key has 8 names at most.
+_SMALL_COMPONENT = 8
+
+#: The most memo sizes kept for names on a cycle. Past it the count goes on
+#: with no memo: the work stays bound by the cap (see :meth:`_FastCount.size`).
+_CYCLIC_MEMO_MAX = 32_768
 
 
 class _FastCount:
     """The expanded size when the only table is the ``$defs`` of the root.
 
-    The definitions do not change while litellm walks, so the size of a
-    definition depends only on the path of resolutions above it. One size is
-    kept for each pair of a name and its path. A definition that reaches no
-    cycle has the same size on every path, so it keeps one size.
+    The definitions do not change while litellm walks. So the size of a
+    definition D depends only on the names of the path above D that D can
+    reach. Those names are on a cycle with D.
+
+    * A name that reaches no cycle has one size for every path. It keeps one
+      memo entry, keyed by the name.
+    * A name on a small cycle component keeps one entry for each set of
+      component members on the path.
+    * A name on a large component keeps no entry.
+
+    The path of resolutions is ONE set, :attr:`path`, that the walk adds to
+    and takes from. No frame holds a copy of it, so the memory stays in
+    proportion to the depth of the walk.
     """
 
     def __init__(self, defs: Mapping[str, Any], limit: int) -> None:
         self.defs = defs
         self.limit = limit
-        self.memo: dict[tuple[str, frozenset[str]], int] = {}
+        #: Bytes counted so far. The walk credits each byte once, when it
+        #: makes it, so this is the size of the expansion up to now.
+        self.spent = 0
+        self.memo: dict[Any, int] = {}
+        self.cyclic_memo = 0
         self.literal: dict[int, int] = {}
-        self.cyclic = _names_that_reach_a_cycle(defs)
+        #: The names of the resolutions above the current node.
+        self.path: set[str] = set()
+        self.cyclic, self.members_of = _names_that_reach_a_cycle(defs)
+
+    def _credit(self, size: int) -> None:
+        self.spent += size
+        if self.spent > self.limit:
+            raise _Over
 
     def _literal(self, node: Any) -> int:
         """The size of a node that litellm leaves as it is."""
@@ -293,15 +326,14 @@ class _FastCount:
             self.literal[ident] = _json_size(node, self.limit)
         return self.literal[ident]
 
-    def _target(self, node: Mapping[str, Any], chain: frozenset[str]) -> tuple[Any, Any] | None:
-        """The memo key and the definition that a ``$ref`` node becomes, or None."""
-        name = _ref_name(node)
-        if name is None or name in chain:
+    def _key(self, name: str) -> Any:
+        """The memo key of *name* on the current path, or None for no memo."""
+        if name not in self.cyclic:
+            return name
+        members = self.members_of[name]
+        if len(members) > _SMALL_COMPONENT or self.cyclic_memo >= _CYCLIC_MEMO_MAX:
             return None
-        target = self.defs.get(name)
-        if not isinstance(target, Mapping):
-            return None
-        return (name, chain | {name}), target
+        return (name, frozenset(m for m in members if m in self.path))
 
     def size(self, root: Any) -> int:
         """The size of *root* after resolution. Raises :class:`_Over`.
@@ -309,53 +341,59 @@ class _FastCount:
         An explicit stack, not recursion: a long chain of definitions must not
         meet the stack limit of Python. A ``node`` frame is one object or
         list, with its children still to read. A ``ref`` frame is one resolved
-        ``$ref`` that waits for the size of its definition, and keeps it.
+        ``$ref``. When it closes, the bytes counted since it opened are the
+        size of its definition on this path.
+
+        **The work is bound by the cap.** Each step credits at least one byte
+        to :attr:`spent`: a bracket pair, a scalar, a literal or a memo size.
+        The walk stops when :attr:`spent` passes the limit, so it takes at
+        most about ``limit`` steps, with or without a memo hit.
         """
-        # A frame: [kind, children iterator, chain, running size, memo key].
-        stack: list[list[Any]] = []
-        value = self._enter(root, frozenset(), stack)
-        while True:
-            if value is None:
-                frame = stack[-1]
-                child = next(frame[1], _END)
-                if child is not _END:
-                    value = self._enter(child, frame[2], stack)
-                    continue
+        stack: list[tuple[Any, ...]] = []
+        self._enter(root, stack)
+        while stack:
+            frame = stack[-1]
+            if frame[0] == "ref":
                 stack.pop()
-                value = frame[3]
-            while stack and stack[-1][0] == "ref":
-                self.memo[stack.pop()[4]] = value
-            if not stack:
-                return value
-            parent = stack[-1]
-            parent[3] += value
-            if parent[3] > self.limit:
-                raise _Over
-            value = None
+                _, name, key, opened = frame
+                self.path.discard(name)
+                if key is not None:
+                    self.memo[key] = self.spent - opened
+                    self.cyclic_memo += isinstance(key, tuple)
+                continue
+            child = next(frame[1], _END)
+            if child is _END:
+                stack.pop()
+            else:
+                self._enter(child, stack)
+        return self.spent
 
-    def _enter(self, node: Any, chain: frozenset[str], stack: list[list[Any]]) -> int | None:
-        """The size of a leaf, or None after it pushes the frames for *node*.
+    def _enter(self, node: Any, stack: list[tuple[Any, ...]]) -> None:
+        """Credit a leaf, or push the frames for *node*.
 
-        A ``$ref`` node becomes its definition, with the longer path. The loop
-        follows a definition that is itself a ``$ref``, as litellm does.
+        A ``$ref`` node becomes its definition, and its name joins the path.
+        The loop follows a definition that is itself a ``$ref``, as litellm
+        does. A ``$ref`` already on the path stays as written.
         """
         while isinstance(node, Mapping) and "$ref" in node:
-            found = self._target(node, chain)
-            if found is None:
-                return self._literal(node)
-            key, target = found
-            chain = key[1]
-            if key[0] not in self.cyclic:
-                key = (key[0], frozenset())
-            if key in self.memo:
-                return self.memo[key]
-            stack.append(["ref", None, None, 0, key])
+            name = _ref_name(node)
+            target = self.defs.get(name) if name is not None else None
+            if name is None or name in self.path or not isinstance(target, Mapping):
+                self._credit(self._literal(node))
+                return
+            key = self._key(name)
+            if key is not None and key in self.memo:
+                self._credit(self.memo[key])
+                return
+            stack.append(("ref", name, key, self.spent))
+            self.path.add(name)
             node = target
         if isinstance(node, (Mapping, list, tuple)):
             items = node if isinstance(node, Mapping) else list(node)
-            stack.append(["node", _children(items), chain, _frame_size(items), None])
-            return None
-        return _scalar_size(node)
+            self._credit(_frame_size(items))
+            stack.append(("node", _children(items)))
+            return
+        self._credit(_scalar_size(node))
 
 
 #: The end of a children iterator.
