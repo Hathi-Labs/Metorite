@@ -33,7 +33,10 @@ R7 fences named here:
   came, also when the database gives them in another order.
 * ``wa-send-drain-call``: ``main.py`` awaits ``drain_pending_writes`` after
   the ``yield`` of ``lifespan`` and before ``drain_audit``. An AST check, so
-  a call in a comment or a string does not pass.
+  a call in a comment or a string does not pass. WB-5b: it also awaits the
+  stop of the hand-over consumer (``stop_wa_handover_consumer``) BEFORE
+  ``drain_pending_writes``, so a reply write that the stop cancelled is in
+  the drain.
 * ``wa-send-no-session``: no call of ``send_from_org_number`` sits lexically
   inside a session block, a loop over a session, or a function that takes a
   session. The check is lexical. The comment above the scan names the gaps
@@ -647,6 +650,37 @@ def test_the_gateway_drains_the_writes_at_shutdown_before_the_audit_drain():
     assert _drains_in_order(src), _shutdown_awaits(src)
 
 
+_CONSUMER_STOP = "stop_wa_handover_consumer"
+
+
+def _consumer_stops_before_the_drain(source: str) -> bool:
+    names = _shutdown_awaits(source)
+    return (_CONSUMER_STOP in names and "drain_pending_writes" in names
+            and names.index(_CONSUMER_STOP) < names.index("drain_pending_writes"))
+
+
+@pytest.mark.parametrize(("body", "ok"), [
+    (f"    await {_CONSUMER_STOP}()\n    await drain_pending_writes()", True),
+    (f"    try:\n        await {_CONSUMER_STOP}()\n    except Exception:\n"
+     "        pass\n    await drain_pending_writes()", True),
+    # The wrong order: a write that the stop cancels would miss the drain.
+    (f"    await drain_pending_writes()\n    await {_CONSUMER_STOP}()", False),
+    # A comment is not a call, and a call with no await is no stop.
+    (f"    # await {_CONSUMER_STOP}()\n    await drain_pending_writes()", False),
+    (f"    {_CONSUMER_STOP}()\n    await drain_pending_writes()", False),
+])
+def test_the_consumer_stop_scan_sees_each_form(body, ok):
+    assert _consumer_stops_before_the_drain(_LIFESPAN.format(body=body)) is ok
+
+
+def test_the_gateway_stops_the_handover_consumer_before_the_drain():
+    """WB-5b (§14.3). ``main.py`` awaits the bounded stop of the hand-over
+    consumer before ``drain_pending_writes``. So a reply write that outlived
+    the cancel of the consumer completes in the drain."""
+    src = (_ROOT / "apps/services/gateway/gateway/main.py").read_text(encoding="utf-8")
+    assert _consumer_stops_before_the_drain(src), _shutdown_awaits(src)
+
+
 # ── wa-out-early-order ──────────────────────────────────────────────────────
 
 
@@ -777,9 +811,14 @@ def test_the_early_ids_are_the_exact_ids_of_the_webhook():
 # ── wa-send-callers ─────────────────────────────────────────────────────────
 
 #: The modules that may import `org_send`. WB-5 and O9 add theirs (§14.3).
+#: WB-5b: the hand-over consumer sends the one fixed reply, and its suites
+#: read the send. Its sender `_send_reply` takes no session (the scan below).
 _ALLOWED_CALLERS = frozenset({
     "tests/unit/test_wa_send_function.py",
     "tests/unit/test_wa_send_function_r8.py",
+    "apps/services/gateway/gateway/routes/whatsapp/org_handover.py",
+    "tests/unit/test_wa_handover.py",
+    "tests/unit/test_wa_handover_r8.py",
 })
 #: The modules that may take only some names of `org_send`, never the send.
 #: The gateway shutdown drains the pending writes, and sends nothing. The
