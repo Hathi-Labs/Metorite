@@ -28,7 +28,7 @@ import { relativeTime } from "@/lib/taskCard";
 
 import * as api from "../lib/api";
 import { PairError, approvePairing, lookupPairing } from "../lib/connectorApi";
-import { CONNECTOR_NOTICE_PARAGRAPHS, CONNECTOR_NOTICE_TICK } from "../lib/connectorNotice";
+import { CONNECTOR_NOTICE_DRAFT_MARK, CONNECTOR_NOTICE_PARAGRAPHS, CONNECTOR_NOTICE_TICK } from "../lib/connectorNotice";
 import type { Connection } from "../lib/connections";
 import {
   EXPIRED_TEXT,
@@ -65,6 +65,24 @@ const ACCESS_STATE_KEY = "integrations:link-access-state";
 const GROUPS_KEY = "integrations:access-groups";
 const PEOPLE_KEY = "integrations:access-people";
 
+/**
+ * One scroll body with a pinned footer, as `WhoCanUseBody` draws it. The popup
+ * of `Modal` is `overflow-hidden`, so a tall step must scroll inside itself.
+ * The footer holds the error line and the buttons, so they always show.
+ */
+function StepShell({ body, footer }: { body: React.ReactNode; footer: React.ReactNode }) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div data-step-body="" className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+        {body}
+      </div>
+      <div data-step-footer="" className="flex shrink-0 flex-col gap-2 border-t border-border px-4 py-3">
+        {footer}
+      </div>
+    </div>
+  );
+}
+
 function ErrorLine({ text }: { text: string }) {
   return (
     <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
@@ -99,12 +117,15 @@ export function CodeStep({
 }) {
   return (
     <form
-      className="flex flex-col gap-4 p-4"
+      className="flex min-h-0 flex-1 flex-col"
       onSubmit={(e) => {
         e.preventDefault();
         if (!disabled && !blocked && normaliseCode(code)) onLookup();
       }}
     >
+      <StepShell
+        body={
+          <>
       <Field label="Code from the program" hint="The program on the customer's machine shows it. Case and the dash do not matter.">
         <Input
           value={code}
@@ -124,6 +145,10 @@ export function CodeStep({
           </Button>
         </div>
       ) : null}
+          </>
+        }
+        footer={
+          <>
       {error ? <ErrorLine text={error} /> : null}
       <div className="flex justify-end gap-2">
         <Button variant="ghost" size="sm" onClick={onCancel}>
@@ -139,6 +164,9 @@ export function CodeStep({
           Look up
         </Button>
       </div>
+          </>
+        }
+      />
     </form>
   );
 }
@@ -220,7 +248,9 @@ export function ApproveStep({
   const block = approveBlock(form, lookup, access, { clash, expired, noticeStale, rowsUnknown });
   const nameError = form.name ? nameProblem(form.name) : null;
   return (
-    <div className="flex flex-col gap-4 p-4">
+    <StepShell
+      body={
+        <>
       <dl className="flex flex-col gap-1 rounded-lg border border-border px-3 py-2">
         <Fact label="Machine" value={lookup.machine} />
         <Fact label="Kind" value={lookup.kind} />
@@ -333,7 +363,10 @@ export function ApproveStep({
       ) : null}
 
       <section aria-label="Data notice" className="flex flex-col gap-2 rounded-lg border border-border px-3 py-2">
-        <h3 className="text-xs font-semibold text-foreground">Data notice</h3>
+        <h3 className="flex flex-wrap items-baseline gap-2 text-xs font-semibold text-foreground">
+          Data notice
+          <span className="text-[11px] font-normal text-muted-foreground">{CONNECTOR_NOTICE_DRAFT_MARK}</span>
+        </h3>
         {CONNECTOR_NOTICE_PARAGRAPHS.map((p) => (
           <p key={p} className="text-xs text-muted-foreground">
             {p}
@@ -345,6 +378,10 @@ export function ApproveStep({
         </label>
       </section>
 
+        </>
+      }
+      footer={
+        <>
       {error ? <ErrorLine text={error} /> : null}
       {block && !busy && block !== "expired" ? <p className="text-[11px] text-muted-foreground">{BLOCK_NOTE[block]}</p> : null}
       <div className="flex justify-end gap-2">
@@ -355,7 +392,9 @@ export function ApproveStep({
           Approve
         </Button>
       </div>
-    </div>
+        </>
+      }
+    />
   );
 }
 
@@ -363,16 +402,20 @@ export function ApproveStep({
 
 export function DoneStep({ machine, onClose }: { machine: string; onClose: () => void }) {
   return (
-    <div className="flex flex-col gap-4 p-4">
-      <p role="status" className="text-sm text-foreground">
-        {successLine(machine)}
-      </p>
-      <div className="flex justify-end">
-        <Button variant="primary" size="sm" onClick={onClose}>
-          Done
-        </Button>
-      </div>
-    </div>
+    <StepShell
+      body={
+        <p role="status" className="text-sm text-foreground">
+          {successLine(machine)}
+        </p>
+      }
+      footer={
+        <div className="flex justify-end">
+          <Button variant="primary" size="sm" onClick={onClose}>
+            Done
+          </Button>
+        </div>
+      }
+    />
   );
 }
 

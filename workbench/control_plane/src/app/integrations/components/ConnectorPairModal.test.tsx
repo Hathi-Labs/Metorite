@@ -1,6 +1,8 @@
 // LNK-4 (task 3661): the screens of "Pair a local connector", drawn to a string.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { defaultForm, type Lookup } from "../lib/connectorPairing";
@@ -151,6 +153,59 @@ describe("the access read", () => {
     expect(html).toContain("Could not read who can use integrations.");
     expect(html).toContain("Try again");
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Look up<\/button>/);
+  });
+});
+
+describe("the layout of the approval step", () => {
+  const html = approve();
+  const at = (needle: string) => html.indexOf(needle);
+  it("has a scroll body and a pinned footer, in that order", () => {
+    expect(at("data-step-body")).toBeGreaterThan(-1);
+    expect(at("data-step-footer")).toBeGreaterThan(at("data-step-body"));
+    const body = html.slice(html.lastIndexOf("<div", at("data-step-body")), at("data-step-body") + 200);
+    expect(body).toContain("overflow-y-auto");
+    expect(body).toContain("min-h-0");
+  });
+  it("keeps the notice and its tick inside the scroll body", () => {
+    expect(at("Data notice")).toBeGreaterThan(at("data-step-body"));
+    expect(at("Data notice")).toBeLessThan(at("data-step-footer"));
+    expect(at("I have read this notice")).toBeLessThan(at("data-step-footer"));
+  });
+  it("keeps Back, Approve and the error line outside the scroll body", () => {
+    const err = approve({ error: "That name is taken." });
+    const footer = err.indexOf("data-step-footer");
+    expect(err.indexOf("That name is taken.")).toBeGreaterThan(footer);
+    expect(err.indexOf(">Approve<")).toBeGreaterThan(footer);
+    expect(err.indexOf(">Back<")).toBeGreaterThan(footer);
+  });
+  it("uses the same shell for the code step and the done step", () => {
+    const code = renderToStaticMarkup(
+      createElement(CodeStep, { code: "", error: null, busy: false, onCode: noop, onLookup: noop, onCancel: noop }),
+    );
+    expect(code).toContain("data-step-footer");
+    const done = renderToStaticMarkup(createElement(DoneStep, { machine: "PC", onClose: noop }));
+    expect(done).toContain("data-step-footer");
+  });
+});
+
+describe("the words and the marker of the notice", () => {
+  it("says the picker is above the notice", () => {
+    const html = approve();
+    expect(html).toContain("members that you choose above");
+    expect(html).not.toContain("choose below");
+  });
+  it("marks the text as a draft beside the heading", () => {
+    expect(approve()).toContain("Draft text, waits on the owner");
+  });
+});
+
+describe("the link state line of a list row", () => {
+  it("wraps and is not cut with an ellipsis", () => {
+    const src = readFileSync(join(__dirname, "ConnectionList.tsx"), "utf-8");
+    const at = src.indexOf("data-link-state");
+    const tag = src.slice(src.lastIndexOf("<span", at), at);
+    expect(tag).not.toContain("truncate");
+    expect(tag).toContain("break-words");
   });
 });
 

@@ -132,7 +132,7 @@ export default function ConnectionList({
                     </span>
                   ) : null}
                   {linkLine ? (
-                    <span className="block truncate text-xs text-muted-foreground" data-link-state="">
+                    <span className="block break-words text-xs text-muted-foreground" data-link-state="">
                       {linkLine}
                     </span>
                   ) : null}
