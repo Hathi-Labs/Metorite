@@ -141,12 +141,14 @@ __all__ = [
     "room_ok",
     "room_rule_on",
     "rules_for",
+    "seamless_any",
     "seamless_on",
     "specialists_retired_on",
     "surface_scope",
     "surfaces",
     "swap_retired_text",
     "tool_cap",
+    "warm_pack_costs",
     "with_resume_pack",
 ]
 
@@ -2728,14 +2730,28 @@ def seamless_on(org: object) -> bool:
     org_id = str(org or "").strip().lower()
     if not org_id:
         return False
+    orgs = _seamless_orgs()
+    return ALL in orgs or org_id in orgs
+
+
+def seamless_any() -> bool:
+    """True when ``SEAMLESS_TOOLS_ORGS`` names any org (STL-2b). The gateway
+    reads it at start to measure the pack costs on a thread
+    (:func:`warm_pack_costs`). It grants no org anything: each turn still asks
+    :func:`seamless_on` for its own bound tenant."""
+    return bool(_seamless_orgs())
+
+
+def _seamless_orgs() -> frozenset[str]:
+    """The entries of ``SEAMLESS_TOOLS_ORGS``. The one read of the setting,
+    for :func:`seamless_on` and :func:`seamless_any`. Empty after a fault."""
     try:
         from acb_common import get_settings
 
-        orgs = _entries(getattr(get_settings(), "seamless_tools_orgs", ""))
+        return frozenset(_entries(getattr(get_settings(), "seamless_tools_orgs", "")))
     except Exception:  # never widen the tools after a fault
         _log.warning("tool_packs.seamless_flag_read_failed")
-        return False
-    return ALL in orgs or org_id in orgs
+        return frozenset()
 
 
 # ── RSA-2: retire the specialist assistants (one_assistant_context.md §10.7) ─
@@ -3102,11 +3118,12 @@ PACK_TOKENS: dict[str, int] = {}
 #: tools that ``find_tools`` added, each with its rules, cost at most this
 #: many tokens. The base tools and the MCP tools do not count (§11.4).
 PACK_TOKEN_BUDGET = 32_000
-#: STL-2. The cost of each tool of a pack that has no measure: the budget
-#: shared over the 128 tools of the guard. A pack takes it when its owner does
-#: not load, or in a process with no orchestrator. The cost is high on
-#: purpose, so a pack with no measure never squeezes past the budget.
-NO_ROW_TOOL_TOKENS = PACK_TOKEN_BUDGET // SEAMLESS_REQUEST_TOOLS
+#: STL-2b. The cost of each tool of a pack that has no measure: its owner does
+#: not load, a measure fails, or the process has no orchestrator. It sits above
+#: the highest real cost of one tool of any pack (about 850 for ``mail-tasks``
+#: on 2026-12-02), so a pack with no measure is never counted below its real
+#: cost and never squeezes past the budget.
+NO_ROW_TOOL_TOKENS = 1_000
 
 
 def _measure_pack(slug: str) -> int | None:
@@ -3146,6 +3163,22 @@ def pack_tokens(slugs: Iterable[str]) -> int:
     """The tokens of the packs *slugs* (:func:`pack_cost`), each slug once.
     A slug that is no pack (a skill pack of AI Studio) costs 0."""
     return sum(pack_cost(slug) for slug in dict.fromkeys(str(s) for s in slugs))
+
+
+def warm_pack_costs() -> int:
+    """Measure each pack once (:func:`pack_cost`), so the first seamless turn
+    of the process reads kept rows and builds no owner on the event loop
+    (STL-2b). Blocking: the gateway calls it on a daemon thread at start when
+    :func:`seamless_any` holds. It never raises. Returns the packs measured."""
+    done = 0
+    for slug in list(PACKS):
+        try:
+            if is_pack(slug) and pack_cost(slug) > 0:
+                done += 1
+        except Exception as exc:  # a warm-up fault never stops the gateway
+            _log.warning("tool_packs.pack_cost_warm_failed", pack=slug[:40],
+                         error=type(exc).__name__)
+    return done
 
 
 def room_ok(

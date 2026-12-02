@@ -197,6 +197,34 @@ def test_table_sources_name_each_owner_module() -> None:
     assert all((REPO / rel).is_file() for rel in TABLE_SOURCES)
 
 
+def test_fallback_sits_above_every_real_tool(monkeypatch) -> None:
+    """A pack with no measure must never count below its real cost. So
+    :data:`tool_packs.NO_ROW_TOOL_TOKENS` sits above the real cost of one tool
+    of each pack. Mutation: set the fallback to 250 (the old budget share) ->
+    red, since ``mail-tasks`` costs about 850 for each tool."""
+    monkeypatch.setattr(tp, "PACK_TOKENS", {})
+    for slug in [s for s in tp.PACKS if tp.is_pack(s)]:
+        per_tool = tp.pack_cost(slug) / max(1, tp._tool_count(slug))
+        assert per_tool < tp.NO_ROW_TOOL_TOKENS, (slug, per_tool)
+
+
+def test_warm_measures_each_pack_once(monkeypatch) -> None:
+    """``warm_pack_costs`` measures each pack and keeps the row, so the first
+    seamless turn reads rows. ``seamless_any`` is True only when the flag
+    names an org. Mutation: warm keeps no row, or ``seamless_any`` reads True
+    for an empty flag -> red."""
+    monkeypatch.setattr(tp, "PACK_TOKENS", {})
+    packs = [s for s in tp.PACKS if tp.is_pack(s)]
+    assert tp.warm_pack_costs() == len(packs)
+    assert set(tp.PACK_TOKENS) == set(packs)
+    settings = get_settings()
+    monkeypatch.setattr(settings, "seamless_tools_orgs", "", raising=False)
+    assert tp.seamless_any() is False
+    monkeypatch.setattr(settings, "seamless_tools_orgs", ORG, raising=False)
+    assert tp.seamless_any() is True
+    assert tp.seamless_on(ORG) is True and tp.seamless_on("another-org") is False
+
+
 def test_every_pack_measures(monkeypatch) -> None:
     """Each pack of the registry measures above 0 in this process, so no pack
     falls back to the ceiling in production. Mutation: an owner that builds

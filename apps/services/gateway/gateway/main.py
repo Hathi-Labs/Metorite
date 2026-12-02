@@ -274,6 +274,21 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.chat_tools_warm_skipped", error=str(exc)[:200])
 
+    # STL-2b (task 4906): measure the cost of each tool pack once, on a thread,
+    # so the first seamless turn reads kept rows and never builds an owner on
+    # the event loop. Only when SEAMLESS_TOOLS_ORGS names an org. A later flip
+    # by SIGHUP measures on the first turn instead, once for the process.
+    try:
+        from acb_skills import tool_packs as _tool_packs
+
+        if _tool_packs.seamless_any():
+            import threading as _threading
+
+            _threading.Thread(target=_tool_packs.warm_pack_costs,
+                              name="pack-costs-warm", daemon=True).start()
+    except Exception as exc:
+        _log.warning("gateway.pack_costs_warm_skipped", error=str(exc)[:200])
+
     # Load the built-in integration credentials.
     #
     # Lifespan startup: there is no request, no session and no bound tenant.
