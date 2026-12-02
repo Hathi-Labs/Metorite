@@ -46,8 +46,12 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   with `document_url`, and `connections/api_discovery.py`: the one fetch, the
   safe parse and the converter. It also holds the limits, the cap fence and
   the `_source_url` rule of S3c (task 4876). The route answers 404 while
-  `API_DISCOVERY_ORGS` does not hold the org. No live fetch ran. S4b (task
-  4891) is not built.
+  `API_DISCOVERY_ORGS` does not hold the org. No live fetch ran.
+- **API-8a S4b is built dark (task 4891).** The same route takes `{name}`.
+  `connections/api_discovery_ai.py` makes the one metered model call, and
+  `api_document.draft_from_model` checks the answer. `discover_api` names its
+  app and feature on the meter, answers 402 `no_credits`, and adds `host` and
+  `openapi_url` while the flag holds the org. No live model call ran.
 
 Zoho Books is an owner priority and the first template. Verified
 against the code on 2026-11-18 (`origin/main` at `7ec269e82`). §8 records each
@@ -1393,6 +1397,19 @@ S4 makes a draft and saves nothing. It has two halves, and each half is one pull
 - A server host with a private last label (`PRIVATE_SUFFIXES`) is not usable.
 
 The first scheme of a requirement list that maps wins, and an empty requirement allows `none`. The codes of `dropped` are `bad_path`, `no_preset`, `header_param`, `too_many_query_keys`, `external_ref`, `ref_loop`, `bad_ref`, `sign_in_unsupported`, `sign_in_differs`, `too_many_ops`, `too_large`, and `rule_` plus a rule of `validate_org`.
+
+**Built (S4b, 2026-12-02).** The code adds these rules where the text above is silent:
+
+- The AI draft lives in `connections/api_discovery_ai.py`, so `api_discovery.py` still calls no model. The checks of the answer are `api_document.draft_from_model`. Each model op passes the same `_Ops.keep` as a document op.
+- A name is 1 to 100 characters after a strip and passes `text_ok`. Else the route answers 400 `bad_name`.
+- The Router check runs before the limits, so a 503 `ai_unavailable` spends no limit.
+- The call uses the tier `tier-balanced` and asks for at most 25 ops. A timeout answers 504 `ai_timeout`. Another refusal or fault answers 503 `ai_refused`.
+- The model text is at most 64 KiB and 20,000 JSON nodes, checked before the parse. Text that fails, or is not one JSON object, answers 502 `bad_ai_answer`. The parse runs in the gateway process, because the cap bounds it.
+- A host that is not a bare public host answers 422 `no_usable_server`. A sign-in other than `none` or a `key_header` of `ORG_KEY_HEADERS` and `ORG_KEY_SCHEMES` answers 422 `sign_in_unsupported`. No `sign_in` gives `none`.
+- The summary of an AI draft is a fixed text, never the text of the model. A model op has no required mark, so each op with no path key is a test candidate. An op that is not an object leaves as `bad_op`.
+- An AI draft answers `document_host` null and `host_differs` false.
+- `discover_api` takes `host` only when it is a bare public host. The meter names come from the run context, and the member stays as the session bound it. Another refusal of the Router stays 502.
+- Open: the limits of `discover_api` for each org (Q3 of the audit). The text above does not decide it, so S4b leaves the old route with no limiter.
 
 **IN-D15.** The Console already meters the discovery call. Task 2449 A6 sent it through `acb_llm.client.complete` to the Console Router, which bills the org and answers 402 at the hard cap (D19.3). S4b adds the names, the 402 answer and the limits. The usage row is a row of the Console, so S4 needs no migration.
 

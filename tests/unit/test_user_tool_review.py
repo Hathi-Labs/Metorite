@@ -1,0 +1,222 @@
+"""SBX-6b — the run read seam of a stored tool, the hermetic half (SBX-F13).
+
+Spec: ``project-docs/specs/agent_sandbox.md`` §12.7 decisions 5 and 6, and
+the done-when 14 and 15 of SBX-6b (task 4800). Code:
+``acb_skills/user_tool_build._stored_tool`` and ``run_tool``,
+``orchestrator/tool_gap_path.runnable_tool`` and
+``gateway/studio/packages_store.runnable_tool_files``. The R8 half (done-when
+8 to 13) is ``tests/unit/test_user_tool_review_r8.py``.
+
+The run tests take the fake broker, the fake stores and the web pack turn of
+``test_user_tool_build.py`` (the fixtures ``engine`` and ``chat``). The fake
+store read gives a version to the CALLER of the run, a member who does not
+own the package, as a share or an install does.
+
+The mutations (R7) are in ``MUTATIONS`` below.
+"""
+
+from __future__ import annotations
+
+import ast
+import dataclasses
+import inspect
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.unit.test_user_tool_build import (  # noqa: F401
+    CHAT_RUN,
+    ENGINE_MEMBER,
+    ENGINE_ORG,
+    INPUTS,
+    _texts,
+    _writer_files,
+    chat,
+    engine,
+    package_files,
+    passing,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+#: The package of another member, which the fake read gives the caller.
+SHARED_PKG = "00000000-0000-4000-8000-0000000006b0"
+#: The owner of :data:`SHARED_PKG`. No run may name this address.
+OWNER = "owner@example.com"
+
+MUTATIONS = """
+Run on 2026-12-02 on the branch of SBX-6b. Each mutation ran this file, and
+git checkout restored the code after it. Each named test went red.
+
+* H1. _stored_tool reads packages_store.get_package in place of
+  runnable_tool_files. test_the_two_callers_read_only_the_one_seam.
+* H2. A new module in apps/ calls packages_store.live_tool_files.
+  test_live_tool_files_has_no_caller_left.
+* H3. _stored_tool drops the check of live.refusal.
+  test_a_refused_version_runs_nothing.
+* H4. runnable_tool ignores live.refusal.
+  test_runnable_tool_follows_the_refusal.
+* H5. _stored_tool keeps the owner-only rule of SBX-5b4: a row with a
+  ``via`` other than ``owner`` reads as not_found.
+  test_the_run_row_and_the_capability_name_the_caller.
+* H6. tool_share_open ignores the list, or honours ``*`` while signup is
+  on. test_flag_reload.py::test_user_tool_share_orgs_reloads_and_its_reader_follows.
+"""
+
+
+# ── Done-when 14 ───────────────────────────────────────────────────────────
+
+
+def _store_calls(fn: Any) -> set[str]:
+    """Each attribute of ``packages_store`` that the source of *fn* calls."""
+    tree = ast.parse(inspect.getsource(fn).lstrip())
+    return {node.func.attr for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == "packages_store"}
+
+
+def test_the_two_callers_read_only_the_one_seam() -> None:
+    """Done-when 14. ``_stored_tool`` and ``runnable_tool`` call
+    ``packages_store.runnable_tool_files`` and no other read of the store."""
+    from acb_skills import user_tool_build as ute
+    from orchestrator import tool_gap_path as tgp
+
+    assert _store_calls(ute._stored_tool) == {"runnable_tool_files"}
+    assert _store_calls(tgp.runnable_tool) == {"runnable_tool_files"}
+
+
+def test_live_tool_files_has_no_caller_left() -> None:
+    """Done-when 14. No source file of a service or a package names
+    ``live_tool_files``: the owner-only reader is gone, and the one read of
+    what a member runs is ``runnable_tool_files``."""
+    from gateway.studio import packages_store
+
+    assert not hasattr(packages_store, "live_tool_files")
+    found = [str(p.relative_to(ROOT)) for top in ("apps", "packages")
+             for p in (ROOT / top).rglob("*.py")
+             if "node_modules" not in p.parts
+             and "live_tool_files" in p.read_text(encoding="utf-8", errors="replace")]
+    assert found == []
+
+
+def test_the_read_row_names_no_owner() -> None:
+    """Done-when 15, by shape. The row that a run reads holds no field of an
+    owner, so no caller can mint for the owner or write the owner's run row.
+    The codes of the store and of ``run_tool`` are one text."""
+    from acb_skills import user_tool_build as ute
+    from gateway.studio import packages_store as store
+
+    names = {f.name for f in dataclasses.fields(store.RunnableToolFiles)}
+    assert not any("owner" in n or "email" in n or "member" in n for n in names), names
+    assert (store.TOOL_PAUSED, store.TOOL_ARCHIVED, store.TOOL_NOT_APPROVED) == (
+        ute.PKG_PAUSED, ute.PKG_ARCHIVED, ute.PKG_NOT_APPROVED)
+
+
+# ── Done-when 15 ───────────────────────────────────────────────────────────
+
+
+def _shared_read(monkeypatch: pytest.MonkeyPatch, w: Any, files: dict[str, str] | None = None,
+                 **over: Any) -> list[tuple[Any, ...]]:
+    """A fake ``runnable_tool_files`` that gives :data:`SHARED_PKG` of
+    :data:`OWNER` to the caller only, through an install. A read with
+    another member or org gives None. It gives each read as (org, member,
+    package id)."""
+    from gateway.studio import packages_store as store
+
+    files = _texts(package_files()) if files is None else dict(files)
+    values: dict[str, Any] = {"package_id": SHARED_PKG, "status": "live", "paused": False,
+                              "version": 3, "files": files,
+                              "files_sha256": store.check_files(files)[1],
+                              "via": store.VIA_INSTALL}
+    values.update(over)
+    row = store.RunnableToolFiles(**values)
+    reads: list[tuple[Any, ...]] = []
+
+    async def runnable_tool_files(db: Any, member: str, package_id: str) -> Any:
+        org = getattr(db, "org", None)
+        reads.append((org, member, package_id))
+        return row if (org, member, package_id) == (ENGINE_ORG, ENGINE_MEMBER, SHARED_PKG) \
+            else None
+
+    monkeypatch.setattr(store, "runnable_tool_files", runnable_tool_files)
+    return reads
+
+
+@pytest.mark.parametrize("writes", [(), ("crm:write",)])
+async def test_the_run_row_and_the_capability_name_the_caller(
+        chat: Any, monkeypatch: pytest.MonkeyPatch, writes: tuple[str, ...]) -> None:  # noqa: F811
+    """Done-when 15 (SBX-F13). A member runs a tool of another member, which
+    an install gives them. The read, the capability and the ``run`` row each
+    name the caller and the bound org, never the owner. A tool that writes
+    mints its write scopes for the caller too: a share shares code, never
+    authority. No gap row moves, and no card shows."""
+    from tests.unit.test_user_tool_build import _fake_watcher
+
+    w = chat
+    passing(w.broker)
+    if writes:
+        _fake_watcher(monkeypatch, w)
+    files = _writer_files(list(writes)) if writes else None
+    reads = _shared_read(monkeypatch, w, files=files)
+    told = await w.ute.run_tool(f"pkg:{SHARED_PKG}", dict(INPUTS))
+    assert told.startswith("Version 3 of the package"), told
+    assert reads == [(ENGINE_ORG, ENGINE_MEMBER, SHARED_PKG)]
+    stores = w.engine.stores
+    (mint,) = stores.mints
+    assert (mint["org"], mint["member"], mint["phase"]) == (ENGINE_ORG, ENGINE_MEMBER, "run")
+    assert (mint["thread_id"], mint["run_id"]) == (w.engine.thread, CHAT_RUN)
+    assert tuple(mint["write_scopes"]) == writes
+    if writes:
+        assert (mint["app_id"], mint["version"]) == (SHARED_PKG, 3)
+    (run,) = stores.rows
+    assert (run["member"], run["phase"], run["app_id"], run["version"]) == (
+        ENGINE_MEMBER, "run", SHARED_PKG, 3)
+    assert run["gap_id"] is None
+    assert OWNER not in repr(stores.mints) + repr(stores.rows)
+    assert w.moves == [] and w.cards == [] and w.persisted == []
+
+
+@pytest.mark.parametrize("code", ["not_approved", "paused", "archived"])
+async def test_a_refused_version_runs_nothing(
+        chat: Any, monkeypatch: pytest.MonkeyPatch, code: str) -> None:  # noqa: F811
+    """Done-when 9 and 10, the call. A refusal of the read refuses the run
+    with its code. Nothing is acquired, minted or run, and no row is
+    written."""
+    from tests.unit.test_user_tool_build import _acquired
+
+    w = chat
+    passing(w.broker)
+    _shared_read(monkeypatch, w, files={}, files_sha256=None, refusal=code)
+    told = await w.ute.run_tool(f"pkg:{SHARED_PKG}", dict(INPUTS))
+    assert told == w.ute.RUN_REFUSED_PACKAGE.format(package=SHARED_PKG, why=code), told
+    assert _acquired(w) == 0 and w.engine.stores.mints == [] and w.broker.execs() == []
+    assert w.engine.stores.rows == []
+
+
+async def test_runnable_tool_follows_the_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Done-when 14, the reuse sentence. ``runnable_tool`` is True only for a
+    version that the seam gives with no refusal and with files."""
+    from gateway.studio import packages_store as store
+    from orchestrator import tool_gap_path as tgp
+
+    files = _texts(package_files())
+    good = store.RunnableToolFiles(package_id=SHARED_PKG, status="live", paused=False,
+                                   version=1, files=files,
+                                   files_sha256=store.check_files(files)[1],
+                                   via=store.VIA_INSTALL)
+    answers: dict[str, Any] = {}
+
+    async def read(db: Any, member: str, package_id: str) -> Any:
+        return answers.get(member)
+
+    monkeypatch.setattr(store, "runnable_tool_files", read)
+    answers.update({
+        "ok@x.test": good,
+        "no@x.test": dataclasses.replace(good, files=None, files_sha256=None,
+                                         refusal=store.TOOL_NOT_APPROVED),
+        "files@x.test": dataclasses.replace(good, refusal=store.TOOL_NOT_APPROVED),
+    })
+    assert await tgp.runnable_tool(object(), "ok@x.test", SHARED_PKG) is True
+    assert await tgp.runnable_tool(object(), "no@x.test", SHARED_PKG) is False
+    assert await tgp.runnable_tool(object(), "files@x.test", SHARED_PKG) is False
+    assert await tgp.runnable_tool(object(), "none@x.test", SHARED_PKG) is False

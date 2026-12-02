@@ -106,15 +106,32 @@ move raises :class:`ToolPersistRefused`, and the caller's transaction then
 writes nothing. ``acb_skills.user_tool_build`` is the one caller, after a
 smoke pass, a good first run and the gates of decisions 16, 19 and 20.
 
-**The read of a stored tool (SBX-5b4, task 4295).** ``agent_sandbox.md``
-§12.6 decisions 14 and 15. :func:`live_tool_files` reads the files of the
-live version of ONE package of the member, with its status and its pause,
-in one statement. The statement filters on the bound org and on
-``owner_email``, so a package of another member or org answers None.
-``run_tool`` of ``acb_skills.user_tool_build`` calls it, and so does the
-reuse sentence of ``orchestrator/tool_gap_path.py``. ``run_tool`` refuses a
-paused package, an archived package and a live version with no files, and
-it checks the hash of the files again before each run.
+**The read of a stored tool (SBX-5b4, task 4295, and SBX-6b, task 4800).**
+``agent_sandbox.md`` §12.6 decisions 14 and 15, and §12.7 decisions 5 and 6.
+:func:`runnable_tool_files` is the ONE read of the version that a member
+runs. It reads in the caller's one tenant session, in this order:
+
+1. The owner runs ``apps.live_version`` (:data:`_LIVE_FILES_SQL`, which
+   filters on ``owner_email``).
+2. A member who is not the owner, with their OWN active private install of
+   the package (the repair pin), runs the version of that install. It needs
+   ``published_by`` = the member, or ``review_status`` = ``approved``.
+3. Else the widest active install that reaches the member
+   (``package_host/resolve.reaching_installs`` and ``widest_per_app``, so a
+   share with people counts). Its version must be ``approved``.
+4. Anything else answers None (``not_found``).
+
+Branches 2 and 3 run only while :func:`tool_share_open` holds the bound org
+(the allow list ``user_tool_share_orgs``, gate SBX-G7). With the list empty,
+only the owner runs a tool. A paused or archived package, and a reaching
+install that is not active, give ``paused`` or ``archived``. A version that
+is not approved gives ``not_approved``. The answer names no owner: the
+caller runs the tool with its own run row and its own capability, so a share
+shares code, never authority. ``run_tool`` of ``acb_skills.user_tool_build``
+calls it, and so does the reuse sentence of ``orchestrator/tool_gap_path.py``.
+``run_tool`` refuses a paused package, an archived package and a live
+version with no files, and it checks the hash of the files again before
+each run.
 
 **The approval for the org (J2, PKG-11b-2).** The owner decided on
 2026-11-07 (task 2174) that ``app_versions.review_status`` records it, and
@@ -216,7 +233,7 @@ and their hash into version N+1, still ``auto``. :func:`rollback` writes the
 files of its target back into the draft in SQL, after the gate for a target
 with TS files. :func:`is_tool_version` is the one predicate of a tool
 version: a publish refuses TS files on a stored tool, and
-:func:`live_tool_files` hides a version that is not a tool version.
+:func:`runnable_tool_files` hides a version that is not a tool version.
 :func:`approve_version` refuses a version with TS files until a reader shows
 them to the approver (decision 5). Only :func:`get_draft_files`,
 :func:`save_draft_files`, :func:`publish_version` and :func:`rollback` name
@@ -256,6 +273,7 @@ from acb_common.studio_manifest import (
     manifest_hash,
     validate_manifest,
 )
+from acb_skills.hidden_text import hidden_problem
 from sqlalchemy import text
 
 from gateway.package_host.sharing import OTHERS_SEE_THE_INSTALL
@@ -801,6 +819,13 @@ class DraftChanged(Exception):
     (STU-G1c review round 1). The route answers 409 ``draft_changed``."""
 
 
+class DraftFilesUnnamed(DraftChanged):
+    """A publish of a draft that holds files named no ``files_based_on``
+    (G8b review, P2). It is a :class:`DraftChanged`, so the route still
+    answers 409 ``draft_changed``. Its body adds ``reason: files_unnamed``,
+    so a chat tool can tell it from a race (G16a, task 4887)."""
+
+
 def _expect(manifest: dict[str, Any], expected_hash: str | None) -> None:
     """Raise :class:`DraftChanged` when *expected_hash* is given and is not
     the canonical hash of *manifest* (``studio_manifest.manifest_hash``, the
@@ -1224,7 +1249,9 @@ MAX_APP_SKILLS = 100
 #: version give no row, and so does a live manifest with no ``skill`` object.
 #: It reads the name of the app, the skill, and each object with its field
 #: keys from that version, with jsonb reads, so no whole manifest leaves the
-#: database. RLS and the org filter bind both tables (R5).
+#: database. RLS and the org filter bind both tables (R5). F10b-2b: the last
+#: column is each declared action as ``[id, uses, has_set]``. ``has_set`` is
+#: true for a ``set`` that is an object with a key. No ``set`` value leaves.
 _APP_SKILLS_SQL = (
     "SELECT a.id::text, v.version, v.bundle_sha256, v.manifest->>'name', v.manifest->'skill', "
     "(SELECT coalesce(jsonb_agg(jsonb_build_array(o.value->'name', ("
@@ -1233,7 +1260,12 @@ _APP_SKILLS_SQL = (
     "THEN o.value->'fields' ELSE '[]'::jsonb END) WITH ORDINALITY AS f(value, n))) "
     "ORDER BY o.n), '[]'::jsonb) "
     "FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.manifest->'objects') = 'array' "
-    "THEN v.manifest->'objects' ELSE '[]'::jsonb END) WITH ORDINALITY AS o(value, n)) "
+    "THEN v.manifest->'objects' ELSE '[]'::jsonb END) WITH ORDINALITY AS o(value, n)), "
+    "(SELECT coalesce(jsonb_agg(jsonb_build_array(x.value->'id', x.value->'uses', "
+    "coalesce(jsonb_typeof(x.value->'set') = 'object' AND x.value->'set' <> '{}'::jsonb, false)) "
+    "ORDER BY x.n), '[]'::jsonb) "
+    "FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.manifest->'actions') = 'array' "
+    "THEN v.manifest->'actions' ELSE '[]'::jsonb END) WITH ORDINALITY AS x(value, n)) "
     "FROM apps a JOIN app_versions v ON v.app_id = a.id AND v.version = a.live_version "
     f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
     "AND a.format = 'manifest' AND a.owner_email = :m AND a.status <> 'archived' "
@@ -1258,6 +1290,9 @@ class AppSkill:
     #: F10b-3. True for a row of ``package_host/viewer.app_skills``: the
     #: installed version of an app that the member does not own.
     viewer: bool = False
+    #: F10b-2b. Each declared action of the live manifest as ``[id, uses,
+    #: has_set]``. A viewer row holds none, so its skill maps no bare id.
+    actions: Any = ()
 
 
 async def list_app_skills(db: Any, member: str) -> list[AppSkill]:
@@ -1273,7 +1308,8 @@ async def list_app_skills(db: Any, member: str) -> list[AppSkill]:
     rows = (await db.execute(text(_APP_SKILLS_SQL), {
         "m": _member(member), "lim": MAX_APP_SKILLS})).all()
     return [AppSkill(package_id=str(r[0]), name=str(r[3] or ""), version=int(r[1]),
-                     content_hash=str(r[2] or ""), skill=_jsonb(r[4]), objects=_jsonb(r[5]))
+                     content_hash=str(r[2] or ""), skill=_jsonb(r[4]), objects=_jsonb(r[5]),
+                     actions=_jsonb(r[6]))
             for r in rows]
 
 
@@ -1508,6 +1544,14 @@ FILE_SECRET_TEXT = ("A file or its path holds text with the shape of a key or a 
                     "it, and keep the secret in a connection.")
 
 
+#: R2 of the G16a review. The refusal of a file body with a character that no
+#: person sees: a bidi control, a zero-width character or a TAG character
+#: ("Trojan Source"). The ONE rule is ``acb_skills.hidden_text``. It names no
+#: path and no file text.
+FILE_HIDDEN_TEXT = ("A file holds a character that no person sees, such as a bidi control, a "
+                    "zero-width space or a tag character. Nothing was saved. Remove it.")
+
+
 class FilesLimitExceeded(Exception):
     """The draft files pass a limit of ``acb_common.studio_limits``: more
     files, or more bytes of jsonb text, than the ``browser`` kind holds.
@@ -1645,6 +1689,8 @@ def check_draft_files(files: object) -> tuple[str, str]:
     encoded, sha = check_files(files)
     if any(holds_key_shape(body) for body in files.values()) or _paths_hold_key_shape(files):
         raise _bad_files("$.files", FILE_SECRET_TEXT)
+    if any(hidden_problem(body, "$.files") is not None for body in files.values()):
+        raise _bad_files("$.files", FILE_HIDDEN_TEXT)
     return encoded, sha
 
 
@@ -1828,7 +1874,7 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
         if draft_sha is not None and files_expected_hash is None:
             # The strict rule of the save: a publish that names no hash of the
             # draft files never copies them (G8b review, P2).
-            raise DraftChanged(DRAFT_FILES_UNNAMED_TEXT)
+            raise DraftFilesUnnamed(DRAFT_FILES_UNNAMED_TEXT)
         if draft_sha is not None:
             refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
             if refusal is not None:
@@ -1997,12 +2043,92 @@ async def get_version(db: Any, member: str, package_id: str,
     return None if row is None else _version(row)
 
 
+#: The codes of a stored tool that a member may not run (SBX-6b, §12.7
+#: decision 5). ``acb_skills.user_tool_build`` answers with the same text.
+TOOL_PAUSED = "paused"
+TOOL_ARCHIVED = "archived"
+TOOL_NOT_APPROVED = "not_approved"
+#: How the member reaches the version that runs (§12.7 decision 5).
+VIA_OWNER = "owner"
+VIA_PIN = "pin"
+VIA_INSTALL = "install"
+
+#: A package of the bound org with no owner filter, and the bound org as
+#: text (SBX-6b). Only :func:`runnable_tool_files` reads it, after the owner
+#: read found no row, and only the share branches use its row.
+_SHARED_PACKAGE_SQL = (
+    f"SELECT a.id::text, a.status, a.paused_at IS NOT NULL, CAST({_BOUND_ORG} AS text) "
+    f"FROM apps a WHERE a.organization_id = {_BOUND_ORG} AND a.format = 'manifest' "
+    "AND a.id = CAST(:id AS uuid)"
+)
+
+#: The files of ONE version of a package of the bound org, with its
+#: publisher and its review state (SBX-6b).
+_VERSION_FILES_SQL = (
+    "SELECT v.files, v.files_sha256, lower(v.published_by), v.review_status "
+    f"FROM app_versions v WHERE v.organization_id = {_BOUND_ORG} "
+    "AND v.app_id = CAST(:id AS uuid) AND v.version = :v"
+)
+
+
+def _reach_any_state_sql() -> str:
+    """The state of each install of ONE package that reaches the viewer, in
+    any state (SBX-6b). It takes the reach rule of
+    ``package_host/resolve.INSTALL_REACH_SQL`` and keeps no copy of it. Only a
+    package that no active install gives to the viewer reads it, to tell a
+    pause and an archive from ``not_found``."""
+    from gateway.package_host.resolve import INSTALL_REACH_SQL
+
+    return (
+        "SELECT package_install.state, "
+        "(package_install.ends_at IS NOT NULL AND package_install.ends_at <= now()) "
+        f"FROM package_install WHERE package_install.organization_id = {_BOUND_ORG} "
+        "AND package_install.app_id = CAST(:id AS uuid) "
+        "AND package_install.version IS NOT NULL AND " + INSTALL_REACH_SQL
+    )
+
+
+def tool_share_open(org: str | None) -> bool:
+    """True when the members of *org* may run a tool of another member
+    (SBX-6b, ``agent_sandbox.md`` §12.7 decision 6, gate SBX-G7).
+
+    ``user_tool_share_orgs`` is an allow list: the org ids, or ``*``. Empty,
+    the default, opens no org, and then only the owner runs a tool. While
+    ``self_serve_signup_enabled`` is true, a ``*`` entry reads as off, and
+    only an explicit org entry opens an org. Both sides compare in lower case.
+    It reads the settings on each call, so a SIGHUP reload needs no restart.
+    A missing org and any fault read as off."""
+    try:
+        from acb_common import get_settings
+
+        who = str(org or "").strip().lower()
+        if not who or who == "*":
+            return False
+        settings = get_settings()
+        raw = str(getattr(settings, "user_tool_share_orgs", "") or "")
+        allowed = {item.lower() for item in re.split(r"[,\s]+", raw) if item}
+        if who in allowed:
+            return True
+        if "*" not in allowed:
+            return False
+        signup = str(getattr(settings, "self_serve_signup_enabled", "") or "")
+        # Anyone can sign up, so a wildcard would share tools with a stranger.
+        return signup.strip().lower() != "true"
+    except Exception:
+        return False
+
+
 @dataclass(frozen=True)
-class LiveToolFiles:
-    """The live version of one package of the member, for a run of a stored
-    tool (SBX-5b4). ``files`` and ``files_sha256`` are as the row holds
-    them, or None when the package has no live version or the live version
-    has no files. The caller checks the hash (§12.6 decision 14)."""
+class RunnableToolFiles:
+    """The version of one package that a member runs, for a run of a stored
+    tool (SBX-5b4, SBX-6b). ``files`` and ``files_sha256`` are as the row
+    holds them, or None when there is no version or the version has no files.
+    The caller checks the hash (§12.6 decision 14).
+
+    ``refusal`` is None, or :data:`TOOL_PAUSED`, :data:`TOOL_ARCHIVED` or
+    :data:`TOOL_NOT_APPROVED` for a member who is not the owner. ``via`` says
+    how the member reaches the version. The row names no owner, so no caller
+    can mint for the owner or write a run row in the owner's name."""
 
     package_id: str
     status: str
@@ -2010,33 +2136,97 @@ class LiveToolFiles:
     version: int | None
     files: Any = None
     files_sha256: str | None = None
+    refusal: str | None = None
+    via: str = VIA_OWNER
 
 
-async def live_tool_files(db: Any, member: str, package_id: str) -> LiveToolFiles | None:
-    """The live files of the package *package_id* of *member*, or None (§12.6
-    decision 15). A package of another member or of another org, and an App
-    Workshop app, answer None. *db* is a session that the caller opened with
-    ``tenant_session(org)``, with the org of the run binding. *member* is
-    the member of the run binding, never a tool argument (R5).
+def _loaded(files: Any) -> Any:
+    return json.loads(files) if isinstance(files, str | bytes) else files
 
-    G8b decision 3: a live version that is not a tool version
-    (:func:`is_tool_version`), such as the TS files of a screen, answers
-    ``files`` and ``files_sha256`` None. So a run sees a package with no
-    tool."""
-    row = (await db.execute(text(_LIVE_FILES_SQL), {
-        "m": _member(member), "id": _package_id(package_id)})).first()
-    if row is None:
+
+def _tool_files(files: Any, sha: Any) -> tuple[Any, str | None]:
+    """The files and the hash of a version, or ``(None, None)`` when the
+    version is not a tool version (G8b decision 3), such as the TS files of
+    a screen. So a run sees a package with no tool."""
+    loaded = _loaded(files)
+    if not is_tool_version(loaded):
+        return None, None
+    return loaded, None if sha is None else str(sha)
+
+
+async def runnable_tool_files(db: Any, member: str,
+                              package_id: str) -> RunnableToolFiles | None:
+    """The version of the package *package_id* that *member* runs, or None
+    for ``not_found`` (SBX-6b, ``agent_sandbox.md`` §12.7 decision 5).
+
+    *db* is ONE session that the caller opened with ``tenant_session(org)``,
+    with the org of the run binding. *member* is the member of the run
+    binding, never a tool argument (R5). Each statement names the bound org,
+    and RLS binds each table, so a package of another org answers None.
+
+    The order: the owner runs the live version. A member who is not the owner
+    runs their own active private install (the repair pin) when its version
+    is theirs or approved. Else the widest active install that reaches them,
+    when its version is approved. Branches 2 and 3 need
+    :func:`tool_share_open` of the bound org."""
+    who = _member(member)
+    pid = _package_id(package_id)
+    row = (await db.execute(text(_LIVE_FILES_SQL), {"m": who, "id": pid})).first()
+    if row is not None:
+        files, sha = _tool_files(row[4], row[5])
+        return RunnableToolFiles(
+            package_id=str(row[0]), status=str(row[1]), paused=bool(row[2]),
+            version=None if row[3] is None else int(row[3]), files=files,
+            files_sha256=sha)
+    shared = (await db.execute(text(_SHARED_PACKAGE_SQL), {"id": pid})).first()
+    if shared is None or not tool_share_open(None if shared[3] is None else str(shared[3])):
         return None
-    files = row[4]
-    if isinstance(files, str | bytes):
-        files = json.loads(files)
-    sha = None if row[5] is None else str(row[5])
-    if not is_tool_version(files):
-        files = sha = None
-    return LiveToolFiles(
-        package_id=str(row[0]), status=str(row[1]), paused=bool(row[2]),
-        version=None if row[3] is None else int(row[3]), files=files,
-        files_sha256=sha)
+    status, paused = str(shared[1]), bool(shared[2])
+    from gateway.package_host.resolve import reaching_installs, widest_per_app
+
+    seen, groups = await reaching_installs(db, viewer=who)
+    reach = [r for r in seen if r.app_id == pid and r.version is not None]
+    pin = next((r for r in reach if r.scope_kind == "private" and r.scope_subject == who),
+               None)
+    chosen = pin if pin is not None else (widest_per_app(reach)[0] if reach else None)
+    if chosen is None:
+        return await _not_running(db, who, pid, status, paused, groups)
+    version = int(chosen.version or 0)
+    found = (await db.execute(text(_VERSION_FILES_SQL), {"id": pid, "v": version})).first()
+    if found is None:
+        return None
+    review = None if found[3] is None else str(found[3])
+    approved = review == "approved" or (pin is not None and found[2] == who)
+    via = VIA_PIN if pin is not None else VIA_INSTALL
+    if not approved:
+        return RunnableToolFiles(package_id=pid, status=status, paused=paused,
+                                 version=version, refusal=TOOL_NOT_APPROVED, via=via)
+    files, sha = _tool_files(found[0], found[1])
+    return RunnableToolFiles(
+        package_id=pid, status=status, paused=paused, version=version,
+        files=files, files_sha256=sha, via=via)
+
+
+async def _not_running(db: Any, who: str, pid: str, status: str, paused: bool,
+                       groups: Sequence[str]) -> RunnableToolFiles | None:
+    """No active install gives the package to *who*. A pause or an archive
+    of the package, or of an install that reaches *who*, gives its code.
+    Else None. A member that no install reaches learns nothing of the
+    package, so a pause never shows to them."""
+    states = (await db.execute(text(_reach_any_state_sql()), {
+        "id": pid, "viewer": who, "groups": list(groups)})).all()
+    if not states:
+        return None
+    if status == "archived":
+        code = TOOL_ARCHIVED
+    elif paused or any(str(s[0]) == "paused" for s in states):
+        code = TOOL_PAUSED
+    elif any(str(s[0]) == "archived" or bool(s[1]) for s in states):
+        code = TOOL_ARCHIVED
+    else:
+        return None
+    return RunnableToolFiles(package_id=pid, status=status, paused=paused, version=None,
+                             refusal=code, via=VIA_INSTALL)
 
 
 # --- the approval for the org (J2, PKG-11b-2) --------------------------------

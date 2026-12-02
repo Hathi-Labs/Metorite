@@ -71,6 +71,13 @@ pack is in no `FOLLOWS` entry, so it is on only where `TOOL_PACKS` names it.
 The tools are in `acb_skills/settings_tools.py`, and `profile_read` is in
 `acb_skills/profile_tools.py`.
 
+**SW-31c (task 1531) is BUILT, 2026-12-01, dark.** Two tools join the pack
+`settings`: `agent_guidance` and `set_agent_guidance`. They pay the guidance
+read and save, and the settings ceiling goes from 10 to 8. The save shows one
+card. A held chat drops it (`egress.HELD_OFF_PACK_WRITES`). The tool refuses
+text with hidden characters. Follow-up: the save sends no expected version.
+So the tool does not catch a save of another member just before its POST.
+
 A change to the member's own look, time zone, starred apps or number system
 acts at once. Its answer names the old value for the undo (D-CF-5). A change
 to the default look, the number system of the organization or the logo shows
@@ -1430,9 +1437,8 @@ J6b-2 took studio to 1, and PAR-9b took it back to 0.
 
 Task 3970 took agents to 10. MCAP-3 (task 4490) then raised agents from 10 to
 11, because it added the machine list read. PAR-10b-1 (task 4018) took agents
-from 11 to 9. The total of `DEBT_CEILING` is 98, the sum of its rows on
-2026-12-02 after task 4727, task 4018 and task 4816 (PAR-9b). Main held 99
-after PAR-10b-1, and PAR-9b takes 1 more. The "Today" column above does not show all of these changes.
+from 11 to 9. The total of `DEBT_CEILING` is 99, the sum of its rows on
+2026-12-02 after task 4727, task 4018, task 4816 (PAR-9b) and task 1531 (SW-31c). The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
 3994, 3952, 3956, 3957, 3958 and 3959.
 

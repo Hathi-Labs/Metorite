@@ -416,7 +416,7 @@ from gateway.studio import packages_store as store
 from gateway.studio.access import members_holding_studio
 
 __all__ = ["ADMIN_RIGHT", "COUNTS_CHANGED", "DELETE_BUDGET_SECONDS", "DRAFT_CHANGED",
-           "MAX_BODY_BYTES", "MAX_DELETE_BODY_BYTES", "MAX_PACKAGES_PER_MEMBER", "MAX_PROBLEMS",
+           "FILES_UNNAMED", "MAX_BODY_BYTES", "MAX_DELETE_BODY_BYTES", "MAX_PACKAGES_PER_MEMBER", "MAX_PROBLEMS",
            "OWNER_ACTIVE", "SANDBOX_TOOL_PUBLISH_REFUSED", "VERSIONS_PAGE", "router"]
 
 _log = get_logger("gateway.studio.packages")
@@ -466,6 +466,10 @@ CATALOG_UNAVAILABLE = "catalog_unavailable"
 STORE_BUSY = "store_busy"
 BODY_TOO_LARGE = "body_too_large"
 DRAFT_CHANGED = "draft_changed"
+#: The ``reason`` of a 409 ``draft_changed`` when a publish of a draft with
+#: files names no ``files_based_on`` (G16a, task 4887). The code stays
+#: ``draft_changed``. A race has no ``reason``.
+FILES_UNNAMED = "files_unnamed"
 #: The 409 of a plain publish of a stored tool (SBX-5b1, ``agent_sandbox.md``
 #: §12.6 decision 12). The store raises ``ToolPublishRefused``.
 SANDBOX_TOOL_PUBLISH_REFUSED = "sandbox_tool_publish_refused"
@@ -623,8 +627,10 @@ def _store_errors() -> Iterator[None]:
                  "message": p.message} for p in exc.problems[:MAX_PROBLEMS]],
         }) from None
     except store.DraftChanged as exc:
-        raise HTTPException(status_code=409, detail={
-            "code": DRAFT_CHANGED, "message": str(exc)}) from None
+        detail = {"code": DRAFT_CHANGED, "message": str(exc)}
+        if isinstance(exc, store.DraftFilesUnnamed):
+            detail["reason"] = FILES_UNNAMED
+        raise HTTPException(status_code=409, detail=detail) from None
     except store.ToolPublishRefused as exc:
         raise HTTPException(status_code=409, detail={
             "code": SANDBOX_TOOL_PUBLISH_REFUSED, "message": str(exc)}) from None

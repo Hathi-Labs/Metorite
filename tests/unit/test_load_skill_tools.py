@@ -1137,8 +1137,8 @@ async def test_partial_fit_loads_the_subset(seamless, store, monkeypatch) -> Non
         answer = await _call_with(loader, {"packs": ["pa", "pb", "pc"]}, live)
     assert loader.record.holds() == ("pa", "pc")
     assert len(live) == tp.SEAMLESS_REQUEST_TOOLS
-    refusal = tp.LOAD_PAST_CAP_SEAMLESS.format(
-        label="PB", tools=tp.SEAMLESS_REQUEST_TOOLS, slug="pb", owner=X_OWNER)
+    # STL-4: the refusal with the flag on is the plain text, with no hand-off.
+    refusal = tp.LOAD_PAST_CAP_PLAIN.format(label="PB")
     assert answer.index("Loaded the PA") < answer.index("Loaded the PC") < answer.index(refusal)
     assert answer.endswith(refusal), answer
 
@@ -1159,7 +1159,7 @@ async def test_set_never_moves_its_own_pack(seamless, store, monkeypatch) -> Non
     assert run.left == {"pa"}, run.left
     assert run.holds() == ("pb", "pc")
     assert tp.LOAD_ALREADY.format(label="PB") in answer
-    assert "To make room, the PA tools left this chat." in answer
+    assert tp.LOAD_MADE_ROOM_PLAIN.format(labels="PA") in answer
     assert len(live) == tp.SEAMLESS_REQUEST_TOOLS
 
 
@@ -1184,8 +1184,7 @@ async def test_one_make_room_for_the_set(seamless, store, monkeypatch) -> None:
     assert moves == [("pa", "pb")], moves
     assert run.left == {"pa", "pb"} and run.holds() == ("pc", "pd")
     assert len(live) == 124 + 4
-    assert answer.endswith("To make room, the PA, PB tools left this chat. Do not call them in "
-                           "this turn. When the member needs them again, they come back.")
+    assert answer.endswith(tp.LOAD_MADE_ROOM_PLAIN.format(labels="PA, PB")), answer
 
 
 async def test_mcp_rule_binds_each_pack_of_the_set(seamless, store, monkeypatch) -> None:
