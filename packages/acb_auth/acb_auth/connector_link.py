@@ -243,6 +243,14 @@ class BodyNotText(ValueError):
     refusal of the call. No such body goes to the stream or to a reply key."""
 
 
+class NotQueued(OSError):
+    """A Redis fault before :func:`enqueue` sent the ``xadd``. No item went to
+    the queue, so the caller may try again with a new id. A fault at or
+    after the ``xadd`` raises the Redis error itself: the item may be in the
+    queue, and a second add would run the call twice (LNK-3b, repair P1).
+    It is an :class:`OSError`, so each ``OUTAGE_ERRORS`` handler still takes it."""
+
+
 # ── The checks ──────────────────────────────────────────────────────────────
 
 
@@ -428,6 +436,13 @@ async def enqueue(organization_id: str, connection_id: str, *, method: str,
     :class:`ValueError` for a method off :data:`LINK_METHODS` or a deadline
     outside 0 to 30 s, :class:`BodyNotText` for a body that is not strict
     UTF-8, and :class:`BodyTooLarge` for a body over the cap.
+
+    **The faults (LNK-3b, repair P1).** A fault of the marker ``set`` raises
+    :class:`NotQueued`: no item went out, so a retry is safe. A fault of the
+    ``xadd`` raises the Redis error itself, because Redis may have taken
+    the item (a timeout after the send). A fault of the ``expire`` only
+    logs, because the item is in the queue and ``maxlen`` bounds the stream.
+    The next add sets the TTL again.
     """
     if method not in LINK_METHODS:
         raise ValueError("the link carries POST only")
@@ -441,12 +456,19 @@ async def enqueue(organization_id: str, connection_id: str, *, method: str,
                 body=body, deadline_at=start + float(deadline_s))
     client = _client()
     with tenant_redis.organization_scope(str(organization_id)):
-        await client.set(pending_key(connection_id, item.id), f"{item.deadline_at:.3f}",
-                         ex=max(1, math.ceil(float(deadline_s))))
+        try:
+            await client.set(pending_key(connection_id, item.id), f"{item.deadline_at:.3f}",
+                             ex=max(1, math.ceil(float(deadline_s))))
+        except tenant_redis.OUTAGE_ERRORS as exc:
+            raise NotQueued(type(exc).__name__) from exc
         stream = queue_key(connection_id)
         await client.xadd(stream, {"item": encode_item(item)},
                           maxlen=QUEUE_MAXLEN, approximate=True)
-        await client.expire(stream, QUEUE_TTL_S)
+        try:
+            await client.expire(stream, QUEUE_TTL_S)
+        except tenant_redis.OUTAGE_ERRORS as exc:
+            _log.warning("connector_link.expire_failed", connection=connection_id,
+                         error=type(exc).__name__)
     return item.id
 
 
@@ -658,6 +680,7 @@ __all__ = [
     "Claimed",
     "Health",
     "Item",
+    "NotQueued",
     "PollFields",
     "Reply",
     "answer",

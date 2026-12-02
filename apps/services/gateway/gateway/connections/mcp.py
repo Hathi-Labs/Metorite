@@ -1044,9 +1044,12 @@ async def _link_pass(org: str, conns: list[store.Connection]) -> list[store.Conn
         return [c for c in conns if c.id in keep]
     now = time.time()
     changed: dict[str, store.Connection] = {}
+    from gateway.connections.link_transport import redis_slots
+
     for conn in links:
         try:
-            health = await connector_link.read_health(org, conn.id)
+            async with redis_slots():
+                health = await connector_link.read_health(org, conn.id)
         except Exception as exc:  # the class only: a message can echo a value
             _log.warning("mcp.link_health_unavailable", name=conn.provider[len(PREFIX):],
                          error=type(exc).__name__)
@@ -1413,8 +1416,11 @@ async def _forget_link(org: str, name: str, connection_id: str) -> None:
     delete. A request that waits then fails at its 30 s deadline."""
     from acb_auth import connector_link
 
+    from gateway.connections.link_transport import redis_slots
+
     try:
-        count = await connector_link.forget(org, connection_id)
+        async with redis_slots():
+            count = await connector_link.forget(org, connection_id)
     except Exception as exc:  # the class only: a message can echo a value
         _log.warning("mcp.link_forget_failed", name=name, error=type(exc).__name__)
         return

@@ -8,8 +8,10 @@
 > in the tenant session of the caller, with a per-org key (IN-D13).
 > 🔨 **LNK-3a is BUILT** (2026-12-01, task 3660, repair round 1 on
 > 2026-12-02), dark behind `LINK_CONNECTOR_ORGS`. The agent edge serves the
-> link door of a local connector: poll, reply and revoke (§3.8.5). LNK-3b and
-> LNK-3c are open.
+> link door of a local connector: poll, reply and revoke (§3.8.5).
+> 🔨 **LNK-3b is BUILT** (2026-12-02, task 4852), dark behind the same flag.
+> The chat and Studio reach a `link` row through the link (§3.8.3, §3.8.5).
+> LNK-3c is open.
 > 🔨 **The flag of the new integrations catalog is BUILT** (2026-12-01, task
 > 4701), backend only and dark. `INTEGRATIONS_CATALOG_ORGS` (default empty) has
 > one reader, and `GET /auth/me/shell` serves it as `integrations_catalog`. No
@@ -1178,11 +1180,13 @@ The pairing start and the pairing poll use the same door, because they come befo
 | Rule c | `_tool_injection._link_member_present` keeps a `link` row only with a verified member (`executor._verified_run_member`) and a grant check that is not `None`. `_row_may_attach` and `_maf_servers` both call it. `_oauth_wanted` never takes a `link` row | `_integration_authorizer` returns `None` for a run with no active member. So a `None` check refuses too |
 | The 60 s filter (§3.8.3) | The run read `mcp.servers_for_org` keeps a `link` row only when it is `connected`, its org is on the flag, and its health `at` is 60 s old or less. A Redis fault drops each `link` row. The Studio live read uses the same read, so it gets the filter too. The Studio catalog (`enabled_meta`) does not | A closed machine never costs a turn its connect budget |
 | D9, the row write | The run read writes the row on a change of state only, through `store.set_status` and `store.mark_synced_at`, under a row lock. A waiting row with a fresh poll, and a live credential claimed before that poll, moves to `connected`. Tally down writes `link_source_down`. No poll in 60 s writes `link_no_poll`. No live credential (`connector_pairing.live_credential_at`) moves a `connected` row to `needs_reconnect` with `link_revoked`. `last_sync_at` takes the time of the poll | The decision of the orchestrator above. The three codes are values of `last_error`, not new statuses. A program revoke shows on the row only after the health is 60 s old, because the door refuses each poll of a revoked credential |
-| D6, the reply read | The transport reads the reply key in steps of a random length from 100 to 200 ms. One gateway process runs at most 8 Redis acts of the link at once (`LINK_REDIS_SLOTS`). After a Redis fault, the enqueue tries once more | The measurement below. 20 calls at once filled the main pool of 16, and the pool refuses a 17th connection at once |
+| D6, the reply read | The transport reads the reply key in steps of a random length from 100 to 200 ms. Each Redis act of the link in one gateway process takes a slot of `LINK_REDIS_SLOTS` (8). The acts are the enqueue, each reply read, the health read and the delete of the keys. The enqueue tries once more only after a fault of the marker, before the `xadd`. A fault of the `xadd` is not tried again, because Redis can hold the item. A fault of the `expire` only logs. So no reply goes to the wrong call, and the program never runs one call twice | The measurement below. 20 calls at once filled the main pool of 16, and the pool refuses a 17th connection at once |
 | D8 | Each method that is not POST gets 405 from the transport, GET and DELETE too. Nothing goes to the queue | The program serves its MCP layer stateless |
 | D12 | `mcp.remove` calls `connector_link.forget` after the delete commits. It deletes the queue, the health, each pending marker and each reply key of the connection. A fault only logs | Each key ends at its TTL anyway. The reply keys go too, because they belong to the same connection |
 
-**Measured (LNK-3b, 2026-12-02).** Three processes on one machine with 32 cores: the real edge app under uvicorn, N fake programs, and the real `LinkTransport` through the real tenant wrapper. A private Redis 7 served all three. Each program answers at once, so each time below is the time that the link adds. The door kept its production timers: a hold of 25 s and a read every 250 ms. Each process used the main pool of the wrapper (16 connections). The scripts lived outside the repo.
+**Measured (LNK-3b, 2026-12-02).** Three processes ran on one machine with 32 cores. The first was the real edge app under uvicorn, and the second ran N fake programs. The third ran the real `LinkTransport` through the real tenant wrapper. A private Redis 7 served all three.
+
+Each program answers at once, so each time below is the time that the link adds. The door kept its production timers: a read every 250 ms and a hold of 25 seconds. Each process used the main pool of the wrapper (16 connections). The scripts lived outside the repo.
 
 | Measure | 50 connectors | 500 connectors |
 |---|---|---|
@@ -1199,8 +1203,8 @@ The pairing start and the pairing poll use the same door, because they come befo
 The reading:
 
 1. **50 connectors fit one edge process.** A call adds about 0.2 s, and a connect takes under 1 s of its 10 s budget.
-2. **500 connectors do not fit one edge process today.** The door filled its main pool of 16. In one run of 500, the door logged 4,927 failed reads and 1,283 failed health writes, the "Too many connections" refusal of the pool. Calls timed out, and some connects passed 10 s. The CPU of the door stayed at 18%, so the pool is the limit and not the CPU. The door code is LNK-3a, so LNK-3b does not change it. §3.8.12 row (i) holds the follow-up.
-3. Before the slot limit, 20 calls at once on the gateway side failed 6 times in 560, with the same pool error. With 8 slots, none failed, and the gateway held 8 connections.
+2. **500 connectors do not fit one edge process today.** The door filled its main pool of 16. In one run of 500, the door logged 4,927 failed reads and 1,283 failed health writes. Each was the "Too many connections" refusal of the pool. Calls timed out, and some connects took more than 10 seconds. The door CPU stayed at 18%, so the pool is the limit. The door code is LNK-3a, so LNK-3b does not change it. §3.8.12 row (i) holds the follow-up.
+3. Before the slot limit, 20 calls at once on the gateway side failed 6 times in 560. The cause was the same pool error. With 8 slots, none failed, and the gateway held 8 connections.
 4. Not measured: the open connections at Caddy, because no Caddy runs on this machine. The time to come back after a restart depends on the backoff of the real program (TLY-2). The fake program retries after 1 s.
 
 #### 3.8.6 Health and revoke
@@ -1313,7 +1317,7 @@ The local build brief of task 3655 (version 2) holds a draft contract in its §6
 | (g) The body cap of the program (LNK-3a review) | Note for the owner of the program. Metorite changes nothing | `tally_bridge/transport/link/dispatch.py` (about lines 73 to 79) counts the raw bytes of the MCP answer against 1,000,000. The reply then carries `answer.text`, decoded and sent as UTF-8, which can be longer for another charset or for bytes that are not UTF-8. A reply over 1 MiB then gets 413, and the program drops it. Count the bytes of the text that the reply sends |
 | (h) A closed socket after a claim (LNK-3a review, P3-5) | A known gap, not in LNK-3a | When the program closes its socket after the door took the items, the answer never arrives. Those requests fail at their 30 s deadline |
 | (i) The door at 500 connectors (LNK-3b measurement) | A slice before more than about 50 connectors share one edge process | The door runs about 4 Redis reads each second for each held poll on the main pool of 16. At 500 connectors that pool refused connections, and calls timed out. Give the door a limit of slots, as the gateway side has (`LINK_REDIS_SLOTS`), or a pool of its own for the link (choice 3 of the capacity list). Then measure again |
-| (j) A program revoke and the run filter (LNK-3b build) | A known gap, not in LNK-3b | After a program revoke, a run can still list the row for up to 60 s, until its health ages. A call in that time fails at its 30 s deadline. A row whose `last_error` is already `link_no_poll` does not read the credential again, so a revoke then shows only at the next poll. The Studio catalog (`enabled_meta`) lists a `link` row with no 60 s filter |
+| (j) A program revoke and the run filter (LNK-3b build) | A known gap, not in LNK-3b. LNK-4 owns it | After a program revoke, a run can still list the row for up to 60 s, until its health ages. A call in that time fails at its 30 s deadline. A `connected` row can already hold `link_no_poll`. When its credential then ends (a revoke, or 90 idle days), the door answers the next poll with 401 before it writes the health. So the health does not change, and the row stays `connected` with `link_no_poll`. LNK-4 reads the credential for a `link_no_poll` row. The Studio catalog (`enabled_meta`) lists a `link` row with no 60 s filter |
 
 #### 3.8.13 The program on the customer's machine (owner, 2026-11-18)
 
@@ -2015,6 +2019,7 @@ LINK_R8_REDIS_URL=redis://127.0.0.1:16407/0 timeout 1200 uv run pytest \
   tests/unit/test_connector_link_transport_r8.py tests/unit/test_connector_link_shape.py \
   tests/unit/test_connector_link_door.py tests/unit/test_connector_link_r8.py \
   tests/unit/test_studio_live_preview.py tests/unit/test_studio_mcp_tools.py \
+  tests/unit/test_studio_preview_sends_nothing.py \
   tests/unit/test_maf_mcp_injection.py tests/unit/test_mcp_outbound_pin.py \
   tests/unit/test_crm_connection_scan.py tests/unit/test_studio_connection_ask.py -v -rs
 uv run ruff check packages/acb_auth apps/services/gateway/gateway/connections \

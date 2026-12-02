@@ -77,9 +77,12 @@ _SLOTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] 
     weakref.WeakKeyDictionary())
 
 
-def _slots() -> asyncio.Semaphore:
+def redis_slots() -> asyncio.Semaphore:
     """The slots of the running event loop. One loop serves the gateway, and
-    each test loop gets its own."""
+    each test loop gets its own. Each Redis act of the link takes one: the
+    enqueue and each reply read here, and the health read and the delete of
+    the keys in ``connections/mcp.py``. No holder takes a second slot, so
+    the slots cannot deadlock."""
     loop = asyncio.get_running_loop()
     sem = _SLOTS.get(loop)
     if sem is None:
@@ -147,16 +150,20 @@ class LinkTransport(httpx.AsyncBaseTransport):
         return self._response(request, reply)
 
     async def _enqueue(self, headers: dict[str, str], body: str) -> str:
-        """``connector_link.enqueue``, once more after a Redis fault. A retry
-        makes a new request id, and the marker of the first try ends at its
-        TTL, so no reply can reach the wrong call."""
+        """``connector_link.enqueue``, and once more only after a fault that
+        came BEFORE the ``xadd`` (:class:`connector_link.NotQueued`). Then no
+        item went to the queue. The retry makes a new request id, and the
+        marker of the first try ends at its TTL. So no reply reaches the wrong
+        call, and the program never runs one call twice. A fault of the
+        ``xadd`` itself is not tried again, because Redis may hold the item.
+        The call then fails with ``httpx.ConnectError``."""
         for last in (False, True):
             try:
-                async with _slots():
+                async with redis_slots():
                     return await link.enqueue(self._org, self._conn, method="POST",
                                               headers=headers, body=body,
                                               deadline_s=link.DEADLINE_S)
-            except tenant_redis.OUTAGE_ERRORS:
+            except link.NotQueued:
                 if last:
                     raise
                 await asyncio.sleep(random.uniform(0.0, ENQUEUE_RETRY_S))
@@ -169,7 +176,7 @@ class LinkTransport(httpx.AsyncBaseTransport):
         failed = False
         while True:
             try:
-                async with _slots():
+                async with redis_slots():
                     reply = await link.take_reply(self._org, self._conn, request_id)
             except Exception as exc:  # a read fault is an empty step
                 if not failed:
@@ -231,4 +238,4 @@ def describe(client: Any) -> tuple[str, str] | None:
 
 __all__ = ["ENQUEUE_RETRY_S", "LINK_HOST", "LINK_REDIS_SLOTS", "LINK_URL", "LOCAL_405",
            "REPLY_STEP_S", "LinkTransport",
-           "describe", "link_client"]
+           "describe", "link_client", "redis_slots"]

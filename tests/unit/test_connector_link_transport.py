@@ -543,19 +543,99 @@ async def test_a_redis_fault_at_the_enqueue_is_a_connect_error(lnk) -> None:
         await client.aclose()
 
 
-async def test_one_redis_fault_at_the_enqueue_is_tried_again(lnk) -> None:
-    """A full main pool refuses at once. One pause and one more try clear it."""
+def test_the_three_names_of_a_link_row_are_one_value() -> None:
+    """Three modules name the transport of a ``link`` row: the gateway guard,
+    the registry and the chat injection. They must agree, or a row passes one
+    filter and misses the next (repair P3)."""
+    from gateway import outbound_guard
+    from gateway.connections import mcp
+    from orchestrator import _tool_injection as ti
+
+    assert outbound_guard.LINK_TRANSPORT == mcp.LINK_TRANSPORT == ti._LINK == "link"
+    assert ti._LINK in ti._MAF_HTTP_TRANSPORTS
+    assert ti._LINK not in mcp._HTTP_TRANSPORTS  # save and register still refuse it
+
+
+async def test_a_fault_of_the_marker_is_tried_again_once(lnk) -> None:
+    """A full main pool refuses the first act at once. No item went out, so
+    one pause and one more try clear it, and the program runs the call once."""
+    from gateway.connections import link_transport
+
+    lnk.fail_once["set"] = 1
+    client = await _client()
+    try:
+        async with Program().running() as program:
+            res = await client.post(link_transport.LINK_URL, json=_rpc("tools/list"))
+    finally:
+        await client.aclose()
+    assert res.status_code == 200
+    assert lnk.calls["xadd"] == 1
+    assert len(program.seen) == 1
+
+
+async def test_a_fault_of_the_add_is_not_tried_again(lnk) -> None:
+    """Redis may hold an item whose ``xadd`` failed. So the transport never
+    adds it a second time: the call fails, and no second item exists."""
     from gateway.connections import link_transport
 
     lnk.fail_once["xadd"] = 1
     client = await _client()
     try:
-        async with Program().running():
+        with pytest.raises(httpx.ConnectError):
+            await client.post(link_transport.LINK_URL, json=_rpc("tools/list"))
+    finally:
+        await client.aclose()
+    assert lnk.calls["xadd"] == 1
+    assert _queue(lnk) == []
+
+
+async def test_a_fault_after_redis_took_the_add_leaves_one_item(lnk, monkeypatch) -> None:
+    """A timeout after Redis took the ``xadd`` (repair P1): the item is in the
+    queue. The transport does not add it again, so the program can run the
+    call at most once."""
+    from gateway.connections import link_transport
+
+    real_xadd = lnk.xadd
+
+    async def _took_then_failed(*a: Any, **k: Any) -> Any:
+        await real_xadd(*a, **k)
+        raise TimeoutError("the answer of redis was lost")
+
+    monkeypatch.setattr(lnk, "xadd", _took_then_failed)
+    client = await _client()
+    try:
+        with pytest.raises(httpx.ConnectError):
+            await client.post(link_transport.LINK_URL, json=_rpc("tools/call", name=TOOL))
+    finally:
+        await client.aclose()
+    assert len(_queue(lnk)) == 1
+
+
+async def test_a_fault_of_the_expire_only_logs(lnk, monkeypatch) -> None:
+    """The item is in the queue and ``maxlen`` bounds the stream. So a failed
+    ``expire`` neither fails the call nor adds the item again."""
+    from gateway.connections import link_transport
+
+    real_expire = lnk.expire
+    failed: list[str] = []
+
+    async def _queue_expire_fails(key: str, *a: Any, **k: Any) -> Any:
+        if ":lnk:q:" in key and not failed:
+            failed.append(key)
+            raise ConnectionError("Too many connections")
+        return await real_expire(key, *a, **k)
+
+    monkeypatch.setattr(lnk, "expire", _queue_expire_fails)
+    client = await _client()
+    try:
+        async with Program().running() as program:
             res = await client.post(link_transport.LINK_URL, json=_rpc("tools/list"))
     finally:
         await client.aclose()
     assert res.status_code == 200
-    assert lnk.calls["xadd"] == 2
+    assert failed == [f"cc:{ORG}:lnk:q:{CONN}"]
+    assert lnk.calls["xadd"] == 1
+    assert len(program.seen) == 1
 
 
 async def test_the_link_takes_at_most_its_slots_of_the_main_pool(lnk, monkeypatch) -> None:
@@ -593,6 +673,34 @@ async def test_the_link_takes_at_most_its_slots_of_the_main_pool(lnk, monkeypatc
 
 
 # ── Rule b on the gateway side ──────────────────────────────────────────────
+
+
+async def test_no_request_input_names_the_org_or_the_connection(lnk, monkeypatch) -> None:
+    """R5 (repair P3): an org or a connection in a header or in the body
+    changes nothing. The queue and the marker use the org and the connection
+    of the registry row only."""
+    from gateway.connections import link_transport
+
+    monkeypatch.setattr(link, "DEADLINE_S", 1)
+    client = await _client()
+    try:
+        with contextlib.suppress(httpx.ReadTimeout):
+            await client.post(
+                link_transport.LINK_URL,
+                json={**_rpc("tools/list"), "organization_id": OTHER_ORG,
+                      "connection_id": FOREIGN_CONN, "org": OTHER_ORG},
+                headers={"x-org": OTHER_ORG, "x-organization-id": OTHER_ORG,
+                         "x-connection-id": FOREIGN_CONN})
+    finally:
+        await client.aclose()
+    keys = {*lnk.strings, *lnk.streams}
+    assert f"cc:{ORG}:lnk:q:{CONN}" in keys
+    assert [k for k in keys if ":lnk:p:" in k] and all(
+        k.startswith(f"cc:{ORG}:lnk:p:{CONN}:") for k in keys if ":lnk:p:" in k)
+    assert not [k for k in keys if OTHER_ORG in k or FOREIGN_CONN in k]
+    [item] = _queue(lnk)
+    # The headers of the allow list only went down the link.
+    assert not {"x-org", "x-organization-id", "x-connection-id"} & set(item["headers"])
 
 
 @pytest.mark.parametrize(("cred", "conn", "org"), [
