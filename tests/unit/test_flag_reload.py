@@ -362,6 +362,32 @@ def test_user_tool_disabled_orgs_reloads_and_its_reader_follows(env, monkeypatch
     assert not tools_enabled("globex")
 
 
+def test_user_tool_share_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """SBX-6b, agent_sandbox.md §12.7 decision 6. The reload list holds the
+    share allow list, and its one reader sees a change with no restart. A
+    ``*`` reads as off while signup is on. Mutations: tool_share_open
+    ignores the list -> the first ``acme`` assert fails. It honours ``*``
+    while signup is on -> the signup assert fails."""
+    from gateway.studio.packages_store import tool_share_open
+
+    assert fr.reloadable("USER_TOOL_SHARE_ORGS")
+    monkeypatch.setenv("USER_TOOL_SHARE_ORGS", "")
+    monkeypatch.setenv("SELF_SERVE_SIGNUP_ENABLED", "")
+    get_settings.cache_clear()
+    assert not tool_share_open("acme")
+    env(**{**_START, "USER_TOOL_SHARE_ORGS": "ACME"})
+    assert fr.reload_flags().applied == ("USER_TOOL_SHARE_ORGS",)
+    assert tool_share_open("acme")
+    assert not tool_share_open("globex")
+    assert not tool_share_open(None) and not tool_share_open("*")
+    env(**{**_START, "USER_TOOL_SHARE_ORGS": "*"})
+    fr.reload_flags()
+    assert tool_share_open("globex")
+    monkeypatch.setattr(get_settings(), "self_serve_signup_enabled", "true")
+    assert not tool_share_open("globex"), "a * is off while signup is on"
+    assert tool_share_open("acme") is False, "the * entry alone opened acme"
+
+
 def test_user_tool_inline_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """SBX-20b, agent_sandbox.md §12.8 decision 9 (done-when 17). The reload
     list holds the key, and the one reader of the inline build sees a change
