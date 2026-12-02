@@ -2,6 +2,7 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
+> **Built 2026-12-02, CRM-U17b-1 (task 1318), not merged:** the shared parts `SaveMark`, `useAction` and `failureWords`, on branch `crm-u17b1-mt-6b2c2bd8` (§20.21). No screen uses them yet. Frontend only.
 > **Built 2026-12-02, task 4909, not merged:** Tab reaches each toggle in the Board options panel, and Escape gives the focus back to its button (§21.9). Frontend only.
 > **Built 2026-12-01, CRM-UI-3 (task 3707), not merged:** each saved-view chip shows its record count, and a count that cannot be exact shows no number. Each read of the list or board on screen reads the counts again (§21.3). A related list (the address names a record) shows no chip number, because no chip is that list. Frontend only.
 > **Built 2026-12-01 on branch `crm-ui4-mt-b17cb141`, not merged, task 3708 (CRM-UI-4):** "View all" on a related list opens the CRM list of the same records (§21.3).
@@ -13047,7 +13048,7 @@ Left out on purpose: the duplicate warning (CRM-S5), "Create another", and a com
 
 ### 20.21 CRM-U17: one way to save, one set of words, and three defects (2026-11-01)
 
-**Status.** CRM-U17a is built on branch `crm-ux-save-words-mt-6b2c2bd8` (2026-11-01), not merged. CRM-U17b is specified and not built. Owner choice, 2026-11-01: point 6 of the CRM UX brainstorm and the three defects come first. Metorite task #1318, under the CRM epic.
+**Status.** PR 1611 merged CRM-U17a on 2026-11-02. CRM-U17b-1, the shared parts, is built on branch `crm-u17b1-mt-6b2c2bd8` (2026-12-02), not merged, and no screen uses them yet. U17b-2a, U17b-2b, U17b-2c and U17b-3 are not built. Owner choice, 2026-11-01: point 6 of the CRM UX brainstorm and the three defects come first. Metorite task #1318, under the CRM epic.
 
 **Gate.** AGENT-SAFE. No flag and no migration. One gateway change: the label of one system field (`routes/crm/core.py:706`). Everything else is frontend.
 
@@ -13059,6 +13060,16 @@ Left out on purpose: the duplicate warning (CRM-S5), "Create another", and a com
 |---|---|---|
 | CRM-U17a | The three defects, a refused edit keeps the input, no modal on a modal, one set of words | M |
 | CRM-U17b | `SaveMark` and `useAction` (UXD-5 items 1, 2 and 8, task #908), and the CRM settings use them | M to L |
+
+U17b sits on rung 3 "Work the deal" of §21.1. It has five slices. Each slice after U17b-1 changes only the screens of its row.
+
+| Slice | What | Task | Tier | Review |
+|---|---|---|---|---|
+| CRM-U17b-1 | The shared parts: `SaveMark`, `useAction` and `failureWords`. No screen uses them. ✅ Built 2026-12-02 on `crm-u17b1-mt-6b2c2bd8`, not merged | 1318 | STANDARD, Opus builder | Nothing to see |
+| CRM-U17b-2a | Access and Record names use the parts. The two "saved" toasts go | 4929 | STANDARD | The owner sees a preview first |
+| CRM-U17b-2b | PipelineSettings: the order of stages and lost reasons, the Hidden boxes, Column order "Custom", and the rename of a lost reason | 4930 | STANDARD | D200, after 2a |
+| CRM-U17b-2c | The selects of "When a lead converts", the Sync health boxes, and the field studio order and Restore | 4931 | STANDARD | D200, after 2a |
+| CRM-U17b-3 | Business rules: "Remove" offers Undo | 4932 | STANDARD | D200 |
 
 #### CRM-U17a
 
@@ -13101,19 +13112,31 @@ Left out on purpose: the duplicate warning (CRM-S5), "Create another", and a com
 1. **The shared parts.** Build `SaveMark` (`src/components/ui/SaveMark.tsx`) and `useAction` (`src/lib/useAction.ts`) to the contract of `DESIGN_SYSTEM.md` §12, plus the one helper that turns a failure into words (UXD-5 item 8). They are UXD-5 items 1, 2 and 8. The rest of UXD-5 stays in task #908.
    - `SaveMark` shows "Saving…" after 300 ms, then "Saved ✓", and fades. A failure sits in its place with Retry.
    - A reversible change registers its undo in `lib/undo.ts`. Ctrl+Z undoes it, and the SaveMark shows "Undo" while "Saved ✓" shows. This puts Undo where the eye is (§12 beat 3), and no toast rises for a change that is on the screen.
+   - The failure helper is `failureWords` in `src/lib/failureWords.ts`. It never gives a status code, "Gateway error", `String(err)` or a stack. It never gives the message of an error that the platform made, such as a `SyntaxError` from `JSON.parse` or a browser `DOMException`. Its constructor is native code, and an app error such as `CrmError` is not. It never gives database text, a file path, a token or a bare address. Its default is "That did not work. Try again."
+   - The five old helpers. `ruleError` (`lib/rules.ts`) folds into `failureWords` at U17b-3, and it keeps its `CrmError` rule. A `CrmError` shows its message through `failureWords`. Any other error shows the fallback. The message of `errorPart` (`lib/fieldStudio.ts`) folds in at U17b-2c, and its place logic stays. `errorMessage` (`integrations/lib/connections.ts`) stays, because it reads a stored sync code. `describeError` (`src/lib/layoutBoundary.ts`) stays, because it words a page crash. `src/lib/chatTurnFailure.ts` stays, because chat takes its words from a server code. U17b-1 changes none of them.
+   - One label for a failed act: "Try again". Each failure sentence ends with it (`DESIGN_SYSTEM.md` §10), and the CRM uses it. "Retry" in this section means that act.
+   - The failed SaveMark grows with its reason. The reason can have 300 characters, so the mark clamps it to four lines, about 88 px with the button. The `title` and the live region keep the full words. Each screen of slices 2a to 3 lets the row grow, and never fixes its height.
+   - Each undo entry must be idempotent. The SaveMark Undo can run an older entry in place, and a later Ctrl+Z can run it again (`stepBackTo` in `lib/undo.ts`).
+   - `useAction` holds the 300 ms rule. `Button loading` still shows at once, because each caller of `Button` depends on it.
 2. **The CRM settings use them.** Each control that saves on change shows a SaveMark beside it. These are Access, the order of stages and lost reasons, the Hidden boxes, Column order "Custom", the selects of "When a lead converts", the Sync health boxes, the field studio order and Restore, and the rename of a lost reason.
    - A reversible change offers Undo.
    - A failure shows in the SaveMark and keeps the input.
    - The page banner shows only when a page fails to load.
    - The toasts "Access saved" and "Record names saved" go, because the SaveMark shows the result.
+   - Each CRM settings surface calls `useUndoScope("crm:settings")`. No CRM file calls it today, so a stack from Projects or Email stays alive in `/crm`. Slices 2a to 3 repair that.
 3. **Business rules.** "Remove" deletes a rule at once with no way back (`BusinessRules.tsx:129`). It offers Undo, which writes the rule again.
 
 Left out on purpose. The stage edit Modal and the field dialog stay. The pipeline editor on the board (brainstorm point 3) and the form designer (point 4) replace them later. The two steps of the Field map stay for CRM-U13c.
 
 **Done when (U17b).**
 1. Unit tests for each beat of `useAction`: the 300 ms pending, Saved, Undo through `lib/undo.ts`, the rollback, Retry, the kept input, and one submit for each intent (M3).
-2. Each control of item 2 shows "Saved ✓" after a save and its reason after a failure. Ctrl+Z undoes the last reversible change.
+2. Each control of item 2 shows "Saved ✓" after a save and its reason after a failure. Undo works through the SaveMark Undo button, and through Ctrl+Z when focus is not in a form control.
 3. The `visual-review` captures of the SaveMark in its three states, in the four contexts.
+4. These commands pass in `workbench/control_plane`:
+   - `npx tsc --noEmit -p tsconfig.json`
+   - `npx vitest run src/lib/useAction.test.ts src/components/ui/SaveMark.test.ts src/lib/failureWords.test.ts src/lib/undo.test.ts src/lib/uiGates.test.ts src/lib/theme/conformance.test.ts src/lib/theme/motion.test.ts`
+
+Why done-when 2 names a form control. `isTypingTarget` (`src/lib/keyboard.ts`) is true for each input and select, a checkbox too. After a click on a Hidden box or a select, the focus stays there, and `UndoProvider` ignores Ctrl+Z. We keep `isTypingTarget` as it is. It is a shared seam with 8 calls in 6 files.
 
 Fences (R7): the tests that hold each changed string and each beat. In build mode the slice adds no new fence file (`engineering_practice.md` §7a).
 
@@ -13192,7 +13215,7 @@ review. A fence file below is new unless the row says so.
 | **CRM-UI-2** Filter sidebar | 3706 | STANDARD | The sidebar and the chips write one view state | `crmUI2.test.ts` |
 | **CRM-UI-4** Related lists ✅ built 2026-12-01 on `crm-ui4-mt-b17cb141`, not merged | 3708 | STANDARD | "View all" opens the filtered list, and the address keeps the filter | `crmUI4.test.ts` |
 | **CRM-UI-5** Timeline and related filters ✅ built 2026-12-02 on `crm-ui5-mt-56431465`, not merged | 3709 | STANDARD | The builder first names the missing filter on the task. The type filter of the timeline is built (CRM-X4). Built: the task state filter (§21.3a) | `crmUI5.test.ts` |
-| **CRM-U17b** One save mark | 1318 | STANDARD | §20.21 states it | §20.21 |
+| **CRM-U17b** One save mark (U17b-1 ✅ built 2026-12-02 on `crm-u17b1-mt-6b2c2bd8`, not merged) | 1318 | STANDARD | §20.21 states it | §20.21 |
 | **CRM-X8b** Shape the board (built, §21.6) | 4602 | STANDARD | A member chooses card fields, folds a lane and sees one won and lost lane | `crmX8b.test.ts` |
 | **CRM-X10** Phone | 4603 (X10a merged, §21.7. X10b built 2026-12-02, not merged, §21.8) | STANDARD | One lane with a picker, a stage move from the lane card with no drag, and "Log this call" with its composer in view | `crmX10.test.ts` |
 

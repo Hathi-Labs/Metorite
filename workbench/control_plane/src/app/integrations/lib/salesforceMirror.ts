@@ -58,6 +58,8 @@ export interface MirrorState {
   include: string[];
   /** The sorted names of the last run, or null before the first run. */
   discovered: string[] | null;
+  /** MIR-2d: the label of each discovered name. Empty for an older run. */
+  labels: Record<string, string>;
 }
 
 export interface MirrorRemoved {
@@ -131,7 +133,20 @@ export function parseMirrorState(raw: unknown): MirrorState {
     budget: { spent: count(budget.spent_24h), allowance: count(budget.allowance), left: count(budget.left) },
     include: names(body.include),
     discovered: Array.isArray(body.discovered) ? names(body.discovered) : null,
+    labels: labelsOf(body.labels),
   };
+}
+
+/** A map with no prototype, so a name such as "constructor" finds no inherited value. */
+function labelsOf(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = Object.create(null);
+  const rec = record(raw);
+  if (!rec) return out;
+  for (const [k, v] of Object.entries(rec)) {
+    const t = text(v);
+    if (t) out[k] = t;
+  }
+  return out;
 }
 
 /** The counts of the DELETE answer. */
@@ -392,12 +407,23 @@ export const INCLUDE_MESSAGES: Record<IncludeOutcome, MirrorMessage> = {
     tone: "warning",
     text: "An object in the list is not in the last sync. Reload the list, then choose again.",
   },
-  run_first: { tone: "warning", text: "Run a sync first. The list needs the objects that the sync finds." },
+  run_first: { tone: "warning", text: "The list needs a newer sync. Press Sync, then choose again." },
   invalid: { tone: "destructive", text: "The list was not saved. Check the objects and try again." },
   not_available: SYNC_MESSAGES.not_available,
   failed: { tone: "destructive", text: "The list was not saved. Try again." },
 };
 
+/** The line that shows after a run from before MIR-2b, which stored no object names. */
+export const OLD_RUN_NO_DISCOVERED =
+  "The last sync ran before this list existed. Press Sync to fill the list.";
+/**
+ * True when the last run finished well and still stored no object names. A run
+ * that ends "ok" always discovers, so only a run from before MIR-2b fits. A
+ * first run that runs, stops or fails before discovery keeps NO_DISCOVERED.
+ */
+export function oldRunWithoutList(state: MirrorState): boolean {
+  return state.discovered === null && state.run?.status === "ok";
+}
 /** The line that shows before the first sync, in place of the list. */
 export const NO_DISCOVERED = "The list of objects shows after the first sync. Press Sync to start.";
 

@@ -35,6 +35,8 @@ import {
   includeFlow,
   initialPicked,
   NO_DISCOVERED,
+  OLD_RUN_NO_DISCOVERED,
+  oldRunWithoutList,
   READ_FAILED,
   runVisual,
   saveInclude,
@@ -175,7 +177,7 @@ export function MirrorPanel({ state, busy, message, now, include, onSync, onAskD
           <span className="text-xs text-muted-foreground">Objects to include</span>
           {state.discovered === null ? (
             <p className="text-xs text-muted-foreground" data-mirror-include-empty="">
-              {NO_DISCOVERED}
+              {oldRunWithoutList(state) ? OLD_RUN_NO_DISCOVERED : NO_DISCOVERED}
             </p>
           ) : state.discovered.length === 0 ? (
             <p className="text-xs text-muted-foreground" data-mirror-include-empty="">
@@ -184,7 +186,10 @@ export function MirrorPanel({ state, busy, message, now, include, onSync, onAskD
           ) : (
             <>
               <ul className="flex flex-col gap-1 text-sm">
-                {state.discovered.map((name) => (
+                {state.discovered.map((name) => {
+                  const label = Object.hasOwn(state.labels, name) ? state.labels[name] : undefined;
+                  const shown = label && label !== name ? label : name;
+                  return (
                   <li key={name} data-mirror-include-object={name}>
                     <label className="flex min-w-0 cursor-pointer items-center gap-2">
                       <Checkbox
@@ -192,17 +197,23 @@ export function MirrorPanel({ state, busy, message, now, include, onSync, onAskD
                         checked={include.picked.includes(name)}
                         disabled={busy !== null}
                         onChange={() => include.onToggle(name)}
-                        aria-label={`Include ${name}`}
+                        aria-label={`Include ${shown}`}
                       />
-                      <span className="min-w-0 break-words text-foreground [overflow-wrap:anywhere]">{name}</span>
+                      <span className="min-w-0 break-words text-foreground [overflow-wrap:anywhere]">
+                        {shown}
+                        {shown !== name ? (
+                          <span className="ml-2 text-xs text-muted-foreground">{name}</span>
+                        ) : null}
+                      </span>
                     </label>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
               <p className="text-xs text-muted-foreground">
                 {include.picked.length === 0
                   ? "Choose at least one object."
-                  : "A sync reads only the objects with a check. When every box has a check, a sync reads every object."}
+                  : "A sync reads only the objects with a check. When all objects have a check, a sync also reads each new object that Salesforce adds later."}
               </p>
               <div>
                 <Button
