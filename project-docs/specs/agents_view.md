@@ -24,7 +24,7 @@ D204 point 5 folds the member view into the Fleet panel.
 
 **Gate summary.** Every slice is AGENT-SAFE to build dark. Each production flip of `AGENTS_VIEW_ORGS` is OWNER-GATE (needs the dated `enforcement-flip` grant).
 
-A separate pack of the two AGA-11 tools would need the owner's `TOOL_PACKS` line (`work_plan.md` §6 row D4). AGA-11 put the tools in the existing pack `projects-authority`, as SF-2 and SF-5b did, so it needed no line. The review judged the existing pack acceptable, and the owner sees this choice on the task (§6.1). AGA-14 reads credit data and is a money read. It writes no balance (`CLAUDE.md` §3a rule 3).
+A separate pack of the two AGA-11 tools would need the owner's `TOOL_PACKS` line (`work_plan.md` §6 row D4). AGA-11 put the tools in the existing pack `projects-authority`, as SF-2 and SF-5b did, so it needed no line. A review found precedent: SF-2 and SF-5b grew this pack, so the choice breaks no rule. The owner confirms the choice on task 3942 (question ad0509b7 on PR 3422). AGA-14 reads credit data and is a money read. It writes no balance (`CLAUDE.md` §3a rule 3).
 
 ---
 
@@ -244,9 +244,10 @@ The epic plan gives no task number for AGA-3 and AGA-4. The owner or the next se
   - Five cases answer one 404: an unknown key, a key of another organization, a key out of reach, a bad shape and the flag off. Its body names no input.
   - Fence: `tests/unit/test_agent_runs_drilldown_r8.py`. Its table `_sees` holds §4, so a change of Q3 changes one place. AGA-11 built the chat tool `agent_recent_runs`.
 - **AGA-11, the choice (built 2026-12-02, tasks 3942 and 2125).** The two tools join the existing pack `projects-authority`, beside `agent_questions`, as SF-2 and SF-5b did. The reasons and the shape:
-  - A separate pack of two tools needs the owner's `TOOL_PACKS` line, which is OWNER-GATE (`work_plan.md` §6 row D4). The authority pack follows `projects` (`FOLLOWS`), so it needs no line. The review judged the existing pack acceptable until the owner gives a view on the task.
+  - A separate pack of two tools needs the owner's `TOOL_PACKS` line, which is OWNER-GATE (`work_plan.md` §6 row D4). The authority pack follows `projects` (`FOLLOWS`), so it needs no line. A review found precedent: SF-2 and SF-5b grew this pack, so the choice breaks no rule. The owner confirms the choice on task 3942 (question ad0509b7 on PR 3422).
   - The routes are dark behind `AGENTS_VIEW_ORGS`. The tools and their words are live wherever the `projects` packs are on. With the flag off, a tool says that the view is not on.
   - The pack words are four specific phrases: "agents at work", "agent's runs", "runs of the agent", "runs of this agent". A bare "my agents" or "our agents" moved an assign turn and an email turn. "list my agents" is a phrase of the Agent Registry pack. Three controls in `test_pack_requests.py` hold these turns.
+  - A known narrow collision: "assign it to the agents at work" with email sticky loads `projects-authority` in place of the core pack `projects` (`replaces_core`). So `assign` is not in that turn. The slice accepts it, because a member rarely says "agents at work" about people.
   - `agents_list` reads the plain overview and sends no field. The map shape and its fields stay a shape of the web section (`FIELD_EXEMPT`). `UI_ACTIONS` maps `agentsOverviewApi.read` and `agentMapApi.read` to `agents_list`, and `agentRecentRunsApi.read` to `agent_recent_runs`.
   - **Known partial F3 row.** `agentMapApi.read -> agents_list` is partial. `agents_list` sends no `shape`, so the chat does not read the map. F3 has no honest table for a partial row, because `UI_PLANNED` takes class X routes only. This slice does not change F3.
   - `agent_recent_runs` takes the `key` of a row of `agents_list`. `client.agent_key_of` checks its shape before it reaches a path, as `uuid_of` does for an id.

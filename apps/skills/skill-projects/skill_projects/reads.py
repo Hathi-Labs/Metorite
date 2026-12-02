@@ -2654,8 +2654,10 @@ def _agent_lines(row: dict[str, Any]) -> list[str]:
     if row.get("job"):
         out.append(f"  job: {data(row['job'])}")
     out.extend(_error_lines(row.get("last_error"), "  last "))
-    # An org agent's key holds dynamic_agents.name, which a member typed and no
-    # slug check holds, so the key is fenced like the name.
+    # An org agent's key holds dynamic_agents.name. Register and sync
+    # (gateway/routes/agent.py) check its slug shape, but the old one-time
+    # agents.json import (`_migrate_from_file`) saved a name with no check.
+    # So the key is fenced like the name.
     out.append(f"  key: {data(row.get('key'))}")
     return out
 
