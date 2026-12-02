@@ -206,6 +206,9 @@ const count = (text: string, re: RegExp) => (strip(text).match(re) ?? []).length
  */
 const COLOR_EXCEPTIONS: Record<string, string> = {
   "lib/theme/": "theme manifests ARE the colour definitions",
+  "app/crm/lib/forms/embed.ts":
+    "the QR code is black on white by contract: a camera needs strong contrast, and a " +
+    "themed dark page or a light accent would make the code unreadable (CRM-FORMS-UI, task 4934)",
   "app/observability/pixel.tsx":
     "procedural pixel-art sprites — the file says theme-agnostic and means it; " +
     "a sprite recoloured by the active theme is not themed art, it is broken art",
@@ -224,6 +227,10 @@ const COLOR_EXCEPTIONS: Record<string, string> = {
   "components/MetoriteMark.tsx":
     "the Metorite comet's own fill, black or white, copied once from " +
     "brand/metorite-logo.svg and its -dark twin. A brand mark keeps its colours " +
+    "under every accent, or it stops being the mark",
+  "components/ArohMark.tsx":
+    "the Aroh figure's own fill, Evergreen or white, copied once from " +
+    "brand/aroh-logo.svg and its -dark twin. A brand mark keeps its colours " +
     "under every accent, or it stops being the mark",
   "app/manifest.ts":
     "the web manifest's splash and frame colours: the browser reads this JSON " +

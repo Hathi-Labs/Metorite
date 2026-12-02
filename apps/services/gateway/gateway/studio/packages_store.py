@@ -247,6 +247,15 @@ save must keep each module file byte-equal (:class:`ModuleReadOnly`).
 Publish copies a module into the version as inert source, and
 :func:`runnable_tool_files` runs none.
 
+**The approval at each scope (SBX-6c, ``agent_sandbox.md`` §12.7 decisions
+7 and 11).** :func:`lock_for_install` also reads the review state of the
+live version, and whether it holds files (:class:`InstallTarget`). A package
+whose live version holds files is a code package, and
+:attr:`InstallTarget.approval_required` is the one rule of its group install
+and its share with people. :func:`tool_version_for_review` is the read of
+the approver: the files, the scopes, the packages and the last 5 runs of one
+``pending`` version, for a holder of ``studio:publish`` only.
+
 **Not here.** No UI. Install is WS-PKG. The routes are
 ``routes/studio/packages.py`` (A5, A5c-1 and A5c-2), which runs no SQL of
 its own. The chat tool of a delete is ``acb_skills.studio_tools``
@@ -255,6 +264,7 @@ its own. The chat tool of a delete is ``acb_skills.studio_tools``
 
 from __future__ import annotations
 
+import dataclasses
 import difflib
 import hashlib
 import json
@@ -2459,9 +2469,10 @@ NO_PUBLISH_RIGHT = "Only a holder of studio:publish can approve or reject a vers
 #: The refusal of an approval by the publisher or the owner (PKG-Q10).
 SELF_APPROVAL = ("The member who published this version, or the owner of the package, "
                  "cannot approve it. Another holder of studio:publish approves.")
-#: G8b decision 5. The refusal of an approve of a version with TS files, until
-#: a reader shows its files to the approver (SBX-6c). The route answers 409
-#: ``review_conflict`` with it.
+#: G8b decision 5. The refusal of an approve of a version with TS files. The
+#: route answers 409 ``review_conflict`` with it. SBX-6c built the reader
+#: (:func:`tool_version_for_review`), and it shows each file of a version. It
+#: did not lift this refusal: a later slice does that, with L1b.
 SCREEN_REVIEW_WAITS = branded(
     "This version holds code files, and Metorite cannot show them to an "
     "approver yet. Nothing was written. Approve a version with no code files.")
@@ -2665,6 +2676,113 @@ async def list_pending_versions(db: Any, *, can_publish: bool,
         raise PackageStoreError(f"limit must be an integer from 1 to {MAX_PENDING_PAGE}")
     rows = (await db.execute(text(_PENDING_SQL), {"op": REVIEW_OP, "limit": limit + 1})).all()
     return [_pending(r) for r in rows[:limit]], len(rows) > limit
+
+
+# --- the approver's read of a pending version (SBX-6c) -----------------------
+
+#: ONE ``pending`` version of a package of the bound org, with its files and
+#: the ``runtime.packages`` of its manifest (SBX-6c, ``agent_sandbox.md``
+#: §12.7 decision 11). Like :data:`_PENDING_SQL`, it does not filter on the
+#: member, because the approver is not the owner. RLS and the bound org scope
+#: it. A version in another state, and a version of an archived package, give
+#: no row. A read only: no lock.
+_REVIEW_VERSION_SQL = (
+    "SELECT a.id::text, a.name, a.owner_email, v.version, v.published_by, v.published_at, "
+    "v.files, v.files_sha256, v.manifest #> '{runtime,packages}' "
+    "FROM app_versions v JOIN apps a ON a.id = v.app_id "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND a.status <> 'archived' AND a.id = CAST(:id AS uuid) "
+    "AND v.version = :v AND v.review_status = 'pending'"
+)
+
+
+@dataclass(frozen=True)
+class VersionForReview:
+    """What the approver of one ``pending`` version reads (§12.7 decision 11).
+
+    ``files`` is the map of the version, or an empty map when it holds none.
+    A tool version holds the five files of ``PACKAGE_FILES``. G8.md decision
+    5 widens the read to the files of any version. ``read_scopes`` and
+    ``write_scopes`` are the lists of ``tool.json``, or None when the version
+    is not a tool version or its ``tool.json`` does not read as those lists.
+    ``packages`` is ``runtime.packages`` of the manifest, name to version.
+    ``runs`` holds at most 5 rows of ``user_tool_runs`` of the package,
+    newest first."""
+
+    package_id: str
+    name: str
+    owner_email: str
+    version: int
+    published_by: str
+    published_at: datetime
+    files: dict[str, str]
+    files_sha256: str | None
+    read_scopes: tuple[str, ...] | None
+    write_scopes: tuple[str, ...] | None
+    packages: dict[str, str]
+    runs: tuple[Any, ...]
+
+
+def _scope_list(value: object) -> tuple[str, ...] | None:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        return None
+    return tuple(value)
+
+
+def _tool_scopes(files: Mapping[str, Any]) -> tuple[tuple[str, ...] | None,
+                                                    tuple[str, ...] | None]:
+    """The read and the write scopes of ``tool.json``, each None when the
+    file is missing or does not hold a list of text there. The approver
+    still reads the raw file in ``files``."""
+    if not is_tool_version(files):
+        return None, None
+    try:
+        doc = json.loads(files[TOOL_MARKER])
+    except (TypeError, ValueError):
+        return None, None
+    if not isinstance(doc, dict):
+        return None, None
+    return _scope_list(doc.get("read_scopes")), _scope_list(doc.get("write_scopes"))
+
+
+def _package_pins(value: Any) -> dict[str, str]:
+    doc = _loaded(value)
+    if not isinstance(doc, dict):
+        return {}
+    return {str(k): str(v) for k, v in doc.items()}
+
+
+async def tool_version_for_review(db: Any, package_id: str, version: int,
+                                  can_publish: bool) -> VersionForReview | None:
+    """The files, the scopes, the packages and the last runs of ONE
+    ``pending`` version of the bound org, for its approver (SBX-6c,
+    ``agent_sandbox.md`` §12.7 decision 11).
+
+    *can_publish* is the check of ``studio:publish`` that the caller made.
+    Anything but ``True`` raises :class:`ApprovalRefused` before any
+    statement. Answers None for a version in another state, a version or a
+    package that does not exist, an archived package and a package of
+    another org, so a holder
+    learns nothing of a private package. The owner and the publisher may
+    read it too: it is a read, and PKG-Q10 binds the approve. The read takes
+    no lock and writes nothing."""
+    from gateway.studio import user_tool_runs
+
+    _right(can_publish)
+    pid = _package_id(package_id)
+    v = _version_number(version)
+    row = (await db.execute(text(_REVIEW_VERSION_SQL), {"id": pid, "v": v})).first()
+    if row is None:
+        return None
+    files = _loaded(row[6])
+    files = dict(files) if isinstance(files, dict) else {}
+    reads, writes = _tool_scopes(files)
+    runs = await user_tool_runs.last_runs(db, pid)
+    return VersionForReview(
+        package_id=str(row[0]), name=str(row[1]), owner_email=str(row[2]), version=int(row[3]),
+        published_by=str(row[4]), published_at=row[5], files=files,
+        files_sha256=None if row[7] is None else str(row[7]), read_scopes=reads,
+        write_scopes=writes, packages=_package_pins(row[8]), runs=tuple(runs))
 
 
 # --- the save history of a draft (WS-STU G17) --------------------------------
@@ -3198,6 +3316,18 @@ _INSTALL_LOCK_SQL = (
     "FOR KEY SHARE"
 )
 
+#: SBX-6c. The review state and the file paths of ONE version, read in a
+#: SECOND statement after :data:`_INSTALL_LOCK_SQL`. Under READ COMMITTED
+#: each statement takes a new snapshot, so this read sees the version row
+#: that a publish committed while the lock waited. A join in the lock
+#: statement would check the new ``apps`` row against the OLD version row,
+#: find no version, and pass the gate (review of SBX-6c, the race).
+_LIVE_STATE_SQL = (
+    f"SELECT v.review_status, {_FILE_PATHS} FROM app_versions v "
+    f"WHERE v.organization_id = {_BOUND_ORG} AND v.app_id = CAST(:id AS uuid) "
+    "AND v.version = :v"
+)
+
 
 @dataclass(frozen=True)
 class InstallTarget:
@@ -3207,11 +3337,34 @@ class InstallTarget:
     group install runs. None means that the package has no published version.
     ``paused`` is True when the kill switch of J3a holds the package. The org
     install of J2b-1 refuses a paused package.
+
+    SBX-6c (``agent_sandbox.md`` §12.7 decision 7): ``live_review`` is the
+    ``review_status`` of the live version, and ``live_holds_code`` is True
+    when the live version holds ``files``. Such a package is a code package.
+    ``live_screen`` is True when those files are the TS files of a screen
+    (:func:`holds_screen_files`). ``live_missing`` is True when the package
+    names a live version and no version row answers. :attr:`approval_required`
+    is the one rule of the group install and the share with people.
     """
 
     package_id: str
     live_version: int | None
     paused: bool = False
+    live_review: str | None = None
+    live_holds_code: bool = False
+    live_screen: bool = False
+    live_missing: bool = False
+
+    @property
+    def approval_required(self) -> bool:
+        """True for a code package whose live version is not ``approved``
+        (§12.7 decision 7), and for a live version that no row answers. That
+        fails closed. The group install and the share with people then
+        answer 409 ``approval_required`` and write nothing. A declarative
+        package is never refused here."""
+        if self.live_version is not None and self.live_missing:
+            return True
+        return self.live_holds_code and self.live_review != "approved"
 
 
 async def lock_for_install(db: Any, member: str, package_id: str) -> InstallTarget | None:
@@ -3224,6 +3377,11 @@ async def lock_for_install(db: Any, member: str, package_id: str) -> InstallTarg
     publish does. Else the FK check of the install INSERT waits for the row
     while the route holds the org lock, and the publish waits for that lock.
 
+    SBX-6c: a second statement (:data:`_LIVE_STATE_SQL`) then reads the
+    state of the version that the locked row names. The lock holds that row
+    until the caller's transaction ends, so no publish moves it after the
+    read.
+
     The lock ends with the caller's transaction. Answers None for a package
     of another member or org, an App Workshop app and an archived package.
     The read writes nothing.
@@ -3232,8 +3390,17 @@ async def lock_for_install(db: Any, member: str, package_id: str) -> InstallTarg
     row = (await db.execute(text(_INSTALL_LOCK_SQL), {"m": _member(member), "id": pid})).first()
     if row is None:
         return None
-    return InstallTarget(package_id=pid, live_version=None if row[0] is None else int(row[0]),
-                         paused=bool(row[1]))
+    live = None if row[0] is None else int(row[0])
+    target = InstallTarget(package_id=pid, live_version=live, paused=bool(row[1]))
+    if live is None:
+        return target
+    state = (await db.execute(text(_LIVE_STATE_SQL), {"id": pid, "v": live})).first()
+    if state is None:
+        return dataclasses.replace(target, live_missing=True)
+    paths = state[1]
+    return dataclasses.replace(
+        target, live_review=None if state[0] is None else str(state[0]),
+        live_holds_code=paths is not None, live_screen=holds_screen_files(paths))
 
 
 # --- the kill switch of a package (J3a) --------------------------------------

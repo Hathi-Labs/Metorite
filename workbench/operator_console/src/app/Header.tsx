@@ -32,6 +32,7 @@ import { usePathname } from "next/navigation";
 import CommandJump from "./CommandJump";
 import Elevation from "./Elevation";
 import Identity from "./Identity";
+import { ProductMark } from "./ProductMark";
 import ThemeToggle from "./ThemeToggle";
 import { productName } from "@/lib/brand";
 
@@ -121,7 +122,7 @@ export default function Header() {
   return (
     <aside className="sidebar">
       <a href="/" className="brand">
-        <span className="mark" aria-hidden="true">{productName().charAt(0)}</span>
+        <ProductMark />
         <span className="brandname">
           {productName()} <span>Operator</span>
         </span>

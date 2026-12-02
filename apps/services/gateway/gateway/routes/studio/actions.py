@@ -85,7 +85,13 @@ from acb_common.app_manifests import door_ops, every_app
 from acb_common.brand import branded
 from acb_common.db import current_tenant
 from acb_common.studio_fields import NAME_PATTERN
-from acb_common.studio_manifest import OBJECT_OP_CLASSES, OBJECT_OPS, RENDER_OP, parse_uses
+from acb_common.studio_manifest import (
+    OBJECT_OP_CLASSES,
+    OBJECT_OPS,
+    RENDER_OP,
+    action_class,
+    parse_uses,
+)
 from acb_skills.skill_packs import action_tool
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from gateway.connections import mcp_tools, profile_trigger
@@ -292,7 +298,7 @@ def _named_row(package_id: str, found: tuple[str, str, str | None],
         return None
     if ref.source == "object" and ref.op == RENDER_OP and not documents:
         return None
-    cls = OBJECT_OP_CLASSES.get(str(ref.op)) if ref.source == "object" else catalog.get(uses)
+    cls = action_class(uses, catalog)  # the one rule of a class (STU-J2b-3c)
     if cls not in ("A", "B", "C"):
         return None
     return {

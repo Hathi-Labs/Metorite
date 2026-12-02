@@ -166,6 +166,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/studio/approvals"),
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval/approve"),
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval/reject"),
+    # SBX-6c, the approver's read of one pending version.
+    ("GET", "/studio/approvals/{package_id}/versions/{version}"),
     # I8a, the connections of a draft (Connect in place).
     ("GET", "/studio/packages/{package_id}/connections"),
     # I8b-1a, the ask of an admin and its withdraw.
