@@ -85,6 +85,8 @@ export interface ViewCalendar {
   end: string | null;
   /** The field that names a record: `card.title`, else the first text field, else `id`. */
   titleField: string;
+  /** REL-R2. The title field when it is a relation: its words come from the names of the read. */
+  titleRelation?: FieldSpec;
   /** The `list` of the object. The block adds the date window to its `filter`. */
   source: { action: string; args: Record<string, unknown> };
   /** The start of the record link, or null when the app declares no get. */
@@ -279,6 +281,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       const own = ownListArgs(view, object.fields, ctx.email).filter ?? [];
       return {
         kind: "calendar", object: name, start: startField.key, startType: startField.type, end, titleField,
+        ...(named?.type === "relation" ? { titleRelation: named } : {}),
         source: { action: list.action, args: { limit: VIEW_LIMIT, ...(own.length ? { filter: own } : {}) } },
         openBase: ctx.recordBase?.(name) ?? null, title: view.title ?? object.label ?? object.name,
       };

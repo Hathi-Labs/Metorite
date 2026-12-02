@@ -495,7 +495,14 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
 #: `_dispatch_document`, `_mark` and the task write go through it (-2). A
 #: member request passes `bound=True` and opens `tenant_session()`.
 #: `test_notes_meeting_owner_r8.py` fences the request paths under FORCE RLS.
-H2_BASELINE_ELSEWHERE = 48
+#: 48 → 33: task 4778 slice B1 (2026-12-01). The base measured 47 already. The
+#: spawned notes jobs bind the tenant of the meeting at their entry through
+#: `live.job_meeting_org`, and their sessions moved to `_tenant_session()`:
+#: `pipeline` (-3), `summaries` (-5), `speaker_id` (-2), `live_speakers`
+#: (-1), `live_session` (-1) and `meeting_bot` (-2). `dispatch` and
+#: `settings` keep theirs for slice B2. `test_notes_jobs_bound_r8.py` fences
+#: the jobs under FORCE RLS.
+H2_BASELINE_ELSEWHERE = 33
 
 #: routes/apps (H2 slice, 2026-08-10): the sites that STAY on the unbound
 #: seam, as file → exact remaining count. Counts rather than whole files
@@ -1037,7 +1044,9 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "that only the token acts open, and it MUST start unbound: an outside "
         "agent sends only an opaque token, so the edge finds the token BEFORE "
         "it knows the tenant. The first read touches only `agent_token`, or "
-        "`sandbox_capabilities` for the sandbox door (SBX-2), which both "
+        "`sandbox_capabilities` for the sandbox door (SBX-2), or "
+        "`connector_pairing` and `connector_link_credential` for a local "
+        "connector (LNK-2, through `agent_tokens._run`), which all "
         "are RLS-EXEMPT (`gen_tenant_migration.EXEMPT`, external_agent_access.md "
         "§10.3). Before it touches the tenant-scoped `agent_connection`, the "
         "act binds the tenant FROM THE TOKEN ROW inside the same transaction, "

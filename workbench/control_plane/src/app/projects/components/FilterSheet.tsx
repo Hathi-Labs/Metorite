@@ -21,6 +21,7 @@ import SelectButton, { OFF_DEFAULT } from "@/components/ui/SelectButton";
 import { HOLD_FILTERS, type HoldFocus } from "../lib/agentRuns";
 import type { TagRow } from "../lib/api";
 import { filtersButtonLabel } from "../lib/compactChrome";
+import { ISSUES_FILTER_LABEL, ISSUES_FILTER_TITLE } from "../lib/githubRepo";
 import { type Filters, UNSET, labelWith } from "../lib/grouping";
 import { byUsage, chipClass } from "../lib/tags";
 import { AT_DEFAULT, CATEGORIES } from "./FilterBar";
@@ -45,6 +46,13 @@ export interface FilterSheetProps {
   /** SW-5: "Held by an agent" and "Free". See `FilterBar`. */
   holdFocus?: HoldFocus | null;
   onHoldFocus?: (next: HoldFocus | null) => void;
+  /**
+   * SF-7a (task 4380) — the Issues filter: the tasks that came from the GitHub
+   * repository that links to this project. Page state, never a saved-view key.
+   * Absent without a link, and off the list and the board.
+   */
+  fromIssues?: boolean;
+  onFromIssues?: (next: boolean) => void;
   /** How many tasks the filters now match, for "Show N tasks". */
   resultCount: number | null;
   /** How many filters are on, for the button and for Clear. */
@@ -70,6 +78,8 @@ export function FilterSheetBody({
   onAgentWork,
   holdFocus = null,
   onHoldFocus,
+  fromIssues = false,
+  onFromIssues,
   resultCount,
   activeCount,
   onClearAll,
@@ -160,6 +170,19 @@ export function FilterSheetBody({
             Waiting on me
           </Button>
         ) : null}
+        {onFromIssues ? (
+          <Button
+            variant={fromIssues ? "primary" : "secondary"}
+            size="sm"
+            icon="CircleDot"
+            aria-pressed={fromIssues}
+            title={ISSUES_FILTER_TITLE}
+            data-issues-filter=""
+            onClick={() => onFromIssues(!fromIssues)}
+          >
+            {ISSUES_FILTER_LABEL}
+          </Button>
+        ) : null}
         {onAgentWork ? (
           <Button
             variant={agentWork ? "primary" : "secondary"}
@@ -207,7 +230,7 @@ export function FilterSheetBody({
         >
           Archived
           {typeof archivedCount === "number" && archivedCount > 0 ? (
-            <span className="ml-1 opacity-70">{archivedCount}</span>
+            <span className={filters.archived ? "ml-1" : "ml-1 opacity-70"}>{archivedCount}</span>
           ) : null}
         </Button>
       </div>

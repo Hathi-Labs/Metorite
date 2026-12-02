@@ -297,7 +297,6 @@ WRITE_KEPT_OFF: frozenset[tuple[str, str]] = frozenset({
     ("PATCH", "/projects/comments/{activity_id}"),
     ("POST", "/crm/change-history/{change_id}/undo"),
     ("POST", "/crm/statuses/{kind}"),
-    ("PATCH", "/crm/settings"),
     ("POST", "/crm/connection/disconnect"),
 })
 

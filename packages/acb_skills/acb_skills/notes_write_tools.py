@@ -171,12 +171,14 @@ def _route_fail(status: int, data: Any) -> _Refused:
     return _Refused(f"Nothing was saved. {words}", status=status)
 
 
-async def _send(method: str, path: str, body: Any = None, act: str = "") -> Any:
+async def _send(method: str, path: str, body: Any = None, act: str = "", *,
+                timeout: float = 15.0) -> Any:
     """One request as the member, and its JSON (or None). *act* names a write,
-    and a read gives none. Raise :class:`_Refused` on each failure."""
+    and a read gives none. Raise :class:`_Refused` on each failure. A route
+    that waits for a model gives a longer *timeout* (task 4727)."""
     headers = _headers()
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.request(
                 method, f"{reads._gateway_url()}{path}", headers=headers, json=body)
     except httpx.HTTPError as exc:
