@@ -10,10 +10,15 @@
  * the find path. It draws nothing and it reads nothing, so a vitest proves
  * each rule (fence: `agentTree.test.ts`). `layoutGraph` places the tree.
  *
- * AMR-20 (task 4374): the tree draws no machine level by default. A line of
- * the tree means "who started whom", and a machine starts nothing. The host
- * chip on each card names its machine. "Group by machine" (`byMachine`) puts
- * the machine level back between the person and the orchestrator.
+ * AMR-20 (task 4374): with `byMachine` absent or false, the tree has no
+ * machine level. The host chip on each card names its machine. With
+ * `byMachine`, the machine level stands between the person and the
+ * orchestrator. AMR-20d (task 4597, owner, 2026-11-30): the view passes the
+ * choice of the member, which is ON by default (`DEFAULT_BY_MACHINE` in
+ * `agentMapLayout.ts`). So the map shows the machine level by default. The
+ * owner amended it the same day: each agent stands under the machine of its
+ * OWN host (`hostUnits`), and a team spanning machines draws no frame
+ * (`unitFramed`).
  *
  * ⚠️ The machine level reuses THE machine grouping (`groupMachines` in
  * `agentMap.ts`), the one of "Group by machine". It adds no second grouping.
@@ -46,6 +51,22 @@ export const TREE_ROOT_ID = "root";
 export const WHOLE_NODES_MAX = 1500;
 /** The words of a machine with no name. */
 export const NO_MACHINE_WORD = "Machine not named";
+/**
+ * AMR-20d (task 4597). How to fix "Machine not named", in plain words, for
+ * `agents` agents. The tip and the spoken label of its node, its machine card,
+ * its outline row and the host chip of one card show it. The MCP takes `host` on `claim_task` and `start_agent_run` today
+ * (`_CLAIM_INPUT` and `_START_INPUT` in `agent_edge/tools.py`).
+ */
+export function noMachineHint(agents: number): string {
+  return agents === 1
+    ? "This agent sent no machine name. To fix it, the agent sends its machine name as host when it calls claim_task."
+    : "These agents sent no machine name. To fix it, each agent sends its machine name as host when it calls claim_task.";
+}
+/** AMR-20d. The hint for more than one agent (`noMachineHint`). */
+export const NO_MACHINE_HINT = noMachineHint(2);
+
+/** AMR-20d. True for the machine of the sessions that sent no host name ("Machine not named"). */
+export const machineUnnamed = (place: { host?: string | null }): boolean => !(place.host ?? "").trim();
 
 export const machineNodeId = (person: string, key: string): string => `m:${person}|${key}`;
 /** The fold of the sub-agent and job rows of one session (AMR-6). The card id stays `s:<id>`. */
@@ -53,9 +74,15 @@ export const subsNodeId = (sessionId: string): string => `u:${sessionId}`;
 
 /** One orchestrator and its lanes, or one lane with no orchestrator. */
 export type TreeUnit =
-  /** AMR-8: `all` is the whole group before the filters, so a filter never changes its topology. */
-  | { kind: "group"; orch: LensSession; lanes: LensSession[]; all?: LensSession[] }
-  | { kind: "lane"; session: LensSession };
+  /**
+   * AMR-8: `all` is the whole group before the filters, so a filter never changes its topology.
+   * AMR-20d: with "Group by machine", `lanes` are the lanes on the host of the
+   * orchestrator, and `apart` the drawn lanes of the group that stand under
+   * another machine node. A group with `apart` draws no team frame.
+   */
+  | { kind: "group"; orch: LensSession; lanes: LensSession[]; all?: LensSession[]; apart?: LensSession[] }
+  /** AMR-20d: `of` is the orchestrator of a lane that stands apart from it, under the machine of its own host. */
+  | { kind: "lane"; session: LensSession; of?: LensSession };
 
 export interface TreeMachine {
   id: string;
@@ -112,7 +139,10 @@ export interface TreeOptions {
   pin?: string | null;
   starts?: ReadonlyMap<string, number>;
   me?: string;
-  /** AMR-20: "Group by machine". Off by default: the tree has no machine level. */
+  /**
+   * AMR-20: "Group by machine". Absent or false: the tree has no machine level.
+   * AMR-20d: the view passes the member's choice, ON by default.
+   */
   byMachine?: boolean;
 }
 
@@ -129,17 +159,78 @@ const unitSessions = (unit: TreeUnit): LensSession[] =>
  * lanes, or a team of one (`teamOf`). `null` when the unit is no team.
  */
 export function unitTeam(unit: TreeUnit): Team | null {
-  return unit.kind === "group" ? teamOf(unit.orch, unit.lanes, unit.all ?? unit.lanes) : teamOf(unit.session, []);
+  if (unit.kind === "lane") return unit.of ? null : teamOf(unit.session, []);
+  const lanes = unit.apart?.length ? [...unit.lanes, ...unit.apart] : unit.lanes;
+  return teamOf(unit.orch, lanes, unit.all ?? lanes);
+}
+
+/**
+ * AMR-20d (task 4597). True when a unit draws a team frame: a team whose
+ * members all stand under one machine node. A team that spans machines draws
+ * no frame, because a frame must never enclose a card of another machine nor
+ * claim a member that it does not enclose. Its lines and its chips stay.
+ */
+export function unitFramed(unit: TreeUnit): boolean {
+  return unit.kind === "group" ? !unit.apart?.length : !unit.of;
+}
+
+/** AMR-20d. A team whose lanes stand under more than one machine node, and so draws no frame. */
+export interface TeamSpread {
+  team: Team;
+  /** The members under the machine node of its orchestrator, the orchestrator too. So `here` and `elsewhere` add up to the team. */
+  here: number;
+  /** The lanes under other machine nodes. */
+  elsewhere: number;
+}
+
+/** AMR-20d. The spread of the team that `orchId` leads, with "Group by machine". `null` when it draws its frame or is no team. */
+export function teamSpread(tree: WholeTree, orchId: string): TeamSpread | null {
+  if (!tree.byMachine) return null;
+  for (const p of tree.people) {
+    for (const m of p.machines) {
+      for (const u of m.units) {
+        if (u.kind !== "group" || u.orch.id !== orchId || !u.apart?.length) continue;
+        const team = unitTeam(u);
+        return team ? { team, here: u.lanes.length + 1, elsewhere: u.apart.length } : null;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * AMR-20d (task 4597, owner, 2026-11-30). The units of one person with "Group
+ * by machine": each session stands under the machine of its OWN host. An
+ * orchestrator keeps the lanes on its host. A lane on another host, or with no
+ * host name, leaves the group and becomes a lane unit with `of`. It keeps its
+ * place in the order of the map, right after its group.
+ */
+function hostUnits(units: readonly TreeUnit[]): TreeUnit[] {
+  const out: TreeUnit[] = [];
+  for (const unit of units) {
+    if (unit.kind === "lane") {
+      out.push(unit);
+      continue;
+    }
+    const home = hostNameKey(unit.orch.host);
+    const lanes = unit.lanes.filter((s) => hostNameKey(s.host) === home);
+    const apart = unit.lanes.filter((s) => hostNameKey(s.host) !== home);
+    out.push(apart.length > 0 ? { ...unit, lanes, apart } : unit);
+    for (const s of apart) out.push({ kind: "lane", session: s, of: unit.orch });
+  }
+  return out;
 }
 
 /**
  * The whole tree: each person, the orchestrators and the lanes. AMR-20: by
  * default an orchestrator and a lane with no orchestrator hang from the person,
  * and each card names its own machine with its host chip. With "Group by
- * machine", the machines of each person stand between: an orchestrator stands
- * on its own machine, and its lanes hang from it wherever they run. A lane with
- * no orchestrator stands on its own machine. The people and the groups keep the
- * order of the map (decision G4).
+ * machine", the machines of each person stand between. AMR-20d: every session
+ * stands under the machine of its OWN host (`hostUnits`). An orchestrator holds
+ * the lanes on its host. A lane on another host stands under that machine, and
+ * a lane with no host name under the one "Machine not named" node of the
+ * person. Its dispatch line still joins it to its orchestrator. The people and
+ * the groups keep the order of the map (decision G4).
  */
 export function wholeTree(model: LensModel, options: TreeOptions): WholeTree {
   const only = options.only ?? null;
@@ -160,7 +251,8 @@ export function wholeTree(model: LensModel, options: TreeOptions): WholeTree {
       else for (const s of lanes) units.push({ kind: "lane", session: s });
     }
     if (units.length === 0) continue;
-    const machines = groupMachines(units, unitPlace, undefined, BY_HOST_NAME).map((g): TreeMachine => ({
+    // AMR-20d: each session stands under the machine of its own host.
+    const machines = groupMachines(hostUnits(units), unitPlace, undefined, BY_HOST_NAME).map((g): TreeMachine => ({
       id: machineNodeId(p.person, g.key),
       key: g.key,
       // The unnamed group has no entry: its place says nothing.
@@ -272,6 +364,18 @@ export function rollupParts(sessions: readonly LensSession[], opts: { machines?:
     subs > 0 ? plural(subs, "subagent", "subagents") : "",
     counts.working > 0 ? `${counts.working} working` : "",
   ].filter(Boolean);
+}
+
+/**
+ * AMR-22 (task 4781). The words at the foot of a folded person card of the
+ * whole map: "2 machines" and "250 subagents". The lines above already say the
+ * agents, who needs you and who works, so the foot does not repeat them and no
+ * cut hides a part. The title of the foot holds the full rollup.
+ */
+export function personFootParts(sessions: readonly LensSession[], opts: { machines?: number } = {}): string[] {
+  const subs = sessions.reduce((n, s) => n + s.subs.total, 0);
+  const machines = opts.machines ?? 0;
+  return [machines > 0 ? plural(machines, "machine", "machines") : "", plural(subs, "subagent", "subagents")].filter(Boolean);
 }
 
 /** "1 needs you", "3 need you": the part of a rollup that a view draws in the warning tone. */
@@ -560,6 +664,15 @@ export function pathTo(tree: WholeTree, sessionId: string): string[] {
   return [];
 }
 
+/**
+ * AMR-20d. True when a session draws an agent card, or its folded orchestrator
+ * card stands for it: the root, its person and its machine are open on the map.
+ */
+export function drawnUnder(tree: WholeTree, folds: TreeFolds, path: FindPath | null, sessionId: string): boolean {
+  const way = pathTo(tree, sessionId);
+  return way.length > 0 && way.filter((id) => !id.startsWith("s:")).every((id) => !foldedOnMap(folds, path, id));
+}
+
 /** Opens each node of `ids`, and keeps every other fold. */
 export function openAll(folds: TreeFolds, ids: readonly string[]): TreeFolds {
   const flip = new Set(folds.flip);
@@ -591,8 +704,11 @@ export type OutlineRow = {
    * AMR-8: `team` is the team that it leads. The row is the level of the team and shows its chip.
    */
   | { kind: "orch"; session: LensSession; lanes: LensSession[]; folded: boolean; team?: Team }
-  /** `folded`: its sub-agent rows. `null` when it has none, so it has no chevron. AMR-8: `team`, a team of one. */
-  | { kind: "agent"; session: LensSession; folded: boolean | null; team?: Team }
+  /**
+   * `folded`: its sub-agent rows. `null` when it has none, so it has no chevron. AMR-8: `team`, a team of one.
+   * AMR-20d: `of`, the orchestrator of a lane that stands under another machine than it.
+   */
+  | { kind: "agent"; session: LensSession; folded: boolean | null; team?: Team; of?: LensSession }
   | { kind: "sub"; session: LensSession; row: SubRow }
   /** AMR-6: one external job of the agent, on one line. */
   | { kind: "job"; session: LensSession; row: JobRow }
@@ -632,11 +748,14 @@ export function outlineRows(
     path ? (path.matches.has(s.id) ? undefined : ("miss" as const)) : s.state === "idle" || s.state === "done" ? ("quiet" as const) : undefined;
   const out: OutlineRow[] = [];
   const withFade = <R extends OutlineRow>(row: R, fade: OutlineRow["fade"]): R => (fade ? { ...row, fade } : row);
-  const agentRows = (s: LensSession, depth: number, team: Team | null = null) => {
+  const agentRows = (s: LensSession, depth: number, team: Team | null = null, of: LensSession | null = null) => {
     const sid = subsNodeId(s.id);
     const subsFolded = hasDown(s) ? folded(sid) : null;
     out.push(
-      withFade({ id: sessionNodeId(s.id), depth, kind: "agent", session: s, folded: subsFolded, ...(team ? { team } : {}) }, fadeOf(s)),
+      withFade(
+        { id: sessionNodeId(s.id), depth, kind: "agent", session: s, folded: subsFolded, ...(team ? { team } : {}), ...(of ? { of } : {}) },
+        fadeOf(s),
+      ),
     );
     if (subsFolded !== false) return;
     if (options.failed || !options.subs) {
@@ -678,7 +797,7 @@ export function outlineRows(
         // AMR-8: a team is one level, with its topology chip, and its lanes in the order of its frame.
         const team = unitTeam(u);
         if (u.kind === "lane") {
-          agentRows(u.session, base, team);
+          agentRows(u.session, base, team, u.of ?? null);
           continue;
         }
         const oid = sessionNodeId(u.orch.id);
@@ -690,7 +809,9 @@ export function outlineRows(
           ),
         );
         if (oFolded) continue;
-        for (const s of team?.lanes ?? u.lanes) agentRows(s, base + 1);
+        // AMR-20d: only the lanes on its machine stand under it. A lane apart has its own row.
+        const here = new Set(u.lanes.map((s) => s.id));
+        for (const s of team ? team.lanes.filter((l) => here.has(l.id)) : u.lanes) agentRows(s, base + 1);
       }
     }
   }

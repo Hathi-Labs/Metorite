@@ -59,6 +59,7 @@ the image the ``migrations`` job already names for exactly this file.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import os
 import re
 
@@ -231,6 +232,41 @@ async def tenant_engine_scope(url: str):
     """
     from acb_common import db as shared
 
+    # ⚠️ **Two scopes of the SAME url at once share one scope** *(CIV-4e-2,
+    # task 4499)*. ``asyncio.gather`` of two requests, each in its own scope,
+    # interleaves: the first scope to end disposed the engine and took
+    # DATABASE_URL away while the other request still ran. That request then
+    # built a new engine from the default DSN and met "Connect call failed
+    # ('127.0.0.1', 5432)" (pr-check run 46780912865, shard 1,
+    # test_agent_limit_alerts_r8.py). Now a scope of the url of the newest
+    # open scope joins it.
+    #
+    # Each scope keeps its own record (a frame), and its exit ends exactly that
+    # record. Only the newest frame may change the engine and DATABASE_URL. A
+    # frame that ends below an open one waits, and the newer frame keeps its
+    # own url and engine; the waiting frame closes when the frames above it do.
+    # So no exit order can point an open scope at another database.
+    # Fence: test_tenant_engine_scope_joins.py.
+    #
+    # A join is for a CONCURRENT scope only: the newest frame is open in
+    # another task, which this task did not open it in and does not run under.
+    # A scope nested in the same task, or in a task that the frame's scope
+    # started, pushes its own frame and disposes the engine it finds, as before
+    # (test_deployment_resolve_cache.py::test_the_scope_disposes_the_engine_it_
+    # finds_ALREADY_built). _LINEAGE holds the frames of this task's own line.
+    top = _FRAMES[-1] if _FRAMES else None
+    mine = _LINEAGE.get()
+    if (top is not None and top["url"] == url and top["shares"] > 0
+            and os.environ.get("DATABASE_URL") == url and id(top) not in mine):
+        top["shares"] += 1
+        token = _LINEAGE.set((*mine, id(top)))
+        try:
+            yield
+        finally:
+            _reset_lineage(token)
+            await _leave(shared, top)
+        return
+
     prior = os.environ.get("DATABASE_URL")
     stranded = shared._ENGINE
     shared._ENGINE = None
@@ -238,15 +274,45 @@ async def tenant_engine_scope(url: str):
     if stranded is not None:
         await stranded.dispose()
     os.environ["DATABASE_URL"] = url
+    frame = {"url": url, "prior": prior, "shares": 1}
+    _FRAMES.append(frame)
+    token = _LINEAGE.set((*mine, id(frame)))
     try:
         yield
     finally:
+        _reset_lineage(token)
+        await _leave(shared, frame)
+
+
+#: The open scopes, oldest first. Each frame holds its url, the DATABASE_URL
+#: before it, and how many scopes share it.
+_FRAMES: list[dict] = []
+
+#: The ids of the frames that this task, or a task that started it, opened or
+#: joined. A task copies it from the task that creates it.
+_LINEAGE: contextvars.ContextVar[tuple[int, ...]] = contextvars.ContextVar(
+    "tenant_engine_scope_lineage", default=())
+
+
+def _reset_lineage(token) -> None:
+    """Give back this task's line. An exit in another context cannot, and the
+    frame still closes."""
+    with contextlib.suppress(ValueError):
+        _LINEAGE.reset(token)
+
+
+async def _leave(shared, frame: dict) -> None:
+    """End one share of *frame*. When the newest frames have no share left,
+    close them: dispose the engine and give back the DATABASE_URL before each."""
+    frame["shares"] -= 1
+    while _FRAMES and _FRAMES[-1]["shares"] <= 0:
+        done = _FRAMES.pop()
         engine = shared._ENGINE
         shared._ENGINE = None
         shared._SESSION_FACTORY = None
         if engine is not None:
             await engine.dispose()
-        if prior is None:
+        if done["prior"] is None:
             os.environ.pop("DATABASE_URL", None)
         else:
-            os.environ["DATABASE_URL"] = prior
+            os.environ["DATABASE_URL"] = done["prior"]

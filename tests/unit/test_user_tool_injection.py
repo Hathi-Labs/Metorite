@@ -492,6 +492,49 @@ async def test_run_and_build_keep_their_places_at_the_cap(
     assert {(True, True), (False, True), (False, False)} <= seen, seen
 
 
+async def test_the_cap_keeps_both_tools_with_seamless_on(
+        staging_shape, orchestrator, store, monkeypatch) -> None:  # noqa: F811
+    """SBX-20b done-when 19 (``agent_sandbox.md`` §12.8). With seamless tools
+    on for the org (``SEAMLESS_TOOLS_ORGS``, as ``DEV_UP_TOOL_BUILD`` sets
+    it), the cap is ``SEAMLESS_REQUEST_TOOLS`` (128), and ``build_tool`` and
+    ``run_tool`` keep their places up to that cap. A base that the cap of
+    110 would leave with no room keeps both. Only a base with no two places
+    under 128 leaves both out, and a turn never sends more than 128.
+
+    Mutation: give the room of the two by ``MAX_REQUEST_TOOLS`` and not by
+    ``tool_cap(seamless)`` -> red."""
+    _build_on(monkeypatch, seamless_tools_orgs=PACK_ORG)
+    cap = tp.tool_cap(True)
+    assert cap == tp.SEAMLESS_REQUEST_TOOLS > tp.MAX_REQUEST_TOOLS
+    plans: list[dict[str, Any]] = []
+    real_info = ti._log.info
+
+    def keep(event: str, **kw: Any) -> None:
+        if event == "executor.pack_plan":
+            plans.append(kw)
+        real_info(event, **kw)
+
+    monkeypatch.setattr(ti._log, "info", keep)
+    kept_over_110, left_out = False, False
+    for n in (cap - 2, cap - 4, tp.MAX_REQUEST_TOOLS, tp.MAX_REQUEST_TOOLS - 4):
+        monkeypatch.setattr(ti, "_pack_base_count", lambda *a, _n=n, **k: _n)
+        fresh = await _fresh_orchestrator(monkeypatch)
+        names = await _run_turn(fresh)
+        planned = plans[-1]["planned_tools"]
+        build = ti._BUILD_ROOM.get()
+        assert build is (planned <= cap), (n, plans[-1])
+        assert ("build_tool" in names) is build and ("run_tool" in names) is build, n
+        if build:
+            loader = 1 if ex._pack_loader_offer(fresh[0]) else 0
+            sent = len(names) + loader + int(ex._pack_finder(fresh[0]) is not None)
+            assert sent <= cap, (n, sent)
+            kept_over_110 = kept_over_110 or planned > tp.MAX_REQUEST_TOOLS
+        else:
+            left_out = True
+    assert kept_over_110, "no base over 110 kept the two under the seamless cap"
+    assert left_out, "no base filled the seamless cap"
+
+
 async def _fresh_orchestrator(monkeypatch) -> list[Any]:
     from orchestrator.agents import build_orchestrator_agent
 
