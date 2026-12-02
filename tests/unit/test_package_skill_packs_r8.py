@@ -988,9 +988,14 @@ def test_r8_f10b3_a_viewer_description_never_wins_the_description_pass(
 # **The mutations of F10b-2b (R7).** Each result below was run on 2026-12-02.
 #
 # * N1. ``packages_store._APP_SKILLS_SQL``: read no declared actions (give
-#   ``'[]'::jsonb`` in place of the last column). n1 goes red: the skill is
-#   refused with ``action_unserved``, and no pack loads.
-# * N2. ``skill_packs._app_action``: drop the bare-id map. n1 and n4 go red.
+#   ``'[]'::jsonb`` in place of the last column). n1 and n4 go red (2 failed):
+#   the skill is refused with ``action_unserved``, and the owner turn of n4
+#   holds no update tool.
+# * N2. ``skill_packs._app_action``: drop the bare-id map. n1 and n4 go red,
+#   and 8 hermetic cases of ``test_skill_packs.py`` (section F10b-2b).
+# * N3. ``studio_tools._declared_actions``: keep a set-action. 8 cases of
+#   ``test_studio_record_writes.py`` go red, among them
+#   ``test_a_plain_call_never_runs_a_set_action``.
 
 #: The fields of the object ``visit`` of n2 and n3.
 _VISIT_FIELDS: list[dict[str, Any]] = [
