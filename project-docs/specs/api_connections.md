@@ -30,6 +30,14 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   suffix rule, the client credentials sign-in, the two routes and the console
   form (§2.13), behind `API_CONNECTIONS_ORGS`. No live sign-in to Salesforce
   ran. The owner question on task 4596 decides the flip.
+- **API-8a has a design (task 4737, 2026-12-01).** §2.14 keeps AI Discovery as
+  the way to connect a new API (D-API-6, amended 2026-12-01). It plans a
+  per-org template on the seam, in slices S3a to S6.
+- **API-8a S3a is built (task 4738).** The sign-in `none`, the presets, the
+  org rules (`template.validate_org`) with `ORG_KEY_HEADERS`, the branch of
+  `ready` for `none` and `key_header`, and `api_egress.test_read`. No route,
+  table or flag reaches it yet. S3b (the store, the loader and the connect
+  route) is not built.
 
 Zoho Books is an owner priority and the first template. Verified
 against the code on 2026-11-18 (`origin/main` at `7ec269e82`). §8 records each
@@ -100,7 +108,7 @@ month?" The chat answers from Zoho Books and names the source.
 |---|---|---|
 | 1 | "Add API" asks a model for a list of credential fields. It stores the list and the keys. No chat path reads either | `routes/integrations.py` `discover_api`, `list_custom_apis`, `_custom_status_row`. `integrations_console.md` IN-D13 |
 | 2 | The tile says `configured: true` when each field holds a value. Bug task 3766 | `routes/integrations.py` `_custom_status_row` |
-| 3 | Plugins store an OpenAPI document and generated tools. No code outside the route reads them | `routes/integrations.py` `install_plugin`, `_openapi_to_tool_defs` (line 2591) |
+| 3 | Plugins store an OpenAPI document and generated tools. No code outside the route reads them | `routes/integrations.py` `install_plugin`, `_openapi_to_tool_defs` (line 2886) |
 | 4 | No chat or agent code reads the keys of Apollo, Google Maps, Instantly, Apify, Anymailfinder, Google Sheets or SMTP | `tests/unit/test_connector_chat_reach.py` names each as `gap` |
 | 5 | An org MCP server attaches as tools of a native run. The gate decides a card from the tool hints, "always confirm", the read-only key and the member fact (MCP-NC1) | `orchestrator/_maf_mcp.py` `attach_mcp_tools` and `_McpPermissionGate`. `acb_skills/permission_policy.py` `decide` |
 | 6 | The MCP client refuses a non-public address and an address local to the host. So a run cannot reach an MCP endpoint that the gateway serves on the same box | `gateway/outbound_guard.py` `check_mcp_url`, `check_url` |
@@ -131,8 +139,8 @@ holds these parts:
   each customer has its own host, a template names a **host suffix** of a
   closed list in the code instead (§2.13).
 - **Sign-in.** One of: OAuth with a code grant, an API key in a header, an API
-  key in the query, basic, or OAuth client credentials with the customer's own
-  app (§2.13). The template names the header scheme, such as
+  key in the query, or basic. Also OAuth client credentials with the
+  customer's own app (§2.13), or `none`: no sign-in, for a public API (§2.14). The template names the header scheme, such as
   `Zoho-oauthtoken`. It can name a client that Metorite already holds, such as
   the CRM's Zoho client.
 - **Context.** The values that each call needs and the connect step finds,
@@ -176,8 +184,8 @@ has no door tool. It runs the template rules of §5.
 | Tier | Source | Who sets it up | Sign-in |
 |---|---|---|---|
 | T1 | A first-party template, merged by a reviewed pull request | Metorite | One click (owner rule: a customer does no technical setup) |
-| T2 | The OpenAPI document of the API. The admin gives its address. The gateway fetches it through the guard and converts it with the plugin converter. The admin picks the operations | The admin | API key or basic. OAuth only where a T1 client exists, and then only to that client's hosts |
-| T3 | No OpenAPI document. The AI drafts operations from the API's docs page. The admin approves each one | The admin | As T2 |
+| T2 | The OpenAPI document of the API. The admin gives its address. The gateway fetches it through the guard and converts it with the plugin converter. The admin picks the operations | The admin | `none` or an API key in a header (S3). Basic and a key in the query wait for a later slice. No OAuth and no Metorite client |
+| T3 | No OpenAPI document. The AI drafts operations from the API's docs page. The admin approves each one | The admin | `none` or an API key in a header (S3). Basic and a key in the query wait for a later slice. No OAuth and no Metorite client |
 
 Each T2 and T3 operation starts as class A for GET and class C for any other
 method. A connection shows "connected" only after one test read succeeds. This
@@ -242,6 +250,11 @@ A call to `read` or `write` does these steps in order:
 An answer over its cap says so, and names the page argument. The chat then
 asks for a smaller page or a narrower filter. A cut answer from the guard gets
 the same reply, because a cut body cannot be parsed or stripped safely.
+
+**A second reader of the token.** The Salesforce mirror (`crm_connectors.md`
+§4.1, MIR-1) reads the token of this connection with
+`shared_token.fresh_credential`, outside `api_egress.fetch`, because D-API-2
+allows no SOQL op in the template.
 
 **Limits.** The limiter is the one of the Studio live read (§1, row 16): 10
 calls for each member and 60 for each org, each minute. API-3 gives the API
@@ -459,8 +472,8 @@ and an API connection of one name never share a count.
 **Where the tier comes from.** A `Template` has no tier field, so a tier never
 changes `connect.ops_hash`. A template is T1 when it is the same object that
 `connections/api.TEMPLATES` holds for its id (`api.is_first_party`). Every
-other template is T2 or T3. API-8 builds the T2 store, so until then only a
-test double is not T1.
+other template is T2 or T3. API-8a (§2.14) builds the store of the org
+templates, so until then only a test double is not T1.
 
 **The schema cost.** The three tools take the connection as an argument, so
 their schemas cost the same for one connection or for five. A test measures
@@ -613,10 +626,11 @@ case: no answer, no error and no log line holds the credential. Review round
 
 ### 2.9 What happens to "Add API", plugins and the key connectors
 
-- **"Add API".** It becomes "Connect an API": the T1 list first, then T2 by an
-  OpenAPI address. The discovery call to the model goes (it is not metered,
-  IN-D15). An old custom row reads "the chat cannot use this yet" (task 3766),
-  with a link to the template that replaces it.
+- **"Add API".** It becomes "Connect an API": the T1 list first, then AI
+  Discovery. **Amended 2026-12-01 (D-API-6):** the discovery call stays. It
+  finds the OpenAPI document or drafts read operations, and the admin approves
+  each one (§2.14). S4 meters the call (IN-D15). An old custom row reads "the
+  chat cannot use this yet" (task 3766). The old key-only rows retire.
 - **Plugins.** T2 takes the OpenAPI converter. The `plugins` table retires
   (D-API-6).
 - **The seven key connectors.** Each becomes a T1 template with the org's own
@@ -954,6 +968,378 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/integra
 
 The R8 files must show no skip.
 
+### 2.14 API-8a: a per-org template on the seam (task 4737)
+
+> **Asked:** the owner, on task 3766 (answered 2026-12-01 13:06 UTC, "Yes,
+> keep and build it"). AI Discovery of "Add API" stays the way to connect a
+> new API. §8 records the amendment of D-API-6 and D-API-1. Verified against
+> the code of main `e05f21cfe` (PR 3284 merged as `143942858`). The S3 audit
+> (2026-12-01) said GO-NARROWED, and it split S3 into S3a and S3b.
+
+> **Open point for the S4 audit.** Check the usage row of the discovery model
+> call before IN-D15 closes.
+
+**The interaction.** An admin types the name of an API in "Connect an API".
+Discovery shows a draft: the bare host, the sign-in and a list of read
+operations. The admin confirms the host, ticks each operation to keep, and
+types the key when the API needs one. Metorite runs one test read, and the row
+then reads "connected". The chat reads it with `api_read`, as it reads Zoho
+Books.
+
+**Why a new seam.** Today each template is a file in the repository
+(`connections/api/__init__.py` `TEMPLATES`). Each reader calls the static
+`api_templates.template(name)`. A template of one org needs a store, and each
+reader must load it from that store. The rest of the path stays: the routes,
+the egress seam, the grant, the limiter and the chat tools.
+
+**Non-goals.** Writes (D-API-4, API-9). OAuth for an org template. A member
+connection. The `org_read` path and the graph read (KG-20). The end of the old
+key-only rows and of the plugin store: a later slice does it after S5, with a
+contract migration (R6).
+
+**The earlier slices.** S0 and S1 of task 3766 repair the old "Add API" path
+(the audit of 2026-12-01). This section starts at S3.
+
+#### The store
+
+| Option | Verdict | Why |
+|---|---|---|
+| A new table, `api_org_templates`, tenant-scoped, with FORCE ROW LEVEL SECURITY | **Recommended** | One row for each approved template of an org. It stays apart from the credential, and the seam reads it in the tenant session |
+| `provider_meta` of `integration_connections` | Not taken | `connect.PUBLIC_META_KEYS` (`connect.py` line 101) is a closed list of public facts. A template is a body of third-party text, and each status read and console row loads `provider_meta` |
+| New columns of `custom_api_definitions` | Not taken | That table is the old key-only store, and it retires (D-API-6, amended). Its keys are the `custom:<svc>:*` rows, which the old resolvers read beside `os.getenv` (IN-D7) |
+
+**The table.** The columns are these:
+
+- The tenant column, as `245_integration_connections.sql` has it. The policy
+  is FORCE ROW LEVEL SECURITY, and the table passes the source gate of
+  `tests/unit/test_tenant_coverage.py` with no exemption.
+- `template_id`, which fits `TEMPLATE_ID_PATTERN`. The primary key is the
+  tenant column and `template_id`.
+- `version`, `body` (JSON of the approved template only) and `ops_hash`.
+- `source` (`openapi` or `ai`), `source_url`, `host` (the confirmed bare host),
+  `approved_by`, `approved_at`, `created_at` and `updated_at`.
+
+The builder takes the migration number at build time (R1). The migration only
+adds a table, so it is expand-only (R6).
+
+#### The loader
+
+One loader replaces the static `api_templates.template(name)` at each call
+site that must see an org template. It lives in a new module,
+`connections/api_org_templates.py`, because the package `connections/api`
+does no I/O (the purity fence of `test_api_templates.py`).
+
+1. A T1 id answers the object of `TEMPLATES`. The loader does not read the
+   store, so an org row never takes the place of a T1 template.
+2. **The kill switch.** The loader and `closed_list` read org rows only while
+   `API_DISCOVERY_ORGS` holds the org. With the flag off, an org id answers
+   None.
+3. Else it reads the row in the caller's tenant session, and builds a
+   `Template` from `body`. It runs `validate` with `CLIENT_HOSTS`, and then
+   the org rules below. A row that fails answers None, and the log line
+   `api.template_invalid` names the id only.
+4. The loader answers None when `ops_hash` of the body differs from the
+   `ops_hash` column.
+5. A loaded org template is never `is_first_party`. So the chat frames its
+   text (§2.4), and API-4 needs no change for it.
+
+**The call limits and the stored body.** The stored body holds no limits, no
+version, no id and no hosts. The loader builds them:
+
+- `id` and `version` come from the columns. A connect sets `version` to the
+  old value plus 1, and to 1 for a new row.
+- `hosts` is `(("main", "https://" + host),)`, from the `host` column.
+- `context` is empty.
+- `limits` is `ORG_TEMPLATE_LIMITS = Limits(per_minute=60, per_day=None)`, a
+  constant of `api_org_templates.py`. So the daily budget is
+  `call.DEFAULT_DAILY_BUDGET` (500, `call.py` line 57).
+- `label` and `summary` come from the draft.
+
+A body that holds `limits`, `version`, `id` or `hosts` fails the load.
+
+| Call site | Today | S3 |
+|---|---|---|
+| `routes/api_connections.py` `_resolve` (line 273) | `api_templates.template(name)` | The loader, in the same tenant session that reads the row |
+| `routes/api_connections.py` `chat_connections` (lines 596 and 603) | The names are `sorted(TEMPLATES)` | The T1 ids and the approved ids of the org, in one tenant session |
+| `connections/api_egress.py` `ready` (line 298) | `refresher` (line 273) raises `sign_in_unsupported` for each kind but client credentials and the Zoho client | A branch for `none` and for `key_header` (below) |
+| `routes/admin/integration_access.py` (line 164) | Lists `api-<id>` for the T1 ids only | Also lists the ids of the org, so an admin can grant a group (D-API-3) |
+| `connections/api_org_read.py` (line 162) | The static call | No change. `org_read` stays T1 only |
+| `kb_entities/graph_connections.py` (lines 240 and 442) | The static call | No change. KG-20 reads Zoho Books only |
+| `routes/integrations_api_connect.py` (lines 98, 117 and 727) | The objects `ZOHO_BOOKS` and `SALESFORCE` | No change. S3 adds one more route for an org template |
+| `orchestrator/api_tools.py` `_first_party` (line 207) | The static call | No change. The static call gives None for an org id, so the chat frames the text (OT13) |
+| `routes/admin/my_integrations.py` `_api_rows` (line 163) | Reads the row of each `api` service of the list that it gets | It follows `closed_list` |
+| `routes/integrations_connections.py` `_registry_label` (line 227) | The label of the connector-list row | No change. An org row reads "Api:<Id>" until S5 |
+
+The disconnect needs no change. `_disconnect_registry` sends an `api:` row
+that it does not name to `store.disconnect`, which drops the blob.
+
+#### The org rules
+
+The loader and the connect route both apply these rules. `validate` applies
+the rules of a T1 template too.
+
+- **The sign-in.** `SIGN_INS` (`template.py` line 99) gains `none`, for a
+  public API. An org template takes `none` or `key_header` only. `basic` and
+  `key_query` wait for a later slice. A template of kind `none` names no
+  header, no scheme, no client and no query key.
+- **The closed header list.** A `key_header` org template names a header of
+  `ORG_KEY_HEADERS = ("Authorization", "X-API-Key", "Api-Key")`, and a scheme
+  of `("", "Bearer", "Token")`. Else it fails the org rules as `sign_in`. The
+  grammar `_HEADER` (`template.py` line 140) alone lets in `Host`,
+  `Transfer-Encoding` and `Content-Length`.
+- **No client.** An org template names no client. So a token of a Metorite
+  client never goes to a host that an admin gave (§2.1).
+- **GET only.** Each op is a GET of class A. A shape read needs the mark of
+  the admin (§2.1).
+- **The shapes.** Each path key and query key names a preset of a closed list
+  in `template.py`, never a pattern (below).
+- **One host.** The template holds one region and one origin: `https://`
+  plus the confirmed bare host.
+
+**The branch in `ready`.** For `none`, `ready` reads the sealed blob for the
+host only. It skips `token_is_plain`, and `auth_headers` adds no sign-in
+header. Today `auth_headers` gives `{"": ""}` for an empty header
+(`connect.py` line 269). For `key_header`, the key is the access token of the
+blob. It never needs a refresh, and the rule `MIN_SECRET` still binds.
+
+- For both kinds, `ready` passes `needs_refresh=lambda *_: False`.
+  `auth.needs_refresh` is True for an empty token (`zoho/auth.py` line 362).
+- `refresher` does not raise for these kinds, because `ready` calls it at
+  once (`api_egress.py` line 304). The refresh that it gives raises
+  `SourceError` if a caller ever runs it, and nothing marks the row.
+
+**The host in `ready`.** For both kinds, the host of the blob must equal
+`provider_meta.api_domain`, as for client credentials (`api_egress.py` lines
+323 to 328). A plain column that names another host gets 502
+`untrusted_host`, and no request goes.
+
+#### The shape presets
+
+The T2 and T3 arguments take a shape from a closed list of presets in
+`template.py`. The draft and the stored body name a preset. The loader takes
+the pattern from the code, so a stored row never holds a pattern. The grammar
+of `base` does not change, and `query_shape_is_closed` (`template.py` line 373)
+stays as it is.
+
+| Preset | Pattern | Where |
+|---|---|---|
+| `id` | `[A-Za-z0-9_\-]{1,64}` | Path or query |
+| `number` | `[0-9]{1,9}` | Path or query |
+| `page_size` | `[1-4]{0,1}[0-9]{1}` (the `_COUNT` of `salesforce.py`), with the bound `(key, 49)` of `Operation.bounds`. So the builder refuses 0, and the shape refuses 50 | Query |
+| `word` | `[a-z_]{1,32}` | Query |
+| `search_word` | `[A-Za-z0-9_\-]{2,64}` | Query |
+| `date` | `[0-9]{4}-[0-9]{2}-[0-9]{2}` | Query |
+
+`id` and `search_word` write the hyphen as `\-`. The form with a bare hyphen
+fails `_SHAPE_GRAMMAR` (`base.py` line 101). Each preset must pass
+`path_shape_is_closed` or `query_shape_is_closed` for its place. A parameter that fits no preset removes its op from the draft, and
+the review screen says why. A new preset is a reviewed change to the code.
+
+#### The ids
+
+- The discovery gives a `service_id`. The template id is that value in lower
+  case, with each character outside `[a-z0-9_]` changed to `_`. It must start
+  with a letter, and it is cut to 32 characters. It must fit
+  `TEMPLATE_ID_PATTERN`.
+- The connect route refuses each id of `TEMPLATES` with 409 `id_reserved`.
+- **Accepted risk.** A later T1 template can take an id that an org already
+  holds. The loader then answers the T1 template, and the row reads
+  `operations_changed`. The admin connects again under another id. A PR that
+  adds a T1 template first checks that no org row holds its id.
+  `_disconnect_registry` (`integrations_connections.py` lines 619 to 628)
+  sends a T1 provider that it names to the revoke path of that T1.
+
+#### The host rule
+
+The model picks the base URL from third-party text. So the admin must see the
+bare host and confirm it.
+
+- The review screen shows the bare host in full, with no default tick. The
+  body of the connect carries `confirmed_host`. It must equal the host of the
+  draft, or the route refuses with 400 `host_not_confirmed`.
+- At the save, the route checks the origin with `_check_origin`
+  (`template.py` line 341). Then it checks it with
+  `outbound_guard.check_mcp_url`: https on 443, and never a private or
+  host-local address.
+- At each call, `request_https` runs `check_mcp_url` again, and `check_host`
+  checks the origin against the template.
+- The sealed blob and `provider_meta.api_domain` hold the same host. `ready`
+  refuses a mismatch (above).
+
+#### The credential, the grant and the approval
+
+- **The credential.** The key goes into `integration_connections` only,
+  through `store.save_credential`, sealed. No new path reads a `custom:` key
+  row or `os.getenv`. `test_api_no_env_credentials.py` covers the new
+  modules.
+- **No reuse of a sealed key.** Each `key_header` connect carries `key`, also
+  a reconnect. A connect of kind `none` refuses a `key`. The key passes
+  `connect.client_text_ok`: 8 to 512 printable ASCII characters. So a new host
+  never gets the old sealed key.
+- **The grant.** The connect writes `grant = admin` (D-API-3). An admin can
+  grant a group later.
+- **The approval.** The admin ticks each op. The route keeps the ticked ops
+  only, and it saves nothing that the admin did not approve. The route
+  computes `connect.ops_hash` over the kept ops, and the table row and
+  `provider_meta` hold it. A new approval changes the hash, so the row reads
+  `operations_changed` until an admin connects again (§2.2).
+- **The test read.** The admin picks one approved op with no path key. The
+  route runs it through the egress seam before the save. A failure writes no
+  row and keeps an older row as it is.
+  - The seam is `api_egress.test_read(template, origin, key, op) -> bool`. It
+    builds a `Ready` in memory and calls `fetch`. An optional `record` gets
+    the upstream status.
+  - The admin gets `test_read_failed` and the upstream status, never the
+    body.
+  - `api_org_templates` joins
+    `test_the_route_and_org_read_share_one_egress_seam`
+    (`test_api_call_egress.py` line 419) as a module that calls no egress
+    step.
+- **The framing.** The label, the summary and each op name are third-party
+  text. The chat frames them (§2.4). The console shows them as plain text.
+  `validate` already refuses a field that holds a URL, a host or a secret.
+
+#### The connect route (S3)
+
+`POST /integrations/api/org/connect`, in `routes/integrations_api_connect.py`.
+It needs `integrations:manage`. With either flag off for the org, it answers
+404 before the permission. The flags are `API_CONNECTIONS_ORGS` and a new
+flag, `API_DISCOVERY_ORGS`. Production holds `API_CONNECTIONS_ORGS=*`, so the
+new flag keeps the slices dark. It is empty by default, and its flip is
+OWNER-GATE (`enforcement-flip`).
+
+1. Read the body by hand: `draft`, `approved`, `test_op`, `confirmed_host` and
+   `key`. No 422 echoes a value.
+2. Check the id rule and the reserved list.
+3. Check the host rule.
+4. Keep the approved ops. Expand the presets. Run `validate` and the org
+   rules.
+5. Run the test read with the template in memory and the key.
+6. Under the advisory lock `api.connect:<org>:api:<id>`, in one tenant
+   transaction, write the template row and the connection row. The connection
+   row is provider `api:<id>`, scope `org`, `grant = admin`.
+
+The draft comes in the body, so S3 works with no discovery. S4 makes the
+draft, and S6 sends a pinned draft.
+
+**The draft: the wire shape of S3, S4 and S5.** This is the contract of the
+three slices:
+
+```text
+{service_id, label, summary, host,
+ sign_in: {kind: "none" | "key_header", header?, scheme?},
+ source: "openapi" | "ai", source_url?,
+ operations: [{name, path, title, path_keys: {key: preset}, query_keys: {key: preset}}]}
+```
+
+- The code sets `method = GET` and `cls = A` on each op.
+- S3 has no paging, no total, no shape read, no secret fields and no
+  `always_confirm`.
+- `approved` is a list of op names. `test_op` is one approved op with no path
+  key.
+- `source_url` is optional, https only, and at most 500 characters. S3 never
+  fetches it.
+
+**The caps.** Each cap refuses with a code that holds no input value.
+
+- The body is at most 64 KiB. A draft holds at most 50 ops, and an op at most
+  10 query keys.
+- An org holds at most 25 org templates. One more gets 409
+  `too_many_templates`.
+- Each text is at most `MAX_TEXT` long, equals `strip_hidden(text)`, and holds
+  no control character.
+- The connect spends one call of `mcp_tools._spend`, in the API namespace,
+  before the test read.
+
+#### Discovery (S4)
+
+S4 extends `discover_api` (`routes/integrations.py` line 1416). It adds no
+second discovery route. Today the route gives `env_vars` only. Behind
+`API_DISCOVERY_ORGS`, it also gives a `draft`.
+
+1. The model names the API, its bare host, and the address of its OpenAPI
+   document when the API has one.
+2. With an address, the gateway fetches the document once, through
+   `outbound_guard.request_https`. That one fetch gets its own named cap.
+   `MAX_ANSWER_BYTES` stays at 64 KiB for every other call. The plugin
+   converter `_openapi_to_tool_defs` (`routes/integrations.py` line 2886)
+   reads the document, and S4 keeps the GET ops only.
+3. With no address, the model drafts GET ops from the docs of the API (T3).
+   Each op of the answer must fit a closed JSON schema. The schema holds a
+   name, a path, the keys with their presets, and one line.
+4. Each op passes the path grammar and the presets, or it leaves the draft.
+5. The route saves nothing. The draft goes to the console.
+
+S4 also closes IN-D15. The discovery call spends credits through the meter of
+a console model call. The audit of S4 names that path.
+
+#### Acceptance
+
+| # | Done when | Slice | Fence |
+|---|---|---|---|
+| OT1 | The table is tenant-scoped with FORCE ROW LEVEL SECURITY, and the source gate passes with no exemption | S3b | `test_tenant_coverage.py` |
+| OT2 | The loader answers the T1 object for a T1 id, also when the org holds a row of that id | S3b | `test_api_org_templates.py` (new) |
+| OT3 | A row that fails `validate` or the org rules loads as None, and the log line holds the id only | S3b | `test_api_org_templates.py` |
+| OT4 | `_resolve`, `chat_connections` and `integration_access` read the loader. `org_read` and the graph read stay T1 only | S3b | `test_api_org_templates.py`, `test_api_org_read.py` (extended) |
+| OT5 | Sign-in `none` calls with no sign-in header. `key_header` sends the sealed key. Neither asks for a refresh | S3a | `test_api_call_egress.py` (extended) |
+| OT6 | A template with a pattern in place of a preset, a client, a method other than GET, or two hosts fails the org rules. Each preset passes the closed grammar | S3a | `test_api_templates.py` (extended) |
+| OT7 | A T1 id gets 409 `id_reserved`. An id off the pattern gets 400 | S3b | `test_api_org_templates.py` |
+| OT8 | A host that the admin did not confirm, a private address, an IP, a port or http writes no row (S3b). A plain host that differs from the sealed host gets no request (S3a, the check in `ready`) | S3a, S3b | `test_api_call_egress.py` (extended), `test_api_org_templates.py` |
+| OT9 | Only the approved ops reach the store. The row and `provider_meta` hold the same `ops_hash` | S3b | `test_api_org_templates.py` |
+| OT10 | A failed test read writes no row and keeps an older row | S3b | `test_api_org_templates_r8.py` (new, R8) |
+| OT11 | Org B cannot load, call or see the template of org A (R8, no skip) | S3b | `test_api_org_templates_r8.py` |
+| OT12 | No new path reads a `custom:` key row or `os.getenv`. No answer, log line or `provider_meta` holds the key | S3b | `test_api_no_env_credentials.py` (extended), sentinel cases |
+| OT13 | Find, describe and the brief frame the text of an org template | S3b | `test_api_chat_tools.py` (extended) |
+| OT14 | With either flag off, the connect route answers 404 before the permission | S3b | `test_api_org_templates.py` |
+| OT15 | Discovery gives a draft of GET ops only. An op with an argument that fits no preset leaves the draft. The route writes no row | S4 | `test_api_discovery_draft.py` (new) |
+| OT16 | Only the OpenAPI fetch has the larger cap. `MAX_ANSWER_BYTES` stays 64 KiB | S4 | `test_api_discovery_draft.py`, `test_mcp_oauth_guard.py` |
+| OT17 | The review screen shows the bare host with no default tick, and sends `confirmed_host` | S5 | A vitest under `src/app/integrations` |
+| OT18 | On `dev_up`, a pinned draft of JSONPlaceholder connects with sign-in `none` and no model call. The read route of the connection gives the posts. With `API_CHAT_ORGS` and `CONNECTED_SYSTEMS_ORGS` set for the seeded org, the chat reads them too | S6 | The walk record and its captures on the task |
+| OT19 | The presets use the patterns of the table above. A `page_size` key refuses 0 and 50 | S3a | `test_api_templates.py` (extended) |
+| OT20 | A header outside `ORG_KEY_HEADERS`, or a scheme off its list, fails the org rules as `sign_in` | S3a | `test_api_templates.py` (extended) |
+| OT21 | A reconnect with no `key` gets 400 and sends nothing. A new host never gets the old sealed key | S3b | `test_api_org_templates.py` |
+| OT22 | Each cap of "The caps" refuses with a code that holds no input value | S3b | `test_api_org_templates.py` |
+| OT23 | The loader sets the limits from `ORG_TEMPLATE_LIMITS`. A body with `limits`, `version`, `id` or `hosts` fails the load | S3b | `test_api_org_templates.py` |
+| OT24 | With `API_DISCOVERY_ORGS` off, the loader and `closed_list` ignore the org rows. An `ops_hash` that differs from the column loads as None | S3b | `test_api_org_templates.py` |
+| OT25 | After a disconnect, `fresh_credential` gives None, the route answers 404, and nothing goes out | S3b | `test_api_org_templates_r8.py` |
+| OT26 | Sign-in `none` sends no sign-in header and never refreshes. A sealed `key_header` key shorter than 8 characters gets 503 `credential_unusable` | S3a | `test_api_call_egress.py` (extended) |
+| OT27 | The flag fences pass: the registry order, the reload, the sorted doc, and `env_guard` operator-only | S3b | `test_flag_registry.py`, `test_flag_reload.py`, `test_flag_doc_sorted.py` |
+| OT28 | `api_egress.test_read` sends one request through `fetch`, answers a bool, and gives the upstream status but never the body. It sends nothing for a host off the template, a short key, or a key for `none` | S3a | `test_api_call_egress.py` (extended) |
+
+#### Verify
+
+```text
+export METORITE_SCRATCH_SLOT=6 && bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run python scripts/gen_tenant_migration.py && git diff --stat infra/postgres/generated
+timeout 900 uv run pytest -p no:xdist -rs tests/unit/test_api_org_templates.py tests/unit/test_api_org_templates_r8.py tests/unit/test_api_templates.py tests/unit/test_api_call_egress.py tests/unit/test_api_org_read.py tests/unit/test_api_no_env_credentials.py tests/unit/test_api_chat_tools.py tests/unit/test_api_connections_r8.py tests/unit/test_api_connect_r8.py tests/unit/test_api_call_limits.py tests/unit/test_api_connect_import_order.py
+timeout 900 uv run pytest -p no:xdist -rs tests/unit/test_tenant_coverage.py tests/unit/test_tenancy_boundary.py tests/unit/test_org_purge_tenant.py tests/unit/test_integration_access_rules.py tests/unit/test_integration_access_r8.py tests/unit/test_auth_me_integrations.py tests/unit/test_auth_me_integrations_r8.py tests/unit/test_connector_list.py tests/unit/test_connector_chat_reach.py tests/unit/test_flag_registry.py tests/unit/test_flag_reload.py tests/unit/test_flag_doc_sorted.py
+uv run pytest -p no:xdist -rs tests/unit/test_api_discovery_draft.py tests/unit/test_integrations_discover_routed.py tests/unit/test_mcp_oauth_guard.py
+uv run ruff check apps/services/gateway/gateway/connections apps/services/gateway/gateway/routes
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/integrations
+```
+
+The R8 files must show no skip. The `gen_tenant_migration.py` line is for
+S3b only. S3a has no migration, so it runs the files of the first pytest line
+that exist, and the flag files.
+
+#### The ladder of API-8a
+
+**Rung 3** (`orchestration_playbook.md` §6d). The demo: an admin on production
+types the name of a public API in "Connect an API". The model of the
+production stack drafts the operations, and the admin approves them. The row reads "connected", and the
+chat reads from it.
+
+| Slice | What | Tier | Lane | Task |
+|---|---|---|---|---|
+| S3a | Pure code, no migration and no route: the sign-in `none`, the presets and the org rules in `template.py` with `ORG_KEY_HEADERS`, the branch of `ready`, `refresher` and `auth_headers` for `none` and `key_header`, and `api_egress.test_read`. Nothing can reach it yet. Fences: OT5, OT6, OT8 (the check in `ready`), OT19, OT20, OT26 and OT28 | HIGH (egress, a credential) | gateway | 4738 |
+| S3b | The migration and the generated files, the loader, the call sites, `closed_list`, `POST /integrations/api/org/connect` and the flag `API_DISCOVERY_ORGS`. Fences: each other OT row of S3b | HIGH (a migration, tenancy, egress, a credential) | gateway | task 4833 |
+| S4 | Discovery drafts a template from the OpenAPI document or by the model, GET only. The one fetch with its own cap | HIGH (egress to a host that a model picked) | gateway | 4739 |
+| S5 | The review screen: the host to confirm, a tick for each op, the key and the result | STANDARD (UI, an owner preview) | gcp-intux | 4740 |
+| S6 | The walk on `dev_up`: a pinned draft against `https://jsonplaceholder.typicode.com`, with no model call. The live model path runs on production | LOW | gateway | 4741 |
+
+S3a comes first, then S3b. S4 and S5 need S3b. S6 needs S3b and S5. The flip of
+`API_DISCOVERY_ORGS` waits for the owner's preview of S6 (D218).
+
 ## 3. Options not taken
 
 | Option | Why not |
@@ -976,7 +1362,7 @@ Each rung ends in a demo on production (D211).
 | 0 | The chat reads Zoho Books through Zoho's own MCP server, with no code | Task 3767 |
 | 1 | A Shaurrya admin asks for last month's revenue and the largest unpaid invoices. The chat answers from Zoho Books with the gateway total, and names the source | API-1 to API-6 |
 | 2 | A member reads a Google Sheet in the chat | API-7: T1 templates for the key connectors, Google Sheets first, with the org's own keys only |
-| 3 | An admin connects an API by its OpenAPI address and picks operations | API-8: T2, and the end of the plugin store and the discovery call. The 64 KiB guard cap stops most OpenAPI documents, so API-8 gives that one fetch a larger cap, with its own fence |
+| 3 | An admin connects an API through AI Discovery. Discovery finds the OpenAPI document or drafts read operations, and the admin approves each one | API-8a (§2.14, S3 to S6): T2 and read-only T3 (D-API-6 and D-API-1, amended 2026-12-01). The discovery call stays. The 64 KiB guard cap stops most OpenAPI documents, so S4 gives that one fetch its own cap, with its own fence. The plugin store and the old key-only rows retire in a later slice |
 | 4 | The chat writes through an API, on a card | API-9: writes, after D-API-4 |
 | 5 | A saved skill runs an API operation | With TOF-5a and TOF-5b |
 
@@ -994,7 +1380,7 @@ both flags. The owner answered D-API-2, D-API-4 and D-API-9 on 2026-11-19
 | API-3 (task 3789) | The four gateway routes: the org check, the grant, the class at call time, the write switch, the limits, the refresh, the guard, the total, the strips and the log line | HIGH (egress, a credential) | AGENT-SAFE to build dark, with sentinel tokens and a fake `send`. A live call with a real credential is OWNER-GATE. Built dark |
 | API-4 (task 3790) | The shared tools, the attach step, the gate facts and the brief inputs, behind the sub-flag `API_CHAT_ORGS`. Needs CSY-1 (task 3400, merged). D-CSY-1 is yes (2026-11-21). The acceptance list and the verify block are §4.2 | HIGH (permission) | AGENT-SAFE to build dark. Built dark. The flip of `API_CHAT_ORGS` is OWNER-GATE |
 | API-5 (task 3791) | The console: the connector list rows, the result card (IN-9) and the "used by" sheet (IN-10). Built, dark (§2.12) | STANDARD | AGENT-SAFE |
-| API-6 (task 3792) | Bug 3766: a custom row that the chat cannot use says so | LOW | AGENT-SAFE |
+| API-6 (task 3792) | Bug 3766: a custom row that the chat cannot use says so | LOW | AGENT-SAFE. Built (PR 2648). The residue (task 3766): each custom row says it with no flag, and the note names an MCP server. Fence: `test_custom_api_chat_note.py` |
 
 **The OWNER-GATE acts of this spec.** An agent builds each slice dark and
 stops before these acts. The owner does them, or grants them by date in
@@ -1109,13 +1495,19 @@ The R8 files must show no skip.
 | Find and describe carry no MCP marker and ask no card. Their T2 and T3 text is framed | `tests/unit/test_api_chat_tools.py` (new) |
 | API-4: the attach needs both flags, a verified member, the grant of the routes and no email pack. The gate finds an API tool by identity, also with no MCP server (§4.2) | `tests/unit/test_api_chat_tools.py` |
 | API-4: a chat tool of org A never reaches a connection of org B | `tests/unit/test_api_connections_r8.py` (R8) |
+| API-8a: the org template store, the loader, the org rules, the presets, the host rule and the connect route (§2.14, OT1 to OT14) | `tests/unit/test_api_org_templates.py` (new), `tests/unit/test_api_org_templates_r8.py` (new, R8) |
+| API-8a S3a: the sign-in `none`, the presets, the org rules and the closed header list (§2.14, OT6, OT19, OT20) | `tests/unit/test_api_templates.py` (extended) |
+| API-8a S3a: `none` sends no sign-in header and `key_header` sends the sealed key, with no refresh. The sealed host equals the plain host. `test_read` gives a bool and never the body (§2.14, OT5, OT8, OT26, OT28) | `tests/unit/test_api_call_egress.py` (extended) |
+| API-8a S3b: the table, its cascade and its tenant bucket. The flag `API_DISCOVERY_ORGS`. The new module sends through the one egress seam (§2.14) | `test_tenant_coverage.py`, `test_tenancy_boundary.py`, `test_org_purge_tenant.py`, `test_flag_registry.py`, `test_flag_reload.py`, `test_flag_doc_sorted.py`, `test_api_call_egress.py::test_the_route_and_org_read_share_one_egress_seam` |
+| API-8a S3b: `closed_list`, the member view and the chat list read the org rows only through the loader (§2.14) | `test_integration_access_rules.py`, `test_integration_access_r8.py` (R8), `test_auth_me_integrations.py`, `test_auth_me_integrations_r8.py` (R8), `test_api_chat_tools.py` |
+| API-8a: discovery gives GET ops only, and only the OpenAPI fetch has the larger cap (§2.14, OT15 and OT16) | `tests/unit/test_api_discovery_draft.py` (new) |
 | Each `gap` row of G6 becomes a path or a written reason | `tests/unit/test_connector_chat_reach.py`, `test_integration_kinds_chat_reach.py` |
 
 ## 6. Seams that other specs own
 
 | Topic | Owner | What this spec takes |
 |---|---|---|
-| The registry and the console | `integrations_console.md` | IN-6 and Q2 resolve here: the custom APIs get a reader, or retire |
+| The registry and the console | `integrations_console.md` | IN-6 and Q2 resolve here. AI Discovery stays, and the old key-only rows retire (D-API-6, amended 2026-12-01, §2.14) |
 | The brief, the mail precedence, the `mcp.call` line | `chat_connected_systems.md` (WS-CSY) | The brief inputs. The ten CSY rules hold |
 | The profile of a connection | `semantic_model.md` (WS-SEM) | Shape reads, marked in the template. D-API-5 amends rung 4 and D-SEM-8 |
 | Skills over connected systems | `agent_sandbox.md` §0b (TOF-5a, TOF-5b, TOF-5c) | TOF-5c becomes D-API-2 here |
@@ -1161,11 +1553,13 @@ list after it holds the answers.
 **The answers (2026-11-19, owner in chat, task 3562, answer `97b5d6ce`).**
 
 1. **D-API-1.** Accepted. T1 and T2 first. T3 later, with admin approval of each operation.
+   **Amended 2026-12-01 (owner, task 3766).** T3 comes forward, read-only. The model drafts GET operations only, and an admin approves each one (§2.14, S4).
 2. **D-API-2.** Accepted. The operation list is closed. This spec replaces TOF-5c and does not wait for IN-3.
 3. **D-API-3.** Accepted. The admin role and each group that the admin grants. For books, the admin role only.
 4. **D-API-4.** Accepted. Read-only first. Then each write asks a card, also in a member's own run. The gateway refuses writes until then.
 5. **D-API-5.** Accepted. Zoho Books is first, with no wait for IN-3. It is an owner priority.
 6. **D-API-6.** Accepted. The discovery call of "Add API" and the plugin store retire when T2 lands.
+   **Amended 2026-12-01 (owner, task 3766, answered 13:06 UTC, "Yes, keep and build it").** AI Discovery of "Add API" stays the way to connect a new API. It finds the OpenAPI document of the API, or it drafts read-only operations. An admin approves each operation, and Metorite saves no operation that the admin did not approve. The old key-only rows (`custom_api_definitions` and the `custom:` key rows) retire. The plugin store still retires. §2.14 holds the design.
 7. **D-API-7.** Accepted. The data notice is the same as for MCP and LNK-Q2.
 8. **D-API-8.** Accepted. The flag is `API_CONNECTIONS_ORGS`.
 9. **D-API-9.** Accepted. An API answer does not mark the chat as untrusted, the same as an MCP answer today. The open risk of §2.5 stays: text in an answer can try to steer another tool of the chat.

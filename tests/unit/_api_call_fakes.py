@@ -362,3 +362,42 @@ def use_template(monkeypatch: Any, template: Any) -> None:
 def with_op(template: Any, op: Any) -> Any:
     """*template* with one more op."""
     return replace(template, operations=(*template.operations, op))
+
+
+# ── An org template (API-8a S3a, task 4738) ──────────────────────────────────
+
+S_KEY = "SENTINEL-API8A-KEY-4e1d77c2"
+ORG_HOST = "https://jsonplaceholder.typicode.com"
+
+
+def org_template(kind: str = "none", *, header: str = "", scheme: str = "",
+                 host: str = ORG_HOST, **changes: Any) -> Any:
+    """A template of one org that passes ``validate_org``: the shape that the
+    S3b loader builds from a stored body (§2.14)."""
+    from gateway.connections.api.template import Limits, SignIn, Template, preset_operation
+
+    if kind == "key_header" and not header:
+        header, scheme = "Authorization", "Bearer"
+    base = Template(
+        id="jsonplaceholder", label="JSONPlaceholder",
+        summary="Fake posts and users for a demo of a public API.",
+        hosts=(("main", host),), sign_in=SignIn(kind=kind, header=header, scheme=scheme),
+        context=(),
+        operations=(
+            preset_operation("list_posts", "/posts", "List the posts.", {},
+                             {"user_id": "number", "limit": "page_size"}),
+            preset_operation("get_post", "/posts/{post_id}", "Read one post.",
+                             {"post_id": "id"}, {}),
+        ),
+        limits=Limits(per_minute=60),
+    )
+    return replace(base, **changes)
+
+
+def org_credential(key: str = "", *, sealed_host: str = ORG_HOST,
+                   expired: bool = True) -> SourceCredential:
+    """The sealed blob of an org row: the key (or none) and the host. It is
+    out of date by its clock, so a check that asks for a refresh would."""
+    when = datetime.now(UTC) + (timedelta(hours=-1) if expired else timedelta(hours=1))
+    return SourceCredential(access_token=key, refresh_token="", expires_at=when,
+                            provider_meta={auth.META_API_DOMAIN: sealed_host})

@@ -608,7 +608,7 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     orchestrator does not hold it. Mutation: add a tool the owner lacks, or
     drop one of the 10 -> red."""
     scope = _crm_own_tool_scope()
-    # 70: 22 since CRM-M1, crm_update_record and crm_update_task of CRM-M2b,
+    # 80: 22 since CRM-M1, crm_update_record and crm_update_task of CRM-M2b,
     # crm_create_pipeline of CRM-M3a, the two set-up writes of CRM-M2e (task
     # 3951), the five tools of the suggestions and the AI analysis (P-3, task
     # 3954), the six tools of the Field map and its plan (CRM-M2f, CRM-M2i,
@@ -617,12 +617,15 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # dismissal, the clear of a pick and the change of an answer (P-3e, task
     # 3955), the eight tools of the Field studio and the lead conversion map
     # (task 3952), the seven tools of the business rules, the saved views and
-    # the digests (P-3f, task 3956), and the five tools of the records (P-3g,
-    # task 3957).
-    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 = 70. The owner chooses the
-    # pack of a tool, so those forty-five are in no pack yet: with the 12 shared
-    # reads, 57 tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 = 57).
-    assert len(scope) == 70, "non-vacuity: the owner declares 70 tools"
+    # the digests (P-3f, task 3956), the five tools of the records (P-3g,
+    # task 3957), the five tools of the Zoho connection and the sync (P-3h,
+    # task 3958), and the five tools of the cutover, the settings and the
+    # record names (P-3i, task 3959).
+    # 22 + 2 + 1 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 = 80. The owner
+    # chooses the pack of a tool, so those fifty-five are in no pack yet: with
+    # the 12 shared reads, 67 tools are in no pack (12 + 2 + 5 + 6 + 6 + 3 + 3
+    # + 8 + 7 + 5 + 5 + 5 = 67).
+    assert len(scope) == 80, "non-vacuity: the owner declares 80 tools"
     family = sf.SKILL_FAMILIES["crm-records"]
     assert tuple(family["tools"]) == CRM_TOOLS and family["owner"] == CRM
     assert set(family["tools"]) <= scope
@@ -646,7 +649,13 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     assert scope - set(family["tools"]) >= {
         "crm_delete_record", "crm_module_timeline", "crm_update_module_record",
         "crm_add_deal_contact", "crm_remove_deal_contact"}
-    assert len(scope - set(family["tools"])) == 57
+    assert scope - set(family["tools"]) >= {
+        "crm_zoho_connection", "crm_sync_status", "crm_sync_health", "crm_sync_now",
+        "crm_set_module_sync"}
+    assert scope - set(family["tools"]) >= {
+        "crm_cutover_preview", "crm_cutover_status", "crm_settings", "crm_record_counts",
+        "crm_rename_records"}
+    assert len(scope - set(family["tools"])) == 67
     assert "crm_change_history" in family["tools"]
     assert "crm_change_history" not in _orchestrator_scope()
 
@@ -1644,8 +1653,10 @@ PEOPLE_SEND = "reach_send_brief"
 PEOPLE_TOOLS = (*PEOPLE_READS, *PEOPLE_WRITES, PEOPLE_SCHEDULE, PEOPLE_SEND)
 
 #: The six reads of the notes pack (task 3963), the eight reads of task 4271,
-#: the four writes (task 4117) and the seven meeting writes (task 4345), in the
-#: order of the family.
+#: the four writes (task 4117), the seven meeting writes (task 4345) and the
+#: four lifecycle writes (task 4645), in the order of the family. The AI question
+#: of task 4727 comes last. It says ``open_world=True``, as ``crm_rerun_analysis``
+#: does, because a model run spends AI credits (D169).
 NOTES_READS = (
     "notes_meetings", "notes_meeting", "notes_settings",
     "notes_templates", "notes_glossary", "notes_copilot_instructions",
@@ -1657,8 +1668,10 @@ NOTES_WRITES = (
     "notes_add_glossary_term", "notes_delete_glossary_term",
     "notes_update_meeting", "notes_set_meeting_note", "notes_set_meeting_scratch",
     "notes_set_meeting_brief", "notes_set_meeting_agenda", "notes_set_meeting_attendees",
-    "notes_name_meeting_speakers")
-NOTES_TOOLS = NOTES_READS + NOTES_WRITES
+    "notes_name_meeting_speakers", "notes_create_meeting", "notes_delete_meeting",
+    "notes_approve_action", "notes_reject_action")
+NOTES_AI = ("notes_ask_meeting",)
+NOTES_TOOLS = NOTES_READS + NOTES_WRITES + NOTES_AI
 
 #: The one read and the three writes of the chat-files pack (PAR-11c, task
 #: 4014), in the order of the family.
@@ -1774,7 +1787,7 @@ def test_the_pack_loader_builds_the_notes_tools_with_their_hints() -> None:
     assert all(inspect.iscoroutinefunction(fn) for fn in tools)
     for name in NOTES_TOOLS:
         hints = get_annotations(name)
-        assert hints and hints["open_world"] is False, name
+        assert hints and hints["open_world"] is (name in NOTES_AI), name
         assert hints["read_only"] is (name in NOTES_READS), name
 
 
@@ -1799,7 +1812,7 @@ def test_no_notes_tool_takes_an_organization_a_caller_or_an_address() -> None:
                 "member", "member_email", "user", "user_email", "acting_user", "actor",
                 "email", "email_address", "owner_email", "as_user", "impersonate", "admin"}
     tools = tp.owner_tools("notes", load_agent_module(ORG_ADMIN_DIR))
-    assert len(tools) == len(NOTES_TOOLS) == 25
+    assert len(tools) == len(NOTES_TOOLS) == 30
     for fn in tools:
         params = set(inspect.signature(inspect.unwrap(fn)).parameters)
         assert not params & identity, (fn.__name__, sorted(params & identity))

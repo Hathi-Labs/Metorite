@@ -639,6 +639,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.graph_connection_jobs_skipped", error=type(exc).__name__)
     try:
+        # The profile of a connection (WS-SEM SEM-13e-3,
+        # gateway/connections/profile_job.py) registers its detached kind and
+        # its weekly seed hook at import. Dark: each start needs
+        # CONNECTION_MODEL_ORGS. Its own try, as above.
+        from gateway.connections import profile_job as _profile_job  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.profile_jobs_skipped", error=type(exc).__name__)
+    try:
         # The failure sync kind, its seed hook and its prune hook register at
         # import (WS-TOF TOF-2e, gateway/failures/sync.py). Dark: each needs
         # TOOL_FAILURE_TASKS and the three ids. Its own try, for the reason above.
@@ -2034,6 +2042,18 @@ try:
     from gateway.routes.integrations_connections import router as _connections_router
 
     app.include_router(_connections_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # WS-LNK LNK-2 — the approve form of a local connector
+    # (integrations_console.md §3.8.4). Dark: while LINK_CONNECTOR_ORGS does
+    # not hold the org, each route answers 404. Behind the member session, so
+    # it is NOT in PUBLIC_ROUTES. The two public routes of the pairing live
+    # on the agent edge.
+    from gateway.routes.integrations_connectors import router as _connectors_router
+
+    app.include_router(_connectors_router)
 except Exception:  # pragma: no cover
     pass
 

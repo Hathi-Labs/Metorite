@@ -17,11 +17,16 @@
  *
  * ⚠️ The machine level reuses THE machine grouping (`groupMachines` in
  * `agentMap.ts`), the one of "Group by machine". It adds no second grouping.
- * The tree groups the machines of each person in both forms, so the person
- * rollup ("2 machines") and the machine count of the strip keep one rule.
+ *
+ * AMR-20c (task 4418): here one machine is one host name (`BY_HOST_NAME`), so
+ * a name has one node, one count and one card. A machine count is not a count
+ * of machine nodes. It is the distinct named hosts of the sessions
+ * (`namedMachines`), so a lane on another host counts too. The strip, its
+ * Health line, the person rollup, the phone outline row and the details of a
+ * person all read that one helper.
  */
 import { type DownRow, type JobRow, DOWN_ROWS_MAX, capRows, isJobRow, jobWords } from "./agentDownstream";
-import { NO_MACHINE_KEY, TOPOLOGIES, type Topology, groupMachines, machineKey } from "./agentMap";
+import { BY_HOST_NAME, NO_MACHINE_KEY, TOPOLOGIES, type Topology, groupMachines, hostNameKey, namePlace } from "./agentMap";
 import { type Place, hostKindIcon } from "./agentPlace";
 import {
   type LensModel,
@@ -64,7 +69,7 @@ export interface TreeMachine {
 export interface TreePerson {
   id: string;
   person: string;
-  /** The machines of the person. Always set: the rollup and the scale count read them. */
+  /** The machines of "Group by machine": one for each machine that a unit of the person stands on. */
   machines: TreeMachine[];
   /** AMR-20: the units in the order of the map, for the tree with no machine level. */
   units: TreeUnit[];
@@ -142,6 +147,10 @@ export function wholeTree(model: LensModel, options: TreeOptions): WholeTree {
   const keep = (s: LensSession): boolean =>
     s.id === options.pin || ((!only || only.has(s.id)) && !(ended && !ended.open && ended.ids.has(s.id)));
   const people: TreePerson[] = [];
+  // AMR-20c: the kind and the source of a machine read every session of its name
+  // on the map, as the machine card does. So no node reads "checked" while one
+  // of them only reports the name.
+  const places = new Map(namedMachines(model.sessions).named.map((m) => [m.key, m.place]));
   for (const p of peopleOrder(model, options.me ?? "")) {
     if (options.person && p.person !== options.person) continue;
     const units: TreeUnit[] = [];
@@ -151,10 +160,11 @@ export function wholeTree(model: LensModel, options: TreeOptions): WholeTree {
       else for (const s of lanes) units.push({ kind: "lane", session: s });
     }
     if (units.length === 0) continue;
-    const machines = groupMachines(units, unitPlace).map((g): TreeMachine => ({
+    const machines = groupMachines(units, unitPlace, undefined, BY_HOST_NAME).map((g): TreeMachine => ({
       id: machineNodeId(p.person, g.key),
       key: g.key,
-      place: g.place,
+      // The unnamed group has no entry: its place says nothing.
+      place: places.get(g.key) ?? g.place,
       units: g.items,
       sessions: g.items.flatMap(unitSessions),
     }));
@@ -299,22 +309,56 @@ export function machineLabel(m: Pick<TreeMachine, "key" | "place">): string {
   return m.key === NO_MACHINE_KEY || !m.place.host ? NO_MACHINE_WORD : m.place.host;
 }
 
-/**
- * AMR-20 (decision of metorite-78, 2026-11-30). THE count of machines, for
- * the scale strip and the person rollup alike (§3.12.13 rules 3 and 5).
- * "Machine not named" is not a machine: its groups count in `unnamed`.
- */
-export function machineCount(groups: readonly Pick<TreeMachine, "key">[]): { machines: number; unnamed: number } {
-  const unnamed = groups.filter((m) => m.key === NO_MACHINE_KEY).length;
-  return { machines: groups.length - unnamed, unnamed };
+/** AMR-20c. The place fields of a session that name its machine. */
+type OnMachine = Pick<LensSession, "host" | "hostKind" | "hostSource">;
+
+const placeOfSession = (s: OnMachine) => ({ host: s.host, kind: s.hostKind, source: s.hostSource });
+
+/** AMR-20c. The kind and the source of the machine that `sessions` name (`namePlace`). */
+export function machinePlace(sessions: readonly OnMachine[]): Place {
+  return namePlace(sessions.map(placeOfSession));
 }
 
-/** AMR-20. The words of the tip of a rollup whose person has agents with no machine named. */
+/** AMR-20c. One named machine, and the sessions on it. */
+export interface NamedMachine<S> {
+  /** The key of its name (`hostNameKey`). */
+  key: string;
+  host: string;
+  place: Place;
+  sessions: S[];
+}
+
+/**
+ * AMR-20c (task 4418, a delegated decision of metorite-78, 2026-11-30). THE
+ * machines of a set of sessions: one for each distinct host name, trimmed and
+ * in any case. The kind and the source only choose the icon and the tip. A
+ * session with no host name is on no machine, also when it reports a kind: it
+ * goes in `unnamed`.
+ */
+export function namedMachines<S extends OnMachine>(sessions: readonly S[]): { named: NamedMachine<S>[]; unnamed: S[] } {
+  const groups = groupMachines(sessions, placeOfSession, undefined, BY_HOST_NAME);
+  const named = groups.flatMap((g): NamedMachine<S>[] =>
+    g.place.host ? [{ key: g.key, host: g.place.host, place: g.place, sessions: g.items }] : [],
+  );
+  return { named, unnamed: groups.find((g) => g.key === NO_MACHINE_KEY)?.items ?? [] };
+}
+
+/**
+ * THE count of machines, for the scale strip and the person rollup alike
+ * (§3.12.13 rules 3 and 5): the distinct named hosts (`namedMachines`).
+ * `unnamed` counts the agents with no machine named. They are on no machine.
+ */
+export function machineCount(sessions: readonly OnMachine[]): { machines: number; unnamed: number } {
+  const { named, unnamed } = namedMachines(sessions);
+  return { machines: named.length, unnamed: unnamed.length };
+}
+
+/** AMR-20. The words of the tip of a machine count when some agents have no machine named. */
 export const UNNAMED_TIP_WORDS = "and agents with no machine named";
 
 /**
  * AMR-20. The tip of the machine part of a person rollup: "3 machines, and
- * agents with no machine named". `undefined` when no group is unnamed.
+ * agents with no machine named". `undefined` when each agent names its machine.
  */
 export function machinesTip(count: { machines: number; unnamed: number }): string | undefined {
   return count.unnamed > 0 ? `${plural(count.machines, "machine", "machines")}, ${UNNAMED_TIP_WORDS}` : undefined;
@@ -323,9 +367,9 @@ export function machinesTip(count: { machines: number; unnamed: number }): strin
 /** The counts of the scale strip. */
 export interface ScaleCounts {
   people: number;
-  /** One for each machine node that the canvas draws, one for each (person, machine). Never "Machine not named". */
+  /** AMR-20c: the distinct named hosts of the sessions. A host of two people counts once. */
   machines: number;
-  /** The "Machine not named" groups, one for each person who has one. They are not machines. */
+  /** The agents with no machine named. They are on no machine. */
   unnamed: number;
   orchestrators: number;
   agents: number;
@@ -335,8 +379,8 @@ export interface ScaleCounts {
 
 /** The counts of the scale strip, of the tree as the member scoped it: what the canvas draws. */
 export function scaleCounts(tree: WholeTree): ScaleCounts {
-  // AMR-20: the machines count by the same rule with or without "Group by machine".
-  const { machines, unnamed } = machineCount(tree.people.flatMap((p) => p.machines));
+  // AMR-20c: the hosts of the sessions, so "Group by machine" changes no count.
+  const { machines, unnamed } = machineCount(tree.sessions);
   return {
     people: tree.people.length,
     machines,
@@ -537,8 +581,8 @@ export type OutlineRow = {
   fade?: "quiet" | "miss";
 } & (
   /**
-   * `machines`: the named machines of the person, and `unnamed` its groups of
-   * "Machine not named" (`machineCount`), so its rollup reads as on the canvas.
+   * `machines`: the distinct named hosts of the person, and `unnamed` its agents
+   * with no machine named (`machineCount`), so its rollup reads as on the canvas.
    */
   | { kind: "person"; person: string; sessions: LensSession[]; machines: number; unnamed: number; folded: boolean }
   | { kind: "machine"; label: string; place: Place; sessions: LensSession[]; folded: boolean }
@@ -617,7 +661,7 @@ export function outlineRows(
   for (const p of tree.people) {
     const pFolded = folded(p.id);
     out.push(
-      withFade({ id: p.id, depth: 0, kind: "person", person: p.person, sessions: p.sessions, ...machineCount(p.machines), folded: pFolded }, miss(p.id)),
+      withFade({ id: p.id, depth: 0, kind: "person", person: p.person, sessions: p.sessions, ...machineCount(p.sessions), folded: pFolded }, miss(p.id)),
     );
     if (pFolded) continue;
     for (const m of branchesOf(tree, p)) {
@@ -699,7 +743,7 @@ export function treeFoldIds(model: LensModel): ReadonlySet<string> {
 
 /* ── The host chip (AMR-20) ─────────────────────────────────────────────── */
 
-/** AMR-20. The machine of one card: the key of THE machine grouping, its words and its kind icon. */
+/** AMR-20. The machine of one card: the key of its host name (`hostNameKey`), its words and its kind icon. */
 export interface MachineChip {
   key: string;
   label: string;
@@ -707,9 +751,9 @@ export interface MachineChip {
 }
 
 /** AMR-20. The host chip of a card: the host, or "Machine not named", with the icon of its kind. */
-export function machineChip(s: Pick<LensSession, "host" | "hostKind" | "hostSource">): MachineChip {
-  const place = { host: s.host, kind: s.hostKind, source: s.hostSource };
-  return { key: machineKey(place), label: s.host ? s.host : NO_MACHINE_WORD, icon: hostKindIcon(s.hostKind) };
+export function machineChip(s: OnMachine): MachineChip {
+  const key = hostNameKey(s.host);
+  return { key, label: key === NO_MACHINE_KEY ? NO_MACHINE_WORD : (s.host as string), icon: hostKindIcon(s.hostKind) };
 }
 
 /** AMR-20. The sessions of the model on one machine (`machineChip(s).key`), for the machine card. */
@@ -742,7 +786,10 @@ export interface MachineRef {
  * label (`hostLabelMatches`). The match reads the host of the session, so a
  * machine with no `host_label` has none.
  */
-export function sessionsOfMachine(sessions: readonly LensSession[], machine: MachineRef): LensSession[] {
+export function sessionsOfMachine<T extends Pick<LensSession, "person" | "host">>(
+  sessions: readonly T[],
+  machine: MachineRef,
+): T[] {
   const member = machine.member_email.trim().toLowerCase();
   return sessions.filter((s) => s.person.trim().toLowerCase() === member && hostLabelMatches(s.host, machine.host_label));
 }

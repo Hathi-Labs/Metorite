@@ -79,6 +79,20 @@ export function isActive(s: Pick<LensSession, "state">): boolean {
 }
 
 /**
+ * AMR-5c. Why the canvas draws words and no map. `empty`: no agent in the
+ * scope. `no-match`: Find matches none. `idle` (decision G6): under Active no
+ * agent works, and no session is selected. `null`: the map draws.
+ */
+export function blankCanvas(
+  inScope: readonly LensSession[],
+  view: { mode: MapMode; find: string; selected: string | null; nameOf: (email: string) => string },
+): "empty" | "no-match" | "idle" | null {
+  if (inScope.length === 0) return "empty";
+  if (view.find.trim()) return inScope.some((s) => matchesFind(s, view.find, view.nameOf(s.person))) ? null : "no-match";
+  return view.mode === "active" && view.selected === null && !inScope.some(isActive) ? "idle" : null;
+}
+
+/**
  * AMR-10 (task 4228). A session leaves the canvas when it ended, or when it has
  * been quiet for longer than this. It mirrors `MAP_ENDED_WINDOW_S` of the
  * summary read (`agent_summary.py`): the read keeps an ended session for 24
@@ -595,4 +609,33 @@ export function questionStops(model: LensModel, runIds: readonly string[]): stri
 /** The next stop, `by` steps from `at`, round the list. */
 export function stepStop(at: number, by: number, total: number): number {
   return total === 0 ? 0 : (((at + by) % total) + total) % total;
+}
+
+/* ── Idle work (IDLE-6c, task 4497, §3.12.21) ────────────────────────────── */
+
+/** The keys of `BOX_IDLE_KEYS` in `acb_auth/agent_oauth.py`: S1 to S7 and UNKNOWN. */
+export const IDLE_KEYS: readonly string[] = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "UNKNOWN"];
+
+/** The half of the pill. */
+export const IDLE_WORK_WORD = "Idle work";
+export const idleWorkText = (count: number): string => `${IDLE_WORK_WORD} (${count})`;
+
+/**
+ * M: the sum of `would` over the keys of `IDLE_KEYS`, in the rows that are not
+ * offline. `did` is work that is done, so it does not count. A pair that does
+ * not read is zero. Returns `null` when there is no count to show: no read, no
+ * row, only offline rows, or a sum of zero. The view never shows "0".
+ */
+export function idleWorkTotal(machines: readonly { offline: boolean; idle_counts: Record<string, unknown> }[] | null | undefined): number | null {
+  if (!machines) return null;
+  let total = 0;
+  for (const m of machines) {
+    if (m.offline) continue;
+    for (const key of IDLE_KEYS) {
+      const pair = m.idle_counts?.[key];
+      const would = typeof pair === "object" && pair !== null ? (pair as Record<string, unknown>).would : null;
+      if (typeof would === "number" && Number.isFinite(would) && would > 0) total += would;
+    }
+  }
+  return total > 0 ? total : null;
 }

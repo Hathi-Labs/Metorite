@@ -215,9 +215,11 @@ _READERS = {
     "GRAPH_REVIEW_ORGS": ("gateway.kb_entities.graph", "review_allowed"),
     "GRAPH_SEARCH_ORGS": ("gateway.kb_entities.graph", "search_allowed"),
     "MEMBER_ACTIONS_ORGS": ("acb_common.member_actions", "enabled_for"),
+    "OPS_APPS_ORGS": ("gateway.routes.studio.flags", "ops_apps_allowed"),
     "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),
     "SEAMLESS_TOOLS_ORGS": ("acb_skills.tool_packs", "seamless_on"),
     "SIMILAR_TASKS_ORGS": ("gateway.routes.projects.flags", "similar_tasks_allowed"),
+    "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
     "STUDIO_LOGIC_ORGS": ("gateway.routes.studio.flags", "logic_allowed"),
     "STUDIO_NUM_F8_ORGS": ("acb_common.studio_flags", "num_f8_allowed"),
@@ -226,6 +228,10 @@ _READERS = {
     "TEAMS_ORGS": ("gateway.routes.projects.team_scope", "teams_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
     "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
+    "WHATSAPP_FORWARD_GUARD_ORGS": (
+        "gateway.routes.whatsapp_channel.flags", "forward_guard_on",
+    ),
+    "WORKFLOW_STOP_ORGS": ("gateway.routes.workflows.stop_flag", "stop_on"),
     "WORKFLOW_STUDIO_GATE_ORGS": ("gateway.routes.workflows.core", "author_gate_on"),
 }
 
@@ -326,6 +332,53 @@ def test_compute_run_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> No
     assert compute_enabled("acme")
     assert not compute_enabled("globex")
     assert not compute_enabled(None)
+
+
+def test_user_tool_disabled_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """SBX-6a, agent_sandbox.md §12.7 decision 2. The reload list holds the
+    deny list, and the one reader of the tools gate sees a change with no
+    restart. Mutation: tools_enabled skips the deny list -> the second
+    ``acme`` assert fails."""
+    from orchestrator.sandbox_broker import tools_enabled
+
+    assert fr.reloadable("USER_TOOL_DISABLED_ORGS")
+    monkeypatch.setenv("USER_TOOL_DISABLED_ORGS", "")
+    monkeypatch.setenv("SELF_SERVE_SIGNUP_ENABLED", "")
+    monkeypatch.setenv("MAF_CODING_SCOPE", "tools:acme,tools:globex")
+    get_settings.cache_clear()
+    assert tools_enabled("acme")
+    env(**{**_START, "USER_TOOL_DISABLED_ORGS": "ACME"})
+    assert fr.reload_flags().applied == ("USER_TOOL_DISABLED_ORGS",)
+    assert not tools_enabled("acme")
+    assert tools_enabled("globex")
+    env(**{**_START, "USER_TOOL_DISABLED_ORGS": "*"})
+    fr.reload_flags()
+    assert not tools_enabled("globex")
+
+
+def test_user_tool_inline_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """SBX-20b, agent_sandbox.md §12.8 decision 9 (done-when 17). The reload
+    list holds the key, and the one reader of the inline build sees a change
+    with no restart. It reads the bound tenant only. Mutation: inline_on
+    reads a value cached at import -> the second assert fails."""
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_skills.user_tool_build import inline_on
+
+    assert fr.reloadable("USER_TOOL_INLINE_ORGS")
+    monkeypatch.setenv("USER_TOOL_INLINE_ORGS", "")
+    get_settings.cache_clear()
+    token = bind_tenant("acme")
+    try:
+        assert not inline_on("acme")
+        env(**{**_START, "USER_TOOL_INLINE_ORGS": "ACME"})
+        assert fr.reload_flags().applied == ("USER_TOOL_INLINE_ORGS",)
+        assert inline_on("acme")
+        assert not inline_on("globex"), "another org than the bound tenant reads as off"
+        env(**{**_START, "USER_TOOL_INLINE_ORGS": ""})
+        fr.reload_flags()
+        assert not inline_on("acme")
+    finally:
+        release_tenant(token)
 
 
 def test_chat_card_record_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:

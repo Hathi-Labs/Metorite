@@ -1,5 +1,5 @@
 -- ============================================================================
--- 574_wa_chats_handover_state.sql — the hand-over state of a WhatsApp thread
+-- 587_wa_chats_handover_state.sql — the hand-over state of a WhatsApp thread
 -- on `wa_chats`.
 --
 -- What:

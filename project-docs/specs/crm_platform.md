@@ -2,6 +2,8 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
+> **Built 2026-12-01, CRM-UI-3 (task 3707), not merged:** each saved-view chip shows its record count, and a count that cannot be exact shows no number. Each read of the list or board on screen reads the counts again (§21.3). A related list (the address names a record) shows no chip number, because no chip is that list. Frontend only.
+> **Built 2026-12-01 on branch `crm-ui4-mt-b17cb141`, not merged, task 3708 (CRM-UI-4):** "View all" on a related list opens the CRM list of the same records (§21.3).
 > **Built 2026-12-01, task 4638 (follow-up of CRM-UI-1a):** the date editor says that a day counts in the CRM's time zone. A picklist filter keeps its values in option order. A ticked comma value can be removed, and its row shows the reason as text (§21.3).
 > **Built 2026-11-30, task 4377:** a text filter counts each value that the answer states (§18.16.6).
 > **Built 2026-11-29, task 4339:** a text filter decides a short form from every stored value, not from the 500 most frequent ones (§18.16.6).
@@ -9235,7 +9237,7 @@ means that the slice works in Mirror mode with no write-back (CRM-Z9).
 | **CRM-I2** Targets and the forecast by month | A target for each member, the forecast by month against it, "₹X to go", and a Home card | AGENT-SAFE (UX-Q2 answered) | M to L | Nothing | Y |
 | **CRM-X6 and CRM-X7** Win moments and streaks | A calm toast and a flash when a deal is won. A private count of working days with a logged call, meeting or note | AGENT-SAFE (UX-Q1 answered) | S and M | CRM-I2 for "% of target". CRM-S1 or CRM-X5 for the counts | Y |
 | **CRM-I3** Deal brief | A "Brief" button that writes 4 to 6 lines about one deal and suggests the next step | OWNER-GATE: UX-Q3 | M | The AI meter (H-171) | Y |
-| **CRM-X9** Keyboard | A row cursor with `j` and `k`, Enter to open, keys that compose in the sheet, and a `?` sheet of shortcuts | AGENT-SAFE | S to M | CRM-X1, CRM-X4 | Y |
+| **CRM-X9** Keyboard | A row cursor with `j` and `k`, Enter to open, keys that compose in the sheet, and a `?` sheet of shortcuts. ✅ Built 2026-12-01 (task 4601): the row cursor, Enter and the `?` sheet. The keys that compose in the sheet stay open | AGENT-SAFE | S to M | CRM-X1, CRM-X4 | Y |
 | **CRM-X10** Mobile | One lane at a time with a lane picker, lists as cards on a phone, "Log this call" after a tap to call, and a composer that stays in view | AGENT-SAFE | M | CRM-X4 | Y |
 | **CRM-X11** Reports you can click | A period picker, a compare with the period before, charts on `LiveChart`, and a bar that opens the deals behind it | AGENT-SAFE. A scheduled send waits for UX-Q4 | M | CRM-X1 | Y |
 | **CRM-Q13** Tags, and Follow | Zoho tags as chips and as a filter. Follow a record, and its changes reach "Needs you" | AGENT-SAFE. A new Zoho scope is an owner act (§12) | M | CRM-I1 | Y |
@@ -13179,14 +13181,15 @@ review. A fence file below is new unless the row says so.
 |---|---|---|---|---|
 | **CRM-UX-1** Leads board | 4598 | LOW | The Leads board draws the search box. Each lead lane request carries the search and "Converted". A lane reads past 50 leads | `crmLeadBoard.test.ts` |
 | **CRM-UX-2** List polish | 4599 | LOW | An empty list offers a way out. "Default order" clears the sort. Deals sort by owner. Fixed mail and phone cells are links, as custom ones are | `crmListPolish.test.ts` |
+| **CRM-UX-3** Deals board rail | 4627 | STANDARD | ✅ Built 2026-12-01, the owner approved option A. On the Deals board the CRM rail starts folded, the title bar toggle opens it, and the browser keeps the choice for each member and organization | `crmUx3.test.ts` |
 | **CRM-UI-1a** Filter editors | 4600 | STANDARD | A member picks several picklist values. A date preset fills both ends | `crmUI1a.test.ts` |
 | **CRM-UI-3** View counts | 3707 | STANDARD | Each chip shows its filtered total. A failed count shows no number. The slice states its request cost first | `crmUI3.test.ts` |
-| **CRM-X9** Keyboard | 4601 | STANDARD | `j`, `k`, Enter and `?` work in a list. Typing in a field moves nothing | `crmX9.test.ts` |
+| **CRM-X9** Keyboard ✅ built 2026-12-01 on `crm-x9-mt-4ec80d84`, not merged | 4601 | STANDARD | `j`, `k`, Enter and `?` work in a list. Typing in a field moves nothing | `crmX9.test.ts` |
 | **CRM-Q34-4b** One filter builder | 3711 | HIGH | `custom.<key>` of a module list goes through the one filter builder (CRM-Q34-4, §18.17). It does not change a core list | The task names it |
 | **CRM-UI-1g** Core operators on custom fields | 4622 | HIGH | The core list, board, export and aggregate take `.has`, `.starts`, `.not`, `.empty`, `.from` and `.to` on `custom.<key>`, behind `CRM_CORE_FILTER_WORDS_ORGS`, with a real database test. The fixed columns are task 4639 | `test_crm_filter_ops_r8.py` |
 | **CRM-UI-1** Operator editors | 3705 | STANDARD | The panel offers contains, starts with, not, one of, empty, number compare and date range | `crmUI1.test.ts` |
 | **CRM-UI-2** Filter sidebar | 3706 | STANDARD | The sidebar and the chips write one view state | `crmUI2.test.ts` |
-| **CRM-UI-4** Related lists | 3708 | STANDARD | "View all" opens the filtered list, and the address keeps the filter | `crmUI4.test.ts` |
+| **CRM-UI-4** Related lists ✅ built 2026-12-01 on `crm-ui4-mt-b17cb141`, not merged | 3708 | STANDARD | "View all" opens the filtered list, and the address keeps the filter | `crmUI4.test.ts` |
 | **CRM-UI-5** Timeline and related filters | 3709 | STANDARD | The builder first names the missing filter on the task. The type filter of the timeline is built (CRM-X4) | `crmUI5.test.ts` |
 | **CRM-U17b** One save mark | 1318 | STANDARD | §20.21 states it | §20.21 |
 | **CRM-X8b** Shape the board | 4602 | STANDARD | A member chooses card fields, folds a lane and sees one won and lost lane | `crmX8b.test.ts` |
@@ -13195,12 +13198,86 @@ review. A fence file below is new unless the row says so.
 **Order inside a step.** Build UX-1, UX-2 and UI-1a first, because they change
 no gateway code. Then build UI-3 and X9.
 
+**CRM-UI-3, as built (2026-12-01, task 3707, branch `crm-ui3-mt-314fabcd`).**
+🔨 BUILT, not merged. Frontend only, with no flag. Round 2 follows the owner's
+choice: the counts read again when the list or board reads.
+
+- **The rule.** A chip never shows a number that can disagree with the list
+  or board that the member just read. When the client cannot know that a
+  number is current, the chip shows none.
+- **The chips.** The default chip and each saved view of a core list or a module
+  list show the `total` of their records. Each is one `GET` of the list route
+  with `page_size=1`.
+- **The triggers.** These events read the counts of the chips on screen again:
+  - each read of the list, the deals board, the leads board or a module list,
+    with an answer, a near-spelling answer or a failure (`recountAfterListRead`)
+  - Load more of a list, because it shows the total of its own read
+  - a CRM write, also a refused one, a Refresh and an assistant write
+    (`dropCounts`)
+  - a new set of chips, for example on the first open of a list
+- **A save in a module card** reads the module list again, so its rows agree
+  with the counts.
+- **What shows during a read.** A trigger hides each number at once and starts
+  a new generation. A count read that started before it never paints. So a
+  chip shows no number until its new count comes. The page of one board lane
+  is no trigger, because no total changes.
+- **The request cost.** A round reads each count once: the default chip and
+  12 saved views at most, so 13 requests at most. Two run at once in the tab.
+  Chips with equal filters share one request. The triggers of one screen load
+  make one round, 250 ms after the last trigger. The leads board reads each
+  lane and then makes one trigger. A list has one round in flight and one
+  queued at most. A read of an old round that did not start sends nothing.
+  So one list read costs 13 requests at most. A list read 250 ms or more
+  after a write costs a second round. Before it, the first round sends the
+  reads that started, 13 at most. No timer polls.
+- **A failed count.** It shows no number. A list read does not read it again
+  for 30 seconds. A write and a Refresh read it at once. The client aborts a
+  read that takes more than 15 seconds. A sign-out (`clearAll`) hides each
+  number and refuses each answer from before it.
+- **After a sync.** No count reads, because the list on screen is as old as
+  the chips. The next list read reads both again.
+- **The room of the number.** The number has its own width, so the pill keeps
+  the normal gap of the button. A hidden count keeps the width of its last
+  number, or of "0" before the first one. So the chips do not move when the
+  counts read again. A first count of two or more digits widens its chip once.
+  A chip that can never have a count keeps no room. `ViewChips` with no
+  `counts` draws as before.
+- **No number.** A pending or failed count shows none. A view shows none when the
+  request cannot send each filter that it stores (`lib/viewCounts.ts`):
+  - the gateway left a filter out of the read (`skipped_filters`)
+  - the view stores `custom_words`, or a filter that the screen drops
+  - a value holds a comma or an outer space
+  - a stage on a board, on Contacts or on Companies
+  - Converted outside Leads, or a Closing range outside Deals
+  - a Created range in Mirror mode, a custom field that is gone, or a pipeline
+    that is gone
+  - a module view that stores more than a search
+  - a module search that answers near spellings only
+- **Found, not fixed.** `applyView` drops the owner, Updated and custom filters
+  of a module view. The comment there is older than CRM-U9.
+- Fence: `app/crm/components/crmUI3.test.ts`. A test fails when a trigger
+  leaves the store, `ModuleList`, `call`, `useViewCounts` or `useCrmViewCounts`.
+
 **The gateway limit of step 2.** A core list takes only equals, "one of" and the
 date ranges today. Each other operator needs gateway work. Build UI-1g (task
 4622) before UI-1 on a core list. Task 3711 covers `custom.<key>` of a module
 list only. A module list takes the operator words on `field.<key>` only, behind
 `CRM_MODULE_FIND_ORGS`. The CRM screen sends `custom.<key>`, which takes no
 word.
+
+**What CRM-UI-4 built.**
+
+- A company has "View all" on its contacts and on its deals. A contact has it
+  on its deals. The address holds `company_id` or `contact_id`.
+- The list sends the same filter as the related list. It sends no
+  `pipeline_id`, because a related list covers every pipeline.
+- The filter draws as a chip that the member can remove. While it is on, the
+  list has no board switch, no pipeline picker and no "Save view". A board
+  cannot filter by a relation, and a saved view cannot hold one.
+- Each related list shows "Last touched", from its newest `last_activity_at`.
+  A list with no activity shows no line.
+- The contacts of a deal have no "View all". The contact list route has no
+  filter for a deal, so that link needs gateway work.
 
 **What this table changes in section 19.2.**
 

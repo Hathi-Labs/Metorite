@@ -58,6 +58,7 @@ screening. Those are ``/workflows`` nodes (D6), added when email capture
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import datetime
 from typing import Any
 
@@ -577,11 +578,25 @@ def _verdict_wire(found: Any) -> dict[str, Any]:
     }
 
 
+#: SF-5b (task 4385): the one-item filter. It only narrows the queue read, so
+#: each rule of the queue and of the verdict read still holds.
+_ONE_ITEM_SCOPE = "AND t.id = CAST(:one_tid AS uuid)"
+
+
+def _uuid_text(value: str) -> str | None:
+    """*value* as the canonical text of a UUID, or None when it is not one."""
+    try:
+        return str(uuid.UUID(str(value).strip()))
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
 @router.get("/intake/verdicts")
 async def list_intake_verdicts(
     user: UserContext = Depends(get_current_user),
     project_id: str | None = None,
     page: Page = Depends(),
+    task_id: str | None = None,
 ) -> dict:
     """The stored triage verdicts of the queue (WS-SF SF-4d, task 4649).
 
@@ -592,12 +607,24 @@ async def list_intake_verdicts(
     :func:`list_intake` serves, from the same SQL. The verdicts come from
     ``align.triage.read_triage_findings``, so each read rule of §3.3b holds.
     A request never asks for a ``shadow`` row, and a GET writes nothing.
+
+    SF-5b (task 4385): ``task_id`` narrows the queue read to one item, for the
+    chat tool ``check_known_bug``. The flag, the guard and the read rules do
+    not change. An id that is not a UUID, is not in the queue or is hidden
+    gives ``{"rows": []}``, the same answer as no verdict.
+
+    With ``task_id``, the answer also carries ``waiting``: True only when no
+    row came back and the item is in the pending queue that this read sees.
+    The flag, a bad id, a hidden, absent, ruled or foreign item all give
+    False, so the chat tool stops its wait at once. ``waiting`` comes from the
+    same queue SQL, so it adds no second visibility rule.
     """
     from gateway.align.triage import read_triage_findings
     from gateway.routes.projects.flags import triage_verdict_allowed
 
+    one_item = task_id is not None
     if not triage_verdict_allowed(current_tenant()):
-        return {"rows": []}
+        return {"rows": [], "waiting": False} if one_item else {"rows": []}
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         params: dict[str, Any] = dict(vis.params)
@@ -606,6 +633,12 @@ async def list_intake_verdicts(
             await load_visible_project(db, vis, project_id)
             scope = _SUBTREE_SCOPE
             params["pid"] = project_id
+        if task_id is not None:
+            one = _uuid_text(task_id)
+            if one is None:
+                return {"rows": [], "waiting": False}
+            scope = f"{scope} {_ONE_ITEM_SCOPE}".strip()
+            params["one_tid"] = one
         queue_sql = _QUEUE_SQL.format(visible=task_visibility_clause(vis),
                                       project_scope=scope)
         ids = [str(r[0]) for r in (await db.execute(
@@ -613,7 +646,12 @@ async def list_intake_verdicts(
             {**params, "limit": page.limit, "offset": page.offset},
         )).fetchall()]
         found = await read_triage_findings(db, vis, ids)
-    return {"rows": [_verdict_wire(f) for f in found]}
+    rows = [_verdict_wire(f) for f in found]
+    if not one_item:
+        return {"rows": rows}
+    # The queue read was narrowed to the one item, so ``ids`` is that item
+    # when it is pending and visible, and empty for every other cause.
+    return {"rows": rows, "waiting": not rows and bool(ids)}
 
 
 # ── The four rulings ────────────────────────────────────────────────────────

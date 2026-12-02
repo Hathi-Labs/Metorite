@@ -17,13 +17,29 @@
  * its name and its state. A tap opens the sheet, which lists every child and
  * the link of each job.
  *
+ * AMR-21 (task 4379): the desktop draws it too, under List. The toolbar of the
+ * map then holds Find, "Collapse all", "Expand all" and "Group by machine", so
+ * the outline draws no row of its own tools (`tools`). The row of the open
+ * node is selected, as its node is on the canvas (`selectedId`). On the desktop a
+ * person row and a machine row open the details (`onOpenRow`), and the chevron
+ * folds. On the desktop only, a jump to a session (`focus`) and a new Find
+ * scroll their row into view, once each, as the canvas centres its card. The
+ * view that owns `focus` keeps what scrolled (`scrolled`). The phone scrolls
+ * nothing: its Find box sits inside the scroll area. The rows keep a sensible
+ * width (`bounded`), and the scroll area stays full width.
+ *
  * AMR-8 (task 4209): a team is one level. Its orchestrator row, or the row of
  * a team of one, shows the chip of its topology.
+ *
+ * LIMIT-1c (task 4704): the row of a paused orchestrator or agent shows
+ * "Paused: limit" beside its state.
  *
  * ⚠️ It reads nothing and keeps no fold of its own. The rows come from
  * `outlineRows`, and the folds are the one `TreeFolds` of the whole map, so a
  * fold made on the canvas holds here too. Every name is untrusted text.
  */
+import { useEffect, useRef } from "react";
+
 import { OverflowTip } from "@/components/ui/OverflowTip";
 import Icon from "@/components/Icon";
 import { PersonAvatar } from "@/components/room/Identity";
@@ -39,7 +55,7 @@ import { type OutlineRow, type TreeFolds, type WholeTree, agentRollupParts, mach
 import { type Team, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { JobLine } from "./AgentJobs";
 import { CHEVRON_TIP } from "./AgentGraphLens";
-import { pressKeys } from "./AgentSessionCard";
+import { PausedLimitChip, pressKeys } from "./AgentSessionCard";
 import { Square } from "./AgentSquares";
 
 export const OUTLINE_LABEL = "Outline of the whole map";
@@ -88,6 +104,33 @@ export interface AgentsOutlineProps {
   onExpandAll: () => void;
   onOpenSession: (session: LensSession) => void;
   nameOf: (email: string) => string;
+  /**
+   * AMR-21: false when the toolbar of the map holds Find, "Collapse all" and
+   * "Expand all" (the desktop List). The outline then draws no row of tools. Default true.
+   */
+  tools?: boolean;
+  /** AMR-21: the node id that the details show (`selectionNodeId`). Its row is selected. */
+  selectedId?: string | null;
+  /**
+   * MCAP-3 on the List: more node ids that the selection lights, the agents of
+   * the machine that the Machines panel picked (`selectionNodeIds`). Their rows are selected too.
+   */
+  selectedIds?: ReadonlySet<string>;
+  /**
+   * AMR-21: the desktop List. A person row and a machine row open the details
+   * through it, and only the chevron folds. Absent (the phone), a tap folds them.
+   */
+  onOpenRow?: (row: OutlineRow) => void;
+  /** AMR-21: a jump to a session, the trigger of the canvas. Each new `n` scrolls its row into view once. */
+  focus?: { id: string; n: number } | null;
+  /**
+   * AMR-21: what the desktop List already scrolled to. The view that owns
+   * `focus` holds it, so a new mount of the outline replays nothing. Absent
+   * (the phone), the outline scrolls nothing, as before AMR-21.
+   */
+  scrolled?: ScrollMemory;
+  /** AMR-21: the desktop List keeps its rows to a sensible width. */
+  bounded?: boolean;
   /** AMR-20: "Group by machine". Absent: the outline offers no switch. */
   byMachine?: boolean;
   onByMachine?: (next: boolean) => void;
@@ -117,6 +160,21 @@ function TeamChip({ team }: { team: Team }) {
       className={TEAM_CHIP_CLASS}
     >
       {topologyChip(team)}
+    </span>
+  );
+}
+
+/**
+ * LIMIT-1c. The state of a row, with "Paused: limit" before it. The two take
+ * the end of the row as one cell, and the name gives way.
+ */
+function StateCell({ session, folded, children }: { session: LensSession; folded: boolean; children: React.ReactNode }) {
+  const state = <span className={folded ? COUNT_CLASS : STATUS_CLASS}>{children}</span>;
+  if (!session.pausedLimit) return state;
+  return (
+    <span className="ml-auto flex min-w-0 items-center gap-1.5">
+      <PausedLimitChip limit={session.pausedLimit} />
+      {state}
     </span>
   );
 }
@@ -152,9 +210,9 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
         <Square state={s.state} />
         <OverflowTip text={s.name} className="min-w-0 font-medium text-foreground" />
         {row.team ? <TeamChip team={row.team} /> : null}
-        <span className={row.folded ? COUNT_CLASS : STATUS_CLASS}>
+        <StateCell session={s} folded={row.folded}>
           {row.folded ? (row.team ? teamRollupParts(row.team).slice(1).join(" · ") : rollupText(row.lanes)) : lensWord(s.state)}
-        </span>
+        </StateCell>
       </>
     );
   }
@@ -165,9 +223,9 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
         <Square state={s.state} />
         <span className="min-w-0 truncate text-foreground">{s.name}</span>
         {row.team ? <TeamChip team={row.team} /> : null}
-        <span className={row.folded ? COUNT_CLASS : STATUS_CLASS}>
+        <StateCell session={s} folded={Boolean(row.folded)}>
           {row.folded ? [lensWord(s.state), ...agentRollupParts(s)].join(" · ") : lensWord(s.state)}
-        </span>
+        </StateCell>
       </>
     );
   }
@@ -197,6 +255,66 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
   );
 }
 
+/** AMR-21: the kinds of row that a selection lights. */
+const SELECTABLE: ReadonlySet<OutlineRow["kind"]> = new Set(["person", "machine", "orch", "agent"]);
+
+/** AMR-21: true when the row is the node that the details show. */
+export function rowPicked(row: OutlineRow, selectedId: string | null, selectedIds?: ReadonlySet<string>): boolean {
+  if (!SELECTABLE.has(row.kind)) return false;
+  return (selectedId !== null && row.id === selectedId) || (selectedIds?.has(row.id) ?? false);
+}
+
+/**
+ * What a click on the body of a row does. A row of a session opens it. AMR-21:
+ * on the desktop (`rowDetails`), a person or a machine opens its details.
+ * On the phone, a tap on them folds them (§3.12.13 rule 10).
+ */
+export function rowPress(row: OutlineRow, rowDetails: boolean): "session" | "details" | "fold" {
+  if (row.kind === "person" || row.kind === "machine") return rowDetails ? "details" : "fold";
+  return "session";
+}
+
+/** AMR-21: the first row that a Find matches: an orchestrator, an agent, a sub-agent or a job that it does not dim. */
+export function firstMatchId(rows: readonly OutlineRow[], find: string): string | null {
+  if (!find.trim()) return null;
+  const hit = rows.find((r) => (r.kind === "orch" || r.kind === "agent" || r.kind === "sub" || r.kind === "job") && r.fade !== "miss");
+  return hit?.id ?? null;
+}
+
+/** AMR-21: the jump (by its `n`) and the Find that the list already scrolled to. */
+export interface ListScrolled {
+  n: number | null;
+  find: string;
+}
+
+/** AMR-21: the memory of what scrolled, held by the view that owns the jump. */
+export interface ScrollMemory {
+  read: () => ListScrolled;
+  keep: (done: ListScrolled) => void;
+}
+
+/**
+ * AMR-21: the row to scroll into view on this render, or null. A new jump
+ * (`focus.n`) wins, then a new Find. A plain click and a refresh change
+ * neither, so they never move the list. `done` holds what already scrolled,
+ * and the caller writes back the answer's `done`.
+ */
+export function scrollTarget(
+  rows: readonly OutlineRow[],
+  focus: { id: string; n: number } | null,
+  find: string,
+  done: ListScrolled,
+): { id: string | null; done: ListScrolled } {
+  if (focus && done.n !== focus.n && rows.some((r) => r.id === focus.id)) {
+    return { id: focus.id, done: { n: focus.n, find: done.find } };
+  }
+  const text = find.trim();
+  if (!text) return { id: null, done: { n: done.n, find: "" } };
+  if (done.find === text) return { id: null, done };
+  const hit = firstMatchId(rows, text);
+  return hit ? { id: hit, done: { n: done.n, find: text } } : { id: null, done };
+}
+
 /** The name of a row, for its chevron. */
 function rowName(row: OutlineRow, nameOf: (email: string) => string): string {
   if (row.kind === "person") return nameOf(row.person);
@@ -207,72 +325,99 @@ function rowName(row: OutlineRow, nameOf: (email: string) => string): string {
 }
 
 export function AgentsOutline(props: AgentsOutlineProps) {
-  const { tree, folds, subs, failed, find, onFind, onFold, onOpenSession, nameOf } = props;
+  const { tree, folds, subs, failed, find, onFind, onFold, onOpenSession, nameOf, tools = true, selectedId = null, selectedIds, onOpenRow, focus = null, scrolled, bounded = false } = props;
   const rows = outlineRows(tree, folds, { find, nameOf, subs, failed });
+  // AMR-21: on the desktop List, a jump or a new Find scrolls its row into view, once each.
+  const listRef = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    if (!scrolled) return;
+    const next = scrollTarget(rows, focus, find, scrolled.read());
+    scrolled.keep(next.done);
+    if (!next.id) return;
+    const row = listRef.current?.querySelector(`[data-agent-outline-id="${CSS.escape(next.id)}"]`);
+    row?.scrollIntoView({ block: "center" });
+  }, [rows, focus, find, scrolled]);
   return (
     <section aria-label={OUTLINE_LABEL} data-agent-outline="" className="min-h-0 flex-1 overflow-y-auto px-3 pb-6 pt-2">
-      <div className="flex items-center gap-1 pb-2">
-        <div className="min-w-0 flex-1">
-          <Input
-            inputSize="sm"
-            icon="Search"
-            value={find}
-            onChange={(e) => onFind(e.target.value)}
-            placeholder="Find"
-            aria-label={OUTLINE_FIND_LABEL}
-          />
+      {tools ? (
+        <div className="flex items-center gap-1 pb-2">
+          <div className="min-w-0 flex-1">
+            <Input
+              inputSize="sm"
+              icon="Search"
+              value={find}
+              onChange={(e) => onFind(e.target.value)}
+              placeholder="Find"
+              aria-label={OUTLINE_FIND_LABEL}
+            />
+          </div>
+          <Button variant="ghost" size="icon-sm" icon="ChevronsDownUp" aria-label={OUTLINE_COLLAPSE} onClick={props.onCollapseAll} />
+          <Button variant="ghost" size="icon-sm" icon="ChevronsUpDown" aria-label={OUTLINE_EXPAND} onClick={props.onExpandAll} />
         </div>
-        <Button variant="ghost" size="icon-sm" icon="ChevronsDownUp" aria-label={OUTLINE_COLLAPSE} onClick={props.onCollapseAll} />
-        <Button variant="ghost" size="icon-sm" icon="ChevronsUpDown" aria-label={OUTLINE_EXPAND} onClick={props.onExpandAll} />
-      </div>
-      <div className="flex items-center gap-2 pb-1">
-        <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground" data-agent-outline-total="">
-          {rollupText(tree.sessions)}
-        </p>
-        {props.onByMachine ? (
-          <label className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground" data-agent-outline-group-machine="">
-            <Switch checked={props.byMachine === true} onChange={props.onByMachine} label={GROUP_BY_MACHINE_LABEL} />
-            {GROUP_BY_MACHINE_LABEL}
-          </label>
-        ) : null}
-      </div>
-      <ul role="tree" aria-label={OUTLINE_LABEL} className="flex flex-col">
-        {rows.map((row) => {
-          const foldable =
-            row.kind === "person" || row.kind === "machine" || (row.kind === "orch" && row.lanes.length > 0) || (row.kind === "agent" && row.folded !== null);
-          const folded = foldable && "folded" in row ? Boolean(row.folded) : false;
-          const foldId = row.kind === "agent" ? `u:${row.session.id}` : row.id;
-          const session =
-            row.kind === "orch" || row.kind === "agent" || row.kind === "sub" || row.kind === "job" || row.kind === "subrest" ? row.session : null;
-          // A tap on a person or a machine folds it. A tap on an agent opens its sheet.
-          const press = session ? () => onOpenSession(session) : () => onFold(foldId, false);
-          return (
-            <li
-              key={row.id}
-              role="treeitem"
-              aria-level={row.depth + 1}
-              aria-selected={false}
-              aria-expanded={foldable ? !folded : undefined}
-              data-agent-outline-row={row.kind}
-              data-agent-fade={row.fade}
-              className={`flex min-h-9 items-center gap-1 border-b border-border ${INDENT[row.depth]} ${row.fade === "miss" ? "opacity-40" : row.fade === "quiet" ? "opacity-60" : ""}`}
-            >
-              <span className="flex w-6 shrink-0 justify-center">
-                {foldable ? <Chevron folded={folded} name={rowName(row, nameOf)} onFold={(deep) => onFold(foldId, deep)} /> : null}
-              </span>
-              <span
-                role="button"
-                tabIndex={0}
-                onClick={press}
-                onKeyDown={pressKeys(press)}
-                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 py-1.5 text-xs"
+      ) : null}
+      <div className={bounded ? "max-w-3xl" : undefined} data-agent-outline-body="">
+        <div className="flex items-center gap-2 pb-1">
+          <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground" data-agent-outline-total="">
+            {rollupText(tree.sessions)}
+          </p>
+          {props.onByMachine ? (
+            <label className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground" data-agent-outline-group-machine="">
+              <Switch checked={props.byMachine === true} onChange={props.onByMachine} label={GROUP_BY_MACHINE_LABEL} />
+              {GROUP_BY_MACHINE_LABEL}
+            </label>
+          ) : null}
+        </div>
+        <ul ref={listRef} role="tree" aria-label={OUTLINE_LABEL} className="flex flex-col">
+          {rows.map((row) => {
+            const foldable =
+              row.kind === "person" || row.kind === "machine" || (row.kind === "orch" && row.lanes.length > 0) || (row.kind === "agent" && row.folded !== null);
+            const folded = foldable && "folded" in row ? Boolean(row.folded) : false;
+            const foldId = row.kind === "agent" ? `u:${row.session.id}` : row.id;
+            const session =
+              row.kind === "orch" || row.kind === "agent" || row.kind === "sub" || row.kind === "job" || row.kind === "subrest" ? row.session : null;
+            // A tap on a person or a machine folds it. A tap on an agent opens its sheet.
+            // AMR-21: on the desktop, a person or a machine opens its details, and the chevron folds.
+            const how = rowPress(row, Boolean(onOpenRow));
+            const press =
+              how === "session" && session
+                ? () => onOpenSession(session)
+                : how === "details" && onOpenRow
+                  ? () => onOpenRow(row)
+                  : () => onFold(foldId, false);
+            // AMR-21: the row of the open node, as its node is selected on the canvas.
+            const picked = rowPicked(row, selectedId, selectedIds);
+            return (
+              <li
+                key={row.id}
+                role="treeitem"
+                aria-level={row.depth + 1}
+                aria-selected={picked}
+                aria-expanded={foldable ? !folded : undefined}
+                data-agent-outline-row={row.kind}
+                data-agent-fade={row.fade}
+                data-agent-outline-id={row.id}
+                data-agent-outline-selected={picked ? "" : undefined}
+                className={`flex min-h-9 items-center gap-1 border-b border-border ${INDENT[row.depth]} ${row.fade === "miss" ? "opacity-40" : row.fade === "quiet" ? "opacity-60" : ""}${bounded ? " pr-2" : ""}${picked ? " bg-primary/10" : ""}`}
               >
-                <RowBody row={row} nameOf={nameOf} />
-              </span>
-            </li>
-          );
-        })}
-      </ul>
+                <span className="flex w-6 shrink-0 justify-center">
+                  {foldable ? <Chevron folded={folded} name={rowName(row, nameOf)} onFold={(deep) => onFold(foldId, deep)} /> : null}
+                </span>
+                <span
+                  role="button"
+                  tabIndex={0}
+                  onClick={press}
+                  onKeyDown={pressKeys(press)}
+                  // `cc-link`: the one focus ring of the product, as the controls beside it.
+                  // LIMIT-1c: on a narrow screen, the chip and the state of a paused row take a second line.
+                  className={`cc-link flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-sm py-1.5 text-xs ${"session" in row && row.session.pausedLimit ? "flex-wrap" : ""}`}
+                >
+                  <RowBody row={row} nameOf={nameOf} />
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
     </section>
   );
 }

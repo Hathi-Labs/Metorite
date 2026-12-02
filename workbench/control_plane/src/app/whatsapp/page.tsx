@@ -1390,7 +1390,7 @@ function ConnectEmptyState() {
         </p>
         <Link
           href="/whatsapp/connect"
-          className="mt-5 inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-[13px] font-semibold text-primary-foreground hover:opacity-90"
+          className="mt-5 inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-[13px] font-semibold text-primary-foreground hover:bg-primary-hover"
         >
           <AppIcon name="MessageCircle" className="h-4 w-4" /> Connect a number
         </Link>
