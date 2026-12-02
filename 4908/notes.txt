@@ -1,0 +1,21 @@
+GET accounts
+GET admin/integration-access
+GET agent-guidance/history
+GET agent/list
+GET apps/pins
+GET auth/me
+GET auth/me/appearance
+GET auth/me/assistant-profile
+GET auth/session
+GET calendar/connections
+GET chat/active-sessions
+GET health
+GET integrations/connections
+GET notes/live/sessions
+GET settings/appearance
+GET settings/branding
+GET shell/manifest
+
+--- console + page errors ---
+Failed to load resource: the server responded with a status of 409 (Conflict)
+Failed to load resource: the server responded with a status of 422 (Unprocessable Entity)

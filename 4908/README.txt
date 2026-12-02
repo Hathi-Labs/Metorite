@@ -1,0 +1,1 @@
+MIR-2c (task 4908) captures, mocked state read (dev_up has no Salesforce double). Branch mir2c-mt-f162d31c, head b60c385977. The help text changed after the capture to "When every box has a check, a sync reads every object." The accent capture could not move the accent token that Checkbox reads, so the ticks stay blue.
