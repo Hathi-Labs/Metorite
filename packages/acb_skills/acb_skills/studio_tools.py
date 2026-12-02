@@ -10093,10 +10093,10 @@ def _card_code(before: dict[str, str], after: dict[str, str],
         if path in before and "patch" in row["op"]:
             pairs = [(d[0], d[1:]) for d in difflib.unified_diff(
                 before[path].splitlines(), after[path].splitlines(), lineterm="", n=0)
-                if d[:1] in "-+" and not d.startswith(("---", "+++"))]
+                if d.startswith(("-", "+")) and not d.startswith(("---", "+++"))]
         else:
             lines = after[path].splitlines()
-            pairs = [("+", line) for line in lines[:MAX_CARD_WRITE_LINES]]
+            pairs = [("+", line) for n, line in enumerate(lines) if n < MAX_CARD_WRITE_LINES]
             rest += max(0, len(lines) - MAX_CARD_WRITE_LINES)
         for j, (sign, line) in enumerate(pairs, start=1):
             if left == 0:
