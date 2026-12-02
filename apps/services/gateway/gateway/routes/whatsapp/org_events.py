@@ -19,8 +19,8 @@ The rules here:
   row, so it writes no message.
 * **The event id carries the number** (§6.4): ``<phone_number_id>:<wamid>``,
   and ``<phone_number_id>:<wamid>:<status>`` for a status.
-* **A message** row stays ``received``. No consumer ships in WB-1a, and WB-5
-  takes it. **A status** and **an echo** apply at once, so they end ``done``.
+* **A message** row stays ``received``. The hand-over consumer of WB-5b
+  (``org_handover.py``) takes it. **A status** and **an echo** apply at once, so they end ``done``.
   A status moves forward only (``persist.status_moves_forward``). An echo
   writes no ``wa_messages`` row (§6.3).
 * **No coexistence import.** A ``history`` or ``smb_app_state_sync`` change
@@ -60,6 +60,23 @@ takes the one outbound lock of its account before it writes. A status
 with no message row stays ``received`` with ``error_code`` ``no_message``,
 and the send of ``org_send.py`` applies it after its INSERT, under the same
 lock (:func:`apply_early_statuses`).
+
+WS-WB WB-5b (task 2656, §14.3) adds the ledger writes of the hand-over
+consumer (``org_handover.py``). This module stays the ONE writer of
+``wa_event``, and the consumer holds no SQL on it:
+
+* :func:`open_message_events` reads the oldest ``received`` message rows of
+  the bound org.
+* :func:`move_message_event` ends a row from ``received`` in one conditional
+  UPDATE, or claims it as ``running`` with ``reply_due``. False means that
+  another sweep took the row first.
+* :func:`finish_reply` ends a claimed row after the send. It matches only
+  ``running`` with ``reply_due``.
+* :func:`end_stale_replies` ends a claimed row older than
+  :data:`STALE_REPLY_MINUTES` as ``failed`` with ``reply_unsure``, and it sends
+  nothing.
+* :func:`note_consumer_error` adds 1 to ``tries`` of a row whose transaction
+  raised. On the third try the row ends ``failed`` with ``consumer_error``.
 
 The ledger holds no message text, and no log line here holds one.
 """
@@ -305,6 +322,26 @@ async def lock_outbound(db: Any, account_id: Any) -> None:
     holders can take two locks in two orders.
     """
     await db.execute(text(_LOCK_SQL), {"key": outbound_lock_key(account_id)})
+
+
+def capture_lock_key(account_id: Any) -> str:
+    """``wa_cap:<account_id>``, the text of the capture lock of one org
+    number (WB-5b, the daily cap). Pure."""
+    return f"wa_cap:{str(account_id).strip().lower()}"
+
+
+async def lock_capture(db: Any, account_id: Any) -> None:
+    """Take the ONE capture lock of *account_id*. It ends with the
+    transaction of *db*.
+
+    The hand-over consumer takes it before it counts the captures of one org
+    number and makes the task, so two processes cannot both pass the daily
+    cap. Only the consumer takes it. The lock order of the consumer is the
+    chat row, then this lock, then the project row. The webhook and the send
+    take the outbound lock and then a chat row, and never this lock, so no
+    cycle can form (``whatsapp_bots.md`` §14.3, "The daily cap").
+    """
+    await db.execute(text(_LOCK_SQL), {"key": capture_lock_key(account_id)})
 
 
 async def _message_exists(db: Any, account_id: str, wamid: str) -> bool:
@@ -817,6 +854,106 @@ async def apply_account_events(
     return counts
 
 
+# ── The ledger writes of the hand-over consumer (WB-5b, §14.3) ─────────────
+#
+# `org_handover.py` calls these functions in its session, which is bound to
+# one org. Each UPDATE is conditional on the state of the row, so two sweeps
+# that read one row cannot both move it.
+
+#: The ``error_code`` of a claimed row that waits for its one reply.
+REPLY_DUE = "reply_due"
+#: The ``error_code`` of a claimed row that a sweep found stale. Meta may
+#: have the reply, so nothing sends again.
+REPLY_UNSURE = "reply_unsure"
+#: The ``error_code`` of a row whose transaction raised on each try.
+CONSUMER_ERROR = "consumer_error"
+#: The tries of a row whose transaction raises. Then the row ends ``failed``.
+CONSUMER_MAX_TRIES = 3
+#: A claimed row older than this, in minutes, is stale (§14.3).
+STALE_REPLY_MINUTES = 15
+#: The states that :func:`move_message_event` may write.
+_MOVE_STATES = frozenset({"running", "done", "ignored", "failed"})
+
+_OPEN_MESSAGES_SQL = """SELECT id, account_id, event_id, received_at FROM wa_event
+ WHERE kind = 'message' AND state = 'received' AND account_id IS NOT NULL
+ ORDER BY received_at, id
+ LIMIT :n"""
+
+_MOVE_SQL = """UPDATE wa_event SET state = :state, error_code = :code, updated_at = now()
+ WHERE id = CAST(:id AS uuid) AND kind = 'message' AND state = 'received'
+ RETURNING id"""
+
+_FINISH_SQL = """UPDATE wa_event SET state = :state, error_code = :code, updated_at = now()
+ WHERE id = CAST(:id AS uuid) AND kind = 'message' AND state = 'running'
+   AND error_code = 'reply_due'
+ RETURNING id"""
+
+_STALE_SQL = """UPDATE wa_event SET state = 'failed', error_code = 'reply_unsure',
+       updated_at = now()
+ WHERE kind = 'message' AND state = 'running' AND error_code = 'reply_due'
+   AND updated_at < now() - make_interval(mins => CAST(:mins AS integer))
+ RETURNING id"""
+
+# `tries` on the right side is the value before the UPDATE.
+_TRY_SQL = """UPDATE wa_event SET tries = tries + 1,
+       state = CASE WHEN tries + 1 >= :max THEN 'failed' ELSE state END,
+       error_code = CASE WHEN tries + 1 >= :max THEN 'consumer_error'
+                         ELSE error_code END,
+       updated_at = now()
+ WHERE id = CAST(:id AS uuid) AND kind = 'message' AND state = 'received'
+ RETURNING state"""
+
+
+async def open_message_events(db: Any, limit: int) -> list[Any]:
+    """The oldest ``received`` message rows of the bound org, at most
+    *limit*. Each row has ``id``, ``account_id``, ``event_id`` and
+    ``received_at``."""
+    return list((await db.execute(text(_OPEN_MESSAGES_SQL), {"n": int(limit)})).fetchall())
+
+
+async def move_message_event(db: Any, event_pk: str, state: str, code: str | None) -> bool:
+    """Move one message row from ``received`` to *state* with *code*. True
+    when this call moved it. False when another sweep moved it first.
+
+    ``running`` is the claim of a reply, so it takes only :data:`REPLY_DUE`."""
+    if state not in _MOVE_STATES:
+        raise ValueError(f"not a state of the consumer: {state!r}")
+    if (state == "running") != (code == REPLY_DUE):
+        raise ValueError("only the claim of a reply writes running, with reply_due")
+    row = (await db.execute(text(_MOVE_SQL), {
+        "id": str(event_pk), "state": state, "code": code})).fetchone()
+    return row is not None
+
+
+async def finish_reply(db: Any, event_pk: str, state: str, code: str | None) -> bool:
+    """End one claimed row after its send: ``done`` or ``failed``. It
+    matches only ``running`` with :data:`REPLY_DUE`, so a row that the stale
+    rule ended stays as it is."""
+    if state not in ("done", "failed"):
+        raise ValueError(f"a reply ends done or failed, not {state!r}")
+    row = (await db.execute(text(_FINISH_SQL), {
+        "id": str(event_pk), "state": state, "code": code})).fetchone()
+    return row is not None
+
+
+async def end_stale_replies(db: Any, minutes: int = STALE_REPLY_MINUTES) -> int:
+    """End each claimed row of the bound org older than *minutes* as
+    ``failed`` with :data:`REPLY_UNSURE`. Returns the count. Nothing sends."""
+    return len((await db.execute(text(_STALE_SQL), {"mins": int(minutes)})).fetchall())
+
+
+async def note_consumer_error(
+    db: Any, event_pk: str, max_tries: int = CONSUMER_MAX_TRIES,
+) -> str | None:
+    """Add 1 to ``tries`` of a ``received`` message row whose transaction
+    raised. On try *max_tries* the row ends ``failed`` with
+    :data:`CONSUMER_ERROR`. Returns the state after the UPDATE, or None when
+    the row is no longer ``received``."""
+    row = (await db.execute(text(_TRY_SQL), {
+        "id": str(event_pk), "max": int(max_tries)})).fetchone()
+    return None if row is None else str(row.state)
+
+
 # ── Retention ───────────────────────────────────────────────────────────────
 
 _PRUNE_SQL = """DELETE FROM wa_event WHERE id IN (
@@ -882,6 +1019,16 @@ async def sweep_once() -> int:
     if deleted:
         _log.info("whatsapp.org_events.pruned", rows=deleted)
     return deleted
+
+
+async def bot_organization_ids() -> list[str]:
+    """The orgs that ``WHATSAPP_BOTS_ORGS`` holds, for the hand-over
+    consumer (WB-5b). With the flag empty it reads nothing and returns ``[]``.
+    Else it reads the one unbound org list of :func:`_organization_ids` and
+    keeps the orgs of :func:`bots_enabled`."""
+    if not bots_on_for_any_org():
+        return []
+    return [org for org in await _organization_ids() if bots_enabled(org)]
 
 
 _sweep_task: asyncio.Task[None] | None = None

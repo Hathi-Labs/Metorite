@@ -347,3 +347,69 @@ async def test_a_failed_start_frees_the_thread(
     assert not handle.failed
     await broker.release_tool(handle)
     await broker.stop()
+
+
+# ── SBX-6a: the off switch of an org (§12.7 decisions 1 and 4) ─────────────
+
+
+async def test_acquire_tool_refuses_a_disabled_org(
+    broker: sb.SandboxBroker, docker: FakeDocker, tools_on: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Done-when 3. ``acquire_tool`` asks ``tools_enabled``, so an org in
+    ``user_tool_disabled_orgs`` gets no container, and no docker call runs.
+    Another org still builds. Mutation: ask the scope alone -> red."""
+    s = tools_on["settings"]
+    monkeypatch.setattr(s, "self_serve_signup_enabled", "")
+    monkeypatch.setattr(s, "user_tool_disabled_orgs", ORG.upper())
+    with bound_run(ORG, thread=_thread()), pytest.raises(sb.SandboxRefused, match="off"):
+        await broker.acquire_tool()
+    monkeypatch.setattr(s, "user_tool_disabled_orgs", "*")
+    with bound_run(ORG_B, thread=_thread()), pytest.raises(sb.SandboxRefused, match="off"):
+        await broker.acquire_tool()
+    assert docker.calls == [], "a refused build calls no docker"
+    monkeypatch.setattr(s, "user_tool_disabled_orgs", ORG)
+    with bound_run(ORG_B, thread=_thread()):
+        handle = await broker.acquire_tool()
+    await broker.release_tool(handle)
+    await broker.stop()
+
+
+async def test_reap_drops_an_idle_tool_of_a_disabled_org(
+    broker: sb.SandboxBroker, docker: FakeDocker, tools_on: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Done-when 6. The reaper stops an idle ``tools`` container of a
+    disabled org before its TTL. It keeps one with a lease and one whose lock
+    is held, so a running step finishes. A ``code_task`` container of the
+    same org stays. Mutation: drop the tools clause of ``reap_once`` -> red."""
+    s = tools_on["settings"]
+    monkeypatch.setattr(s, "self_serve_signup_enabled", "")
+    monkeypatch.setattr(s, "user_tool_disabled_orgs", "")
+    monkeypatch.setattr(s, "user_tool_max_per_org", 4)
+    monkeypatch.setattr(s, "user_tool_max_total", 4)
+    with bound_run(ORG, thread=_thread()):
+        idle = await broker.acquire_tool()
+    with bound_run(ORG, thread=_thread()):
+        locked = await broker.acquire_tool()
+    with bound_run(ORG, thread=_thread()):
+        leased = await broker.acquire_tool()
+    with bound_run(ORG, agent="agent-x", thread=_thread()):
+        code = await broker.acquire()
+    await broker.release_tool(idle)
+    await broker.release_tool(locked)
+    await broker.release(code)
+    assert await broker.reap_once() == 0, "an enabled org keeps its idle containers"
+    monkeypatch.setattr(s, "user_tool_disabled_orgs", ORG)
+    async with locked.lock:
+        assert await broker.reap_once() == 1
+    await broker.settle()
+    assert idle.removed and idle.container_id in docker.removals()
+    assert not locked.removed, "a held lock keeps the container"
+    assert not leased.removed, "a lease keeps the container"
+    assert not code.removed, "the switch stops only the tools target"
+    await broker.release_tool(leased)
+    assert await broker.reap_once() == 2
+    await broker.settle()
+    assert locked.removed and leased.removed and not code.removed
+    await broker.stop()

@@ -9,6 +9,7 @@ NodeServices (agents/tools/modules never leave the process).
 from __future__ import annotations
 
 import asyncio
+import itertools
 from datetime import UTC, datetime
 from typing import Any
 
@@ -393,3 +394,245 @@ def test_static_routes_register_before_workflow_id_routes() -> None:
             f"{static} registered after /workflows/{{workflow_id}} — "
             "restore the import order in routes/workflows/__init__.py"
         )
+
+
+# ── The stop (STU-J3c-1, ai_studio_rows/J3c.md) ─────────────────────────────
+#
+# The engine asks the injected ``is_stopped`` before each node that it does
+# not replay, and before the gate. ``test_workflow_stop_r8.py`` proves the
+# same rules against a real database under FORCE RLS.
+
+
+def _stopping_services(stop_after: int) -> tuple[NodeServices, list[int]]:
+    """Stub seams whose ``is_stopped`` answers True from call *stop_after* + 1."""
+    calls: list[int] = []
+    services = _stub_services()
+
+    async def is_stopped() -> bool:
+        calls.append(len(calls) + 1)
+        return len(calls) > stop_after
+
+    services.is_stopped = is_stopped
+    return services, calls
+
+
+def _chain(*ids: str) -> dict:
+    """trigger -> set nodes ... -> output."""
+    nodes = [_node("start", "trigger")]
+    nodes += [_node(i, "set", {"assignments": {i: "x"}}) for i in ids]
+    nodes.append(_node("done", "output", {"value": "end"}))
+    order = ["start", *ids, "done"]
+    return {
+        "nodes": nodes,
+        "edges": [_edge(a, b) for a, b in itertools.pairwise(order)],
+    }
+
+
+def test_a_stop_starts_no_new_node_and_cancels_the_run() -> None:
+    services, calls = _stopping_services(stop_after=2)  # start, a run; b stops
+    outcome = _run(compile_graph(_chain("a", "b")), {}, services)
+    assert outcome.status == "cancelled"
+    assert outcome.error == "workflow_stopped"
+    assert outcome.node_results["a"]["status"] == "ok"
+    assert outcome.node_results["b"] == {"status": "skipped", "stopped": True}
+    assert outcome.node_results["done"]["status"] == "skipped"
+    assert "b" not in outcome.state and outcome.outputs == []
+    assert calls == [1, 2, 3]
+
+
+def test_a_stop_at_a_gate_wins_over_the_pause() -> None:
+    graph = {
+        "nodes": [_node("start", "trigger"), _node("gate", "approval"),
+                  _node("done", "output", {"value": "end"})],
+        "edges": [_edge("start", "gate"), _edge("gate", "done")],
+    }
+    services, _ = _stopping_services(stop_after=1)
+    outcome = _run(compile_graph(graph), {}, services)
+    assert outcome.status == "cancelled"
+    assert outcome.paused_nodes == [] and outcome.wait_until == {}
+    assert outcome.node_results["gate"] == {"status": "skipped", "stopped": True}
+    assert all(r["status"] != "pending" for r in outcome.node_results.values())
+
+
+def test_a_replayed_node_never_asks_the_stop() -> None:
+    services, calls = _stopping_services(stop_after=99)
+    outcome = _run(
+        compile_graph(_chain("a", "b")), {}, services,
+        precomputed={"start": {}, "a": {"a": "x"}},
+    )
+    assert outcome.status == "succeeded"
+    assert len(calls) == 2  # b and done only
+
+
+@pytest.mark.parametrize("stop_after", [1, 2, 3, 4])
+def test_a_stop_in_a_fan_out_leaves_no_node_pending(stop_after: int) -> None:
+    """start -> left -> left_done and start -> right -> right_done. The stop
+    lands at each point of the walk. MAF can cancel a sibling that already
+    runs. No node starts after the stop, and no node stays ``pending``."""
+    graph = {
+        "nodes": [
+            _node("start", "trigger"),
+            _node("left", "set", {"assignments": {"l": "1"}}),
+            _node("right", "set", {"assignments": {"r": "1"}}),
+            _node("left_done", "output", {"value": "L"}),
+            _node("right_done", "output", {"value": "R"}),
+        ],
+        "edges": [_edge("start", "left"), _edge("start", "right"),
+                  _edge("left", "left_done"), _edge("right", "right_done")],
+    }
+    services, _calls = _stopping_services(stop_after=stop_after)
+    started: list[str] = []
+    outcome = _run(
+        compile_graph(graph), {}, services,
+        emit=lambda nid, status, _d: started.append(nid) if status == "running" else None,
+    )
+    assert outcome.status == "cancelled"
+    assert outcome.error == "workflow_stopped"
+    statuses = {n: r["status"] for n, r in outcome.node_results.items()}
+    assert set(statuses) == {"start", "left", "right", "left_done", "right_done"}
+    assert "pending" not in statuses.values()
+    assert set(statuses.values()) <= {"ok", "skipped"}
+    # Each node that started began before the stop answered True.
+    assert len(started) <= stop_after
+    assert all(statuses[n] == "ok" for n in started)
+
+
+def test_no_stop_seam_runs_as_before() -> None:
+    services = _stub_services()
+    assert services.is_stopped is None
+    outcome = _run(compile_graph(_chain("a", "b")), {}, services)
+    assert outcome.status == "succeeded"
+
+
+def test_the_stop_seam_is_set_only_for_a_listed_org(monkeypatch) -> None:
+    from acb_common import get_settings
+    from gateway.routes.workflows import service
+
+    monkeypatch.setattr(get_settings(), "workflow_stop_orgs", "", raising=False)
+    assert service.build_node_services("a", "w1", "org-a").is_stopped is None
+    monkeypatch.setattr(get_settings(), "workflow_stop_orgs", "org-a, *", raising=False)
+    assert service.build_node_services("a", "w1", "org-a").is_stopped is not None
+    assert service.build_node_services("a", "w1", "org-b").is_stopped is None
+    assert service.build_node_services("a", "w1", None).is_stopped is None
+    # A Test of the draft is never stopped, so an author can test a fix.
+    assert service.build_node_services("a", "w1", "org-a", test_run=True).is_stopped is None
+    monkeypatch.setattr(get_settings(), "workflow_stop_orgs", "*", raising=False)
+    assert service.build_node_services("a", "w1", "org-a").is_stopped is None
+
+
+class _CountingDb:
+    def __init__(self, status: str | None) -> None:
+        self.status = status
+        self.statements: list[str] = []
+
+    async def execute(self, stmt: Any, params: dict | None = None) -> Any:
+        from types import SimpleNamespace
+
+        self.statements.append(str(stmt))
+        row = SimpleNamespace(status=self.status) if self.status else None
+        return SimpleNamespace(fetchone=lambda: row)
+
+
+def _counting_session(monkeypatch, db: Any, orgs: list) -> None:
+    import contextlib
+
+    from gateway.routes.workflows import service
+
+    @contextlib.asynccontextmanager
+    async def _session(org: Any):
+        orgs.append(org)
+        yield db
+
+    monkeypatch.setattr(service, "_run_session", _session)
+
+
+@pytest.mark.parametrize(
+    ("status", "stopped"), [("disabled", True), ("published", False), (None, False)],
+)
+def test_the_stop_read_is_one_select_and_writes_nothing(monkeypatch, status, stopped) -> None:
+    from acb_common import get_settings
+    from gateway.routes.workflows import service
+
+    monkeypatch.setattr(get_settings(), "workflow_stop_orgs", "org-a", raising=False)
+    db, orgs = _CountingDb(status), []
+    _counting_session(monkeypatch, db, orgs)
+    is_stopped = service._workflow_stop_reader("w1", "org-a")
+    assert asyncio.run(is_stopped()) is stopped
+    assert orgs == ["org-a"]  # the org of the run binds the read
+    assert db.statements == ["SELECT status FROM workflows WHERE id = :wid"]
+
+
+def test_a_failed_stop_read_lets_the_run_go_on(monkeypatch) -> None:
+    from acb_common import get_settings
+    from gateway.routes.workflows import service
+
+    class _Boom:
+        async def execute(self, *_a: Any, **_k: Any) -> Any:
+            raise RuntimeError("db down")
+
+    monkeypatch.setattr(get_settings(), "workflow_stop_orgs", "org-a", raising=False)
+    _counting_session(monkeypatch, _Boom(), [])
+    assert asyncio.run(service._workflow_stop_reader("w1", "org-a")()) is False
+
+
+def test_a_stopped_run_does_not_count_toward_auto_disable(monkeypatch) -> None:
+    from gateway.routes.workflows import service
+
+    def _no_session(_org: Any) -> Any:
+        raise AssertionError("a stopped run must read nothing for the health policy")
+
+    monkeypatch.setattr(service, "_run_session", _no_session)
+    for kind in sorted(service.UNATTENDED_TRIGGERS):
+        assert asyncio.run(service.evaluate_automation_health(
+            "w1", "Lead intake", trigger_kind=kind, status="cancelled",
+            organization_id="org-a",
+        )) is False
+
+
+def test_execute_run_carries_cancelled_to_the_row_the_hub_and_the_feed(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from gateway.routes.workflows import service
+
+    seen: dict[str, list] = {"finish": [], "hub": [], "feed": [], "health": [], "hold": []}
+
+    async def fake_execute_workflow(*_a: Any, **_kw: Any) -> Any:
+        return SimpleNamespace(
+            status="cancelled", error="workflow_stopped", state={}, node_results={},
+            outputs=[], paused_nodes=["gate"], wait_until={},
+        )
+
+    async def fake_finish(run_id: str, **kw: Any) -> None:
+        seen["finish"].append((kw["status"], kw["error"]))
+
+    async def fake_health(*_a: Any, status: str, **_kw: Any) -> bool:
+        seen["health"].append(status)
+        return False
+
+    async def fake_hold(**_kw: Any) -> None:
+        seen["hold"].append(True)
+
+    async def no_member(_wid: str) -> None:
+        return None
+
+    monkeypatch.setattr(service, "execute_workflow", fake_execute_workflow)
+    monkeypatch.setattr(service, "_finish_run", fake_finish)
+    monkeypatch.setattr(service, "_hold_at_gate", fake_hold)
+    monkeypatch.setattr(service, "evaluate_automation_health", fake_health)
+    monkeypatch.setattr(service, "_workflow_billing_member", no_member)
+    monkeypatch.setattr(service, "build_node_services", lambda *a, **_kw: None)
+    monkeypatch.setattr(service, "_hub_emit", lambda _r, ev: seen["hub"].append(ev))
+    monkeypatch.setattr(
+        service, "publish_workflow_activity",
+        lambda *a, **k: seen["feed"].append((k.get("phase"), k.get("status"), k.get("reason"))),
+    )
+    asyncio.run(service._execute_run(
+        run_id="r1", workflow_id="w1", workflow_name="Lead intake", serialized={},
+        trigger_payload={}, variables={}, started_by="scheduler", trigger_kind="schedule",
+        organization_id="org-a",
+    ))
+    assert seen["finish"] == [("cancelled", "workflow_stopped")]
+    assert seen["hold"] == []
+    assert seen["hub"][-1] == {"event": "run", "status": "cancelled", "error": "workflow_stopped"}
+    assert seen["feed"][-1] == ("end", "cancelled", "workflow_stopped")
+    assert seen["health"] == ["cancelled"]

@@ -27,6 +27,7 @@ vi.mock("@/auth", () => ({
   isDevBypass: false,
 }));
 
+import { BOX_SCRIPT_PATH } from "@/app/integrations/lib/box";
 import { proxy } from "@/proxy";
 
 function request(pathname: string, cookies: Record<string, string> = {}) {
@@ -207,3 +208,36 @@ describe("proxy — a signed-out link keeps its query (MT-1k, org-aware links)",
     expect(location.searchParams.get("callbackUrl")).toBe("/projects");
   });
 });
+
+describe("proxy — the connect script of a fresh box (BOX-ON-0, task 4779)", () => {
+  it("passes a signed-out GET to /connect-box.sh, with no session read", async () => {
+    const res = await proxy(request(BOX_SCRIPT_PATH));
+    expect(BOX_SCRIPT_PATH).toBe("/connect-box.sh");
+    expect(passed(res)).toBe(true);
+    expect(posture.authCalls).toBe(0);
+  });
+
+  // Mutation: a `startsWith("/connect")` in place of the exact path.
+  it.each([
+    "/connect-box",
+    "/connect-box/",
+    "/connect-box.sh/",
+    "/connect-box.sh/x",
+    "/connect-box.shx",
+    "/Connect-box.sh",
+    "//connect-box.sh",
+    "/connect-box.sh%2F..%2Fintegrations",
+    "/connect-box/box_connect.sh",
+    "/connect-box.sh/../integrations",
+    "/connect",
+    "/connect/authorize",
+    "/integrations",
+    "/api/agent-access/box-tokens",
+    "/api/connect-box.sh",
+  ])("still stops a signed-out %s", async (path) => {
+    const res = await proxy(request(path));
+    expect(passed(res)).toBe(false);
+    expect([307, 401]).toContain(res.status);
+  });
+});
+

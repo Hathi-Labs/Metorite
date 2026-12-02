@@ -269,6 +269,14 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # opens an egress path for the chat of the org, so only the operator
     # writes it.
     "API_CHAT_ORGS",
+    # api_connections.md API-8a S3b: the orgs whose admins may connect an API
+    # template of their own. It opens an egress path to a host that an admin
+    # gives, so only the operator writes it.
+    "API_DISCOVERY_ORGS",
+    # crm_connectors.md MIR-1b: the orgs whose admins may run the Salesforce
+    # mirror. It reads a third party's records into Metorite and spends the
+    # org's Salesforce API calls, so only the operator writes it.
+    "SALESFORCE_MIRROR_ORGS",
     # integrations_console.md §3.9 ACC-1: the orgs whose admins may set who
     # can use each integration. It opens an access-control route for the org,
     # so only the operator writes it.
@@ -543,6 +551,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-MDC CC-11: the visual capture of e2e/visual/cc11.visual.ts. Only a
     # local capture run sets it. It adds the long card lots to the feed.
     "CC11_LOTS",
+    # STU-L4a (task 4784): the capture rig of e2e/studio-kit-frame.spec.ts.
+    # Only a local capture run sets it. It names the folder for the captures.
+    "KIT_FRAME_SHOTS",
     # Server: uvicorn reads these from the env of acb-gateway.service.
     "FORWARDED_ALLOW_IPS", "WEB_CONCURRENCY",
     # CIV-14f: the answer watcher of the home box (scripts/home_server). The
@@ -639,6 +650,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # LIMIT-1b (task 4703): the same reporter finds machine.env on Windows
     # from the profile folder.
     "USERPROFILE",
+    # STU-C10c (task 3094): the settings of scripts/measure_studio_hot.py, a
+    # measure for a scratch database. No tenant or tool may write them.
+    "MEASURE_HOTS", "MEASURE_MODE", "MEASURE_ORGS", "MEASURE_OUT", "MEASURE_SAMPLES",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",

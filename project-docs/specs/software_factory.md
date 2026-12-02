@@ -8,7 +8,9 @@ SF-1 (task 4307) is BUILT, dark behind `TASK_VECTORS_ORGS` (§3.1). SF-2
 (task 4308) is BUILT, dark behind `SIMILAR_TASKS_ORGS` (§3.2). The pure core
 of SF-3 (task 4309) is BUILT, dark, with no caller (§3.3). SF-3d (task 4583)
 is BUILT, dark behind `TRIAGE_VERDICT_ORGS`: an exact key costs no embed, and
-the daily cap holds the embed (§3.3, §3.3b).
+the daily cap holds the embed (§3.3, §3.3b). SF-7b (task 4585) is BUILT,
+dark behind the same flag: a GitHub item gets a verdict, paid by the admin of
+its repo (§3.3c).
 
 SF-4 (task 4310) is BUILT and dark (§3.4). SF-4b (task 4415) is BUILT: one
 report count, of the reports that the reader can open (§3.4).
@@ -987,6 +989,8 @@ credits (CLAUDE.md §3a rule 3).
 **The member of the item** is the `created_by` of the intake task, while
 that member is active in this org (`my_day_loop.departed`). The verdict runs
 as that member (§3.3 rule 1).
+A GitHub item is the exception. Its member and its payer is the admin who
+turned the repo on (SF-7b, §3.3c).
 
 **The payer** is the same member. This is the rule that the background
 model jobs use today: a job bills the member who owns its row. The chat
@@ -1002,8 +1006,9 @@ payer, as `crm_sync/note_labels.py` `_member_left` rules. With no payer, the
 job writes no row, spends nothing and logs a count.
 
 The project lead rule of
-`project_alignment.md` §6.3 stays ALN-7's, for the `rule` kind. SF-7 and
-SF-15 name the payer of an item that has no member.
+`project_alignment.md` §6.3 stays ALN-7's, for the `rule` kind. SF-7b
+(§3.3c) names the payer of a GitHub item: the admin who turned the repo on.
+SF-15 names the payer of an item from a customer.
 
 **The cap.** 300 checks for each org each day (`project_alignment.md`
 §6.3). This slice lifts the `reserve_request` form of
@@ -1142,6 +1147,72 @@ job to each of these in the same change:
 **Gate.** The migration, the store, the job and the read are AGENT-SAFE. The
 flips of `projects_decide_orgs` and `TRIAGE_VERDICT_ORGS` are OWNER-GATE.
 
+### 3.3c The verdict of a GitHub item (SF-7b, task 4585)
+
+**Status: BUILT (task 4585), dark behind `TRIAGE_VERDICT_ORGS`.** This
+slice serves rung F2. Its demo is task 4316.
+
+**The gap.** SF-3b queues the triage job for each intake item. The job took
+the payer from `created_by`. The webhook captures a GitHub issue as
+`system:github`, which is no member. So no GitHub item got a verdict.
+
+**How the job knows a GitHub item.** A `pm_github_issues` row holds its
+task. The job reads that join in the item read. It does not trust the
+`source` word for the payer.
+
+**The payer and the member.** The payer of a GitHub item is the admin in
+`pm_github_repos.enabled_by`. Three conditions apply:
+1. The repo is still on (`issues_enabled`).
+2. The repo is of the current installation of the org
+   (`github_issues.current_installation`). This is the kill switch of the
+   issue pipeline.
+3. The admin is an active member of this org (`my_day_loop.departed`).
+
+That admin is the payer AND the visibility member of the run.
+`system:github` is never the member. A departed admin, a NULL admin, a
+repo that is off or a wrong installation gives no payer. Then the job
+writes no row, takes no unit of the cap, and makes no embed and no model
+call. The read rules for each reader do not change.
+
+**One payer read.** `github_issues.payer_admins` is the one read of the
+admin. The task-vector job (SF-7, §3.1) calls it with no installation, so
+its rule does not change. The triage job calls it with the current
+installation. No copy of the SQL exists.
+
+**The cap and the sub-cap.** GitHub items get at most 100 checks for each
+org each day (PROPOSED). The 100 are INSIDE the 300 of `DAILY_CAP`. The
+same helper, `gateway/jobs/daily_cap.py`, holds both counters:
+1. The job reserves the GitHub sub-cap unit FIRST, then the org unit.
+2. Over the sub-cap, the job takes no org unit. So a refused GitHub job
+   takes no unit that a member item needs.
+3. When the org unit is refused, the GitHub unit stays taken. The rule is
+   that a counter may read high, never low. On that day the org cap
+   refuses every item, so the high count blocks nothing more.
+4. Over either cap, the job queues itself again for the next UTC day, as
+   the org cap does.
+
+**The default place.** The project linked to the repo is the default place
+of the verdict, when the model picks none (SF-7a, §4.2.1). SF-7a built it.
+This slice proves it with a test.
+
+**An edit from GitHub.** A changed issue text reaches the task through
+`update_row`. It does not go through `tasks.patch_task`, so it queues no
+triage job. A test proves it. The code does not change.
+
+**The injection exposure.** An outsider writes the text of a GitHub issue.
+That text can steer the duplicate or related pick, the suggested project,
+the epic and the rung, including rung 0. The model answers only in closed
+words, and the run sees only the titles that the admin can see. No free
+text leaves the run, and the write-back (SF-8) does not read the findings.
+
+**Gate.** The build is AGENT-SAFE. The flips of `projects_decide_orgs` and
+`TRIAGE_VERDICT_ORGS` are OWNER-GATE.
+
+#### Verify
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_triage_github.py tests/unit/test_triage_github_r8.py tests/unit/test_alignment_findings.py tests/unit/test_task_vectors.py tests/unit/test_triage_verdict.py -rs
+
 ## 4. Rung F2: GitHub issues on the board
 
 ### 4.1 The owner's step (SF-6, task 4313)
@@ -1161,7 +1232,8 @@ credential.
 **Status: BUILT (task 4314), backend only, dark.** The record is below the
 verify command. The repo list screen, the project picker, the Issues filter and
 the link write are SF-7a (§4.2.1). SF-7 has no verdict code. SF-3b queues the
-verdict job on capture. A GitHub item has no payer until task 4585.
+verdict job on capture. SF-7b (§3.3c, task 4585) gives a GitHub item its
+payer: the admin who turned the repo on.
 
 **Gate:** AGENT-SAFE to build. The App registration (SF-6) and each flip of
 `GITHUB_APP_ENABLED` or `GITHUB_APP_ORGS` are OWNER-GATE. No new flag exists.
@@ -1228,7 +1300,8 @@ after the cursor. It creates a task only for an open issue that GitHub created
 after the opt-in time. It skips pull requests. It holds no database session
 during a GitHub call, and it stops on a rate limit.
 
-**The verdict.** SF-7 builds no verdict. SF-3b enqueues it on capture.
+**The verdict.** SF-7 builds no verdict. SF-3b enqueues it on capture, and
+SF-7b (§3.3c) pays for it with the admin of the repo.
 
 **Not in scope:** the old issues of a repo, issue comments, write-back (SF-8),
 and a transferred issue, which becomes a new task.
@@ -1349,8 +1422,8 @@ show nothing new. No new flag and no new migration exist.
 **The default.** The linked project is the DEFAULT place of the verdict (SF-3).
 A person still accepts (D237.3). `github_issues.py` gives one read,
 `default_project_for_task`. The verdict job of SF-3b calls it for a GitHub item
-and passes the value as `default_project_id`. A GitHub item has no payer yet, so
-no verdict runs for it until task 4585.
+and passes the value as `default_project_id`. SF-7b (§3.3c) gives a GitHub
+item its payer, so the verdict runs for it.
 
 **The Issues filter.** The task list of a project takes one more filter. It
 keeps the tasks that came from the linked repo of that project. It is a filter
@@ -2292,6 +2365,7 @@ the gaps as "not found", not "does not exist".
 | SF-6 | F2 | Owner act: the GitHub connection with issues | OWNER-GATE | 4313 |
 | SF-7 | F2 | Issues into `capture_intake` | HIGH | 4314 |
 | SF-7a | F2 | A project links to its GitHub repository (§4.2.1) | HIGH | 4380 |
+| SF-7b | F2 | The verdict of a GitHub item: the admin of the repo pays, and a sub-cap of 100 inside the 300 (§3.3c, BUILT, dark) | HIGH | 4585 |
 | SF-8a | F2 | Write-back: the renderer, the ledger and the sender, dark (§4.3.3) | HIGH, AGENT-SAFE | 4315 |
 | SF-8b | F2 | Write-back: the three hooks, dark (§4.3.4). The flag flip is OWNER-GATE | HIGH, AGENT-SAFE | 4391 |
 | SF-8c | F2 | Write-back: a customer org's own release signal, so its issues get Live (§4.3.1 item 5, follow-up) | HIGH | 4392 |
@@ -2358,6 +2432,8 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | SF-3b: the gate reads no database, the dedupe key `triage:<task>:<hash>`, SF-2 missing writes no row, a `None` verdict writes no row | `tests/unit/test_alignment_findings.py`, `tests/unit/test_align_trigger.py` | Binds now |
 | SF-3b and SF-3d: one shared daily cap, with one unit for each check that misses the exact key, taken before the embed. Over the cap, no embed and no model call, on each day | `test_one_cap_helper_and_no_private_copy`, `test_the_cap_counts_one_unit_for_each_check`, `test_over_the_cap_the_job_queues_for_tomorrow` and `test_over_the_cap_the_real_verdict_makes_no_embed_on_any_day` in `tests/unit/test_alignment_findings.py` | Binds now |
 | SF-3d: an exact key makes no embed call and no reservation. A full cap makes no embed and no model call. An item with no reference gets no probe | `tests/unit/test_triage_verdict.py`, `test_r8_real_sf2_rows_reach_the_model` in `tests/unit/test_triage_verdict_r8.py`, `test_exact_only_runs_only_the_exact_layer` in `tests/unit/test_similar_tasks.py` | Binds now |
+| SF-7b: a GitHub item pays with the active admin of a repo that is on, of the current installation. That admin is the member of the run. A departed admin spends nothing. The sub-cap unit comes first, and a full sub-cap takes no member unit. A GitHub edit queues no job | `tests/unit/test_triage_github.py` | Binds now |
+| SF-7b: one GitHub item gets one verdict row paid by the admin, with the linked project as the default. A departed admin, a repo that is off, a wrong installation and two orgs | `tests/unit/test_triage_github_r8.py` | Binds now |
 | SF-3b: each key of `pm_alignment_findings` has the named same-org guard | `NAMED_GUARDS` in `tests/unit/test_pm_fk_same_org_r8.py` | Binds now |
 | SF-3b: the table has RLS and is tenant-scoped | `tests/unit/test_tenant_coverage.py`, `tests/unit/test_tenancy_boundary.py` | Binds now |
 | SF-3b: the tenant purge cascades to the table | `tests/unit/test_org_purge_tenant.py` | Binds now |

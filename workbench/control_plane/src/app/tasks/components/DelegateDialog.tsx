@@ -115,7 +115,7 @@ export function DelegateDialog({
             {busy ? (
               <Icon name="Loader2" className="h-3.5 w-3.5 animate-spin" />
             ) : (
-              <span className="flex h-4 w-4 items-center justify-center rounded-full bg-primary-foreground/20 text-[8px] font-bold">
+              <span className="flex h-4 w-4 items-center justify-center rounded-full border border-current text-[8px] font-bold">
                 {initials(assignee.name)}
               </span>
             )}

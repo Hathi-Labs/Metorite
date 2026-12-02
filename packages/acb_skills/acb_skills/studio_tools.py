@@ -122,6 +122,7 @@ from acb_common.studio_manifest import (
     STUDIO_VERSION,
     Manifest,
     ManifestError,
+    held_targets,
     manifest_hash,
     parse_uses,
     runtime_kind,
@@ -708,6 +709,8 @@ async def studio_draft(brief: str) -> dict[str, Any]:
         return _result(False, _sentence("Give a short brief of the app."), [])
     mid = _free_id(_slug(brief), await _taken_ids())
     manifest, _added = with_record_actions(_skeleton(brief, mid))
+    # REL-R4a: no held targets. The skeleton holds no object, so it holds no
+    # relation field, and the target check has nothing to take as held.
     errors = validate_manifest(manifest)
     if errors:
         return _result(False, _errors(errors), [])
@@ -725,14 +728,16 @@ async def _checked(manifest: Any, diff: list[str]) -> dict[str, Any]:
     manifest, added, skipped = complete_record_actions(manifest)
     extra = _record_extra(added, skipped)
     diff = [*_record_diff(added, skipped), *diff]
+    # REL-R4a: the held targets come from the stored app, never from *manifest*.
+    held = await _stored_held(manifest)
     try:
         catalog = _class_map(await _read_catalog())
     except _Refused as exc:
         # The catalog checks could not run, so the manifest is not called valid.
-        structural = _errors(validate_manifest(manifest))
+        structural = _errors(validate_manifest(manifest, held=held))
         notice = _sentence(f"{exc} The action checks did not run.")
         return _result(False, [*notice, *structural], diff, catalog_checked=False, **extra)
-    errors = validate_manifest(manifest, catalog=catalog)
+    errors = validate_manifest(manifest, catalog=catalog, held=held)
     return _result(not errors, _errors(errors), diff, manifest, **extra)
 
 
@@ -797,7 +802,7 @@ async def studio_outline(manifest: dict[str, Any]) -> dict[str, Any]:
     big = _too_big(doc)  # the outline and the size, and no manifest
     if big is not None:
         return big
-    errors = validate_manifest(doc)
+    errors = validate_manifest(doc, held=await _stored_held(doc))  # REL-R4a
     return _result(not errors, _errors(errors), [], doc, outline=outline_text(doc),
                    size=_size(doc))
 
@@ -989,9 +994,110 @@ def runtime_line(manifest: Any) -> str:
     return f"Runtime: {kind}, {cost}."
 
 
+#: STU-CE-1: the most pieces that one plan holds, the most characters of one
+#: piece text, and the most piece lines that the card shows.
+MAX_PIECES = 30
+MAX_PIECE_TEXT_CHARS = 300
+MAX_PIECE_CARD_LINES = 10
+MAX_PIECE_LINE_CHARS = 100
+MAX_PIECE_CARD_CHARS = 800
+PIECE_SOURCES = ("prebuilt", "custom")
+PIECE_KINDS = ("screen", "module", "app")
+
+
+def _piece_errors(item: Any, i: int) -> list[dict[str, str]]:
+    """The errors of one piece, at index *i*."""
+    if not isinstance(item, dict):
+        return [{"path": f"$.pieces[{i}]", "message": "A piece must be an object."}]
+    errors: list[dict[str, str]] = []
+
+    def bad(key: str, message: str) -> None:
+        errors.append({"path": f"$.pieces[{i}].{key}", "message": message})
+
+    def text(key: str) -> str:
+        value = item.get(key)
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            bad(key, f"The {key} must be text.")
+            return ""
+        if len(value) > MAX_PIECE_TEXT_CHARS:
+            bad(key, f"The {key} holds at most {MAX_PIECE_TEXT_CHARS} characters.")
+        return value.strip()
+
+    need, pid, gap, kind = text("need"), text("id"), text("gap"), text("kind")
+    if not need:
+        bad("need", "A piece needs a need: the part of the app that it serves.")
+    source = item.get("source")
+    if source not in PIECE_SOURCES:
+        bad("source", "The source must be prebuilt or custom.")
+    elif source == "prebuilt" and not pid:
+        bad("id", "A prebuilt piece needs the id that studio_describe gave.")
+    if kind and kind not in PIECE_KINDS:
+        bad("kind", "The kind must be screen, module or app.")
+    if source == "custom":
+        if not kind:
+            bad("kind", "A custom piece needs a kind: screen, module or app.")
+        if not gap:
+            bad("gap", "A custom piece needs one sentence that says what no "
+                       "ready-made piece does.")
+    return errors
+
+
+def check_pieces(pieces: Any) -> list[dict[str, str]]:
+    """The errors of a *pieces* list, each with its JSON path. Empty when it is valid.
+
+    ``None`` is valid: a plan with no pieces is the plan of before. A prebuilt
+    piece needs an ``id``. A custom piece needs a ``kind`` and one ``gap``
+    sentence, so a custom piece always says why no ready-made piece fits."""
+    if pieces is None:
+        return []
+    if not isinstance(pieces, list):
+        return _sentence("The pieces must be a list.", "$.pieces")
+    if len(pieces) > MAX_PIECES:
+        return _sentence(f"The plan holds at most {MAX_PIECES} pieces.", "$.pieces")
+    return [e for i, item in enumerate(pieces) for e in _piece_errors(item, i)]
+
+
+def pieces_card_lines(pieces: Any) -> list[str]:
+    """The plain lines of the Pieces section, or [] for no pieces.
+
+    Each piece text is member data, so it shows inside « » with no « or » of
+    its own (:func:`_name`, the one seam of the outline). The section holds at
+    most :data:`MAX_PIECE_CARD_LINES` lines and :data:`MAX_PIECE_CARD_CHARS`
+    characters. It ends with "And N more pieces." when it cuts, so the card
+    keeps its approve line inside the context limit."""
+    if not isinstance(pieces, list) or not pieces:
+        return []
+    def fenced(value: Any, room: int) -> str:
+        # Cut the text first, then fence it, so a cut never leaves an open «.
+        text = _line_of(str(value or "").replace("«", "").replace("»", ""), room)
+        return "«" + text + "»"
+
+    lines: list[str] = []
+    for item in pieces:
+        need = item.get("need", "")
+        if item.get("source") == "prebuilt":
+            line = f"Ready-made: {fenced(need, 40)} ({fenced(item.get('id', ''), 30)})"
+        else:
+            line = f"Custom {item.get('kind')}: {fenced(need, 30)}. Gap: {fenced(item.get('gap', ''), 40)}"
+        lines.append(line)
+    shown: list[str] = []
+    used = 0
+    for line in lines[:MAX_PIECE_CARD_LINES]:
+        if used + len(line) + 1 > MAX_PIECE_CARD_CHARS:
+            break
+        shown.append(line)
+        used += len(line) + 1
+    if len(lines) > len(shown):
+        shown.append(f"And {len(lines) - len(shown)} more pieces.")
+    return ["Pieces:", *shown]
+
+
 def plan_card_text(manifest: Any, held: bool = False,
                    added: list[dict[str, str]] | None = None,
-                   skipped: list[str] | None = None) -> str:
+                   skipped: list[str] | None = None,
+                   pieces: list[dict[str, Any]] | None = None) -> str:
     """The text of the plan card: the outline, the count of parts, the line of
     the tables, the cost line, and what approval does.
 
@@ -1007,6 +1113,7 @@ def plan_card_text(manifest: Any, held: bool = False,
         f"Parts: {parts_count(manifest)}",
         structure_line(manifest),
         runtime_line(manifest),
+        *pieces_card_lines(pieces),
         *([note] if note else []),
         COST_LINE,
         PLAN_APPROVE_HELD if held else PLAN_APPROVE_CLEAR,
@@ -1014,7 +1121,8 @@ def plan_card_text(manifest: Any, held: bool = False,
 
 
 @annotate(read_only=True, idempotent=True, open_world=False)
-async def studio_plan(manifest: dict[str, Any]) -> dict[str, Any]:
+async def studio_plan(manifest: dict[str, Any],
+                      pieces: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Check an app manifest, then show the member ONE plan card and wait.
 
     The card lists the objects, views, workflows, skill, connections and
@@ -1025,10 +1133,20 @@ async def studio_plan(manifest: dict[str, Any]) -> dict[str, Any]:
     and studio_publish can publish this exact manifest. When the check added
     record actions, the result holds the completed manifest. Save that
     manifest with studio_save before you publish.
+
+    Before you plan, call studio_describe with part pieces for each need, to
+    find a ready-made piece. Send pieces as a list of {need, source, id} for a
+    prebuilt piece, or {need, source, kind, gap} for a custom piece. Send a
+    custom piece only with its gap: one sentence on what no ready-made piece
+    does. A custom piece with no gap shows no card. Pieces never change what
+    publishes.
     """
     doc, bad = _as_doc(manifest)
     if bad is not None:
         return bad
+    piece_errors = check_pieces(pieces)
+    if piece_errors:
+        return _result(False, piece_errors, [])  # no card for a bad pieces list
     checked = await _checked(doc, [])
     if not checked["ok"]:
         return _result(False, checked["errors"], [])  # no card for an invalid manifest
@@ -1037,7 +1155,8 @@ async def studio_plan(manifest: dict[str, Any]) -> dict[str, Any]:
     skipped = checked.get("record_actions_skipped", [])
     title = f"Build {_name(doc.get('name', '?'), True)}?"
     detail = f"{parts_count(doc)} parts. {COST_LINE}"
-    context = plan_card_text(doc, held=await _must_ask(), added=added, skipped=skipped)
+    context = plan_card_text(doc, held=await _must_ask(), added=added, skipped=skipped,
+                             pieces=pieces)
     from acb_skills import ask_tools
 
     # The run's own member may answer, and no other (PZ-32). The member is the
@@ -1206,7 +1325,7 @@ async def studio_list_actions(
 
 
 #: The parts that :func:`studio_describe` serves, in the order it names them.
-DESCRIBE_PARTS = ("manifest", "fields", "blocks", "runtime", "frame")
+DESCRIBE_PARTS = ("manifest", "fields", "blocks", "runtime", "frame", "pieces")
 
 
 def _describe_fields() -> dict[str, Any]:
@@ -1535,11 +1654,76 @@ def _describe_frame() -> dict[str, Any]:
     }
 
 
+#: STU-CE-1: what each block does, in words that a need can match.
+_BLOCK_WHY: dict[str, str] = {
+    "table": "rows of records, with sort and filter",
+    "form": "a form to add or edit one record",
+    "detail": "all fields of one record",
+    "board": "records in columns by status, like a kanban",
+    "chart": "a chart of counts or totals",
+    "stat": "one big number, such as a total",
+    "calendar": "records on a calendar by date",
+    "timeline": "records on a time line",
+    "mindMap": "a map of linked ideas",
+    "processFlow": "steps of a process as a flow",
+    "checklist": "a list of items to tick off",
+    "map": "records on a map by place",
+    "markdown": "free text with headings and lists",
+    "tree": "records in a parent and child tree",
+}
+MAX_PIECE_CANDIDATES = 10
+_PIECES_NO_NEED = ("Give the need in words, such as a table of parts, "
+                   "so that the search has something to match.")
+
+
+async def _describe_pieces(need: str) -> dict[str, Any]:
+    """The candidates for *need*: blocks, layouts and catalog actions, best match first.
+
+    A simple word match, with no model call. Live tool packages are not here:
+    no Studio tool reads them today. A catalog that cannot be read leaves the
+    actions out, and the answer still holds the blocks and the layouts."""
+    words = [w for w in re.findall(r"[a-z0-9]+", need.lower()) if len(w) >= 3]
+    rows: list[tuple[int, int, dict[str, str]]] = []
+
+    def add(kind: str, pid: str, title: str, why: str, *extra: str) -> None:
+        hay = " ".join((pid, title, why, *extra)).lower()
+        score = sum(1 for w in words if w in hay)
+        if score:
+            rows.append((score, len(rows), {"kind": kind, "id": pid, "title": title,
+                                            "why": _clip(why, 120)}))
+
+    for token in BLOCKS:
+        why = _BLOCK_WHY.get(token, "a block of the manifest")
+        add("block", token, token, f"Block that gives {why}.")
+    layout_words = dict(LAYOUT_WORDS)
+    for name in PRESET_REGIONS:
+        add("layout", name, name.replace("_", " "),
+            f"Page layout {name.replace('_', ' ')}.", *layout_words.get(name, ()))
+    try:
+        catalog_rows = await _read_catalog()
+    except _Refused:
+        catalog_rows = []
+    for r in catalog_rows:
+        if r.get("source") == "tool":
+            continue  # a chat tool: an app cannot use it
+        title = str(r.get("title") or r["id"])
+        add("action", str(r["id"]), _clip(title, MAX_ACTION_TITLE_CHARS),
+            f"Action that an app may use: {_clip(title, 60)}.")
+    rows.sort(key=lambda t: (-t[0], t[1]))
+    return {"need": _clip(need, MAX_PIECE_TEXT_CHARS),
+            "candidates": [r for _s, _i, r in rows[:MAX_PIECE_CANDIDATES]]}
+
+
 @annotate(read_only=True, idempotent=True, open_world=False)
-async def studio_describe(part: str = "manifest") -> dict[str, Any]:
-    """Read the live manifest schema (manifest), the field types (fields), the block tokens (blocks), the runtime kinds (runtime) or the page, header, section and rail rules and caps (frame)."""
-    if part == "manifest":
-        body: dict[str, Any] = {"schema": Manifest.model_json_schema()}
+async def studio_describe(part: str = "manifest", need: str = "") -> dict[str, Any]:
+    """Read the live manifest schema (manifest), the field types (fields), the block tokens (blocks), the runtime kinds (runtime), the page, header, section and rail rules and caps (frame), or the ready-made pieces for one need (pieces, with need)."""
+    body: dict[str, Any]
+    if part == "pieces":
+        if not isinstance(need, str) or not need.strip():
+            return _result(False, _sentence(_PIECES_NO_NEED), [])
+        body = {"pieces": await _describe_pieces(need)}
+    elif part == "manifest":
+        body = {"schema": Manifest.model_json_schema()}
     elif part == "fields":
         body = {"fields": _describe_fields()}
     elif part == "blocks":
@@ -3773,13 +3957,84 @@ def _encodes(text: str) -> bool:
 
 
 def _structure_problem(manifest: dict[str, Any],
-                       catalog: dict[str, str] | None = None) -> dict[str, Any] | None:
+                       catalog: dict[str, str] | None = None, *,
+                       stored: Any = None,
+                       held: frozenset[tuple[str, str, str]] | None = None,
+                       ) -> dict[str, Any] | None:
     """The 422 of an A5 route for the checks of A2, or None. The routes run
     ``validate_manifest`` with no catalog on a save, and with the catalog of
-    ``catalog_rows`` on a publish."""
-    errors = validate_manifest(manifest, catalog=catalog) if catalog is not None else (
-        validate_manifest(manifest))
+    ``catalog_rows`` on a publish. *stored* is a stored manifest: A2 takes
+    each held target that it holds at the same field (REL-R4a). *held*, when
+    given, is the held targets of the stored app already read
+    (:func:`_package_held`), and *stored* is not read. The store stays the
+    gate."""
+    if held is None:
+        held = held_targets(stored)
+    errors = validate_manifest(manifest, catalog=catalog, held=held) if catalog is not None else (
+        validate_manifest(manifest, held=held))
     return _route_422(_errors(errors)) if errors else None
+
+
+async def _stored_held(doc: Any) -> frozenset[tuple[str, str, str]]:
+    """REL-R4a repair round 2. The held targets of the stored app of *doc*, for
+    A2 in a chat tool (``_checked`` and ``studio_outline``). So the chat calls
+    an app valid, plans it and publishes it when the app keeps a target that
+    it held before the closed list. Else the chat could never plan it, and it
+    could not repair it either: the store refuses a changed ``to``, and the
+    sync refuses a dropped field.
+
+    The stored app is the package of the member with the manifest id of *doc*:
+    its stored draft, and its live version when the draft alone does not hold
+    each target. Each triple comes from a server read as the member
+    (``held_targets`` of the stored manifest). It never comes from the model
+    or from *doc*. *doc* only names the package and the targets to look for.
+
+    With no target outside the closed list in *doc*, no read runs. A read that
+    fails, or a shape that the tool cannot read, gives no triple, so A2
+    refuses (fail closed). The store runs the same rule at the save and at the
+    publish, so the store stays the final gate. The plan record keys on the
+    hash of the manifest, as before."""
+    asked = held_targets(doc)
+    mid = doc.get("id") if isinstance(doc, dict) else None
+    if not asked or not isinstance(mid, str) or not mid:
+        return frozenset()
+    try:
+        listed = await _pkg_get(PACKAGES_PATH)
+        rows = listed.data.get("packages") if listed.ok and isinstance(listed.data, dict) else None
+        pid = next((_skill_path(p.get("id")) for p in (rows if isinstance(rows, list) else [])
+                    if isinstance(p, dict) and p.get("manifest_id") == mid), None)
+        if pid is None:
+            return frozenset()
+        current = await _pkg_get(f"{PACKAGES_PATH}/{pid}")
+    except Exception as exc:
+        _log_fault("studio.held.read_failed", exc)
+        return frozenset()
+    if not current.ok:
+        return frozenset()
+    return await _package_held(pid, _package_of(current), asked)
+
+
+async def _package_held(pid: str, package: dict[str, Any],
+                        asked: frozenset[tuple[str, str, str]]) -> frozenset[tuple[str, str, str]]:
+    """REL-R4a. The held targets of the package *package* (a server read of
+    ``GET /studio/packages/{id}``): those of its stored draft, and those of
+    its live version when the draft alone does not hold each target of
+    *asked*. The store reads the same two at a save
+    (``packages_store._check_held``). A read of the version that fails gives
+    the draft alone (fail closed)."""
+    found = held_targets(package.get("manifest"))
+    live = package.get("live_version")
+    if not asked or asked <= found or type(live) is not int or live < 1:
+        return found
+    try:
+        # The path starts with a literal, so the chat-parity reader reads the route.
+        reply = await _pkg_get(f"/studio/packages/{pid}/versions/{live}")
+    except Exception as exc:
+        _log_fault("studio.held.read_failed", exc)
+        return found
+    data = reply.data if reply.ok and isinstance(reply.data, dict) else {}
+    version = data.get("version")
+    return found | held_targets(version.get("manifest") if isinstance(version, dict) else None)
 
 
 def _hash_line(digest: str) -> str:
@@ -3912,7 +4167,9 @@ async def _create(doc: dict[str, Any]) -> dict[str, Any]:
 async def _held_create(doc: dict[str, Any]) -> dict[str, Any] | None:
     """The card of a create in a chat that read outside mail. Return None to
     go on and write, or the answer. The checks of the route come first, so no
-    card shows for a create that the route refuses."""
+    card shows for a create that the route refuses. A create makes a new
+    package, which holds no field yet, so no held target applies (REL-R4a).
+    The create route reads none either."""
     problem = _structure_problem(doc)
     if problem:
         return problem
@@ -3982,7 +4239,8 @@ async def _save_draft(pid: str, doc: dict[str, Any], based_on: str) -> dict[str,
     if based_on != digest:
         return _refusal(_PKG_STALE, package_id=pid)
     if await _must_ask():
-        problem = _structure_problem(doc)
+        held = await _package_held(pid, _package_of(current), held_targets(doc))
+        problem = _structure_problem(doc, held=held)
         if problem:
             return problem
         rows = _package_rows(doc, manifest_hash(doc), [("package", f"Package: {pid}")])
@@ -4202,7 +4460,7 @@ async def _held_publish(
     if problem:
         return problem
     classes = _skill_classes(await _read_catalog())  # ``catalog_rows``: no package row
-    problem = _structure_problem(stored, classes)
+    problem = _structure_problem(stored, classes, stored=stored)
     if problem:
         return problem
     live = _package_of(current).get("live_version")
