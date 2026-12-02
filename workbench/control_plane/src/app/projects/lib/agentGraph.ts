@@ -364,10 +364,16 @@ export const GRAPH_W = {
   station: 220,
   trunk: 34,
 } as const;
+/**
+ * AMR-22 (task 4781): a card never grows after the layout, so each height holds
+ * the worst case at compact density too. `card` is a folded person, with three
+ * lines of counts (`CARD_FIT` in `AgentGraphLens.tsx`). In `root` the totals
+ * can wrap. `person` is an open person.
+ */
 export const GRAPH_H = {
-  root: 96,
-  person: 72,
-  card: 130,
+  root: 104,
+  person: 76,
+  card: 150,
   orch: 96,
   /** AMR-20d: an orchestrator with lanes on other machines: one more line, for its team chip and that count. */
   orchSpread: 118,
