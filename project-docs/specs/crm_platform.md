@@ -3,6 +3,7 @@
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
 > **Built 2026-12-02, CRM-U17b-1 (task 1318), not merged:** the shared parts `SaveMark`, `useAction` and `failureWords`, on branch `crm-u17b1-mt-6b2c2bd8` (§20.21). No screen uses them yet. Frontend only.
+> **Built 2026-12-02, CRM-U17b-2a (task 4929), not merged:** Access and Record names use `useAction` and `SaveMark`, on branch `crm-u17b2a-mt-5ff3692a` (§20.21). The two "saved" toasts are gone. Frontend only.
 > **Built 2026-12-02, task 4909, not merged:** Tab reaches each toggle in the Board options panel, and Escape gives the focus back to its button (§21.9). Frontend only.
 > **Built 2026-12-01, CRM-UI-3 (task 3707), not merged:** each saved-view chip shows its record count, and a count that cannot be exact shows no number. Each read of the list or board on screen reads the counts again (§21.3). A related list (the address names a record) shows no chip number, because no chip is that list. Frontend only.
 > **Built 2026-12-01 on branch `crm-ui4-mt-b17cb141`, not merged, task 3708 (CRM-UI-4):** "View all" on a related list opens the CRM list of the same records (§21.3).
@@ -13124,6 +13125,7 @@ U17b sits on rung 3 "Work the deal" of §21.1. It has five slices. Each slice af
    - The page banner shows only when a page fails to load.
    - The toasts "Access saved" and "Record names saved" go, because the SaveMark shows the result.
    - Each CRM settings surface calls `useUndoScope("crm:settings")`. No CRM file calls it today, so a stack from Projects or Email stays alive in `/crm`. Slices 2a to 3 repair that.
+   - **Built, U17b-2a (2026-12-02).** The Access select and the Record names Save button each have a `SaveMark`. The write path is unchanged: `saveAccess` and `saveRecordNames`, with one `put` function that the Undo and the redo also call (`lib/saveUndo.ts`). Undo writes the old value again, so it is safe to run twice. A failed save shows its reason and keeps the typed names. The Access select shows the stored rule again, because that write is not optimistic. Try again repeats the write. `PipelineSettings` calls `useUndoScope("crm:settings")` once for every settings card. The two toasts and their failure toasts are gone. Fence: `crmU17b2a.test.ts`.
 3. **Business rules.** "Remove" deletes a rule at once with no way back (`BusinessRules.tsx:129`). It offers Undo, which writes the rule again.
 
 Left out on purpose. The stage edit Modal and the field dialog stay. The pipeline editor on the board (brainstorm point 3) and the form designer (point 4) replace them later. The two steps of the Field map stay for CRM-U13c.
