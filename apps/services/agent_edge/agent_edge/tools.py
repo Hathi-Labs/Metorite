@@ -12618,6 +12618,11 @@ _LIST_RUNS_INPUT: dict[str, Any] = {
         "mine_only": {"type": "boolean",
                       "description": "True for only the runs of your own session."
                       " With no session, it returns no run."},
+        # SW-122. A member address, in the shape of :data:`_EMAIL_RE`.
+        "waiting_on": {"type": "string", "maxLength": MAX_ADDRESS_CHARS,
+                       "pattern": f"^{_EMAIL_RE.pattern}$",
+                       "description": "The email of a person. Only the runs that"
+                       " wait on that person, by the rule of For me."},
     },
     "additionalProperties": False,
 }
@@ -12637,6 +12642,8 @@ async def _list_agent_runs(ctx: Context, args: dict[str, Any]) -> dict[str, Any]
         query.append(("task_id", str(args["task_id"])))
     if "cursor" in args:
         query.append(("cursor", str(args["cursor"])))
+    if "waiting_on" in args:
+        query.append(("waiting_on", str(args["waiting_on"])))
     mine_only = args.get("mine_only") is True
     if mine_only and ctx.session is None:
         # MCP-G4. No session owns no run, so there is nothing to read.
@@ -12687,6 +12694,12 @@ LIST_AGENT_RUNS = Tool(
         " work and call finish_agent_run with a summary of what you did. Post no"
         " activity before the finish. Filter by status or task. With mine_only"
         " true, it lists only the runs of your own session."
+        " With waiting_on set to the email of a person, it lists the runs that"
+        " wait on that person, from each member, by the rule of For me: the"
+        " open question names the person in for, or the person created the"
+        " task, is an assignee, or is the member of the run. It lists only the runs of the"
+        " tasks that you can see. open_question.for names the person that the"
+        " agent asked. To report a wait, read this list, never a thought line."
         " Send nextCursor back as cursor to read the next page." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_READ,
@@ -12694,7 +12707,7 @@ LIST_AGENT_RUNS = Tool(
     output_schema=_LIST_RUNS_OUTPUT,
     route=MY_RUNS_ROUTE,
     params={"status": "status", "needs_agent": "needs_agent", "task_id": "task_id",
-            "cursor": "cursor"},
+            "cursor": "cursor", "waiting_on": "waiting_on"},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_list_agent_runs,
     routes=(MY_RUNS_ROUTE,),
