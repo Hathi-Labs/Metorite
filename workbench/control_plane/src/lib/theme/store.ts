@@ -26,6 +26,7 @@
 import { create } from "zustand";
 import type { Density, ThemeMode } from "./types";
 import {
+  ACCENT_FILL_PROPERTY,
   ACCENT_INK_PROPERTIES,
   ACCENT_PROPERTIES,
   DENSITY_PROPERTY,
@@ -33,7 +34,7 @@ import {
   themeStorage,
 } from "./storage";
 import { isSafeColor } from "./css";
-import { accentInk } from "./contrast";
+import { accentFill } from "./contrast";
 
 type AppearanceState = {
   /** Member's density override; `null` inherits the org default. */
@@ -109,9 +110,12 @@ function applyToDocument(state: AppearanceState): void {
     if (accent) root.style.setProperty(prop, accent);
     else root.style.removeProperty(prop);
   }
-  // An accent brings its own ink. Without this the theme's primary-foreground
-  // stays painted on a colour it was never paired with — see accentInk().
-  const ink = accent ? accentInk(accent) : "";
+  // An accent brings its own fill and ink. Without this the theme's pair
+  // stays painted on a colour it was never paired with — see accentFill().
+  const pair = accent ? accentFill(accent) : null;
+  if (accent) root.style.setProperty(ACCENT_FILL_PROPERTY, pair?.fill ?? accent);
+  else root.style.removeProperty(ACCENT_FILL_PROPERTY);
+  const ink = pair?.ink ?? "";
   for (const prop of ACCENT_INK_PROPERTIES) {
     if (ink) root.style.setProperty(prop, ink);
     else root.style.removeProperty(prop);

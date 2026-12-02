@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/ai_studio.md`` §14 D13b. Migration: the file that
 adds ``studio_record_files`` (442 at build, 523 at merge), and the file that
-adds ``app_version`` (585 at build, D13c-3). The serve route is
+adds ``app_version`` (595 at merge, D13c-3). The serve route is
 ``routes/studio/files.py``. ``tests/unit/test_studio_record_files_r8.py`` runs
 this SQL on a real Postgres.
 

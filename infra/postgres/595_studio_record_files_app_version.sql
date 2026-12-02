@@ -1,5 +1,5 @@
 -- ============================================================================
--- 585_studio_record_files_app_version.sql — the app version of a file of a
+-- 595_studio_record_files_app_version.sql — the app version of a file of a
 -- Studio record (WS-STU STU-D13c-3, slice 4771b, task 4771).
 --
 -- What: one expand-only column on the file store of 523. No new table.
@@ -35,8 +35,8 @@
 -- Tenant-scoped (R5): no new table. RLS and the policy of 523 and of the
 -- generated phases cover the column, and the column holds no tenant id.
 --
--- The number is taken at build time (R1): 585 was booked in
--- ~/lanes/migration-book.txt on 2026-12-01, when main held up to 582. Check it
+-- The number is taken at build time (R1): 595 was booked in
+-- ~/lanes/migration-book.txt on 2026-12-02, when main held up to 591 (it was 585 at first). Check it
 -- again at merge (scripts/premerge.sh). Pinned by
 -- tests/unit/test_studio_record_files.py and
 -- tests/unit/test_studio_record_files_r8.py, which find this file by CONTENT,

@@ -8,7 +8,7 @@
     {
       "name": "visit",
       "fields": [
-        {"key": "customer", "type": "relation", "to": "crm.account", "required": true},
+        {"key": "customer", "type": "relation", "to": "crm.company", "required": true},
         {"key": "engineer", "type": "person"},
         {"key": "when", "type": "datetime"},
         {"key": "status", "type": "select", "hot": true, "options": ["planned", "on site", "done"]},

@@ -387,6 +387,7 @@ calls this path yet: E3 is the first caller. Fences:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
 import hashlib
@@ -410,7 +411,14 @@ from acb_common.connector_list import connector
 from acb_common.db import current_tenant
 from acb_common.no_person import no_person_present, no_person_scope
 from acb_common.studio_access import Viewer
-from acb_common.studio_fields import NAME_PATTERN, FieldError, FieldSpec, RecordError
+from acb_common.studio_fields import (
+    CORE_CRM_TARGETS,
+    NAME_PATTERN,
+    FieldError,
+    FieldSpec,
+    RecordError,
+    core_kind_of,
+)
 from acb_common.studio_flags import connection_gate_on, live_preview_on
 from acb_common.studio_manifest import OBJECT_OP_CLASSES, RENDER_OP, UsesRef, parse_uses
 from acb_common.studio_rules import (
@@ -438,7 +446,7 @@ from gateway.studio import logic as _logic
 from gateway.studio.logic import apply as logic_apply
 from gateway.studio.preview import emit_record_event, preview_scope
 from gateway.studio.search import _reads_declared, _stop_if_cancelled
-from sqlalchemy.exc import DBAPIError, ProgrammingError
+from sqlalchemy.exc import DBAPIError, ProgrammingError, SQLAlchemyError
 
 __all__ = [
     "AGGREGATE_INPUT_KEYS",
@@ -708,11 +716,24 @@ def connection_text(reason: str | None, provider: str | None = None,
     return CONNECTION_TEXT
 
 
-#: The two refusals that are not a 403 (J3a and I1a): the status and the one
-#: sentence of each code. Neither code is in :data:`REFUSALS`.
+#: F10b-2a (decision 4). A declared action with a ``set`` on a verb that is
+#: not a create or an update. The validator refuses that manifest now, and the
+#: door refuses a stored package that an older validator passed. The refusal
+#: names no ``uses`` reference, so no later step reads a class for it.
+BAD_SET = "bad_set"
+BAD_SET_STATUS = 422
+BAD_SET_TEXT = (
+    "This action sets fields, but only a create or an update can do that, so change "
+    "the action in the manifest.")
+#: F10b-2a. The verbs whose declared ``set`` the door merges into the data.
+SET_VERBS = frozenset({"create", "update"})
+
+#: The refusals that are not a 403 (J3a, I1a and F10b-2a): the status and the
+#: one sentence of each code. No code here is in :data:`REFUSALS`.
 _NOT_A_403: dict[str, tuple[int, str]] = {
     PACKAGE_PAUSED: (PAUSED_STATUS, PAUSED_TEXT),
     NEEDS_CONNECTION: (CONNECTION_STATUS, CONNECTION_TEXT),
+    BAD_SET: (BAD_SET_STATUS, BAD_SET_TEXT),
 }
 
 #: The text of ``approval_required`` for a write of an object while
@@ -801,6 +822,9 @@ BAD_WRITE_INPUT = (
     "Send a JSON object with only data for a create, id and data for an update, "
     "and id for a delete.")
 STORE_REFUSED = "The store refuses this write, so check the id and the data."
+#: F10b-2a (decision 2). A body that sends a key that the action sets itself.
+SET_CONFLICT = "set_conflict"
+SET_CONFLICT_TEXT = "This action sets these fields itself, so remove them from the data: {keys}."
 
 #: D13c. The codes and the sentences of a render.
 RECORD_CHANGED = objects_store.RecordChanged.code
@@ -865,8 +889,15 @@ class _Outcome:
     page: objects_store.RecordPage | None = None
     #: REL-R1. The titles of the records that the relation cells of a get or a list
     #: name: ``{id: title or None}``. None when the object has no relation to an
-    #: object of its own app.
+    #: object of its own app. REL-R4a: with ``STUDIO_CORE_NAMES_ORGS`` on, the ids
+    #: of a relation to a CRM record are keys too.
     names: dict[str, str | None] | None = None
+    #: REL-R4a. True when the door collects the CRM ids of a get or a list: the
+    #: flag holds the org. :func:`_run_executor` sets it before the read.
+    core_names: bool = False
+    #: REL-R4a. The CRM ids of the page whose names wait until the door session
+    #: closes, and the deadline of the names budget.
+    core_pending: _CorePending | None = None
     #: The result of an aggregate (D4b).
     aggregate: objects_store.AggregateResult | None = None
     #: One page of the history of a record (C4a-2).
@@ -942,6 +973,9 @@ class _Outcome:
     replaced: int | None = None
     #: D13c. The answer of a render that wrote: ``{file, record}``.
     rendered: dict[str, Any] | None = None
+    #: F10b-2a. The ``set`` of the declared action, from the manifest of the
+    #: last run of :func:`_check`. None when the action sets nothing.
+    set_values: dict[str, Any] | None = None
 
 
 #: What the door reads an action of: the package of its owner, or the
@@ -971,6 +1005,65 @@ def _declared(manifest: dict[str, Any], action: str) -> dict[str, Any] | None:
         if isinstance(entry, dict) and entry.get("id") == action:
             return entry
     return None
+
+
+def _bad_set(ref: UsesRef, value: Any) -> bool:
+    """True when the declared ``set`` *value* of an object action of *ref*
+    cannot run (F10b-2a, decision 4): a ``set`` that is not an object, or a
+    ``set`` with a key on a verb outside :data:`SET_VERBS`. An empty ``set``
+    sets nothing, so it passes on each verb."""
+    if value is None or value == {}:
+        return False
+    return not isinstance(value, dict) or str(ref.op) not in SET_VERBS
+
+
+def _merge_set(data: Any, values: dict[str, Any] | None) -> tuple[Any, list[str]]:
+    """*data* with the declared *values* merged in, and the keys that both
+    hold (F10b-2a). A conflict gives the keys and *data* as it was. No
+    *data* means the *values* alone. A *data* that is not an object stays as
+    it was, so the check of the body refuses it."""
+    if not values:
+        return data, []
+    if data is None:
+        return dict(values), []
+    if not isinstance(data, dict):
+        return data, []
+    clash = sorted(set(data) & set(values))
+    if clash:
+        return data, clash
+    return {**data, **values}, []
+
+
+def _set_conflict(keys: list[str]) -> _Fail:
+    """The 422 ``set_conflict`` of a body that sends *keys*, which the action
+    sets itself (decision 2). It names each key, and it echoes no value."""
+    names = ", ".join(f"`{k}`" for k in keys)
+    message = SET_CONFLICT_TEXT.format(keys=names)
+    return _Fail("refused", SET_CONFLICT, HTTPException(status_code=422, detail={
+        "code": SET_CONFLICT, "message": message, "rule": None,
+        "fieldErrors": [{"field": k, "message": message} for k in keys]}))
+
+
+def _with_set(op: str, raw: bytes, out: _Outcome) -> bytes | None:
+    """The body *raw* with the declared ``set`` of *out* merged into its
+    ``data`` (F10b-2a, decision 3), or None after it set the refusal of a key
+    conflict on *out*. A body of the wrong keys stays as it was, so the write
+    path refuses it with ``bad_input``. With no ``set``, *raw* is the answer.
+    A body with no ``data`` key merges into empty data, so ``{"id": ...}``
+    alone runs a set-action of an update."""
+    if not out.set_values:
+        return raw
+    parsed = _json_object(raw)
+    filled = raw if parsed is None or "data" in parsed else json.dumps(
+        {**parsed, "data": {}}).encode("utf-8")
+    body = _write_input(op, filled)
+    if body is None:
+        return raw
+    data, clash = _merge_set(body["data"], out.set_values)
+    if clash:
+        out.fail = _set_conflict(clash)
+        return None
+    return json.dumps({**body, "data": data}).encode("utf-8")
 
 
 def _key(ref: UsesRef) -> tuple[str, str | None]:
@@ -1150,29 +1243,69 @@ def _installed_object(package: _App, name: str) -> bool:
 RELATION_NAMES_BUDGET_S = studio_query.TIMEOUT_MS / 1000
 
 
-def _relation_ids(fields: Any, records: Any) -> list[tuple[str, str]] | None:
-    """REL-R1. The cells of *records* that name a record, as ``(target object
-    name, id)`` pairs, for each relation field of *fields* whose ``to`` is a
-    bare name. The order is stable: record by record, then field by field. A
-    pair is there once. None when no field is one. A lines relation holds no
-    value, and a core target (``<app>.<object>``) is not in this slice."""
-    targets = [f for f in fields if f.type == "relation" and f.lines is None
-               and isinstance(f.to, str) and "." not in f.to]
+@dataclasses.dataclass
+class _CorePending:
+    """REL-R4a. The CRM cells of one page, as ``(CRM kind, id)`` pairs in the
+    order of the page, and the deadline of the names budget of the page."""
+
+    cells: list[tuple[str, str]] = dataclasses.field(default_factory=list)
+    deadline: float = 0.0
+
+
+def _relation_ids(fields: Any, records: Any, *, core: bool = False,
+                  objects: Any = ()) -> list[tuple[str, str]] | None:
+    """REL-R1. The cells of *records* that name a record, as ``(target, id)``
+    pairs. The target is the object name of a relation field whose ``to`` is a
+    bare name of the same app. REL-R4a: with *core*, it is also the CRM target
+    (``crm.<kind>``, an alias resolved) of a relation to a CRM record. The order
+    is stable: record by record, then field by field. A pair is there once.
+    None when no field is one. A lines relation holds no value.
+
+    With *core* off (the flag is off), each bare ``to`` gets its pairs, as
+    before REL-R4a. A bare name that is no declared object gets None later,
+    because the door reads no object of that name.
+
+    With *core* on, *objects* (the declared objects of the app) decides a bare
+    name. A bare ``task``, ``project`` or ``person`` that it does not hold is
+    a core target (``studio_fields.core_kind_of``), and REL-R4c names it. So
+    it gets no pair, and its ids are no key of ``names``. A dotted target
+    outside the CRM targets gets no pair with the flag on or off."""
+    targets: list[tuple[Any, str]] = []
+    for f in fields:
+        if f.type != "relation" or f.lines is not None or not isinstance(f.to, str):
+            continue
+        kind = core_kind_of(f.to, objects) if core else None
+        if kind in CORE_CRM_TARGETS:
+            targets.append((f, str(kind)))
+        elif kind is None and "." not in f.to:
+            targets.append((f, str(f.to)))
     if not targets:
         return None
     found: dict[tuple[str, str], None] = {}
     for rec in records:
-        for f in targets:
+        for f, target in targets:
             raw = rec.data.get(f.key)
             for one in (raw if isinstance(raw, list) else [raw]):
                 rid = one.get("id") if isinstance(one, dict) else None
                 if isinstance(rid, str):
-                    found.setdefault((str(f.to), rid), None)
+                    found.setdefault((target, rid), None)
     return list(found)
 
 
+def _declared_objects(package: _App) -> frozenset[str]:
+    """REL-R4a. The object names that the manifest in effect declares: the
+    installed version for a viewer (J2a), and the package manifest for the
+    owner. The spelling rule of a bare core name reads it."""
+    if isinstance(package, _viewer.InstalledApp):
+        return package.object_names
+    objects = package.manifest.get("objects") if isinstance(package.manifest, dict) else None
+    return frozenset(o["name"] for o in objects or ()
+                     if isinstance(o, dict) and isinstance(o.get("name"), str))
+
+
 async def _relation_names(db: Any, package: _App, obj: Any, records: Any,
-                          viewer: Viewer) -> dict[str, str | None] | None:
+                          viewer: Viewer, *,
+                          core: _CorePending | None = None) -> dict[str, str | None] | None:
     """REL-R1. The titles of the records that the relation cells of *records*
     (of *obj*) name, as *viewer* may read them. Each id answers None when the
     viewer may not read the record, when it is not there, or when it is no
@@ -1184,10 +1317,17 @@ async def _relation_names(db: Any, package: _App, obj: Any, records: Any,
     the package manifest for the owner. A target that it does not read runs no
     statement. The first :data:`~objects_store.RELATION_NAMES_CAP` distinct
     ids of the page, in the order of :func:`_relation_ids`, get a read. The
-    rest answer None."""
+    rest answer None.
+
+    REL-R4a: with *core* (the flag holds the org), the ids of a relation to a
+    CRM record count under the same cap, and each answers None here. The kept
+    ones go into *core* with the deadline of the page. The door reads their
+    names after its session closes (:func:`_core_names`), so this function
+    runs no CRM read. For a viewer, ``to`` comes from the installed fields."""
     installed = isinstance(package, _viewer.InstalledApp)
     fields = package.project(obj).fields if installed else obj.fields
-    cells = _relation_ids(fields, records)
+    cells = _relation_ids(fields, records, core=core is not None,
+                          objects=_declared_objects(package))
     if cells is None:
         return None
     names: dict[str, str | None] = dict.fromkeys(rid for _, rid in cells)
@@ -1198,7 +1338,14 @@ async def _relation_names(db: Any, package: _App, obj: Any, records: Any,
             wanted.setdefault(target_name, []).append(rid)
     deadline = time.monotonic() + RELATION_NAMES_BUDGET_S
     manifest = package.manifest  # the manifest in effect, read by ``_check`` too
+    if core is not None:
+        core.deadline = deadline
     for target_name, ids in wanted.items():
+        if target_name in CORE_CRM_TARGETS:
+            if core is not None:  # REL-R4a: read after the door session closes
+                kind = target_name.partition(".")[2]
+                core.cells.extend((kind, rid) for rid in ids)
+            continue
         if not (_installed_object(package, target_name)
                 and _reads_declared(manifest, target_name)):
             continue  # the door refuses a read of the target, so no name either
@@ -1241,6 +1388,84 @@ async def _target_titles(db: Any, package: _App, target_name: str, ids: list[str
         return dict.fromkeys(ids)
 
 
+async def _core_names(user: UserContext, out: _Outcome) -> None:
+    """REL-R4a. Fill ``out.names`` with the CRM titles of the cells that the read
+    of a get or a list left in ``out.core_pending``.
+
+    The door calls it after its session closes, so the door never holds two
+    pool connections. It asks the open reader of the CRM
+    (``retrieval.sources.REGISTRY["crm"].open_refs``), as *user*: the caller, a
+    viewer of an install too, and never the author of the app. That reader
+    checks ``feature:crm``, the kill switch, the access rule and the scope of
+    an outside agent, and it gives no hit for a record that *user* may not
+    open. So each such id keeps None, the same None as a missing id, an id of
+    another org and an id that is no UUID. A sandbox caller runs no read.
+
+    **The chunks.** The CRM reader gives at most :data:`CORE_NAMES_CHUNK` rows
+    of each kind in one call (``records.open_records`` reads one page of each
+    kind). So the door asks in chunks, each with at most that many refs of
+    each kind, one call after the other. Each call opens and closes its own
+    session, so the door holds at most one pool connection at a time.
+
+    The calls share the budget of the page (``RELATION_NAMES_BUDGET_S``). A
+    timeout stops the calls that are left, and their ids keep None. An
+    ``HTTPException`` and a database error keep None for the ids of that one
+    chunk, and the next chunk still runs. The page still answers. A cancel
+    and a ``ProgrammingError`` are not swallowed."""
+    pending, names = out.core_pending, out.names
+    out.core_pending = None
+    if pending is None or names is None or not pending.cells or user.sandbox is not None:
+        return
+    asked: dict[str, list[str]] = {}
+    for kind, rid in pending.cells:
+        try:
+            ref = f"{kind}:{uuid.UUID(rid)}"
+        except (ValueError, TypeError, AttributeError):
+            continue  # no UUID: None, and no statement
+        asked.setdefault(ref, []).append(rid)
+    from gateway.retrieval.sources import REGISTRY
+
+    for chunk in _core_chunks(list(asked)):
+        left = pending.deadline - time.monotonic()
+        if left <= 0:
+            return
+        try:
+            hits = await asyncio.wait_for(REGISTRY["crm"].open_refs(user, chunk), timeout=left)
+        except (TimeoutError, HTTPException, SQLAlchemyError) as exc:
+            _stop_if_cancelled(exc)
+            if isinstance(exc, ProgrammingError):
+                raise  # a fault of the statement itself, never a reason for None
+            _log.warning("studio.invoke.core_names_failed", error=type(exc).__name__,
+                         timeout=isinstance(exc, TimeoutError), refs=len(chunk))
+            if isinstance(exc, TimeoutError):
+                return  # the budget is spent
+            continue
+        for hit in hits:
+            for rid in asked.get(f"{hit.kind}:{hit.id}", ()):
+                if names.get(rid) is None:
+                    names[rid] = hit.title
+
+
+#: REL-R4a. The most refs of one CRM kind in one call of the CRM reader. It is
+#: the page cap of the CRM lists (``routes/crm/core.MAX_PAGE_SIZE``), because
+#: ``records.open_records`` reads one page of each kind.
+#: ``test_studio_core_names.py`` holds the two equal.
+CORE_NAMES_CHUNK = 100
+
+
+def _core_chunks(refs: list[str]) -> list[list[str]]:
+    """REL-R4a. *refs* (``<kind>:<id>``) in chunks with at most
+    :data:`CORE_NAMES_CHUNK` refs of each kind. The order of the refs of one
+    kind stays. A page with fewer refs of each kind gives one chunk."""
+    by_kind: dict[str, list[str]] = {}
+    for ref in refs:
+        by_kind.setdefault(ref.partition(":")[0], []).append(ref)
+    rounds = max((len(v) for v in by_kind.values()), default=0)
+    return [[r for v in by_kind.values()
+             for r in v[i * CORE_NAMES_CHUNK:(i + 1) * CORE_NAMES_CHUNK]]
+            for i in range((rounds + CORE_NAMES_CHUNK - 1) // CORE_NAMES_CHUNK)]
+
+
 async def _run_object_get(db: Any, package: _App, ref: UsesRef,
                           raw: bytes, out: _Outcome, viewer: Viewer, *,
                           names: bool = True) -> None:
@@ -1272,7 +1497,9 @@ async def _run_object_get(db: Any, package: _App, ref: UsesRef,
     else:
         out.record = rec
     if out.record is not None and names:
-        out.names = await _relation_names(db, package, obj, [out.record], viewer)
+        core = _CorePending() if out.core_names else None
+        out.names = await _relation_names(db, package, obj, [out.record], viewer, core=core)
+        out.core_pending = core
 
 
 async def _run_object_list(db: Any, package: _App, ref: UsesRef,
@@ -1317,7 +1544,9 @@ async def _run_object_list(db: Any, package: _App, ref: UsesRef,
     else:
         out.page = page
         if names:
-            out.names = await _relation_names(db, package, obj, page.records, viewer)
+            core = _CorePending() if out.core_names else None
+            out.names = await _relation_names(db, package, obj, page.records, viewer, core=core)
+            out.core_pending = core
 
 
 def _aggregate_input(raw: bytes) -> dict[str, Any]:
@@ -1612,9 +1841,13 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     the installed version for a viewer. A *preview* of an object action stays
     open. The org of the gate is *org*, or the bound tenant for a workflow
     write, which passes no *org* and binds its run's org.
+
+    F10b-2a: the ``set`` of an object action goes to ``out.set_values``, from
+    the manifest of THIS run. A ``set`` on a verb that is not a create or an
+    update refuses with :data:`BAD_SET`, and the answer names no reference.
     """
     out.uses, out.cls, out.refusal, out.unmet = None, None, None, None
-    out.viewer, out.version = False, None
+    out.viewer, out.version, out.set_values = False, None, None
     owned = await packages_store.get_package(db, member, pid)
     if owned is not None and owned.paused_at is not None:
         out.refusal = PACKAGE_PAUSED
@@ -1643,6 +1876,12 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
         return package, ref
     out.uses = str(entry["uses"])
     if ref.source == "object":
+        # F10b-2a: the set of THIS manifest, read at each run of the check.
+        declared_set = entry.get("set")
+        if _bad_set(ref, declared_set):
+            out.refusal = BAD_SET
+            return package, None
+        out.set_values = dict(declared_set) if declared_set else None
         out.cls = OBJECT_OP_CLASSES.get(str(ref.op))
         # D13c: the render reads its switch here, at each run of the check.
         out.refusal = refusal_for(ref, out.cls, direct, delegated, out.viewer, preview,
@@ -2104,8 +2343,13 @@ async def _run_object_write(db: Any, member: str, package: packages_store.Packag
                             ref: UsesRef, raw: bytes, out: _Outcome) -> None:
     """The write and its audit row, in the ONE session *db*. The audit row is
     written for each outcome that leaves the session usable. A failed audit
-    raises, so ``tenant_session`` rolls the write back (B2c-1)."""
-    await _do_object_write(db, member, package, ref, raw, out)
+    raises, so ``tenant_session`` rolls the write back (B2c-1).
+
+    F10b-2a: the declared ``set`` joins the data first. A key conflict writes
+    nothing, and the audit row names ``set_conflict``."""
+    merged = _with_set(str(ref.op), raw, out)
+    if merged is not None:
+        await _do_object_write(db, member, package, ref, merged, out)
     await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
                               detail=_audit_detail(out))
     out.audited = True
@@ -2127,10 +2371,15 @@ async def _run_preview_write(db: Any, member: str, package: packages_store.Packa
     answer shows what the write would give, and no row of the object store
     changes. The audit row comes after the rollback, with the outcome
     ``simulated``. A raw fault rolls the SAVEPOINT back as it leaves, and
-    ``tenant_session`` rolls back the rest."""
+    ``tenant_session`` rolls back the rest.
+
+    F10b-2a: the declared ``set`` joins the data first, as for a direct
+    write. A key conflict runs no write."""
+    merged = _with_set(str(ref.op), raw, out)
     try:
         async with db.begin_nested():
-            await _do_object_write(db, member, package, ref, raw, out)
+            if merged is not None:
+                await _do_object_write(db, member, package, ref, merged, out)
             raise _Undo
     except _Undo:
         pass
@@ -2219,8 +2468,12 @@ async def _run_ask(db: Any, org: str, member: str, package: packages_store.Packa
                    ref: UsesRef, raw: bytes, out: _Outcome) -> None:
     """Open the card of a delegated write, in the session of the second check,
     and run nothing. A body of the wrong keys, or an object that the package
-    does not hold, opens no card. The audit row commits with the request."""
-    body = _write_input(str(ref.op), raw)
+    does not hold, opens no card. The audit row commits with the request.
+    F10b-2a: the declared ``set`` joins the data first, so the lines check,
+    the stored call and its digest all see the ``set`` values. A key conflict
+    opens no card."""
+    merged = _with_set(str(ref.op), raw, out)
+    body = None if merged is None else _write_input(str(ref.op), merged)
     obj = None
     if body is not None:
         try:
@@ -2229,7 +2482,9 @@ async def _run_ask(db: Any, org: str, member: str, package: packages_store.Packa
         except objects_store.ObjectStoreError:
             obj = None
     split = None if body is None or obj is None else _split_lines(str(ref.op), obj, body)
-    if body is None:
+    if merged is None:
+        pass  # _with_set set the refusal of the key conflict.
+    elif body is None:
         out.fail = _refused(BAD_INPUT, BAD_WRITE_INPUT)
     elif obj is None:
         out.object_missing = True
@@ -2260,7 +2515,11 @@ async def _run_spend(db: Any, org: str, member: str, package: packages_store.Pac
     write, then write the audit row. The spend and the write sit in one
     SAVEPOINT. A write that does not run (a refusal, a missing record, a busy
     store) rolls the spend back, so the request stays approved. A failed audit
-    raises, so ``tenant_session`` rolls back the spend and the write."""
+    raises, so ``tenant_session`` rolls back the spend and the write.
+
+    F10b-2a: the stored body holds the declared ``set`` from the ask, so the
+    spend merges nothing again. A later change of the manifest ``set`` does
+    not change the stored call."""
     out.request_id = _uuid_or_none(request_id)
     binding = store.studio_binding(member, REQUEST_APP, package.id)
     stored = await app_requests.read_request(db, org=org, member=member, request_id=request_id)
@@ -2332,6 +2591,9 @@ class WorkflowWritePlan:
     op: str
     uses: str
     digest: str
+    #: F10b-2a. The data that the digest binds: the node data with the
+    #: declared ``set`` merged in. The parked question shows this data.
+    data: Any = None
 
 
 async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: Any,
@@ -2352,11 +2614,17 @@ async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: 
         return None
     if out.refusal is not None or ref is None or (ref.source, ref.op) not in DELEGATED_EXECUTORS:
         return None
+    # F10b-2a: the park merges the declared set as the write merges it, so the
+    # two digests agree. A key in both refuses the park.
+    data, clash = _merge_set(data, out.set_values)
+    if clash:
+        return None
     uses = str(out.uses)
     return WorkflowWritePlan(
         package_name=str(package.name), object=str(ref.object), op=str(ref.op), uses=uses,
         digest=workflow_write_digest(package_id=pid, action=str(action), uses=uses,
-                                     record_id=record_id, data=data))
+                                     record_id=record_id, data=data),
+        data=data)
 
 
 async def _holds_studio(member: str, org: str) -> bool:
@@ -2436,11 +2704,17 @@ async def run_workflow_write(*, organization_id: str, member: str, package_id: s
                 if out.refusal is None and (
                         ref is None or (ref.source, ref.op) not in DELEGATED_EXECUTORS):
                     out.refusal = SOURCE_NOT_OPEN
-                if out.refusal is None and workflow_write_digest(
+                # F10b-2a: merge the declared set of THIS manifest, as the park
+                # merged it, before the digest and the write.
+                if out.refusal is None:
+                    data, clash = _merge_set(data, out.set_values)
+                    if clash:
+                        out.fail = _set_conflict(clash)
+                if out.refusal is None and out.fail is None and workflow_write_digest(
                         package_id=pid, action=action, uses=str(out.uses),
                         record_id=record_id, data=data) != str(expected_digest or ""):
                     out.refusal = WORKFLOW_MISMATCH
-                if out.refusal is None and ref is not None:
+                if out.refusal is None and out.fail is None and ref is not None:
                     await _do_object_write(db, member, package, ref,
                                            _workflow_body(data, record_id), out,
                                            via=(WORKFLOW_RUN_VIA, str(run_id)))
@@ -2931,6 +3205,9 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
         out.too_large = True
         return
     wants = mode in ("direct", "spend", "preview")
+    # REL-R4a: the read of a get or a list collects the CRM ids while the flag
+    # holds the org. Their names are read after the session below closes.
+    out.core_names = _collects_core_names(mode, org)
     # J2a: a read of a viewer takes a reader slot, and so does a door op of a
     # viewer (B2b-2b). A read of the owner takes none.
     reads = mode in ("read", DOOR_OP_MODE) and out.viewer
@@ -2978,11 +3255,27 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
                 return
             else:
                 await _READS[str(ref.op)](db, package, ref, raw, out, _row_viewer(member))
-                return
-        # B2b-2b: only a door op comes here. The session of the second check
-        # is closed, so the door holds no connection while the app runs.
-        if door is not None:
-            await _run_door_op(request, door, raw, out)
+        # B2b-2b: a door op comes here. REL-R4a: a get or a list comes here
+        # too. The session of the second check is closed, so the door holds no
+        # connection while the app runs or while the CRM reads the names.
+        await _after_session(request, user, door, raw, out)
+
+
+def _collects_core_names(mode: str, org: str) -> bool:
+    """REL-R4a. True when a call of *mode* collects the CRM ids of its page:
+    a read, while ``STUDIO_CORE_NAMES_ORGS`` holds the org."""
+    return mode == "read" and flags.core_names_allowed(org)
+
+
+async def _after_session(request: Request, user: UserContext, door: DoorOp | None,
+                         raw: bytes, out: _Outcome) -> None:
+    """What the door runs after the session of the second check closes, so it
+    holds no pool connection meanwhile: the door op of B2b-2b, or the CRM names
+    of a get or a list (REL-R4a, :func:`_core_names`)."""
+    if door is not None:
+        await _run_door_op(request, door, raw, out)
+    elif out.core_pending is not None:
+        await _core_names(user, out)
 
 
 # ── The render of a record (D13c) ─────────────────────────────────────────

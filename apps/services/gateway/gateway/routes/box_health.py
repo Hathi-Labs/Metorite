@@ -781,11 +781,35 @@ async def list_agent_machines(
     }
 
 
+def idle_would(machines: list[dict[str, Any]]) -> tuple[int, int]:
+    """IDLE-6d (``agent_coordination.md`` §3.12.21 decision 1). The idle work
+    of *machines*, the rows of :func:`list_agent_machines`: the sum ``M`` of
+    ``would`` over each key of ``agent_oauth.BOX_IDLE_KEYS``, and the count of
+    the machines that hold some of it. A row that reads ``offline`` does not
+    count, and ``did`` never counts. A leaf that is not a count reads 0. The
+    read decides which rows the caller sees, so this adds no rule of its own."""
+    total = held = 0
+    for machine in machines:
+        if machine.get("offline"):
+            continue
+        counts = machine.get("idle_counts") or {}
+        row = 0
+        for key in agent_oauth.BOX_IDLE_KEYS:
+            leaf = counts.get(key)
+            would = leaf.get("would") if isinstance(leaf, dict) else None
+            if isinstance(would, int) and not isinstance(would, bool) and would > 0:
+                row += would
+        total += row
+        held += 1 if row else 0
+    return total, held
+
+
 __all__ = [
     "LIMIT_ACTOR",
     "BoxHealthIn",
     "BoxLimitIn",
     "IdleCount",
+    "idle_would",
     "list_agent_machines",
     "machines_router",
     "report_box_health",

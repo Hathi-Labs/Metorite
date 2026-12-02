@@ -1,0 +1,1634 @@
+"""R8: the Salesforce mirror against a real Postgres (WS-MIR MIR-1b, SB1 to SB9,
+and MIR-12a, MS1, MS2 and the status count of MS4).
+
+Spec: ``project-docs/specs/crm_connectors.md`` §4.5 to §4.8, §7.2 and §7.3.
+
+Every test runs the real runner, the real store SQL and the real routes, as
+the NON-privileged role of the phase-4 rehearsal (no superuser, no
+BYPASSRLS), under FORCE ROW LEVEL SECURITY. The Salesforce org is the double
+of MIR-1a (``test_crm_source_salesforce.Org``). Every request passes the REAL
+``outbound_guard.request_https`` over an ``httpx.MockTransport``. Only the DNS
+lookup is replaced. No test reaches a network or holds a live credential.
+
+| Row | Tests |
+|---|---|
+| SB1 | ``test_a_full_run_writes_each_object_and_its_fields_with_counts`` |
+| SB2 | ``test_a_second_run_writes_nothing_new``, ``test_a_stopped_run_resumes_with_no_gap_and_no_repeat``, ``test_a_cursor_of_another_keyset_reads_the_object_again`` |
+| SB3 | ``test_org_b_reads_starts_and_deletes_nothing_of_org_a`` |
+| SB4 | ``test_a_second_start_answers_409``, ``test_a_stale_heartbeat_is_taken_over_and_the_old_run_writes_nothing``, ``test_a_third_run_in_one_process_answers_429`` |
+| SB5 | ``test_the_budget_stops_the_run_before_the_call_that_passes_it``, ``test_a_spent_budget_sends_no_request`` |
+| SB6 | ``test_either_flag_off_is_404_on_each_route``, ``test_a_member_with_no_manage_is_refused`` |
+| SB7 | ``test_each_crm_path_answers_as_it_did_without_salesforce_rows`` (one run for each item of the closed list), ``test_a_shared_module_name_is_skipped_and_its_rows_stay_apart``, ``test_a_zoho_module_named_after_the_copy_shows_no_salesforce_row``, ``test_a_salesforce_record_is_404_under_a_zoho_module_of_its_name``, ``test_the_cutover_field_step_keeps_each_salesforce_field``, ``test_a_patch_of_a_zoho_record_takes_no_salesforce_field``, ``test_the_fill_step_of_a_zoho_module_named_after_the_copy_counts_no_salesforce_row``, ``test_the_near_names_of_a_zoho_module_named_after_the_copy_hold_no_salesforce_name`` |
+| SB8 | ``test_the_delete_removes_only_the_salesforce_rows_of_the_org``, ``test_the_delete_answers_409_while_a_run_is_active`` |
+| SB9 | ``test_the_start_over_deletes_the_copy_and_answers_409_during_a_run``, ``test_a_run_that_starts_during_the_start_over_gets_409``, ``test_the_setup_check_counts_no_salesforce_row``, ``test_a_setup_change_keeps_each_salesforce_row_and_cursor_also_during_a_run``, ``test_the_cutover_list_reads_zoho_modules_only`` |
+
+§4.1 adds ``test_a_plain_host_that_differs_from_the_sealed_one_sends_nothing``.
+
+| MIR-12a | Tests |
+|---|---|
+| MS1 | ``test_each_run_writes_the_sealed_host_as_source_host`` |
+| MS2 | ``test_a_run_against_another_host_stops_and_writes_nothing``, ``test_the_start_over_clears_the_source_and_a_new_run_starts``, ``test_a_copy_with_no_source_host_counts_as_changed``, ``test_a_refresh_to_another_host_during_a_run_writes_nothing_more``, ``test_a_host_change_at_a_describe_writes_no_cursor_and_sends_no_more`` |
+| MS4 | ``test_the_status_counts_each_secret_field`` |
+| Review C | ``test_the_second_layer_stops_the_run_without_the_guarded_refresh`` |
+| Review D | ``test_the_retired_keys_of_a_view_leave_out_salesforce_fields``, ``test_the_field_probe_of_other_modules_leaves_out_salesforce_fields``, ``test_the_stage_options_leave_out_salesforce_fields`` |
+
+Each security row fails without its code. The mutation that breaks it:
+
+- SB3: drop ``organization_id`` from ``_COUNTS_SQL`` and run with the RLS off,
+  or bind the run to the org of the request.
+- SB4: let :func:`salesforce_mirror._owned` skip the ``run_id`` check.
+- SB5: pass a fixed budget into the adapter.
+- SB6: drop ``require_salesforce_mirror`` from the router.
+- SB7 to SB9: drop the ``salesforce`` filter of any of the seven paths, or of
+  ``modules._HELD_SQL`` and ``_COUNTS_SQL``.
+- §4.1: drop the plain-against-sealed check of ``_source_for``.
+- MS1: drop ``source_host`` from ``_Run.summary`` or from the cursor state of
+  ``_read_object`` or ``_skip``.
+- MS2: let ``_source_changed`` return False, or drop the ``copy`` case, or
+  pass the bare ``refresh`` to the adapter in place of ``_same_host``.
+- MS4: drop ``secret_fields`` from the cursor state of ``_read_object``.
+"""
+
+# ruff: noqa: F811 - the fixtures come in by import and are used as arguments
+from __future__ import annotations
+
+import asyncio
+import csv
+import io
+import json
+import uuid
+import zipfile
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+import pytest
+
+pytest.importorskip("sqlalchemy")
+pytest.importorskip("gateway.routes.integrations_salesforce_mirror", reason="gateway not installed")
+
+from sqlalchemy import text
+
+from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.test_crm_reset_r8 import ALL as CRM_TABLES
+from tests.unit.test_crm_source_salesforce import (
+    HOST,
+    ORIGIN,
+    PUBLIC_IP,
+    T1,
+    T2,
+    T3,
+    Org,
+    fdef,
+    gentry,
+    std_fields,
+)
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+
+pytestmark = _DB_GATE
+
+ADMIN = "admin@sf-mirror-r8.test"
+TOKEN = "00DSFR8000000001!AQ4AQSentinelMirrorToken7731zz"
+SECRET = "SentinelMirrorClientSecret7731zz"
+USER_A = "005A00000000001AAA"
+USER_OUT = "005A00000000002AAA"
+T4 = "2026-01-01T13:00:00.000+0000"
+T5 = "2026-01-01T14:00:00.000+0000"
+
+REAL_CLIENT = httpx.AsyncClient
+
+#: What the tests clean after each run: every CRM table and the connections.
+_TABLES = (*CRM_TABLES, "integration_connections")
+
+
+# ── The org double and the switches ─────────────────────────────────────────
+
+
+def _account_rows(n: int, *, owner: str = USER_A, times: list[str] | None = None) -> list[dict[str, Any]]:
+    stamps = times or [T1, T2, T3, T4, T5][:n]
+    return [{"Id": f"001A{i:014d}", "Name": f"Account {i}", "SystemModstamp": stamps[i],
+             "CreatedDate": T1, "LastModifiedDate": stamps[i], "OwnerId": owner,
+             "IsDeleted": False} for i in range(n)]
+
+
+def _seed_double(o: Org, *, accounts: int = 3) -> None:
+    """Account, Contact and User, a denied object and an object the org
+    refuses."""
+    o.add("Account", [*std_fields(), fdef("Name", nameField=True), fdef("CreatedDate", "datetime"),
+                      fdef("LastModifiedDate", "datetime"), fdef("OwnerId", "reference"),
+                      fdef("Industry", "picklist", picklistValues=[
+                          {"value": "Tech", "label": "Technology", "active": True}])],
+          _account_rows(accounts))
+    o.objects["Account"].fields = [f for f in o.objects["Account"].fields
+                                   if not (f["name"] == "Name" and "nameField" not in f)]
+    o.add("Contact", [*std_fields(), fdef("Email", "email")],
+          [{"Id": f"003A{i:014d}", "Name": f"Contact {i}", "SystemModstamp": t,
+            "Email": f"c{i}@example.test", "IsDeleted": False} for i, t in enumerate([T1, T2])])
+    o.add("User", [fdef("Id", "id"), fdef("Username"), fdef("Name"), fdef("Email", "email"),
+                   fdef("IsActive", "boolean"), fdef("UserType"),
+                   fdef("LastModifiedDate", "datetime"), fdef("SystemModstamp", "datetime")],
+          [{"Id": USER_A, "Username": "u1", "Name": "Owner", "Email": "", "IsActive": True,
+            "UserType": "Standard", "LastModifiedDate": T1, "SystemModstamp": T1},
+           {"Id": USER_OUT, "Username": "u2", "Name": "Out", "Email": "out@else.test",
+            "IsActive": True, "UserType": "Standard", "LastModifiedDate": T1,
+            "SystemModstamp": T1}])
+    o.extra_global = [gentry("LoginHistory"), gentry("Hidden__c")]
+
+
+@pytest.fixture
+def sf(promoted, monkeypatch):
+    """The switches on, a key for the blob, the org double, cleaned after."""
+    import acb_audit
+    import acb_llm.key_store as key_store
+    from acb_common import get_settings
+    from gateway import outbound_guard
+    from gateway.crm_sync import salesforce_mirror
+
+    from tests.unit._crm_fakes import crm_switch_on
+
+    crm_switch_on(monkeypatch, "*")
+    settings = get_settings()
+    for name, value in {
+        "api_connections_orgs": "*",
+        "salesforce_mirror_orgs": "*",
+        "acb_master_key": "sf-mirror-r8-master-key-for-the-blob",
+        "crm_module_find_orgs": "*",
+        "crm_catalogue_orgs": "*",
+    }.items():
+        monkeypatch.setattr(settings, name, value, raising=False)
+    monkeypatch.setattr(key_store, "_store", None)
+
+    o = Org()
+    _seed_double(o)
+
+    def _resolve(host: str, port: int) -> list[str]:
+        o.lookups.append(host)
+        return [PUBLIC_IP]
+
+    def _client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        # Only the guard's client goes to the double. A test's own ASGI client
+        # keeps its transport.
+        if "transport" not in kwargs:
+            kwargs["transport"] = httpx.MockTransport(o.handle)
+        return REAL_CLIENT(*args, **kwargs)
+
+    monkeypatch.setattr(outbound_guard, "_resolve", _resolve)
+    monkeypatch.setattr(outbound_guard, "_is_local_address", lambda _a: False)
+    monkeypatch.setattr(httpx, "AsyncClient", _client)
+    audits: list[Any] = []
+    monkeypatch.setattr(acb_audit, "record", audits.append)
+    salesforce_mirror._runs.clear()
+    promoted.sf = o
+    promoted.audits = audits
+    yield promoted
+    salesforce_mirror._runs.clear()
+    with promoted.admin_engine.begin() as c:
+        for org in (promoted.org_a, promoted.org_b):
+            for table in _TABLES:
+                c.execute(text(f"DELETE FROM {table} WHERE organization_id = CAST(:o AS uuid)"),
+                          {"o": org})
+
+
+# ── Helpers ─────────────────────────────────────────────────────────────────
+
+
+def _dsn(p: Any) -> str:
+    return p.app_url.render_as_string(hide_password=False)
+
+
+def _assert_non_priv(app_eng: Any) -> None:
+    with app_eng.connect() as c:
+        role = c.execute(text(
+            "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")).first()
+    assert role is not None and not role[0] and not role[1], (
+        "this suite connects as a SUPERUSER/BYPASSRLS role, so RLS is bypassed")
+
+
+def _user(org: str, *perms: str, email: str = ADMIN) -> Any:
+    from acb_auth import UserContext, UserRole, build_access
+
+    return UserContext(email=email, role=UserRole.EMPLOYEE, access=build_access(list(perms)),
+                       organization_id=org)
+
+
+def _admin(org: str) -> Any:
+    return _user(org, "feature:crm", "admin:access:manage", "feature:integrations",
+                 "integrations:manage")
+
+
+_APP: Any = None
+
+
+def _app() -> Any:
+    global _APP
+    if _APP is None:
+        from fastapi import FastAPI
+        from gateway.routes import crm as crm_package
+        from gateway.routes import integrations_salesforce_mirror as sf_routes
+
+        app = FastAPI()
+        app.include_router(crm_package.router)
+        app.include_router(sf_routes.router)
+        _APP = app
+    return _APP
+
+
+async def _call(p: Any, user: Any, method: str, path: str, body: Any = None) -> httpx.Response:
+    """One request through the real routers, as *user*, then each run that it
+    started, inside the same engine scope. The tenant comes from the user."""
+    from acb_auth import get_current_user
+    from acb_common.db import bind_tenant, clear_tenant, release_tenant
+    from gateway.crm_sync import salesforce_mirror
+
+    async def _caller() -> Any:
+        bind_tenant(user.organization_id)
+        return user
+
+    app = _app()
+    app.dependency_overrides[get_current_user] = _caller
+    scope = clear_tenant()
+    try:
+        async with tenant_engine_scope(_dsn(p)):
+            async with REAL_CLIENT(transport=httpx.ASGITransport(app=app),
+                                   base_url="http://gateway.test") as client:
+                res = await client.request(method, path, json=body)
+            tasks = [t for t in salesforce_mirror._runs.values() if t is not None]
+            if tasks:
+                await asyncio.gather(*tasks)
+            return res
+    finally:
+        release_tenant(scope)
+
+
+async def _connect(p: Any, org: str, *, plain_domain: str | None = None,
+                   origin: str = ORIGIN) -> None:
+    """An API-11 row of *org*, sealed as the connect route seals it. A second
+    call is a reconnect, to *origin*."""
+    from acb_common.db import tenant_session
+    from gateway.connections import store
+    from gateway.connections.api import connect
+    from gateway.connections.api.salesforce import SALESFORCE
+    from gateway.crm_sources.base import SourceCredential
+
+    meta = connect.client_meta(SALESFORCE, origin, "3MVG9mirrorclient")
+    credential = SourceCredential(
+        access_token=TOKEN, refresh_token="", provider_meta=meta, client_secret=SECRET,
+        expires_at=datetime.now(UTC) + timedelta(days=1))
+    async with tenant_engine_scope(_dsn(p)), tenant_session(org) as db:
+        await store.save_credential(db, org, "api:salesforce", "integrations", credential,
+                                    connected_by=ADMIN, scopes=())
+    if plain_domain is not None:
+        with p.admin_engine.begin() as c:
+            c.execute(text(
+                "UPDATE integration_connections SET provider_meta = provider_meta || "
+                "jsonb_build_object('api_domain', CAST(:d AS text)) "
+                "WHERE organization_id = CAST(:o AS uuid) AND provider = 'api:salesforce'"),
+                {"o": org, "d": plain_domain})
+
+
+async def _run(p: Any, org: str) -> str:
+    """One run of the mirror of *org*, to its end. Returns its status."""
+    from gateway.crm_sync import salesforce_mirror
+
+    async with tenant_engine_scope(_dsn(p)):
+        run_id = await salesforce_mirror.start(org)
+        task = salesforce_mirror._runs[run_id]
+        assert task is not None
+        return await task
+
+
+def _q(p: Any, sql: str, **params: Any) -> list[Any]:
+    with p.admin_engine.connect() as c:
+        return c.execute(text(sql), params).all()
+
+
+def _sf_counts(p: Any, org: str) -> dict[str, int]:
+    return {r.module: int(r.n) for r in _q(
+        p, "SELECT module, count(*) AS n FROM crm_module_records WHERE organization_id = "
+           "CAST(:o AS uuid) AND ext_source = 'salesforce' GROUP BY module", o=org)}
+
+
+def _cursor(p: Any, org: str, key: str) -> dict[str, Any] | None:
+    rows = _q(p, "SELECT cursor_state FROM crm_sync_cursors WHERE organization_id = "
+                 "CAST(:o AS uuid) AND module = :k", o=org, k=key)
+    if not rows:
+        return None
+    state = rows[0].cursor_state
+    return json.loads(state) if isinstance(state, str) else dict(state or {})
+
+
+def _set_cursor(p: Any, org: str, key: str, state: dict[str, Any]) -> None:
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO crm_sync_cursors (organization_id, module, last_run_at, last_status, "
+            "cursor_state) VALUES (CAST(:o AS uuid), :k, now(), 'ok', CAST(:s AS jsonb)) "
+            "ON CONFLICT (organization_id, module) DO UPDATE SET cursor_state = "
+            "EXCLUDED.cursor_state"), {"o": org, "k": key, "s": json.dumps(state)})
+
+
+def _hold_lock(p: Any, org: str, *, minutes_ago: float = 0.0) -> str:
+    """A live run of *org* (or a stale one), written as the claim writes it."""
+    run_id = str(uuid.uuid4())
+    beat = datetime.now(UTC) - timedelta(minutes=minutes_ago)
+    _set_cursor(p, org, "salesforce:lock", {"run_id": run_id, "heartbeat": beat.isoformat()})
+    return run_id
+
+
+def _queries_of(o: Org, sobject: str) -> list[str]:
+    return [q for q in o.queries() if f" FROM {sobject}" in q and "COUNT()" not in q]
+
+
+# ── SB1 ─────────────────────────────────────────────────────────────────────
+
+
+async def test_a_full_run_writes_each_object_and_its_fields_with_counts(sf, app_engine) -> None:
+    _assert_non_priv(app_engine)
+    # The Salesforce user USER_A has the email of a member of org A.
+    sf.sf.objects["User"].rows[0]["Email"] = sf.owner_email.upper()
+    await _connect(sf, sf.org_a)
+    res = await _call(sf, _admin(sf.org_a), "POST", "/integrations/api/salesforce/mirror/sync")
+    assert res.status_code == 202, res.text
+
+    assert _sf_counts(sf, sf.org_a) == {"SF_Account": 3, "SF_Contact": 2, "SF_User": 2}
+    rows = _q(sf, "SELECT ext_id, name, owner_email, ext_url, ext_modified_at, fields "
+                  "FROM crm_module_records WHERE organization_id = CAST(:o AS uuid) "
+                  "AND module = 'SF_Account' ORDER BY ext_id", o=sf.org_a)
+    assert [r.name for r in rows] == ["Account 0", "Account 1", "Account 2"]
+    assert {r.owner_email for r in rows} == {sf.owner_email}
+    assert rows[0].ext_url == f"{ORIGIN}/{rows[0].ext_id}"
+    assert rows[0].fields["Industry"] is None and "attributes" not in rows[0].fields
+    defs = _q(sf, "SELECT key, type, source, options FROM crm_field_defs WHERE organization_id "
+                  "= CAST(:o AS uuid) AND entity = 'module:SF_Account' ORDER BY key", o=sf.org_a)
+    assert {d.source for d in defs} == {"salesforce"}
+    assert {d.key for d in defs} >= {"Id", "Name", "Industry", "OwnerId", "SystemModstamp"}
+    industry = next(d for d in defs if d.key == "Industry")
+    assert industry.type == "picklist" and industry.options == [{"label": "Technology", "value": "Tech"}]
+    # No row of crm_sync_runs: the Zoho cutover reads the newest row there.
+    assert _q(sf, "SELECT 1 FROM crm_sync_runs WHERE organization_id = CAST(:o AS uuid)",
+              o=sf.org_a) == []
+
+    state = await _call(sf, _admin(sf.org_a), "GET", "/integrations/api/salesforce/mirror")
+    assert state.status_code == 200, state.text
+    body = state.json()
+    assert body["active"] is False
+    assert body["run"]["status"] == "ok" and body["run"]["code"] is None
+    read = [o for o in body["objects"] if not o["skipped"]]
+    assert {o["name"]: o["count"] for o in read} == {"Account": 3, "Contact": 2, "User": 2}
+    assert all(o["done"] for o in read)
+    assert {o["name"]: o["skipped"] for o in body["objects"] if o["skipped"]} == {
+        "Hidden__c": "NOT_FOUND"}
+    skipped = {s["name"]: s["code"] for s in body["skipped"]}
+    assert skipped == {"LoginHistory": "denied", "Hidden__c": "NOT_FOUND"}
+    assert body["budget"]["spent_24h"] == body["run"]["calls"] > 0
+    # The state names no record value and no token.
+    for sentinel in ("Account 0", TOKEN, SECRET, "c0@example.test"):
+        assert sentinel not in state.text
+    assert [a.action for a in sf.audits] == ["integration.salesforce_mirror.sync"]
+
+
+async def test_a_plain_host_that_differs_from_the_sealed_one_sends_nothing(sf, app_engine) -> None:
+    """§4.1 (E2): the run refuses a row whose plain host is not the sealed one."""
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a, plain_domain="https://other.my.salesforce.com")
+    assert await _run(sf, sf.org_a) == "failed"
+    assert sf.sf.requests == [] and sf.sf.lookups == []
+    assert _cursor(sf, sf.org_a, "salesforce:run")["code"] == "untrusted_host"
+    assert _sf_counts(sf, sf.org_a) == {}
+
+
+# ── MS1, MS2 and MS4 (MIR-12a): the copy names its source ───────────────────
+
+#: Another My Domain host, of another Salesforce org.
+OTHER_HOST = "beta-dev-ed.develop.my.salesforce.com"
+OTHER_ORIGIN = f"https://{OTHER_HOST}"
+
+
+def _object_cursors(p: Any, org: str) -> dict[str, dict[str, Any]]:
+    rows = _q(p, "SELECT module, cursor_state FROM crm_sync_cursors WHERE organization_id = "
+                 "CAST(:o AS uuid) AND module LIKE 'salesforce:obj:%' ORDER BY module", o=org)
+    return {r.module: (json.loads(r.cursor_state) if isinstance(r.cursor_state, str)
+                       else dict(r.cursor_state or {})) for r in rows}
+
+
+def _copy_snapshot(p: Any, org: str) -> Any:
+    """Every record, field and object cursor of the copy, with its stamps."""
+    records = _q(p, "SELECT module, ext_id, updated_at, fields FROM crm_module_records WHERE "
+                    "organization_id = CAST(:o AS uuid) ORDER BY module, ext_id", o=org)
+    fields = _q(p, "SELECT entity, key, updated_at FROM crm_field_defs WHERE organization_id = "
+                   "CAST(:o AS uuid) ORDER BY entity, key", o=org)
+    cursors = _q(p, "SELECT module, cursor_state, last_run_at FROM crm_sync_cursors WHERE "
+                    "organization_id = CAST(:o AS uuid) AND module LIKE 'salesforce:obj:%' "
+                    "ORDER BY module", o=org)
+    return [tuple(r) for r in records], [tuple(r) for r in fields], [
+        (r.module, json.dumps(r.cursor_state, sort_keys=True, default=str), r.last_run_at)
+        for r in cursors]
+
+
+def _answer_on_the_other_host(o: Org) -> None:
+    """The double answers on :data:`OTHER_HOST` too, as the other org."""
+    real = o.handle
+
+    def _handle(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("host") == OTHER_HOST:
+            request.headers["host"] = HOST
+        return real(request)
+
+    o.handle = _handle  # type: ignore[method-assign]
+
+
+async def test_each_run_writes_the_sealed_host_as_source_host(sf, app_engine) -> None:
+    """MS1: the run summary and each object cursor, read or skipped, name the
+    sealed host. A request body names no host: the route takes none."""
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    res = await _call(sf, _admin(sf.org_a), "POST", "/integrations/api/salesforce/mirror/sync",
+                      {"source_host": OTHER_ORIGIN, "api_domain": OTHER_ORIGIN})
+    assert res.status_code == 202, res.text
+    assert _cursor(sf, sf.org_a, "salesforce:run")["source_host"] == ORIGIN
+    cursors = _object_cursors(sf, sf.org_a)
+    # Account, Contact and User are read. Hidden__c is skipped with a cursor.
+    assert set(cursors) == {"salesforce:obj:Account", "salesforce:obj:Contact",
+                            "salesforce:obj:User", "salesforce:obj:Hidden__c"}
+    assert {k: c["source_host"] for k, c in cursors.items()} == dict.fromkeys(cursors, ORIGIN)
+    # The state shows no host.
+    state = await _call(sf, _admin(sf.org_a), "GET", "/integrations/api/salesforce/mirror")
+    assert HOST not in state.text and state.json()["run"]["next_step"] is None
+
+
+async def test_the_status_counts_each_secret_field(sf, app_engine) -> None:
+    """MS4: a field with a secret name is not in the copy, and the state
+    counts it for its object."""
+    _assert_non_priv(app_engine)
+    sf.sf.objects["Account"].fields += [fdef("Api_Key__c"), fdef("Client_Secret__c")]
+    for row in sf.sf.objects["Account"].rows:
+        row["Api_Key__c"] = "SentinelApiKeyValue7731"
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    assert _q(sf, "SELECT count(*) AS n FROM crm_module_records WHERE organization_id = "
+                  "CAST(:o AS uuid) AND fields::text LIKE '%Sentinel%'", o=sf.org_a)[0].n == 0
+    assert _q(sf, "SELECT count(*) AS n FROM crm_field_defs WHERE organization_id = "
+                  "CAST(:o AS uuid) AND key IN ('Api_Key__c', 'Client_Secret__c')",
+              o=sf.org_a)[0].n == 0
+    state = (await _call(sf, _admin(sf.org_a), "GET", "/integrations/api/salesforce/mirror")).json()
+    counted = {o["name"]: o["secret_fields"] for o in state["objects"]}
+    assert counted["Account"] == 2 and counted["Contact"] == 0
+    # The status names each field that it left out (review round 2).
+    named = {o["name"]: o["secret_field_names"] for o in state["objects"]}
+    assert named["Account"] == ["Api_Key__c", "Client_Secret__c"] and named["Contact"] == []
+
+
+async def test_a_run_against_another_host_stops_and_writes_nothing(sf, app_engine) -> None:
+    """MS2: a reconnect to another Salesforce org stops the next run with
+    ``source_changed``. It writes no record, no field and no object cursor,
+    and it sends no read. The state names the code and the next step. The
+    stop holds until the delete of the copy, and then a new run starts."""
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    before = _copy_snapshot(sf, sf.org_a)
+    await _connect(sf, sf.org_a, origin=OTHER_ORIGIN)
+    _answer_on_the_other_host(sf.sf)
+    sf.sf.requests.clear()
+
+    for _ in range(2):  # the stop holds
+        assert await _run(sf, sf.org_a) == "stopped"
+        last = _cursor(sf, sf.org_a, "salesforce:run")
+        assert last["code"] == "source_changed" and last["source_host"] == ORIGIN
+        assert last["written"] == 0 and last["calls"] == 0
+        assert sf.sf.requests == [], "no read of the other org"
+        assert _copy_snapshot(sf, sf.org_a) == before
+        assert _cursor(sf, sf.org_a, "salesforce:lock")["run_id"] is None
+
+    state = await _call(sf, _admin(sf.org_a), "GET", "/integrations/api/salesforce/mirror")
+    run = state.json()["run"]
+    assert run["status"] == "stopped" and run["code"] == "source_changed"
+    assert "Delete the copy, then sync again" in run["next_step"]
+    assert HOST not in state.text and OTHER_HOST not in state.text
+
+    deleted = await _call(sf, _admin(sf.org_a), "DELETE", "/integrations/api/salesforce/mirror")
+    assert deleted.status_code == 200, deleted.text
+    assert await _run(sf, sf.org_a) == "ok"
+    assert _cursor(sf, sf.org_a, "salesforce:run")["source_host"] == OTHER_ORIGIN
+    assert {c["source_host"] for c in _object_cursors(sf, sf.org_a).values()} == {OTHER_ORIGIN}
+    assert _sf_counts(sf, sf.org_a)["SF_Account"] == 3
+    assert set(sf.sf.lookups) == {HOST, OTHER_HOST}
+
+
+async def test_the_start_over_clears_the_source_and_a_new_run_starts(sf, app_engine) -> None:
+    """MS2: the CRM start over clears the stored source too."""
+    _assert_non_priv(app_engine)
+    _seed_zoho(sf, sf.org_a, mode="mirror")
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    await _connect(sf, sf.org_a, origin=OTHER_ORIGIN)
+    _answer_on_the_other_host(sf.sf)
+    assert await _run(sf, sf.org_a) == "stopped"
+    assert _cursor(sf, sf.org_a, "salesforce:run")["code"] == "source_changed"
+
+    done = await _call(sf, _admin(sf.org_a), "POST", "/crm/reset",
+                       {"confirm": "DELETE", "then": "none"})
+    assert done.status_code == 200, done.text
+    assert _cursor(sf, sf.org_a, "salesforce:run") is None
+    assert await _run(sf, sf.org_a) == "ok"
+    assert _cursor(sf, sf.org_a, "salesforce:run")["source_host"] == OTHER_ORIGIN
+
+
+@pytest.mark.parametrize("shape", ["cursors_with_no_host", "records_with_no_cursor"])
+async def test_a_copy_with_no_source_host_counts_as_changed(sf, app_engine, shape) -> None:
+    """MS2: a copy of MIR-1b names no host, so a run cannot prove that the
+    connection reads the same org. It stops, and writes nothing."""
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    with sf.admin_engine.begin() as c:
+        if shape == "cursors_with_no_host":
+            c.execute(text(
+                "UPDATE crm_sync_cursors SET cursor_state = cursor_state - 'source_host' "
+                "WHERE organization_id = CAST(:o AS uuid) AND module LIKE 'salesforce:%'"),
+                {"o": sf.org_a})
+        else:
+            c.execute(text(
+                "DELETE FROM crm_sync_cursors WHERE organization_id = CAST(:o AS uuid) "
+                "AND module LIKE 'salesforce:%' AND module <> 'salesforce:budget'"),
+                {"o": sf.org_a})
+    before = _copy_snapshot(sf, sf.org_a)
+    sf.sf.requests.clear()
+    assert await _run(sf, sf.org_a) == "stopped"
+    assert _cursor(sf, sf.org_a, "salesforce:run")["code"] == "source_changed"
+    assert sf.sf.requests == []
+    assert _copy_snapshot(sf, sf.org_a) == before
+
+
+async def test_a_refresh_to_another_host_during_a_run_writes_nothing_more(
+        sf, app_engine, monkeypatch) -> None:
+    """MS2: a refresh during a run that brings the host of another org stops
+    the run before the next write. The page of the other org is not written."""
+    from gateway.crm_sources.salesforce import client as sf_client
+
+    _assert_non_priv(app_engine)
+    sf.sf.objects["Account"].rows = _account_rows(5)
+    monkeypatch.setattr(sf_client, "PAGE_ROWS", 2)
+    await _connect(sf, sf.org_a)
+    _answer_on_the_other_host(sf.sf)
+    _refresh_to_the_other_host(monkeypatch)
+    pages = {"n": 0}
+
+    def _expire_on_page_two(request: httpx.Request) -> httpx.Response | None:
+        q = request.url.params.get("q", "")
+        if " FROM Account" in q and "COUNT()" not in q:
+            pages["n"] += 1
+            if pages["n"] == 2:
+                return httpx.Response(401, json=[{"errorCode": "INVALID_SESSION_ID",
+                                                  "message": "x"}])
+        return None
+
+    sf.sf.hook = _expire_on_page_two
+    assert await _run(sf, sf.org_a) == "stopped"
+    assert _cursor(sf, sf.org_a, "salesforce:run")["code"] == "source_changed"
+    ids = [r.ext_id for r in _q(sf, "SELECT ext_id FROM crm_module_records WHERE "
+                                    "organization_id = CAST(:o AS uuid) ORDER BY ext_id",
+                                o=sf.org_a)]
+    assert ids == ["001A00000000000000", "001A00000000000001"], "only the first page"
+    account = _cursor(sf, sf.org_a, "salesforce:obj:Account")
+    assert account["after"] == "001A00000000000001" and account["source_host"] == ORIGIN
+    # The guarded refresh raises before the retry, so no request goes to the
+    # other org at all (review F1).
+    assert OTHER_HOST not in sf.sf.lookups
+    assert sf.sf.requests[-1].url.params.get("q", "").count(" FROM Account") == 1
+
+
+def _refresh_to_the_other_host(monkeypatch: Any) -> None:
+    """Each refresh after the first gives the credential of the other org."""
+    import dataclasses
+
+    from gateway.crm_sync import salesforce_mirror
+
+    real = salesforce_mirror._refresh_for
+
+    def _refresh_for(org: str, row_id: str) -> Any:
+        inner = real(org, row_id)
+        calls = {"n": 0}
+
+        async def _refresh() -> Any:
+            calls["n"] += 1
+            found = await inner()
+            if calls["n"] == 1 or found is None:
+                return found
+            meta = {**found.provider_meta, "api_domain": OTHER_ORIGIN}
+            return dataclasses.replace(found, provider_meta=meta)
+        return _refresh
+
+    monkeypatch.setattr(salesforce_mirror, "_refresh_for", _refresh_for)
+
+
+async def test_a_host_change_at_a_describe_writes_no_cursor_and_sends_no_more(
+        sf, app_engine, monkeypatch) -> None:
+    """MS2, review F1: the probe of the verifier. Account reads on host A.
+    The Contact describe gets a 401, and the refresh brings host B, which
+    answers 404. No cursor, record, field or summary entry of B is written,
+    and no request goes after the 401."""
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    _refresh_to_the_other_host(monkeypatch)
+    o = sf.sf
+    real = o.handle
+
+    def _handle(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("host") == OTHER_HOST:
+            o.before = [httpx.Response(404, json=[{"errorCode": "NOT_FOUND", "message": "x"}])]
+            request.headers["host"] = HOST
+        return real(request)
+
+    o.handle = _handle  # type: ignore[method-assign]
+
+    def _expire_at_contact(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path.endswith("/Contact/describe"):
+            return httpx.Response(401, json=[{"errorCode": "INVALID_SESSION_ID", "message": "x"}])
+        return None
+
+    o.hook = _expire_at_contact
+    assert await _run(sf, sf.org_a) == "stopped"
+    last = _cursor(sf, sf.org_a, "salesforce:run")
+    assert last["code"] == "source_changed" and last["source_host"] == ORIGIN
+    assert "Contact" not in last["skipped"]
+    assert set(_object_cursors(sf, sf.org_a)) == {"salesforce:obj:Account"}
+    assert _sf_counts(sf, sf.org_a) == {"SF_Account": 3}
+    assert _q(sf, "SELECT count(*) AS n FROM crm_field_defs WHERE organization_id = "
+                  "CAST(:o AS uuid) AND entity <> 'module:SF_Account'", o=sf.org_a)[0].n == 0
+    assert o.requests[-1].url.path.endswith("/Contact/describe"), "no request after the 401"
+    assert OTHER_HOST not in o.lookups
+
+
+@pytest.mark.parametrize("where", ["discover", "describe", "page"])
+async def test_the_second_layer_stops_the_run_without_the_guarded_refresh(
+        sf, app_engine, monkeypatch, where) -> None:
+    """MS2, review C: with ``_same_host`` out of the way, ``_check_source``
+    alone stops the run. The answer of host B arrives, and nothing of it is
+    written. In the ``discover`` case the summary keeps no object name of B
+    (review round 3). Mutations: remove the calls of ``_check_source``, or
+    run the check after ``run.skipped.update``."""
+    from gateway.crm_sources.salesforce import client as sf_client
+    from gateway.crm_sync import salesforce_mirror
+
+    _assert_non_priv(app_engine)
+    monkeypatch.setattr(salesforce_mirror, "_same_host", lambda refresh, host: refresh)
+    await _connect(sf, sf.org_a)
+    _refresh_to_the_other_host(monkeypatch)
+    o = sf.sf
+    if where == "discover":
+        _answer_on_the_other_host(o)
+        calls = {"n": 0}
+
+        def _expire(request: httpx.Request) -> httpx.Response | None:
+            if request.url.path.endswith("/sobjects"):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return httpx.Response(401, json=[{"errorCode": "INVALID_SESSION_ID",
+                                                      "message": "x"}])
+            return None
+    elif where == "page":
+        o.objects["Account"].rows = _account_rows(5)
+        monkeypatch.setattr(sf_client, "PAGE_ROWS", 2)
+        _answer_on_the_other_host(o)
+        pages = {"n": 0}
+
+        def _expire(request: httpx.Request) -> httpx.Response | None:
+            q = request.url.params.get("q", "")
+            if " FROM Account" in q and "COUNT()" not in q:
+                pages["n"] += 1
+                if pages["n"] == 2:
+                    return httpx.Response(401, json=[{"errorCode": "INVALID_SESSION_ID",
+                                                      "message": "x"}])
+            return None
+    else:
+        real = o.handle
+
+        def _handle(request: httpx.Request) -> httpx.Response:
+            if request.headers.get("host") == OTHER_HOST:
+                o.before = [httpx.Response(404, json=[{"errorCode": "NOT_FOUND",
+                                                       "message": "x"}])]
+                request.headers["host"] = HOST
+            return real(request)
+
+        o.handle = _handle  # type: ignore[method-assign]
+
+        def _expire(request: httpx.Request) -> httpx.Response | None:
+            if request.url.path.endswith("/Contact/describe"):
+                return httpx.Response(401, json=[{"errorCode": "INVALID_SESSION_ID",
+                                                  "message": "x"}])
+            return None
+
+    o.hook = _expire
+    assert await _run(sf, sf.org_a) == "stopped"
+    last = _cursor(sf, sf.org_a, "salesforce:run")
+    assert last["code"] == "source_changed" and last["source_host"] == ORIGIN
+    assert OTHER_HOST in o.lookups, "the second layer, not the guarded refresh, stopped it"
+    if where == "discover":
+        # Host B answered the object list (LoginHistory is denied there), and
+        # the summary keeps no name of it.
+        assert last["skipped"] == {} and last["objects"] == 0
+        assert _object_cursors(sf, sf.org_a) == {} and _sf_counts(sf, sf.org_a) == {}
+        return
+    assert set(_object_cursors(sf, sf.org_a)) == {"salesforce:obj:Account"}
+    assert "Contact" not in last["skipped"]
+    if where == "page":
+        assert _sf_counts(sf, sf.org_a) == {"SF_Account": 2}, "only page 1 of host A"
+    else:
+        assert _sf_counts(sf, sf.org_a) == {"SF_Account": 3}
+
+
+# ── Review D: the three reads of module fields that MIR-12a filters ─────────
+
+_SOURCES = {"none": None, "zoho": "zoho", "metorite": "metorite", "sf": "salesforce"}
+
+
+def _seed_fields(p: Any, org: str, *, entity_of: Any, key_of: Any,
+                 retired: bool = False) -> None:
+    """One field row for each source of :data:`_SOURCES`, NULL included."""
+    with p.admin_engine.begin() as c:
+        for name, source in _SOURCES.items():
+            c.execute(text(
+                "INSERT INTO crm_field_defs (organization_id, entity, key, label, type, source, "
+                "options, retired_at) VALUES (CAST(:o AS uuid), :e, :k, :k, 'picklist', :s, "
+                "CAST(:opt AS jsonb), CASE WHEN :r THEN now() END)"),
+                {"o": org, "e": entity_of(name), "k": key_of(name), "s": source, "r": retired,
+                 "opt": json.dumps([{"label": name, "value": name}])})
+
+
+async def test_the_retired_keys_of_a_view_leave_out_salesforce_fields(sf, app_engine) -> None:
+    """``views._retired_keys``: a NULL, Zoho or Metorite field counts, and a
+    Salesforce field of the same module does not. Mutation: drop its clause."""
+    from gateway.routes.crm import views
+
+    _assert_non_priv(app_engine)
+    _seed_fields(sf, sf.org_a, entity_of=lambda _n: "module:SF_Account",
+                 key_of=lambda n: f"K_{n}", retired=True)
+
+    async def fn(db: Any) -> Any:
+        return await views._retired_keys(db, "module:SF_Account")
+    assert await _db(sf, sf.org_a, fn) == frozenset({"K_none", "K_zoho", "K_metorite"})
+
+
+async def test_the_field_probe_of_other_modules_leaves_out_salesforce_fields(
+        sf, app_engine) -> None:
+    """``field_sql._ELSEWHERE_SQL``: the modules that hold the asked key.
+    Mutation: drop its clause."""
+    from gateway.routes.crm import field_sql
+
+    _assert_non_priv(app_engine)
+    _seed_fields(sf, sf.org_a, entity_of=lambda n: f"module:M_{n}", key_of=lambda _n: "Probe")
+
+    async def fn(db: Any) -> Any:
+        rows = (await db.execute(text(field_sql._ELSEWHERE_SQL), {
+            "agf_org": sf.org_a, "agf_entities": [f"module:M_{n}" for n in _SOURCES],
+            "agf_name": "probe"})).fetchall()
+        return sorted(r.entity for r in rows)
+    assert await _db(sf, sf.org_a, fn) == ["module:M_metorite", "module:M_none", "module:M_zoho"]
+
+
+async def test_the_stage_options_leave_out_salesforce_fields(sf, app_engine) -> None:
+    """``questions._OPTIONS_SQL``: the options of the stage fields. Mutation:
+    drop its clause."""
+    from gateway.routes.crm import questions
+
+    _assert_non_priv(app_engine)
+    _seed_fields(sf, sf.org_a, entity_of=lambda n: f"module:M_{n}", key_of=lambda _n: "Stage")
+
+    async def fn(db: Any) -> Any:
+        rows = (await db.execute(text(questions._OPTIONS_SQL), {
+            "org": sf.org_a, "entities": [f"module:M_{n}" for n in _SOURCES],
+            "keys": ["Stage"]})).fetchall()
+        return sorted(r.entity for r in rows)
+    assert await _db(sf, sf.org_a, fn) == ["module:M_metorite", "module:M_none", "module:M_zoho"]
+
+
+# ── SB2 ─────────────────────────────────────────────────────────────────────
+
+
+async def test_a_second_run_writes_nothing_new(sf, app_engine) -> None:
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    stamps = _q(sf, "SELECT ext_id, updated_at FROM crm_module_records WHERE organization_id "
+                    "= CAST(:o AS uuid) ORDER BY ext_id", o=sf.org_a)
+    fields = _q(sf, "SELECT entity, key, updated_at FROM crm_field_defs WHERE organization_id "
+                    "= CAST(:o AS uuid) ORDER BY entity, key", o=sf.org_a)
+    sf.sf.requests.clear()
+    assert await _run(sf, sf.org_a) == "ok"
+    assert _q(sf, "SELECT ext_id, updated_at FROM crm_module_records WHERE organization_id "
+                  "= CAST(:o AS uuid) ORDER BY ext_id", o=sf.org_a) == stamps
+    assert _q(sf, "SELECT entity, key, updated_at FROM crm_field_defs WHERE organization_id "
+                  "= CAST(:o AS uuid) ORDER BY entity, key", o=sf.org_a) == fields
+    assert _cursor(sf, sf.org_a, "salesforce:run")["written"] == 0
+    # The second read of Account starts after its last row.
+    (query,) = _queries_of(sf.sf, "Account")
+    assert "Id > '001A00000000000002'" in query
+
+
+async def test_a_stopped_run_resumes_with_no_gap_and_no_repeat(sf, app_engine, monkeypatch) -> None:
+    from gateway.crm_sources.salesforce import client as sf_client
+
+    _assert_non_priv(app_engine)
+    sf.sf.objects["Account"].rows = _account_rows(5)
+    monkeypatch.setattr(sf_client, "PAGE_ROWS", 2)
+    await _connect(sf, sf.org_a)
+    account_pages = {"n": 0}
+
+    def _limit_on_page_two(request: httpx.Request) -> httpx.Response | None:
+        q = request.url.params.get("q", "")
+        if " FROM Account" in q and "COUNT()" not in q:
+            account_pages["n"] += 1
+            if account_pages["n"] == 2:
+                return httpx.Response(403, json=[{"errorCode": "REQUEST_LIMIT_EXCEEDED",
+                                                  "message": "x"}])
+        return None
+
+    sf.sf.hook = _limit_on_page_two
+    assert await _run(sf, sf.org_a) == "stopped"
+    assert _cursor(sf, sf.org_a, "salesforce:run")["code"] == "REQUEST_LIMIT_EXCEEDED"
+    first = [r.ext_id for r in _q(sf, "SELECT ext_id FROM crm_module_records WHERE "
+                                      "organization_id = CAST(:o AS uuid) AND module = 'SF_Account' "
+                                      "ORDER BY ext_id", o=sf.org_a)]
+    assert first == ["001A00000000000000", "001A00000000000001"]
+    assert _cursor(sf, sf.org_a, "salesforce:obj:Account")["after"] == "001A00000000000001"
+
+    sf.sf.hook = None
+    sf.sf.requests.clear()
+    assert await _run(sf, sf.org_a) == "ok"
+    ids = [r.ext_id for r in _q(sf, "SELECT ext_id FROM crm_module_records WHERE "
+                                    "organization_id = CAST(:o AS uuid) AND module = 'SF_Account' "
+                                    "ORDER BY ext_id", o=sf.org_a)]
+    assert ids == [f"001A{i:014d}" for i in range(5)], "a gap or a repeat"
+    queries = _queries_of(sf.sf, "Account")
+    assert "Id > '001A00000000000001'" in queries[0], "the resume must start after page 1"
+    assert _cursor(sf, sf.org_a, "salesforce:run")["written"] == 3 + 2 + 2  # Account, Contact, User
+
+
+async def test_a_cursor_of_another_keyset_reads_the_object_again(sf, app_engine) -> None:
+    """SB2: a stored cursor of the keyset ``Id`` on an object whose describe
+    names ``SystemModstamp`` now is not sent. The object is read again."""
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    # The cursor names the host of the connection, so MS2 lets the run go on.
+    _set_cursor(sf, sf.org_a, "salesforce:obj:Account",
+                {"keyset": "Id", "since": None, "after": "001A00000000000001", "done": True,
+                 "source_host": ORIGIN})
+    assert await _run(sf, sf.org_a) == "ok"
+    assert _sf_counts(sf, sf.org_a)["SF_Account"] == 3
+    state = _cursor(sf, sf.org_a, "salesforce:obj:Account")
+    assert state["keyset"] == "SystemModstamp" and "skipped" not in state
+
+
+# ── SB3 ─────────────────────────────────────────────────────────────────────
+
+
+async def test_org_b_reads_starts_and_deletes_nothing_of_org_a(sf, app_engine) -> None:
+    from acb_common.db import tenant_session
+
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    before = _sf_counts(sf, sf.org_a)
+    b = _admin(sf.org_b)
+    state = await _call(sf, b, "GET", "/integrations/api/salesforce/mirror")
+    assert state.status_code == 200
+    assert state.json()["objects"] == [] and state.json()["run"] is None
+    started = await _call(sf, b, "POST", "/integrations/api/salesforce/mirror/sync")
+    assert started.status_code == 409 and started.json()["detail"] == "no_connection"
+    deleted = await _call(sf, b, "DELETE", "/integrations/api/salesforce/mirror")
+    assert deleted.status_code == 200
+    assert deleted.json()["removed"] == {
+        "crm_module_records": 0, "crm_field_defs": 0, "crm_sync_cursors": 0}
+    assert _sf_counts(sf, sf.org_a) == before
+    async with tenant_engine_scope(_dsn(sf)), tenant_session(sf.org_b) as db:
+        seen = (await db.execute(text(
+            "SELECT count(*) FROM crm_module_records WHERE ext_source = 'salesforce'"))).scalar()
+        cursors = (await db.execute(text(
+            "SELECT count(*) FROM crm_sync_cursors WHERE module LIKE 'salesforce:%'"))).scalar()
+    assert seen == 0 and cursors == 0
+    # Each row the run wrote is org A's.
+    assert _q(sf, "SELECT DISTINCT organization_id::text AS o FROM crm_module_records "
+                  "WHERE ext_source = 'salesforce'") == [(sf.org_a,)]
+
+
+# ── SB4 ─────────────────────────────────────────────────────────────────────
+
+
+async def test_a_second_start_answers_409(sf, app_engine) -> None:
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    _hold_lock(sf, sf.org_a)
+    res = await _call(sf, _admin(sf.org_a), "POST", "/integrations/api/salesforce/mirror/sync")
+    assert res.status_code == 409 and res.json()["detail"] == "run_active"
+    assert sf.sf.requests == []
+    state = await _call(sf, _admin(sf.org_a), "GET", "/integrations/api/salesforce/mirror")
+    assert state.json()["active"] is True
+
+
+async def test_a_stale_heartbeat_is_taken_over_and_the_old_run_writes_nothing(sf, app_engine) -> None:
+    from gateway.crm_sync import salesforce_mirror
+    from gateway.crm_sync.runs import RunLost
+
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    old = _hold_lock(sf, sf.org_a, minutes_ago=16)
+    res = await _call(sf, _admin(sf.org_a), "POST", "/integrations/api/salesforce/mirror/sync")
+    assert res.status_code == 202, res.text
+    assert _sf_counts(sf, sf.org_a)["SF_Account"] == 3
+    # The old run's next page write finds the lock taken, and writes nothing.
+    run = salesforce_mirror._Run(org=sf.org_a, run_id=old, started_at="x")
+    async with tenant_engine_scope(_dsn(sf)):
+        with pytest.raises(RunLost):
+            async with run.tx() as (db, _):
+                await db.execute(text(
+                    "DELETE FROM crm_module_records WHERE ext_source = 'salesforce'"))
+    assert _sf_counts(sf, sf.org_a)["SF_Account"] == 3
+
+
+async def test_a_third_run_in_one_process_answers_429(sf, app_engine) -> None:
+    from gateway.crm_sync import salesforce_mirror
+
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    salesforce_mirror._runs.update({"one": None, "two": None})
+    res = await _call(sf, _admin(sf.org_a), "POST", "/integrations/api/salesforce/mirror/sync")
+    assert res.status_code == 429 and res.json()["detail"] == "too_many_runs"
+    assert _cursor(sf, sf.org_a, "salesforce:lock") is None
+    salesforce_mirror._runs.pop("one")
+    res = await _call(sf, _admin(sf.org_a), "POST", "/integrations/api/salesforce/mirror/sync")
+    assert res.status_code == 202
+
+
+# ── SB5 ─────────────────────────────────────────────────────────────────────
+
+
+async def test_the_budget_stops_the_run_before_the_call_that_passes_it(sf, app_engine) -> None:
+    from gateway.crm_sync import salesforce_mirror
+
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    hour = datetime.now(UTC).strftime("%Y-%m-%dT%H")
+    # A daily limit of 15000 gives 3000 calls in 24 hours. 2995 are spent.
+    _set_cursor(sf, sf.org_a, "salesforce:budget", {"limit": 15000, "hours": {hour: 2995}})
+    assert salesforce_mirror.allowance(15000) == 3000
+    assert await _run(sf, sf.org_a) == "stopped"
+    assert _cursor(sf, sf.org_a, "salesforce:run")["code"] == "budget"
+    assert len(sf.sf.requests) == 5, "the sixth call passes the budget and must not leave"
+    budget = _cursor(sf, sf.org_a, "salesforce:budget")
+    assert sum(budget["hours"].values()) == 3000
+
+
+async def test_a_spent_budget_sends_no_request(sf, app_engine, monkeypatch) -> None:
+    from gateway.crm_sync import salesforce_mirror
+
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    hour = datetime.now(UTC).strftime("%Y-%m-%dT%H")
+    _set_cursor(sf, sf.org_a, "salesforce:budget", {"hours": {hour: 500}})
+    read: list[str] = []
+    real = salesforce_mirror._source_for
+
+    async def _watch(org: str, budget: int) -> Any:
+        read.append(org)
+        return await real(org, budget)
+
+    monkeypatch.setattr(salesforce_mirror, "_source_for", _watch)
+    assert await _run(sf, sf.org_a) == "stopped"
+    # The early check: a spent budget reads no credential and builds no adapter.
+    assert read == []
+    assert sf.sf.requests == []
+    assert _cursor(sf, sf.org_a, "salesforce:run")["code"] == "budget"
+
+
+# ── SB6 ─────────────────────────────────────────────────────────────────────
+
+_ROUTES = (
+    ("POST", "/integrations/api/salesforce/mirror/sync"),
+    ("GET", "/integrations/api/salesforce/mirror"),
+    ("DELETE", "/integrations/api/salesforce/mirror"),
+)
+
+
+@pytest.mark.parametrize("flag", ["salesforce_mirror_orgs", "api_connections_orgs"])
+async def test_either_flag_off_is_404_on_each_route(sf, app_engine, monkeypatch, flag) -> None:
+    from acb_common import get_settings
+
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    monkeypatch.setattr(get_settings(), flag, sf.org_b, raising=False)
+    for method, path in _ROUTES:
+        res = await _call(sf, _admin(sf.org_a), method, path)
+        assert res.status_code == 404, (method, path, res.status_code)
+    assert sf.sf.requests == [] and _cursor(sf, sf.org_a, "salesforce:lock") is None
+
+
+async def test_a_member_with_no_manage_is_refused(sf, app_engine) -> None:
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    member = _user(sf.org_a, "feature:crm", "feature:integrations", "admin:access:manage",
+                   email="m@sf-mirror-r8.test")
+    for method, path in _ROUTES:
+        res = await _call(sf, member, method, path)
+        assert res.status_code == 403, (method, path, res.status_code)
+    assert sf.sf.requests == []
+
+
+# ── The Zoho side of an org, for SB7 to SB9 ─────────────────────────────────
+
+
+def _profile_module(api_name: str, *, custom: bool = False) -> dict[str, Any]:
+    return {"api_name": api_name, "tab": api_name, "label": api_name,
+            "singular_label": api_name.rstrip("s"), "custom": custom,
+            "generated_type": "custom" if custom else "default", "api_supported": True,
+            "visible": True, "mirrored": True, "generic": True,
+            "scope": "ZohoCRM.modules.custom.READ" if custom
+            else f"ZohoCRM.modules.{api_name.lower()}.READ",
+            "display_field": "Name"}
+
+
+#: Products and Quotes, and a Zoho custom module whose API name a Salesforce
+#: object also takes (``SF_Contact``), the worst case of a shared name. The
+#: run skips Contact with ``name_taken``.
+PROFILE = [_profile_module("Products"), _profile_module("Quotes"),
+           _profile_module("SF_Contact", custom=True)]
+
+
+def _seed_zoho(p: Any, org: str, *, mode: str, records: bool = True,
+               module: str = "Products", profile: list[dict[str, Any]] | None = None,
+               ) -> dict[str, str]:
+    """A Zoho setup of *org*: the profile, two records of *module* and their
+    fields, and a Zoho cursor. The Zoho connection is disconnected."""
+    o = {"o": org}
+    ids: dict[str, str] = {}
+    with p.admin_engine.begin() as c:
+        conn = c.execute(text(
+            "INSERT INTO integration_connections (organization_id, provider, owning_app, "
+            "status) VALUES (CAST(:o AS uuid), 'zoho', 'crm', 'disconnected') RETURNING id"),
+            o).scalar()
+        c.execute(text(
+            "INSERT INTO crm_settings (organization_id, mode, access) VALUES "
+            "(CAST(:o AS uuid), :m, 'everyone') ON CONFLICT (organization_id) DO UPDATE "
+            "SET mode = EXCLUDED.mode, access = EXCLUDED.access"), {**o, "m": mode})
+        c.execute(text(
+            "INSERT INTO crm_source_profiles (organization_id, connection_id, version, "
+            "profile, profile_hash) VALUES (CAST(:o AS uuid), :c, 1, CAST(:p AS jsonb), :h)"),
+            {**o, "c": conn, "p": json.dumps({"modules": profile or PROFILE}),
+             "h": uuid.uuid4().hex})
+        # A Salesforce object has a field Name, so a Zoho module named after one
+        # takes other keys here (the key of a field is unique for each entity).
+        keys = (("Name", "Product Name"), ("Unit_Price", "Unit Price")) if module == "Products" \
+            else (("Product_Code", "Product Code"), ("Unit_Price", "Unit Price"))
+        for key, label in keys:
+            c.execute(text(
+                "INSERT INTO crm_field_defs (organization_id, entity, key, label, type, source, "
+                "provider_api_name) VALUES (CAST(:o AS uuid), :ent, :k, :l, "
+                "'text', 'zoho', :k)"), {**o, "k": key, "l": label, "ent": f"module:{module}"})
+        c.execute(text(
+            "INSERT INTO crm_sync_cursors (organization_id, module, last_status, cursor_state) "
+            "VALUES (CAST(:o AS uuid), :k, 'ok', '{}'::jsonb)"), {**o, "k": f"zoho:{module}"})
+        if records:
+            # Two times, so each list sorts the two rows the same way in each org.
+            for ext, name, price, at in (("P1", "Widget", 10, "2026-01-01T10:00:00Z"),
+                                         ("P2", "Gadget", 20, "2026-01-02T10:00:00Z")):
+                ids[ext] = str(c.execute(text(
+                    "INSERT INTO crm_module_records (organization_id, module, ext_source, ext_id, "
+                    "name, fields, ext_modified_at, ext_created_at) VALUES (CAST(:o AS uuid), "
+                    ":m, 'zoho', :e, :n, CAST(:f AS jsonb), CAST(:t AS timestamptz), "
+                    "CAST(:t AS timestamptz)) RETURNING id"),
+                    {**o, "e": ext, "n": name, "t": at, "m": module,
+                     "f": json.dumps({"Name": name, "Unit_Price": price})}).scalar())
+    return ids
+
+
+async def _sf_rows(p: Any, org: str) -> None:
+    """The Salesforce copy of *org*, written by a real run."""
+    await _connect(p, org)
+    assert await _run(p, org) == "ok"
+    assert _sf_counts(p, org)["SF_Account"] == 3
+
+
+def _zip_tables(body: bytes) -> dict[str, list[list[str]]]:
+    archive = zipfile.ZipFile(io.BytesIO(body))
+    out = {}
+    for name in sorted(archive.namelist()):
+        table = list(csv.reader(io.StringIO(archive.read(name).decode("utf-8-sig"))))
+        header = table[0]
+        drop = {i for i, h in enumerate(header) if h in ("id", "created_at", "updated_at")}
+        out[name] = sorted([[v for i, v in enumerate(r) if i not in drop] for r in table[1:]])
+    return out
+
+
+async def _db(p: Any, org: str, fn: Any) -> Any:
+    from acb_common.db import bind_tenant, clear_tenant, release_tenant, tenant_session
+
+    scope = clear_tenant()
+    try:
+        bind_tenant(org)
+        async with tenant_engine_scope(_dsn(p)), tenant_session(org) as db:
+            return await fn(db)
+    finally:
+        release_tenant(scope)
+
+
+# ── SB7: each item of the closed list ───────────────────────────────────────
+
+
+async def _item_has_records(p: Any, org: str, ids: dict[str, str]) -> Any:
+    res = await _call(p, _admin(org), "PATCH", "/crm/settings", {"mode": None})
+    return res.status_code, res.json().get("mode") if res.status_code == 200 else res.json()
+
+
+async def _item_setup_change(p: Any, org: str, ids: dict[str, str]) -> Any:
+    res = await _call(p, _admin(org), "PATCH", "/crm/settings", {"mode": None})
+    left = _q(p, "SELECT module FROM crm_sync_cursors WHERE organization_id = CAST(:o AS uuid) "
+                 "AND module NOT LIKE 'salesforce:%' ORDER BY module", o=org)
+    zoho = _q(p, "SELECT count(*) AS n FROM crm_module_records WHERE organization_id = "
+                 "CAST(:o AS uuid) AND ext_source = 'zoho'", o=org)
+    return res.status_code, [r.module for r in left], zoho[0].n
+
+
+async def _item_start_over(p: Any, org: str, ids: dict[str, str]) -> Any:
+    res = await _call(p, _admin(org), "POST", "/crm/reset", {"confirm": "DELETE", "then": "none"})
+    removed = dict(res.json()["removed"]) if res.status_code == 200 else res.json()
+    if isinstance(removed, dict):
+        # The start over names the Salesforce rows it destroyed under their
+        # own key (gateway AGENTS.md, rule 5). SB9 checks that key. Each CRM
+        # count stays as it was without them.
+        removed.pop("salesforce_records", None)
+    left = {t: int(_q(p, f"SELECT count(*) AS n FROM {t} WHERE organization_id = "
+                         "CAST(:o AS uuid) AND " + ("module <> 'salesforce:budget'"
+                                                    if t == "crm_sync_cursors" else "true"),
+                      o=org)[0].n)
+            for t in ("crm_module_records", "crm_field_defs", "crm_sync_cursors")}
+    return res.status_code, removed, left
+
+
+async def _item_settings_counts(p: Any, org: str, ids: dict[str, str]) -> Any:
+    res = await _call(p, _admin(org), "GET", "/crm/settings/counts")
+    return res.status_code, res.json()
+
+
+async def _item_switch_counts(p: Any, org: str, ids: dict[str, str]) -> Any:
+    from gateway.routes.crm.core import count_records
+
+    async def fn(db: Any) -> Any:
+        return await count_records(db, org)
+    return await _db(p, org, fn)
+
+
+async def _item_cutover_field_step(p: Any, org: str, ids: dict[str, str]) -> Any:
+    """The field step of the switch (``own_cutover_fields``): how many fields
+    it made the CRM's, and the source of each field that is not Salesforce's."""
+    from gateway.routes.crm import cutover
+
+    async def fn(db: Any) -> Any:
+        return await cutover.own_cutover_fields(db, org)
+    moved = await _db(p, org, fn)
+    rows = _q(p, "SELECT entity, key, source FROM crm_field_defs WHERE organization_id = "
+                 "CAST(:o AS uuid) AND entity NOT LIKE 'module:SF\\_%' ORDER BY entity, key",
+              o=org)
+    return moved, [tuple(r) for r in rows]
+
+
+async def _item_cutover_list(p: Any, org: str, ids: dict[str, str]) -> Any:
+    from gateway.routes.crm import cutover
+
+    async def fn(db: Any) -> Any:
+        return sorted(await cutover._known_keys(db, org, {}))
+    return await _db(p, org, fn)
+
+
+async def _item_export_zip(p: Any, org: str, ids: dict[str, str]) -> Any:
+    res = await _call(p, _admin(org), "GET", "/crm/export/all.zip")
+    assert res.status_code == 200, res.text
+    return _zip_tables(res.content)
+
+
+async def _item_cutover_module_count(p: Any, org: str, ids: dict[str, str]) -> Any:
+    from gateway.routes.crm import cutover
+
+    async def fn(db: Any) -> Any:
+        view = (await cutover.preview(db, org)).model_dump()
+        return [r for r in view["records"] if str(r["key"]).startswith("module:")]
+    return await _db(p, org, fn)
+
+
+async def _item_cutover_field_count(p: Any, org: str, ids: dict[str, str]) -> Any:
+    from gateway.routes.crm import cutover
+
+    async def fn(db: Any) -> Any:
+        view = (await cutover.preview(db, org)).model_dump()
+        return [r for r in view["other"] if r["key"] == "fields"]
+    return await _db(p, org, fn)
+
+
+async def _item_mirrored_modules(p: Any, org: str, ids: dict[str, str]) -> Any:
+    from gateway.routes.crm import modules
+
+    async def fn(db: Any) -> Any:
+        return sorted(await modules.mirrored_modules(db))
+    return await _db(p, org, fn)
+
+
+def _get_item(path: str) -> Any:
+    async def item(p: Any, org: str, ids: dict[str, str]) -> Any:
+        res = await _call(p, _admin(org), "GET", path.format(**ids))
+        assert res.status_code in (200, 404), (path, res.status_code, res.text)
+        return res.status_code, res.json()
+    return item
+
+
+#: ``(item, mode, records, answer)``: the seven paths of §4.8,
+#: ``modules.mirrored_modules``, and the CRM chat tools that read the generic
+#: store or its fields. Each runs once with no Salesforce row and once with
+#: the copy of a real run, and the two answers must be equal.
+SB7_ITEMS: list[tuple[str, str, bool, Any]] = [
+    ("start_over", "mirror", True, _item_start_over),
+    ("settings_counts_hub", "mirror", True, _item_settings_counts),
+    ("switch_counts", "mirror", True, _item_switch_counts),
+    ("cutover_field_step", "mirror", True, _item_cutover_field_step),
+    ("has_records_check", "native", False, _item_has_records),
+    ("setup_change_to_none", "native", False, _item_setup_change),
+    ("cutover_module_list", "mirror", True, _item_cutover_list),
+    ("export_zip", "mirror", True, _item_export_zip),
+    ("cutover_module_count", "mirror", True, _item_cutover_module_count),
+    ("cutover_field_count", "mirror", True, _item_cutover_field_count),
+    ("mirrored_modules_native", "native", True, _item_mirrored_modules),
+    ("mirrored_modules_mirror", "mirror", True, _item_mirrored_modules),
+    ("tool_crm_list_modules", "mirror", True, _get_item("/crm/modules")),
+    ("tool_crm_list_modules_native", "native", True, _get_item("/crm/modules")),
+    ("tool_crm_list_module_records", "mirror", True, _get_item("/crm/modules/Products/records")),
+    ("tool_crm_list_module_records_shared_name", "native", True,
+     _get_item("/crm/modules/SF_Contact/records")),
+    ("tool_crm_list_module_records_salesforce_name", "mirror", True,
+     _get_item("/crm/modules/SF_Account/records")),
+    ("tool_crm_get_module_record", "mirror", True,
+     _get_item("/crm/modules/Products/records/{P1}")),
+    ("tool_crm_aggregate", "mirror", True, _get_item("/crm/aggregate?entity=module:Products")),
+    ("tool_crm_list_fields", "mirror", True, _get_item("/crm/fields-search?q=name")),
+    ("tool_crm_catalogue", "mirror", True, _get_item("/crm/catalogue")),
+]
+
+
+@pytest.mark.parametrize(("item", "mode", "records", "answer"), SB7_ITEMS,
+                         ids=[i[0] for i in SB7_ITEMS])
+async def test_each_crm_path_answers_as_it_did_without_salesforce_rows(
+        sf, app_engine, item, mode, records, answer) -> None:
+    _assert_non_priv(app_engine)
+    # Without Salesforce rows: org B, the same seed.
+    ids_b = _seed_zoho(sf, sf.org_b, mode=mode, records=records)
+    without = await answer(sf, sf.org_b, ids_b)
+    # With the copy of a real run: org A.
+    ids_a = _seed_zoho(sf, sf.org_a, mode=mode, records=records)
+    await _sf_rows(sf, sf.org_a)
+    with_rows = await answer(sf, sf.org_a, ids_a)
+    assert _normal(with_rows, ids_a, sf.org_a) == _normal(without, ids_b, sf.org_b), item
+
+
+def _normal(value: Any, ids: dict[str, str], org: str) -> Any:
+    """*value* with each id of the seed and the org replaced, so two orgs
+    compare."""
+    raw = json.dumps(value, sort_keys=True, default=str)
+    for name, rid in ids.items():
+        raw = raw.replace(rid, f"<{name}>")
+    raw = raw.replace(org, "<org>")
+    return json.loads(raw)
+
+
+# ── SB8 ─────────────────────────────────────────────────────────────────────
+
+
+async def test_the_delete_removes_only_the_salesforce_rows_of_the_org(sf, app_engine) -> None:
+    _assert_non_priv(app_engine)
+    _seed_zoho(sf, sf.org_a, mode="mirror")
+    _seed_zoho(sf, sf.org_b, mode="mirror")
+    await _sf_rows(sf, sf.org_a)
+    await _sf_rows(sf, sf.org_b)
+    zoho_a = _q(sf, "SELECT count(*) AS n FROM crm_module_records WHERE organization_id = "
+                    "CAST(:o AS uuid) AND ext_source = 'zoho'", o=sf.org_a)[0].n
+    b_before = _sf_counts(sf, sf.org_b)
+    res = await _call(sf, _admin(sf.org_a), "DELETE", "/integrations/api/salesforce/mirror")
+    assert res.status_code == 200, res.text
+    removed = res.json()["removed"]
+    # Account and User. Contact is skipped: Zoho holds the name SF_Contact.
+    assert removed["crm_module_records"] == 3 + 2 and removed["crm_field_defs"] > 0
+    assert _sf_counts(sf, sf.org_a) == {}
+    assert _q(sf, "SELECT count(*) AS n FROM crm_field_defs WHERE organization_id = "
+                  "CAST(:o AS uuid) AND source = 'salesforce'", o=sf.org_a)[0].n == 0
+    left = [r.module for r in _q(sf, "SELECT module FROM crm_sync_cursors WHERE organization_id "
+                                     "= CAST(:o AS uuid) ORDER BY module", o=sf.org_a)]
+    # The Zoho cursor stays. The 24-hour spend stays, so a delete gives no
+    # API call back.
+    assert left == ["salesforce:budget", "zoho:Products"]
+    assert _q(sf, "SELECT count(*) AS n FROM crm_module_records WHERE organization_id = "
+                  "CAST(:o AS uuid) AND ext_source = 'zoho'", o=sf.org_a)[0].n == zoho_a == 2
+    assert _q(sf, "SELECT count(*) AS n FROM crm_field_defs WHERE organization_id = "
+                  "CAST(:o AS uuid) AND source = 'zoho'", o=sf.org_a)[0].n == 2
+    assert _sf_counts(sf, sf.org_b) == b_before
+    assert sf.audits[-1].action == "integration.salesforce_mirror.deleted"
+    assert sf.audits[-1].payload["removed"] == removed
+
+
+async def test_the_delete_answers_409_while_a_run_is_active(sf, app_engine) -> None:
+    _assert_non_priv(app_engine)
+    await _sf_rows(sf, sf.org_a)
+    _hold_lock(sf, sf.org_a)
+    res = await _call(sf, _admin(sf.org_a), "DELETE", "/integrations/api/salesforce/mirror")
+    assert res.status_code == 409 and res.json()["detail"] == "run_active"
+    assert _sf_counts(sf, sf.org_a)["SF_Account"] == 3
+
+
+# ── SB9 ─────────────────────────────────────────────────────────────────────
+
+
+def _watch_disconnect(monkeypatch: Any, then: Any = None) -> list[str]:
+    """Record each Zoho disconnect of the start over, and run *then* in it."""
+    from gateway.routes.crm import settings as crm_settings
+
+    calls: list[str] = []
+    real = crm_settings.disconnect_zoho
+
+    async def _disconnect(org: str) -> Any:
+        calls.append(org)
+        if then is not None:
+            then(org)
+        return await real(org)
+
+    monkeypatch.setattr(crm_settings, "disconnect_zoho", _disconnect)
+    return calls
+
+
+async def test_the_start_over_deletes_the_copy_and_answers_409_during_a_run(
+        sf, app_engine, monkeypatch) -> None:
+    _assert_non_priv(app_engine)
+    _seed_zoho(sf, sf.org_a, mode="mirror")
+    await _sf_rows(sf, sf.org_a)
+    disconnects = _watch_disconnect(monkeypatch)
+    run_id = _hold_lock(sf, sf.org_a)
+    body = {"confirm": "DELETE", "then": "none"}
+    refused = await _call(sf, _admin(sf.org_a), "POST", "/crm/reset", body)
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"]["code"] == "salesforce_run_active"
+    # The early check refuses before the Zoho disconnect, which no 409 undoes.
+    assert disconnects == []
+    assert _sf_counts(sf, sf.org_a)["SF_Account"] == 3
+    assert _cursor(sf, sf.org_a, "salesforce:lock")["run_id"] == run_id
+    assert _q(sf, "SELECT mode FROM crm_settings WHERE organization_id = CAST(:o AS uuid)",
+              o=sf.org_a)[0].mode == "mirror"
+
+    _hold_lock(sf, sf.org_a, minutes_ago=16)  # the run died
+    spend = _cursor(sf, sf.org_a, "salesforce:budget")
+    assert spend and sum(spend["hours"].values()) > 0
+    done = await _call(sf, _admin(sf.org_a), "POST", "/crm/reset", body)
+    assert done.status_code == 200, done.text
+    # The CRM count names the Zoho rows. The Salesforce rows that went have
+    # their own key, so the answer names each row it destroyed.
+    assert done.json()["removed"]["module_records"] == 2
+    assert done.json()["removed"]["salesforce_records"] == 3 + 2
+    assert sf.audits[-1].payload["removed"]["salesforce_records"] == 3 + 2
+    assert _sf_counts(sf, sf.org_a) == {}
+    assert _q(sf, "SELECT count(*) AS n FROM crm_field_defs WHERE organization_id = "
+                  "CAST(:o AS uuid)", o=sf.org_a)[0].n == 0
+    # The 24-hour spend stays: a start over gives no API call back.
+    assert [r.module for r in _q(sf, "SELECT module FROM crm_sync_cursors WHERE "
+                                     "organization_id = CAST(:o AS uuid)", o=sf.org_a)] == [
+        "salesforce:budget"]
+    assert _cursor(sf, sf.org_a, "salesforce:budget") == spend
+
+
+async def test_the_setup_check_counts_no_salesforce_row(sf, app_engine) -> None:
+    _assert_non_priv(app_engine)
+    _seed_zoho(sf, sf.org_a, mode="native", records=False)
+    await _sf_rows(sf, sf.org_a)
+    res = await _call(sf, _admin(sf.org_a), "PATCH", "/crm/settings", {"mode": None})
+    assert res.status_code == 200, res.text
+    # A Zoho record still counts.
+    _seed_zoho(sf, sf.org_b, mode="native", records=True)
+    refused = await _call(sf, _admin(sf.org_b), "PATCH", "/crm/settings", {"mode": None})
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "crm_has_records"
+
+
+async def test_a_setup_change_keeps_each_salesforce_row_and_cursor_also_during_a_run(
+        sf, app_engine) -> None:
+    _assert_non_priv(app_engine)
+    _seed_zoho(sf, sf.org_a, mode="native", records=False)
+    await _sf_rows(sf, sf.org_a)
+    run_id = _hold_lock(sf, sf.org_a)
+    records = _sf_counts(sf, sf.org_a)
+    keys = [r.module for r in _q(sf, "SELECT module FROM crm_sync_cursors WHERE organization_id "
+                                     "= CAST(:o AS uuid) AND module LIKE 'salesforce:%' "
+                                     "ORDER BY module", o=sf.org_a)]
+    fields = _q(sf, "SELECT count(*) AS n FROM crm_field_defs WHERE organization_id = "
+                    "CAST(:o AS uuid) AND source = 'salesforce'", o=sf.org_a)[0].n
+    res = await _call(sf, _admin(sf.org_a), "PATCH", "/crm/settings", {"mode": None})
+    assert res.status_code == 200, res.text
+    assert _sf_counts(sf, sf.org_a) == records
+    assert [r.module for r in _q(sf, "SELECT module FROM crm_sync_cursors WHERE organization_id "
+                                     "= CAST(:o AS uuid) ORDER BY module", o=sf.org_a)] == keys
+    assert _cursor(sf, sf.org_a, "salesforce:lock")["run_id"] == run_id
+    assert _q(sf, "SELECT count(*) AS n FROM crm_field_defs WHERE organization_id = "
+                  "CAST(:o AS uuid) AND source = 'salesforce'", o=sf.org_a)[0].n == fields > 0
+
+
+async def test_the_cutover_list_reads_zoho_modules_only(sf, app_engine) -> None:
+    from gateway.routes.crm import cutover
+
+    _assert_non_priv(app_engine)
+    _seed_zoho(sf, sf.org_a, mode="mirror")
+    await _sf_rows(sf, sf.org_a)
+
+    async def fn(db: Any) -> Any:
+        return await cutover._known_keys(db, sf.org_a, {})
+    keys = await _db(sf, sf.org_a, fn)
+    assert "module:Products" in keys
+    assert not any(k.startswith("module:SF_") for k in keys), sorted(keys)
+
+
+async def test_a_shared_module_name_is_skipped_and_its_rows_stay_apart(sf, app_engine) -> None:
+    """SB7, the case of a shared name. A run skips an object whose module a
+    Zoho setup names. A Salesforce row under a Zoho module name, written
+    before Zoho took the name, is neither counted nor held."""
+    _assert_non_priv(app_engine)
+    _seed_zoho(sf, sf.org_a, mode="mirror")
+    await _sf_rows(sf, sf.org_a)
+    assert "SF_Contact" not in _sf_counts(sf, sf.org_a)
+    assert _cursor(sf, sf.org_a, "salesforce:obj:Contact")["skipped"] == "name_taken"
+    assert _cursor(sf, sf.org_a, "salesforce:run")["skipped"]["Contact"] == "name_taken"
+
+    listed = (await _call(sf, _admin(sf.org_a), "GET", "/crm/modules")).json()
+    with sf.admin_engine.begin() as c:
+        for ext in ("003A00000000000000", "003A00000000000001"):
+            c.execute(text(
+                "INSERT INTO crm_module_records (organization_id, module, ext_source, ext_id, "
+                "name) VALUES (CAST(:o AS uuid), 'SF_Contact', 'salesforce', :e, 'x')"),
+                {"o": sf.org_a, "e": ext})
+    assert (await _call(sf, _admin(sf.org_a), "GET", "/crm/modules")).json() == listed
+    with sf.admin_engine.begin() as c:
+        c.execute(text("UPDATE crm_settings SET mode = 'native' "
+                       "WHERE organization_id = CAST(:o AS uuid)"), {"o": sf.org_a})
+        c.execute(text("DELETE FROM crm_module_records WHERE organization_id = "
+                       "CAST(:o AS uuid) AND ext_source = 'zoho'"), {"o": sf.org_a})
+
+    from gateway.routes.crm import modules
+
+    async def fn(db: Any) -> Any:
+        return sorted(await modules.mirrored_modules(db))
+    assert await _db(sf, sf.org_a, fn) == []
+
+
+async def test_a_run_that_starts_during_the_start_over_gets_409(sf, app_engine, monkeypatch) -> None:
+    """SB9: a run that takes the lock after the early check, while the Zoho
+    disconnect runs, meets the check in the transaction of the start over."""
+    _assert_non_priv(app_engine)
+    _seed_zoho(sf, sf.org_a, mode="mirror")
+    await _sf_rows(sf, sf.org_a)
+    disconnects = _watch_disconnect(monkeypatch, then=lambda org: _hold_lock(sf, org))
+    res = await _call(sf, _admin(sf.org_a), "POST", "/crm/reset",
+                      {"confirm": "DELETE", "then": "none"})
+    assert disconnects == [sf.org_a]
+    assert res.status_code == 409 and res.json()["detail"]["code"] == "salesforce_run_active"
+    assert _sf_counts(sf, sf.org_a)["SF_Account"] == 3
+    assert _q(sf, "SELECT count(*) AS n FROM crm_module_records WHERE organization_id = "
+                  "CAST(:o AS uuid) AND ext_source = 'zoho'", o=sf.org_a)[0].n == 2
+
+
+# ── A Zoho module that takes a Salesforce name after the copy (review F2) ───
+
+#: The Zoho profile of a setup that names a custom module ``SF_Account``,
+#: the module of the Salesforce object Account.
+PROFILE_LATE = [_profile_module("Products"), _profile_module("SF_Account", custom=True)]
+
+LATE_PATHS = [
+    "/crm/modules",
+    "/crm/modules/SF_Account/records",
+    "/crm/modules/SF_Account/records?q=Widget",
+    "/crm/modules/SF_Account/records?q=Account",
+    "/crm/modules/SF_Account/records?q=Acount",
+    "/crm/modules/SF_Account/records?custom.Industry=Tech",
+    "/crm/modules/SF_Account/records/{P1}",
+    "/crm/aggregate?entity=module:SF_Account",
+    "/crm/fields/module:SF_Account",
+    "/crm/fields-search?q=price",
+    "/crm/fields-search?q=industry",
+    "/crm/catalogue",
+]
+
+
+@pytest.mark.parametrize("path", LATE_PATHS)
+async def test_a_zoho_module_named_after_the_copy_shows_no_salesforce_row(
+        sf, app_engine, path) -> None:
+    """Review F2: the mirror wrote ``SF_Account`` first, and a Zoho setup
+    names that module later. Each read of the module answers as it does in
+    an org with no Salesforce copy."""
+    _assert_non_priv(app_engine)
+    ids_b = _seed_zoho(sf, sf.org_b, mode="mirror", module="SF_Account", profile=PROFILE_LATE)
+    without = await _get_item(path)(sf, sf.org_b, ids_b)
+    await _sf_rows(sf, sf.org_a)  # no Zoho setup yet, so Account is read
+    ids_a = _seed_zoho(sf, sf.org_a, mode="mirror", module="SF_Account", profile=PROFILE_LATE)
+    with_rows = await _get_item(path)(sf, sf.org_a, ids_a)
+    assert with_rows[0] == 200, with_rows
+    assert _normal(with_rows, ids_a, sf.org_a) == _normal(without, ids_b, sf.org_b), path
+
+
+async def test_a_salesforce_record_is_404_under_a_zoho_module_of_its_name(sf, app_engine) -> None:
+    _assert_non_priv(app_engine)
+    await _sf_rows(sf, sf.org_a)
+    _seed_zoho(sf, sf.org_a, mode="mirror", module="SF_Account", profile=PROFILE_LATE)
+    (sf_id,) = _q(sf, "SELECT id::text AS id FROM crm_module_records WHERE organization_id = "
+                      "CAST(:o AS uuid) AND ext_source = 'salesforce' AND module = 'SF_Account' "
+                      "ORDER BY ext_id LIMIT 1", o=sf.org_a)[0]
+    for path in (f"/crm/modules/SF_Account/records/{sf_id}",
+                 f"/crm/modules/SF_Account/records/{sf_id}/timeline"):
+        res = await _call(sf, _admin(sf.org_a), "GET", path)
+        assert res.status_code == 404, (path, res.status_code, res.text)
+    patched = await _call(sf, _admin(sf.org_a), "PATCH",
+                          f"/crm/modules/SF_Account/records/{sf_id}", {"name": "x"})
+    assert patched.status_code in (404, 409), patched.text
+    assert _q(sf, "SELECT name FROM crm_module_records WHERE id = CAST(:i AS uuid)",
+              i=sf_id)[0].name == "Account 0"
+
+
+async def test_the_cutover_field_step_keeps_each_salesforce_field(sf, app_engine) -> None:
+    """Review P1-a: the switch makes the Zoho fields the CRM's, and leaves
+    each Salesforce field as it is."""
+    from gateway.routes.crm import cutover
+
+    _assert_non_priv(app_engine)
+    _seed_zoho(sf, sf.org_a, mode="mirror")
+    await _sf_rows(sf, sf.org_a)
+    before = _q(sf, "SELECT count(*) AS n FROM crm_field_defs WHERE organization_id = "
+                    "CAST(:o AS uuid) AND source = 'salesforce'", o=sf.org_a)[0].n
+
+    async def fn(db: Any) -> Any:
+        return await cutover.own_cutover_fields(db, sf.org_a)
+    assert await _db(sf, sf.org_a, fn) == 2
+    assert _q(sf, "SELECT count(*) AS n FROM crm_field_defs WHERE organization_id = "
+                  "CAST(:o AS uuid) AND source = 'salesforce'", o=sf.org_a)[0].n == before > 0
+
+
+async def test_a_patch_of_a_zoho_record_takes_no_salesforce_field(sf, app_engine) -> None:
+    """Review F2: in Native mode, a field of the Salesforce mirror is not a
+    live field of a Zoho module of its name (``field_studio._CUSTOM_FIELDS_SQL``)."""
+    _assert_non_priv(app_engine)
+    ids_b = _seed_zoho(sf, sf.org_b, mode="native", module="SF_Account", profile=PROFILE_LATE)
+    body = {"fields": {"Industry": "Tech"}}
+    without = await _call(sf, _admin(sf.org_b), "PATCH",
+                          f"/crm/modules/SF_Account/records/{ids_b['P1']}", body)
+    await _sf_rows(sf, sf.org_a)
+    ids_a = _seed_zoho(sf, sf.org_a, mode="native", module="SF_Account", profile=PROFILE_LATE)
+    with_rows = await _call(sf, _admin(sf.org_a), "PATCH",
+                            f"/crm/modules/SF_Account/records/{ids_a['P1']}", body)
+    assert without.status_code == 422, without.text
+    assert (with_rows.status_code, with_rows.json()) == (without.status_code, without.json())
+
+
+async def test_the_fill_step_of_a_zoho_module_named_after_the_copy_counts_no_salesforce_row(
+        sf, app_engine) -> None:
+    """Review F2: the fill rank of a Zoho module of a Salesforce name counts
+    no Salesforce row and no Salesforce field (``crm_sync/fill.py``)."""
+    from gateway.crm_sources.registry import mapping_for
+    from gateway.crm_sync import fill
+
+    _assert_non_priv(app_engine)
+
+    async def numbers(org: str) -> Any:
+        async def fn(db: Any) -> Any:
+            got = await fill.read(db, org, "module:SF_Account", mapping_for("zoho"))
+            got.pop("at", None)
+            return got
+        return await _db(sf, org, fn)
+
+    _seed_zoho(sf, sf.org_b, mode="mirror", module="SF_Account", profile=PROFILE_LATE)
+    without = await numbers(sf.org_b)
+    await _sf_rows(sf, sf.org_a)
+    _seed_zoho(sf, sf.org_a, mode="mirror", module="SF_Account", profile=PROFILE_LATE)
+    assert await numbers(sf.org_a) == without
+
+
+async def test_the_near_names_of_a_zoho_module_named_after_the_copy_hold_no_salesforce_name(
+        sf, app_engine) -> None:
+    """Review F2: the near names of the find (``field_sql.near_record_names``)
+    read no Salesforce record name."""
+    from acb_common.db import bind_tenant, clear_tenant, release_tenant
+    from gateway.routes.crm import modules
+
+    _assert_non_priv(app_engine)
+
+    async def near(org: str) -> Any:
+        scope = clear_tenant()
+        try:
+            bind_tenant(org)
+            async with tenant_engine_scope(_dsn(sf)):
+                return await modules.near_module_names(_admin(org), ["Acount"], 3)
+        finally:
+            release_tenant(scope)
+
+    _seed_zoho(sf, sf.org_b, mode="mirror", module="SF_Account", profile=PROFILE_LATE)
+    without = await near(sf.org_b)
+    await _sf_rows(sf, sf.org_a)
+    _seed_zoho(sf, sf.org_a, mode="mirror", module="SF_Account", profile=PROFILE_LATE)
+    assert json.dumps(await near(sf.org_a), default=str) == json.dumps(without, default=str)

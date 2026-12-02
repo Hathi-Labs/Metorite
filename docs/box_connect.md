@@ -1,5 +1,39 @@
 # Connect a headless box with a box token
 
+## Fresh box
+
+**BUILT 2026-12-01 (BOX-ON-0, task 4779).** A fresh box needs no checkout of this repo. The **Connect a box** dialog shows five steps, and each command has a copy button.
+
+1. Sign in to the box as the user who runs the agents: `ssh you@your-box`.
+2. If Claude Code is missing, install it: `curl -fsSL https://claude.ai/install.sh | bash`. Check Python 3: `python3 --version`.
+3. Run the connect command:
+
+   ```
+   bash <(curl -fsSL https://app.metorite.com/connect-box.sh)
+   ```
+
+   Add `--replace` if this box signed in before.
+4. Paste the token at the hidden prompt. Nothing shows while you paste.
+5. The script ends with `Connected`. The box shows on the Agents map under its name when its first agent starts work.
+
+Keep these facts:
+
+- **One download.** The app serves the script at `/connect-box.sh`. The header helper is inline. A signed-out caller can read this one path.
+- **One source.** `next build` makes the script from `scripts/box_connect.sh` and `scripts/metorite_box_headers.sh` (`workbench/control_plane/src/lib/connectBoxBuild.mjs`). It fills the build slots, drops each comment line and puts the body in one function. It adds no command.
+- **No request value.** The host and the product name come from the build brand. The route is static.
+- **The token comes from the terminal only.** The served script reads `/dev/tty`. With no terminal it stops, also when a pipe holds a token.
+- **A cut download runs nothing.** The last line calls the function in braces.
+- **No `claude` call gets the terminal.** Each call has `</dev/null`. Before 2026-12-01, a run on a terminal stopped here. `claude mcp get` did nothing for 60 seconds, and the script ended with exit code 7 (Claude Code 2.1.333). `timeout` puts its child outside the foreground group of the terminal.
+- **The tools.** The box needs bash 4.1 or later, GNU coreutils, `python3` and Claude Code. The script names a missing one before it asks for the token. A claude in `~/.local/bin` that is not on the `PATH` yet is found. Nobody tested the command on macOS. A stock macOS has neither the bash nor `timeout`.
+- **The machine name.** The server takes the box name from the token and records it as the machine of each agent run (`agent_coordination.md` §3.12.3). The box sends no name.
+- **Another brand.** The brand table (`lib/brand.ts`) holds no MCP host. The app knows one MCP address, and that address is ours.
+  - A build of another brand serves 404 at this path, and its dialog shows no command.
+  - When a brand gets an MCP host, `boxMcpUrl()` in `integrations/lib/box.ts` must learn it.
+  - The script of that brand then uses the brand key in three places. These are the MCP entry, the folder `~/.config/<key>/` and the line `<KEY>_BOX_TOKEN`.
+- **Not built (BOX-ON-1).** The dialog does not show a live "Connected" state. The script does not offer to install Claude Code. It does not print your name or the box name.
+
+Fences: `tests/unit/test_box_connect_served.py` runs the command on a terminal. `workbench/control_plane/src/lib/connectBoxScripts.test.ts` fences the route and the build. `src/proxy.test.ts` fences the open path.
+
 **Status: BUILT 2026-11-07, dark. Fix round 1 on 2026-11-07. The header helper (EA-19g, task 1819) BUILT 2026-11-26.** The routes ship behind the flag `agent_box_tokens_enabled`, which is off. Until an owner turns it on, a box token gets 401. The design is `project-docs/specs/external_agent_access.md` §10.9 (D-EA-5, EA-19).
 
 > ⚠️ **OWNER STEP on a box whose settings enable the project entry.** In a checkout of this repo, `.mcp.json` names `metorite` with no header. When `enabledMcpjsonServers` in the user settings holds `metorite`, that project entry wins over the user entry. Then the box token does NOTHING. Claude Code sends no bearer and starts OAuth, which is the path of the incident.
@@ -30,6 +64,8 @@ On 2026-11-06 at 01:23 UTC, one session on `metorite-home` presented a spent ref
 
 ## 2. Run the command on the box
 
+A fresh box uses the command of "Fresh box" above. These steps are for a box that already has a checkout of this repo.
+
 1. Sign in to the box as the user who runs the agent lanes.
 2. In a checkout of this repo, run this command:
 
@@ -46,7 +82,8 @@ The script does these steps:
 
 - It checks the shape of the token before it writes a file. A bad shape stops it with exit code 3.
 - It writes `~/.config/metorite/box.env` with mode 0600. The file holds one line, `METORITE_BOX_TOKEN=<token>`.
-- It installs the header helper as `~/.local/bin/metorite-box-headers`, with mode 0700. This path is outside the checkout, so a worktree removal does not break the lanes.
+- It installs the header helper as `~/.local/bin/mcp-box-headers`, with mode 0700. This path is outside the checkout, so a worktree removal does not break the lanes. The name holds no brand.
+- For the name `metorite`, it also writes the same bytes as `~/.local/bin/metorite-box-headers`. The session hook and the answer watcher run that path. An entry from before BOX-ON-0 names it too.
 - It writes the user-scope MCP entry `metorite`. The entry has `headersHelper` and no `headers`. The helper command is the helper path and the `box.env` path. The token is not in `.claude.json`.
 - In the project folder, it runs `claude mcp get metorite`. The `Scope:` line must say `User config`. A `Project config` or `Local config` scope stops it with exit code 7, and it does not show `Connected`.
 - `claude mcp get` does not show a `headersHelper`. So the script reads the entry from `.claude.json`. The entry must name the helper and hold no `headers`. Then the script runs the helper once, and discards what it prints.
@@ -61,7 +98,7 @@ For an old entry, the script shows the type, the address and the kind of header,
 | 0 | Connected, or written with `--no-verify` |
 | 2 | A bad argument, or a `HOME` path with a character that the helper command cannot hold |
 | 3 | The token is empty or has the wrong shape |
-| 4 | `claude` or `python3` is not on the path, or the checkout has no header helper |
+| 4 | A tool is missing (bash 4.1, `timeout`, `claude` or `python3`), or the checkout has no header helper |
 | 5 | A `metorite` entry exists, and `--replace` is not set |
 | 6 | A write failed |
 | 7 | In the project folder, the effective `metorite` entry is not the user entry with the header helper, the helper refuses `box.env`, or `claude mcp list` does not show it as connected |
@@ -76,7 +113,7 @@ The helper refuses `box.env` when the file does not exist, is a symlink, has a s
 
 A refusal still prints an `Authorization` header with the bearer `box-token-helper-refused`, and exits 0. The server answers 401 to it, and Claude Code then starts no OAuth. Without that header, Claude Code starts OAuth discovery and registers a client (review of 2026-11-26). So a refused `box.env` shows as "Failed to connect", never as a sign-in prompt.
 
-The session-start hook `.claude/hooks/session-handoff.mjs` also runs the helper when `METORITE_BOX_TOKEN` is not set. It reads the refusal bearer as no credential. To test the helper by hand, run `~/.local/bin/metorite-box-headers >/dev/null`. No line on stderr means that it reads the token. The exit code is 0 in both cases.
+The session-start hook `.claude/hooks/session-handoff.mjs` also runs the helper when `METORITE_BOX_TOKEN` is not set. It reads the refusal bearer as no credential. To test the helper by hand, run `~/.local/bin/mcp-box-headers >/dev/null`. No line on stderr means that it reads the token. The exit code is 0 in both cases.
 
 The helper takes the path of `box.env` from the entry only. No environment variable changes the path, because a project settings file can set a variable.
 
@@ -92,7 +129,7 @@ Do these steps in the folder where the lanes start `claude`. You do not load `bo
 
 The repo file `.mcp.json` also names `metorite`, with the same address and no header. Claude Code 2.1.319 picks one entry in this order: a local-scope entry, then an approved project entry, then the user entry. A project entry is approved when `enabledMcpjsonServers` holds its name. On `metorite-home`, `~/.claude/settings.json` holds `enabledMcpjsonServers: [metorite, supabase, codegraph]`. So in a checkout on that box, the project entry wins, and the box token does nothing.
 
-`claude mcp get metorite` then says `Scope: Project config`, and the script stops with exit code 7. An owner must close the project route. There are two ways:
+`claude mcp get metorite` then says `Scope: Project config`, and the script stops with exit code 7. An owner must close the project route. The script prints one `python3` command that makes the move of way 1 in the user settings. It does not run it. There are two ways:
 
 1. In the user settings, move `metorite` from `enabledMcpjsonServers` to `disabledMcpjsonServers`. Other files can also approve it, for example `.claude/settings.local.json` of the project. Look in each.
 2. Change the repo's `.mcp.json`, so that it does not name `metorite` with no header. This changes every checkout, so it is an owner decision (`project-docs/specs/external_agent_access.md` §17, task 1842).
@@ -111,7 +148,7 @@ The script does not edit a settings file or `.mcp.json`. A local-scope entry win
 
 1. On the box, remove the entry first: `claude mcp remove -s user metorite`.
 2. In **Integrations**, **AI agents**, select **Revoke** on the box row.
-3. On the box, delete `~/.config/metorite/box.env` and `~/.local/bin/metorite-box-headers`.
+3. On the box, delete `~/.config/metorite/box.env`, `~/.local/bin/mcp-box-headers` and `~/.local/bin/metorite-box-headers`.
 
 The revoke takes effect on the next call.
 
@@ -141,7 +178,7 @@ The switch does these steps. Every check runs before a session stops or a file c
 
 - It takes the lock `~/.config/metorite/.switch-org.lock`. A second `add` or `to` stops at once with exit code 12.
 - It refuses a label with no org file. It runs the helper on the org file, and refuses when the helper refuses it.
-- It refuses when the user entry does not name the helper and `box.env`. Then run `scripts/box_connect.sh` first.
+- It refuses when the user entry does not name the helper and `box.env`. It takes the helper name `mcp-box-headers` and the old name `metorite-box-headers`. Then run `scripts/box_connect.sh` first.
 - It refuses an address other than `https://mcp.metorite.com`, or `http` or `https` to `127.0.0.1` or `localhost`. It also refuses an address with a user name. This is the rule of `mcpUrl()` in `.claude/hooks/session-handoff.mjs`. No token goes to another host.
 - It refuses a `box.env` or a `box.env.prev` that is a symlink or not a regular file. It refuses a `box.env` that is not mode 0600, is not yours, or has a second hard link.
 - It refuses when `box.env` holds a token that no org file holds, because the switch would lose that token. Run `add <label>` with that token first.
