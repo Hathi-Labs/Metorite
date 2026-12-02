@@ -1124,7 +1124,10 @@ def _check_tools_argv(settings: Any, argv: Sequence[str], *, remote: bool) -> No
     """
     if not production_mode(settings):
         return
-    if not remote or "--runtime=runsc" not in argv or "--mount" in argv:
+    # A bind mount is `--mount X`, `--mount=X`, `-v X` or `--volume X`: refuse each form.
+    mounts = any(a in ("--mount", "--volume", "-v") or a.startswith(("--mount=", "--volume="))
+                 for a in argv)
+    if not remote or "--runtime=runsc" not in argv or mounts:
         raise SandboxRefused(TOOLS_PRODUCTION_ONLY_REMOTE)
 
 

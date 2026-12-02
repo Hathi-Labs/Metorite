@@ -453,10 +453,15 @@ async def test_tools_production_guard(
     sb._tools_production_guard(s)
     # The late check refuses an argv that is local, runc or mounted.
     sb._check_tools_argv(s, ["run", "--runtime=runsc", "img"], remote=True)
+    # A command argument that only looks like a flag is not a mount.
+    sb._check_tools_argv(s, ["run", "--runtime=runsc", "img", "python", "-vv"], remote=True)
     for argv, remote in (
         (["run", "--runtime=runsc", "img"], False),
         (["run", "img"], True),
         (["run", "--runtime=runsc", "--mount", "type=bind,source=/x,target=/y"], True),
+        (["run", "--runtime=runsc", "--mount=type=bind,source=/x,target=/y"], True),
+        (["run", "--runtime=runsc", "-v", "/x:/y"], True),
+        (["run", "--runtime=runsc", "--volume=/x:/y"], True),
     ):
         with pytest.raises(sb.SandboxRefused, match="only on the remote sandbox box"):
             sb._check_tools_argv(s, argv, remote=remote)
