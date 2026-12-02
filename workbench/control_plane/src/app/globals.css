@@ -27,6 +27,8 @@
    ──────────────────────────────────────────────────────────────────────── */
 
 :root {
+  /* UI-INK-2 (task 4897): the accent as text, dark mode. See `.light`. */
+  --primary-text: var(--primary-text-on-dark, var(--primary));
   /* Structural tokens — shape, typography and effects. */
   --border-width: 1px;
   /* A platform stack follows each webfont handle: if the face never
@@ -189,6 +191,9 @@
 
 /* ── Light theme ──────────────────────────────────────────────────────── */
 .light {
+  /* UI-INK-2 (task 4897): the accent as text. The store writes both values of a
+     member's accent. With no accent set, `--primary` stays. */
+  --primary-text: var(--primary-text-on-light, var(--primary));
   --background: hsl(0 0% 100%);
   --foreground: hsl(222.2 84% 4.9%);
 
@@ -451,6 +456,8 @@ html[data-look="glass"] {
   --sidebar-accent-foreground: #f5f5f7;
   --sidebar-border: rgb(255 255 255 / 0.08);
   --sidebar-ring: #0a84ff;
+  /* UI-INK-2 (task 4897): the glass blue as text reads 4.5 : 1 on its tint; a member accent replaces it. */
+  --primary-text: var(--primary-text-on-dark, #4fa6ff);
 }
 
 /* ── The glass look, light ──────────────────────────────────────────────── */
@@ -535,6 +542,8 @@ html[data-look="glass"].light {
   --sidebar-accent-foreground: #1d1d1f;
   --sidebar-border: rgb(60 60 67 / 0.1);
   --sidebar-ring: #007aff;
+  /* UI-INK-2: the same, light mode. */
+  --primary-text: var(--primary-text-on-light, #0056b2);
 }
 
 /* Without backdrop blur, glass falls back to an opaque surface. */
@@ -575,6 +584,8 @@ html[data-look="glass"][data-brand="aroh"] {
   --ring: #5cc85e;
   --sidebar-primary: #5cc85e;
   --sidebar-primary-foreground: #000000;
+  /* UI-INK-2: the brand colour is its own text, as it was. */
+  --primary-text: var(--primary-text-on-dark, var(--primary));
 }
 html[data-look="glass"][data-brand="aroh"].light {
   --primary: #24451e;
@@ -583,6 +594,8 @@ html[data-look="glass"][data-brand="aroh"].light {
   --ring: #24451e;
   --sidebar-primary: #24451e;
   --sidebar-primary-foreground: #ffffff;
+  /* UI-INK-2: the same, light mode. */
+  --primary-text: var(--primary-text-on-light, var(--primary));
 }
 /* BRAND-LAYER-END */
 
@@ -624,6 +637,10 @@ html[data-look="glass"][data-brand="aroh"].light {
   --color-tooltip-foreground: var(--tooltip-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
+  /* UI-INK-2 (task 4897): `text-primary` draws the accent as text. It reads the
+     text-safe accent of the colour mode, which is the accent itself when that
+     reads. Rings and borders keep `--color-primary`. */
+  --text-color-primary: var(--primary-text, var(--primary));
   /* UI-INK (task 4788): a filled surface takes the fill, which carries the
      ink at 4.5 : 1. Tailwind reads `--background-color-*` before `--color-*`
      for the `bg-` utilities only, so `text-primary` and rings keep the accent. */
