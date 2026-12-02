@@ -471,7 +471,7 @@ def test_i8b2_the_ask_and_the_withdraw_are_covered_by_their_chat_tool() -> None:
         assert key in acts, key
         assert cp.COVERED[key] == "studio_connection_ask" and key not in cp.DEBT, key
         assert r.reaches("studio_connection_ask", verb, "/studio/packages/{}/connections/ask"), key
-    assert cp.DEBT_CEILING["studio"] == 0
+    assert cp.DEBT_CEILING["studio"] == 2  # G8c (task 4859) holds both rows. I8b-2 adds no debt.
 
 
 #: PAR-8a: each Workflows row whose UI path fits ``/api/workflows/hooks/{}`` by
