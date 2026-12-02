@@ -37,6 +37,7 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 - `studio_list_approvals` lists the versions that wait for an approval. Only a holder of `studio:publish` reads it.
 - `studio_approve` and `studio_reject` approve or reject one pending version. The server checks each right.
 - `studio_install_package` installs the live version of an app of the member for the organization or for one group, after one card with the install terms.
+- `studio_connection_ask` asks the admins to connect one connection that an app of the member needs, or withdraws that ask. The admins see the name of the member and of the app.
 - `studio_view_manage` lists, saves, changes, shares and deletes the saved views of an object of an app, as the member. It is in the pack `studio-views`, which is off until the owner turns it on.
 
 ## Rules
@@ -151,6 +152,7 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 - A refusal gives the text of the server. Tell the member that text, and do not try again with another member.
 - Call `studio_install_package` only when the member asks, in this chat, to install an app for the organization or a group. Send the package id and the scope: `org` or `group:<slug>`. It always shows one card with the install terms, in every chat.
 - When `studio_install_package` says that the version waits for an approval, the tool installed nothing. After the approval, the owner must install the app again.
+- Call `studio_connection_ask` only when the member asks for it in this chat. It asks an admin to connect a connection of an app, or withdraws that ask. The server decides if the member may ask. Tell the member the text of a refusal, and do not ask again.
 
 ## The saved views of an app
 

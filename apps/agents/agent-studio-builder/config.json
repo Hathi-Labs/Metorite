@@ -36,6 +36,7 @@
     "custom_app_share",
     "studio_app_read",
     "studio_approve",
+    "studio_connection_ask",
     "studio_create_from_template",
     "studio_delete_package",
     "studio_describe",
