@@ -459,17 +459,27 @@ export interface LogicOutcome {
 }
 
 /**
- * What a form of a logic action shows after a send. A success empties the form and makes a new
- * key. A refusal keeps the values and the key, so a resend of the same values is the same post.
- * The status line shows the `message` of the door as it came (the refusal contract above).
+ * What a form of a logic action shows after a send. `state` is the CURRENT state, read after the
+ * answer, and `opts.sentKey` is the key of the body that went. The status line shows the `message`
+ * of the door as it came (the refusal contract above).
+ *
+ * - A failure keeps the current values and key. With no edit while the send was pending, that is
+ *   the sent key, so a resend of the same values is the same post. An edit while pending already
+ *   made a newer key, and it stays.
+ * - A success with no edit while pending empties the form and makes a new key.
+ * - A success after an edit while pending keeps the newer edit and its newer key. The edit is a
+ *   new intent, so the form never wipes it.
  */
 export function afterLogicSend(
   spec: LogicFormSpec,
   state: LogicState,
   out: Extract<SendResult, { kind: "sent" }>,
-  opts: { savedMessage: string },
+  opts: { savedMessage: string; sentKey?: string },
   makeKey: () => string = newFormKey,
 ): LogicOutcome {
+  if (out.ok && opts.sentKey !== undefined && state.key !== opts.sentKey) {
+    return { state, errors: {}, toast: opts.savedMessage, status: null, focus: null };
+  }
   if (out.ok) {
     return {
       state: initialLogicState(spec, makeKey), errors: {}, toast: opts.savedMessage, status: null,

@@ -2310,6 +2310,16 @@ def test_a_when_names_a_select_input_and_its_options() -> None:
     assert _paths(d), "an empty `values` list is refused"
 
 
+def test_a_when_never_names_a_select_that_has_a_when() -> None:
+    """Verifier finding P3. A chain would show an input whose select is hidden."""
+    d = _logic_form()
+    d["views"][0]["inputs"].append({"key": "mode", "type": "select", "options": ["a", "b"],
+                                    "when": {"field": "kind", "values": ["transfer"]}})
+    assert validate_manifest(d) == []
+    d["views"][0]["lines"]["fields"][2]["when"] = {"field": "mode", "values": ["a"]}
+    one(d, "$.views[0].lines.fields[2].when.field", contains="no `when` of its own")
+
+
 def test_the_lines_cap_is_required_and_bounded() -> None:
     for cap in (0, 51):
         d = _logic_form()

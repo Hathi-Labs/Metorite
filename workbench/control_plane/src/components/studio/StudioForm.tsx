@@ -742,7 +742,16 @@ export function StudioLogicForm({
 }: StudioLogicFormProps) {
   const toast = useToast();
   const formId = useId().replace(/:/g, "");
-  const [state, setState] = useState<LogicState>(() => initialLogicState(spec));
+  const [state, setStateRaw] = useState<LogicState>(() => initialLogicState(spec));
+  // The newest state, for the code after the await of a send. An edit while the send is pending
+  // must survive its answer (verifier finding P2), so that code never uses the state of the press.
+  const latest = useRef(state);
+  const setState = (fn: (prev: LogicState) => LogicState) =>
+    setStateRaw((prev) => {
+      const next = fn(prev);
+      latest.current = next;
+      return next;
+    });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -774,11 +783,14 @@ export function StudioLogicForm({
     setErrors({});
     setStatus(null);
     setSubmitting(true);
+    const sentKey = state.key;
     const out = await sendArgs(door, action, check.body, busy);
     setSubmitting(false);
     if (out.kind === "busy") return;
-    const next = afterLogicSend(spec, state, out, { savedMessage });
-    setState(next.state);
+    const current = latest.current;
+    const next = afterLogicSend(spec, current, out, { savedMessage, sentKey });
+    // An edit after this line wins: the answer replaces only the state that it read.
+    setState((prev) => (prev === current ? next.state : prev));
     setErrors(next.errors);
     setStatus(next.status);
     setFocusKey(next.focus);

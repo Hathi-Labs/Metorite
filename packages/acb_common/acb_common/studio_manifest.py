@@ -1137,7 +1137,9 @@ def _submits_logic(v: ViewDef, uses_by_id: Mapping[str, str]) -> bool:
 def _check_when(path: str, f: FormInputDef, own: Sequence[FormInputDef],
                 top: Sequence[FormInputDef], out: list[ManifestError]) -> None:
     """STU task 4848. ``when`` names a select input other than *f*: of the same
-    group *own* first, else of the form *top*. Each value is an option of it."""
+    group *own* first, else of the form *top*. That select has no ``when`` of its
+    own, so no chain can show an input under a hidden select. Each value is an
+    option of it."""
     if f.when is None:
         return
     name = f.when.field
@@ -1146,6 +1148,11 @@ def _check_when(path: str, f: FormInputDef, own: Sequence[FormInputDef],
     if target is None or target is f or target.type != "select":
         out.append(_err(f"{path}.when.field",
                         "A `when` names another select input of this form." + _got(name)))
+        return
+    if target.when is not None:
+        # Verifier finding P3: a chained `when` would show an input whose select is hidden.
+        out.append(_err(f"{path}.when.field",
+                        "A `when` names a select input that has no `when` of its own." + _got(name)))
         return
     options = set(target.options or [])
     for i, value in enumerate(f.when.values):

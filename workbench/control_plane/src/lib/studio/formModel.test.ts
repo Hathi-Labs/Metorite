@@ -7,6 +7,8 @@
  * Mutation 2: drop `key: makeKey()` from `editInput`. "makes a new key after an edit" turns red.
  * Mutation 3: check every input in `checkLogicForm`, not `shownFields`. "hides a when input ..." turns red.
  * Mutation 4: map a refusal code to a sentence in `sendArgs`. "shows the message of the door" turns red.
+ * Mutation 5 (verifier P2): drop the `sentKey` branch of `afterLogicSend`. "keeps an edit made while
+ * the send was pending" turns red, because a success then wipes the newer edit.
  */
 import { describe, expect, it } from "vitest";
 
@@ -187,6 +189,52 @@ describe("the client key", () => {
     const next = afterLogicSend(spec, state, out, { savedMessage: "Sent" });
     expect(next.state).toBe(state);
     expect(next.state.key).toBe("K");
+  });
+});
+
+describe("an edit while the send is pending (verifier finding P2)", () => {
+  /** Press, edit while the door has not answered, then answer with `answer`. */
+  async function pressEditAnswer(answer: ActionResult) {
+    const make = keys();
+    const pressed = editRow(filled("receipt", make), 0, "qty", "2", () => "SENT");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const door: StudioDataDoor = {
+      scope: "app:live", read: async () => [],
+      run: async () => { await gate; return answer; },
+    };
+    const r = checkLogicForm(spec, pressed);
+    if (!r.ok) throw new Error("bad form");
+    const pending = sendArgs(door, "post", r.body, { current: false });
+    // The member edits while the send is pending: a new value and a newer key.
+    const current = editInput(pressed, "source", "PO 7", () => "NEWER");
+    release();
+    const out = await pending;
+    if (out.kind !== "sent") throw new Error("busy");
+    return afterLogicSend(spec, current, out, { savedMessage: "Sent", sentKey: pressed.key }, make);
+  }
+
+  it("keeps an edit made while the send was pending, and its newer key, after a 503", async () => {
+    const next = await pressEditAnswer({ ok: false, message: "This app is busy now. Try again in a moment." });
+    expect(next.state.drafts.source).toBe("PO 7");
+    expect(next.state.key).toBe("NEWER");
+    expect(next.status?.text).toBe("This app is busy now. Try again in a moment.");
+  });
+
+  it("keeps an edit made while the send was pending after a success: the edit is a new intent", async () => {
+    const next = await pressEditAnswer({ ok: true });
+    expect(next.toast).toBe("Sent");
+    expect(next.state.drafts.source).toBe("PO 7");
+    expect(next.state.key).toBe("NEWER");
+  });
+
+  it("empties the form after a success with no edit while pending", async () => {
+    const make = keys();
+    const s = filled("receipt", make);
+    const next = afterLogicSend(spec, s, { kind: "sent", ok: true, message: null, fieldErrors: {} },
+      { savedMessage: "Sent", sentKey: s.key }, make);
+    expect(next.state.drafts.kind).toBe("");
+    expect(next.state.key).not.toBe(s.key);
   });
 });
 

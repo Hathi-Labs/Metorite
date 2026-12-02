@@ -7,6 +7,8 @@
  * Mutation 2: drop `disabled={state.rows.length >= lines.max}`. "stops Add line at the cap" turns red.
  * Mutation 3: drop `<SubmitRow ... status={status}`. "shows the message of a refusal" turns red.
  * Mutation 4: draw a raw `<button>` or `<select>`. "uses the house controls only" turns red.
+ * Mutation 5 (verifier P2): pass the state of the press to `afterLogicSend`, or set its state with no
+ * check. "reads the newest state after the await" turns red.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -74,6 +76,15 @@ describe("the form of a logic action", () => {
     expect(html).toContain(message);
     expect(html).toContain('id="f-lines-0-qty-err"');
     expect(html).toContain("Enter a number.");
+  });
+
+  it("reads the newest state after the await, so an edit while pending survives the answer", () => {
+    const src = readFileSync(resolve(__dirname, "./StudioForm.tsx"), "utf-8");
+    const submit = src.slice(src.indexOf("export function StudioLogicForm"));
+    expect(submit).toContain("const current = latest.current;");
+    expect(submit).toContain("afterLogicSend(spec, current, out, { savedMessage, sentKey })");
+    expect(submit).toContain("setState((prev) => (prev === current ? next.state : prev));");
+    expect(submit).not.toMatch(/afterLogicSend\(spec, state,/);
   });
 
   it("uses the house controls only", () => {
