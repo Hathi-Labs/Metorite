@@ -204,13 +204,21 @@ An object is a typed record kind that the package owns: `visit`, `claim`, `asset
 - **Storage (D146, STU-Q5).** Records live in a **typed object store**, not in `app_data`. An object registry holds each object and its fields. Records are JSONB rows on shared tables with FORCE ROW LEVEL SECURITY, and no tenant gets its own DDL. Hot fields get indexes within a per-org budget. `app_data` stays the store of `window.cc` storage for a code-format app (L2).
 - **What C1 built** (migration `323_studio_objects.sql`). `studio_objects` holds an object of a package (an `apps` row). `studio_object_fields` holds its fields, and `studio_records` holds its records. `studio_record_hot` is the index side table. It holds one row for each value of a hot field, under three fixed btrees that every org shares. Each foreign key is a pair with `organization_id`, and each one cascades, so a deleted package leaves no record.
 - **The rules of a value** are in one module, `acb_common/studio_fields.py`. The A2 validator and the store call it, and PKG-13 will too. A number, a money amount and a coordinate stay below 10^15, with no exponent. Money is `{"minor": <whole number>, "currency": "INR"}`. A datetime is kept in UTC. A person is a lower-case member email. A relation and a file store `{"id": ...}` only.
-- **The caps.** An object holds at most 8 hot fields and 60 fields. An org holds at most 24 hot fields and 200 objects. A package holds at most 50 objects. A record holds at most 64 KiB of JSON. A field turns hot only on an object of at most 50,000 records, and the store fills its rows in the same transaction.
+- **The caps.** An object holds at most 16 hot fields and 60 fields. An org holds at most 96 hot fields and 200 objects. C10c raised the hot caps from 8 and 24 (task 3094). A package holds at most 50 objects. A record holds at most 64 KiB of JSON. A field turns hot only on an object of at most 50,000 records, and the store fills its rows in the same transaction.
 - **The org caps (C10a).** An org holds at most 1,000,000 records and 2 GiB of record JSON (`MAX_RECORDS_PER_ORG` and `MAX_RECORD_BYTES_PER_ORG` in `studio_fields.py`). The gauge table `studio_org_usage` holds one row for each org: `records` and `bytes`. Three statement triggers on `studio_records` keep it exact for each writer, also for a purge, a cascade and raw SQL. The store reads the row under the org lock before and after each batch. It refuses a batch only when the org is past a cap and the batch raised that count. So a delete and an update that makes a record smaller always pass. The gauge counts the JSON of a record only, and a history row does not count. The owner decides that in C10b. The gauge moves no credit and is no ledger, so D19.3 and D32.5 do not apply.
 - **Multi-record writes and constraints (C1b).** `objects_store.apply_writes` writes several records in one SAVEPOINT, so a stock move writes both ledger rows or neither. Rules run on each write, for example "stock never goes below zero". Six kinds: `range`, `unique` and `group_sum_min` (C1b), `state_machine` (C6), `formula` (C7a) and `rollup` (C7b). `acb_common/studio_rules.py` holds the grammar, and §14 C1b holds the rules. The exclusive org lock serializes all record writes of one org. That is a known limit, and a finer lock is a later slice. A wait for that lock stops at 1 s with `store_busy`. That limits how long the writers of one org delay other tenants, and it does not end the delay. §14 C1b holds the numbers.
 - **The aggregate (C2b).** `objects_store.aggregate_records` groups the records of one object by one hot field, and takes a count, a sum or an average of each group. It uses the grammar, the guard and the errors of C2a. §14 C2b holds the rules.
 - **The query (C2a).** `objects_store.query_records` reads one page of the records of one object, with a filter and a sort. `acb_common/studio_query.py` holds its grammar. A filter or a sort on a hot field reads `studio_record_hot`. `v_text` holds the first 256 characters only, so the store checks a match of 256 characters or more against `data` too. §14 C2a holds the rules.
 - **A write outside the store.** A raw SQL write that skips `objects_store.py` can leave a stale hot row. The one-writer fence reads the Python under `apps/` and `packages/` only, so it does not see a script or a manual statement.
 - **Relations reach built-in records.** A field can point to a task, a project, a CRM record or a person. The relation stores the id only. A read of the related record goes through its owning app, as the viewer, so a relation never shows what the viewer cannot open.
+- **The core targets (REL-R4, owner answer of 2026-11-15 on task 3385).** A relation field points to an object of its own app, or to one of seven core targets. The closed list holds `crm.lead`, `crm.contact`, `crm.company`, `crm.deal`, `task`, `project` and `person`. `studio_fields.CORE_RELATION_TARGETS` holds it.
+  - `crm.account` is a read-time alias of `crm.company` (`CORE_TARGET_ALIASES`). No migration changes a stored `to` (R6), so an old draft that holds `crm.account` saves, publishes and reads as a company.
+  - A2 refuses every other dotted target, such as `crm.widget` or `projects.foo`. The refusal names each target that A2 takes.
+  - **A held target (repair round 1 of REL-R4a).** Before REL-R4a, A2 took each `<app>.<object>`. A publish cannot change or drop a stored field, so an app that stored such a target must stay open to a save. A2 therefore takes a dotted target outside the list at a field where the stored app holds the same `to`. The stored app is the stored draft and the live version at a save, and the stored manifest itself at a publish and a rollback. The sync of the objects takes the `to` that the stored field holds. Each check of A2 reads the held targets, and so do the chat tools, from server reads of the stored app. A new field with such a target, and a changed `to`, get the refusal. `studio_manifest.held_targets` and `studio_fields.off_list_target` hold the rule. The door collects no id of a held target and gives it no name.
+  - **An object of a system package** (WS-OPS OPM-1, `operations_apps.md` §5.1) is the one other dotted target that A2 takes: `crm.product`. `studio_fields.SYSTEM_OBJECT_TARGETS` holds it, from the system manifest. It is no core target, so the door gives it no name.
+  - **The spelling of a bare name.** The bare names `task`, `project` and `person` keep the spelling of the owner. A bare name that matches a declared object of the same app means that object, as before. Else `task`, `project` or `person` is the core target.
+  - **The name of a core record** comes through the open reader of the owning app, in the process, as the viewer. The CRM goes first (REL-R4a), and a task, a project and a person follow (REL-R4c).
+  - "Restricted" and "not found" are the same `null`. So the answer tells nothing about an id that the viewer cannot read.
 - **A package may own no objects.** A connector app or an S1 workflow reads and writes other apps through actions only.
 
 ### 3.2 Actions — the one catalog
@@ -288,7 +296,7 @@ One JSON document holds the package. Slice A2 writes its schema and its one vali
   "objects": [{
     "name": "visit",
     "fields": [
-      {"key": "customer", "type": "relation", "to": "crm.account", "required": true},
+      {"key": "customer", "type": "relation", "to": "crm.company", "required": true},
       {"key": "engineer", "type": "person"},
       {"key": "when", "type": "datetime"},
       {"key": "status", "type": "select", "options": ["planned", "on site", "done"]},
@@ -433,7 +441,7 @@ Some needs no block covers: a custom chart, a scanner, a bespoke calculator, a 3
 
 - **The kit.** The code frame gets the same Board, Table, List, Tabs, Form, Detail and chart components that the app uses. They come from the same source files, with the same tokens and with TypeScript types. L4 grows the kit that exists, `@cc/ui` (`lib/artifactUi.tsx`), and adds no second kit.
 - **The standard set.** React, the UI kit, the icons (`lucide-react`) and three.js (L5). A screen imports nothing else. A screen gets no package list. B8 packages serve server code only, after SBX-9.
-- **Where it runs.** The viewer's browser runs it in the sandboxed frame of `SandboxedHtml`: `allow-scripts`, `connect-src 'none'` (§19.3, kind `browser`). The frame reaches data only through the `window.cc` bridge (`build/apps/lib/ccBridge.ts`). Each call goes through the catalog door as the viewer.
+- **Where it runs.** The viewer's browser runs it in the sandboxed frame of `SandboxedHtml`: `allow-scripts`, `connect-src 'none'` (§19.3, kind `browser`). The frame reaches data only through the `window.cc` bridge (`src/app/build/apps/lib/ccBridge.ts`). Each call goes through the catalog door as the viewer.
 - **Where it compiles.** In the browser, never on the production box (D127.2, D202.4). Today chat artifacts compile on the server (`lib/compileArtifact.ts`, `app/api/artifacts/compile/route.ts`). The Studio path does not use that route for member code. L3 must prove the browser compile first. If it fails, custom screens wait for SBX-9.
 - **Source only.** The server stores the source of a version, never a bundle that a browser sent. Each viewer's browser compiles the approved source, and keeps the output by the hash of the source. So the code that runs is the code that the reviewer read (§19.10 rule 15).
 - **One React.** Today the app runs React 19.2.4. The artifact frame runs `preact/compat`, and the T2 vendor cache holds React 18.3.1 (§19.4). L4 picks one runtime for the kit and the frame, and a test holds them equal.
@@ -899,7 +907,7 @@ The answer is `{"asked": true, "new": <bool>}`, and `new` is false on a second p
 
 | Built piece | Fate |
 |---|---|
-| Workflow engine, editor, Copilot, Module Studio (`routes/workflows/`, `/workflows`) | **Keep.** The editor moves into Studio (A1). The engine does not change |
+| Workflow engine, editor, Copilot, Module Studio (`routes/workflows/`, `/workflows`) | **Keep.** The editor moves into Studio (A1). The engine does not change, with one exception: the stop check of J3c-1 (below) |
 | App Workshop tables (`apps`, `app_versions`, `app_grants`, `app_audit`, `app_templates`) | **Keep as the package store** (A3, built). A package is a row of `apps` with `format = 'manifest'`, and its manifest lives in `apps.manifest`. No second app table |
 | `app_data` (the `window.cc` storage) | **Keep for code-format apps** (L2). Studio objects live in the typed object store of C1 (D146) |
 | App Workshop builder (Monaco, `SandboxedHtml`, `window.cc`) | **Becomes the code block** (L1). The code-first builder stops being the default |
@@ -908,6 +916,8 @@ The answer is `{"asked": true, "new": <bool>}`, and `new` is false on a second p
 | Skill families (WS-23) and tool packs (WS-67) | **Keep.** A published skill becomes an org tool pack (F3) |
 | Member skills in the workspace (`agent-data/skills/`) | **Keep for sandbox runs.** A Studio skill lives in the database. F8 bridges the two formats |
 | `app_<slug>_<action>` agent tools (`orchestrator/app_tools.py`) | **Replace** with catalog actions in a skill (F3), then remove |
+
+**The one engine exception (J3c-1, task 4845, owner decision of 2026-11-11).** The runner calls the injected `NodeServices.is_stopped()` before each node that it does not replay, and before the gate. The seam reads `workflows.status` in the org of the run and writes nothing. On a stop, no new node starts, and the run ends `cancelled` with `workflow_stopped`. `WORKFLOW_STOP_ORGS` gates it, so with the flag empty the engine behaves as before. The engine keeps no DB import. `ai_studio_rows/J3c.md` owns the detail.
 
 **The old checklist.** Task #778 listed STU-1 to STU-8 before this spec. Their meanings map to the new ids: STU-1 → F1 and F2, STU-2 → E2, STU-3 → D8, STU-4 → the groups C, D and G, STU-5 → A1, STU-6 → F9, STU-7 → J1, STU-8 → E6. The old ids are retired, so no id carries two meanings (R2).
 
@@ -1140,7 +1150,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **C9** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C9.md) |
 | **C10a** | 🔨 BUILT, dark (2026-11-13, task 3092) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C10a.md) |
 | **C10b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C10b.md) |
-| **C10c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C10c.md) |
+| **C10c** | 🔨 BUILT (2026-12-01, task 3094) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C10c.md) |
 | **C11** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C11.md) |
 | **C12** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C12.md) |
 | **C13** | 🔨 BUILT (2026-11-09) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C13.md) |
@@ -1165,8 +1175,11 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **C26** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C26.md) |
 | **REL-R1** | 🔨 BUILT, dark (2026-11-15, task 3381) | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R1.md) |
 | **REL-R2** | 🔨 BUILT (2026-12-01, task 3383) | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R2.md) |
-| **REL-R3** | open | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R3.md) |
-| **REL-R4** | open | HIGH | OWNER-GATE: one answer | [row](ai_studio_rows/REL-R4.md) |
+| **REL-R3** | 🔨 BUILT (2026-12-01, task 3384) | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R3.md) |
+| **REL-R4** | split into REL-R4a, REL-R4b and REL-R4c | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R4.md) |
+| **REL-R4a** | 🔨 BUILT, dark (2026-12-01, task 3385) | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R4a.md) |
+| **REL-R4b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R4b.md) |
+| **REL-R4c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R4c.md) |
 
 ### Group D — Blocks and the renderer
 
@@ -1191,7 +1204,9 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D13b** | 🔨 BUILT, dark (2026-11-14, task 1421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b.md) |
 | **D13b-2** | 🔨 BUILT, dark (2026-11-30, task 1421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b-2.md) |
 | **D13c** | 🔨 BUILT, dark (2026-12-01, task 1421) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/D13c.md) |
-| **D13d** | open | STD | see row | [row](ai_studio_rows/D13d.md) |
+| **D13c-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13c-2.md) |
+| **D13c-3** | 🔨 4771a BUILT, dark (2026-12-01, task 4771). 4771b open | HIGH | AGENT-SAFE, cap OWNER-GATE | [row](ai_studio_rows/D13c-3.md) |
+| **D13d** | open | STD | AGENT-SAFE, OWNER PREVIEW | [row](ai_studio_rows/D13d.md) |
 | **D14a** | 🔨 BUILT, dark, preview only (2026-11-15, task 2358) | STD | AGENT-SAFE | [row](ai_studio_rows/D14a.md) |
 | **D14b** | open | HIGH | see row | [row](ai_studio_rows/D14b.md) |
 | **D14c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D14c.md) |
@@ -1240,6 +1255,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **AF-4** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-4.md) |
 | **AF-5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-5.md) |
 | **AF-5b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-5b.md) |
+| **AF-5c** | 🔨 BUILT, dark (2026-12-01) | LOW | AGENT-SAFE | [row](ai_studio_rows/AF-5c.md) |
 | **AF-6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-6.md) |
 | **AF-7** | 🔨 BUILT, dark (2026-11-29) | LOW | AGENT-SAFE | [row](ai_studio_rows/AF-7.md) |
 | **AF-8a** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-8a.md) |
@@ -1440,10 +1456,10 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3.md) |
 | **J3a** | 🔨 BUILT, dark (2026-11-11, task 1201) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3a.md) |
 | **J3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3b.md) |
-| **J3c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3c.md) |
+| **J3c** | J3c-1 🔨 BUILT, dark (2026-12-01, task 4845). J3c-2 🔨 BUILT, dark (2026-12-02, task 4847) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3c.md) |
 | **J4** | 🔨 BUILT, dark (2026-11-11, task 1202) | STD | AGENT-SAFE | [row](ai_studio_rows/J4.md) |
 | **J6** | J6a model, J6b-1 route and J6b-2 screen built (dark) | STD | AGENT-SAFE | [row](ai_studio_rows/J6.md) |
-| **J7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J7.md) |
+| **J7** | 🔨 J7a BUILT, dark (2026-12-01, task 4805). The rest is open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J7.md) |
 | **J8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J8.md) |
 | **J9** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J9.md) |
 | **J10** | 🔨 FLAG AND REGISTRY BUILT (2026-11-11) | HIGH | OWNER-GATE | [row](ai_studio_rows/J10.md) |
@@ -1486,7 +1502,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **L1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
 | **L2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L2.md) |
 | **L3** | ✅ DONE: PASS (2026-12-01, task 4783) | LOW | AGENT-SAFE | [row](ai_studio_rows/L3.md) |
-| **L4** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L4.md) |
+| **L4** | 🔨 L4a BUILT, dark (2026-12-02, task 4784). L4b to L4d open | STD | AGENT-SAFE | [row](ai_studio_rows/L4.md) |
 | **L5** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L5.md) |
 | **L6** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L6.md) |
 | **L7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L7.md) |
@@ -1593,6 +1609,14 @@ Each path was read on `82157e5fd`. A3 and C1 added their paths after that commit
 - `packages/acb_skills/acb_skills/tool_packs.py`, `skill_families.py`, `integrations.py`, `ask_tools.py`, `write_artifact.py`
 - `packages/acb_skills/acb_skills/studio_tools.py` — the chat tools of the `studio` pack. G1c added `studio_save`, `studio_publish`, `manifest_hash` and the approval record of a plan (`PLAN_NAMESPACE`)
 - `infra/postgres/114_custom_apps.sql` (`apps`, `app_versions`, `app_grants`, `app_audit`, `app_data`), `123_app_templates.sql`
+
+**REL-R4a, the CRM names of a core relation (read on `a9be664a4e`)**
+
+- `packages/acb_common/acb_common/studio_fields.py` — `CORE_RELATION_TARGETS`, `CORE_CRM_TARGETS`, `CORE_TARGET_ALIASES`, `core_kind_of`, and the closed list in `_check_to`
+- `apps/services/gateway/gateway/routes/studio/invoke.py` — `_relation_ids`, `_relation_names`, `_CorePending` and `_core_names`. `_run_executor` calls `_core_names` after its session closes
+- `apps/services/gateway/gateway/routes/studio/flags.py` (`core_names_allowed`) and `packages/acb_common/acb_common/flag_registry.py` (`studio_core_names_orgs`)
+- `apps/services/gateway/gateway/retrieval/sources.py` — `REGISTRY["crm"].open_refs`, the one CRM read. REL-R4a does not edit it
+- `tests/unit/test_studio_core_names.py` and `tests/unit/test_studio_core_names_r8.py` — the fences
 
 **J2, the share (read on `7eade1dd0`)**
 
@@ -1722,7 +1746,7 @@ A slice that changes UI also runs the `visual-review` skill in light mode, at co
 | A wait for the org lock stops at 1 s with `store_busy` for every caller, also on a deadlock at the lock, and a full pool of waiters leaves another org a connection | New with C1b fix rounds 1 and 2: `test_r8_each_caller_of_the_org_lock_gets_the_bound`, `test_r8_a_deadlock_at_the_lock_gives_store_busy` and `test_r8_a_full_pool_of_waiters_leaves_another_org_a_connection` in `tests/unit/test_studio_objects_batch_r8.py`, and `test_every_lock_of_the_org_goes_through_the_bound` in `tests/unit/test_studio_rules.py` |
 | On a floor of 0 or less, a write that does not lower a group never reads the group. A floor above 0 holds from the first row. A key with rows and no amount sums to 0 | New with C1b fix rounds 1 and 2: `test_r8_a_write_that_does_not_lower_a_group_reads_no_sum`, `test_r8_a_floor_above_zero_holds_from_the_first_row` and `test_r8_a_group_with_rows_and_no_amount_sums_to_zero` in `tests/unit/test_studio_objects_batch_r8.py` |
 | A rule that the store cannot read fails closed | New with C1b fix round 1: `test_r8_a_stored_rule_that_the_checks_cannot_read_refuses_each_write` in `tests/unit/test_studio_objects_batch_r8.py` |
-| The hot budget: 8 for each object and 24 for each org, also under two writers at once | New with C1: the trigger `studio_object_fields_hot_budget` and `tests/unit/test_studio_objects_r8.py` |
+| The hot budget: 16 for each object and 96 for each org, also under two writers at once | New with C1, raised by C10c: the trigger `studio_object_fields_hot_budget` and `tests/unit/test_studio_objects_r8.py` |
 | A record is company data, so the member purge deletes none | New with C1: `tests/unit/test_admin_member_purge.py::test_the_records_of_studio_objects_stay` |
 | `studio_describe` output equals the live manifest schema, the committed schema, the field module and the block list | New with G1b: `tests/unit/test_studio_describe.py` |
 | A skill text holds no hidden character. The store refuses it, a publish refuses an old row, and a chat read leaves it out. | New with F1b-1: `tests/unit/test_hidden_text.py`, `tests/unit/test_studio_skills_r8.py` (R8), `tests/unit/test_studio_skills_routes.py`, `tests/unit/test_studio_skills_routes_r8.py` (R8) and `tests/unit/test_studio_skill_tools.py` |
@@ -1927,7 +1951,7 @@ Today each viewer of a shared app would see every record, and the store holds no
 
 **Biometric data.** Metorite stores a punch: employee code, device, time and direction. It never stores a fingerprint or a face template. The template of K5 holds no such field, and review refuses one.
 
-**Retention (C10).** An object takes `retention_days`, and a sweep deletes older records (C10b). The org caps are built (C10a): 1,000,000 records and 2 GiB of JSON for an org. More hot fields wait for a measure (C10c). 200 people with 4 punches a day make about 250,000 records a year, and an HRMS plus an inventory app pass today's 24 hot fields.
+**Retention (C10).** An object takes `retention_days`, and a sweep deletes older records (C10b). The org caps are built (C10a): 1,000,000 records and 2 GiB of JSON for an org. C10c measured the write cost of a hot field. The owner then raised the hot budget to 16 for each object and 96 for each org (2026-12-01). 200 people with 4 punches a day make about 250,000 records a year, and an HRMS with inventory passed the old 24 hot fields.
 
 **⚠️ The law.** `people_center_app.md` keeps pay out of the directory, and says that it belongs "in a payroll module with its own access model". C8 and C9 are that model. WS-37 (DPDP) has no spec yet, and no purge reaches a record. A lawyer reads this design before real HR data goes in (STU-Q11).
 

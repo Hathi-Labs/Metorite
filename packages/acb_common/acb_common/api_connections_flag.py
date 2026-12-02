@@ -14,6 +14,10 @@ of the chat. The attach step of the chat needs BOTH switches, because
 ``API_CONNECTIONS_ORGS=*`` alone cannot keep the chat tools dark. A value
 other than empty on a box is an ``enforcement-flip``.
 
+``API_DISCOVERY_ORGS`` (API-8a, §2.14) has the same grammar. It opens the
+connect route of an org template, and the loader reads an org row only while
+it holds the org. It is empty by default, and its flip is owner-only.
+
 The org comes from the session or the run, never from request input (R5). A
 fault reads as off.
 """
@@ -58,4 +62,12 @@ def api_chat_allowed(organization_id: str | None) -> bool:
     return _listed("api_chat_orgs", organization_id)
 
 
-__all__ = ["api_chat_allowed", "api_connections_allowed"]
+def api_discovery_allowed(organization_id: str | None) -> bool:
+    """True when ``API_DISCOVERY_ORGS`` holds the org, or holds ``*``
+    (API-8a, §2.14). Default OFF. The connect route of an org template asks
+    :func:`api_connections_allowed` too. The loader and ``closed_list`` read
+    an org row only while this answers True, so a False is the kill switch."""
+    return _listed("api_discovery_orgs", organization_id)
+
+
+__all__ = ["api_chat_allowed", "api_connections_allowed", "api_discovery_allowed"]

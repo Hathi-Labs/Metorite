@@ -443,7 +443,8 @@ def test_the_4_lifecycle_rows_are_covered_and_the_sends_stay_debt() -> None:
     for key in ("POST /api/notes/actions/{}/dispatch",
                 "POST /api/notes/meetings/{}/actions/approve-all"):
         assert cp.DEBT[key] == "P-4", key
-    assert cp.DEBT_CEILING["notes"] == 22
+    # Task 4727 paid the question about one meeting (22 to 21).
+    assert cp.DEBT_CEILING["notes"] == 21
 
 
 def test_no_tool_names_a_route_that_sends() -> None:
