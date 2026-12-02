@@ -32,8 +32,8 @@ Fences (R7):
   the one from before the call. The agent fan-out runs after the session
   closes, in the org of the meeting.
 * ``notes-copilot-unbound-path-unchanged``: ``settings.load_for_meeting``
-  with no ``db`` still reads on the unbound session, as the regenerate
-  recheck of task 4829 and other callers expect.
+  with no ``db`` still reads on the unbound session. The branch stays for
+  any caller that has no bound session.
 
 Run (a PRIVATE ladder database)::
 
