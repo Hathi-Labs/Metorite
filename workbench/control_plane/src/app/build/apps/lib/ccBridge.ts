@@ -359,7 +359,9 @@ export function buildAppSrcDoc(
  *    screen that later sets `window.parent`, or changes `Function.prototype`,
  *    never gets a message that carries the nonce.
  *  - On `pagehide` the SDK posts the event `left`. The broker then marks the
- *    frame dead at once, before the next document can load (`onFrameLeft`).
+ *    frame dead at once, before the next document can load (`onFrameLeft`,
+ *    {@link acceptsFrameLeft}). Without it, a page that holds its own `load`
+ *    open would draw in the cell until its load ends.
  *
  * The click listener runs in the capture phase. It stops each click on an
  * `a[href]`, so a link never moves the frame, and it posts `nav.open` with the
@@ -543,6 +545,25 @@ export function acceptsBridgeMessage(
   if (typeof d.slug !== "string" || d.slug !== expect.slug) return false;
   if (!expect.nonce || typeof d.nonce !== "string" || d.nonce !== expect.nonce) return false;
   return true;
+}
+
+/**
+ * Whether a `left` event is for this frame (L1a fix round, P1-1). The screen SDK
+ * posts it from `pagehide`, while its document already goes. Chromium then gives
+ * the message a source that is no longer `frame.contentWindow` (measured in
+ * `e2e/studio-custom-screen.spec.ts`), so check 1 of {@link acceptsBridgeMessage}
+ * would refuse it. The slug and the nonce must match, and a frame must be mounted.
+ * Only the SDK holds the nonce, and the worst that a `left` can do is stop the frame.
+ */
+export function acceptsFrameLeft(
+  ev: Pick<MessageEvent, "data">,
+  expect: BridgeExpectation,
+): boolean {
+  if (!expect.frame) return false;
+  const d = ev.data as Record<string, unknown> | null;
+  if (!d || typeof d !== "object" || d.__ccsdk !== true || d.event !== "left") return false;
+  if (typeof d.slug !== "string" || d.slug !== expect.slug) return false;
+  return !!expect.nonce && typeof d.nonce === "string" && d.nonce === expect.nonce;
 }
 
 /** The methods of the App Runtime SDK ({@link CC_SDK}). A screen gets none of them. */
@@ -1065,6 +1086,89 @@ async function dispatch(
   }
 }
 
+/** What the broker of one page reads at each message. */
+export interface BridgeListenerOptions {
+  slug: string;
+  nonce: string;
+  getFrame: () => HTMLIFrameElement | null;
+  /** The callbacks of the page, read at each message, so a new identity never tears the listener down. */
+  current: () => {
+    dispatcher?: BridgeDispatcher;
+    onConsoleEvent?: (e: CcConsoleEvent) => void;
+    onToolConfirm?: (req: CcToolConfirmRequest) => Promise<CcToolConfirmDecision>;
+    onFrameLeft?: () => void;
+  };
+}
+
+/**
+ * The message listener of {@link useCcBridge}, without React, so a node test can
+ * drive it. `dispose` stops each answer and disposes the dispatcher.
+ *
+ * An answer goes out only while its source is still the live frame of the page:
+ * `getFrame()` must still return a frame whose window is that source (L1a fix
+ * round, P1-1). A frame that left its document, or that went, gets no answer.
+ */
+export function createBridgeListener(opts: BridgeListenerOptions): { onMessage: (ev: MessageEvent) => void; dispose: () => void } {
+  const { slug, nonce, getFrame } = opts;
+  let disposed = false;
+  function onMessage(ev: MessageEvent) {
+    if (disposed) return;
+    const data: unknown = ev.data;
+    const cur = opts.current();
+    if (isCcLeftMessage(data)) {
+      if (acceptsFrameLeft(ev, { slug, nonce, frame: getFrame() })) cur.onFrameLeft?.();
+      return;
+    }
+    if (!isCcConsoleMessage(data) && !isCcSdkRequest(data)) return;
+    // The one gate (task 2433): own frame, own slug, own nonce.
+    if (!acceptsBridgeMessage(ev, { slug, nonce, frame: getFrame() })) return;
+    // Console notifications (no id) are not RPC — surface and stop.
+    if (isCcConsoleMessage(data)) {
+      cur.onConsoleEvent?.({
+        level: data.level,
+        message: data.message,
+        ...(data.stack !== undefined ? { stack: data.stack } : {}),
+      });
+      return;
+    }
+    if (!isCcSdkRequest(data)) return;
+    const source = ev.source;
+    if (!source) return;
+
+    // targetOrigin "*" is acceptable (and required) here: the app frame is a
+    // sandboxed srcDoc WITHOUT allow-same-origin, so it has an opaque origin
+    // ("null") that cannot be named as a targetOrigin. The reply still goes
+    // only to that specific window (ev.source), which we captured above.
+    const reply = (payload: { result?: unknown; error?: string; code?: string; reason?: string }) => {
+      try {
+        (source as Window).postMessage({ __ccsdk: true, id: data.id, ...payload }, "*");
+      } catch {
+        // Frame may have been torn down — nothing to do.
+      }
+    };
+
+    const run = cur.dispatcher
+      ? cur.dispatcher({ method: data.method, args: data.args })
+      : dispatch(slug, data, cur.onToolConfirm);
+    // Answer only while that window is still the live frame of the page.
+    const stillOurs = () => !disposed && (getFrame()?.contentWindow ?? null) === source;
+    run
+      .then((result) => {
+        if (stillOurs()) reply({ result: result ?? null });
+      })
+      .catch((err: unknown) => {
+        if (stillOurs()) reply(bridgeErrorReply(err));
+      });
+  }
+  return {
+    onMessage,
+    dispose: () => {
+      disposed = true;
+      opts.current().dispatcher?.dispose?.();
+    },
+  };
+}
+
 /**
  * Install the parent-side `window.cc` broker for an app frame on this page.
  * Listens for `__ccsdk` requests, executes them against /api/apps/{slug}/…,
@@ -1129,67 +1233,21 @@ export function useCcBridge(
     onFrameLeftRef.current = opts.onFrameLeft;
   });
   useEffect(() => {
-    let disposed = false;
-
-    function onMessage(ev: MessageEvent) {
-      const data: unknown = ev.data;
-      const left = isCcLeftMessage(data);
-      if (!left && !isCcConsoleMessage(data) && !isCcSdkRequest(data)) return;
-      // The one gate (task 2433): own frame, own slug, own nonce.
-      if (!acceptsBridgeMessage(ev, { slug, nonce, frame: getFrame() })) return;
-      if (left) {
-        onFrameLeftRef.current?.();
-        return;
-      }
-      // Console notifications (no id) are not RPC — surface and stop.
-      if (isCcConsoleMessage(data)) {
-        onConsoleEventRef.current?.({
-          level: data.level,
-          message: data.message,
-          ...(data.stack !== undefined ? { stack: data.stack } : {}),
-        });
-        return;
-      }
-      if (!isCcSdkRequest(data)) return;
-      const source = ev.source;
-      if (!source) return;
-
-      // targetOrigin "*" is acceptable (and required) here: the app frame is a
-      // sandboxed srcDoc WITHOUT allow-same-origin, so it has an opaque origin
-      // ("null") that cannot be named as a targetOrigin. The reply still goes
-      // only to that specific window (ev.source), which we captured above.
-      const reply = (payload: { result?: unknown; error?: string; code?: string; reason?: string }) => {
-        try {
-          (source as Window).postMessage(
-            { __ccsdk: true, id: data.id, ...payload },
-            "*"
-          );
-        } catch {
-          // Frame may have been torn down — nothing to do.
-        }
-      };
-
-      const custom = dispatcherRef.current;
-      const run = custom
-        ? custom({ method: data.method, args: data.args })
-        : dispatch(slug, data, onToolConfirmRef.current);
-      // Answer only while that window is still the live frame of the page. A
-      // frame that left its document, or went, gets no answer (L1a fix round).
-      const stillOurs = () => !disposed && (getFrame()?.contentWindow ?? null) === source;
-      run
-        .then((result) => {
-          if (stillOurs()) reply({ result: result ?? null });
-        })
-        .catch((err: unknown) => {
-          if (stillOurs()) reply(bridgeErrorReply(err));
-        });
-    }
-
-    window.addEventListener("message", onMessage);
+    const listener = createBridgeListener({
+      slug,
+      nonce,
+      getFrame,
+      current: () => ({
+        dispatcher: dispatcherRef.current,
+        onConsoleEvent: onConsoleEventRef.current,
+        onToolConfirm: onToolConfirmRef.current,
+        onFrameLeft: onFrameLeftRef.current,
+      }),
+    });
+    window.addEventListener("message", listener.onMessage);
     return () => {
-      disposed = true;
-      window.removeEventListener("message", onMessage);
-      dispatcherRef.current?.dispose?.();
+      window.removeEventListener("message", listener.onMessage);
+      listener.dispose();
     };
   }, [slug, mode, nonce, getFrame]);
 }

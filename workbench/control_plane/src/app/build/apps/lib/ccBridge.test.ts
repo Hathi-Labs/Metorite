@@ -11,9 +11,11 @@ import {
   BridgeCallError,
   SCREEN_CALL_LIMITS,
   acceptsBridgeMessage,
+  acceptsFrameLeft,
   bridgeErrorReply,
   buildAppSrcDoc,
   buildScreenSdk,
+  createBridgeListener,
   extractCcIconNames,
   newBridgeNonce,
   readQueue,
@@ -68,6 +70,26 @@ describe("acceptsBridgeMessage", () => {
     expect(
       acceptsBridgeMessage(msg({ slug: "demo", nonce: "" }), { ...expectation, nonce: "" }),
     ).toBe(false);
+  });
+});
+
+// L1a fix round, P1-1. Mutation: drop the nonce check of acceptsFrameLeft -> red.
+describe("acceptsFrameLeft", () => {
+  const frame = { contentWindow: {} } as unknown as HTMLIFrameElement;
+  const expectation = { slug: "leave", nonce: "n-1", frame };
+  const left = (d: Record<string, unknown>) => ({ data: { __ccsdk: true, event: "left", ...d } });
+
+  it("takes a left event with the slug and the nonce, from any source", () => {
+    expect(acceptsFrameLeft(left({ slug: "leave", nonce: "n-1" }), expectation)).toBe(true);
+  });
+
+  it("refuses a wrong or missing nonce or slug, another event, and a page with no frame", () => {
+    expect(acceptsFrameLeft(left({ slug: "leave", nonce: "n-2" }), expectation)).toBe(false);
+    expect(acceptsFrameLeft(left({ slug: "leave" }), expectation)).toBe(false);
+    expect(acceptsFrameLeft(left({ slug: "other", nonce: "n-1" }), expectation)).toBe(false);
+    expect(acceptsFrameLeft({ data: { __ccsdk: true, event: "console", slug: "leave", nonce: "n-1" } }, expectation)).toBe(false);
+    expect(acceptsFrameLeft(left({ slug: "leave", nonce: "n-1" }), { ...expectation, frame: null })).toBe(false);
+    expect(acceptsFrameLeft(left({ slug: "leave", nonce: "" }), { ...expectation, nonce: "" })).toBe(false);
   });
 });
 
@@ -533,5 +555,68 @@ describe("the screen dispatcher (L1a D4, §19.10 limits)", () => {
     });
     expect(bridgeErrorReply(new BridgeCallError("limit_exceeded"))).toEqual({ error: STUDIO_CODE_ERRORS.limit_exceeded, code: "limit_exceeded" });
     expect(bridgeErrorReply(new Error("ai_budget_exhausted"))).toEqual({ error: "ai_budget_exhausted" });
+  });
+});
+
+// L1a fix round, P1-1 and P1-2: the listener of useCcBridge, without React.
+// Mutations, each turns a named case red:
+//   - drop `stillOurs` from the reply -> "a frame that dies while a read runs gets no answer".
+//   - drop the dispatcher dispose of `dispose` -> "dispose stops the answers and the dispatcher".
+//   - send a left event through acceptsBridgeMessage -> "a left event from the going document".
+describe("the bridge listener (L1a fix round)", () => {
+  function rig() {
+    const sent: Record<string, unknown>[] = [];
+    const win = { postMessage: (m: Record<string, unknown>) => sent.push(m) } as unknown as Window;
+    const frame = { contentWindow: win } as unknown as HTMLIFrameElement;
+    let live: HTMLIFrameElement | null = frame;
+    let open: (v: unknown) => void = () => undefined;
+    let disposed = 0;
+    let left = 0;
+    const dispatcher = Object.assign(() => new Promise((r) => { open = r; }), { dispose: () => { disposed += 1; } });
+    const l = createBridgeListener({
+      slug: "leave",
+      nonce: "n-1",
+      getFrame: () => live,
+      current: () => ({ dispatcher, onFrameLeft: () => { left += 1; } }),
+    });
+    const ask = () => l.onMessage({ source: win, data: { __ccsdk: true, id: "r1", method: "door.read", args: [], slug: "leave", nonce: "n-1" } } as unknown as MessageEvent);
+    return { l, sent, ask, kill: () => { live = null; }, open: (v: unknown) => open(v), disposed: () => disposed, left: () => left };
+  }
+  const tick = () => new Promise((r) => setTimeout(r, 1));
+
+  it("answers the live frame", async () => {
+    const r = rig();
+    r.ask();
+    r.open([{ id: "a" }]);
+    await tick();
+    expect(r.sent).toEqual([{ __ccsdk: true, id: "r1", result: [{ id: "a" }] }]);
+  });
+
+  it("a frame that dies while a read runs gets no answer", async () => {
+    const r = rig();
+    r.ask();
+    r.kill();
+    r.open([{ id: "secret" }]);
+    await tick();
+    expect(r.sent).toEqual([]);
+  });
+
+  it("dispose stops the answers and the dispatcher", async () => {
+    const r = rig();
+    r.ask();
+    r.l.dispose();
+    r.open([{ id: "secret" }]);
+    await tick();
+    expect(r.sent).toEqual([]);
+    expect(r.disposed()).toBe(1);
+  });
+
+  it("a left event from the going document marks the frame, with the nonce and from any source", () => {
+    const r = rig();
+    const other = {} as Window;
+    r.l.onMessage({ source: other, data: { __ccsdk: true, event: "left", slug: "leave", nonce: "bad" } } as unknown as MessageEvent);
+    expect(r.left()).toBe(0);
+    r.l.onMessage({ source: other, data: { __ccsdk: true, event: "left", slug: "leave", nonce: "n-1" } } as unknown as MessageEvent);
+    expect(r.left()).toBe(1);
   });
 });

@@ -18,6 +18,7 @@
  *   - put `document.cookie` into the SDK -> "holds no token, cookie or session value".
  *   - drop `onFrameLoad` or the `key` from the SandboxedHtml of CustomScreen -> "counts the loads of each frame".
  *   - drop the removeChild of the SDK script -> "each script of the frame leaves the DOM".
+ *   - let getFrame return a dead frame -> "counts the loads of each frame".
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -106,6 +107,8 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
     expect(SCREEN).toMatch(/<SandboxedHtml\b[^>]*\bkey=\{state\.html\}/);
     expect(SCREEN).toMatch(/<SandboxedHtml\b[^>]*\bonFrameLoad=\{onFrameLoad\}/);
     expect(SCREEN).toContain("createFrameWatch");
+    // The bridge reads the frame through getFrame. A dead frame is no frame, so it gets no answer.
+    expect(SCREEN).toMatch(/const getFrame = useCallback\(\(\) => \{[^}]*!watch\.isDead\(f\) \? f : null;/);
     expect(SCREEN).toMatch(/useCcBridge\(screenId, \{[^}]*\bonFrameLeft\b[^}]*\}\)/);
     expect(SCREEN).toContain('code: "frame_left"');
     expect(SANDBOXED).toContain("onLoad={(e) => onFrameLoad?.(e.currentTarget)}");
