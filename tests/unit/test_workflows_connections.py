@@ -33,6 +33,9 @@ f. Rollback checks the snapshot it makes live, never the draft. Enable
 g. A hostile name cannot forge text or carry a hidden character: the grammar
    refuses it, with no echo and no read.
 h. The gate takes the org of the bound tenant, never of the caller object.
+j. Each route has its own sentence. An enable gives one sentence for
+   ``missing`` and ``reconnect``, and refuses a publisher who left.
+k. Each trigger of an old snapshot with two triggers is checked.
 i. The grammar refuses a non-list, an oversize list, a duplicate, an unknown
    key, a bad ``as`` and bad ``scopes``, each with its own sentence.
 
@@ -62,6 +65,13 @@ i. The grammar refuses a non-list, an oversize list, a duplicate, an unknown
   ``test_enable_checks_the_publisher_of_the_version``.
 * V11: enable checks ``{}`` when the version row is missing. Red:
   ``test_enable_refuses_a_missing_version``.
+* R1: check only the first trigger of a snapshot. Red:
+  ``test_each_trigger_of_an_old_snapshot_is_checked``.
+* A1: drop the active-member check of an enable. Red:
+  ``test_enable_refuses_a_publisher_who_left``.
+* T1: an enable takes the sentences of a publish. Red: the enable tests.
+* T2: ``reconnect`` takes the sentence of ``missing``. Red: the two
+  ``reconnect`` cases of ``test_the_sentence_of_each_route_and_reason``.
 """
 
 from __future__ import annotations
@@ -168,6 +178,25 @@ def met(monkeypatch: pytest.MonkeyPatch) -> _Met:
     return fake
 
 
+#: The members that the stand-in of ``is_active_member`` says are NOT active.
+INACTIVE: set[str] = set()
+
+
+@pytest.fixture(autouse=True)
+def active(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
+    """A stand-in for ``acb_auth.access.is_active_member``. It records each
+    ask, and answers False for a member in :data:`INACTIVE`."""
+    asks: list[tuple[str, Any]] = []
+    INACTIVE.clear()
+
+    async def fake(member: str, org: Any) -> bool:
+        asks.append((member, org))
+        return member not in INACTIVE
+
+    monkeypatch.setattr(publish, "is_active_member", fake)
+    return asks
+
+
 @pytest.fixture
 def gate(monkeypatch: pytest.MonkeyPatch):
     """Set the gate list, and bind *org* as the tenant for one call."""
@@ -209,12 +238,22 @@ def _wrote(db: _Db) -> bool:
                for s in db.statements)
 
 
-def _refusal(name: str) -> dict[str, Any]:
+#: The sentence of each route for ``missing`` and for ``reconnect``.
+_TEXT = {
+    "publish": (publish.CONNECTION_REFUSAL, publish.PUBLISH_RECONNECT),
+    "rollback": (publish.ROLLBACK_REFUSAL, publish.ROLLBACK_RECONNECT),
+    "enable": (publish.ENABLE_REFUSAL, publish.ENABLE_REFUSAL),
+}
+
+
+def _issue(message: str, node: str = "start") -> dict[str, Any]:
     return {"error": "graph_invalid", "issues": [{
-        "code": invoke.NEEDS_CONNECTION,
-        "message": publish.CONNECTION_REFUSAL.format(name=name),
-        "node_id": "start",
-    }]}
+        "code": invoke.NEEDS_CONNECTION, "message": message, "node_id": node}]}
+
+
+def _refusal(name: str, route: str = "publish", reason: str = "missing") -> dict[str, Any]:
+    text = _TEXT[route][1 if reason == "reconnect" else 0]
+    return _issue(text.format(name=name))
 
 
 def _org_refusal() -> dict[str, Any]:
@@ -325,7 +364,7 @@ def _rollback(gate: Any, monkeypatch: pytest.MonkeyPatch, snapshot: Any,
 
 def test_rollback_refuses(gate, met, monkeypatch) -> None:
     db, out = _rollback(gate, monkeypatch, _graph([TALLY]))
-    assert isinstance(out, HTTPException) and out.detail == _refusal("mcp:tally")
+    assert isinstance(out, HTTPException) and out.detail == _refusal("mcp:tally", "rollback")
     assert not _wrote(db) and met.calls == [USER.email]
     met.members[USER.email] = {"mcp:tally": ROW}
     db, out = _rollback(gate, monkeypatch, _graph([TALLY]))
@@ -334,7 +373,7 @@ def test_rollback_refuses(gate, met, monkeypatch) -> None:
 
 def test_rollback_checks_the_snapshot_not_the_draft(gate, met, monkeypatch) -> None:
     _, out = _rollback(gate, monkeypatch, _graph([TALLY]), draft=NONE)
-    assert isinstance(out, HTTPException) and out.detail == _refusal("mcp:tally")
+    assert isinstance(out, HTTPException) and out.detail == _refusal("mcp:tally", "rollback")
     db, out = _rollback(gate, monkeypatch, NONE, draft=_graph([TALLY]))
     assert out["version"] == 4 and _wrote(db)
 
@@ -354,7 +393,7 @@ def _enable(gate: Any, monkeypatch: pytest.MonkeyPatch, snapshot: Any, draft: An
 
 def test_enable_refuses(gate, met, monkeypatch) -> None:
     db, out = _enable(gate, monkeypatch, _graph([TALLY]))
-    assert isinstance(out, HTTPException) and out.detail == _refusal("mcp:tally")
+    assert isinstance(out, HTTPException) and out.detail == _refusal("mcp:tally", "enable")
     assert not _wrote(db)
     met.members[AUTHOR] = {"mcp:tally": ROW}
     db, out = _enable(gate, monkeypatch, _graph([TALLY]))
@@ -366,13 +405,13 @@ def test_enable_checks_the_publisher_of_the_version(gate, met, monkeypatch) -> N
     The enable refuses, because the version runs for its publisher."""
     met.members[USER.email] = {"mcp:tally": ROW}
     _, out = _enable(gate, monkeypatch, _graph([TALLY]))
-    assert isinstance(out, HTTPException) and out.detail == _refusal("mcp:tally")
+    assert isinstance(out, HTTPException) and out.detail == _refusal("mcp:tally", "enable")
     assert met.calls == [AUTHOR]
 
 
 def test_enable_checks_the_snapshot_not_the_draft(gate, met, monkeypatch) -> None:
     _, out = _enable(gate, monkeypatch, _graph([TALLY]), draft=NONE)
-    assert isinstance(out, HTTPException) and out.detail == _refusal("mcp:tally")
+    assert isinstance(out, HTTPException) and out.detail == _refusal("mcp:tally", "enable")
     db, out = _enable(gate, monkeypatch, NONE, draft=_graph([TALLY]))
     assert out["status"] == "published" and _wrote(db)
 
@@ -395,6 +434,77 @@ def test_enable_with_the_gate_off_reads_no_version(gate, met, monkeypatch) -> No
     db, out = _enable(gate, monkeypatch, _graph([TALLY]))
     assert out["status"] == "published" and met.calls == []
     assert not any("workflow_versions" in s for s in db.statements)
+
+
+# ── j. The sentence of each route, and the publisher who left ─────────────
+
+
+@pytest.mark.parametrize(("route", "reason"), [
+    ("publish", "missing"), ("publish", "reconnect"),
+    ("rollback", "missing"), ("rollback", "reconnect"),
+    ("enable", "missing"), ("enable", "reconnect"),
+])
+def test_the_sentence_of_each_route_and_reason(gate, met, monkeypatch, route, reason) -> None:
+    """A ``reconnect`` (a row that lacks a scope) gets its own sentence on a
+    publish and a rollback. An enable gives one sentence for both, because
+    the rows are of the publisher and not of the caller."""
+    need = {"name": "mcp:tally", "as": "member", "scopes": ["read"]}
+    if reason == "reconnect":
+        rows = {"mcp:tally": (frozenset({"write"}),)}
+        met.members[USER.email] = rows
+        met.members[AUTHOR] = rows
+    run = {"publish": _publish, "rollback": _rollback, "enable": _enable}[route]
+    _, out = run(gate, monkeypatch, _graph([need]))
+    assert isinstance(out, HTTPException) and out.detail == _refusal("mcp:tally", route, reason)
+    message = out.detail["issues"][0]["message"]
+    assert ("cannot publish" in message or "publish again" in message) == (route == "publish")
+    assert ("go back" in message) == (route == "rollback")
+    assert ("member who published" in message) == (route == "enable")
+    assert AUTHOR not in message and USER.email not in message
+
+
+def test_the_enable_sentence_hides_whether_the_publisher_has_a_row(gate, met,
+                                                                   monkeypatch) -> None:
+    need = {"name": "mcp:tally", "as": "member", "scopes": ["read"]}
+    _, none = _enable(gate, monkeypatch, _graph([need]))
+    met.members[AUTHOR] = {"mcp:tally": (frozenset({"write"}),)}
+    _, fewer = _enable(gate, monkeypatch, _graph([need]))
+    assert isinstance(none, HTTPException) and isinstance(fewer, HTTPException)
+    assert none.detail == fewer.detail
+
+
+def test_enable_refuses_a_publisher_who_left(gate, met, monkeypatch, active) -> None:
+    """The rows of a removed member can stay connected. The enable asks the
+    one reader of an active member first, in the bound org, and reads no row."""
+    met.members[AUTHOR] = {"mcp:tally": ROW}
+    INACTIVE.add(AUTHOR)
+    db, out = _enable(gate, monkeypatch, _graph([TALLY]))
+    assert isinstance(out, HTTPException) and out.detail == _issue(publish.ENABLE_INACTIVE)
+    assert active == [(AUTHOR, ORG)] and met.calls == [] and not _wrote(db)
+    INACTIVE.clear()
+    _, out = _enable(gate, monkeypatch, _graph([TALLY]))
+    assert out["status"] == "published"
+
+
+def test_publish_and_rollback_ask_no_member_reader(gate, met, monkeypatch, active) -> None:
+    met.members[USER.email] = {"mcp:tally": ROW}
+    for run in (_publish, _rollback):
+        _, out = run(gate, monkeypatch, _graph([TALLY]))
+        assert not isinstance(out, HTTPException)
+    assert active == []
+
+
+def test_each_trigger_of_an_old_snapshot_is_checked(gate, met, monkeypatch) -> None:
+    """An old snapshot can hold two trigger nodes. A rollback and an enable
+    check each one, so a need in the second trigger refuses too."""
+    two = {"nodes": [
+        {"id": "first", "type": "trigger", "data": {"config": {}}},
+        {"id": "second", "type": "trigger", "data": {"config": {"connections": [TALLY]}}},
+    ], "edges": []}
+    for route, run in (("rollback", _rollback), ("enable", _enable)):
+        _, out = run(gate, monkeypatch, two)
+        assert isinstance(out, HTTPException), route
+        assert out.detail == _issue(_TEXT[route][0].format(name="mcp:tally"), "second")
 
 
 # ── g. A hostile name ───────────────────────────────────────────────────────

@@ -77,6 +77,7 @@ import {
   updateWorkflow,
   validateWorkflow,
 } from "@/app/workflows/lib/api";
+import { refusalNotice } from "@/app/workflows/lib/refusalNotice";
 import { agentLabel } from "@/app/workflows/lib/types";
 import { readOnlyNote } from "@/app/workflows/lib/humanStep";
 import { studioWriteSummary, writerRole } from "@/app/workflows/lib/studioWrite";
@@ -951,7 +952,9 @@ function EditorInner({ id }: { id: string }) {
               : "."),
         );
       } catch (e) {
-        setNotice(String(e instanceof Error ? e.message : e));
+        // WS-STU I1b: a 422 issue list reads as plain sentences. The issues
+        // belong to the old version, so they never go on the draft canvas.
+        setNotice(refusalNotice(e));
       } finally {
         setBusy(null);
       }
@@ -996,7 +999,8 @@ function EditorInner({ id }: { id: string }) {
           : `Re-enabled — v${res.version} is live again.`,
       );
     } catch (e) {
-      setNotice(String(e instanceof Error ? e.message : e));
+      // WS-STU I1b: the same plain sentences, and no issue on the canvas.
+      setNotice(refusalNotice(e));
     } finally {
       setBusy(null);
     }

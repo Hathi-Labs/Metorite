@@ -31,6 +31,8 @@ f. Enable checks the LATEST version for its ``published_by``, never the
    draft, never an older version and never the caller. Rollback checks the
    snapshot, never the draft.
 g. With org A off the gate, the publish goes on as before I1b.
+h. A member that the org removed cannot have their version enabled, even
+   when their connection row stays connected (``is_active_member``).
 
 Run (a PRIVATE database, one R8 suite at a time, because the ``promoted``
 fixture drops ``<db>_h3rls``)::
@@ -55,6 +57,8 @@ is not a pass.
   caller. Red: ``test_enable_checks_the_latest_version_for_its_publisher``.
 * V9: rollback checks the draft. Red:
   ``test_rollback_checks_the_snapshot_not_the_draft``.
+* A1: drop the active-member check of an enable. Red:
+  ``test_a_removed_member_cannot_have_a_version_enabled``.
 """
 
 from __future__ import annotations
@@ -77,7 +81,12 @@ from acb_common.db import bind_tenant, release_tenant
 from fastapi import FastAPI, Request
 from gateway.routes.studio.invoke import NEEDS_CONNECTION, ORG_APPROVAL_TEXT
 from gateway.routes.workflows import router as workflows_router
-from gateway.routes.workflows.publish import CONNECTION_REFUSAL
+from gateway.routes.workflows.publish import (
+    CONNECTION_REFUSAL,
+    ENABLE_INACTIVE,
+    ENABLE_REFUSAL,
+    ROLLBACK_REFUSAL,
+)
 from sqlalchemy import text
 
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -96,7 +105,7 @@ ORG_NEED = f"mcp:i1b-{TAG}"
 MEMBER_NEED = f"mcp:i1bm-{TAG}"
 #: The people of org A and their system role. ``boss`` holds
 #: ``workflows:publish`` and not ``studio:publish``.
-PEOPLE = {"pub": "owner", "mate": "owner", "boss": "manager"}
+PEOPLE = {"pub": "owner", "mate": "owner", "boss": "manager", "gone": "owner"}
 
 
 def _email(key: str) -> str:
@@ -129,6 +138,17 @@ def world(promoted):  # noqa: F811 — a fixture
                 "INSERT INTO user_role (user_id, role_id, organization_id) "
                 "VALUES (:u, CAST(:r AS uuid), CAST(:o AS uuid))"),
                 {"u": uid, "r": roles[role], "o": a})
+            # The membership that ``is_active_member`` reads with the
+            # identity cutover on.
+            ident = c.execute(text(
+                "INSERT INTO user_identity (email, display_name) VALUES (:e, :e) "
+                "ON CONFLICT DO NOTHING RETURNING id"), {"e": _email(key)}).scalar()
+            if ident is None:
+                ident = c.execute(text("SELECT id FROM user_identity WHERE email = :e"),
+                                  {"e": _email(key)}).scalar_one()
+            c.execute(text(
+                "INSERT INTO org_membership (organization_id, user_id, status) "
+                "VALUES (CAST(:o AS uuid), :u, 'active')"), {"o": a, "u": ident})
     made: list[str] = []
     yield SimpleNamespace(p=promoted, a=a, b=b, made=made)
     with promoted.admin_engine.begin() as c:
@@ -136,6 +156,11 @@ def world(promoted):  # noqa: F811 — a fixture
                   {"ids": made})
         c.execute(text("DELETE FROM integration_connections WHERE provider LIKE :p"),
                   {"p": f"%{TAG}%"})
+        c.execute(text(
+            "DELETE FROM org_membership WHERE user_id IN (SELECT id FROM user_identity "
+            "WHERE email LIKE :t)"), {"t": f"%.{TAG}@i1b.test"})
+        c.execute(text("DELETE FROM user_identity WHERE email LIKE :t"),
+                  {"t": f"%.{TAG}@i1b.test"})
         c.execute(text("DELETE FROM app_user WHERE email LIKE :t"), {"t": f"%.{TAG}@i1b.test"})
 
 
@@ -237,12 +262,19 @@ def _publish(world: Any, wid: str, key: str = "pub") -> httpx.Response:
     return _run(world, fn)
 
 
-def _refused(resp: httpx.Response, name: str) -> bool:
+_TEXT = {"publish": CONNECTION_REFUSAL, "rollback": ROLLBACK_REFUSAL,
+         "enable": ENABLE_REFUSAL}
+
+
+def _said(resp: httpx.Response, message: str) -> bool:
     return resp.status_code == 422 and resp.json()["detail"] == {
         "error": "graph_invalid",
-        "issues": [{"code": NEEDS_CONNECTION, "message": CONNECTION_REFUSAL.format(name=name),
-                    "node_id": "start"}],
+        "issues": [{"code": NEEDS_CONNECTION, "message": message, "node_id": "start"}],
     }
+
+
+def _refused(resp: httpx.Response, name: str, route: str = "publish") -> bool:
+    return _said(resp, _TEXT[route].format(name=name))
 
 
 TALLY = {"name": MEMBER_NEED, "as": "member"}
@@ -363,8 +395,8 @@ def test_rollback_and_enable_refuse_when_the_row_goes(world) -> None:
                 await call("pub", f"/workflows/{wid}/enable"))
 
     rollback, enable = _run(world, rollback_and_enable)
-    assert _refused(rollback, MEMBER_NEED), rollback.text
-    assert _refused(enable, MEMBER_NEED), enable.text
+    assert _refused(rollback, MEMBER_NEED, "rollback"), rollback.text
+    assert _refused(enable, MEMBER_NEED, "enable"), enable.text
     assert len(_versions(world, wid)) == 2
     with world.p.admin_engine.connect() as c:
         status = c.execute(text("SELECT status FROM workflows WHERE id = CAST(:w AS uuid)"),
@@ -384,7 +416,7 @@ def test_enable_checks_the_latest_version_for_its_publisher(world) -> None:
     _set(world, wid, status="disabled", latest_version=2)
     _connect(world, world.a, MEMBER_NEED, member=_email("pub"))
     resp = _call(world, "pub", f"/workflows/{wid}/enable")
-    assert _refused(resp, MEMBER_NEED), resp.text
+    assert _refused(resp, MEMBER_NEED, "enable"), resp.text
     _connect(world, world.a, MEMBER_NEED, member=_email("mate"))
     assert _call(world, "pub", f"/workflows/{wid}/enable").status_code == 200
 
@@ -395,12 +427,41 @@ def test_rollback_checks_the_snapshot_not_the_draft(world) -> None:
     _version(world, wid, 2, [], _email("pub"))
     _set(world, wid, status="published", latest_version=2)
     resp = _call(world, "pub", f"/workflows/{wid}/versions/1/rollback")
-    assert _refused(resp, MEMBER_NEED), resp.text
+    assert _refused(resp, MEMBER_NEED, "rollback"), resp.text
     wid2 = _workflow(world, [TALLY])
     _version(world, wid2, 1, [], _email("pub"))
     _version(world, wid2, 2, [TALLY], _email("pub"))
     _set(world, wid2, status="published", latest_version=2)
     assert _call(world, "pub", f"/workflows/{wid2}/versions/1/rollback").status_code == 200
+
+
+def test_a_removed_member_cannot_have_a_version_enabled(world) -> None:
+    """``gone`` published v1 and keeps a connected member row. Then the org
+    removes ``gone``, and the row stays. The enable refuses with the sentence
+    of a publisher who left, and the workflow stays disabled."""
+    wid = _workflow(world, [])
+    _version(world, wid, 1, [TALLY], _email("gone"))
+    _set(world, wid, status="disabled", latest_version=1)
+    _connect(world, world.a, MEMBER_NEED, member=_email("gone"))
+    assert _call(world, "pub", f"/workflows/{wid}/enable").status_code == 200
+    _set(world, wid, status="disabled")
+    with world.p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE org_membership SET status = 'removed' WHERE organization_id = "
+            "CAST(:o AS uuid) AND user_id = (SELECT id FROM user_identity WHERE email = :e)"),
+            {"o": world.a, "e": _email("gone")})
+    try:
+        resp = _call(world, "pub", f"/workflows/{wid}/enable")
+        assert _said(resp, ENABLE_INACTIVE), resp.text
+        with world.p.admin_engine.connect() as c:
+            assert c.execute(text("SELECT status FROM workflows WHERE id = CAST(:w AS uuid)"),
+                             {"w": wid}).scalar_one() == "disabled"
+    finally:
+        with world.p.admin_engine.begin() as c:
+            c.execute(text(
+                "UPDATE org_membership SET status = 'active' WHERE organization_id = "
+                "CAST(:o AS uuid) AND user_id = (SELECT id FROM user_identity WHERE "
+                "email = :e)"), {"o": world.a, "e": _email("gone")})
 
 
 def test_with_the_org_off_the_gate_the_publish_goes_on(world, monkeypatch) -> None:
