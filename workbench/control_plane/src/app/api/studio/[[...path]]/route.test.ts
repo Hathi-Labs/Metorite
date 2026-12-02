@@ -257,6 +257,26 @@ POST
     expect(busy.headers.get("Retry-After")).toBe("2");
   });
 
+  it("relays the draft files of a package: the path, based_on, the map and the codes (G8c)", async () => {
+    const parts = ["packages", APP, "files"];
+    reply = () => new Response(JSON.stringify({ files: {}, draft_files_sha256: null, writable: true, refusal: null }), { status: 200 });
+    await GET(req(`http://x/api/studio/packages/${APP}/files`), ctx(parts));
+    expect(seen.at(-1)!.url).toBe(`http://gw.test/studio/packages/${APP}/files`);
+    const files = { "screens/App.tsx": "export default function App() { return null; }" };
+    const put = (status: number) => {
+      reply = () => new Response(JSON.stringify({ detail: { code: "x" } }), { status });
+      return PUT(
+        req(`http://x/api/studio/packages/${APP}/files?based_on=abc`, { method: "PUT", body: JSON.stringify(files) }),
+        ctx(parts),
+      );
+    };
+    expect((await put(200)).status).toBe(200);
+    expect(seen.at(-1)!.url).toBe(`http://gw.test/studio/packages/${APP}/files?based_on=abc`);
+    expect(seen.at(-1)!.init.method).toBe("PUT");
+    expect(seen.at(-1)!.init.body).toBe(JSON.stringify(files));
+    for (const status of [403, 409, 413, 422]) expect((await put(status)).status).toBe(status);
+  });
+
   it("sends no Retry-After when the gateway sends none", async () => {
     const res = await GET(req("http://x/api/studio/skills"), ctx(["skills"]));
     expect(res.headers.get("Retry-After")).toBeNull();
