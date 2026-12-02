@@ -273,3 +273,50 @@ def test_a_holder_of_this_process_with_no_record_yet_lets_its_own_org_start(rela
     assert asyncio.run(_go(run_liveness.INSTANCE_ID, _ORG_A)) is True
     assert asyncio.run(_go(run_liveness.INSTANCE_ID, _ORG_B)) is False
     assert asyncio.run(_go(_SIBLING, _ORG_A)) is False
+
+
+def test_a_continuation_reads_the_task_again_after_the_design_g_check(relay, monkeypatch):
+    """Review P2 of d23606ef75. An exclusive start (a continuation) passes
+    ``is_active`` and its first read of the task. During the Redis reads of
+    the design G check, a send of the SAME org in another tab of this
+    process sets its task. The continuation must refuse (409 at the route),
+    and never cancel that task. No reservation is left. Red when the
+    exclusive case does not read the task again after the check."""
+    other_holder: list[asyncio.Task] = []
+
+    async def _idle_flag(_tid: str) -> bool:
+        return False
+
+    real_snapshot = run_liveness._dead_run_snapshot
+
+    async def _a_send_lands_during_the_check(thread_id: str, **kw: Any):
+        other = asyncio.get_running_loop().create_task(asyncio.sleep(30))
+        stream_relay._DETACHED_TASKS[thread_id] = other
+        stream_relay._DETACHED_ORGS[thread_id] = _ORG_A
+        other_holder.append(other)
+        return await real_snapshot(thread_id, **kw)
+
+    monkeypatch.setattr(stream_relay, "is_active", _idle_flag)
+    monkeypatch.setattr(run_liveness, "_dead_run_snapshot", _a_send_lands_during_the_check)
+    ran: list[str] = []
+
+    async def _go():
+        try:
+            with pytest.raises(stream_relay.SupersedeRefused):
+                await stream_relay.start_detached(
+                    _TID, _gen(asyncio.Event(), ran, "continuation"), actor=_BOTH,
+                    organization_id=_ORG_A, exclusive=True,
+                )
+            other = other_holder[0]
+            return (not other.done(), stream_relay._DETACHED_TASKS.get(_TID) is other,
+                    dict(stream_relay._STARTING_ORGS))
+        finally:
+            for t in other_holder:
+                t.cancel()
+            await asyncio.gather(*other_holder, return_exceptions=True)
+
+    alive, kept, starting = asyncio.run(_go())
+    assert alive is True, "the continuation cancelled the other tab's run"
+    assert kept is True
+    assert starting == {}
+    assert ran == []

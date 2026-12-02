@@ -2074,8 +2074,9 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
         except Exception:  # fail closed: start nothing
             _busy = True
         # Read the task AFTER the await, so a run that registered during the
-        # await refuses too (RESUME-2a follow-up). No await follows before
-        # the cancel below, so nothing can register between the two.
+        # await refuses too (RESUME-2a follow-up). The design G check below
+        # awaits, so the exclusive case reads the task AGAIN after it, and no
+        # await follows that second read before the cancel below.
         _prev = _DETACHED_TASKS.get(thread_id)
         if _busy or (_prev is not None and not _prev.done()):
             _log.info("stream_relay.exclusive_refused", thread_id=thread_id[:12])
@@ -2087,6 +2088,16 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
     # that fails or is cancelled strands no thread.
     _start_key = await _refuse_start_over_another_org(thread_id, organization_id, actor)
     try:
+        if exclusive or keep_stream:
+            # The second read of the RESUME-2a rule. A run of this process
+            # that set its task during the design G awaits, or that holds a
+            # reservation of its own start, refuses the continuation. No
+            # await follows this read before the cancel below.
+            _prev = _DETACHED_TASKS.get(thread_id)
+            _others = _STARTING_ORGS.get(thread_id, ("", set()))[1] - {_start_key}
+            if (_prev is not None and not _prev.done()) or _others:
+                _log.info("stream_relay.exclusive_refused", thread_id=thread_id[:12])
+                raise SupersedeRefused(thread_id, "a run in flight", actor or "")
 
         # Task 4838: from here this start holds the thread for the org mark.
         _run_token = object()
