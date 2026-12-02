@@ -54,7 +54,7 @@ export default function RefreshHero({
           {summary}
         </div>
         <div className="rf-hero-picture" aria-hidden="true">
-          <Image src={onboardingPicture(brand().key)} alt="" fill sizes="(min-width: 768px) 40vw, 100vw" className="object-cover" />
+          <Image src={onboardingPicture(brand().key)} alt="" fill sizes="(min-width: 768px) 40vw, 100vw" className="object-cover object-[50%_80%]" />
         </div>
       </div>
       {tiles.length > 0 ? (

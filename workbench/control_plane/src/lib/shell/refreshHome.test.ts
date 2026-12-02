@@ -79,3 +79,14 @@ describe("countKind", () => {
     expect(countKind(undefined, "overdue")).toBeNull();
   });
 });
+
+describe("topGroups keeps the full count of a cut group", () => {
+  it("a cut group says its total, and a whole group has none", () => {
+    const g = (id: string, n: number) => ({ id, label: id, cards: Array.from({ length: n }, (_, i) => i) });
+    const { groups } = topGroups([g("overdue", 20), g("today", 3)], 5);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].cards).toHaveLength(5);
+    expect(groups[0].total).toBe(20);
+    expect(topGroups([g("a", 2)], 5).groups[0].total).toBeUndefined();
+  });
+});

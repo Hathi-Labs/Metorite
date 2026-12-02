@@ -764,7 +764,7 @@ export function FeedColumn({
             <div className={`flex items-center gap-1.5 px-1 pb-2 text-xs font-medium ${group.id === OVERDUE_GROUP ? DANGER.text : "text-muted-foreground"}`}>
               <span id={`feed-group-${group.id}`}>{group.label}</span>
               <span className="tabular-nums opacity-70" data-feed-group-count="">
-                {group.cards.length}
+                {"total" in group && typeof group.total === "number" ? group.total : group.cards.length}
               </span>
             </div>
             {/* One surface per group, a row per card (owner, 2026-11-01:

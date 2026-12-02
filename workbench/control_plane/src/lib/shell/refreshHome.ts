@@ -25,6 +25,8 @@ export interface RefreshGroup<C> {
   id: string;
   label: string;
   cards: C[];
+  /** The full card count when `topGroups` cut the group. */
+  total?: number;
 }
 
 /**
@@ -64,7 +66,8 @@ export function topGroups<C>(
     const take = g.cards.slice(0, left);
     hidden += g.cards.length - take.length;
     left -= take.length;
-    if (take.length > 0) out.push(take.length === g.cards.length ? g : { ...g, cards: take });
+    // A cut group keeps its full count, so its header says the truth.
+    if (take.length > 0) out.push(take.length === g.cards.length ? g : { ...g, cards: take, total: g.total ?? g.cards.length });
   }
   return { groups: out, hidden };
 }

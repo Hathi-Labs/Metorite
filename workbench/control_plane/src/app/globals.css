@@ -3600,6 +3600,56 @@ aside[data-design-refresh] .text-muted-foreground {
   color: var(--primary);
 }
 
+/* On a phone the three tiles are one compact row, so the list shows on the
+   first screen. The whole tile is the link: the act covers the card, and its
+   text stays the link's name for a screen reader. */
+@media (max-width: 639px) {
+  .rf-hero-text {
+    padding: 1rem 1.125rem 1.125rem;
+  }
+  .rf-hero-head h2 {
+    font-size: 1.5rem;
+  }
+  .rf-hero-picture {
+    min-height: 5rem;
+  }
+  .rf-tiles {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+  .rf-tile-card {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "icon" "count" "label";
+    gap: 0.25rem;
+    padding: 0.75rem;
+  }
+  .rf-tile-icon {
+    width: 2rem;
+    height: 2rem;
+  }
+  .rf-tile-label {
+    font-size: 0.8125rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .rf-tile-count {
+    font-size: 1.5rem;
+  }
+  .rf-tile-act {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    color: transparent;
+    text-indent: -999rem;
+    border-radius: inherit;
+  }
+  .rf-tile-act svg {
+    display: none;
+  }
+}
+
 /* The capture box keeps its field and buttons. Its key hint leaves the
    page, and stays the field's description for a screen reader. */
 div[data-design-refresh] #my-day-capture-hint {
