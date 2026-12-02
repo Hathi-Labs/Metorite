@@ -1,0 +1,55 @@
+# WEB-5 (web_research.md section 5.1, task 1263). The settings of the SearXNG
+# container. The image is the official searxng/searxng, and we do not change
+# it (AGPL-3.0, WEB-Q1). Compose binds this file read-only at
+# /etc/searxng/settings.yml.
+#
+# Only the gateway calls this instance: web_search, with SEARXNG_URL. It sends
+# GET /search?q=...&format=json&safesearch=1 and reads title, url, content and
+# publishedDate. Its health probe is GET /healthz.
+#
+# The secret key is NOT in this file. SearXNG reads SEARXNG_SECRET from the
+# env, and that value overrides server.secret_key. Compose passes it from
+# root.env. Fence: tests/unit/test_searxng_deploy.py.
+
+use_default_settings:
+  engines:
+    # The six engines of WEB-Q4 (answered 2026-12-02). Every other engine of
+    # the defaults goes. The fence refuses the name of the one engine that
+    # WEB-Q4 keeps off, even in a comment.
+    keep_only:
+      - duckduckgo
+      - brave
+      - bing
+      - wikipedia
+      - arxiv
+      - mojeek
+
+general:
+  instance_name: "Metorite search"
+  # No stats page and no engine metrics.
+  enable_metrics: false
+
+search:
+  safe_search: 1
+  autocomplete: ""
+  formats:
+    - html
+    - json
+
+server:
+  # Inside the container only. Compose publishes 127.0.0.1:8888 on the host.
+  bind_address: "0.0.0.0"
+  port: 8080
+  # Only the gateway on this box calls it, so no bot limiter and no Valkey.
+  limiter: false
+  public_instance: false
+  image_proxy: false
+  method: "GET"
+
+outgoing:
+  # Short timeouts and a small pool keep the load on each engine low.
+  request_timeout: 3.0
+  max_request_timeout: 6.0
+  pool_connections: 10
+  pool_maxsize: 4
+  enable_http2: true

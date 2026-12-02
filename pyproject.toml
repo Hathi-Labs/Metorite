@@ -96,6 +96,9 @@ exclude = [
     # Dockerized service. It pins its own closure in requirements.lock.txt, so
     # Crawl4AI and its closure stay off the main app's dependency graph.
     "apps/services/web_worker",
+    # SearXNG (WEB-5) is the official image, unmodified. The folder holds only
+    # its settings.yml, so it is not a Python package.
+    "apps/services/searxng",
 ]
 
 [tool.uv.sources]
