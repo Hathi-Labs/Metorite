@@ -23,6 +23,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from tally_bridge.brand import product_name
 from tally_bridge.transport.link import protocol as p
 from tally_bridge.transport.link.api import LinkApi
 from tally_bridge.transport.link.pairing import pair
@@ -163,7 +164,7 @@ class LinkController:
                 self._error = str(exc)
             except Exception as exc:
                 log.warning("the pairing failed (%s)", type(exc).__name__)
-                self._error = "The pairing failed. Check the address of Metorite, then try again."
+                self._error = f"The pairing failed. Check the address of {product_name()}, then try again."
             finally:
                 self._code = None
                 shown.set()
@@ -172,7 +173,7 @@ class LinkController:
         try:
             await asyncio.wait_for(shown.wait(), CODE_WAIT_S)
         except TimeoutError:
-            self._error = "Metorite did not answer. Try again later."
+            self._error = f"{product_name()} did not answer. Try again later."
             self._pair_task.cancel()
             await asyncio.gather(self._pair_task, return_exceptions=True)
         return self.state(), self._error
@@ -225,7 +226,7 @@ class LinkController:
         note = (
             None
             if revoked
-            else ("Metorite did not take the revoke. An admin can disconnect the connector there.")
+            else (f"{product_name()} did not take the revoke. An admin can disconnect the connector there.")
         )
         return self.state(), note
 

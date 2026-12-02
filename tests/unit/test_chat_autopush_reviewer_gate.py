@@ -776,7 +776,8 @@ def test_the_addendum_no_longer_promises_an_approval() -> None:
     from acb_skills import addendum
 
     src = inspect.getsource(addendum)
-    assert "Metorite checks this, not you" in src
+    # AROH-3d (task 4272): the product name follows the brand.
+    assert "{product_name()} checks this, not you" in src
     assert "the user does not need to approve it again" not in src
 
 

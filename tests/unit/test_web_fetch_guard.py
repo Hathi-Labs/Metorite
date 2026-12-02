@@ -922,7 +922,12 @@ async def test_a_worst_case_read_keeps_the_event_loop_going(
         page: bytes, page_type: str, jina: bytes, jina_type: str, monkeypatch) -> None:
     """A hostile answer of 15 MB, the cap on the wire, and the most
     ``max_chars``. The decode and the strip stop at their bounds, and a
-    decode gives the loop a turn after each step. So the loop goes on."""
+    decode gives the loop a turn after each step. So the loop goes on.
+
+    The best of three reads, as the reads of ``test_web_readers.py`` do. A
+    busy machine can add one long pause: pr-check run 46541257528 measured
+    153 ms with 4 xdist workers on 4 vCPU (CIV-4e-2). A read that stops the
+    loop stops it on each try, so the bound stays 150 ms."""
     body = page * (_WIRE_CAP // len(page))
     markdown = jina * (_WIRE_CAP // len(jina)) if jina else b""
 
@@ -933,10 +938,17 @@ async def test_a_worst_case_read_keeps_the_event_loop_going(
     _Net(pages={("big.example.com", "/"): _answer(body, page_type)},
          jina=_answer(markdown, jina_type) if jina else _page("", 503)).install(monkeypatch)
     _Dns({"big.example.com": [PUBLIC_IP]}).install(monkeypatch)
-    out, gap = await _longest_gap(
-        web_tools.fetch_page("https://big.example.com/", max_chars=web_tools.MAX_CHARS))
-    assert out.startswith(("fetch_page could not read", "The text below")), out[:120]
-    assert gap < _LOOP_GAP_S, f"one read stopped the event loop for {gap * 1000:.0f} ms"
+    stops: list[float] = []
+    for _try in range(3):
+        out, gap = await _longest_gap(
+            web_tools.fetch_page("https://big.example.com/", max_chars=web_tools.MAX_CHARS))
+        assert out.startswith(("fetch_page could not read", "The text below")), out[:120]
+        stops.append(gap)
+        if gap < _LOOP_GAP_S:
+            break
+    assert min(stops) < _LOOP_GAP_S, (
+        "each read stopped the event loop: "
+        + ", ".join(f"{s * 1000:.0f} ms" for s in stops))
 
 
 async def test_the_text_work_never_passes_its_bounds(monkeypatch) -> None:

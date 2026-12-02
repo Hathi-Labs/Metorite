@@ -30,6 +30,7 @@ import StudioBlockState from "@/components/studio/StudioBlockState";
 import StudioCalendar from "@/components/studio/StudioCalendar";
 import StudioDetail from "@/components/studio/StudioDetail";
 import StudioFilterBar from "@/components/studio/StudioFilterBar";
+import StudioSavedViews, { studioStripKey } from "@/components/studio/StudioSavedViews";
 import StudioNewButton from "@/components/studio/StudioNewButton";
 import StudioForm from "@/components/studio/StudioForm";
 import StudioRecord from "@/components/studio/StudioRecord";
@@ -51,6 +52,7 @@ import {
 } from "@/lib/studio/filterBarModel";
 import { newButtons } from "@/lib/studio/dialogModel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
+import { relationTargets } from "@/lib/studio/relationPick";
 import { buildPage, regionViews, viewObjectName } from "@/lib/studio/pageModel";
 import { pluralOf } from "@/lib/studio/blockState";
 import { hideNode, parseHidden, showAll, toggleHidden } from "@/lib/studio/columnModel";
@@ -267,6 +269,8 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
   const manifest = useMemo(() => ({
     views: detail.views, pages: detail.pages, actions: detail.actions, objects: detail.objects,
   }), [detail.views, detail.pages, detail.actions, detail.objects]);
+  // REL-R3. A relation field of a form picks its record from these objects, through the door.
+  const targets = useMemo(() => relationTargets(detail.objects, controls.actions), [detail.objects, controls.actions]);
   // An unknown page id gives the first page, and never an error (`buildPage`).
   const built = useMemo(() => buildPage(manifest, pageParam), [manifest, pageParam]);
   const { state, setTab, setPage, setSelected, update, go } = usePageState(built.page);
@@ -516,7 +520,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
       case "form":
         return (
           <div className={PANEL}>
-            <StudioForm fields={model.fields} door={door} action={model.action} title={model.title}
+            <StudioForm fields={model.fields} door={door} action={model.action} title={model.title} targets={targets}
               submitLabel="Add record" savedMessage="Record added" />
           </div>
         );
@@ -582,7 +586,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
       {parts.lifetime && controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
       {adds.map((b) => {
         const o = detail.objects.find((x) => x.name === b.object);
-        return o ? <StudioNewButton key={b.object} button={b} object={o} door={door} /> : null;
+        return o ? <StudioNewButton key={b.object} button={b} object={o} door={door} targets={targets} /> : null;
       })}
       {isMobile ? ownerBar : null}
     </>
@@ -620,6 +624,13 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
           ),
         } : null}
         filterBar={bar && parts.filterBar ? (
+          <>
+          {/* The saved views of the list's object (STU-AF-10b-2), over the shared ViewChips. */}
+          {target ? (
+            <StudioSavedViews key={studioStripKey(pkg, target.object, built.page.id, state.tab)} pkg={pkg} object={target.object} fields={bar.fields}
+              allLabel={`All ${pluralOf(detail.objects.find((o) => o.name === target.object)?.label || target.object)}`}
+              state={state} owner={controls.owner} update={update} />
+          ) : null}
           <StudioFilterBar fields={bar.fields} chips={chipsOf(bar.fields)} searchKey={searchKeyOf(bar.fields)}
             bar={bar.value} layouts={bar.layouts} layout={bar.layout} lanes={bar.lanes}
             group={state.group ?? null} active={activeCount(bar.fields, bar.value)}
@@ -629,6 +640,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
             onLayout={(l) => update((s) => withLayout(s, l))}
             onGroup={(g) => update((s) => withGroup(s, g))}
             onClear={() => update(clearedBar)} />
+          </>
         ) : undefined} />
       </div>
       </div>

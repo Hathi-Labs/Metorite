@@ -1189,6 +1189,33 @@ _NOT_A_VERB = frozenset({
 })
 
 
+def _load_lazy_litellm_names() -> None:
+    """Load every name that litellm loads on first use.
+
+    Task 4830. litellm 1.103 loads about 356 names lazily, through
+    ``litellm._lazy_imports_registry`` and its ``*_NAMES`` tuples. A lazy name
+    shows in ``dir(litellm)`` only after some code reads it. Without this step,
+    both scans below see more functions when an earlier test in the same
+    process touched a lazy name, so the verb set and the complete-class net
+    depend on the order of the tests. A name that fails to load stays out of
+    ``dir()``, as it does in production.
+    """
+    import litellm
+
+    registry = getattr(litellm, "_lazy_imports_registry", None)
+    if registry is None:
+        return
+    for attr in dir(registry):
+        names = getattr(registry, attr, None)
+        if not attr.endswith("_NAMES") or not isinstance(names, (tuple, list, frozenset, set)):
+            continue
+        for name in names:
+            try:
+                getattr(litellm, name)
+            except Exception:  # an optional extra that is not installed
+                continue
+
+
 def _derive_litellm_verbs() -> frozenset[str]:
     """Every public litellm function that can send a provider key.
 
@@ -1204,6 +1231,7 @@ def _derive_litellm_verbs() -> frozenset[str]:
 
     import litellm
 
+    _load_lazy_litellm_names()
     found: set[str] = set()
     for name in dir(litellm):
         if name.startswith("_") or name in _NOT_A_VERB:
@@ -1975,6 +2003,7 @@ class TestEveryLitellmCallNamesItsKey:
 
         import litellm
 
+        _load_lazy_litellm_names()
         own: set[str] = set()
         for name in dir(litellm):
             if name.startswith("_"):

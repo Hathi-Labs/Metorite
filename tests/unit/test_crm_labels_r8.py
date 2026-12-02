@@ -66,7 +66,7 @@ SITES = {"label": "Existing Sites", "singular_label": "Existing Site"}
 #: The tables this suite writes, child first. Each is emptied for both orgs
 #: after each test.
 _CLEANED = (
-    "crm_source_profiles", "crm_settings", "integration_connections",
+    "crm_change_log", "crm_source_profiles", "crm_settings", "integration_connections",
     "crm_pipeline_stages", "crm_pipelines",
     "crm_deal_statuses", "crm_lead_statuses", "crm_lost_reasons",
 )
@@ -225,6 +225,20 @@ async def test_a_native_admin_renames_contacts_and_the_mode_route_serves_it(
     assert [(str(o), labels) for o, labels in seen] == [(zg.org_b, None)]
     # No audit line: PATCH /crm/settings writes none either.
     assert zg.audits == []
+
+
+async def test_a_plain_web_rename_logs_ui_in_the_change_history(
+    zg, app_engine,  # noqa: F811
+) -> None:
+    """The web request has no chat stamp and no bearer, so the row says ``ui``.
+    The chat twin is in ``test_crm_setup_admin_tools_r8``."""
+    _set(zg, zg.org_a, mode="native", access="everyone")
+    assert (await _put(zg, {"labels": {"contacts": SITES}})).status_code == 200
+    with zg.admin_engine.connect() as c:
+        rows = c.execute(text(
+            "SELECT area, via FROM crm_change_log WHERE organization_id = "
+            "CAST(:o AS uuid)"), {"o": zg.org_a}).all()
+    assert [(r.area, r.via) for r in rows] == [("record_names", "ui")]
 
 
 async def test_the_names_are_trimmed_and_sixty_characters_pass(zg, app_engine) -> None:  # noqa: F811

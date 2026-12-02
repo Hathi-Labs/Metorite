@@ -73,6 +73,15 @@ describe("glass --cc-* values mirror globals.css", () => {
 });
 
 describe("the glass block through appTokens", () => {
+  it("gives every status colour a glass value, so a frame shows one status set", () => {
+    for (const name of CC_TOKEN_NAMES.filter((n) => /^--cc-(success|warning|danger|info|violet)/.test(n))) {
+      expect(GLASS_CC_SOURCE[name], name).toBeDefined();
+      for (const mode of ["dark", "light"] as const) {
+        expect(GLASS_CC_COLOURS[mode][name], `${mode} ${name}`).toBeDefined();
+      }
+    }
+  });
+
   it("keeps every --cc-* name, in the same order", () => {
     for (const mode of ["dark", "light"] as const) {
       expect(appTokens(THEME, mode, "glass").map(([n]) => n)).toEqual([...CC_TOKEN_NAMES]);

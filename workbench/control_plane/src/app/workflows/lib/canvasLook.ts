@@ -15,8 +15,11 @@
  */
 import type { CSSProperties } from "react";
 
-/** One entry for each custom property of the `.light {` block of globals.css. */
-const TOKEN_FLOW_THROUGH = {
+/**
+ * One entry for each custom property of the `.light {` block of globals.css.
+ * The Agents map of Projects takes this part alone (AMR-5c, task 4162).
+ */
+export const TOKEN_FLOW_THROUGH = {
   "--background": "inherit",
   "--foreground": "inherit",
   "--card": "inherit",

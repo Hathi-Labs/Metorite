@@ -3,8 +3,10 @@
 Spec: ``project-docs/specs/software_factory.md`` §4.3.1 to §4.3.3 (task 4315).
 For a repo that opted in, Metorite posts one comment on the issue at each of
 three steps: ``triaged``, ``in_progress`` and ``live``. At ``live`` the issue
-closes too. SF-8a adds no hook: SF-8b calls :func:`enqueue_step` from the
-claim, the accept act and the release record.
+closes too. The hooks of SF-8b (task 4391) are :func:`on_claim`,
+:func:`on_triaged` and :func:`on_release`. Each asks the gate first, maps the
+task through ``pm_github_issues`` (:func:`task_issues`) and enqueues in a
+savepoint, so a failure never fails the change of the caller.
 
 * **The renderer** (:func:`render`) is pure, and it takes no task text by
   construction. The words are fixed (§4.3.1 item 1). The release name comes
@@ -28,8 +30,8 @@ claim, the accept act and the release record.
 
 **The gate.** ``github_app.github_app_org_allowed(org)``, then
 ``GITHUB_WRITEBACK_ORGS`` (:func:`writeback_org_listed`, the one reader),
-then the repo opt-in. SF-8a takes ``full_name`` and the opt-in from the job
-payload. SF-8b adds the read of ``pm_github_repos`` (§4.3.3, "Narrowed").
+then the repo opt-in. SF-8b: the handler reads ``pm_github_repos`` again at
+send time (:func:`_repo_on`), and the row wins over the payload.
 The handler asks the gate again at send time, so a flag that went off after
 the enqueue sends nothing.
 
@@ -351,6 +353,22 @@ async def _settle(org: str, claim: queue.Claim) -> None:
             await queue.complete(db, claim, now=datetime.now(UTC))
 
 
+_REPO_ON_SQL = (
+    "SELECT full_name FROM pm_github_repos "
+    "WHERE organization_id = CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid) "
+    "AND repo_id = CAST(:repo_id AS bigint) AND issues_enabled "
+    "AND coalesce(writeback_enabled, false)"
+)
+
+
+async def _repo_on(org: str, repo_id: int) -> str | None:
+    """The ``full_name`` of the repo when it is on and opted in, else ``None``
+    (§4.3.1 item 9). It fails closed: a missing row is ``None``."""
+    async with tenant_session(org) as db:
+        found = (await db.execute(text(_REPO_ON_SQL), {"repo_id": repo_id})).fetchone()
+    return str(found.full_name) if found is not None else None
+
+
 # ── The GitHub calls ────────────────────────────────────────────────────────
 
 
@@ -453,6 +471,14 @@ async def send_step(org: str, payload: dict[str, Any], claim: queue.Claim) -> No
     if not facts["writeback_enabled"] or not writeback_allowed(org):
         await _settle(org, claim)
         return
+    # SF-8b (decision A): the repo row decides at send time, not the payload.
+    # A repo that is gone, turned off or opted out sends nothing.
+    full_name = await _repo_on(org, facts["repo_id"])
+    if full_name is None or github_sync.split_repo(full_name) is None:
+        _log.info("github_writeback.repo_not_on")
+        await _settle(org, claim)
+        return
+    facts["full_name"] = full_name
     installation = await github_sync.installation_of_org(org)
     if installation is None:
         _log.info("github_writeback.no_app_installation")
@@ -491,6 +517,143 @@ async def send_step(org: str, payload: dict[str, Any], claim: queue.Claim) -> No
     await _settle(org, claim)
 
 
+# ── The hooks (SF-8b) ───────────────────────────────────────────────────────
+
+#: The Live jobs of one release record, at most (decision D).
+MAX_LIVE_JOBS = 100
+
+#: The issue links of the tasks: the ``pm_github_issues`` join (SF-7), never
+#: ``pm_intake.source``. ``enabled`` is the repo opt-in AND the issues switch.
+_TASK_ISSUES_SQL = (
+    "SELECT gi.task_id::text AS task_id, gi.repo_id, gi.issue_number, r.full_name, "
+    "(r.issues_enabled AND coalesce(r.writeback_enabled, false)) AS enabled "
+    "FROM pm_github_issues gi "
+    "JOIN pm_github_repos r ON r.organization_id = gi.organization_id "
+    "AND r.repo_id = gi.repo_id "
+    "WHERE gi.task_id = ANY(CAST(:ids AS uuid[])) "
+    "AND gi.organization_id = CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid) "
+    "ORDER BY gi.repo_id, gi.issue_number"
+)
+
+#: The tasks of the pull request references of a release record (as
+#: ``work_stage._RELEASES_SQL`` joins them).
+_REF_TASKS_SQL = (
+    "SELECT DISTINCT task_id::text AS task_id, ref FROM pm_task_refs "
+    "WHERE ref = ANY(CAST(:refs AS text[])) AND kind = 'pull_request' "
+    "AND provider = 'github' "
+    "AND organization_id = CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid) "
+    "ORDER BY task_id, ref"
+)
+
+
+async def task_issues(db: Any, task_ids: list[str]) -> list[dict[str, Any]]:
+    """The GitHub issues of *task_ids*: ``task_id``, ``repo_id``,
+    ``full_name``, ``writeback_enabled`` and ``issue_number``. The ONE
+    task-to-issue map of the hooks. *db* is a tenant session."""
+    if not task_ids:
+        return []
+    rows = (await db.execute(text(_TASK_ISSUES_SQL), {"ids": list(task_ids)})).fetchall()
+    return [{"task_id": str(r.task_id), "repo_id": int(r.repo_id),
+             "full_name": str(r.full_name), "writeback_enabled": bool(r.enabled),
+             "issue_number": int(r.issue_number)} for r in rows]
+
+
+async def _enqueue_safe(db: Any, org: str, link: dict[str, Any], step: str,
+                        **facts: Any) -> bool:
+    """:func:`enqueue_step` in a savepoint. A failure logs its class only and
+    never fails the change of the caller."""
+    try:
+        async with db.begin_nested():
+            got = await enqueue_step(
+                db, org, repo_id=link["repo_id"], full_name=link["full_name"],
+                writeback_enabled=link["writeback_enabled"],
+                issue_number=link["issue_number"], step=step, **facts)
+    except Exception as exc:
+        _log.warning("github_writeback.enqueue_failed", step=step, error=type(exc).__name__)
+        return False
+    return got is not None
+
+
+async def _links(db: Any, task_ids: list[str], step: str) -> list[dict[str, Any]]:
+    """:func:`task_issues` in a savepoint. A failure answers no link."""
+    try:
+        async with db.begin_nested():
+            return await task_issues(db, task_ids)
+    except Exception as exc:
+        _log.warning("github_writeback.map_failed", step=step, error=type(exc).__name__)
+        return []
+
+
+async def on_claim(db: Any, org: str | None, task_id: str) -> int:
+    """The In progress hook of ``claim_task``. *org* is the bound tenant of
+    *db*. The gate runs first, so with the flag off no SQL runs. Answers the
+    count of queued jobs."""
+    if not org or not writeback_allowed(org):
+        return 0
+    count = 0
+    for link in await _links(db, [str(task_id)], STEP_IN_PROGRESS):
+        count += await _enqueue_safe(db, org, link, STEP_IN_PROGRESS)
+    return count
+
+
+async def on_triaged(db: Any, org: str | None, task_id: str, *,
+                     duplicate_of_task_id: str | None = None) -> int:
+    """The Triaged hook of a person's ruling: accept (planned) or duplicate.
+    With *duplicate_of_task_id*, the words name the issue of the original
+    when it is of the same repo (the renderer checks that)."""
+    if not org or not writeback_allowed(org):
+        return 0
+    ids = [str(task_id)]
+    if duplicate_of_task_id is not None:
+        ids.append(str(duplicate_of_task_id))
+    links = await _links(db, ids, STEP_TRIAGED)
+    facts: dict[str, Any] = {}
+    if duplicate_of_task_id is not None:
+        original = next((x for x in links if x["task_id"] == str(duplicate_of_task_id)), None)
+        facts["verdict"] = "duplicate"
+        ref = (f"{original['full_name']}#{original['issue_number']}"
+               if original is not None else "")
+        if _REF_RE.match(ref):
+            facts["duplicate_of"] = ref
+    count = 0
+    for link in links:
+        if link["task_id"] == str(task_id):
+            count += await _enqueue_safe(db, org, link, STEP_TRIAGED, **facts)
+    return count
+
+
+async def on_release(db: Any, org: str | None, pr_refs: list[str],
+                     live_at: datetime | None) -> int:
+    """The Live hook of the release record: the issues of the tasks of
+    *pr_refs*, for repos that opted in, at most :data:`MAX_LIVE_JOBS`."""
+    if not org or not writeback_allowed(org) or live_at is None or not pr_refs:
+        return 0
+    try:
+        async with db.begin_nested():
+            refs = (await db.execute(text(_REF_TASKS_SQL),
+                                     {"refs": list(pr_refs)})).fetchall()
+    except Exception as exc:
+        _log.warning("github_writeback.map_failed", step=STEP_LIVE, error=type(exc).__name__)
+        return 0
+    by_task: dict[str, list[str]] = {}
+    for r in refs:
+        by_task.setdefault(str(r.task_id), []).append(str(r.ref))
+    links = [x for x in await _links(db, sorted(by_task), STEP_LIVE)
+             if x["writeback_enabled"]]
+    if len(links) > MAX_LIVE_JOBS:
+        _log.warning("github_writeback.live_capped", found=len(links), cap=MAX_LIVE_JOBS)
+        links = links[:MAX_LIVE_JOBS]
+    count = 0
+    for link in links:
+        task_refs = by_task.get(link["task_id"], [])
+        prefix = link["full_name"].lower() + "#"
+        pr_ref = next((x for x in task_refs if x.lower().startswith(prefix)
+                       and _REF_RE.match(x)), None)
+        count += await _enqueue_safe(db, org, link, STEP_LIVE, live_at=live_at,
+                                     pr_ref=pr_ref)
+    return count
+
+
 def register_jobs(*, replace: bool = False) -> None:
     """Register the kind. Safe to call twice with *replace*."""
     worker.register(KIND, send_step, mode="detached", idempotent=True, replace=replace,
@@ -509,11 +672,15 @@ __all__ = [
     "dedupe_key",
     "enqueue_step",
     "marker",
+    "on_claim",
+    "on_release",
+    "on_triaged",
     "parse_payload",
     "register_jobs",
     "release_slot",
     "render",
     "send_step",
+    "task_issues",
     "writeback_allowed",
     "writeback_org_listed",
 ]
