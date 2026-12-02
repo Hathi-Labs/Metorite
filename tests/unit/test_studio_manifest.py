@@ -2320,6 +2320,21 @@ def test_a_when_never_names_a_select_that_has_a_when() -> None:
     one(d, "$.views[0].lines.fields[2].when.field", contains="no `when` of its own")
 
 
+def test_a_form_input_links_to_an_object_of_this_app_only() -> None:
+    """Review should-fix. Consent reads `links` from the objects only, so a form input
+    with a core or system target would link outside the app with no consent."""
+    # `people` is no target at all, and the field parser refuses it at the same path.
+    assert "$.views[0].inputs[0].to" in _paths(
+        _logic_form(inputs=[{"key": "who", "type": "relation", "to": "people"}]))
+    for to in ("crm.contact", "person", "crm.product"):
+        d = _logic_form()
+        d["views"][0]["lines"]["fields"][0]["to"] = to
+        one(d, "$.views[0].lines.fields[0].to", contains="object of this app only")
+        d = _logic_form(inputs=[{"key": "who", "type": "relation", "to": to}])
+        one(d, "$.views[0].inputs[0].to", contains="object of this app only")
+    assert validate_manifest(_logic_form()) == []  # `item` is an object of the app
+
+
 def test_the_lines_cap_is_required_and_bounded() -> None:
     for cap in (0, 51):
         d = _logic_form()

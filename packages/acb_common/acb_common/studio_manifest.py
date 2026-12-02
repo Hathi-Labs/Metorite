@@ -1169,9 +1169,16 @@ def _check_input_group(base: str, inputs: Sequence[FormInputDef], top: Sequence[
     for i, f in enumerate(inputs):
         path = f"{base}[{i}]"
         raw = f.model_dump(exclude={"when"}, exclude_none=True)
-        for problem in validate_field_spec(raw, objects=objects):
+        problems = validate_field_spec(raw, objects=objects)
+        for problem in problems:
             tail = "" if problem.got is None else _got(problem.got)
             out.append(_err(f"{path}.{problem.path}", problem.message + tail))
+        if (f.type == "relation" and f.to is not None and f.to not in objects
+                and not any(p.path == "to" for p in problems)):
+            # Review should-fix: consent reads `links` from the objects only, so an
+            # input may not link outside the app (a core or system target).
+            out.append(_err(f"{path}.to", "A form input links to an object of this app only. "
+                            "Name one of its objects." + _got(f.to)))
         if is_secret_field_key(f.key):
             out.append(_err(f"{path}.key", SECRET_FIELD + _got(f.key)))
         _check_when(path, f, inputs, top, out)
