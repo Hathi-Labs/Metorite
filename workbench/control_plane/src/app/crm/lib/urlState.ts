@@ -73,6 +73,11 @@ export function shownRecordTab(entity: EntitySlug, tab: RecordTab): RecordTab {
  * `module` is the list of one generic Zoho module (WS-53 CRM-Q6b). `?module=`
  * names it, and a `module` tab with no valid name opens Deals.
  *
+ * `forms` is the lead capture forms (CRM-FORMS-UI, task 4934). `?form=` names
+ * one form (`new` makes one), and `?ftab=` picks its tab. The tab shows only
+ * for a Native org with `CRM_FORMS_ORGS` on, and `lib/forms/formsFlag.ts` owns
+ * that rule.
+ *
  * The old `board` tab is gone (CRM-Q3, spec section 18.4). The board is the
  * `board` LAYOUT of the Deals view, and `LEGACY_TABS` keeps the old links alive.
  *
@@ -80,8 +85,20 @@ export function shownRecordTab(entity: EntitySlug, tab: RecordTab): RecordTab {
  * load effect both have to learn it, or the tab parses, the row highlights
  * and the screen keeps showing whatever was there.
  */
-export const NON_ENTITY_TABS = ["settings", "reports", "module"] as const;
+export const NON_ENTITY_TABS = ["settings", "reports", "module", "forms"] as const;
 export type NonEntityTab = (typeof NON_ENTITY_TABS)[number];
+
+/** The two tabs inside the editor of one form (`?ftab=`). */
+export const FORM_TABS = ["edit", "embed"] as const;
+export type FormTab = (typeof FORM_TABS)[number];
+
+/** `?ftab=`. An unknown value opens Edit. */
+export function parseFormTab(value: string | null): FormTab {
+  return (FORM_TABS as readonly string[]).includes(value ?? "") ? (value as FormTab) : "edit";
+}
+
+/** The id that `?form=` uses for a form that is not saved yet. */
+export const NEW_FORM = "new";
 
 /** How a Deals or Leads view draws its records. */
 export type CrmLayout = "list" | "board";
@@ -194,6 +211,13 @@ export type CrmView = {
    * the page opens the default section.
    */
   section?: SettingsSectionId | null;
+  /**
+   * The form open on the forms tab (`?form=<id>`, or `new`). Optional, so a view
+   * built before CRM-FORMS-UI still type-checks: absent reads as the list.
+   */
+  form?: string | null;
+  /** The tab inside the editor (`?ftab=`). Edit unless the URL says embed. */
+  formTab?: FormTab;
 };
 
 export type OpenModuleRecord = { module: string; id: string };
@@ -218,6 +242,8 @@ export const DEFAULT_VIEW: CrmView = {
   module: null,
   moduleRecord: null,
   section: null,
+  form: null,
+  formTab: "edit",
 };
 
 export function isEntity(value: string | null): value is EntitySlug {
@@ -287,6 +313,9 @@ export function parseView(search: string | URLSearchParams): CrmView {
     // Only the settings tab has a section, as only a module tab has a module.
     // An unknown value parses as null, and the page opens the default.
     section: tab === "settings" ? parseSection(params.get("section")) : null,
+    // Only the forms tab has a form, and only an open form has a tab.
+    form: tab === "forms" ? params.get("form") || null : null,
+    formTab: tab === "forms" && params.get("form") ? parseFormTab(params.get("ftab")) : "edit",
   };
 }
 
@@ -394,6 +423,10 @@ export function serializeView(view: CrmView): string {
   if (view.tab !== "deals") params.set("tab", view.tab);
   if (view.tab === "module" && view.module) params.set("module", view.module);
   if (view.tab === "settings" && view.section) params.set("section", view.section);
+  if (view.tab === "forms" && view.form) {
+    params.set("form", view.form);
+    if (view.formTab === "embed") params.set("ftab", "embed");
+  }
   // A board that carries a filter says so, or the link would reopen as a list
   // (parseLayout): the filter is what the reader sent.
   const filtered = Boolean(view.q.trim() || view.statusId || view.sort);
@@ -512,7 +545,24 @@ export function selectTab(view: CrmView, tab: CrmView["tab"]): CrmView {
     module: null,
     moduleRecord: null,
     section: null,
+    form: null,
+    formTab: "edit",
   };
+}
+
+/** Open one form on the forms tab (`new` for a form that is not saved). It starts on Edit. */
+export function openForm(view: CrmView, id: string, formTab: FormTab = "edit"): CrmView {
+  return { ...selectTab(view, "forms"), form: id, formTab };
+}
+
+/** Back to the list of forms. */
+export function closeForm(view: CrmView): CrmView {
+  return { ...view, form: null, formTab: "edit" };
+}
+
+/** A tab inside the editor of one form. */
+export function selectFormTab(view: CrmView, formTab: FormTab): CrmView {
+  return { ...view, formTab };
 }
 
 /**

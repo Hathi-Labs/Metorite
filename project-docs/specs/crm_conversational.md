@@ -2,6 +2,8 @@
 
 **Status: ACTIVE, 2026-11-02. CRM-M1 PR 1 is merged (2026-11-04, migration 341). CRM-M2a is built (2026-11-08, in review): the CRM route manifest and its ratchet. CRM-M2b is built (2026-11-07, in review): the chat edits a record field, completes a task and sets a due date. CRM-M3a is built and ships dark behind `CRM_PIPELINES_ORGS` (2026-11-07, no migration). CRM-M4a is built and ships dark behind the same flag (2026-11-08, migration 386). Task 1570 is built (2026-11-21, in review, no migration, no flag). A member purge deletes the member's private CRM saved views, and a shared view stays (D175.5). CRM-M2e is partly built (2026-11-25, task 3951, in review, no migration, no flag): the chat adds and changes a stage, a lead status and a lost reason, and resets the Zoho order. Task 3994 builds the rest of CRM-M2e (2026-11-27, in review, no migration, no flag). The chat deletes a stage, a lead status and a lost reason, and sets the stage order. Each shows one card first. The owner allowed a DELETE and a PUT on a fixed list of paths only (answer 47891971, 2026-11-26). These three routes log no Change history row. Task 3952 is built (2026-11-29, in review, no migration, no flag). In a CRM in Native mode, the chat adds, changes and retires a field. It adds, renames and deletes a section, and sets the order of a form. It reads the lead conversion map and changes one cell of it. Each write shows one card first. These routes log no Change history row. Task 3956 (P-3f) is built (2026-11-30, in review, no migration, no flag). The chat reads, adds, changes and removes a business rule. It reads, saves, changes and deletes a saved view, and reads the weekly digests. Each write shows one card first, and a held chat drops the four writes. A rule comes only from the member's own words (the CRM-Q33 guard). Task 3957 (P-3g) is built (2026-11-30, in review, no migration, no flag). The chat deletes a record, reads and changes a record of a custom module, and adds and removes a contact of a deal. Each write shows one card first, and a held chat drops the four writes. The delete card names the activities and links that go. It says that a Zoho twin stays in Zoho, because no engine sends a delete to Zoho now. These routes log no Change history row. Task 3958 (P-3h) is built (2026-12-01, in review, no migration, no flag). The chat reads the Zoho connection, the sync status and the sync health. It starts a sync and holds one module of the sync, each on one card. A held chat drops both writes. By the owner answer e060acd8, the org-admin tool `disconnect_integration` disconnects Zoho, and the Zoho stage import is class X. Task 3959 (P-3i) is built (2026-12-01, in review, no migration, no flag). The chat reads the cutover preview, the cutover status, the settings and the record counts. It renames one record type of a Native CRM on one card, and a held chat drops the rename. The cutover start, the switch, the reset and the settings change are class X: an admin does them in CRM settings, and the CRM chat debt is 0. Task 3954 (P-3) is built (2026-11-25, in review, no migration, no flag): the chat reads, previews, uses, dismisses and undoes a field map suggestion, and reads and starts the AI analysis. That pays the suggestion rows of CRM-M2i, the re-run of CRM-M2k and the analysis read of CRM-M2l. CRM-M3b is built and ships dark behind `CRM_PIPELINES_ORGS` (2026-11-09, migration 513, task 2041, repair round 3 in review). Task 3971 is built (2026-11-29, in review, no migration, no flag): those four writes log a Change history row.**
 
+**Task 4934 (2026-12-02, built, no migration, dark behind `CRM_FORMS_ORGS`).** It built the Forms section of CRM-M10 in the CRM app: a list, an editor with a live preview, and the Embed tab. It is client only and uses a mock API until task 4933 lands the gateway. See "The builder (UI)" under CRM-M10.
+
 **Task 3953 (2026-11-25, in review, no migration, no flag).** It built the field rules of CRM-M2f and the mapping plans of CRM-M2i. The chat reads the Field map and the plan, one page at a time. It makes, approves, rejects, drafts and restores on one card.
 
 A chat that read outside mail does not keep the approve of a plan. The member then approves the plan in the Field mapping section of the CRM settings. The preview of a plan waits.
@@ -641,6 +643,54 @@ A `form` value needs a migration on the `source` CHECK of four tables. A Mirror 
 7. The public route sets no cookie and reads none.
 
 **Fence.** `tests/unit/test_crm_public_form.py` (planned), R8, with a second org and a forged token.
+
+#### The builder (UI), 2026-12-02
+
+Task 4934 built the Forms section of the CRM. It is client only and dark behind `CRM_FORMS_ORGS`. It talks to a mock in memory until task 4933 lands the gateway client.
+
+**Tab and URL.** The tab is `?tab=forms`. It shows the list. `&form=<id>` opens the editor of one form, and `&form=new` opens a new form. `&ftab=edit` or `&ftab=embed` picks the tab inside the editor, and an unknown value opens Edit.
+
+**Rail row and gates.** The rail row "Forms" shows only for a Native org with the flag on. A Mirror org and an org with the flag off get one plain line in the shared empty state.
+
+**Editor sections, in order.**
+
+1. Name, required, 80 letters at most.
+2. Where do submissions go. A Lead is the default. A Deal adds a Pipeline and a Stage, and the editor preselects the first stage.
+3. Fields. Each field has a label, a kind, Required, a placeholder, the options of a choice list and "Maps to". The buttons move a field up or down. There is no drag handle, because the repo has no shared sortable list.
+4. Owner of new submissions. One member, or round robin with two members or more.
+5. Where the form may show up. Chips of website names. An empty list means any website, and the editor warns.
+6. After the visitor sends it. A message of 300 letters at most, or an `https://` address of 500 letters at most.
+7. Consent and limits. The marketing box switch, and the daily cap from 1 to 10000. The wording of the notice and of the box comes from the server.
+
+The status control in the header sets Draft, Live or Closed. The first go-live asks once: "Anyone with the link can send you a submission."
+
+**Rules the editor enforces** (`lib/forms/editorState.ts`).
+
+- A form has at least one field, and every field has a label.
+- A Lead needs a mapped name, email or phone. A Deal needs a mapped contact name or email.
+- Two fields may not map to the same CRM field.
+- A mapped CRM field that the CRM requires needs a required form field.
+- A mapping must fit the kind of the field and the target of the form. A change of kind or target clears a mapping that no longer fits.
+- A choice list has at least one option. Round robin has two owners or more.
+- Each website name passes `normaliseDomain` and `isAllowedDomain`.
+
+**The preview rule.** `lib/forms/previewModel.ts` turns a form into a view model. `FormPreview` draws that model with the shared inputs, so the hosted page can draw the same model later. The preview is inert and makes no request. "Preview the thank-you" shows a message or an address as text and never follows the address.
+
+**The Embed tab.** It opens for a saved form. It has four cards, each with a short explanation, a read-only code box and a Copy button. The Copy button reads "Copied" for two seconds.
+
+1. Script, the recommended one line.
+2. iframe.
+3. Link. An optional tag for the source adds `?src=` to the iframe and the link.
+4. QR code of the link, with a Download PNG button.
+
+**Seams.**
+
+- `lib/forms/formsApi.ts` gives the `FormsApi`. Task 4933 replaces the mock with the gateway client under `/api/crm/forms`.
+- `lib/forms/formsHost.ts` gives the host of the script and the hosted page. Task 4933 owns the real origin, taken from the brand.
+- `lib/forms/formsFlag.ts` reads `forms: true` from `GET /crm/mode`, as `pipeline_create` does. Task 4933 adds the key to the mode body.
+- `lib/forms/embedBridge.ts` is the one import of the embed library of task 4933 slice A.
+
+Fences: `lib/forms/*.test.ts` and `components/forms/forms.test.tsx`. A test fails when a forms source file names the product.
 
 ### CRM-M11. Consent and suppression (#1439) — Wave 5
 

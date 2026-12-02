@@ -1,0 +1,163 @@
+"use client";
+
+/**
+ * The list of forms (CRM-FORMS-UI, task 4934): a table on a desktop and a
+ * card on a phone. Each row has a name, a status pill, where submissions go,
+ * the submissions so far, the last change and a menu. With no form it shows
+ * the shared empty state with one primary button.
+ */
+
+import { ControlLink } from "@/components/ControlLink";
+import { StatusChip } from "@/components/StatusChip";
+import { EmptyState } from "@/components/EmptyState";
+import Button from "@/components/ui/Button";
+import { Skeleton } from "@/components/ui/Skeleton";
+import {
+  rowActions,
+  STATUS_WORDS,
+  statusAccentOf,
+  submissionsText,
+  targetText,
+  updatedText,
+  type RowAction,
+} from "../../lib/forms/listModel";
+import type { FormDef, FormsLists } from "../../lib/forms/types";
+import { DEFAULT_VIEW, openForm, viewHref } from "../../lib/urlState";
+import RowMenu from "./RowMenu";
+
+export const FORMS_EMPTY = "No forms yet.";
+export const FORMS_EMPTY_HINT = "A form lets visitors on your website send you a lead.";
+
+const GRID = "md:grid-cols-[minmax(0,2fr)_5.5rem_minmax(0,2fr)_6rem_7rem_2.25rem]";
+
+const ICONS: Record<RowAction, string> = {
+  edit: "Pencil",
+  embed: "Code",
+  pause: "CirclePause",
+  close: "CircleX",
+  reopen: "Radio",
+  delete: "Trash2",
+};
+
+export default function FormsList({
+  forms,
+  lists,
+  loading,
+  error,
+  onRetry,
+  onNew,
+  onAction,
+}: {
+  forms: readonly FormDef[] | null;
+  lists: FormsLists | null;
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
+  onNew: () => void;
+  onAction: (id: string, action: RowAction) => void;
+}) {
+  const header = (
+    <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-2.5">
+      <h2 className="text-sm font-semibold text-foreground">
+        Forms{forms ? <span className="ml-2 text-xs font-normal text-muted-foreground">{forms.length}</span> : null}
+      </h2>
+      <Button variant="primary" size="sm" icon="Plus" onClick={onNew}>
+        New form
+      </Button>
+    </div>
+  );
+  if (error) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        {header}
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center" role="alert">
+          <p className="text-sm text-muted-foreground">{error}</p>
+          <Button variant="secondary" size="sm" onClick={onRetry}>
+            Try again
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  if (!forms || (loading && forms.length === 0)) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        {header}
+        <div className="space-y-2 p-4" role="status" aria-label="Loading forms">
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+        </div>
+      </div>
+    );
+  }
+  if (forms.length === 0) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        {header}
+        <EmptyState
+          icon="ClipboardList"
+          message={FORMS_EMPTY}
+          hint={FORMS_EMPTY_HINT}
+          action={{ label: "Create form", icon: "Plus", onClick: onNew }}
+        />
+      </div>
+    );
+  }
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-forms-list="">
+      {header}
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div
+          className={`hidden gap-3 border-b border-border px-4 py-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground md:grid ${GRID}`}
+          aria-hidden
+        >
+          <span>Name</span>
+          <span>Status</span>
+          <span>Goes to</span>
+          <span className="text-right">Submissions</span>
+          <span>Updated</span>
+          <span />
+        </div>
+        <ul>
+          {forms.map((f) => (
+            <li
+              key={f.id}
+              className={`grid items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2.5 hover:bg-secondary/40 ${GRID}`}
+              data-forms-row={f.id}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <ControlLink
+                  href={viewHref(openForm(DEFAULT_VIEW, f.id))}
+                  onActivate={() => onAction(f.id, "edit")}
+                  className="block min-w-0 truncate text-sm font-medium text-foreground hover:underline"
+                >
+                  {f.name}
+                </ControlLink>
+                <span className="md:hidden">
+                  <StatusChip accent={statusAccentOf(f.status)} label={STATUS_WORDS[f.status]} />
+                </span>
+              </div>
+              <span className="hidden md:block">
+                <StatusChip accent={statusAccentOf(f.status)} label={STATUS_WORDS[f.status]} />
+              </span>
+              <span className="min-w-0 truncate text-xs text-muted-foreground md:text-sm">{targetText(f, lists)}</span>
+              <span className="text-xs tabular-nums text-muted-foreground md:text-right md:text-sm">
+                {submissionsText(f.submissions_total)}
+                <span className="md:hidden"> submissions</span>
+              </span>
+              <span className="text-xs text-muted-foreground md:text-sm">{updatedText(f.updated_at)}</span>
+              <span className="justify-self-end md:justify-self-auto">
+                <RowMenu
+                  label={f.name}
+                  items={rowActions(f.status).map((a) => ({ id: a.id, label: a.label, icon: ICONS[a.id] }))}
+                  onPick={(id) => onAction(f.id, id as RowAction)}
+                />
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}

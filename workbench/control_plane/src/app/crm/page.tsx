@@ -38,6 +38,9 @@ import { ShellJob } from "@/lib/shell/doJob";
 import { focusPageFilter } from "@/lib/shell/pageFilter";
 import { NEW_DEAL_MIRROR, NEW_LEAD_MIRROR, refusalOf } from "./lib/access";
 import { CrmModeContext } from "./lib/modeContext";
+import FormsSection from "./components/forms/FormsSection";
+import { showFormsRow, useFormsGate } from "./lib/forms/formsFlag";
+import { mayLeaveForms } from "./lib/forms/leaveGuard";
 import {
   CRM_JOB_IDS,
   afterDialogsClose,
@@ -238,6 +241,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const { pipelines, loading: pipelinesLoading } = usePipelines(true);
   // CRM-M3a: "New pipeline" for an admin of a Native CRM on the flag.
   const pipelineCreate = usePipelineCreate(ctx.isAdmin && ctx.mode === "native");
+  // CRM-FORMS-UI (task 4934): the Forms tab. Native and `CRM_FORMS_ORGS` on.
+  const { gate: formsGate, flagOn: formsFlag } = useFormsGate(ctx.mode);
+  const formsRow = showFormsRow(ctx.mode, formsFlag);
+  const [formsReload, setFormsReload] = useState(0);
   // CRM-M4a: the lead pipelines of a Native CRM, for the Lead statuses card
   // of CRM settings. No other tab reads them yet.
   const { pipelines: leadPipelines } = useLeadPipelines(
@@ -497,6 +504,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     else if (view.tab === "settings") void store.loadVocabulary();
     else if (view.tab === "reports") void store.loadReports(loadView);
     else if (view.tab === "module") setModuleReload((n) => n + 1);
+    else if (view.tab === "forms") setFormsReload((n) => n + 1);
     else if (listEntity) void store.loadList(listEntity, loadView);
   }
   // Task #124: the assistant wrote a lead, a deal or an activity. Drop the
@@ -805,6 +813,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           ? `Settings · ${sectionLabel(settingsSection)}`
           : view.tab === "reports"
             ? "Forecast, funnel, win rate and who is carrying what"
+            : view.tab === "forms"
+            ? "Lead capture forms for your website"
             : view.tab === "module"
               ? moduleLabel(modules, view.module)
               : // A list view names itself. With the rail folded, the four
@@ -824,6 +834,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
 
   /** A rail row, from the desktop column or the phone's drawer. */
   function chooseView(tab: CrmView["tab"]): void {
+    // CRM-FORMS-UI: an editor with edits that are not saved asks first.
+    if (view.tab === "forms" && tab !== view.tab && !mayLeaveForms((words) => window.confirm(words))) return;
     // A click on the view on screen adds no history entry (CRM-C1 review).
     const next = selectTab(view, tab);
     if (next !== view) go(next);
@@ -857,6 +869,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           labels={labels}
           overlays={overlays}
           states={coreStates}
+          forms={formsRow}
         />
       </nav>
     );
@@ -905,7 +918,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // In Mirror mode a record is made in Zoho. The verb stays, greyed out, and
   // says why (spec §3.3, CRM-U15).
   const actions =
-    view.tab !== "settings" && view.tab !== "reports" && view.tab !== "module" ? (
+    view.tab !== "settings" && view.tab !== "reports" && view.tab !== "module" && view.tab !== "forms" ? (
       <Button
         variant="secondary"
         size="sm"
@@ -1011,6 +1024,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               labels={labels}
               overlays={overlays}
               states={coreStates}
+              forms={formsRow}
             />
           </nav>
         ) : null}
@@ -1214,6 +1228,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             />
           ) : view.tab === "reports" ? (
             <Reports reports={store.reports} loading={store.loading} />
+          ) : view.tab === "forms" ? (
+            // CRM-FORMS-UI (task 4934): its own loads and writes, through `FormsApi`.
+            <FormsSection
+              gate={formsGate}
+              view={view}
+              reloadToken={formsReload}
+              onNavigate={(next, replace) => (replace ? replaceView(viewHref(next)) : go(next))}
+            />
           ) : view.tab === "settings" && settingsSection === "change-history" ? (
             // WS-CRM CRM-M1: an admin section of its own. `shownSection` sends
             // a member to the default, so only an admin reaches this card.
