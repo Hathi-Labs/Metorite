@@ -335,8 +335,8 @@ class TestPassThrough:
 class TestTheSchemaBudget:
     """litellm copies each ``$ref`` of a tool schema with no size limit on the
     Gemini, Vertex and Bedrock paths. A 3 KB chain grows as 2^30 on the
-    serving loop of every tenant. The door counts first and answers 400,
-    before the tier, the gates and the provider (spec §4.2)."""
+    serving loop of every tenant. The door counts after the gates and
+    answers 400 before any provider work (spec §4.2)."""
 
     SECRET = "SECRET-4367-NOT-IN-THE-ANSWER"
 
@@ -409,6 +409,60 @@ class TestTheSchemaBudget:
         self._assert_refused(r, steps)
         assert calls == []
         assert TestMetering._count(db, slug) == before
+
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_the_strict_bomb_is_refused_at_the_door(
+            self, client, org_key, calls, db, stream):
+        """Review P0, the exact schema. Bedrock fails on it, and Gemini
+        deletes each ``strict`` key first and then expands 2^30. The count
+        reads both views, so the door refuses it on both paths."""
+        from customer_console import schema_budget
+
+        from tests.unit.test_router_schema_budget import strict_bomb
+
+        slug, key = org_key
+        before = TestMetering._count(db, slug)
+        body = self._body(stream=stream, tools=self._tools(strict_bomb()))
+        with client.stream("POST", "/v1/chat/completions", headers=key, json=body) as r:
+            r.read()
+        assert r.status_code == 400, r.text
+        assert r.json() == {"detail": schema_budget.RULE}
+        assert calls == []
+        assert TestMetering._count(db, slug) == before
+
+    def test_an_org_that_a_gate_refuses_costs_no_count(
+            self, client, org_key, calls, gate_on, priced_card, monkeypatch):
+        """Review P1: the count runs after the gates. An org with no credit
+        gets the cheap 402, and the count never runs."""
+        from tests.unit.test_router_schema_budget import count_steps
+
+        _, key = org_key
+        steps = count_steps(monkeypatch)
+        r = client.post("/v1/chat/completions", headers=key,
+                        json=self._body(tools=self._tools(self._bomb())))
+        assert r.status_code == 402, r.text
+        assert steps[0] == 0
+        assert calls == []
+
+    def test_the_refusal_gives_the_credit_hold_back(
+            self, client, org_key, org_id, calls, db, gate_on, priced_card):
+        """The 400 comes after the hold is taken, so it gives the hold back.
+        The balance is whole, and no usage row is written."""
+        slug, key = org_key
+        _grant(client, slug, "100")
+        before = TestMetering._count(db, slug)
+        r = client.post("/v1/chat/completions", headers=key,
+                        json=self._body(tools=self._tools(self._bomb())))
+        assert r.status_code == 400, r.text
+        assert calls == []
+        assert TestMetering._count(db, slug) == before
+        with db.begin() as c:
+            rows = dict(c.execute(text(
+                "SELECT reason, SUM(delta) FROM credit_ledger "
+                "WHERE organization_id = :o GROUP BY reason"), {"o": org_id}).all())
+        assert rows.get("hold", Decimal(0)) < 0, rows
+        assert rows["hold"] + rows["release"] == 0, rows
+        assert Decimal(client.get("/me", headers=key).json()["credit_balance"]) == Decimal("100")
 
     @staticmethod
     def _normal_schemas() -> dict[str, dict]:

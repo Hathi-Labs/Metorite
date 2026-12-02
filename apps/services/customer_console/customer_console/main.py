@@ -10384,17 +10384,28 @@ def _dsml_policy(req: CompletionRequest) -> DsmlPolicy:
     )
 
 
-def _refuse_a_schema_past_the_budget(req: CompletionRequest, org_id: Any) -> None:
+def _refuse_a_schema_past_the_budget(
+    req: CompletionRequest, org_id: Any, request_id: str
+) -> None:
     """Raise 400 when the schemas of *req* pass the budget (task 4367).
 
     litellm copies each `$ref` of a tool schema with no size limit on the
     Gemini, Vertex and Bedrock paths, so a 3 KB request can fill the memory of
     the serving loop that every tenant shares. `schema_budget` holds the count
-    and the cap. The 400 quotes nothing from the request. It writes no meter
-    row, because no tier was resolved and no vendor got the request.
+    and the cap.
+
+    🔴 **The ONE count, after the gates and before any provider work.** An
+    org that a gate refuses costs no count. The route is a `def`, so the count
+    runs on a worker thread of the pool and never on the event loop. No other
+    place counts: `vertex_identity.signed_call` runs on the loop for a stream.
+    The fence is `test_router_schema_budget.py::TestTheCountRunsOnce`.
+
+    The 400 quotes nothing from the request. It writes no usage row. It gives
+    the call's credit hold back, as the 503 below does.
     """
     rule = schema_budget.budget_rule(req.tools, req.response_format)
     if rule is not None:
+        _release_call_hold(org_id, request_id)
         _log.warning("router.schema_budget", extra={"sb_org": str(org_id)})
         raise HTTPException(status_code=400, detail=rule)
 
@@ -10430,9 +10441,6 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
     driven through ``asyncio.run`` inside the threadpool worker instead.
     """
     org_id = caller.organization_id
-    # 🔴 **Task 4367. The schema budget comes FIRST**, before the tier, the
-    # gates and the provider. The helper says why.
-    _refuse_a_schema_past_the_budget(req, org_id)
     # 🔴 Taken ONCE, here, before anything talks to a vendor — and carried to
     # the meter on both the buffered and the streamed path. The vendor charges
     # the window a request ENTERED on, so a call that spans the boundary must
@@ -10502,6 +10510,10 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
             task=req.task,
             client_ref=req.client_ref,
         )
+
+    # 🔴 **Task 4367. The schema budget, after the gates and before any
+    # provider work.** The helper says why, and gives the hold back.
+    _refuse_a_schema_past_the_budget(req, org_id, request_id)
 
     # ⚠️ **A step we hold no key for is not a step.** It cannot be tried at all,
     # so it is dropped here rather than attempted and counted as a failure —

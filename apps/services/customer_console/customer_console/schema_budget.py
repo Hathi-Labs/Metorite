@@ -10,33 +10,40 @@ grows until the memory runs out, on the serving loop of every tenant.
 
 **The rule.** :func:`budget_rule` adds the expanded JSON size of each tool
 schema and each response schema of one request. Above :data:`CAP_BYTES` it
-returns :data:`RULE`, and the caller refuses the request. ``main.chat_completions``
-answers 400 before any gate or provider call. ``vertex_identity.signed_call``
-raises ``VertexRefused``. The two callers use this ONE function.
+returns :data:`RULE`. ``main.chat_completions`` calls it ONCE, after the gates
+and before any provider work, on a worker thread of the pool. It answers 400.
+No other place counts: ``vertex_identity.signed_call`` runs on the event loop
+for a stream.
 
-**The count follows litellm's rules.** litellm pops the ``$defs`` of the root
-and resolves a ``$ref`` by its last path segment. A ``$ref`` that is already
-on the path of resolutions stays as written, so a cycle stops. An unknown
-``$ref`` stays as written. The count never expands the schema. A definition
-that reaches no cycle keeps one size for all paths, so the 2^n chain costs
-n steps. The path of resolutions is one shared set, so the memory stays in
-proportion to the depth. Each step counts at least one byte, and the count
-stops when the sum passes the cap, so the work is bound by the cap.
+**Two views.** Bedrock expands the schema as it came. Gemini first deletes
+each ``strict`` key and each ``additionalProperties: false``
+(:func:`_gemini_view`). A schema can fail on one path and expand on the
+other, so the count reads both views and keeps the larger size.
 
-**A definitions table inside the schema.** A ``$defs`` or ``definitions``
-table that is not the ``$defs`` of the root stays in the tree. litellm then
-writes resolved copies into the table entries while it reads them, and a
-later copy takes the grown entry. That growth depends on the order of the
-walk, so no size per definition can bound it. For such a schema the count
-runs litellm's own ``unpack_defs`` on a copy, with litellm's byte budget set
-to two times the limit. The work stays in proportion to the cap.
-Pydantic v2 schemas keep their definitions at the root, so they take the
-fast count.
+**The fast count follows litellm's rules.** litellm pops the ``$defs`` of the
+root and resolves a ``$ref`` by its last path segment. A ``$ref`` that is
+already on the path of resolutions stays as written, so a cycle stops. An
+unknown ``$ref`` stays as written. The count never expands the schema. A
+definition that reaches no cycle keeps one size for all paths, so the 2^n
+chain costs n steps. The path of resolutions is one shared set, so the memory
+stays in proportion to the depth. Each step counts at least one byte, and the
+count stops when the sum passes the cap, so the cap bounds the work.
+
+**A live table.** A root ``definitions`` table stays in the tree, and litellm
+writes resolved copies into it while it reads it. With no cycle in reach of
+its entries, every ``$ref`` expands in full in any order, so the fast count
+stays exact. Zod and Pydantic v1 schemas take this path. A table below the
+root, or a root ``definitions`` entry that reaches a cycle, can grow with the
+order of the walk. For those the count runs :func:`_unpack_like_litellm`, a
+replica of litellm's ``unpack_defs``, on a copy. Its work budget is a quarter
+of the cap, and it charges exact JSON bytes, so a number costs its digits. A
+failure in the replica refuses the request (fail closed).
 
 **The trade-off.** A large tool tree from OpenAPI that expands to about 1 MB
 is now refused. So is a request to Anthropic between 1 MB and 10 MB, which
-passes litellm's own 10 MB budget today. That change is intended. One cap
-for every vendor keeps the serving loop safe on each path.
+passes litellm's own 10 MB budget today. A schema with a live table whose
+expansion copies more than 250 KB is refused too. Those changes are intended.
+One cap for every vendor keeps the serving loop safe on each path.
 
 **The guarantee.** The count is never below the length of ``json.dumps`` of
 the schema after the real ``unpack_defs``. ``tests/unit/test_router_schema_budget.py``
@@ -63,11 +70,11 @@ __all__ = [
 #: serving loop for seconds, so the cap sits ten times below it.
 CAP_BYTES = 1_000_000
 
-#: The litellm byte budget for a schema with a definitions table inside it,
-#: as a factor of the limit. litellm counts a number as 24 bytes, so its
-#: estimate can be above the real size. The factor 2 keeps most such schemas
-#: from a false refusal, and the work stays in proportion to the cap.
-_FALLBACK_FACTOR = 2
+#: The work budget of the replica (:func:`_replica_size`), as a part of the
+#: limit. A unit is one byte copied, one name on a path, or one entry of a
+#: merged definitions map. 250,000 units hold a recursive tool schema of
+#: normal size, and the copy stays near 25 ms and a few MB.
+_REPLICA_SHARE = 4
 
 #: The text of the refusal. OUR words, and no part of the request.
 RULE = (
@@ -93,8 +100,15 @@ def _text_size(text: str) -> int:
 
 
 def _scalar_size(value: Any) -> int:
+    """``len(json.dumps(value))``. Text, an int, a bool and null skip the encoder."""
     if isinstance(value, str):
         return _text_size(value)
+    if value is True or value is None:
+        return 4
+    if value is False:
+        return 5
+    if type(value) is int:
+        return len(str(value))
     return len(json.dumps(value, default=str))
 
 
@@ -140,7 +154,7 @@ def _json_size(node: Any, limit: int) -> int:
     return total
 
 
-# ── The fast count: definitions at the root only ─────────────────────────────
+# ── The fast count: definitions tables at the root only ──────────────────────
 
 
 _PLAIN = "plain"
@@ -151,14 +165,15 @@ _CYCLE = "cycle"
 def _shape(schema: Mapping[str, Any]) -> str:
     """:data:`_PLAIN`, :data:`_INNER_TABLE` or :data:`_CYCLE`.
 
-    An inner table is a ``$defs`` or ``definitions`` key in any object, except
-    the ``$defs`` of the root, which litellm pops. litellm keeps such a table
-    live. A root ``$defs`` that is not an object counts too, because litellm
-    then fails in its own way. A cycle of Python objects cannot come from
-    JSON, and ``json.dumps`` cannot send it, so the count refuses it.
+    An inner table is a ``$defs`` or ``definitions`` key in any object other
+    than the root. The two tables of the root are not inner. A root table that
+    is not an object counts as inner, so that the replica meets it. A cycle of
+    Python objects cannot come from JSON, and ``json.dumps`` cannot send it,
+    so the count refuses it.
     """
-    root_defs = schema.get("$defs")
-    inner = root_defs is not None and not isinstance(root_defs, Mapping)
+    inner = any(
+        schema.get(k) is not None and not isinstance(schema.get(k), Mapping) for k in _DEF_KEYS
+    )
     # An explicit DFS with an on-path set, so a cycle is found and a shared
     # object that is not a cycle is read once.
     on_path: set[int] = set()
@@ -177,9 +192,8 @@ def _shape(schema: Mapping[str, Any]) -> str:
             return _CYCLE
         if ident in done:
             continue
-        if isinstance(node, Mapping):
-            keys = ("definitions",) if node is schema else _DEF_KEYS
-            inner = inner or any(k in node for k in keys)
+        if isinstance(node, Mapping) and node is not schema:
+            inner = inner or any(k in node for k in _DEF_KEYS)
         on_path.add(ident)
         stack.append((node, True))
         stack.extend((child, False) for child in _children(node))
@@ -404,34 +418,154 @@ _END: Any = object()
 # ── The count of one schema, and of one request ──────────────────────────────
 
 
-def _litellm_size(schema: Mapping[str, Any], limit: int) -> int:
-    """The size after litellm's own ``unpack_defs``, on a copy, with its budget."""
-    from litellm.litellm_core_utils.prompt_templates.common_utils import unpack_defs
+def _assign(parent: Any, key: Any, value: Any) -> None:
+    """litellm's assignment: a dict takes a text key, a list an int index."""
+    if isinstance(parent, dict) and isinstance(key, str):
+        parent[key] = value
+    if isinstance(parent, list) and isinstance(key, int):
+        parent[key] = value
 
+
+def _unpack_like_litellm(schema: dict[str, Any], defs: Any, budget: int) -> None:
+    """``unpack_defs`` of litellm 1.103.0, step for step, with a work budget.
+
+    The same queue, the same merge of the definitions tables, the same copy
+    and the same path rule. So the replica grows a live table as litellm does,
+    and fails where litellm fails. Each step charges its work, and the
+    replica raises :class:`_Over` when the work passes *budget*. The charge
+    uses the exact JSON size, so a number costs its digits only.
+    """
+    from collections import deque
+
+    spent = 0
+
+    def charge(units: int) -> None:
+        nonlocal spent
+        spent += units
+        if spent > budget:
+            raise _Over
+
+    def merged(active: dict[str, Any], node: Any) -> dict[str, Any]:
+        tables = (node.get("$defs", {}), node.get("definitions", {}))
+        if not any(tables):
+            return active
+        charge(len(active))
+        return {**active, **tables[0], **tables[1]}
+
+    root_defs = {**defs, **schema.get("$defs", {}), **schema.get("definitions", {})}
+    queue: deque[tuple[Any, Any, Any, dict[str, Any], frozenset[str]]] = deque(
+        [(schema, None, None, root_defs, frozenset())]
+    )
+    while queue:
+        node, parent, key, active, chain = queue.popleft()
+        charge(1)
+        if isinstance(node, dict):
+            if "$ref" in node:
+                name = node["$ref"].split("/")[-1]
+                if name in chain:
+                    continue
+                target = active.get(name)
+                if target is None:
+                    continue
+                charge(_json_size(target, budget - spent) + len(chain))
+                child_defs = merged(active, target)
+                resolved = copy.deepcopy(target)
+                if parent is not None and key is not None:
+                    _assign(parent, key, resolved)
+                else:
+                    schema.clear()
+                    schema.update(resolved)
+                    resolved = schema
+                queue.append((resolved, parent, key, child_defs, chain | {name}))
+                continue
+            current = merged(active, node)
+            queue.extend((v, node, k, current, chain) for k, v in node.items())
+        elif isinstance(node, list):
+            queue.extend((item, node, i, active, chain) for i, item in enumerate(node))
+
+
+def _replica_size(schema: Mapping[str, Any], limit: int) -> int:
+    """The size after :func:`_unpack_like_litellm`, on a copy.
+
+    🔴 **It fails CLOSED.** litellm fails on some schemas in this view and not
+    in another. For example, Gemini deletes each ``strict`` key first, and
+    the expansion then runs (review P0). So any failure here refuses, and only
+    the budget stops it otherwise.
+    """
     work = copy.deepcopy(dict(schema))
-    defs = work.pop("$defs", {})
     try:
-        unpack_defs(work, defs, max_inlined_bytes=_FALLBACK_FACTOR * limit)
-    except ValueError:
-        raise _Over from None
+        defs = work.pop("$defs", {})
+        _unpack_like_litellm(work, defs, limit // _REPLICA_SHARE)
+    except _Over:
+        raise
     except Exception:
-        # litellm fails on this schema in the same place on the real path, so
-        # the real path sends nothing. The literal size is the honest count.
-        return _json_size(schema, limit)
+        raise _Over from None
     return _json_size(work, limit)
 
 
-def _size(schema: Any, limit: int) -> int:
-    if not isinstance(schema, Mapping):
-        return _json_size(schema, limit)
-    shape = _shape(schema)
+def _gemini_view(schema: Mapping[str, Any]) -> Any:
+    """*schema* after the passes that litellm's Gemini path runs first, or None.
+
+    ``_map_function`` calls ``_remove_additional_properties`` and then
+    ``_remove_strict_from_schema`` (litellm ``utils.py``). The first deletes
+    each ``additionalProperties`` that is ``False``. The second deletes each
+    key named ``strict``, a property name too. Bedrock runs neither pass. So
+    the count reads both views. None means that the passes change nothing.
+    """
+    def gone(node: Mapping[Any, Any], key: Any) -> bool:
+        return key == "strict" or (key == "additionalProperties" and node[key] is False)
+
+    changed = False
+    box: list[Any] = [None]
+    # Each entry: a source node, the new container, and the key it goes to.
+    stack: list[tuple[Any, Any, Any]] = [(schema, box, 0)]
+    while stack:
+        node, holder, key = stack.pop()
+        if isinstance(node, Mapping):
+            new: Any = {}
+            for k in node:
+                if gone(node, k):
+                    changed = True
+                    continue
+                new[k] = None
+                stack.append((node[k], new, k))
+        elif isinstance(node, (list, tuple)):
+            new = [None] * len(node)
+            stack.extend((item, new, i) for i, item in enumerate(node))
+        else:
+            new = node
+        holder[key] = new
+    return box[0] if changed else None
+
+
+def _view_size(view: Any, limit: int) -> int:
+    """The size of one view of a schema. Raises :class:`_Over`."""
+    if not isinstance(view, Mapping):
+        return _json_size(view, limit)
+    shape = _shape(view)
     if shape == _CYCLE:
         raise _Over
     if shape == _INNER_TABLE:
-        return _litellm_size(schema, limit)
-    defs = schema.get("$defs") or {}
-    body = {k: v for k, v in schema.items() if k != "$defs"}
-    return _FastCount(defs, limit).size(body)
+        return _replica_size(view, limit)
+    defs = view.get("$defs") or {}
+    live = view.get("definitions") or {}
+    count = _FastCount({**defs, **live}, limit)
+    # A root `definitions` table stays in the tree, and litellm writes into it
+    # while it reads it. With no cycle in reach every $ref expands in full in
+    # any order, so the fast count is exact. Else the replica runs.
+    if any(name in count.cyclic for name in live):
+        return _replica_size(view, limit)
+    return count.size({k: v for k, v in view.items() if k != "$defs"})
+
+
+def _size(schema: Any, limit: int) -> int:
+    if isinstance(schema, Mapping) and _shape(schema) == _CYCLE:
+        raise _Over
+    sizes = [_view_size(schema, limit)]
+    stripped = _gemini_view(schema) if isinstance(schema, Mapping) else None
+    if stripped is not None:
+        sizes.append(_view_size(stripped, limit))
+    return max(sizes)
 
 
 def expanded_size(schema: Any, limit: int = CAP_BYTES) -> int:

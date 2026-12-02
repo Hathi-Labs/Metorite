@@ -19,7 +19,7 @@ import httpx
 import pytest
 from customer_console import main as console_main
 from customer_console import router as router_mod
-from customer_console import schema_budget, store, vertex_identity
+from customer_console import store, vertex_identity
 from customer_console.reasoning import messages_for_step
 from customer_console.router import ResolvedTier, UpstreamFailed, provider_credential, walk_chain
 
@@ -948,19 +948,15 @@ class TestTheRebuiltShape:
         with pytest.raises(vertex_identity.VertexRefused):
             vertex_identity.signed_call(_chat(response_format=response_format))
 
-    def test_a_schema_past_the_budget_is_refused(self, vertex_on: None) -> None:
-        """Task 4367. litellm copies each ``$ref`` on the Vertex path with no
-        limit, and this chain grows as 2^30. The rebuild keeps every ``$ref``
-        of it, so the ONE count of the Router refuses it, in each place."""
+    def test_the_rebuild_does_not_count_the_schema(self, vertex_on: None) -> None:
+        """Task 4367, review P1. ``signed_call`` runs on the event loop for a
+        stream, so it must not count. ``main.chat_completions`` counts each
+        schema once, on a worker thread, before any provider work
+        (``test_router_schema_budget.py::TestTheCountRunsOnce``)."""
         from tests.unit.test_router_schema_budget import chain_bomb
 
         for extra in _schema_positions(chain_bomb(30)):
-            with pytest.raises(vertex_identity.VertexRefused) as caught:
-                vertex_identity.signed_call(_chat(**extra))
-            assert caught.value.rule == schema_budget.RULE
-            assert vertex_identity.public_refusal(caught.value) == (
-                f"Vertex does not take this request: {schema_budget.RULE}"
-            )
+            vertex_identity.signed_call(_chat(**extra))
 
     @pytest.mark.parametrize("name", ["pydantic", "zod", "mcp"])
     def test_a_normal_schema_still_works(self, vertex_on: None, name: str) -> None:

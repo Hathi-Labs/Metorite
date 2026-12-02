@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import json
 import random
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -197,7 +198,8 @@ class TestALiveTable:
 
     litellm copies the entry as it is at that moment. Twelve ``$ref`` to the
     entry inside the entry grow to 1.7 MB, with no chain at all. No size per
-    definition can bound that, so the count runs litellm on a copy.
+    definition can bound that, so the count runs a replica of litellm's
+    ``unpack_defs`` on a copy, with a work budget of a quarter of the cap.
     """
 
     @staticmethod
@@ -215,9 +217,28 @@ class TestALiveTable:
             assert expanded_size(schema, _BIG) == _litellm_size(schema)
 
     def test_the_large_growth_is_refused(self) -> None:
-        # litellm's own byte budget stops the copy, so the work stays in
-        # proportion to the cap. Plain litellm takes 37 MB and 4 s here.
+        # The work budget stops the replica. Plain litellm takes 37 MB and 4 s.
         assert budget_rule(_tools(self._self_feeding(16)), None) == RULE
+
+    def test_an_acyclic_root_definitions_table_takes_the_fast_count(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Zod and Pydantic v1 put their tables in root ``definitions``. With
+        no cycle in reach every ``$ref`` expands in full, so the fast count is
+        exact and the replica never runs."""
+        def _no_replica(*_a: Any) -> int:
+            raise AssertionError("the replica ran")
+
+        monkeypatch.setattr(schema_budget, "_replica_size", _no_replica)
+        schema = anyof_chain(8)
+        assert expanded_size(schema, _BIG) == _litellm_size(schema)
+        assert budget_rule(_tools(anyof_chain(16)), None) == RULE
+
+    def test_a_large_numeric_enum_is_not_refused_by_an_estimate(self) -> None:
+        """litellm's estimate counts a number as 24 bytes. The replica counts
+        its digits, so this 96 KB recursive schema (288 KB expanded) passes."""
+        schema = numeric_enum_tree()
+        assert expanded_size(schema) == _litellm_size(schema) < CAP_BYTES
 
     def test_a_property_named_definitions_is_counted_exactly(self) -> None:
         schema = {"type": "object", "$defs": {"A": {"type": "string"}}, "properties": {
@@ -231,11 +252,172 @@ class TestALiveTable:
         schema["properties"] = {"self": schema}
         assert expanded_size(schema) == CAP_BYTES + 1
 
-    def test_a_schema_that_litellm_cannot_read_is_its_literal_size(self) -> None:
-        # litellm fails on a `$defs` that is not an object, on the real path
-        # too, so nothing is copied.
-        schema = {"properties": {"a": {"$defs": ["x"], "$ref": "#/$defs/x"}}}
-        assert expanded_size(schema) == len(json.dumps(schema))
+    def test_a_failure_in_the_replica_refuses(self) -> None:
+        """Fail CLOSED (review P0). litellm fails on this view, and another
+        view of the same schema may not fail."""
+        schema = {"properties": {"a": {"$defs": ["x"], "type": "object"}}}
+        with pytest.raises(TypeError):
+            _litellm_size(schema)
+        assert expanded_size(schema) == CAP_BYTES + 1
+        # A `$ref` that names nothing stays as written, and litellm never
+        # reads the table beside it. That is no failure.
+        quiet = {"properties": {"a": {"$defs": ["x"], "$ref": "#/$defs/x"}}}
+        assert expanded_size(quiet) == _litellm_size(quiet) == len(json.dumps(quiet))
+
+
+def strict_bomb() -> dict[str, Any]:
+    """Review P0, exactly. The ``strict`` property points at ``S: true``, so
+    the expansion fails on Bedrock. Gemini deletes each ``strict`` key first,
+    and the 2^30 chain then expands past 20 MB."""
+    defs: dict[str, Any] = {
+        f"d{i}": {"type": "object", "properties": {
+            "a": {"$ref": f"#/definitions/d{i + 1}"},
+            "b": {"$ref": f"#/definitions/d{i + 1}"},
+        }}
+        for i in range(30)
+    }
+    defs["d30"] = {"type": "string"}
+    defs["S"] = True
+    return {"type": "object", "definitions": defs, "properties": {
+        "strict": {"$ref": "#/definitions/S"}, "x": {"$ref": "#/definitions/d0"},
+    }}
+
+
+def anyof_chain(n: int) -> dict[str, Any]:
+    """Review P1: a root ``definitions`` chain of ``anyOf: [ref, ref, {} x 10]``."""
+    defs: dict[str, Any] = {
+        f"d{i}": {"anyOf": [{"$ref": f"#/definitions/d{i + 1}"}] * 2 + [{}] * 10}
+        for i in range(n)
+    }
+    defs[f"d{n}"] = {"type": "string"}
+    return {"type": "object", "definitions": defs,
+            "properties": {"x": {"$ref": "#/definitions/d0"}}}
+
+
+def numeric_enum_tree() -> dict[str, Any]:
+    return {"type": "object", "definitions": {"T": {"type": "object", "properties": {
+        "n": {"type": "integer", "enum": list(range(100_000, 112_000))},
+        "kid": {"$ref": "#/definitions/T"},
+    }}}, "properties": {"t": {"$ref": "#/definitions/T"}}}
+
+
+class TestTheGeminiView:
+    def test_the_strict_bomb_is_refused(self) -> None:
+        assert len(json.dumps(strict_bomb())) < 4_000
+        assert budget_rule(_tools(strict_bomb()), None) == RULE
+        form = {"type": "json_schema", "json_schema": {"schema": strict_bomb()}}
+        assert budget_rule(None, form) == RULE
+
+    def test_the_gemini_passes_are_copied_exactly(self) -> None:
+        from litellm.utils import _remove_additional_properties, _remove_strict_from_schema
+
+        schema = {"strict": True, "type": "object", "additionalProperties": False,
+                  "properties": {"strict": {"type": "string"},
+                                 "o": {"additionalProperties": True},
+                                 "l": [{"strict": 1, "additionalProperties": False}]}}
+        expected = _remove_strict_from_schema(_remove_additional_properties(copy.deepcopy(schema)))
+        assert schema_budget._gemini_view(schema) == expected
+        assert schema_budget._gemini_view({"type": "string"}) is None
+
+
+#: The child of :class:`TestTheCostOfOneCount`. It caps its own address space
+#: at 4 GB and reports the CPU seconds and the tracemalloc peak of one count.
+_COST_CHILD = r"""
+import json, resource, sys, tracemalloc
+resource.setrlimit(resource.RLIMIT_AS, (4 * 1024**3,) * 2)
+from customer_console import schema_budget as sb
+from tests.unit import test_router_schema_budget as t
+
+schema = {"anyof": lambda: t.anyof_chain(16),
+          "self_feeding": lambda: t.TestALiveTable._self_feeding(40),
+          "strict": t.strict_bomb}[sys.argv[1]]()
+tools = [{"type": "function", "function": {"name": "f", "parameters": schema}}]
+tracemalloc.start()
+before = resource.getrusage(resource.RUSAGE_SELF)
+rule = sb.budget_rule(tools, None)
+after = resource.getrusage(resource.RUSAGE_SELF)
+print(json.dumps({
+    "body": len(json.dumps(schema)), "refused": rule is not None,
+    "cpu": (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime),
+    "peak": tracemalloc.get_traced_memory()[1],
+}))
+"""
+
+
+class TestTheCostOfOneCount:
+    """Review P1: a 1.5 KB to 13 KB body once cost 3 to 4.6 s of CPU and
+    +50 MB. Each case runs in a child with a 4 GB address cap. The bound is
+    CPU seconds, not the wall clock, with a wide margin: 2 s against about
+    0.2 s measured under tracemalloc."""
+
+    @pytest.mark.parametrize("case", ["anyof", "self_feeding", "strict"])
+    def test_a_small_body_costs_little(self, case: str) -> None:
+        import os
+        import subprocess
+        import sys
+
+        done = subprocess.run(
+            [sys.executable, "-c", _COST_CHILD, case],
+            capture_output=True, text=True, timeout=300, env=os.environ.copy(), check=False,
+        )
+        assert done.returncode == 0, done.stderr[-2000:]
+        result = json.loads(done.stdout.strip().splitlines()[-1])
+        assert result["body"] < 4_000, result
+        assert result["refused"], result
+        assert result["cpu"] < 2.0, result
+        assert result["peak"] < 64 * 2**20, result
+
+
+class TestTheCountRunsOnce:
+    """Review P1. The count runs ONCE, in ``main.chat_completions``. That
+    route is a ``def``, so it runs on a worker thread, and the count comes
+    after the gates and before any provider work. ``signed_call`` runs on the
+    event loop for a stream, so it must not count."""
+
+    _PKG = Path(schema_budget.__file__).parent
+
+    def test_only_main_calls_the_count(self) -> None:
+        callers = sorted(
+            p.name for p in self._PKG.glob("*.py")
+            if p.name != "schema_budget.py" and "schema_budget" in p.read_text(encoding="utf-8")
+        )
+        assert callers == ["main.py"]
+
+    def test_the_count_sits_after_the_gates_in_a_sync_route(self) -> None:
+        import ast
+        import inspect
+
+        from customer_console import main
+
+        assert not inspect.iscoroutinefunction(main.chat_completions)
+        source = inspect.getsource(main.chat_completions)
+        calls = [n.func.id for n in ast.walk(ast.parse(source))
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+        assert calls.count("_refuse_a_schema_past_the_budget") == 1
+        gates = source.index("_preflight_gates(")
+        count = source.index("_refuse_a_schema_past_the_budget(")
+        assert gates < source.index("_raise_spend_refusal(") < count
+        # Before the stream opens and before the buffered walk runs.
+        assert count < source.index("_open_stream_or_release(")
+        assert count < source.index("asyncio.run(")
+
+    def test_only_the_completion_request_carries_a_schema(self) -> None:
+        """A new door with ``tools`` or an object ``response_format`` must
+        call the count too. This lists the request models that carry one."""
+        import typing
+
+        import pydantic
+        from customer_console import main
+
+        carriers = sorted(
+            name for name, model in vars(main).items()
+            if isinstance(model, type) and issubclass(model, pydantic.BaseModel)
+            and model.__module__ == main.__name__
+            and ("tools" in model.model_fields or (
+                "response_format" in model.model_fields
+                and "dict" in str(typing.get_type_hints(model).get("response_format"))))
+        )
+        assert carriers == ["CompletionRequest"]
 
 
 class TestNormalSchemasPass:
