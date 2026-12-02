@@ -28,10 +28,17 @@ the run. Neither comes from a request input (R5).
 and takes an item only when its ``xdel`` returns 1. So two pollers never hand
 out one item, and no poll holds a connection of a Redis pool while it waits.
 
-**A late reply (D6).** A reply needs the pending marker of its request, and
-the door reads that marker with ``getdel`` under the connection of the
-credential row. So a reply for another connection, another org, a request
-that ended or a second reply all find no marker, and the door answers 404.
+**A late reply (D6).** A reply needs the pending marker of its request, under
+the connection of the credential row. The door writes the reply with
+``SET NX`` first, and then takes the marker with ``getdel``. So a fault
+between the two steps never loses a reply. A reply for another connection,
+another org, a request that ended or a second reply all find no marker, and
+the door answers 404.
+
+**Text only (repair round 1).** A body that does not encode as strict UTF-8,
+such as one with a lone surrogate, is refused at the producer and at the reply
+check (:class:`BodyNotText`). An item of the stream with such a body never
+leaves the door.
 
 **No secret and no body in a log.** No line of this module holds a body, a
 header value or a credential. A line names a connection id or a count only.
@@ -124,6 +131,24 @@ REPLY_ENVELOPE_BYTES = 2 * MAX_BODY_BYTES + 64 * 1024
 #: The cap of the raw HTTP body of a poll. A real poll is about 80 bytes.
 POLL_BODY_BYTES = 4096
 
+#: The door reads the whole body of a poll or a reply in this time, or it
+#: answers 408. The idiom of ``LARGE_BODY_READ_TIMEOUT_S`` of the MCP endpoint
+#: (CIV-14b). A request ends 30 s after the producer writes it, so a read of
+#: 30 s would come too late anyway.
+BODY_READ_TIMEOUT_S = 20.0
+#: A reply with a declared ``Content-Length`` over this, or with no declared
+#: length, is large. A large reply takes a slot before the door reads it.
+LARGE_REPLY_BYTES = 64 * 1024
+#: The most large replies that one edge process reads at once, and the most
+#: for one connection. One more answers 503 with
+#: :data:`LARGE_REPLY_RETRY_AFTER_S`, and the door reads no byte of it. The
+#: idiom of ``LARGE_BODIES_AT_ONCE`` of the MCP endpoint (CIV-14b). The slot
+#: comes after the credential check, so a caller with no credential takes
+#: none. 16 slots of 2 MiB hold 32 MiB at most.
+LARGE_REPLIES_AT_ONCE = 16
+LARGE_REPLIES_PER_CONNECTION = 4
+LARGE_REPLY_RETRY_AFTER_S = 2
+
 #: The only headers that pass, in each direction (§3.8.14).
 LINK_HEADERS: frozenset[str] = frozenset({
     "content-type", "accept", "mcp-session-id", "mcp-protocol-version", "last-event-id",
@@ -175,8 +200,23 @@ class PollFields:
     copy_at: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class Claimed:
+    """The result of one :func:`claim`: the live items it took, and
+    ``failed`` when a Redis fault stopped it before the last entry."""
+
+    items: list[Item]
+    failed: bool = False
+
+
 class BodyTooLarge(ValueError):
     """A body over :data:`MAX_BODY_BYTES`. The door answers 413."""
+
+
+class BodyNotText(ValueError):
+    """A body that does not encode as strict UTF-8, such as a body with a lone
+    surrogate. The door answers 400 for a reply, and LNK-3b turns it into a
+    refusal of the call. No such body goes to the stream or to a reply key."""
 
 
 # ── The checks ──────────────────────────────────────────────────────────────
@@ -221,6 +261,23 @@ def body_size(body: str) -> int:
     return len(body.encode("utf-8", errors="surrogatepass"))
 
 
+def is_text(body: str) -> bool:
+    """True when *body* encodes as strict UTF-8. A lone surrogate fails."""
+    try:
+        body.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _check_body(body: str, what: str) -> None:
+    """Raise :class:`BodyNotText` or :class:`BodyTooLarge` for a bad body."""
+    if not is_text(body):
+        raise BodyNotText(f"the {what} body is not UTF-8 text")
+    if body_size(body) > MAX_BODY_BYTES:
+        raise BodyTooLarge(f"the {what} body is over the cap")
+
+
 def check_poll(value: Mapping[str, Any]) -> PollFields | None:
     """The fields of a poll body, or ``None`` for any bad field.
 
@@ -246,7 +303,8 @@ def check_poll(value: Mapping[str, Any]) -> PollFields | None:
 
 def check_reply(value: Mapping[str, Any]) -> tuple[str, Reply] | None:
     """The request id and the reply of a reply body, or ``None`` for a bad
-    field. A body over :data:`MAX_BODY_BYTES` raises :class:`BodyTooLarge`.
+    field. A body over :data:`MAX_BODY_BYTES` raises :class:`BodyTooLarge`,
+    and a body that is not strict UTF-8 raises :class:`BodyNotText`.
 
     ``status`` is an integer from 100 to 599. ``headers`` is an object, and
     only the allowed headers stay. ``body`` is text.
@@ -263,8 +321,7 @@ def check_reply(value: Mapping[str, Any]) -> tuple[str, Reply] | None:
         headers = {}
     if not isinstance(headers, Mapping) or not isinstance(body, str):
         return None
-    if body_size(body) > MAX_BODY_BYTES:
-        raise BodyTooLarge("the reply body is over the cap")
+    _check_body(body, "reply")
     return str(request_id), Reply(status=status, headers=clean_headers(headers), body=body)
 
 
@@ -291,7 +348,8 @@ def decode_item(raw: object) -> Item | None:
     except (TypeError, ValueError, KeyError):
         return None
     if (not well_formed_id(request_id) or method not in LINK_METHODS
-            or not isinstance(body, str) or not math.isfinite(deadline_at)):
+            or not isinstance(body, str) or not is_text(body)
+            or not math.isfinite(deadline_at)):
         return None
     return Item(id=request_id, method=method, headers=clean_headers(data.get("headers")),
                 body=body, deadline_at=deadline_at)
@@ -344,7 +402,8 @@ async def enqueue(organization_id: str, connection_id: str, *, method: str,
     Then it adds the item with ``maxlen`` near :data:`QUEUE_MAXLEN`, and the
     stream ends :data:`QUEUE_TTL_S` after the last item. Raises
     :class:`ValueError` for a method off :data:`LINK_METHODS` or a deadline
-    outside 0 to 30 s, and :class:`BodyTooLarge` for a body over the cap.
+    outside 0 to 30 s, :class:`BodyNotText` for a body that is not strict
+    UTF-8, and :class:`BodyTooLarge` for a body over the cap.
     """
     if method not in LINK_METHODS:
         raise ValueError("the link carries POST only")
@@ -352,8 +411,7 @@ async def enqueue(organization_id: str, connection_id: str, *, method: str,
         raise ValueError("the deadline is 30 seconds or less")
     if not isinstance(body, str):
         raise ValueError("the body is text")
-    if body_size(body) > MAX_BODY_BYTES:
-        raise BodyTooLarge("the request body is over the cap")
+    _check_body(body, "request")
     start = time.time() if now is None else float(now)
     item = Item(id=new_request_id(), method=method, headers=clean_headers(headers),
                 body=body, deadline_at=start + float(deadline_s))
@@ -381,17 +439,19 @@ async def look(organization_id: str, connection_id: str) -> list[tuple[str, str]
 
 
 async def claim(organization_id: str, connection_id: str,
-                entries: Sequence[tuple[str, str]], *, now: float | None = None) -> list[Item]:
+                entries: Sequence[tuple[str, str]], *, now: float | None = None) -> Claimed:
     """Take each entry whose ``xdel`` returns 1, and give the live items.
 
     An entry that another poller took first gives 0, and this poll skips it.
     An item past its deadline and a value that does not decode go too, and
-    the door never sends them (D5).
+    the door never sends them (D5). A Redis fault stops the claim. The items
+    taken before it stay in the result, and ``failed`` is true.
     """
     at = time.time() if now is None else float(now)
     client = _client()
     taken: list[Item] = []
     dropped = 0
+    failed = False
     with tenant_redis.organization_scope(str(organization_id)):
         stream = queue_key(connection_id)
         for entry_id, raw in entries:
@@ -402,6 +462,7 @@ async def claim(organization_id: str, connection_id: str,
                 # from the stream, so it must reach the program now.
                 _log.warning("connector_link.claim_failed", connection=str(connection_id),
                              error=type(exc).__name__)
+                failed = True
                 break
             if not won:
                 continue
@@ -412,24 +473,34 @@ async def claim(organization_id: str, connection_id: str,
             taken.append(item)
     if dropped:
         _log.info("connector_link.items_dropped", connection=str(connection_id), count=dropped)
-    return taken
+    return Claimed(items=taken, failed=failed)
 
 
 async def answer(organization_id: str, connection_id: str, request_id: str, reply: Reply, *,
                  now: float | None = None) -> bool:
     """Write the reply to one request. ``False`` when no live marker exists.
 
-    It reads the pending marker with ``getdel`` under *connection_id*, so one
-    reply wins and every other one gets ``False``. A marker of another
-    connection is another key, so it is never found here (rule b). The reply
-    key lives for the time left of the request.
+    The steps, in this order, so a Redis fault never loses a reply:
+
+    1. ``get`` the pending marker under *connection_id*. A marker of another
+       connection is another key, so it is never found here (rule b). No
+       marker, or a deadline that passed, gives ``False``.
+    2. ``SET NX`` the reply key, with the time left as its TTL. A reply key
+       that exists already gives ``False``: a second reply.
+    3. ``getdel`` the marker. When another reply took it first, the act
+       deletes its own reply again (``delete_if``) and gives ``False``.
+
+    A fault after step 2 leaves the reply and the marker. The gateway still
+    reads the reply, and the marker ends at its TTL. A fault before step 2
+    leaves only the marker, so the program can send the reply again.
     """
     if not well_formed_id(request_id):
         return False
     at = time.time() if now is None else float(now)
     client = _client()
     with tenant_redis.organization_scope(str(organization_id)):
-        marker = await client.getdel(pending_key(connection_id, request_id))
+        marker_key = pending_key(connection_id, request_id)
+        marker = await client.get(marker_key)
         if marker is None:
             return False
         try:
@@ -439,8 +510,14 @@ async def answer(organization_id: str, connection_id: str, request_id: str, repl
         left = deadline_at - at
         if not math.isfinite(left) or left <= 0:
             return False
-        await client.set(reply_key(connection_id, request_id), encode_reply(reply),
-                         ex=max(1, math.ceil(left)))
+        reply_at = reply_key(connection_id, request_id)
+        value = encode_reply(reply)
+        if not await client.set(reply_at, value, nx=True,
+                                ex=max(1, min(PENDING_TTL_S, math.ceil(left)))):
+            return False
+        if await client.getdel(marker_key) is None:
+            await client.delete_if(reply_at, value)
+            return False
     return True
 
 
@@ -477,10 +554,15 @@ async def first_use_this_hour(organization_id: str, credential_id: str) -> bool:
 
 
 __all__ = [
+    "BODY_READ_TIMEOUT_S",
     "DEADLINE_S",
     "HEADER_VALUE_MAX",
     "HEALTH_TTL_S",
     "HOLD_S",
+    "LARGE_REPLIES_AT_ONCE",
+    "LARGE_REPLIES_PER_CONNECTION",
+    "LARGE_REPLY_BYTES",
+    "LARGE_REPLY_RETRY_AFTER_S",
     "LINK_HEADERS",
     "LINK_METHODS",
     "MAX_BODY_BYTES",
@@ -494,7 +576,9 @@ __all__ = [
     "REPLY_ENVELOPE_BYTES",
     "TALLY_STATES",
     "USED_EVERY_S",
+    "BodyNotText",
     "BodyTooLarge",
+    "Claimed",
     "Item",
     "PollFields",
     "Reply",
@@ -512,6 +596,7 @@ __all__ = [
     "first_use_this_hour",
     "handout",
     "health_key",
+    "is_text",
     "look",
     "new_request_id",
     "note_health",

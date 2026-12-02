@@ -24,7 +24,12 @@ What this file pins:
   waiting item stays in the queue;
 - the health key, the change of state, and the idle clock once an hour;
 - no answer holds the org id or a company name, and no log line holds a
-  credential, a body or a header value.
+  credential, a body or a header value;
+- repair round 1: no org or connection from a body field, a header or a
+  query; a body that is not UTF-8 text; a bad item never costs a good item;
+  a deeply nested reply; the credential check before the read of a reply,
+  the read time limit and the slots of a large reply; no reply lost to a
+  Redis fault; a claim outage ends the hold; one read fault log a hold.
 
 Run::
 
@@ -33,6 +38,7 @@ Run::
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import time
@@ -56,6 +62,9 @@ OTHER_CONN = str(uuid.uuid4())
 CRED_ID = str(uuid.uuid4())
 CRED = "mlc_" + "A" * 43
 OTHER_CRED = "mlc_" + "B" * 43
+#: A credential of OTHER_ORG: the "B" of the forged-identity tests.
+FOREIGN_CONN = str(uuid.uuid4())
+FOREIGN_CRED = "mlc_" + "C" * 43
 COMPANY = "Acme Traders Private Limited"
 POLL = {"tally": "up", "version": "0.1.0", "copy_at": None}
 BODY = '{"jsonrpc":"2.0","id":1,"method":"tools/list","secret-body-text":true}'
@@ -66,7 +75,14 @@ BODY = '{"jsonrpc":"2.0","id":1,"method":"tools/list","secret-body-text":true}'
 
 class FakeRedis:
     """The redis-py commands of the link, on dicts. One asyncio loop runs
-    each command whole, as Redis runs each command whole."""
+    each command whole, as Redis runs each command whole.
+
+    ``xrange`` yields to the loop after its snapshot, and ``xdel`` yields
+    before it deletes. So two pollers interleave between the read and the
+    take, as they do on a real server (repair round 1).
+
+    ``fail`` makes every command fail. ``fail_cmds`` names commands that
+    always fail, and ``fail_once`` counts the next failures of a command."""
 
     def __init__(self) -> None:
         self.strings: dict[str, str] = {}
@@ -76,9 +92,16 @@ class FakeRedis:
         self.ttl_s: dict[str, int] = {}
         self._seq = 0
         self.fail = False
+        self.fail_cmds: set[str] = set()
+        self.fail_once: dict[str, int] = {}
+        self.calls: dict[str, int] = {}
 
-    def _check(self) -> None:
-        if self.fail:
+    def _check(self, name: str = "") -> None:
+        self.calls[name] = self.calls.get(name, 0) + 1
+        if self.fail or name in self.fail_cmds:
+            raise ConnectionError("redis down")
+        if self.fail_once.get(name, 0) > 0:
+            self.fail_once[name] -= 1
             raise ConnectionError("redis down")
 
     def _live(self, key: str) -> bool:
@@ -90,7 +113,7 @@ class FakeRedis:
         return key in self.strings
 
     async def set(self, key: str, value: Any, nx: bool = False, ex: int | None = None) -> Any:
-        self._check()
+        self._check("set")
         if nx and self._live(key):
             return None
         self.strings[key] = str(value)
@@ -100,11 +123,11 @@ class FakeRedis:
         return True
 
     async def get(self, key: str) -> Any:
-        self._check()
+        self._check("get")
         return self.strings.get(key) if self._live(key) else None
 
     async def getdel(self, key: str) -> Any:
-        self._check()
+        self._check("getdel")
         if not self._live(key):
             return None
         self.expiry.pop(key, None)
@@ -112,7 +135,7 @@ class FakeRedis:
 
     async def xadd(self, key: str, fields: dict[str, Any], maxlen: int | None = None,
                    approximate: bool = True) -> str:
-        self._check()
+        self._check("xadd")
         self._seq += 1
         entry = f"{int(time.time() * 1000)}-{self._seq}"
         rows = self.streams.setdefault(key, [])
@@ -123,34 +146,56 @@ class FakeRedis:
 
     async def xrange(self, key: str, start: str = "-", end: str = "+",
                      count: int | None = None) -> list[Any]:
-        self._check()
+        self._check("xrange")
         rows = list(self.streams.get(key, []))
+        await asyncio.sleep(0)  # another poller may run between the read and the take
         return rows[:count] if count else rows
 
     async def xdel(self, key: str, *ids: str) -> int:
-        self._check()
+        self._check("xdel")
+        await asyncio.sleep(0)  # the other poller runs first, then this one deletes
         rows = self.streams.get(key, [])
         before = len(rows)
         self.streams[key] = [r for r in rows if r[0] not in ids]
         return before - len(self.streams[key])
 
     async def expire(self, key: str, seconds: int) -> bool:
-        self._check()
+        self._check("expire")
         self.ttl_s[key] = int(seconds)
         return True
 
     async def hget(self, key: str, name: str) -> Any:
-        self._check()
+        self._check("hget")
         return self.hashes.get(key, {}).get(name)
 
     async def hgetall(self, key: str) -> dict[str, str]:
-        self._check()
+        self._check("hgetall")
         return dict(self.hashes.get(key, {}))
 
     async def hset(self, key: str, mapping: dict[str, Any] | None = None) -> int:
-        self._check()
+        self._check("hset")
         self.hashes.setdefault(key, {}).update({k: str(v) for k, v in (mapping or {}).items()})
         return len(mapping or {})
+
+    async def delete(self, *keys: str) -> int:
+        self._check("delete")
+        gone = 0
+        for key in keys:
+            gone += int(self._live(key))
+            self.strings.pop(key, None)
+            self.expiry.pop(key, None)
+        return gone
+
+    async def eval(self, script: str, numkeys: int, *args: Any) -> Any:
+        """The one script of the link: ``delete_if`` of the tenant wrapper."""
+        self._check("eval")
+        assert script == tenant_redis._DELETE_IF_LUA and numkeys == 1
+        key, value = str(args[0]), str(args[1])
+        if self._live(key) and self.strings[key] == value:
+            self.strings.pop(key)
+            self.expiry.pop(key, None)
+            return 1
+        return 0
 
 
 class Store:
@@ -164,6 +209,10 @@ class Store:
             OTHER_CRED: pairing.LinkCredential(credential_id=str(uuid.uuid4()),
                                                organization_id=ORG, connection_id=OTHER_CONN,
                                                name="tally-pune", status="connected"),
+            FOREIGN_CRED: pairing.LinkCredential(credential_id=str(uuid.uuid4()),
+                                                 organization_id=OTHER_ORG,
+                                                 connection_id=FOREIGN_CONN,
+                                                 name="tally-other", status="connected"),
         }
         self.lookups = 0
         self.touched: list[str] = []
@@ -721,3 +770,405 @@ def test_the_edge_module_names_no_redis_client_and_no_identity_input() -> None:
         encoding="utf-8")
     assert not re.search(r"\btenant_redis\b|\bimport redis\b|\bfrom redis\b", source)
     assert "x-real-ip" not in source.lower() and "query_params" not in source
+
+
+# ── Repair round 1 ──────────────────────────────────────────────────────────
+
+FORGED = {"organization_id": OTHER_ORG, "connection_id": FOREIGN_CONN}
+FORGED_HEADERS = {"x-organization-id": OTHER_ORG, "x-connection-id": FOREIGN_CONN}
+FORGED_QUERY = f"?organization_id={OTHER_ORG}&connection_id={FOREIGN_CONN}"
+
+
+@pytest.fixture
+def two_orgs(monkeypatch, door) -> None:
+    """The flag on for ORG and for OTHER_ORG, so only the door keeps them apart."""
+    monkeypatch.setattr(get_settings(), "link_connector_orgs", f"{ORG},{OTHER_ORG}",
+                        raising=False)
+
+
+@pytest.mark.parametrize("how", ["body", "headers", "both"])
+async def test_a_poll_never_takes_the_org_or_the_connection_from_the_request(
+        two_orgs, redis, store, how):
+    mine = await _enqueue()
+    theirs = await _enqueue(conn=FOREIGN_CONN, org=OTHER_ORG)
+    body = {**POLL, **FORGED} if how in ("body", "both") else POLL
+    headers = FORGED_HEADERS if how in ("headers", "both") else None
+    res = await _call("/connectors/link/poll", body, headers=headers)
+    assert res.status_code == 200, res.text
+    assert [i["id"] for i in res.json()["requests"]] == [mine]
+    # B's item and B's marker stay, and B's health key is not written.
+    assert _queue_ids(redis, FOREIGN_CONN, OTHER_ORG) == [theirs]
+    assert f"cc:{OTHER_ORG}:lnk:p:{FOREIGN_CONN}:{theirs}" in redis.strings
+    assert f"cc:{OTHER_ORG}:lnk:h:{FOREIGN_CONN}" not in redis.hashes
+    # A's own marker stays for A's reply, as with no forged field.
+    assert f"cc:{ORG}:lnk:p:{CONN}:{mine}" in redis.strings
+    assert redis.hashes[f"cc:{ORG}:lnk:h:{CONN}"]["tally"] == "up"
+    assert store.lookups == 2
+
+
+async def test_a_poll_with_a_forged_query_is_refused_and_takes_nothing(two_orgs, redis):
+    mine = await _enqueue()
+    theirs = await _enqueue(conn=FOREIGN_CONN, org=OTHER_ORG)
+    res = await _call("/connectors/link/poll", POLL, query=FORGED_QUERY)
+    assert res.status_code == 400
+    assert _queue_ids(redis) == [mine]
+    assert _queue_ids(redis, FOREIGN_CONN, OTHER_ORG) == [theirs]
+    assert redis.hashes == {}
+
+
+@pytest.mark.parametrize("how", ["body", "headers", "both"])
+async def test_a_reply_never_takes_the_org_or_the_connection_from_the_request(
+        two_orgs, redis, how):
+    theirs = await _enqueue(conn=FOREIGN_CONN, org=OTHER_ORG)
+    mine = await _enqueue()
+    headers = FORGED_HEADERS if how in ("headers", "both") else None
+
+    def _forged(rid: str) -> dict[str, Any]:
+        return {**_reply(rid), **FORGED} if how in ("body", "both") else _reply(rid)
+
+    stolen = await _call("/connectors/link/reply", _forged(theirs), headers=headers)
+    assert stolen.status_code == 404
+    assert f"cc:{OTHER_ORG}:lnk:p:{FOREIGN_CONN}:{theirs}" in redis.strings
+    assert f"cc:{OTHER_ORG}:lnk:r:{FOREIGN_CONN}:{theirs}" not in redis.strings
+    # A's own reply still lands under A's connection, and takes A's marker.
+    ok = await _call("/connectors/link/reply", _forged(mine), headers=headers)
+    assert ok.status_code == 200, ok.text
+    assert f"cc:{ORG}:lnk:r:{CONN}:{mine}" in redis.strings
+    assert f"cc:{ORG}:lnk:p:{CONN}:{mine}" not in redis.strings
+    assert await link.take_reply(OTHER_ORG, FOREIGN_CONN, mine) is None
+    # B still answers its own request.
+    assert (await _call("/connectors/link/reply", _reply(theirs),
+                        cred=FOREIGN_CRED)).status_code == 200
+
+
+async def test_a_reply_with_a_forged_query_is_refused_and_keeps_both_markers(two_orgs, redis):
+    theirs = await _enqueue(conn=FOREIGN_CONN, org=OTHER_ORG)
+    mine = await _enqueue()
+    for rid in (theirs, mine):
+        res = await _call("/connectors/link/reply", _reply(rid), query=FORGED_QUERY)
+        assert res.status_code == 400
+    assert f"cc:{OTHER_ORG}:lnk:p:{FOREIGN_CONN}:{theirs}" in redis.strings
+    assert f"cc:{ORG}:lnk:p:{CONN}:{mine}" in redis.strings
+    assert not [k for k in redis.strings if ":lnk:r:" in k]
+
+
+# Item 2: a body that is not UTF-8 text.
+
+LONE = "ok \ud800 end"
+
+
+async def test_the_producer_refuses_a_body_that_is_not_utf8_text(redis):
+    with pytest.raises(link.BodyNotText):
+        await _enqueue(body=LONE)
+    assert issubclass(link.BodyNotText, ValueError)
+    assert redis.streams == {} and redis.strings == {}
+
+
+def test_the_reply_check_refuses_a_body_that_is_not_utf8_text() -> None:
+    with pytest.raises(link.BodyNotText):
+        link.check_reply(_reply(link.new_request_id(), body=LONE))
+
+
+async def test_a_reply_with_a_lone_surrogate_gets_400_and_keeps_the_marker(door, redis):
+    rid = await _enqueue()
+    res = await _call("/connectors/link/reply", _reply(rid, body=LONE))
+    assert res.status_code == 400 and res.json() == {"error": "invalid_request"}
+    assert f"cc:{ORG}:lnk:p:{CONN}:{rid}" in redis.strings
+    assert f"cc:{ORG}:lnk:r:{CONN}:{rid}" not in redis.strings
+
+
+async def _put_raw_item(body: str, conn: str = CONN) -> str:
+    """Write an item to the stream past the checks of ``enqueue``: an old
+    producer, or a bug of one."""
+    item = link.Item(id=link.new_request_id(), method="POST", headers={}, body=body,
+                     deadline_at=time.time() + 30)
+    client = tenant_redis.get_tenant_redis()
+    with tenant_redis.organization_scope(ORG):
+        await client.xadd(link.queue_key(conn), {"item": link.encode_item(item)})
+    return item.id
+
+
+async def test_one_good_item_and_one_bad_item_in_one_poll_the_good_item_arrives(door, redis):
+    bad_first = await _put_raw_item(LONE)
+    good = await _enqueue()
+    bad_last = await _put_raw_item(LONE)
+    res = await _call("/connectors/link/poll", POLL)
+    assert res.status_code == 200, res.text
+    ids = [i["id"] for i in res.json()["requests"]]
+    assert ids == [good]
+    assert bad_first not in ids and bad_last not in ids
+    assert _queue_ids(redis) == []
+
+
+def test_the_answer_renders_a_lone_surrogate_as_an_escape() -> None:
+    from agent_edge.connector_link import _answer
+
+    res = _answer({"requests": [{"id": "x", "body": LONE}]})
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("application/json")
+    assert b"\\ud800" in res.body
+    res.body.decode("ascii")
+
+
+# Item 3: a deeply nested reply.
+
+
+@pytest.mark.parametrize("raw", [b"[" * 20000 + b"]" * 20000,
+                                 b'{"id": ' + b"[" * 20000 + b"]" * 20000 + b"}"],
+                         ids=["array", "object"])
+async def test_a_deeply_nested_reply_body_gets_400(door, raw):
+    res = await _call("/connectors/link/reply", content=raw)
+    assert res.status_code == 400 and res.json() == {"error": "invalid_request"}
+
+
+async def test_a_deeply_nested_poll_body_gets_400(door, redis):
+    res = await _call("/connectors/link/poll", content=b"[" * 2000 + b"]" * 2000)
+    assert res.status_code == 400
+    assert redis.hashes == {}
+
+
+# Item 4: the credential first, the read time limit, and the slots.
+
+
+class _Body:
+    """A streamed request body. ``pulled`` counts the chunks that the door
+    read. ``gate`` holds the second chunk until the test opens it."""
+
+    def __init__(self, first: bytes, rest: bytes = b"", *, wait: float | None = None) -> None:
+        self.first = first
+        self.rest = rest
+        self.wait = wait
+        self.pulled = 0
+        self.gate = asyncio.Event()
+
+    async def __aiter__(self) -> Any:
+        self.pulled += 1
+        yield self.first
+        if self.wait is not None:
+            await asyncio.sleep(self.wait)
+        else:
+            await self.gate.wait()
+        self.pulled += 1
+        yield self.rest
+
+
+async def _stream(body: _Body, *, cred: str = CRED,
+                  length: int | None = None) -> httpx.Response:
+    from agent_edge.app import create_app
+
+    headers = {"content-type": "application/json", "authorization": f"Bearer {cred}"}
+    if length is not None:
+        headers["content-length"] = str(length)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app()),
+                                 base_url="http://edge.test") as client:
+        return await client.post("/connectors/link/reply", content=body.__aiter__(),
+                                 headers=headers)
+
+
+def _halves(rid: str) -> tuple[bytes, bytes]:
+    whole = json.dumps(_reply(rid)).encode()
+    return whole[:10], whole[10:]
+
+
+@pytest.mark.parametrize(("cred", "status", "fail"), [
+    ("mlc_" + "Z" * 43, 401, False),   # a credential that the lookup refuses
+    (CRED, 503, True),                 # an outage of the lookup
+])
+async def test_a_reply_checks_the_credential_before_it_reads_a_2_mib_body(
+        door, store, cred, status, fail):
+    store.fail = fail
+    body = _Body(b"x" * 1024, b"x" * (2 * 1024 * 1024 - 1024), wait=0)
+    res = await _stream(body, cred=cred, length=2 * 1024 * 1024)
+    assert res.status_code == status
+    assert body.pulled == 0
+    assert store.lookups == 1
+
+
+async def test_a_reply_off_the_flag_reads_no_body(monkeypatch, door, store):
+    monkeypatch.setattr(get_settings(), "link_connector_orgs", OTHER_ORG, raising=False)
+    body = _Body(b"x" * 1024, wait=0)
+    res = await _stream(body, length=2048)
+    assert res.status_code == 403 and body.pulled == 0
+
+
+async def test_a_reply_body_that_comes_too_slowly_gets_408(monkeypatch, door, redis):
+    monkeypatch.setattr(link, "BODY_READ_TIMEOUT_S", 0.2)
+    rid = await _enqueue()
+    first, rest = _halves(rid)
+    started = time.monotonic()
+    res = await _stream(_Body(first, rest, wait=1.5))
+    assert res.status_code == 408 and res.json() == {"error": "too_slow"}
+    assert time.monotonic() - started < 1.2
+    assert f"cc:{ORG}:lnk:p:{CONN}:{rid}" in redis.strings
+    from agent_edge import connector_link as door_module
+
+    assert door_module._LARGE_REPLIES == [0] and door_module._LARGE_BY_CONNECTION == {}
+
+
+async def test_a_poll_body_that_comes_too_slowly_gets_408(monkeypatch, door, redis):
+    from agent_edge.app import create_app
+
+    monkeypatch.setattr(link, "BODY_READ_TIMEOUT_S", 0.2)
+    body = _Body(b'{"tally": "up",', b' "version": "0.1.0"}', wait=1.5)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app()),
+                                 base_url="http://edge.test") as client:
+        res = await client.post("/connectors/link/poll", content=body.__aiter__(),
+                                headers={"content-type": "application/json",
+                                         "authorization": f"Bearer {CRED}"})
+    assert res.status_code == 408
+    assert redis.hashes == {}
+
+
+async def _until(check: Any, limit_s: float = 3.0) -> None:
+    deadline = time.monotonic() + limit_s
+    while not check():
+        assert time.monotonic() < deadline, "the condition did not come"
+        await asyncio.sleep(0.01)
+
+
+async def test_the_large_replies_at_once_are_limited_and_the_slot_goes_back(
+        monkeypatch, door, redis):
+    from agent_edge import connector_link as door_module
+
+    monkeypatch.setattr(link, "LARGE_REPLIES_AT_ONCE", 1)
+    rid = await _enqueue()
+    first, rest = _halves(rid)
+    held = _Body(first, rest)                 # no length: a large reply
+    task = asyncio.create_task(_stream(held))
+    await _until(lambda: door_module._LARGE_REPLIES[0] == 1)
+    # A second large reply gets 503 and the door reads no byte of it.
+    other = _Body(b"x" * 10, b"", wait=0)
+    busy = await _stream(other, cred=OTHER_CRED)
+    assert busy.status_code == 503
+    assert busy.json() == {"error": "temporarily_unavailable"}
+    assert busy.headers["retry-after"] == str(link.LARGE_REPLY_RETRY_AFTER_S)
+    assert other.pulled == 0
+    # A small reply with a declared length takes no slot, so it passes.
+    small = await _enqueue()
+    ok_small = await _call("/connectors/link/reply", _reply(small))
+    assert ok_small.status_code == 200
+    held.gate.set()
+    res = await task
+    assert res.status_code == 200, res.text
+    assert door_module._LARGE_REPLIES == [0] and door_module._LARGE_BY_CONNECTION == {}
+
+
+async def test_one_connection_holds_only_its_share_of_the_large_replies(
+        monkeypatch, door, redis):
+    from agent_edge import connector_link as door_module
+
+    monkeypatch.setattr(link, "LARGE_REPLIES_PER_CONNECTION", 1)
+    rid = await _enqueue()
+    first, rest = _halves(rid)
+    held = _Body(first, rest)
+    task = asyncio.create_task(_stream(held, length=len(first + rest) + 70000))
+    await _until(lambda: door_module._LARGE_BY_CONNECTION.get(CONN) == 1)
+    again = _Body(b"x" * 10, b"", wait=0)
+    busy = await _stream(again)
+    assert busy.status_code == 503 and again.pulled == 0
+    # Another connection still gets a slot.
+    theirs = await _enqueue(conn=OTHER_CONN)
+    t_first, t_rest = _halves(theirs)
+    passes = await _stream(_Body(t_first, t_rest, wait=0), cred=OTHER_CRED)
+    assert passes.status_code == 200, passes.text
+    task.cancel()
+    with contextlib.suppress(BaseException):
+        await task
+    await _until(lambda: door_module._LARGE_REPLIES == [0])
+
+
+# Item 5: no reply lost to a Redis fault.
+
+
+async def test_a_redis_fault_at_the_reply_write_loses_no_reply(door, redis):
+    rid = await _enqueue()
+    redis.fail_once["set"] = 1
+    failed = await _call("/connectors/link/reply", _reply(rid))
+    assert failed.status_code == 503
+    assert f"cc:{ORG}:lnk:p:{CONN}:{rid}" in redis.strings
+    again = await _call("/connectors/link/reply", _reply(rid))
+    assert again.status_code == 200, again.text
+    got = await link.take_reply(ORG, CONN, rid)
+    assert got is not None and got.status == 200
+
+
+async def test_a_redis_fault_after_the_reply_write_keeps_the_reply(door, redis):
+    rid = await _enqueue()
+    redis.fail_once["getdel"] = 1
+    failed = await _call("/connectors/link/reply", _reply(rid))
+    assert failed.status_code == 503
+    # The reply is there, so a second reply is the 404 of a repeated reply.
+    assert (await _call("/connectors/link/reply", _reply(rid))).status_code == 404
+    got = await link.take_reply(ORG, CONN, rid)
+    assert got is not None and got.status == 200
+
+
+async def test_a_reply_whose_marker_another_reply_took_deletes_its_own_reply(
+        monkeypatch, redis):
+    rid = await _enqueue()
+    marker = f"cc:{ORG}:lnk:p:{CONN}:{rid}"
+    real_getdel = redis.getdel
+
+    async def _taken_first(key: str) -> Any:
+        if key == marker:
+            redis.strings.pop(marker, None)  # another reply took it after our SET NX
+            return None
+        return await real_getdel(key)
+
+    monkeypatch.setattr(redis, "getdel", _taken_first)
+    reply = link.Reply(status=200, headers={}, body="{}")
+    assert await link.answer(ORG, CONN, rid, reply) is False
+    assert f"cc:{ORG}:lnk:r:{CONN}:{rid}" not in redis.strings
+
+
+async def test_the_reply_write_is_set_nx_with_the_time_left(door, redis):
+    rid = await _enqueue(deadline_s=10)
+    res = await _call("/connectors/link/reply", _reply(rid))
+    assert res.status_code == 200
+    assert 1 <= redis.ttl_s[f"cc:{ORG}:lnk:r:{CONN}:{rid}"] <= 10
+
+
+# Item 6: an outage of the take ends the hold, and one read fault log a hold.
+
+
+async def test_a_claim_that_an_outage_stops_ends_the_hold(monkeypatch, door, redis, store):
+    monkeypatch.setattr(link, "HOLD_S", 3.0)
+    rid = await _enqueue()
+    redis.fail_cmds.add("xdel")
+    started = time.monotonic()
+    res = await _call("/connectors/link/poll", POLL)
+    assert res.status_code == 503 and res.json() == {"error": "temporarily_unavailable"}
+    assert time.monotonic() - started < 1.0
+    assert store.lookups == 2
+    assert redis.calls["xdel"] == 1
+    assert _queue_ids(redis) == [rid]
+
+
+async def test_a_claim_that_an_outage_stops_keeps_what_it_took(monkeypatch, door, redis):
+    first = await _enqueue()
+    await _enqueue()
+    real_xdel = redis.xdel
+    seen = 0
+
+    async def _second_fails(key: str, *ids: str) -> int:
+        nonlocal seen
+        seen += 1
+        if seen > 1:
+            raise ConnectionError("redis down")
+        return await real_xdel(key, *ids)
+
+    monkeypatch.setattr(redis, "xdel", _second_fails)
+    res = await _call("/connectors/link/poll", POLL)
+    assert res.status_code == 200
+    assert [i["id"] for i in res.json()["requests"]] == [first]
+
+
+async def test_a_read_fault_logs_once_for_each_hold(door, redis):
+    redis.fail_cmds.add("xrange")
+    with structlog.testing.capture_logs() as logs:
+        res = await _call("/connectors/link/poll", POLL)
+        assert res.status_code == 200 and res.json() == {"requests": []}
+        await _call("/connectors/link/poll", POLL)
+    assert redis.calls["xrange"] >= 8
+    lines = [e for e in logs if e["event"] == "connector_link.read_failed"]
+    assert len(lines) == 2

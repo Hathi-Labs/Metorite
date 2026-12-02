@@ -10,7 +10,9 @@ D12 of the LNK-3 audit), §3.8.6, §3.8.7 rules b and i, and §3.8.14.
 * ``POST /connectors/link/reply`` takes ``id``, ``status``, ``headers`` and
   ``body``. It answers 200, or 404 when the request is not a live request of
   the connection of the credential (a late reply, another connection,
-  another org). A body over 1 MiB gets 413.
+  another org). A body over 1 MiB gets 413. The door checks the credential
+  BEFORE it reads the body. A large reply takes a slot first (503 when none
+  is free), and each read ends in 20 s (408).
 * ``POST /connectors/link/revoke`` ends the credential of the caller. It
   answers 200, also for an unknown credential (RFC 7009).
 
@@ -31,7 +33,17 @@ fields, the health key and the idle clock. Then the hold: one ``xrange`` in
 each step of 250 ms. When it finds an entry, the door looks the credential
 up again before it takes the entry. At the end of an empty hold it looks the
 credential up again too (§3.8.6). So a poll that waits during a Disconnect
-gets 401 and no request.
+gets 401 and no request. A claim that a Redis fault stopped with no item
+ends the hold with 503, so an outage costs no lookup in each step.
+
+**The order of a reply.** The flag, no query string, the bearer, the type,
+the declared length, the lookup and the flag of the org. Only then the slot
+of a large reply and the read. So a caller with no live credential costs one
+indexed lookup and no buffer.
+
+**The answer cannot fail to render.** Each answer is JSON with
+``ensure_ascii``, so a lone surrogate in a body becomes an escape and never
+an error after the claim took the items.
 
 **The rules live in ``acb_auth``.** ``acb_auth.connector_link`` holds the
 keys, the frame, the caps, the timers and every Redis act. This module reads
@@ -41,8 +53,10 @@ the request and maps each answer, so it names no Redis client (edge rule
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
+from collections.abc import Iterator
 from typing import Any
 
 from acb_auth import connector_link as link
@@ -50,7 +64,7 @@ from acb_auth import connector_pairing as pairing
 from acb_common import get_logger
 from acb_common.db_busy import is_db_outage
 from fastapi import Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import Response
 
 _log = get_logger("agent_edge.connector_link")
 
@@ -78,19 +92,53 @@ class _Refused(Exception):
 
 
 def _answer(body: dict[str, Any], status: int = 200,
-            retry_after: int | None = None) -> JSONResponse:
+            retry_after: int | None = None) -> Response:
+    """The JSON answer. ``ensure_ascii`` escapes each character outside ASCII,
+    a lone surrogate too, so the render never raises. ``JSONResponse`` renders
+    with ``ensure_ascii=False`` and then fails the UTF-8 encode, after the
+    claim took the items (repair round 1)."""
     headers = dict(NO_STORE)
     if retry_after is not None:
         headers["Retry-After"] = str(retry_after)
-    return JSONResponse(body, status_code=status, headers=headers)
+    content = json.dumps(body, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+    return Response(content=content.encode("ascii"), status_code=status,
+                    media_type=_JSON, headers=headers)
 
 
-def _not_found() -> JSONResponse:
+def _not_found() -> Response:
     return _answer({"detail": "Not Found"}, 404)
 
 
-def _outage() -> JSONResponse:
+def _outage() -> Response:
     return _answer({"error": "temporarily_unavailable"}, 503, OUTAGE_RETRY_AFTER_S)
+
+
+#: The count of the large replies that the edge reads now, and the count of
+#: each connection. The idiom of ``mcp._large_slot`` (CIV-14b). The edge runs
+#: one event loop, and no ``await`` sits between a check and its change, so a
+#: plain count needs no lock.
+_LARGE_REPLIES = [0]
+_LARGE_BY_CONNECTION: dict[str, int] = {}
+
+
+@contextlib.contextmanager
+def _large_slot(connection_id: str) -> Iterator[None]:
+    """One slot of a large reply for *connection_id*, or raise 503. The slot
+    goes back when the block ends, on every path."""
+    if (_LARGE_REPLIES[0] >= link.LARGE_REPLIES_AT_ONCE
+            or _LARGE_BY_CONNECTION.get(connection_id, 0) >= link.LARGE_REPLIES_PER_CONNECTION):
+        raise _Refused(503, "busy")
+    _LARGE_REPLIES[0] += 1
+    _LARGE_BY_CONNECTION[connection_id] = _LARGE_BY_CONNECTION.get(connection_id, 0) + 1
+    try:
+        yield
+    finally:
+        _LARGE_REPLIES[0] -= 1
+        left = _LARGE_BY_CONNECTION.get(connection_id, 1) - 1
+        if left > 0:
+            _LARGE_BY_CONNECTION[connection_id] = left
+        else:
+            _LARGE_BY_CONNECTION.pop(connection_id, None)
 
 
 def _bearer(request: Request) -> str:
@@ -106,31 +154,47 @@ def _bearer(request: Request) -> str:
     return raw
 
 
-async def _read_capped(request: Request, cap: int) -> bytes:
+def _declared(request: Request, cap: int) -> int | None:
+    """The declared ``Content-Length``, or ``None``. Over *cap* is 413, and a
+    bad value is 400. It reads the headers only."""
     declared = request.headers.get("content-length")
-    if declared is not None:
-        try:
-            if int(declared) > cap:
-                raise _Refused(413, "too_large")
-        except ValueError:
-            raise _Refused(400, "invalid_request") from None
+    if declared is None:
+        return None
+    try:
+        length = int(declared)
+    except ValueError:
+        raise _Refused(400, "invalid_request") from None
+    if length < 0:
+        raise _Refused(400, "invalid_request")
+    if length > cap:
+        raise _Refused(413, "too_large")
+    return length
+
+
+async def _read_capped(request: Request, cap: int, declared: int | None) -> bytes:
+    """The body, of *cap* bytes at most and of its declared length at most,
+    within :data:`link.BODY_READ_TIMEOUT_S`, or raise 413 or 408."""
+    limit = cap if declared is None else min(cap, declared)
     body = bytearray()
-    async for chunk in request.stream():
-        body += chunk
-        if len(body) > cap:
-            raise _Refused(413, "too_large")
+    try:
+        async with asyncio.timeout(link.BODY_READ_TIMEOUT_S):
+            async for chunk in request.stream():
+                body += chunk
+                if len(body) > limit:
+                    raise _Refused(413, "too_large")
+    except TimeoutError:
+        raise _Refused(408, "too_slow") from None
     return bytes(body)
 
 
-async def _read_body(request: Request, cap: int) -> dict[str, Any]:
-    """The JSON object of the body, or raise :class:`_Refused`."""
-    content_type = request.headers.get("content-type", "")
-    if content_type.split(";")[0].strip().lower() != _JSON:
-        raise _Refused(400, "invalid_request")
-    raw = await _read_capped(request, cap)
+def _parse(raw: bytes) -> dict[str, Any]:
+    """The JSON object of *raw*, or raise 400."""
     try:
         value = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        # RecursionError: a body of deeply nested arrays passes the size cap
+        # and overflows the parser. It is the same 400, never a 500, as in
+        # ``mcp._serve_body`` (repair round 1).
         raise _Refused(400, "invalid_request") from None
     if not isinstance(value, dict):
         raise _Refused(400, "invalid_request")
@@ -157,7 +221,10 @@ async def _credential(raw: str) -> pairing.LinkCredential:
     return cred
 
 
-def _refusal(refused: _Refused) -> JSONResponse:
+def _refusal(refused: _Refused) -> Response:
+    if refused.status == 503 and refused.error == "busy":
+        return _answer({"error": "temporarily_unavailable"}, 503,
+                       link.LARGE_REPLY_RETRY_AFTER_S)
     if refused.status == 503:
         return _outage()
     if refused.status == 401 and refused.error == "revoked":
@@ -165,13 +232,18 @@ def _refusal(refused: _Refused) -> JSONResponse:
     return _answer({"error": refused.error}, refused.status)
 
 
-async def _start(request: Request, cap: int | None) -> tuple[str, dict[str, Any]]:
-    """The common checks of a route: no query, the bearer and the body."""
+def _start(request: Request, cap: int | None) -> tuple[str, int | None]:
+    """The checks of a route that read the headers only: no query, the
+    bearer, and for a body the type and the declared length."""
     if request.url.query:
         raise _Refused(400, "invalid_request")
     raw = _bearer(request)
-    body = await _read_body(request, cap) if cap is not None else {}
-    return raw, body
+    if cap is None:
+        return raw, None
+    content_type = request.headers.get("content-type", "")
+    if content_type.split(";")[0].strip().lower() != _JSON:
+        raise _Refused(400, "invalid_request")
+    return raw, _declared(request, cap)
 
 
 async def _touch(cred: pairing.LinkCredential) -> None:
@@ -196,24 +268,32 @@ async def _same(raw: str, cred: pairing.LinkCredential) -> None:
         raise _Refused(401, "revoked")
 
 
-async def _hold(request: Request, raw: str, cred: pairing.LinkCredential) -> JSONResponse:
+async def _hold(request: Request, raw: str, cred: pairing.LinkCredential) -> Response:
     """Hold the poll up to :data:`link.HOLD_S` and answer the waiting items."""
     org, conn = cred.organization_id, cred.connection_id
     loop = asyncio.get_running_loop()
     end = loop.time() + link.HOLD_S
+    read_failed = False
     while True:
         try:
             entries = await link.look(org, conn)
         except Exception as exc:  # a read fault is an empty step, not a refusal
-            _log.warning("connector_link.read_failed", connection=conn,
-                         error=type(exc).__name__)
+            if not read_failed:  # one line for each hold, not for each step
+                _log.warning("connector_link.read_failed", connection=conn,
+                             error=type(exc).__name__)
+            read_failed = True
             entries = []
         if entries:
             await _same(raw, cred)
-            items = await link.claim(org, conn, entries, now=time.time())
-            if items:
+            claimed = await link.claim(org, conn, entries, now=time.time())
+            if claimed.items:
                 now = time.time()
-                return _answer({"requests": [link.handout(item, now) for item in items]})
+                return _answer({"requests": [link.handout(item, now)
+                                             for item in claimed.items]})
+            if claimed.failed:
+                # The read works and the take does not. Each next step would
+                # look the credential up again for nothing, so end the hold.
+                raise _Refused(503, "temporarily_unavailable")
         left = end - loop.time()
         if left <= 0:
             break
@@ -225,12 +305,13 @@ async def _hold(request: Request, raw: str, cred: pairing.LinkCredential) -> JSO
     return _answer({"requests": []})
 
 
-async def poll(request: Request) -> JSONResponse:
+async def poll(request: Request) -> Response:
     """``POST /connectors/link/poll``."""
     if not pairing.link_connector_any():
         return _not_found()
     try:
-        raw, body = await _start(request, link.POLL_BODY_BYTES)
+        raw, declared = _start(request, link.POLL_BODY_BYTES)
+        body = _parse(await _read_capped(request, link.POLL_BODY_BYTES, declared))
         cred = await _credential(raw)
         fields = link.check_poll(body)
         if fields is None:
@@ -250,17 +331,23 @@ async def poll(request: Request) -> JSONResponse:
         return _refusal(refused)
 
 
-async def reply(request: Request) -> JSONResponse:
-    """``POST /connectors/link/reply``."""
+async def reply(request: Request) -> Response:
+    """``POST /connectors/link/reply``. The credential check comes before the
+    read of the body (repair round 1)."""
     if not pairing.link_connector_any():
         return _not_found()
     try:
-        raw, body = await _start(request, link.REPLY_ENVELOPE_BYTES)
+        raw, declared = _start(request, link.REPLY_ENVELOPE_BYTES)
         cred = await _credential(raw)
+        large = declared is None or declared > link.LARGE_REPLY_BYTES
+        with _large_slot(cred.connection_id) if large else contextlib.nullcontext():
+            body = _parse(await _read_capped(request, link.REPLY_ENVELOPE_BYTES, declared))
         try:
             checked = link.check_reply(body)
         except link.BodyTooLarge:
             raise _Refused(413, "too_large") from None
+        except link.BodyNotText:
+            raise _Refused(400, "invalid_request") from None
         if checked is None:
             raise _Refused(400, "invalid_request")
         request_id, answer = checked
@@ -278,13 +365,13 @@ async def reply(request: Request) -> JSONResponse:
         return _refusal(refused)
 
 
-async def revoke(request: Request) -> JSONResponse:
+async def revoke(request: Request) -> Response:
     """``POST /connectors/link/revoke``. RFC 7009: 200 for an unknown
     credential too. It reads no body."""
     if not pairing.link_connector_any():
         return _not_found()
     try:
-        raw, _ = await _start(request, None)
+        raw, _ = _start(request, None)
         try:
             await pairing.revoke_link_credential(raw, reason=pairing.REVOKE_PROGRAM)
         except Exception as exc:
