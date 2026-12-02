@@ -1224,6 +1224,9 @@ class AppSkill:
     content_hash: str
     skill: Any
     objects: Any
+    #: F10b-3. True for a row of ``package_host/viewer.app_skills``: the
+    #: installed version of an app that the member does not own.
+    viewer: bool = False
 
 
 async def list_app_skills(db: Any, member: str) -> list[AppSkill]:

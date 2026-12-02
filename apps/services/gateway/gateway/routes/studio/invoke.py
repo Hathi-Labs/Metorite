@@ -308,6 +308,11 @@ module then has :data:`gateway.studio.logic.LOCK_DEADLINE_S` from the lock.
 Each read gets the time that is left, and a run past it is 503 ``store_busy``
 before any write. A module refusal (``ModuleRefused``) is 422 with its code.
 
+OPM-1e-1: a module may return a ``ModuleResult`` with a reply. The answer is
+``{"writes": [...], **reply}``, for a live call and for a preview. A replay of
+a posting key answers ``writes: []`` and ``replayed: true``. It writes one
+call-level audit row with ``writes: 0`` and ``replayed: true``, and no event.
+
 **An MCP tool (B1b-1, ``ai_studio.md`` §3.2 source 3).** An ``mcp:<server>.<tool>``
 action takes its class from the catalog, as each other source does. One that
 the catalog does not list gets 403 ``not_in_catalog``. One that it lists gets
@@ -951,6 +956,9 @@ class _Outcome:
     logic_writes: list[logic_apply.AppliedWrite] | None = None
     #: B4a. The record events of a real logic batch, emitted after the commit.
     logic_events: list[tuple[str, dict[str, Any]]] = dataclasses.field(default_factory=list)
+    #: OPM-1e-1. The reply of a logic run that applied, checked by
+    #: ``logic_apply.unwrap``: ids, names and flags, never a record value.
+    logic_reply: dict[str, str | bool] = dataclasses.field(default_factory=dict)
     #: B2b-2b. The HTTP status of the app's answer to a door op, for the
     #: audit row. The row holds no data of the answer.
     door_status: int | None = None
@@ -2266,7 +2274,12 @@ async def _run_logic(db: Any, member: str, package: packages_store.Package, ref:
     deadline of :data:`gateway.studio.logic.LOCK_DEADLINE_S` from it. The lock
     is re-entrant, so ``apply_writes`` takes it again with no wait. A run past
     the deadline refuses with ``store_busy`` before ``apply_writes``. The clock
-    is :data:`_clock`, so a test moves it."""
+    is :data:`_clock`, so a test moves it.
+
+    OPM-1e-1: a module may return a ``ModuleResult``. ``logic_apply.unwrap``
+    checks its reply, and the reply goes to ``out.logic_reply`` only after the
+    batch applied. An empty batch, such as a replay, gets the ONE call-level
+    audit row below, and no event."""
     module = _logic.MODULES.get(str(ref.logic))
     body = {} if not raw else _json_object(raw)
     out.preview = preview
@@ -2286,9 +2299,10 @@ async def _run_logic(db: Any, member: str, package: packages_store.Package, ref:
 
         try:
             budget = await _lock_for(db, module)
-            proposed = await logic_apply.run_module(
+            result = await logic_apply.run_module(
                 db, module=module, body=body, package_id=package.id, viewer=viewer,
                 budget=budget)
+            proposed, reply = logic_apply.unwrap(module, result)
             if budget is not None and budget() <= 0:
                 raise logic_apply.LogicRefused(logic_apply.STORE_BUSY)
             applied = await logic_apply.apply_proposed_writes(
@@ -2296,6 +2310,7 @@ async def _run_logic(db: Any, member: str, package: packages_store.Package, ref:
                 viewer=viewer, audit=audit, preview=preview,
                 detail={"action": _cap(out.action), "uses": _cap(out.uses),
                         "class": _cap(out.cls)})
+            out.logic_reply = reply
         except logic_apply.LogicRefused as exc:
             _logic_refused(out, exc)
     out.logic_writes = applied
@@ -3701,6 +3716,9 @@ def _audit_detail(out: _Outcome) -> dict[str, Any]:
     if out.logic_writes is not None:
         # B4a: the count of the writes. Each write has its own row.
         detail["writes"] = len(out.logic_writes)
+    if out.logic_reply.get("replayed") is True:
+        # OPM-1e-1: a replay of a posting key wrote nothing.
+        detail["replayed"] = True
     if out.door_status is not None:
         # B2b-2b: the status of the app's answer, and never its data.
         detail["status"] = out.door_status
@@ -3826,15 +3844,17 @@ def _ran(out: _Outcome) -> dict[str, Any]:
 
 def _logic_answer(out: _Outcome) -> dict[str, Any]:
     """The answer of a logic run (B4a): ids and names, never a value. A record
-    of a preview create has no id, because it was never stored."""
+    of a preview create has no id, because it was never stored. OPM-1e-1: the
+    checked reply of the module follows the writes. ``unwrap`` and
+    ``LogicModule`` keep its keys off the keys of this answer."""
     rows = [{"object": w.object_name, "op": w.op,
              "id": None if out.preview and w.op == "create" else w.record_id}
             for w in out.logic_writes or []]
     if not out.preview:
-        return {"writes": rows}
+        return {"writes": rows, **out.logic_reply}
     return {"preview": True, "simulated": {
         "action": _cap(out.action), "uses": _cap(out.uses), "class": _cap(out.cls)},
-        "writes": rows}
+        "writes": rows, **out.logic_reply}
 
 
 def _record_answer(out: _Outcome) -> dict[str, Any]:

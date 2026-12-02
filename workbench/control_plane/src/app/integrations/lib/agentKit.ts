@@ -5,8 +5,8 @@
 // The steps repeat `_STEP` of `packages/acb_playbook/acb_playbook/kit_zip.py`.
 // The kit holds no token. The member signs in with OAuth or mints a box token.
 
-import { MCP_URL } from "./agents";
-import { productName } from "@/lib/brand";
+import { MCP_SERVER_NAME, MCP_URL } from "./agents";
+import { brand, productName } from "@/lib/brand";
 
 export interface KitClient {
   id: string;
@@ -24,12 +24,12 @@ export const CLIENT_TABS: KitClient[] = [
   {
     id: "claude",
     label: "Claude Code",
-    steps: [UNZIP, `Run: claude mcp add --transport http metorite ${MCP_URL}`, SIGN_IN],
+    steps: [UNZIP, `Run: claude mcp add --transport http ${MCP_SERVER_NAME} ${MCP_URL}`, SIGN_IN],
   },
   {
     id: "codex",
     label: "OpenAI Codex",
-    steps: [UNZIP, "Add .codex/config.toml.example to .codex/config.toml.", "Run: codex mcp login metorite", SIGN_IN],
+    steps: [UNZIP, "Add .codex/config.toml.example to .codex/config.toml.", `Run: codex mcp login ${MCP_SERVER_NAME}`, SIGN_IN],
   },
   {
     id: "copilot",
@@ -44,7 +44,7 @@ export const CLIENT_TABS: KitClient[] = [
   {
     id: "gemini",
     label: "Gemini CLI",
-    steps: [UNZIP, "Merge .gemini/settings.json.example into .gemini/settings.json.", "Run: /mcp auth metorite", SIGN_IN],
+    steps: [UNZIP, "Merge .gemini/settings.json.example into .gemini/settings.json.", `Run: /mcp auth ${MCP_SERVER_NAME}`, SIGN_IN],
   },
   {
     id: "antigravity",
@@ -73,8 +73,9 @@ export function parseIndex(json: unknown): KitIndex | null {
   return { kit_version: o.kit_version, clients: (o.clients as string[]).filter((c) => known.has(c)) };
 }
 
+/** The zip name. AROH-3e: it starts with the brand key, as the gateway's name does. */
 export function kitFileName(client: string, version: number): string {
-  return `metorite-agent-kit-${client}-v${version}.zip`;
+  return `${brand().key}-agent-kit-${client}-v${version}.zip`;
 }
 
 /** The same-origin address of the zip. The session cookie rides along. */

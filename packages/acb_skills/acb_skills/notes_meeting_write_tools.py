@@ -575,9 +575,10 @@ async def notes_set_meeting_attendees(meeting_id: str,
             "Replace the attendees of this meeting?",
             f"{len(now)} attendees now, {len(after)} after. The new list replaces the "
             "whole list.",
-            " ".join([_whose(stored), "Notes sends the email of an action item to an address "
-                      "on this list. With auto-dispatch of emails on, it sends with no "
-                      "further approval. The copilot finds past meetings by these "
+            " ".join([_whose(stored), "Notes sends the email of an action item only to an "
+                      "address on this list or to you, when you approve the item. With "
+                      "auto-dispatch of emails on, Notes only puts a draft in your "
+                      "mailbox, and you send it. The copilot finds past meetings by these "
                       "addresses.", _LIST_NOTE, _APPROVE]),
             [("meeting", f"Meeting: {_shown(stored.get('title'))}"),
              *_list_rows("Attendees", "attendees", [_attendee_line(a) for a in now],

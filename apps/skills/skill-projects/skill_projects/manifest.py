@@ -1000,7 +1000,8 @@ READ_ONLY_POSTS: frozenset[tuple[str, str]] = frozenset(
 #: (R11, user_management_contract.md). The fence ignores these four and
 #: fails on any other header a dependency adds.
 IDENTITY_HEADERS: frozenset[str] = frozenset(
-    {"x-user-email", "x-user-role", "authorization", "x-actor-via", "x-run-agent"}
+    {"x-user-email", "x-user-role", "authorization", "x-actor-via", "x-run-agent",
+     "x-run-task"}
 )
 
 #: For each mapped route: request field -> the tool that sends it. The value is
@@ -2195,7 +2196,11 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
         # each task itself.
         "with_task": "G23",
     },
-    ("GET", "/projects/agent-runs/{run_id}"): {"after": "G23", "wait_s": "G23"},
+    # SW-125: `order` (oldest or newest) is a read field like `after`. The
+    # MCP edge tool `get_agent_run` sends it. The chat has no run tool yet.
+    ("GET", "/projects/agent-runs/{run_id}"): {
+        "after": "G23", "wait_s": "G23", "order": "G23",
+    },
     ("POST", "/projects/tasks/{task_id}/agent-runs"): {
         "external_link": "G23", "idempotency_key": "G23",
         "connection_id": "G23", "body": "G23",
