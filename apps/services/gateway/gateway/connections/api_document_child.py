@@ -34,8 +34,8 @@ one JSON object to stdout and exits 0:
 * ``{"refused": {"status": int, "code": str, "extra": {...}}}``: a refusal of
   the parse or the converter.
 * ``{"fault": "memory"}`` at the memory cap of the work,
-  ``{"fault": "unavailable"}`` for each fault before the first byte of
-  stdin, ``{"fault": "failed"}`` for each other fault of the work.
+  ``{"fault": "unavailable", "step": ...}`` for each fault before the first
+  byte of stdin, with the closed name of the step (:data:`STEPS`), ``{"fault": "failed"}`` for each other fault of the work.
 
 ``acb_skills.hidden_text`` loads ``reply_card`` for its table of hidden
 characters, and that module asks ``acb_common`` for a logger. The empty
@@ -56,8 +56,10 @@ read stdin. The parent also kills it at its wall-clock limit.
 **Fail closed** (task 4900). A system that is not Linux, a kernel with no
 Landlock, or a filter that does not install gives no confinement. So does
 each other fault before the first byte of stdin: a missing
-``child_confine.py``, an import, the warm-up or a limit. The child then
-reads no byte of the document and answers ``{"fault": "unavailable"}``, and
+``child_confine.py``, an import, the warm-up (PyYAML with no libyaml fails
+here) or a limit. The child then
+reads no byte of the document and answers ``{"fault": "unavailable"}``
+with the closed ``step`` of :data:`STEPS`, and
 the parent answers 503 ``draft_unavailable``. No test hook turns this off.
 
 Fences: ``tests/unit/test_api_discovery_draft.py`` (the ``r3_4`` and
@@ -212,50 +214,75 @@ def _answer(work: Callable[[Any, dict[str, Any], bytes], dict[str, Any]], doc: A
         return {"fault": "failed"}
 
 
-def _confined(confine: Any) -> bool:
-    """``confine.confine(1)``, or False when it cannot apply. The child then
-    FAILS CLOSED. ``confine`` does nothing off Linux, so a system that is
-    not Linux, or a kernel that reports no Landlock, is False here before
-    ``confine`` runs (task 4900)."""
-    if confine.sys.platform != "linux" or confine.landlock_abi() < 1:
-        return False
+#: The closed names of the step that failed before stdin. The answer
+#: ``{"fault": "unavailable", "step": ...}`` holds one of them and no other
+#: text, so an operator can tell a box with no Landlock from a moved file.
+STEPS: tuple[str, ...] = (
+    "load_confine", "close_fds", "limits", "priority", "stubs", "imports", "warm",
+    "no_libyaml", "not_linux", "no_landlock", "confine", "close_limits")
+
+
+def _confined(confine: Any) -> str:
+    """``confine.confine(1)``: ``""`` when it applied, else the name of the
+    cause in :data:`STEPS`. The child then FAILS CLOSED. ``confine`` does
+    nothing off Linux, so a system that is not Linux, or a kernel that
+    reports no Landlock, is refused here before ``confine`` runs (task 4900)."""
+    if confine.sys.platform != "linux":
+        return "not_linux"
+    if confine.landlock_abi() < 1:
+        return "no_landlock"
     try:
         confine.confine(1)
     except Exception:  # confine.Refused, or a fault of a step: the box
-        return False
-    return True
+        return "confine"
+    return ""
 
 
-def _prepare() -> Any:
+def _prepare() -> tuple[Any, str]:
     """Each step before the first byte of stdin: the confinement module, the
     descriptors, the limits, the priority, the imports, the warm-up, the
-    confinement and the closing limits. It gives the module ``api_document``,
-    or ``None`` when a step fails. No document reaches the child before this
-    point, so a fault here is a fault of the box (task 4900)."""
+    confinement and the closing limits. It gives the module ``api_document``
+    and ``""``, or ``None`` and the name of the failed step (:data:`STEPS`).
+    No document reaches the child before this point, so a fault here is a
+    fault of the box (task 4900)."""
+    step = "load_confine"
     try:
         confine = _load_confine()
+        step = "close_fds"
         confine.close_inherited_fds()
+        step = "limits"
         _limit_self()
+        step = "priority"
         _lower_priority()
+        step = "stubs"
         _stub_packages()
+        step = "imports"
         from gateway.connections import api_document as doc
 
-        _warm(doc)
-        if not _confined(confine):
-            return None
+        step = "warm"
+        try:
+            _warm(doc)
+        except doc.Refused as exc:  # PyYAML with no libyaml refuses each YAML text
+            step = "no_libyaml" if exc.code == "bad_document_type" else "warm"
+            raise
+        cause = _confined(confine)
+        if cause:
+            return None, cause
+        step = "close_limits"
         confine.close_limits()
         _close_files()
     except Exception:  # an ImportError, a MemoryError, confine.Refused: the box
-        return None
-    return doc
+        return None, step
+    return doc, ""
 
 
 def run(work: Callable[[Any, dict[str, Any], bytes], dict[str, Any]]) -> None:
     """The order of the child: :func:`_prepare`, then stdin, *work* and ONE
     line of JSON on stdout. Each fault of :func:`_prepare` answers
-    ``{"fault": "unavailable"}``, because it comes before the document."""
-    doc = _prepare()
-    out = {"fault": "unavailable"} if doc is None else _answer(work, doc)
+    ``{"fault": "unavailable", "step": <a name of STEPS>}``, because it comes
+    before the document."""
+    doc, step = _prepare()
+    out = {"fault": "unavailable", "step": step} if doc is None else _answer(work, doc)
     sys.stdout.write(json.dumps(out, separators=(",", ":")))
     sys.stdout.flush()
 
