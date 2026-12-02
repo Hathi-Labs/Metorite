@@ -6576,6 +6576,8 @@ rank of a title match, the task number, the org boundary, a private task,
 and the snippet cap. `test_projects_search.py` and
 `test_projects_filters.py` hold the hermetic half.
 
+**The reads by id.** `search.open_tasks` (CI-R1b) opens tasks by id for company retrieval, on `task_visibility_clause`. `search.open_projects` (WS-STU REL-R4c-2, built dark 2026-12-02) gives the name of each project by id for a Studio cell, on `Visibility.project_clause`, the rule of `load_visible_project`. Each reads at most `MAX_OPEN` (150) ids and drops an id that is no UUID. Fences: `test_studio_core_names.py` and `test_studio_core_names_r4c_r8.py`.
+
 #### The palette
 
 `⌘K` from anywhere in Projects, not a search page: the question is *"where is that task"*,

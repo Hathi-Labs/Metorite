@@ -531,6 +531,7 @@
       "tests/unit/test_studio_connect_in_place_r8.py",
       "tests/unit/test_studio_connection_ask_r8.py",
       "tests/unit/test_studio_connections_whose_r8.py",
+      "tests/unit/test_studio_core_names_r4c_r8.py",
       "tests/unit/test_studio_core_names_r8.py",
       "tests/unit/test_studio_csv_import_r8.py",
       "tests/unit/test_studio_document_render_r8.py",
