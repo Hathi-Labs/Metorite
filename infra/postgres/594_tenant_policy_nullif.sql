@@ -1,5 +1,5 @@
 -- ============================================================================
--- 584_tenant_policy_nullif.sql — an empty app.tenant_id never breaks a tenant
+-- 594_tenant_policy_nullif.sql — an empty app.tenant_id never breaks a tenant
 -- policy.
 --
 -- What: every tenant policy reads
