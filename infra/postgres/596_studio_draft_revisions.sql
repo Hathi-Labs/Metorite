@@ -1,5 +1,5 @@
 -- ============================================================================
--- 593_studio_draft_revisions.sql — the save history of a Studio draft
+-- 596_studio_draft_revisions.sql — the save history of a Studio draft
 -- (WS-STU G17, Metorite task 2390).
 --
 -- What: one new table and one new column.

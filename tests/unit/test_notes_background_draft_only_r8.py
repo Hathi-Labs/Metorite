@@ -105,7 +105,9 @@ def _seed(admin, org: str, owner: str, provider: str,
             "confidence, status, kind, payload) VALUES (CAST(:a AS uuid), "
             "CAST(:m AS uuid), CAST(:o AS uuid), 'Send them the price list', 0.95, "
             "'draft', 'email', CAST(:p AS jsonb))"),
-            {"a": aid, "m": mid, "o": org, "p": json.dumps({"email_to": email_to})})
+            {"a": aid, "m": mid, "o": org, "p": json.dumps({"email_to": email_to,
+                                          # Task 4829: a first-generate row.
+                                          "regen": False})})
         acc = str(c.execute(text(
             "INSERT INTO email_accounts (user_id, provider, email_address, "
             "credentials_encrypted, is_default, organization_id) VALUES "

@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/ai_studio_rows/G17.md`` (task 2390). Code:
 ``gateway/studio/packages_store.py``. Migration: the file that creates
-``studio_draft_revisions`` (593 at build), found by content, never by number
+``studio_draft_revisions`` (596 at merge), found by content, never by number
 (R1). The hermetic twin is ``tests/unit/test_studio_draft_revisions.py``.
 
 The store runs on a phase-4 promoted scratch database, as the non-privileged

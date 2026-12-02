@@ -27,6 +27,7 @@
 # reports nothing. With no job=, the job id is merge_queue:<pr>:<n>.
 # The bot NEVER reads ~/lanes/merge-queue.tsv. That file holds the history of
 # the lane-merge session, with HOLD, RED and NOTE lines that people wrote.
+# It is also the HIGH queue: the merger lane reads its REQUEUE lines (section 7b.5).
 # The bot writes one result line per hand-over to ~/lanes/merge-bot.log, and
 # nothing else writes that file. Each BACK line, except "BACK <pr> closed",
 # also goes to the PR as a comment (CIV-28c, tell_back below).

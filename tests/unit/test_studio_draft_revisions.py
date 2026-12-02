@@ -189,6 +189,12 @@ def test_no_history_writes_no_revision() -> None:
     assert len(made.calls) == 1 and "studio_draft_revisions" not in made.calls[0][0]
 
 
+#: G8b-1: a publish with no explicit files reads the draft files under the
+#: row lock, and a rollback reads the file paths of its target. Both read
+#: NULL here.
+_NO_DRAFT, _NO_PATHS = (None, None), (None,)
+
+
 def _ver(doc: dict[str, Any], rev: int | None) -> tuple[Any, ...]:
     return (str(uuid.uuid4()), 1, json.dumps(doc), "sha", "", ANA, datetime.now(UTC), "auto",
             rev)
@@ -196,11 +202,12 @@ def _ver(doc: dict[str, Any], rev: int | None) -> tuple[Any, ...]:
 
 def test_a_publish_names_the_newest_revision_when_it_holds_the_draft() -> None:
     doc = _manifest()
-    db = _FakeDb(_pkg_row(doc), _latest(3, doc), _ver(doc, 3))
+    db = _FakeDb(_pkg_row(doc), _NO_DRAFT, _latest(3, doc), _ver(doc, 3))
     got = _run(store.publish_version(db, ANA, str(uuid.uuid4()), "", catalog={}))
     assert got is not None and got.draft_revision == 3
-    assert db.calls[1][0] == store._REVISION_LATEST_SQL
-    assert db.calls[2][1]["rev"] == 3
+    assert db.calls[1][0] == store._DRAFT_FILES_SQL
+    assert db.calls[2][0] == store._REVISION_LATEST_SQL
+    assert db.calls[3][1]["rev"] == 3
     assert not any(c[0].startswith("INSERT INTO studio_draft_revisions") for c in db.calls)
     assert json.loads(db.calls[-1][1]["detail"])["draft_revision"] == 3
 
@@ -213,49 +220,54 @@ def test_a_publish_of_a_draft_that_no_revision_holds_writes_a_system_revision_fi
     ``system`` revision under the row lock, and the version names it."""
     doc = _manifest(name="Now")
     old = _manifest()
-    rows: list[Any] = [_pkg_row(doc), None if latest is None else _latest(2, old)]
+    rows: list[Any] = [_pkg_row(doc), _NO_DRAFT, None if latest is None else _latest(2, old)]
     seq = 1 if latest is None else 3
     rows += [_rev_row(seq, doc, "system", store.SYSTEM_AUTHOR), _ver(doc, seq)]
     db = _FakeDb(*rows)
     got = _run(store.publish_version(db, ANA, str(uuid.uuid4()), "", catalog={}))
     assert got is not None and got.draft_revision == seq
-    assert _verbs(db)[:4] == ["SELECT id::text, slug,", "SELECT seq, manifest,",
-                              "INSERT INTO studio_draft_revisions", "INSERT INTO app_versions"]
-    kept = db.calls[2][1]
+    assert _verbs(db)[:5] == ["SELECT id::text, slug,", "SELECT draft_files, draft_files_sha256",
+                              "SELECT seq, manifest,", "INSERT INTO studio_draft_revisions",
+                              "INSERT INTO app_versions"]
+    kept = db.calls[3][1]
     assert (kept["kind"], kept["author"], kept["message"]) == (
         "system", store.SYSTEM_AUTHOR, store.OUTSIDE_TEXT)
     assert kept["hash"] == manifest_hash(doc)
-    assert db.calls[3][1]["rev"] == seq
+    assert db.calls[4][1]["rev"] == seq
 
 
 def test_a_publish_with_name_revision_false_reads_no_revision() -> None:
     doc = _manifest()
-    db = _FakeDb(_pkg_row(doc), _ver(doc, None))
+    db = _FakeDb(_pkg_row(doc), _NO_DRAFT, _ver(doc, None))
     got = _run(store.publish_version(db, ANA, str(uuid.uuid4()), "", catalog={},
                                      name_revision=False))
     assert got is not None and got.draft_revision is None
     assert not any("studio_draft_revisions" in c[0] for c in db.calls)
-    assert db.calls[1][1]["rev"] is None
+    assert db.calls[2][1]["rev"] is None
 
 
 def test_a_rollback_writes_a_revision_and_its_version_names_it() -> None:
     """G17 finding 1. A rollback of A4 overwrites the draft. It now keeps the
     draft it overwrites and writes the copy as a new revision first."""
     now, older = _manifest(name="Now"), _manifest(name="Older")
-    db = _FakeDb(_pkg_row(now, live=2), _ver(older, 1),
+    db = _FakeDb(_pkg_row(now, live=2), _ver(older, 1), _NO_PATHS,
                  _latest(5, now), _rev_row(6, older), _ver(older, 6))
     got = _run(store.rollback(db, ANA, str(uuid.uuid4()), 1, catalog={},
                               author=store.member_author(ANA)))
     assert got is not None and got.draft_revision == 6
+    # The gate read of G8b-1 (the file paths of the target) runs before the
+    # revision, and the draft files follow the target after the pointer.
     assert _verbs(db) == ["SELECT id::text, slug,", "SELECT v.app_id::text, v.version,",
-                          "SELECT seq, manifest,", "INSERT INTO studio_draft_revisions",
-                          "INSERT INTO app_versions", "UPDATE apps SET", "INSERT INTO app_audit"]
-    rev = db.calls[3][1]
+                          "SELECT CASE WHEN", "SELECT seq, manifest,",
+                          "INSERT INTO studio_draft_revisions", "INSERT INTO app_versions",
+                          "UPDATE apps SET", "UPDATE apps SET", "INSERT INTO app_audit"]
+    rev = db.calls[4][1]
     assert (rev["kind"], rev["author"], rev["message"]) == (
         "member", ANA, "Rolled back to version 1.")
     assert rev["hash"] == manifest_hash(older)
-    assert db.calls[4][0] == store._VERSION_COPY_SQL and db.calls[4][1]["rev"] == 6
-    assert json.loads(db.calls[6][1]["detail"])["draft_revision"] == 6
+    assert db.calls[5][0] == store._VERSION_COPY_SQL and db.calls[5][1]["rev"] == 6
+    assert db.calls[7][0] == store._DRAFT_FILES_ROLLBACK_SQL
+    assert json.loads(db.calls[8][1]["detail"])["draft_revision"] == 6
 
 
 def test_a_version_row_from_before_g17_reads_no_revision() -> None:
