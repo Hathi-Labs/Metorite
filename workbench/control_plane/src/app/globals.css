@@ -599,6 +599,26 @@ html[data-look="glass"][data-brand="aroh"].light {
   /* UI-INK-2: the same, light mode. */
   --primary-text: var(--primary-text-on-light, var(--primary));
 }
+/* The design refresh frame (AROH-8, task 4947), Aroh light. The frame is
+   always light (`components/onboarding/ForcedLight.tsx`), so only the light
+   block exists. The page is Dew Surface. Dew Surface, Evergreen Ink, Moss Ink
+   and Hairline come from aroh-web `brand/palette/tokens.json`. Evergreen Ink
+   is the text, never the mark. The shared tokens
+   are set too, so a field or a card inside the frame takes the same paper.
+   The accent tokens stay the brand block's, and a member's accent still wins. */
+html[data-brand="aroh"].light .rf-frame {
+  --rf-paper: #f9fef9;
+  --rf-surface: #f9fef9;
+  --rf-ink: #0b2519;
+  --rf-ink-2: #42554a;
+  --rf-line: #d6e5d5;
+  --background: var(--rf-surface);
+  --card: var(--rf-surface);
+  --foreground: var(--rf-ink);
+  --card-foreground: var(--rf-ink);
+  --muted-foreground: var(--rf-ink-2);
+  --border: var(--rf-line);
+}
 /* BRAND-LAYER-END */
 
 /* The variant: `glass:<class>` applies only under the attribute. Under
@@ -3368,4 +3388,72 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
     padding-inline: 0.75rem;
     font-size: var(--text-footnote);
   }
+}
+
+/* ── DESIGN REFRESH, stage 8a: the onboarding frame (AROH-8, task 4947) ────
+   `components/onboarding/OnboardingFrame.tsx` renders it, only when
+   NEXT_PUBLIC_DESIGN_REFRESH=1. With the flag off no element carries an
+   `rf-` class, so these rules match nothing.
+
+   Clean and minimal (Ishaan, 2026-12-02): a white page, one short bold
+   headline, one act, and the brand picture in a rounded panel. Per brand only
+   the mark, the name, the picture and the colours differ. The colours here
+   are the shared tokens. The Aroh values are in the brand layer above.
+
+   The mark tile reads `--primary`, so it takes the brand accent, and a
+   member's accent still recolours it. The mark on it is white, never black. */
+.rf-frame {
+  --rf-paper: var(--card);
+  --rf-ink: var(--foreground);
+  --rf-ink-2: var(--muted-foreground);
+  --rf-line: var(--border);
+  background: var(--rf-paper);
+  color: var(--rf-ink);
+}
+.rf-tile {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: calc(var(--radius) * 0.75);
+  background: var(--primary);
+}
+.rf-wordmark {
+  font-size: 1.0625rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+.rf-display {
+  font-size: clamp(2rem, 3.2vw, 2.75rem);
+  font-weight: 720;
+  letter-spacing: -0.035em;
+  line-height: 1.08;
+  text-wrap: balance;
+}
+.rf-lead {
+  margin-top: 0.75rem;
+  font-size: 1rem;
+  line-height: 1.55;
+  color: var(--rf-ink-2);
+}
+.rf-panel {
+  border-radius: calc(var(--radius) * 2.5);
+}
+/* The phone band fades into the page, so the picture has no hard edge. */
+.rf-band-fade {
+  background: linear-gradient(to bottom, transparent 40%, var(--rf-paper));
+}
+/* The main act is 48 px tall (aroh-web DESIGN.md §4). The shape stays the
+   theme's button shape. It matches the full-width buttons and button links
+   in the frame, but not a small (sm, 12 px) one, and so it never reaches a
+   classic screen. It wins over a glass height class. */
+.rf-frame button.w-full:not(.text-\[12px\]),
+.rf-frame a.w-full:not(.text-\[12px\]) {
+  height: 3rem;
+  font-size: 0.9375rem;
+}
+.rf-note {
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--rf-ink-2);
 }
