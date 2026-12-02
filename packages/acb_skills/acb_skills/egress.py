@@ -1955,6 +1955,12 @@ HELD_OFF_PACK_WRITES: Mapping[str, frozenset[str]] = {
     # :func:`_owner_tool_names`, though its owner ``org-admin`` is in
     # :data:`HELD_WRITE_OWNERS`. Fence: ``tests/unit/test_calendar_day_held.py``.
     "calendar-connections": frozenset({"my_tasks_calendar_connection"}),
+    # SW-31c (task 1531): the save of the agent guidance, in the dark ``settings``
+    # pack. Its owner ``settings-keeper`` is not in :data:`HELD_WRITE_OWNERS`, so
+    # only this entry drops it from a held build. Guidance steers each later
+    # agent of the org, so mail that a held chat read must not write it. The
+    # read ``agent_guidance`` stays. Fence: ``tests/unit/test_guidance_chat_tools.py``.
+    "settings": frozenset({"set_agent_guidance"}),
 }
 
 

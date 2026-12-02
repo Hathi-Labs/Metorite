@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/ai_studio_rows/G8.md``, section G8b (task 4858).
 Code: ``gateway/studio/packages_store.py`` (``publish_version``, ``rollback``,
-``is_tool_version``, ``holds_screen_files``, ``live_tool_files`` and
+``is_tool_version``, ``holds_screen_files``, ``runnable_tool_files`` and
 ``approve_version``) and ``_publish_draft`` of
 ``gateway/routes/studio/packages.py``. The R8 half, with the real gate, the
 real trigger of 534 and two orgs under FORCE RLS, is
@@ -310,7 +310,7 @@ def test_is_tool_version_is_the_one_predicate() -> None:
         store.check_file_paths({"tool.json": "{}"})
 
 
-def test_live_tool_files_ignores_a_version_that_is_not_a_tool() -> None:
+def test_runnable_tool_files_ignores_a_version_that_is_not_a_tool() -> None:
     class LiveDB:
         def __init__(self, files: Any) -> None:
             self.files = files
@@ -321,10 +321,10 @@ def test_live_tool_files_ignores_a_version_that_is_not_a_tool() -> None:
             sha = None if self.files is None else _sha(self.files)
             return _Result([(PID, "live", False, 2, doc, sha)])
 
-    screen = asyncio.run(store.live_tool_files(LiveDB(SCREEN), ANA, PID))
+    screen = asyncio.run(store.runnable_tool_files(LiveDB(SCREEN), ANA, PID))
     assert screen is not None and screen.version == 2
     assert (screen.files, screen.files_sha256) == (None, None)
-    tool = asyncio.run(store.live_tool_files(LiveDB(TOOL), ANA, PID))
+    tool = asyncio.run(store.runnable_tool_files(LiveDB(TOOL), ANA, PID))
     assert tool is not None and tool.files == TOOL and tool.files_sha256 == _sha(TOOL)
 
 
@@ -371,14 +371,15 @@ def test_a_publish_of_draft_files_that_names_no_hash_is_refused(
     ``draft_changed`` with its own sentence, before the gate, and nothing
     is written. The chat publish sends no hash, so it fails closed."""
     db = FakeDB(draft=SCREEN, live=1, versions={1: None})
-    with pytest.raises(store.DraftChanged) as exc:
+    with pytest.raises(store.DraftFilesUnnamed) as exc:
         _publish(db, studio_held=held)
     assert str(exc.value) == store.DRAFT_FILES_UNNAMED_TEXT
     assert db.log == ["lock", "draft"] and db.writes == [] and gate["held"] == []
     with pytest.raises(HTTPException) as answer, routes._store_errors():
         raise exc.value
     assert answer.value.status_code == 409
-    assert answer.value.detail == {"code": "draft_changed",
+    # G16a, task 4887: the reason tells this 409 from a race.
+    assert answer.value.detail == {"code": "draft_changed", "reason": "files_unnamed",
                                    "message": store.DRAFT_FILES_UNNAMED_TEXT}
     # The control: the same draft with its hash publishes the files.
     ok = FakeDB(draft=SCREEN, live=1, versions={1: None})
@@ -389,7 +390,8 @@ def test_a_publish_of_draft_files_that_names_no_hash_is_refused(
 def test_a_draft_changed_and_a_code_refusal_map_to_their_answers() -> None:
     with pytest.raises(HTTPException) as exc, routes._store_errors():
         raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
-    assert exc.value.status_code == 409 and exc.value.detail["code"] == "draft_changed"
+    assert exc.value.status_code == 409 and exc.value.detail == {
+        "code": "draft_changed", "message": store.DRAFT_CHANGED_TEXT}, "a race has no reason"
     with pytest.raises(HTTPException) as refused, routes._store_errors():
         raise store.CodeRefused("code_paused")
     assert refused.value.status_code == 403 and refused.value.detail["code"] == "code_paused"

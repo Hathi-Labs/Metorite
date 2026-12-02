@@ -3622,6 +3622,8 @@ Rung 2: an email draft consult and a meeting brief run on the orchestrator. Rung
 
 **Status:** DESIGN (2026-12-01, task 4675, STL-0, epic 4674). It changes no code. The writer checked each anchor against `origin/main` at `70655bcf5f` (2026-12-01). Rung 0 is STL-1 (task 4679). **D244** records the choices that this section makes under the delegation of the owner. Each slice waits for its own spec audit.
 
+**STL-4 (task 4685): BUILT, dark behind `SEAMLESS_TOOLS_ORGS` (2026-12-01).** The code holds leave orders 4 and 5 and the count of calls in flight. It also holds the return of a pack that left, the swap limit of 2 and the three texts. The scripted chat `stl_swap` passes, and it is not pending now. The vendor probe of §11.5.4 did not run. It gates the flag flip, not the merge.
+
 ### 11.1 The ask, and the delegation
 
 On 2026-12-01 the chat wrote "I can't send mail from this chat right now, so I've drafted it for you. Ask again in a new message and I can hand it to the email assistant to send." The next message sent the mail. The owner wrote:

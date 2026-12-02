@@ -24,6 +24,8 @@ export interface MirrorObject {
   done: boolean;
   /** The skip code of this object, or null. */
   skipped: string | null;
+  /** MIR-2c: true when the object is in the include list, or the list is empty. */
+  included: boolean;
 }
 
 export interface MirrorSkip {
@@ -52,6 +54,12 @@ export interface MirrorState {
   objects: MirrorObject[];
   skipped: MirrorSkip[];
   budget: MirrorBudget;
+  /** The names the admin chose. An empty list means every object (MIR-2c). */
+  include: string[];
+  /** The sorted names of the last run, or null before the first run. */
+  discovered: string[] | null;
+  /** MIR-2d: the label of each discovered name. Empty for an older run. */
+  labels: Record<string, string>;
 }
 
 export interface MirrorRemoved {
@@ -76,6 +84,13 @@ function count(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
 }
 
+function names(value: unknown): string[] {
+  return (Array.isArray(value) ? value : []).slice(0, OBJECTS_MAX).flatMap((v) => {
+    const t = text(v);
+    return t ? [t] : [];
+  });
+}
+
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
@@ -91,7 +106,7 @@ export function parseMirrorState(raw: unknown): MirrorState {
     .filter((o): o is Record<string, unknown> => o !== null)
     .flatMap((o) => {
       const name = text(o.name);
-      return name ? [{ name, count: count(o.count), done: o.done === true, skipped: text(o.skipped) }] : [];
+      return name ? [{ name, count: count(o.count), done: o.done === true, skipped: text(o.skipped), included: o.included !== false }] : [];
     });
   const skipped = (Array.isArray(body.skipped) ? body.skipped : [])
     .slice(0, OBJECTS_MAX)
@@ -116,7 +131,22 @@ export function parseMirrorState(raw: unknown): MirrorState {
     objects,
     skipped,
     budget: { spent: count(budget.spent_24h), allowance: count(budget.allowance), left: count(budget.left) },
+    include: names(body.include),
+    discovered: Array.isArray(body.discovered) ? names(body.discovered) : null,
+    labels: labelsOf(body.labels),
   };
+}
+
+/** A map with no prototype, so a name such as "constructor" finds no inherited value. */
+function labelsOf(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = Object.create(null);
+  const rec = record(raw);
+  if (!rec) return out;
+  for (const [k, v] of Object.entries(rec)) {
+    const t = text(v);
+    if (t) out[k] = t;
+  }
+  return out;
 }
 
 /** The counts of the DELETE answer. */
@@ -302,4 +332,107 @@ export async function deleteFlow(deps: {
   const outcome = await deps.remove();
   await deps.reread();
   return deleteMessage(outcome);
+}
+
+// ── MIR-2c: the objects to include ───────────────────────────────────────
+
+/** The names that start checked: the list, or every object when it is empty. */
+export function initialPicked(state: MirrorState): string[] {
+  const all = state.discovered ?? [];
+  if (!state.include.length) return all;
+  const chosen = new Set(state.include);
+  return all.filter((n) => chosen.has(n));
+}
+
+/** The body of Save. Every box checked sends [], which means every object. */
+export function includeBody(picked: readonly string[], state: MirrorState): { objects: string[] } {
+  const all = state.discovered ?? [];
+  const chosen = new Set(picked);
+  const objects = all.filter((n) => chosen.has(n));
+  return { objects: objects.length === all.length ? [] : objects };
+}
+
+/** True when the boxes differ from the saved list. */
+export function includeChanged(picked: readonly string[], state: MirrorState): boolean {
+  const saved = new Set(initialPicked(state));
+  const now = new Set(picked);
+  return saved.size !== now.size || [...now].some((n) => !saved.has(n));
+}
+
+/** Save is off while nothing changed, while no box is checked, and while a request runs. */
+export function saveLocked(picked: readonly string[], state: MirrorState, busy: boolean): boolean {
+  return busy || state.active || picked.length === 0 || !includeChanged(picked, state);
+}
+
+export type IncludeOutcome =
+  | "saved"
+  | "bad_body"
+  | "unknown_object"
+  | "run_first"
+  | "invalid"
+  | "not_available"
+  | "failed";
+
+/** The outcome of Save, from the status and the body of its answer. */
+export function includeOutcome(status: number, body: unknown): IncludeOutcome {
+  if (status === 200) return "saved";
+  const code = codeOf(body);
+  if (status === 422 && code === "bad_body") return "bad_body";
+  if (status === 422 && code === "unknown_object") return "unknown_object";
+  if (status === 422) return "invalid";
+  if (status === 409 && code === "run_first") return "run_first";
+  if (status === 404 || status === 403) return "not_available";
+  return "failed";
+}
+
+/** Send the list. It never throws: each answer is one outcome. */
+export async function saveInclude(objects: string[]): Promise<IncludeOutcome> {
+  try {
+    const res = await fetch("/api/integrations/api/salesforce/mirror/include", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ objects }),
+    });
+    return includeOutcome(res.status, await res.json().catch(() => null));
+  } catch {
+    return "failed";
+  }
+}
+
+/** One plain sentence for each answer of Save. No raw code, no input echo. */
+export const INCLUDE_MESSAGES: Record<IncludeOutcome, MirrorMessage> = {
+  saved: { tone: "success", text: "The list is saved. The next sync reads only the objects that you chose." },
+  bad_body: { tone: "destructive", text: "The list was not saved. Reload the page and try again." },
+  unknown_object: {
+    tone: "warning",
+    text: "An object in the list is not in the last sync. Reload the list, then choose again.",
+  },
+  run_first: { tone: "warning", text: "The list needs a newer sync. Press Sync, then choose again." },
+  invalid: { tone: "destructive", text: "The list was not saved. Check the objects and try again." },
+  not_available: SYNC_MESSAGES.not_available,
+  failed: { tone: "destructive", text: "The list was not saved. Try again." },
+};
+
+/** The line that shows after a run from before MIR-2b, which stored no object names. */
+export const OLD_RUN_NO_DISCOVERED =
+  "The last sync ran before this list existed. Press Sync to fill the list.";
+/**
+ * True when the last run finished well and still stored no object names. A run
+ * that ends "ok" always discovers, so only a run from before MIR-2b fits. A
+ * first run that runs, stops or fails before discovery keeps NO_DISCOVERED.
+ */
+export function oldRunWithoutList(state: MirrorState): boolean {
+  return state.discovered === null && state.run?.status === "ok";
+}
+/** The line that shows before the first sync, in place of the list. */
+export const NO_DISCOVERED = "The list of objects shows after the first sync. Press Sync to start.";
+
+/** Save: send the list, read the state again, then give the sentence. */
+export async function includeFlow(deps: {
+  save: () => Promise<IncludeOutcome>;
+  reread: () => Promise<void>;
+}): Promise<MirrorMessage> {
+  const outcome = await deps.save();
+  await deps.reread();
+  return INCLUDE_MESSAGES[outcome];
 }

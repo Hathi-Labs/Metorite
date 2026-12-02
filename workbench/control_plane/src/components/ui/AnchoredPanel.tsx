@@ -50,6 +50,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { createPortal } from "react-dom";
 
 import { PREVENT_OUTSIDE_CLICK } from "@/lib/outsideClick";
+import { closeFocus, openFocus, trapTab } from "@/lib/panelFocus";
 
 /**
  * What a panel can hang from: an element, or anything that can say where it
@@ -136,6 +137,17 @@ export interface AnchoredPanelProps {
   layer?: PanelLayer;
   /** What the panel is. See {@link PanelVariant}. */
   variant?: PanelVariant;
+  /**
+   * Hold the keyboard focus in the panel while it is open (task 4909). On
+   * open the focus moves in, Tab wraps inside, and on close the focus goes
+   * back to the trigger. `lib/panelFocus.ts` holds the rules.
+   *
+   * Off by default, on purpose. Most callers move the focus themselves: a
+   * combobox keeps it in its field, a menu runs its own arrow keys. Set it
+   * for a panel of plain buttons that does no focus work of its own, such as
+   * the CRM's Board options.
+   */
+  containFocus?: boolean;
 }
 
 /** Where the panel sits, measured from the anchor's box. Pure, so it is testable. */
@@ -283,9 +295,16 @@ export function AnchoredPanel({
   align = "start",
   layer = "popover",
   variant = "panel",
+  containFocus = false,
 }: AnchoredPanelProps) {
   const [box, setBox] = useState<PanelBox | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
+  // `containFocus` (task 4909): the element that had the focus when the panel
+  // opened, and the panel node that took it. The node is kept apart from
+  // `panel`, because React clears that ref before the close runs.
+  const opener = useRef<HTMLElement | null>(null);
+  const held = useRef<HTMLDivElement | null>(null);
+  const shown = open && box !== null;
   const [fit, setFit] = useState<{ key: string; fit: PanelFit } | null>(null);
   // A fit holds only for the anchor box it was measured against.
   const applied = box && fit && fit.key === fitKey(box) ? fit.fit : null;
@@ -330,12 +349,44 @@ export function AnchoredPanel({
     if (next) setFit({ key: fitKey(box), fit: next });
   }, [box, applied]);
 
+  // `containFocus`, rule 3 (`lib/panelFocus.ts`). Note the opener as the panel
+  // opens, before the panel draws, and give the focus back as it closes.
+  useLayoutEffect(() => {
+    if (!containFocus || !open) return;
+    const active = document.activeElement;
+    opener.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    return () => {
+      const now = document.activeElement;
+      const lost = !now || now === document.body || (held.current?.contains(now) ?? false);
+      const back = closeFocus(opener.current, lost);
+      opener.current = null;
+      held.current = null;
+      back?.focus({ preventScroll: true });
+    };
+  }, [containFocus, open]);
+
+  // `containFocus`, rule 1. The panel draws only once it has a box.
+  useEffect(() => {
+    const node = panel.current;
+    if (!containFocus || !shown || !node) return;
+    held.current = node;
+    openFocus(node, document.activeElement)?.focus({ preventScroll: true });
+  }, [containFocus, shown]);
+
   if (!open || !box) return null;
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    panelProps?.onKeyDown?.(event);
+    // `containFocus`, rule 2: Tab wraps inside the panel.
+    if (!containFocus || event.defaultPrevented) return;
+    if (trapTab(event, event.currentTarget, document.activeElement)) event.preventDefault();
+  };
 
   return createPortal(
     <div
       {...panelProps}
       {...(variant === "panel" ? { [PREVENT_OUTSIDE_CLICK]: "" } : {})}
+      {...(containFocus ? { tabIndex: -1, onKeyDown } : {})}
       ref={panel}
       style={panelStyle(box, align, maxHeight, applied)}
       className={`fixed ${PANEL_LAYERS[layer]} ${PANEL_SURFACES[variant]} ${className}`}

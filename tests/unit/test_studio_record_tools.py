@@ -167,7 +167,9 @@ def test_no_record_tool_takes_an_identity() -> None:
     assert len(st.STUDIO_RECORD_TOOLS) == 6
     for fn in st.STUDIO_RECORD_TOOLS:
         # STU-B2b-2c: studio_app_read picks a DECLARED action of the package by its id.
-        bar = identity - {"action"} if fn is st.studio_app_read else identity
+        # STU-F10b-2b: so does each write tool (decision 1). The door checks it again.
+        declared = fn is st.studio_app_read or fn.__name__ in st.STUDIO_RECORD_WRITES
+        bar = identity - {"action"} if declared else identity
         assert not set(inspect.signature(fn).parameters) & bar, fn.__name__
         assert inspect.iscoroutinefunction(fn)
     # A read takes no body of a write.

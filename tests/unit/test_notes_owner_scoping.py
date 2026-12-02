@@ -458,8 +458,13 @@ def auto_dispatch_rig(monkeypatch):
     ``auto_dispatch_emails`` defaults to True in ``settings.load`` and a member
     with no ``copilot_config`` row gets the defaults, so this is the shipped
     configuration, not a contrived one.
+
+    Task 4778 slice B2: the meeting resolves to one org, and
+    ``NOTES_AUTO_DISPATCH_ORGS`` holds it, so the run acts.
     """
+    from acb_common import get_settings
     from gateway.routes.notes import dispatch as d
+    from gateway.routes.notes import live
     from gateway.routes.notes import settings as notes_settings
 
     _install_db(
@@ -467,21 +472,29 @@ def auto_dispatch_rig(monkeypatch):
         _FakeDb([_meeting("m-alice", ALICE)], actions=[_action("email")]),
     )
 
-    async def _load(_owner):
+    async def _org(_mid, _job):
+        return "org-alice"
+
+    monkeypatch.setattr(live, "job_meeting_org", _org)
+    monkeypatch.setattr(get_settings(), "notes_auto_dispatch_orgs", "*")
+
+    async def _load(_owner, _db=None):
         return SimpleNamespace(
             auto_dispatch_tasks=True, auto_dispatch_emails=True,
             auto_dispatch_docs=True,
         )
 
     monkeypatch.setattr(notes_settings, "load", _load)
+    # Task 4778 B2: auto_dispatch reads through the strict read.
+    monkeypatch.setattr(notes_settings, "load_strict", _load)
 
     sent: list[tuple] = []
 
     async def _send(action, meeting, owner_email, actor, *, background=False,
                     bound=False, done=None):
-        # EM-G11c2 (G1): auto_dispatch passes background=True. Task 4778:
-        # `_dispatch` passes its `bound` on, and auto_dispatch keeps False.
-        assert bound is False
+        # EM-G11c2 (G1): auto_dispatch passes background=True. Task 4778
+        # slice B2: auto_dispatch binds the tenant and passes `bound=True`.
+        assert bound is True
         sent.append((owner_email, actor))
         return "sent:msg-1"
 

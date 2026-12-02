@@ -101,6 +101,7 @@ from customer_console import (
     provider_balance,
     provider_keys,
     provider_registry,
+    schema_budget,
     store,
     try_media,
     vertex_identity,
@@ -205,6 +206,11 @@ from customer_console.voice_language import (
 from customer_console.wav import wav_seconds
 
 _log = logging.getLogger("platform.router")
+
+# 🔴 Task 4367. Every litellm expansion of a `$ref` runs with a byte budget and
+# is measured, so no schema past the cap leaves this process. This is the
+# guarantee. The count in `_refuse_a_schema_past_the_budget` is the early 400.
+schema_budget.install_litellm_bound()
 
 
 # ── The feed's clock (owner directive, 2026-08-30) ──────────────────────────
@@ -2876,6 +2882,13 @@ def catalog_models(staff: Operator) -> dict[str, Any]:
                 )
             )
         ]
+        # AROH-4c (task 4812): a vendor that signs with the machine's identity
+        # holds no key row, and it can serve. Empty while the setting is off,
+        # and then nothing below runs, so the read is the same as before.
+        signed = vertex_identity.machine_identity_vendors()
+        if signed:
+            feed_available = _with_signed_offers(conn, feed_available, signed, _FEED_COLS,
+                                                 _PROFILED, _feed_wire)
 
     cap_pairs = [(c["model"], c["task"]) for c in caps]
     bind_pairs = [(b["model"], b["task"]) for b in bindings]
@@ -2935,7 +2948,67 @@ def catalog_models(staff: Operator) -> dict[str, Any]:
             "rows": feed_rows,
             "available": feed_available,
         },
+        # AROH-4c: the key is absent while the setting is off, so Metorite
+        # reads the same bytes as before.
+        **({"machine_identity_vendors": sorted(signed)} if signed else {}),
     }
+
+
+def _with_signed_offers(
+    conn: Any,
+    available: list[dict[str, Any]],
+    signed: frozenset[str],
+    cols: str,
+    profiled: str,
+    wire: Callable[[Any], dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The offer list, with the models that the machine's identity serves.
+
+    AROH-4c (task 4812). A vendor in *signed* holds no key row, so the offer
+    query above skips it. Its feed rows are read here, and only a row that
+    ``vertex_identity.serves`` passes is offered: chat on ``vertex_ai/gemini-*``.
+    A partner model or a speech model on Vertex is not offered, because the
+    Router refuses it. A row of the same vendor that a stale platform key let
+    in is held to the same rule.
+
+    ⚠️ **litellm files the GA models under a second provider** (review P2-b).
+    ``gemini-2.5-flash`` is a ``vertex_ai-language-models`` row. So both
+    providers are read, each row gets its Router id from
+    ``vertex_identity.feed_router_model``, and one row stays for each id. A
+    ``vertex_ai`` row wins over its twin, because its id is already the
+    Router's.
+    """
+    sources = list(vertex_identity.FEED_PROVIDERS)
+    declared = {r[0] for r in conn.execute(text("SELECT model FROM model_capability"))}
+    with_profile = {r[0] for r in conn.execute(text("SELECT model FROM model_profile"))}
+    offers: dict[str, dict[str, Any]] = {}
+    for r in conn.execute(
+        text(
+            f"SELECT {cols}{profiled} FROM vendor_price_feed "
+            "WHERE provider = ANY(:sources) "
+            "ORDER BY provider, mode, model LIMIT 2000"
+        ),
+        {"sources": sources},
+    ):
+        row = wire(r)
+        model = vertex_identity.feed_router_model(row["model"])
+        if model is None or model in declared:
+            continue
+        if not vertex_identity.serves(model, row["invocation"] or ""):
+            continue
+        native = row["model"] == model
+        if model in offers and not native:
+            continue
+        offers[model] = {
+            **row,
+            "model": model,
+            "provider": "vertex_ai",
+            "profiled": model in with_profile,
+        }
+    served = [offers[m] for m in sorted(offers)]
+    # The other rows keep the order of the database. The served rows go last,
+    # and the console groups the list by vendor.
+    return [r for r in available if r["provider"] not in signed] + served
 
 
 @app.post("/catalog/feed/sync")
@@ -5325,7 +5398,11 @@ def list_provider_credentials(staff: Operator, include_revoked: bool = False) ->
     """
     with get_engine().begin() as conn:
         rows = store.provider_credential_list(conn, include_revoked=include_revoked)
+    # AROH-4c (review P1): a vendor that signs with the machine's identity is
+    # armed with no row. The key is absent while the setting is off.
+    signed = vertex_identity.machine_identity_vendors()
     return {
+        **({"machine_identity_vendors": sorted(signed)} if signed else {}),
         "credentials": [
             {
                 "id": str(r["id"]),
@@ -10383,6 +10460,37 @@ def _dsml_policy(req: CompletionRequest) -> DsmlPolicy:
     )
 
 
+def _refuse_a_schema_past_the_budget(
+    req: CompletionRequest, org_id: Any, request_id: str
+) -> None:
+    """Raise 400 when the schemas of *req* pass the budget (task 4367).
+
+    litellm copies each `$ref` of a tool schema with no size limit on the
+    Gemini, Vertex and Bedrock paths, so a 3 KB request can fill the memory of
+    the serving loop that every tenant shares. `schema_budget` holds the count
+    and the cap.
+
+    🔴 **The ONE count, after the gates and before any provider work.** An
+    org that a gate refuses costs no count. The route is a `def`, so the count
+    runs on a worker thread of the pool and never on the event loop. No other
+    place counts: `vertex_identity.signed_call` runs on the loop for a stream.
+    The fence is `test_router_schema_budget.py::TestTheCountRunsOnce`.
+
+    The 400 quotes nothing from the request. It writes no usage row. It gives
+    the call's credit hold back, as the 503 below does.
+    """
+    try:
+        rule = schema_budget.budget_rule(req.tools, req.response_format)
+    except BaseException:
+        # A count that crashes must not keep the hold until the sweeper runs.
+        _release_call_hold(org_id, request_id)
+        raise
+    if rule is not None:
+        _release_call_hold(org_id, request_id)
+        _log.warning("router.schema_budget", extra={"sb_org": str(org_id)})
+        raise HTTPException(status_code=400, detail=rule)
+
+
 @app.post("/v1/chat/completions")
 def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
     """Proxy one completion, gate it, and charge it.
@@ -10483,6 +10591,10 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
             task=req.task,
             client_ref=req.client_ref,
         )
+
+    # 🔴 **Task 4367. The schema budget, after the gates and before any
+    # provider work.** The helper says why, and gives the hold back.
+    _refuse_a_schema_past_the_budget(req, org_id, request_id)
 
     # ⚠️ **A step we hold no key for is not a step.** It cannot be tried at all,
     # so it is dropped here rather than attempted and counted as a failure —

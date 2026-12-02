@@ -84,6 +84,15 @@ regexes = [
     # still reads the old commit, and history is not rewritten. The entry
     # matches this exact value and no other: never widen it.
     '''test_hidden_parent_flag_r8\.py''',
+    # CRM-U17b-1 (task 1318): the fake JWT-shaped sample of the test of
+    # `failureWords` (workbench/control_plane/src/lib/failureWords.test.ts,
+    # commit ae89e3e58). The payload decodes to {"sub":"1234567890"} and the
+    # signature is the text "signaturesig": a sample that the helper must
+    # refuse, never a token. A later commit builds the value at run time, but a
+    # PR scan still reads the old commit, and history is not rewritten (no
+    # force-push). The entry matches this exact value and no other: never
+    # widen it.
+    '''eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.c2lnbmF0dXJlc2ln''',
     # CIV-4e-1 (task 4495): a fake value in the ids of parametrized tests of
     # tests/unit/test_agent_registry_read_tools.py (V, and the PEM fixture that
     # holds V). `.test_durations` lists every test id and its time, and nothing
