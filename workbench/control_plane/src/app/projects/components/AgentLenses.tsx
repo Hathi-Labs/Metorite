@@ -24,10 +24,15 @@
  * for each member. A click on a node selects it and never changes the scope.
  * The strip gains the scale of the map. Active keeps the summary view.
  *
- * AMR-20 (task 4374): the whole map draws no machine level by default. The
- * host chip on each card names its machine, and a click on it opens the
- * machine card in the dock. The switch "Group by machine" puts the machine
- * level back, and "N machines" of the scale group turns it on.
+ * AMR-20 (task 4374): the host chip on each card names its machine, and a
+ * click on it opens the machine card in the dock.
+ *
+ * AMR-20d (task 4597, owner, 2026-11-30): the whole map shows the machine
+ * level by default again: person, machine, orchestrator, agent and sub-agent.
+ * The switch "Group by machine" is ON unless the account keeps OFF
+ * (`readByMachine` in `lib/agentMapLayout.ts`). The canvas, the List and the
+ * phone outline read the one choice. "N machines" of the scale group opens the
+ * map to the machine level, and turns the switch on when it is off.
  *
  * AMR-21 (task 4379): under All, the desktop has a switch "Map | List" beside
  * Active and All. List draws the whole map as the foldable outline
@@ -59,7 +64,15 @@ import { Switch } from "@/components/ui/Switch";
 import { agentMapApi, questionsApi } from "../lib/api";
 import { type StationKey, type StationPick, batonBoard, heldBy, keptStation, personStop } from "../lib/agentBaton";
 import { QUESTIONS_COPY } from "../lib/agentQuestions";
-import { DEFAULT_LAYOUT, type MapLayout, readLayout, writeLayout } from "../lib/agentMapLayout";
+import {
+  DEFAULT_BY_MACHINE,
+  DEFAULT_LAYOUT,
+  type MapLayout,
+  readByMachine,
+  readLayout,
+  writeByMachine,
+  writeLayout,
+} from "../lib/agentMapLayout";
 import {
   FOLDS_KEPT_MAX,
   type MapPrefs,
@@ -136,7 +149,7 @@ import {
   stepStop,
 } from "../lib/agentScale";
 import { type ReadSession, useSessionReads, wantedSessions } from "../lib/agentSessionReads";
-import { AgentDetails, type LensSelection, machineSelection, selectedSessionId, selectionNodeId, selectionNodeIds, selectionTitle } from "./AgentDetails";
+import { AgentDetails, type LensSelection, machineNodeSelection, machineSelection, selectedSessionId, selectionNodeId, selectionNodeIds, selectionTitle } from "./AgentDetails";
 import { AgentGraphLens, EVERYONE, type GraphFocus, type NodeActions } from "./AgentGraphLens";
 import { NO_MATCH_COPY } from "./AgentSquares";
 import { AgentsOutline, type ListScrolled, type ScrollMemory } from "./AgentsOutline";
@@ -331,6 +344,8 @@ export interface AgentLensesProps {
   onModeChange?: (mode: MapMode) => void;
   /** AMR-21: a test fixes Map or List. Absent, the kept choice of the account applies. */
   initialLayout?: MapLayout;
+  /** AMR-20d: a test fixes "Group by machine". Absent, the kept choice of the account applies, else ON. */
+  initialByMachine?: boolean;
   /** MCAP-3: a test gives the machine read. Without it the view reads `/api/agent-machines`. */
   machinesRead?: MachinesRead;
 }
@@ -352,6 +367,7 @@ export function AgentLenses({
   readSession,
   onModeChange,
   initialLayout,
+  initialByMachine,
   machinesRead,
 }: AgentLensesProps) {
   const nowMs = useNowMs(nowGiven);
@@ -390,11 +406,6 @@ export function AgentLenses({
   const [workingOnly, setWorkingOnly] = useState(false);
   /** AMR-8: a topology count of the scale group narrows the map to the teams of that topology. */
   const [topologyOnly, setTopologyOnly] = useState<Topology | null>(null);
-  /**
-   * AMR-20: "Group by machine" on the whole map, off by default. The view keeps
-   * no choice of it: the switch of the old map (SW-106) kept none either.
-   */
-  const [byMachine, setByMachine] = useState(false);
   /** MCAP-3: the Machines panel, and the machine that its row picked. A 404 of the read hides every part of it. */
   const map = read.kind === "ready" ? read.map : null;
   /** LIMIT-1c: a session with the `paused_limit` key says that the limit flag is on. */
@@ -422,6 +433,24 @@ export function AgentLenses({
     (next: MapLayout) => {
       setLayout(next);
       writeLayout(accountScope, next);
+    },
+    [accountScope],
+  );
+  /**
+   * AMR-20d (owner, 2026-11-30): "Group by machine" on the whole map, ON by
+   * default. It is kept for each account as Map or List is, so a kept OFF wins.
+   * The canvas, the List and the phone outline read this one choice.
+   */
+  const [byMachine, setByMachine] = useState<boolean>(initialByMachine ?? DEFAULT_BY_MACHINE);
+  const [byMachineRead, setByMachineRead] = useState<string | null>(null);
+  if (initialByMachine === undefined && accountScope && byMachineRead !== accountScope) {
+    setByMachineRead(accountScope);
+    setByMachine(readByMachine(accountScope));
+  }
+  const pickByMachine = useCallback(
+    (next: boolean) => {
+      setByMachine(next);
+      writeByMachine(accountScope, next);
     },
     [accountScope],
   );
@@ -710,8 +739,8 @@ export function AgentLenses({
     else if (node.kind === "person") setSelection({ kind: "person", person: node.person });
     else if (node.kind === "session" || node.kind === "orch") setSelection({ kind: "session", id: node.session.id });
     else if (node.kind === "context") setSelection({ kind: "context", id: node.context.id });
-    // AMR-7: a machine node (Group by machine) opens the details of its person.
-    else if (node.kind === "machine") setSelection({ kind: "person", person: node.person });
+    // AMR-20d: a machine node opens the machine card of its person in the dock. Its chevron folds.
+    else if (node.kind === "machine") setSelection(machineNodeSelection(node.person, node.sessions));
   }, []);
   /**
    * AMR-21: a chevron of the List. It is the fold of the canvas: a fold that
@@ -728,12 +757,12 @@ export function AgentLenses({
   );
   /**
    * AMR-21: on the desktop List, a person row and a machine row open the dock,
-   * as their nodes do on the canvas (§3.12.13 rule 4). A machine row opens the
-   * details of its person. The chevron still folds.
+   * as their nodes do on the canvas (§3.12.13 rule 4). AMR-20d: a machine row
+   * opens the machine card of its person. The chevron still folds.
    */
   const onOutlineRow = useCallback((row: OutlineRow) => {
     if (row.kind === "person") setSelection({ kind: "person", person: row.person });
-    else if (row.kind === "machine" && row.sessions[0]) setSelection({ kind: "person", person: row.sessions[0].person });
+    else if (row.kind === "machine" && row.sessions[0]) setSelection(machineNodeSelection(row.sessions[0].person, row.sessions));
   }, []);
   /** AMR-20: the host chip of a card opens the card of its machine in the dock. */
   const onMachine = useCallback((s: LensSession) => setSelection(machineSelection(s)), []);
@@ -804,8 +833,9 @@ export function AgentLenses({
   );
   /**
    * AMR-7: a number of the scale group opens the map to its level, or narrows it
-   * to the working agents. AMR-20: "N machines" turns "Group by machine" on
-   * first, so the machine level that it opens to draws.
+   * to the working agents. AMR-20d: "N machines" opens the map to the machine
+   * level, which shows by default. When the member turned the switch off, the
+   * click turns it on again and keeps that choice, as the switch does.
    */
   const onScale = useCallback(
     (filter: ScaleFilter) => {
@@ -813,11 +843,11 @@ export function AgentLenses({
       else if (filter.kind === "topology") setTopologyOnly((old) => (old === filter.topology ? null : filter.topology));
       else if (model && treeOn) {
         const next = openToLevel(model, { ...shapeOptions, byMachine }, filter.level);
-        setByMachine(next.byMachine);
+        if (next.byMachine !== byMachine) pickByMachine(next.byMachine);
         foldTo(next.folds, next.tree);
       }
     },
-    [foldTo, model, treeOn, shapeOptions, byMachine],
+    [foldTo, model, treeOn, shapeOptions, byMachine, pickByMachine],
   );
   const scale = useMemo(
     () =>
@@ -931,6 +961,7 @@ export function AgentLenses({
         projectId={projectId}
         onReleased={onRefresh}
         mapSessions={shape?.sessions}
+        tree={shape}
       />
     ) : null;
   const sheet = (
@@ -1063,7 +1094,7 @@ export function AgentLenses({
             onOpenSession={openSession}
             nameOf={nameOf}
             byMachine={byMachine}
-            onByMachine={setByMachine}
+            onByMachine={pickByMachine}
           />
           {truncated}
           {sheet}
@@ -1175,9 +1206,9 @@ export function AgentLenses({
               </div>
             ) : null}
             {whole ? (
-              // AMR-20: the machine level of SW-106, off by default.
+              // AMR-20d: the machine level of SW-106, on by default and kept for each account.
               <label className="flex items-center gap-1.5 text-xs text-muted-foreground" title={GROUP_BY_MACHINE_LABEL} data-agent-group-machine="">
-                <Switch checked={byMachine} onChange={setByMachine} label={GROUP_BY_MACHINE_LABEL} />
+                <Switch checked={byMachine} onChange={pickByMachine} label={GROUP_BY_MACHINE_LABEL} />
                 <span className={MODE_WORD}>{GROUP_BY_MACHINE_LABEL}</span>
               </label>
             ) : null}
