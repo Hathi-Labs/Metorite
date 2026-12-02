@@ -84,6 +84,9 @@ export default function CrmViewBar({
   const root = useRef<HTMLDivElement | null>(null);
   useDismiss(optionsOpen, () => setOptionsOpen(false), root);
   const [choosingCard, setChoosingCard] = useState(false);
+  // The Card fields dialog opens from inside the panel, and the panel closes. The
+  // dialog gives focus back to this button, which stays on the page.
+  const optionsButton = useRef<HTMLElement | null>(null);
 
   const trailing = (
     <div ref={root} className="flex items-center gap-1">
@@ -112,6 +115,7 @@ export default function CrmViewBar({
             aria-label="Board options"
             onClick={(e) => {
               setAnchor(e.currentTarget);
+              optionsButton.current = e.currentTarget;
               setOptionsOpen((open) => !open);
             }}
           >
@@ -226,7 +230,12 @@ export default function CrmViewBar({
         />
       ) : null}
       {choosingCard && shape ? (
-        <CardFieldsDialog control={shape} defs={cardDefs} onClose={() => setChoosingCard(false)} />
+        <CardFieldsDialog
+          control={shape}
+          defs={cardDefs}
+          returnFocusTo={optionsButton}
+          onClose={() => setChoosingCard(false)}
+        />
       ) : null}
     </div>
   );

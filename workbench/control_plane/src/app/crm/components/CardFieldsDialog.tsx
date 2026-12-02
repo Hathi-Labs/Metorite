@@ -5,7 +5,7 @@
  * `lib/boardShape.ts`. Each box saves at once, as the Columns dialog does.
  */
 
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type RefObject } from "react";
 
 import Button from "@/components/ui/Button";
 import Checkbox from "@/components/ui/Checkbox";
@@ -33,15 +33,19 @@ export default function CardFieldsDialog({
   control,
   defs,
   onClose,
+  returnFocusTo,
 }: {
   control: BoardShapeControl;
   defs: FieldDef[] | null;
   onClose: () => void;
+  /** The control that gets focus on close, when the opener is gone. */
+  returnFocusTo?: RefObject<HTMLElement | null>;
 }) {
   return (
     <Modal
       open
       onClose={onClose}
+      finalFocus={returnFocusTo}
       title="Card fields"
       description="Each card shows its name. An overdue activity and a missing lost reason always show. This browser keeps your choice."
       size="sm"
@@ -62,7 +66,7 @@ export function CardFieldList({
 }) {
   const { entity, shape, change } = control;
   const [query, setQuery] = useState("");
-  const shown = shownCardFields(entity, shape.cardFields);
+  const shown = shownCardFields(entity, shape.cardFields, defs);
   const custom = pickable(defs);
   const full = chosenCustomCount(shape.cardFields, defs) >= MAX_CARD_CUSTOM;
 

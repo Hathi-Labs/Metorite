@@ -26,7 +26,7 @@ vi.mock("@/components/board/BoardColumn", async (original) => {
 
 import KanbanBoard, { CLOSED_LANE_TITLE } from "./KanbanBoard";
 import { CardFieldList } from "./CardFieldsDialog";
-import type { BoardLane } from "../lib/board";
+import { planMove, type BoardLane } from "../lib/board";
 import {
   BOARD_SHAPE_PREFIX,
   CARD_FIELDS,
@@ -214,6 +214,19 @@ describe("CRM-X8b the fields of a card", () => {
     );
   });
 
+  it("never shows more than the limit of live custom fields, when a retired one returns", () => {
+    const defs = Array.from({ length: 6 }, (_, i) => def(`f${i}`, `F${i}`));
+    const keys = defs.map((d) => customCardKey(d.key));
+    const stored = ["company", ...keys.slice(0, MAX_CARD_CUSTOM + 1)];
+    const shown = [...shownCardFields("deals", stored, defs)];
+    expect(shown.filter((k) => k.startsWith("custom:"))).toEqual(keys.slice(0, MAX_CARD_CUSTOM));
+    // A retired field takes no place, so the fifth key stays when one is retired.
+    const retired = defs.map((d) => (d.key === "f0" ? { ...d, retired: true } : d));
+    expect(
+      [...shownCardFields("deals", stored, retired)].filter((k) => k.startsWith("custom:")),
+    ).toHaveLength(MAX_CARD_CUSTOM + 1);
+  });
+
   it("writes a line only for a chosen field that has a value", () => {
     const row = {
       expected_close_date: null,
@@ -334,7 +347,10 @@ describe("CRM-X8b the won and lost lane", () => {
       lane("l", "L", "lost", 0),
       { ...lane("old", "Old", "lost", 0), status: { id: "old", type: "lost", hidden: true } },
     ] as BoardLane[];
-    expect(shownLanes(lanes, false, true).map((l) => l.status.id)).toEqual(["w", "l"]);
+    // No deal anywhere: the merge adds nothing, so the board keeps its hint.
+    expect(shownLanes(lanes, false, true)).toEqual([]);
+    const withDeal = [{ ...lanes[0], count: 1 }, ...lanes.slice(1)] as BoardLane[];
+    expect(shownLanes(withDeal, false, true).map((l) => l.status.id)).toEqual(["q", "w", "l"]);
     expect(shownLanes(lanes, false, false)).toEqual([]);
     expect(shownLanes(lanes, true, false).map((l) => l.status.id)).toEqual(["q", "w", "l"]);
   });
@@ -383,6 +399,39 @@ describe("CRM-X8b the won and lost lane", () => {
       expect(markup).not.toContain("data-closed-stage");
       expect(markup).toContain('aria-label="Closed Won"');
     }
+  });
+});
+
+describe("CRM-X8b a drop on a lane or a closed stage", () => {
+  const read = async (path: string) =>
+    (await import("node:fs")).readFileSync(new URL(path, import.meta.url), "utf-8");
+
+  it("plans no move for a drop into the lane the card came from", () => {
+    expect(planMove({ id: "d1", status_id: "q" }, "q")).toBeNull();
+    expect(planMove({ id: "d1", status_id: "q" }, "w")).toEqual({
+      dealId: "d1",
+      fromStatusId: "q",
+      toStatusId: "w",
+    });
+  });
+
+  it("gives each closed stage row the drop handlers, and sends the move through planMove", async () => {
+    const board = await read("./KanbanBoard.tsx");
+    // The row of the closed lane is a drop target, as a lane is.
+    expect(board).toMatch(/data-closed-stage=\{status\.id\}[^]*?\{\.\.\.dropProps\(status\)\}/);
+    // A read-only board moves nothing, and a same-lane drop is not a move.
+    expect(board).toContain("if (!dragging || readOnly) return;");
+    expect(board).toContain("const move = planMove(dragging, status.id);");
+    expect(board).toContain("if (move) onMove(move, status);");
+    expect(board).toMatch(/import \{[^}]*\bplanMove\b[^}]*\} from "\.\.\/lib\/board"/);
+  });
+
+  it("gives the Card fields dialog a way back to the Board options button", async () => {
+    const bar = await read("./CrmViewBar.tsx");
+    expect(bar).toContain("optionsButton.current = e.currentTarget;");
+    expect(bar).toContain("returnFocusTo={optionsButton}");
+    const dialog = await read("./CardFieldsDialog.tsx");
+    expect(dialog).toContain("finalFocus={returnFocusTo}");
   });
 });
 

@@ -155,10 +155,21 @@ export function customCardKey(key: string): string {
 /** The keys on a card: the member's list, or the standard fields. */
 export function shownCardFields(
   entity: BoardEntity,
-  stored: readonly string[] | null
+  stored: readonly string[] | null,
+  defs: FieldDef[] | null | undefined = null
 ): ReadonlySet<string> {
+  const keys = stored ?? CARD_FIELDS[entity].filter((f) => f.standard).map((f) => f.key);
+  if (!defs) return new Set(keys);
+  // A retired field that comes back must not lift the card above the limit.
+  // The first live custom fields of the list stay, in the order of the list.
+  const live = new Set(pickable(defs).map((d) => customCardKey(d.key)));
+  let liveCount = 0;
   return new Set(
-    stored ?? CARD_FIELDS[entity].filter((f) => f.standard).map((f) => f.key)
+    keys.filter((k) => {
+      if (!live.has(k)) return true;
+      liveCount += 1;
+      return liveCount <= MAX_CARD_CUSTOM;
+    })
   );
 }
 
@@ -181,7 +192,7 @@ export function toggleCardField(
   key: string,
   defs: FieldDef[] | null | undefined = null
 ): string[] {
-  const now = [...shownCardFields(entity, stored)];
+  const now = [...shownCardFields(entity, stored, defs)];
   const adds = !now.includes(key);
   if (adds && key.startsWith(CUSTOM_PREFIX) && chosenCustomCount(now, defs) >= MAX_CARD_CUSTOM) {
     return now;
@@ -268,6 +279,10 @@ export function shownLanes<T extends ShapeLane>(
   keepClosed: boolean
 ): T[] {
   const visible = new Set(visibleLanes(lanes, showEmpty));
+  // With nothing else to show, the closed stages would be the whole board and
+  // would hide the "N empty stages are hidden" hint. No deal can move then, so
+  // the board stays as it is without the merge.
+  if (visible.size === 0) return [];
   return lanes.filter(
     (lane) =>
       visible.has(lane) ||

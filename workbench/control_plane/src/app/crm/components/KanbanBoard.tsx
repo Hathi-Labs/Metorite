@@ -134,7 +134,7 @@ export default function KanbanBoard({
   const [dragging, setDragging] = useState<Card | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const isDeals = entity === "deals";
-  const fields = shownCardFields(entity, shape?.shape.cardFields ?? null);
+  const fields = shownCardFields(entity, shape?.shape.cardFields ?? null, fieldDefs);
   const folded = new Set(shape?.shape.folded ?? []);
   const openClosed = new Set(shape?.shape.openClosed ?? []);
   // A fold moves its button to another place in the page, so the focus goes

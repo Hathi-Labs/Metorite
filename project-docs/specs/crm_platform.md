@@ -13272,6 +13272,7 @@ a hidden stage, and "Show more" on both boards.
   deal can add the closing date and the next step note. A lead can add the email
   and the phone. A card can add 4 custom fields at most. The name always shows.
   An overdue activity and "needs reason" always show.
+  After review: the dialog returns focus to "Board options", a returned retired field cannot lift a card above 4, and the merged lane hides nothing on an empty board.
 - **A folded lane.** Each lane head has a fold button, on both boards. A folded
   lane shows its name and its deal count, and no money. It still takes a drop.
 - **Won and lost in one lane.** A choice in "Board options", off by default, on
