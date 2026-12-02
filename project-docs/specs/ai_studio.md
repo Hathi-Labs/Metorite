@@ -1177,10 +1177,11 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **REL-R1** | 🔨 BUILT, dark (2026-11-15, task 3381) | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R1.md) |
 | **REL-R2** | 🔨 BUILT (2026-12-01, task 3383) | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R2.md) |
 | **REL-R3** | 🔨 BUILT (2026-12-01, task 3384) | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R3.md) |
-| **REL-R4** | split into REL-R4a, REL-R4b and REL-R4c | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R4.md) |
+| **REL-R4** | split into REL-R4a, REL-R4b, REL-R4b-2 and REL-R4c | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R4.md) |
 | **REL-R4a** | 🔨 BUILT, dark (2026-12-01, task 3385) | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R4a.md) |
-| **REL-R4b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R4b.md) |
-| **REL-R4c** | R4c-1 (task 4777) and R4c-2 (task 4874) 🔨 BUILT, dark (2026-12-02). R4c-3 (task 4875) open | HIGH, R4c-3 STD | AGENT-SAFE | [row](ai_studio_rows/REL-R4c.md) |
+| **REL-R4b** | 🔨 BUILT, dark (2026-12-02, task 4776) | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R4b.md) |
+| **REL-R4b-2** | 🔨 BUILT (2026-12-02, task 4871) | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R4b-2.md) |
+| **REL-R4c** | R4c-1, R4c-2 (tasks 4777, 4874) merged, built dark. R4c-3 (task 4875) built | HIGH, R4c-3 STD | AGENT-SAFE | [row](ai_studio_rows/REL-R4c.md) |
 
 ### Group D — Blocks and the renderer
 
@@ -1618,6 +1619,24 @@ Each path was read on `82157e5fd`. A3 and C1 added their paths after that commit
 - `apps/services/gateway/gateway/routes/studio/flags.py` (`core_names_allowed`) and `packages/acb_common/acb_common/flag_registry.py` (`studio_core_names_orgs`)
 - `apps/services/gateway/gateway/retrieval/sources.py` — `REGISTRY["crm"].open_refs`, the one CRM read. REL-R4a does not edit it
 - `tests/unit/test_studio_core_names.py` and `tests/unit/test_studio_core_names_r8.py` — the fences
+
+**REL-R4b and REL-R4b-2, the CRM name and the CRM picker of a core relation (read on `511ffca14`)**
+
+- `workbench/control_plane/src/lib/studio/coreTargets.ts` — the closed lists of the core targets, and `crmTargetOf`. It has no import. `src/lib/studio/draftProblems.ts` re-exports the lists
+- `workbench/control_plane/src/lib/studio/blocks.ts` — `relationText`, the one rule of the words of a relation
+- `workbench/control_plane/src/lib/studio/corePick.ts` — the CRM search of a core relation, through `api.listRecords` of `src/app/crm/lib/api.ts`
+- `workbench/control_plane/src/lib/studio/relationPick.ts` — `pickTarget` and `pickerOf`, the one choice of a picker
+- `workbench/control_plane/src/components/ui/SearchPicker.tsx` — the one search picker of a record, and `src/components/studio/StudioForm.tsx` (`PickedControl`)
+- `workbench/control_plane/src/components/studio/relationNames.test.ts`, `relationPick.test.ts` and `src/lib/studio/corePick.test.ts` — the fences
+
+**REL-R4c-3, the picker of a task, a person and a project (read on `e17832aad`)**
+
+- `workbench/control_plane/src/lib/studio/coreTargets.ts` — `CORE_BARE_TARGETS` and `coreKindOf`, the twin of `studio_fields.core_kind_of`
+- `workbench/control_plane/src/lib/studio/relatedPick.ts` — the search of a task (`projectsApi.search`), a person (`peopleApi.directory`) and a project (`projectsApi.tree`). R4c-3 added it
+- `workbench/control_plane/src/lib/studio/realDoor.ts` — `getPackage` gives `objectNames`, the names of all the objects of the manifest
+- `workbench/control_plane/src/lib/studio/relationPick.ts` (`pickTarget` with `declared`) and `src/components/studio/StudioForm.tsx` (`PickedControl`)
+- `workbench/control_plane/src/app/studio/package-preview/page.tsx`, `AppFrame.tsx`, `src/components/studio/StudioRecord.tsx` and `StudioNewButton.tsx` — the surfaces that pass `declared`
+- `workbench/control_plane/src/lib/studio/relatedPick.test.ts`, `src/components/studio/relationPick.test.ts`, and the `core_kind_cases` of `tests/fixtures/studio_relation_target_cases.json` — the fences
 
 **REL-R4c-1, the names of a task and a person (read on `82c8ddeae`)**
 

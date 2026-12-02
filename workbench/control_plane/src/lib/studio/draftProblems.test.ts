@@ -10,6 +10,8 @@
  * Mutation 9 (REL-R4a): take each dotted target again. Six cases of the shared table turn red.
  * Mutation 10 (REL-R4a): drop the held target. Two cases of the shared table turn red.
  * Mutation 11 (REL-R4a): add a target to `CORE_RELATION_TARGETS`. "holds the lists of the shared table" turns red.
+ * Mutation 12 (REL-R4c-3): `coreKindOf` takes a declared `task` as the core target. Three cases of the
+ * `core_kind_of` table turn red.
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -18,12 +20,15 @@ import {
   CHAT_CAP, CORE_RELATION_TARGETS, CORE_TARGET_ALIASES, OTHER_APP_TARGET_RE, SYSTEM_OBJECT_TARGETS,
   checkDraft, countProblems, problemsLine,
 } from "./draftProblems";
+import { CORE_BARE_TARGETS, coreKindOf } from "./coreTargets";
 
 interface TargetCase { name: string; to: string; objects: string[]; held?: string; held_key?: string; ok: boolean }
 /** The shared table of the target rule (REL-R4a). `test_studio_core_names.py` reads it too. */
+interface KindCase { name: string; to: unknown; objects: string[] | null; kind: string | null }
 const TARGETS: {
-  targets: { core: string[]; aliases: Record<string, string>; system: string[] };
+  targets: { core: string[]; aliases: Record<string, string>; system: string[]; bare: string[] };
   cases: TargetCase[];
+  core_kind_cases: KindCase[];
 } = JSON.parse(readFileSync(new URL("../../../../../tests/fixtures/studio_relation_target_cases.json", import.meta.url), "utf8"));
 
 const ok = {
@@ -204,6 +209,7 @@ describe("the target rule of a relation (REL-R4a, the shared table)", () => {
     expect([...CORE_RELATION_TARGETS]).toEqual(TARGETS.targets.core);
     expect({ ...CORE_TARGET_ALIASES }).toEqual(TARGETS.targets.aliases);
     expect([...SYSTEM_OBJECT_TARGETS]).toEqual(TARGETS.targets.system);
+    expect([...CORE_BARE_TARGETS]).toEqual(TARGETS.targets.bare);
   });
 
   it.each(TARGETS.cases)("gives the answer of the server: $name", (c) => {
@@ -240,5 +246,17 @@ describe("the target rule of a relation (REL-R4a, the shared table)", () => {
     const name = pattern(read("studio_fields.py"), "NAME_PATTERN");
     expect(read("studio_fields.py")).toContain('RELATION_TO_PATTERN = rf"{APP_ID_PATTERN}\\.{NAME_PATTERN}"');
     expect(OTHER_APP_TARGET_RE.source).toBe(`^${app}\\.${name}$`);
+  });
+});
+
+describe("the core kind of a relation target (REL-R4c-3, the shared table)", () => {
+  it("holds a table with each core target and the null answer", () => {
+    expect(TARGETS.core_kind_cases.length).toBeGreaterThanOrEqual(20);
+    const kinds = new Set(TARGETS.core_kind_cases.map((c) => c.kind));
+    for (const k of [...CORE_RELATION_TARGETS, null]) expect(kinds.has(k), String(k)).toBe(true);
+  });
+
+  it.each(TARGETS.core_kind_cases)("gives the answer of core_kind_of: $name", (c) => {
+    expect(coreKindOf(c.to, c.objects)).toBe(c.kind);
   });
 });
