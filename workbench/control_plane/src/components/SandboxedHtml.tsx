@@ -77,6 +77,11 @@ interface SandboxedHtmlProps {
    *  `--cc-*` tokens without the artifact styles, no chrome, and the height of
    *  its content. The sandbox, the CSP and the bridge stay the same. */
   kind?: FrameKind;
+  /** Each `load` event of the `<iframe>`. A srcdoc frame loads once. A second
+   *  load means the frame moved to another document, and `CustomScreen` then
+   *  marks it dead (L1a fix round, P1-1). React binds the listener when it
+   *  makes the element, so the first load is never missed. */
+  onFrameLoad?: (frame: HTMLIFrameElement) => void;
 }
 
 function describeSubmit(payload: unknown): string {
@@ -110,6 +115,7 @@ export default function SandboxedHtml({
   chromeless = false,
   iframeRef,
   kind = "artifact",
+  onFrameLoad,
 }: SandboxedHtmlProps): React.ReactElement {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const [autoHeight, setAutoHeight] = useState<number>(height ?? 120);
@@ -202,6 +208,7 @@ export default function SandboxedHtml({
         referrerPolicy="no-referrer"
         title={kind === "screen" ? "Custom screen" : "Generated document"}
         srcDoc={srcDoc}
+        onLoad={(e) => onFrameLoad?.(e.currentTarget)}
         style={{
           width: "100%",
           height: height ?? (kind === "screen" ? autoHeight : "100%"),
@@ -229,6 +236,7 @@ export default function SandboxedHtml({
         referrerPolicy="no-referrer"
         title="Generated UI"
         srcDoc={srcDoc}
+        onLoad={(e) => onFrameLoad?.(e.currentTarget)}
         style={{ width: "100%", height: height ?? autoHeight, border: "0", display: "block" }}
       />
     </div>

@@ -25,8 +25,15 @@
  * one cell from the rest of the page (D7). Only an author sees the file, the line
  * and the column. Fences: `lib/studio/customScreenFrame.test.ts` and
  * `e2e/studio-custom-screen.spec.ts`.
+ *
+ * A frame that leaves its document is dead (L1a fix round, P1-1). The block
+ * counts the `load` events of the frame (`lib/studio/frameWatch.ts`): a srcdoc
+ * frame loads once. At the second load, or at the `left` event of the SDK, the
+ * block stops the dispatcher, drops each later reply, unmounts the frame and shows
+ * `frame_left`. Each frame gets its own dispatcher, and the dispatcher stops when
+ * its frame goes (P1-2).
  */
-import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import SandboxedHtml from "@/components/SandboxedHtml";
 import StudioBlockState from "@/components/studio/StudioBlockState";
@@ -34,6 +41,7 @@ import {
   type BridgeCall,
   type BridgeDispatcher,
   type CcConsoleEvent,
+  type ScreenDispatcher,
   buildScreenSdk,
   newBridgeNonce,
   screenDispatcher,
@@ -41,7 +49,9 @@ import {
 } from "@/app/build/apps/lib/ccBridge";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import { frameMarkup, screenIconNames } from "@/lib/studio/frameRuntime";
+import { createFrameWatch } from "@/lib/studio/frameWatch";
 import type { ScreenCodeError, ScreenFiles } from "@/lib/studio/screenCompile";
+import { RETRYABLE_SCREEN_ERRORS, SCREEN_ERRORS } from "@/lib/studio/screenErrors";
 
 export interface CustomScreenProps {
   /** The id of the screen. The broker answers only a message that names it. */
@@ -73,8 +83,8 @@ interface ScreenJob {
 
 /** The words of a failed screen. The code and its sentence come from `codeErrors.ts`. */
 function ScreenFailure({ error, author, onRetry }: { error: ScreenCodeError; author: boolean; onRetry: () => void }) {
-  // A second try helps only when the time ran out, or the runtime did not load.
-  const retryable = error.code === "timeout" || error.code === "runtime_busy";
+  // A second try helps only for a fact of the time or the network, never of the source.
+  const retryable = RETRYABLE_SCREEN_ERRORS.has(error.code);
   return (
     <div data-screen-state="failed" data-screen-code={error.code} className="flex flex-col gap-2">
       <StudioBlockState
@@ -108,6 +118,29 @@ function ScreenFailure({ error, author, onRetry }: { error: ScreenCodeError; aut
   );
 }
 
+/**
+ * The stable dispatcher that the bridge holds, over the dispatcher of the frame
+ * that is live now. `dispose` stops that one, so `useCcBridge` and a dead frame
+ * both stop its queue.
+ */
+function createDispatcherSlot() {
+  let current: ScreenDispatcher | null = null;
+  const dispatcher: BridgeDispatcher = Object.assign(
+    (call: BridgeCall) => (current ? current(call) : Promise.reject(new Error("The screen is not ready."))),
+    { dispose: () => current?.dispose() },
+  );
+  return {
+    dispatcher,
+    set: (d: ScreenDispatcher) => {
+      current = d;
+    },
+    clear: (d: ScreenDispatcher) => {
+      if (current === d) current = null;
+    },
+    dispose: () => current?.dispose(),
+  };
+}
+
 export default function CustomScreen({ screenId, files, door, onNavigate, author = false, onConsoleEvent }: CustomScreenProps) {
   const [nonce] = useState(newBridgeNonce);
   const [attempt, setAttempt] = useState(0);
@@ -115,21 +148,43 @@ export default function CustomScreen({ screenId, files, door, onNavigate, author
   const [done, setDone] = useState<{ job: ScreenJob; state: ScreenState } | null>(null);
   const state: ScreenState = done && done.job === job ? done.state : { phase: "compiling" };
   const frameRef = useRef<HTMLIFrameElement | null>(null);
-  const getFrame = useCallback(() => frameRef.current, []);
+  // One watch for the block. A dead frame stays dead, so the bridge never answers it again.
+  const [watch] = useState(createFrameWatch);
+  const [deadJob, setDeadJob] = useState<ScreenJob | null>(null);
+  const getFrame = useCallback(() => {
+    const f = frameRef.current;
+    return f && !watch.isDead(f) ? f : null;
+  }, [watch]);
   const navRef = useRef(onNavigate);
-  // One dispatcher for each door, so the limits of the frame hold across renders.
-  const doorDispatcher = useRef<BridgeDispatcher | null>(null);
+  // One dispatcher for each frame, so the limits of the frame hold across renders,
+  // and a queued read of a frame that went never runs.
+  const [slot] = useState(createDispatcherSlot);
   useEffect(() => {
     navRef.current = onNavigate;
   });
-  useEffect(() => {
-    doorDispatcher.current = screenDispatcher({ door, navigate: (href) => navRef.current(href) });
-  }, [door]);
-  const dispatcher = useCallback<BridgeDispatcher>(
-    (call: BridgeCall) => (doorDispatcher.current ? doorDispatcher.current(call) : Promise.reject(new Error("The screen is not ready."))),
-    [],
-  );
-  useCcBridge(screenId, { mode: "live", nonce, getFrame, dispatcher, onConsoleEvent });
+  const frameJob = state.phase === "ready" ? job : null;
+  // A layout effect: the dispatcher exists before the srcdoc of the frame can run.
+  useLayoutEffect(() => {
+    if (!frameJob) return;
+    const d = screenDispatcher({ door, navigate: (href) => navRef.current(href) });
+    slot.set(d);
+    return () => {
+      d.dispose();
+      slot.clear(d);
+    };
+  }, [door, frameJob, slot]);
+  const die = () => {
+    slot.dispose();
+    setDeadJob(job);
+  };
+  const onFrameLoad = (frame: HTMLIFrameElement) => {
+    if (watch.load(frame)) die();
+  };
+  const onFrameLeft = () => {
+    const f = frameRef.current;
+    if (f && watch.left(f)) die();
+  };
+  useCcBridge(screenId, { mode: "live", nonce, getFrame, dispatcher: slot.dispatcher, onConsoleEvent, onFrameLeft });
 
   useEffect(() => {
     let live = true;
@@ -144,8 +199,9 @@ export default function CustomScreen({ screenId, files, door, onNavigate, author
       try {
         runtime = await mod.loadScreenRuntime();
       } catch (err) {
+        // A load failure is not a fact of the source: the viewer gets a second try (P2-1).
         const text = err instanceof Error ? err.message : String(err);
-        setState({ phase: "failed", error: mod.codeError("compile_failed", [{ file: mod.SCREEN_ENTRY, line: 1, column: 1, text }]) });
+        setState({ phase: "failed", error: mod.codeError("compiler_unavailable", [{ file: mod.SCREEN_ENTRY, line: 1, column: 1, text }]) });
         return;
       }
       const result = await mod.screenCompiler().compile(files, runtime.version);
@@ -164,6 +220,10 @@ export default function CustomScreen({ screenId, files, door, onNavigate, author
   if (state.phase === "failed") {
     return <ScreenFailure error={state.error} author={author} onRetry={() => setAttempt((n) => n + 1)} />;
   }
+  if (state.phase === "ready" && deadJob === job) {
+    // No Retry: the same code would leave the frame again.
+    return <ScreenFailure error={{ code: "frame_left", message: SCREEN_ERRORS.frame_left }} author={author} onRetry={() => undefined} />;
+  }
   if (state.phase === "compiling") {
     return (
       <div data-screen-state="compiling">
@@ -173,7 +233,7 @@ export default function CustomScreen({ screenId, files, door, onNavigate, author
   }
   return (
     <div data-screen-state="ready" data-screen-id={screenId}>
-      <SandboxedHtml html={state.html} kind="screen" iconNames={state.icons} iframeRef={frameRef} />
+      <SandboxedHtml key={state.html} html={state.html} kind="screen" iconNames={state.icons} iframeRef={frameRef} onFrameLoad={onFrameLoad} />
     </div>
   );
 }

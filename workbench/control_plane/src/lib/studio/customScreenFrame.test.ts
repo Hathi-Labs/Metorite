@@ -16,6 +16,8 @@
  *   - draw an `<iframe srcDoc>` in CustomScreen -> "draws through SandboxedHtml".
  *   - drop `dispatcher` from the useCcBridge call -> "brokers each call with the screen dispatcher".
  *   - put `document.cookie` into the SDK -> "holds no token, cookie or session value".
+ *   - drop `onFrameLoad` or the `key` from the SandboxedHtml of CustomScreen -> "counts the loads of each frame".
+ *   - drop the removeChild of the SDK script -> "each script of the frame leaves the DOM".
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -98,6 +100,24 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
     expect(SCREEN).toMatch(/screenDispatcher\(\{ door, navigate/);
     expect(SCREEN).toContain("buildScreenSdk({ slug: screenId, nonce })");
     expect(SCREEN).not.toMatch(/buildAppSrcDoc|\/api\/apps|onToolConfirm/);
+  });
+
+  it("counts the loads of each frame, and marks a frame dead at the second (L1a fix round, P1-1)", () => {
+    expect(SCREEN).toMatch(/<SandboxedHtml\b[^>]*\bkey=\{state\.html\}/);
+    expect(SCREEN).toMatch(/<SandboxedHtml\b[^>]*\bonFrameLoad=\{onFrameLoad\}/);
+    expect(SCREEN).toContain("createFrameWatch");
+    expect(SCREEN).toMatch(/useCcBridge\(screenId, \{[^}]*\bonFrameLeft\b[^}]*\}\)/);
+    expect(SCREEN).toContain('code: "frame_left"');
+    expect(SANDBOXED).toContain("onLoad={(e) => onFrameLoad?.(e.currentTarget)}");
+  });
+
+  it("each script of the frame leaves the DOM when it runs, so screen code never reads the nonce there", () => {
+    const doc = screenDoc("void 0;");
+    const scripts = [...doc.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+    // The SDK (it holds the nonce) and the mount of the code remove themselves. The bridge holds no secret.
+    for (const sc of scripts.slice(0, 2)) expect(sc).toMatch(/currentScript[\s\S]*removeChild/);
+    expect(scripts[0]).toContain("0123456789abcdef0123456789abcdef");
+    expect(scripts[2]).not.toContain("0123456789abcdef0123456789abcdef");
   });
 
   it("reads no network itself, and writes nothing to the device", () => {
