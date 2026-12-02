@@ -4361,6 +4361,13 @@ isolates it per org under RLS. Every other row stays federated: a record's conte
 lives only in its app. `specs/knowledge_graph.md` §13 and row KG-30 hold the
 shape. Fence: `test_kg_signals_r8.py` (KG-30), advisory until KG-30 builds it.
 
+**Amended 2026-12-03 by D247 (owner directive, task 4967).** Item 2 yields
+to a measured gain in accuracy. A table may hold a copy or an index of the
+rows of an app or a connection, behind a flag, when a named measurement shows
+a gain. The copy keeps the tenant and member rules of D247.4. Item 3 stays,
+and the owner holds it open on task 4964. `specs/semantic_model.md` §15 holds
+the design.
+
 ### D106 — Context stays current: a stamp, recency, a digest and healthy connectors (2026-10-18)
 
 Owner directive, 2026-10-18, in chat. The owner pointed at a talk on AI
@@ -4810,6 +4817,8 @@ Owner directive, 2026-10-27, in chat: a knowledge graph like Graphify, so that M
 **The owner may overrule it.** It is an engineering shape under the owner's directive, as D105 was.
 
 **Confirmed, 2026-10-27.** D132 takes item 6, so Graphiti, Mem0 and the empty `acb_graph` tables retire after KG-6.
+
+**Amended 2026-12-03 by D247 (owner directive, task 4967).** Item 1 yields to a measured gain in accuracy. The graph may store and compare names and values, for identity matching and for the entity card. Items 3, 6 and 7 stay. The rule of item 4 that retrieval uses no model stays open on task 4964. `specs/semantic_model.md` §15 holds the design.
 
 ### D129 — D85 covers personal agents too. Only the root dev agent keeps the host shell tools (2026-10-27)
 
@@ -6909,6 +6918,40 @@ Owner directive, 2026-12-01, in chat. Board: task 4790 (STU-CE), under epic 491.
 **Revisit.** Only the owner confirms or reopens this.
 
 Fence: each row of Group CE in `ai_studio.md` §14 names its test. Until a row lands, its rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D245 entries exist. **Re-check this number at merge.** On 2026-12-01 at 16:30 UTC, main held D244, and no open pull request added a decision.
+
+### D247 — Accuracy over customer data outranks the rules that forbid a copy, a value or a name. Each relaxation stays only when a measurement shows a gain (DECIDED, owner directive, 2026-12-03)
+
+Owner directive, 2026-12-03, in chat. It came after a comparison with HelixDB helix-foundry. That tool copies every source to object storage and a graph database. An agent drafts the ontology from full rows, a person approves it, and then people ask. Board: task 4967 (SEM-V0), research task 4964, epic 3731. Owning spec: **`specs/semantic_model.md` §15**.
+
+```text
+"Copying every customer's data and sending full rows to an AI breaks our rule of reading data where it lives and never copying it. This rule can be broken if it actually makes the ontology better and creates a more powerful system for querying over user data. The importance is user experience, accuracy, and the data. These kinds of rules that prevent us from giving the best kind of accuracy and intelligence over user data should be removed and changed."
+```
+
+1. **D247.1: the order of the rules.** The member's experience, the accuracy of an answer and the data come first. A rule that only stops a copy, a value or a name yields to a measured gain. A rule that keeps a tenant or a member apart does not yield (D247.4).
+2. **D247.2: amended now.** The owner named these rules. Each one now permits more:
+   - (a) **D105.2, "Federate, never copy".** A table may hold a copy or an index of the rows of another app or of a connection, where it measures better. The source stays the system of record. Each read still goes through the one seam `gateway/retrieval/` (D105.1).
+   - (b) **D128.1, "a graph of pointers", and `knowledge_graph.md` §3.4.** The graph may store and compare names and values. Identity matching may compare the name, the address, the phone, the domain and the company of each candidate. An entity card may show a cached name.
+   - (c) **Rule 6 of `semantic_model.md` §3.3 (`shape_only`), D-SEM-5 (D226 item 4), and "never a value" of SEM-18.** The profiler and the model may read real values and samples. The model body may keep values in named value fields. A source may get a stored value index. The re-ask of the CRM mapping may send a real value in place of its pattern class (`crm_platform.md` §18.9.4 rule 3).
+   - (d) **"Nothing is cached" (`semantic_model.md` §3.3 point 2) and the `label` NULL rule of KG-20.** A name or a value may be cached. It carries the visibility key of `semantic_model.md` §15.2.
+   - (e) **What stays of SEM-18 option A.** Only "never a value" bends. Metorite still holds no database password, and no count runs in SQL on a source.
+3. **D247.3: the condition.** Each relaxation ships dark behind its own flag, with a named measurement. It stays only when the measurement shows a gain. The measurements are the profiler eval (SEM-13c, `evals/semantic/profiler/`), KG-1 recall@5 (0.55 on the real set) and the AMBIGUOUS identity set. An eval run that costs more than USD 0.50 needs the owner first. The owner approves each flag flip (D218.5).
+4. **D247.4: kept, because a copy without these rules is a leak.** They keep tenants and members apart, and they do not limit accuracy:
+   - (a) FORCE ROW LEVEL SECURITY and `organization_id` on each new table, bound at the `get_db()` seam (D15, R5).
+   - (b) Member visibility (D236.2). A member sees a record, an entity, a name or a value only when the member can open a source record of it. A copy never shows a member more than a live read of the source shows.
+   - (c) No learning and no data across orgs (D-SEM-9, D187 item 4).
+   - (d) Mem0 and Graphiti stay off (KG-9, KG-11, D132.4).
+   - (e) Each model call goes through the one Router of the operator console. Each vector comes from the one embed door.
+5. **D247.5: open, and asked of the owner on task 4964.** D247 does not change these:
+   - (a) No model in retrieval (D105.3, D128.4).
+   - (b) Descriptions that code builds from closed choices only (the decide step of SEM-13b). A value may now be an input of that step, by D247.2. Its output stays a closed choice.
+   - (c) The typed query grammar only (D-SEM-3, Option A). A model writes no SQL.
+   - (d) HX-7, company research at sign-up.
+6. **D247.6: customer values reach a model provider.** Before a flag that sends values to a model flips, the agent reads the live chain of each tier that the slice uses, fallbacks included. It lists the no-training and retention terms of each provider in that chain. The owner signs them off on the task (`semantic_model.md` §15.5).
+7. **D247.7: the order holds.** SEM-14 and SEM-15, the reader of the profiler, stay first in rung 3 of `semantic_model.md` §10. Rung 1 of §15.8 adds no new copy.
+
+**Revisit.** Only the owner confirms or reopens this.
+
+Fence: each row of `semantic_model.md` §15.8 names its test. Until a row lands, its rule is advisory (R7). The SAFETY fence `test_semantic_shape_only.py` keeps the old rule until SEM-V5 changes it, in the pull request that changes the code. `tests/unit/test_decision_ids.py` fails when two D247 entries exist. **Re-check this number at merge.** On 2026-12-03, main held D246, and no open pull request named D247.
 
 ## 4. Single-owner registry (who owns duplicated work)
 

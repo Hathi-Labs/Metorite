@@ -245,6 +245,13 @@ the owner rule, and `test_kg_links_writer.py` keeps the sweep away from
 - An audience. Visibility is checked at read time, at both ends (§6).
 - A claim with a value or a time. That is `kb_facts`.
 
+**Amended by D247 (2026-12-03, owner directive).** D128.1 yields to a
+measured gain in accuracy, behind a flag. Identity matching may compare names
+and values from our own tables (KG-V1, through the scorer of KG-22). A node of
+an outside record may cache its name (KG-V2). Each cached name carries the ref
+of its source record, and shows only when that record opens (§13.5, D236.2).
+`semantic_model.md` §15 holds the design, the measurements and the rows.
+
 ---
 
 ## 4. Edges — relations and provenance

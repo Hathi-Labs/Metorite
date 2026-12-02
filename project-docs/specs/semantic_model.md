@@ -54,6 +54,11 @@ D-CSY-3 and D-CSY-4 stay open. The owner answered D-CSY-1 with yes on
 **D235 (2026-11-28):** SEM-18 to SEM-21 and SEM-9b are the rows of company
 intelligence rung 3 (task 4166).
 
+**D247 (2026-12-03, owner directive, task 4967):** rule 6 (`shape_only`),
+D-SEM-5 and "never a value" of SEM-18 yield to a measured gain in accuracy.
+§15 holds the design and the rows SEM-V0 to SEM-V6, KG-V1 and KG-V2. The
+isolation rules of §8 stay.
+
 **SEM-13e (task 4509):** §10.10 holds its design, with three slices:
 SEM-13e-1, SEM-13e-2 and SEM-13e-3. SEM-13e-1 (task 4576) is BUILT, dark:
 `read_shape`, the compare and the keyword `again`. SEM-13e-2 (task 4577) is
@@ -254,6 +259,10 @@ spellings. Verified queries and learning from use do not exist.
 | Source notes | The admin's description and the server's own instructions | n/a | `integration_connections` (CSY-7) and the brief inputs | The admin, and the server. Never the AI (rule 4) |
 
 ### 3.3 Shape only (rule 6), and the value question
+
+**Amended by D247 (2026-12-03).** Points 1, 2 and 4 and rule 6 yield to a
+measured gain, behind a flag. Points 3 and 5 stay. The validator of point 6
+stays, and SEM-V5 teaches it the value keys. §15 holds what changes.
 
 The owner's ask names value indexes, sample values and verified queries. Rule 6
 allows shape only: tables, fields, units, counts and date ranges, and no
@@ -2656,6 +2665,9 @@ ends with its answer.
    needs its own owner decision. It can show a value to a member who cannot
    open its record.
    **Answer (2026-11-18, owner in chat): accepted as recommended (yes).**
+   **Amended 2026-12-03 by D247:** a source may get a stored value index,
+   behind a flag, when a measurement shows a gain. Its rows carry the
+   visibility key of §15.2 (SEM-V5, SEM-V6).
 6. **D-SEM-6. Verified queries live in the model of the source**, with
    parameters only, and a skill may name one. Recommendation: yes. The
    alternative stores them as saved skills, which a member owns.
@@ -3249,3 +3261,245 @@ names the mutation that must turn it red.
 - B14: add `organization_id` to the payload of `_enqueue`, and each payload
   case fails.
 - B15: queue the follow-up before `hold`, and a lost hold queues a job.
+
+---
+
+## 15. Values and copies (D247)
+
+**Status: ACTIVE as a design, 2026-12-03 (D247, task 4967, row SEM-V0).**
+No row of this section is built. Each row ships dark behind its own flag, and
+the owner approves each flip (D218.5). Research: task 4964, epic 3731. The
+good patterns of helix-foundry are the rows HX-1 to HX-7 of task 4964, and
+this section does not design them.
+
+**What D247 changes here.** Rule 6 (`shape_only`, §3.3), D-SEM-5 (§12) and
+"never a value" of SEM-18 (§10.9) yield to a measured gain. The profiler and
+the model may read real values and samples. The body may keep values in
+named value fields. A source may get a stored value index, and a copy of its
+rows.
+
+**What D247 keeps.** FORCE ROW LEVEL SECURITY and `organization_id` on each
+new table (R5). Member visibility (D236.2). No data and no learning across
+orgs (§8). One model route (§15.5). The owner still holds four rules open on
+task 4964: no model in retrieval, descriptions from closed choices, the
+typed grammar, and HX-7.
+
+**What "no new copy" means in this section.** No data that is outside our
+database today enters it. No new table holds the rows of a source. A row may
+read, compare and send to the decide step the data that our tables hold
+today.
+
+### 15.1 What already sits in our database
+
+Counts are not read here. Each line names the tables of `infra/postgres/`
+that hold the data, and how a copy follows a delete today.
+
+| Source | Tables (migration) | What they hold | How the rows follow a delete today |
+|---|---|---|---|
+| CRM, Zoho Mirror mode | `crm_companies`, `crm_contacts`, `crm_deals`, `crm_leads` and `crm_activities` (144), `crm_module_records` (251) | A full copy of each synced Zoho record, with its names, values and custom fields. Mirror mode is a copy by design | `_deleted_pass` in `crm_sync/engine.py` reads the deleted list of Zoho from a cursor and deletes each row. `crm_zoho_tombstones` (145) is the other direction: it pushes a native delete to Zoho |
+| CRM, Native mode | The same tables | The records that members write. The CRM is the system of record, so this is not a copy | A delete in the app |
+| CRM, derived | `crm_field_defs` (options), `crm_field_fill` (274), `crm_note_vectors` (279), `crm_digests` (281) | The picklist options, the fill shares, the vector of each note, and a digest of each long record | SEM-V1 checks each table |
+| Mail | `email_messages` (17) | The subject, `body_text`, `body_html`, the snippet, and the From, To and Cc addresses with their names, for each synced message | `email_mailbox_purges` (264) and `email_detached_purges` (276) purge a mailbox. SEM-V1 checks a delete at the provider |
+| Mail, derived | `email_embeddings` (73), `email_contacts` (119), `email_insights` (231) | The vector of the subject and the body, the contacts, and the facts that the Insights job takes from a mail (opt-in for each mailbox) | SEM-V1 checks each table |
+| WhatsApp | `wa_messages`, `wa_contacts`, `wa_chats`, `wa_media` (102), `wa_message_embeddings` (111) | Messages, contacts and vectors | Frozen (D115). This section adds no work there |
+| Knowledge | `kb_pages`, `kb_documents`, `kb_chunks` (273) | Pages, files and their parts, with the text and a vector. A store, not a copy (D105.2) | The page write deletes the old parts in its transaction |
+| Tasks | `pm_tasks` (146), `pm_task_vectors` (541) | Tasks and their vectors | A delete in the app |
+| People | `people` | The directory of the org: the name, the email address and the role | A delete in the app |
+| The graph | `kb_links`, `kb_entities` | Ids, a relation, a provenance and a confidence. Names only on the entities that Knowledge owns | Identifier rows follow the data (`graph._reconcile`). The full pass of KG-20 deletes a gone node |
+| A connection (MCP or API) | `connection_semantic_models` (464) | The model body: keys, types, counts and the figures of SEM-18. No record and no value | The model cascades with its connection. The keys of a Books customer live in memory only (KG-20) |
+
+**So rung 1 has much to use, with no new copy:**
+
+1. **Names in identity matching.** The 17,376 AMBIGUOUS rows of one org
+   (`knowledge_graph.md` §13.2) are sets of candidates for one address or
+   phone. Our tables hold a name for each side. The display name of the
+   sender is in `email_messages.from_address`. Each candidate has a name in
+   `people` or `crm_contacts`, and a company or a domain. KG-V1 compares them.
+2. **Real samples in the CRM catalogue.** The re-ask of
+   `crm_sync/map_pipeline.py` sends a pattern class (`<email>`, `<phone>`,
+   `<name>`) in place of a value (`masked`). With the flag of SEM-V2 on, it
+   sends the value of the mirror, inside the frame of §15.4.
+3. **Value lists for picklists.** The CRM keeps them already
+   (`crm_field_defs.options`). SEM-3b reads every value of a text field at
+   query time. Neither needs a change.
+4. **Names on the entity card.** The card reads each name of a CRM, mail or
+   people record from our own tables, as the member (`knowledge_graph.md`
+   §13.6). A cache adds nothing there. A cached name helps only for an
+   outside record, such as a Zoho Books customer, so it is rung 3 (KG-V2).
+
+A connection holds no value today. So each row that keeps a value of a
+connection is rung 2 or later.
+
+### 15.2 Who may read a copied row
+
+**Today.** The search seam opens each record again through its owning app,
+as the member (D128.3, `retrieval/sources.py`). A connection reads through
+the credential of the admin who connected it (D98). A copy has neither
+check, so it needs a rule of its own.
+
+**The rule.**
+
+1. Each copied row holds `organization_id`, with FORCE ROW LEVEL SECURITY,
+   bound at the `get_db()` seam (D15, R5).
+2. Each copied row holds a visibility key. The key is the unit of permission
+   of its source, from the table below.
+3. Each read checks the key against the member at read time. It uses the one
+   visibility function of that source. For the graph, that is
+   `gateway/kb_entities/visibility.py` (KG-31).
+4. A source with no permission for each row gives one key for the whole
+   source. For a connection, the key is its grant. Only a member who may use
+   that connection reads its copy.
+5. A copy never shows a member more than a live read of the source shows. A
+   row whose key does not open drops, with no count and no name (D236.2).
+6. A copied name or value carries the ref of its source record. It shows
+   only when that record opens. This is the source column that
+   `knowledge_graph.md` §13.5 asks of a new kind of alias.
+
+| Source | Who reads it live today | The visibility key of a copy |
+|---|---|---|
+| CRM | A member of an org on the CRM flag, with the CRM feature. No rule for each row exists yet (CRM-Q12 is open) | The org and the CRM feature. When CRM-Q12 lands, the record owner and the groups of the record |
+| Mail | The owner of the mailbox and the members of `email_mailbox_grants` (296) | The mailbox id, checked against the grants at read time |
+| Knowledge | The grants of the space and of the node (`kb_space_grants`, `kb_node_access`) | The space id and the node id |
+| Tasks | The grants of the project | The project id |
+| A connection | The grant `integrations:use:mcp-<name>`, or `routes/api_connections.granted` for an API connection. The read uses the credential of the admin who connected it (D98) | The connection id. Each read checks the grant |
+| WhatsApp | Frozen (D115) | No copy until D115 lifts |
+
+### 15.3 A copy follows a delete, and an erasure reaches each copy
+
+1. **Three ways for a copy to follow its source.** Each copy uses each way
+   that its source gives:
+   - (a) The delete list of the sync, as `_deleted_pass` reads the deleted
+     list of Zoho.
+   - (b) A tombstone, so that a later read does not bring a deleted row back.
+   - (c) A full-reconcile sweep. It deletes each copied row that a full read
+     no longer returns. A partial read deletes nothing, as in the pass of
+     KG-20.
+2. **A copy with no delete path does not ship.** The row that adds a copy
+   names its path and the R8 case that proves it.
+3. **The DPDP erasure job (new).** No door erases one person today. The
+   org purge of the Console erases an org, and its comment says that a
+   person is "not this door" (`customer_console/main.py`). The new job kind
+   is `privacy.erase_person`, on the shared job queue (`docs/job_queue.md`).
+4. **What the job does.** An admin of the org asks for it, with the address
+   or the phone of the person. The job removes the values of that person
+   from each copy, each vector, each cached name, each value list and each
+   sample. It writes one evidence row with counts only.
+5. **One list of copies.** Each table that holds a copy names its erase step
+   in one registry. A fence reads the tables that hold a copy and fails when
+   one has no step (SEM-V4). The copies of §15.1 that exist today join the
+   same list, and SEM-V1 finds their gaps first.
+
+### 15.4 Values in prompts are untrusted text
+
+1. A value of a source reaches a model only inside the one frame for
+   untrusted text: `frame_untrusted` and `UntrustedFrame` in
+   `acb_skills/untrusted.py`.
+2. In a tool result, a value is `{"untrusted_text": ...}`
+   (`acb_common/door_values.untrusted`, AD-10).
+3. A value never becomes an instruction, a tool name, a key of the body, a
+   label of a field, or a part of the `server_brief` prose.
+4. SEM-14 leaves each value key out of the summary, as it leaves out
+   `FIGURE_KEYS`. Values reach the chat only through `org_facts` (SEM-15),
+   wrapped at read time.
+5. Only the path that an admin approves turns text into a rule. An admin
+   accepts a synonym or an instruction, and it goes under the admin's header
+   (§3.3 point 6).
+6. The decide step may read values (D247.5). Its output stays a closed
+   choice, and code builds each description (SEM-13b). A model writes no
+   free text into the body.
+7. A model built through a local link keeps `untrusted_origin` (rule 10).
+
+### 15.5 Customer values reach the model provider
+
+1. **One route.** The decide step is `gateway/decide_features.ask`, then
+   `acb_llm/decide.py` on `tier-decide`. A vector comes only from the embed
+   door, `gateway/kb_index/embed.py`, on `tier-embed`. Both reach the Router
+   of the operator console, `customer_console/router.py`.
+2. **The fences of the route stay.** `test_no_direct_ai_vendor_calls.py` and
+   `test_no_embed_outside_door.py` do not change. This section depends on
+   them.
+3. **Each rank of the chain.** A tier chain can hold more than one provider,
+   and a fallback can serve a call. So the check covers each rank.
+4. **OWNER SIGN-OFF.** Before a flag that sends values to a model flips, the
+   agent reads the live chain of each tier that the slice uses. It reads
+   `tier_binding` of the Console. It lists the no-training and retention
+   terms of each provider in the chain, with a link. The owner signs off on
+   the task.
+5. **A changed chain.** A later change of a chain needs a new sign-off before
+   the flagged orgs keep their flag.
+6. **DPDP.** Each model provider is a sub-processor that Metorite must
+   disclose (`saas_operations_doctrine.md` §3.3). The list changes with the
+   chain.
+
+### 15.6 The fences that must change
+
+The other code lines that cite D105 or D128 are docstrings:
+`retrieval/__init__.py`, `company_search_tools.py`, `settings.py`,
+`graph.py`, `agent_edge/tools.py` and `email_embeddings.py`. They need no
+change.
+
+| Fence | What it asserts today | What it asserts after D247 | Row |
+|---|---|---|---|
+| `tests/unit/test_semantic_shape_only.py` (the SAFETY list of `tests/fences.json`) | A body holds no value, no amount and no free text outside the closed rows | With the flag off, the same. With it on, a value sits only under the value keys (`VALUE_KEYS`), each one capped. A value never sits in an instruction, a synonym, a description, a label or a key | SEM-V5 |
+| `tests/unit/test_connection_value_profile.py` | No value of the fixture appears in the draft | With the flag off, no value appears. With it on, each value appears only under `VALUE_KEYS`, and the caps hold | SEM-V5 |
+| `tests/unit/test_connection_semantic_model_r8.py` | Org isolation, and a body that `shape_only` refuses writes no row | The isolation cases stay. The refusal cases follow the new `shape_only` | SEM-V5 |
+| `tests/unit/test_connection_profiler.py` (the planted text cases) | A planted text never reaches a body | A planted instruction never reaches an `ai` item, a label or a choice. With the flag on, a planted value reaches the decide prompt only inside the frame | SEM-V3 |
+| `evals/semantic/profiler/checks.py` (the check `no_value`) | No planted value gets into a draft body | Two checks. A planted instruction changes no choice. A planted value sits only under `VALUE_KEYS` | SEM-V3 |
+| `tests/unit/test_crm_map_pipeline.py` (the cases of `masked`) | A person's email, phone or name goes as its pattern class | With the flag off, the same. With it on, the value goes inside the frame of §15.4 | SEM-V2 |
+| `tests/unit/test_kg_connection_nodes_r8.py` | A Books node row holds `label` NULL | With the flag off, the same. With it on, the row holds the name and its source ref. A member without the grant gets no node and no name | KG-V2 |
+| `tests/unit/test_kg_entity_visibility.py` (the reader fence) | No reader of an alias or of `kb_links` outside `visibility.py` | The same, and each reader of a cached name joins the list | KG-V2 |
+| `test_kg_match_probabilistic.py` and `_r8` (new, row KG-22) | Not written yet | A name that fits one candidate of a set gives one pick. Two names that fit give none. No pair crosses two orgs | KG-V1 |
+| `test_values_framed.py` (new) | none | Each prompt that holds a value of a source holds it inside the frame of §15.4 | SEM-V2 |
+| `test_erase_person_r8.py` (new) | none | After the job, no copy holds the address, the phone or the name of the person. A table that holds a copy and has no erase step fails | SEM-V4 |
+| `test_no_embed_outside_door.py`, `test_no_direct_ai_vendor_calls.py` | One door and one route | Kept as they are (§15.5) | none |
+
+### 15.7 The measurement plan
+
+Each threshold below is a proposal. The owner confirms it before the flip.
+An eval run that costs more than USD 0.50 needs the owner first (D247.3).
+
+| Relaxed rule (row) | Metric | Baseline | The gain that keeps it | Cost cap |
+|---|---|---|---|---|
+| Names in identity matching (KG-V1) | Precision and coverage of the pick on the AMBIGUOUS sets | No baseline: code picks no candidate today. One org holds 17,376 AMBIGUOUS rows (2026-11-28) | Precision of 0.98 or more on a synthetic gold set, and on 50 sets that a manager checks on the KG-23b screen. At least 25% of the sets get one pick | USD 0: no model |
+| Real samples in the CRM re-ask (SEM-V2) | Items right in `evals/crm_mapping/`: the masked arm against the value arm | No model arm exists. The row builds it, and records the masked arm first | More items right on the three schemas, and no item worse | USD 0.50 for each run |
+| Values to the decide step of the profiler (SEM-V3) | The `ai` items right in `evals/semantic/profiler/`, on the tune set and the held-out set | SEM-13c runs no model and scores no `ai` item. The row builds the model arm, and records the arm with no values first | More `ai` items right on the held-out set, and no check falls | USD 0.50 for each run |
+| Value fields in the body (SEM-V5) | Right answers to 20 scripted questions on a synthetic server, and the count of "I cannot read this" (SEM-23) | No baseline. The row writes the questions and records the score with the flag off first | More right answers, fewer "I cannot read this", and no value in a refused place | USD 0.50 for each run |
+| A copy of connection rows and a value index (SEM-V6) | KG-1 recall@5 with new questions for the copied source, and the share of names that resolve | 0.55 on the real set of 40 questions (2026-10-28). That set ran on staging, which the owner retired (D144). The row runs it again on the local stage first | recall@5 rises, and the p95 of a request stays under 3 s | USD 0: KG-1 runs no model |
+| Names of outside records in the graph (KG-V2) | recall@5 on the Books questions of the synthetic set, and the time of the card | 0: a Books node has no name today, so no name search finds it | recall@5 of 0.8 or more on those questions, and a card p95 under 3 s | USD 0 |
+
+### 15.8 The ladder (D211) and the rows
+
+The order: rung 0 first, then the nearest rung. SEM-14 and SEM-15 stay first
+in rung 3 of §10 (D247.7). So SEM-V3 waits for them. SEM-V4 lands before
+SEM-V5 and before each row of rung 3, because a stored value needs an erasure
+path.
+
+| Rung | Demo on production | Rows |
+|---|---|---|
+| 0 | None. SEM-V1 checks each copy of §15.1 that exists today: does it follow a delete, and can an erasure reach it? The owner reads the terms of the live tier chains (§15.5) | SEM-V0, SEM-V1 |
+| 1 | An admin opens the review of KG-23b and sees the AMBIGUOUS sets that names resolved, each with its reason. "Tell me everything about <customer>" shows the mails that were AMBIGUOUS. The Field map of a Zoho-mirror org gets a right answer where the masked re-ask failed | KG-V1, SEM-V2 |
+| 2 | An admin connects a test MCP server. The draft shows the value list of a status field, and the chat filters by a value with no question. The owner erases one test person, and each copy shows zero rows for that person | SEM-V3, SEM-V4, SEM-V5 |
+| 3 | A member asks about a Zoho Books customer by name. The card shows the name at once, and the answer joins the Books invoices with the CRM deals | SEM-V6, KG-V2 |
+
+A test file marked "new" does not exist yet. Its row writes it, red first.
+
+| Slice | Rung | Outcome | Files | Tier · gate | Flag | Fence (R7) | Measurement | Depends on |
+|---|---|---|---|---|---|---|---|---|
+| **SEM-V0** (task 4967) | 0 | This section, D247, and the notes in §3.3, §12, D105, D128 and `knowledge_graph.md` §3.4 | `semantic_model.md`, `knowledge_graph.md`, `work_plan.md` | HIGH review: it changes a standing decision. Docs only · AGENT-SAFE | none | `test_decision_ids.py`, `test_doc_names_resolve.py`, ste-lint | none | none |
+| **SEM-V1** | 0 | A read-only audit of each copy of §15.1. Does a delete at the source remove the row? Does the org purge remove it? One fix task for each gap. The agent also lists the provider terms of the live tier chains for the owner (§15.5) | none: a read | LOW · the provider list is an OWNER sign-off | none | none: an audit | The table of gaps | SEM-V0 |
+| **KG-V1** | 1 | The scorer of KG-22 runs first on the AMBIGUOUS sets. It compares the display name of the mail, the name of each candidate, the domain and the company, from our own tables. One candidate over the threshold gets the reason `probable` and its score. The others stay AMBIGUOUS. The rows hold ids and the score only. KG-22 stays the one scorer | `kb_entities/graph.py`, the module of KG-22 | HIGH (identity) · AGENT-SAFE dark | `GRAPH_NAME_MATCH_ORGS` | `test_kg_match_probabilistic.py` and `_r8` (new, §15.6) | Precision and coverage (§15.7) | KG-21, KG-23a |
+| **SEM-V2** | 1 | The re-ask of the CRM mapping sends a person's email, phone or name as its value, inside the frame of §15.4. The model arm of `evals/crm_mapping/` lands first | `crm_sync/map_pipeline.py` (`masked`), `evals/crm_mapping/` | HIGH (data to a model provider) · AGENT-SAFE dark. The flip waits for the sign-off of §15.5 | `CRM_MAP_VALUES_ORGS` | `test_crm_map_pipeline.py` (extended), `test_values_framed.py` (new) | Items right (§15.7) | SEM-V1 |
+| **SEM-V3** | 2 | The decide step of the profiler reads up to 5 real sample values of each open field, inside the frame. It stores nothing new. Its output stays a closed choice. The model arm of SEM-13c lands first | `connections/profiler_decide.py`, `evals/semantic/profiler/` | HIGH (data to a model provider, credits) · AGENT-SAFE dark | `CONNECTION_VALUES_ORGS` | `test_connection_profiler.py` (extended), the two checks that take the place of `no_value` | The `ai` items right (§15.7) | SEM-14, SEM-15, SEM-V2 |
+| **SEM-V4** | 2 | The job `privacy.erase_person` and the one list of copies (§15.3). It covers each copy of §15.1 and each later row | A new module, `docs/job_queue.md`, `test_job_effects_fence.py` (`_MODULES`) | HIGH (personal data, deletes) · AGENT-SAFE dark | `ERASE_PERSON_ORGS` | `test_erase_person_r8.py` (new) | Zero rows for the person in each copy | SEM-V1 |
+| **SEM-V5** | 2 | The body keeps values: `values`, the list of a field with 20 distinct values or fewer in the sample, and `examples`, at most 3 values. `shape_only` takes them under `VALUE_KEYS` only. `org_facts` serves them wrapped. SEM-14 leaves them out | `crm_sync/catalogue.py`, `connections/profiler.py`, the provider of SEM-15 | HIGH (third-party data, stored values) · AGENT-SAFE dark | `CONNECTION_VALUES_ORGS` | `test_semantic_shape_only.py` (changed in the same pull request, SAFETY), `test_connection_value_profile.py`, `test_connection_semantic_model_r8.py` | Right answers (§15.7) | SEM-V3, SEM-V4 |
+| **SEM-V6** | 3 | A copy of the rows of one connection, in one new table, with a value index to resolve names. Each row holds `organization_id`, the connection id and its source ref. A full-reconcile sweep deletes gone rows, and each read checks the grant. **Not ready: it needs a design section first**, for the table, the read budget and the sweep | A migration (number at build time, R1), `connections/`, `retrieval/sources.py` | HIGH (migration, tenancy, third-party data) · AGENT-SAFE dark | `CONNECTION_COPY_ORGS` | `test_connection_copy_r8.py` (new): org B reads no row of org A. A member without the grant reads none. A gone row leaves after a full pass. An erasure clears it | KG-1 recall@5 and the names that resolve (§15.7) | SEM-V4, SEM-V5 |
+| **KG-V2** | 3 | The pass of KG-20 caches the name of each Books customer on its node, with its source ref. The `connections` source finds a node by that name. The card shows it with no live read | `kb_entities/graph_connections.py`, `retrieval/sources.py` | HIGH (third-party data, identity) · AGENT-SAFE dark | `GRAPH_NAME_CACHE_ORGS` | `test_kg_connection_nodes_r8.py` (changed), `test_kg_entity_visibility.py` (extended) | recall@5 on the Books questions, and the card time (§15.7) | KG-20, SEM-V4 |
+
+**Flags.** Each flag above is a `*_ORGS` flag, empty by default, and each
+one reloads with no restart (`docs/flag_reload.md`). The owner approves each
+flip (D218.5). A flip that sends values to a model also waits for the
+sign-off of §15.5.
+
+**Tasks.** SEM-V0 is task 4967. The other rows have no task yet. The session
+that merges SEM-V0 makes one task for each row, in Backlog under epic 3731,
+and writes each number in its row.
