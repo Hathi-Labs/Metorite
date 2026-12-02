@@ -97,6 +97,7 @@ from gateway.connections.api_document import (
     parse_document,
     scan_yaml,
 )
+from gateway.connections.api_document_child import STEPS as CHILD_STEPS
 from gateway.connections.api_org_rules import template_id_of, text_ok
 
 _log = get_logger("gateway.api_discovery")
@@ -141,8 +142,6 @@ _CHILD_REFUSALS: dict[str, int] = {
     "document_too_large": 413, "document_unsafe": 422, "not_openapi": 422,
     "no_usable_server": 422, "sign_in_unsupported": 422, "no_operations": 422,
     "no_test_op": 422, "id_reserved": 409, "bad_document_url": 400,
-    # PyYAML with no libyaml: the child refuses YAML (task 4900).
-    "bad_document_type": 415,
 }
 
 #: The fault classes of a child, and no other word goes in the log line
@@ -343,12 +342,18 @@ async def _take_slot() -> None:
     _in_use[0] += 1
 
 
-def _fault(fault: str, check: str = "") -> Refused:
+def _fault(fault: str, check: str = "", step: object = None) -> Refused:
     """The refusal of a child fault, after ONE log line with the fault class
     (and the name of a failed check) only. A word off :data:`CHILD_FAULTS`
-    logs as ``bad_answer``, so a child never writes the log."""
+    logs as ``bad_answer``, so a child never writes the log. For
+    ``unavailable``, the log also holds *step* when it is a name of
+    ``api_document_child.STEPS``, the closed causes before stdin. The parent
+    uses *step* for nothing else."""
     fault = fault if fault in CHILD_FAULTS else "bad_answer"
-    _log.warning("api.draft_child_fault", fault=fault, **({"check": check} if check else {}))
+    extra: dict[str, str] = {"check": check} if check else {}
+    if fault == "unavailable" and isinstance(step, str) and step in CHILD_STEPS:
+        extra["step"] = step
+    _log.warning("api.draft_child_fault", fault=fault, **extra)
     if fault in _UNAVAILABLE_FAULTS:
         return Refused(503, "draft_unavailable")
     return Refused(422, "document_too_costly")
@@ -370,6 +375,12 @@ def _check_draft(found: Draft, document_url: str) -> str:
     with the ops and with ``dropped``. At most 50 ops, so the cost is near
     zero."""
     draft = found.draft
+    try:
+        # A walk with a list, never recursion: a forged draft nested 3,000
+        # deep gives ``depth`` here, not a RecursionError in ``_check_texts``.
+        api_document.check_tree(draft)
+    except Refused:
+        return "depth"
     if found.document_host != (urlsplit(document_url).hostname or "").lower():
         return "document_host"
     if draft.get("source_url") != document_url:
@@ -393,7 +404,7 @@ def _check_draft(found: Draft, document_url: str) -> str:
                 "operations": [{k: op[k] for k in org_templates.OP_KEYS if k in op} for op in ops]}
         org_templates.template_from_body(found.template_id, 1, found.host, body)
     except (org_templates.Refused, org_templates.BodyError, TemplateError,
-            KeyError, TypeError, ValueError):
+            KeyError, TypeError, ValueError, RecursionError):
         return "template"
     by_name = {op["name"]: op for op in ops}
     candidates = found.test_op_candidates
@@ -415,6 +426,9 @@ def _from_child(result: dict[str, Any] | str, document_url: str) -> Draft:
     :func:`_check_draft` is 422 ``document_too_costly``."""
     if isinstance(result, str):
         raise _fault(result)
+    if isinstance(result, dict) and result.get("fault") == "unavailable" and set(result) == {
+            "fault", "step"}:
+        raise _fault("unavailable", step=result["step"])
     if not isinstance(result, dict) or len(result) != 1:
         raise _fault("bad_answer", "shape")
     if "fault" in result:
