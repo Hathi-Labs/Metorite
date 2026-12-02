@@ -84,6 +84,21 @@ _log = get_logger("gateway.projects")
 #: 0 of the auth dependency checks the ``mcp:`` stamp with it. One copy.
 ACTOR_VIA: ContextVar[str] = ContextVar("projects_actor_via", default="")
 
+#: H-444 gap 5 (D-PM-9, ``project_management_app.md`` §6.4). The via of a
+#: call of a dispatched run: ``dispatch:<agent>``. Only
+#: :func:`capture_actor_via` binds it, from ``UserContext.run_agent``. A
+#: header cannot bind it, because the agent comes from the user and not from
+#: ``X-Actor-Via``. :func:`record_activity` then puts the agent in
+#: ``created_by`` and the member in ``meta.on_behalf_of``.
+DISPATCH_VIA_PREFIX = "dispatch:"
+
+#: The one shape of a dispatch via: the prefix and a name of
+#: ``acb_common.settings.RUN_AGENT_PATTERN`` (64 characters at most). It is
+#: wider than :data:`ACTOR_VIA_PATTERN` for this prefix only, because a
+#: registry name of 64 characters must fit. Only :func:`capture_actor_via`
+#: binds it, from ``UserContext.run_agent``, and never from a header.
+DISPATCH_VIA_PATTERN = re.compile(r"dispatch:[a-z0-9][a-z0-9._-]{0,63}")
+
 
 async def capture_actor_via(
     x_actor_via: str | None = Header(None, alias="X-Actor-Via"),
@@ -111,7 +126,23 @@ async def capture_actor_via(
         stamp = sandbox.stamp
         ACTOR_VIA.set(stamp if ACTOR_VIA_PATTERN.fullmatch(stamp) else "")
         return
+    # H-444 gap 5 (D-PM-9): a call of a dispatched run binds
+    # ``dispatch:<agent>`` and ignores the header, by the sandbox rule above.
+    # Only branch 1a sets ``run_agent``, after the internal bearer checked.
+    agent = getattr(user, "run_agent", None)
+    if isinstance(agent, str) and agent:
+        stamp = f"{DISPATCH_VIA_PREFIX}{agent}"
+        if DISPATCH_VIA_PATTERN.fullmatch(stamp):
+            ACTOR_VIA.set(stamp)
+        else:
+            _log.warning("projects.dispatch_via_refused", agent=agent[:80])
+            ACTOR_VIA.set("")
+        return
     value = x_actor_via.strip().lower() if isinstance(x_actor_via, str) else ""
+    # Only ``run_agent`` binds a dispatch via. A header that says one is
+    # forged, and it would move ``created_by`` to the agent. Drop it.
+    if value.startswith(DISPATCH_VIA_PREFIX):
+        value = ""
     ACTOR_VIA.set(value if ACTOR_VIA_PATTERN.match(value) else "")
 
 
@@ -1436,6 +1467,19 @@ def actor(user: Any) -> str:
     """
     email = (getattr(user, "email", None) or "").strip()
     return email or "anonymous"
+
+
+def notice_actor(user: Any) -> str:
+    """The actor of a notification that *user*'s request causes (H-444 gap 5).
+
+    ``agent:<name>`` for a call of a dispatched run (``UserContext.run_agent``,
+    set only by branch 1a after the bearer checked), else :func:`actor`. The
+    bell already labels an ``agent:`` actor by the agent's name.
+    """
+    agent = getattr(user, "run_agent", None)
+    if isinstance(agent, str) and agent:
+        return f"agent:{agent}"
+    return actor(user)
 
 
 async def reader_day_start(db: Any, email: str) -> datetime:
@@ -4512,6 +4556,14 @@ async def record_activity(
     via = ACTOR_VIA.get("")
     if via and not (meta or {}).get("via"):
         meta = {**(meta or {}), "via": via}
+    # H-444 gap 5 (D-PM-9) — a write of a dispatched run is the agent's write,
+    # for the member who assigned the task. Only a member's address moves: an
+    # ``agent:`` or ``system:`` actor that a caller names stays as it is.
+    if via.startswith(DISPATCH_VIA_PREFIX) and "@" in created_by:
+        agent = via[len(DISPATCH_VIA_PREFIX):]
+        if agent:
+            meta = {**(meta or {}), "on_behalf_of": created_by}
+            created_by = f"agent:{agent}"
     # WS-27ae / P-27 — the satellite bump, at the ONE choke point rather than at
     # thirty call sites. An activity naming a task IS the statement "this task
     # changed", so anything that earns a timeline entry earns a bump: comments,
@@ -4728,7 +4780,9 @@ async def record_field_change(
     never coalesced — it is an assertion about history, not an edit in a run.
     """
     resolved = await resolve_fk_labels(db, changes)
-    if extra_meta is None:
+    # H-444 gap 5: a write of a dispatched run always appends. Folded into
+    # the member's own prior row, it would lose `agent:<name>`.
+    if extra_meta is None and not ACTOR_VIA.get("").startswith(DISPATCH_VIA_PREFIX):
         prior = await _coalescible_prior(
             db, created_by=created_by, changes=resolved,
             task_id=task_id, project_id=project_id, automation=automation,

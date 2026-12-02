@@ -87,6 +87,7 @@ from typing import Annotated
 from acb_common import app_manifests, bind_run_context, db_busy, get_logger, tenant_redis
 from acb_common.brand import branded
 from acb_common.db import bind_tenant, clear_tenant
+from acb_common.settings import RUN_AGENT_HEADER, run_agent_name
 from fastapi import Depends, Header, HTTPException, Request
 
 from acb_auth import (
@@ -1614,6 +1615,31 @@ async def _sandbox_user(request: Request) -> UserContext:
     )
 
 
+def _with_run_agent(user: UserContext, values: list[str] | None) -> UserContext:
+    """*user* with ``run_agent`` set from ``X-Run-Agent`` (H-444 gap 5, D-PM-9).
+
+    Only branch 1a calls this, after the internal bearer checked. Only the
+    sink of a dispatched run binds the header (``acb_common.settings``
+    ``run_agent_scope``). *values* are each value of the header. The header
+    must come exactly once, and its value must match ``RUN_AGENT_PATTERN``
+    exactly, with no change of case. Any other input leaves *user* unchanged.
+    The header names the agent that acts and grants nothing.
+
+    Branch 1a reads *values* from the request with ``request.headers.getlist``.
+    It is not a ``Header`` parameter of ``get_current_user``: FastAPI analyses
+    each such parameter again in every route's dependency tree, and that made
+    each build of an app slower (task 4842). The branch-0 scan of
+    ``test_tenant_request_binding.py`` allows this one read, by the named
+    constant, only in a branch that the internal bearer opened.
+    """
+    agent = run_agent_name(values[0]) if values and len(values) == 1 else ""
+    if values and not agent:
+        # Only the bearer holder reaches this, so a WARNING is no flood risk.
+        _log.warning("auth.run_agent_refused", count=len(values),
+                     value=str(values[0])[:80])
+    return dataclasses.replace(user, run_agent=agent) if agent else user
+
+
 async def get_current_user(
     x_user_email: Annotated[str | None, Header(alias="X-User-Email")] = None,
     x_user_role: Annotated[str | None, Header(alias="X-User-Role")] = None,
@@ -1688,12 +1714,21 @@ async def get_current_user(
                 )
             email = None
         _bind_session_member(email or x_user_email)
-        return await _with_resolved_access(
+        # H-444 gap 5: the agent of a dispatched run, from `X-Run-Agent`. Only
+        # this branch reads it, because only here did the bearer check. It is
+        # a read of the request, not a parameter (task 4842). ⚠️ A WebSocket
+        # dependency gets `request=None`, so it would see no run header, and
+        # a run would lose its narrowing. So no WebSocket route may depend on
+        # this function. The app-wide gate is the one exemption, because it
+        # refuses every WebSocket. Fence: test_websocket_routes_skip_get_current_user.
+        run_agents = (request.headers.getlist(RUN_AGENT_HEADER)
+                      if request is not None else None)
+        return _with_run_agent(await _with_resolved_access(
             UserContext(
                 email=email or x_user_email,  # still trust Next.js but flag domain mismatch
                 role=_coerce_role(x_user_role),
             )
-        )
+        ), run_agents)
 
     # 1b. Bearer-matched call WITHOUT user headers → internal service call.
     #     Used by cron jobs, CI pipelines, and legacy LangGraph batch mode
