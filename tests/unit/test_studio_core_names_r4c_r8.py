@@ -272,7 +272,8 @@ async def world(seeded, monkeypatch):
     w.mid = f"r4c-{TAG}-{uuid.uuid4().hex[:6]}"
     async with tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)):
         async with tenant_session(w.a) as db:
-            w.pkg = (await packages_store.create_package(db, OWEN, _manifest(w.mid))).id
+            w.pkg = (await packages_store.create_package(
+                db, OWEN, _manifest(w.mid), author=packages_store.NO_HISTORY)).id
             obj = await objects_store.define_object(db, OWEN, package_id=w.pkg, name="visit",
                                                     fields=FIELDS)
             assert obj is not None
