@@ -560,7 +560,7 @@ def _schemas_only(table: Any) -> dict[str, Any]:
     return {k: v for k, v in table.items() if isinstance(v, (Mapping, bool))}
 
 
-def _view_size(view: Any, limit: int) -> int:
+def _view_size(view: Any, limit: int, rebuilt: bool = False) -> int:
     """The size of one view of a schema. Raises :class:`_Over`."""
     if not isinstance(view, Mapping):
         return _json_size(view, limit)
@@ -569,11 +569,14 @@ def _view_size(view: Any, limit: int) -> int:
         raise _Over
     if shape == _INNER_TABLE:
         return _replica_size(view, limit)
-    # Keep only what `vertex_identity._tool` keeps: an object or a bool. A
-    # `null` that shadows a name in the other table is gone after the rebuild,
-    # so the count must not let it hide the target (review of 24fd21d863).
-    defs = _schemas_only(view.get("$defs"))
-    live = _schemas_only(view.get("definitions"))
+    defs = view.get("$defs") or {}
+    live = view.get("definitions") or {}
+    if rebuilt:
+        # The Vertex view keeps only what `vertex_identity._tool` keeps: an
+        # object or a bool. A `null` that shadows a name is gone after the
+        # rebuild, so it must not hide the target there. The raw view keeps it,
+        # because litellm leaves such a `$ref` literal (review of 406d719de1).
+        defs, live = _schemas_only(defs), _schemas_only(live)
     count = _FastCount({**defs, **live}, limit)
     # A root `definitions` table stays in the tree, and litellm writes into it
     # while it reads it. With no cycle in reach every $ref expands in full in
@@ -590,7 +593,20 @@ def _size(schema: Any, limit: int) -> int:
     stripped = _gemini_view(schema) if isinstance(schema, Mapping) else None
     if stripped is not None:
         sizes.append(_view_size(stripped, limit))
+    if isinstance(schema, Mapping) and _has_non_schema_entry(schema):
+        sizes.append(_view_size(schema, limit, rebuilt=True))
+        if stripped is not None:
+            sizes.append(_view_size(stripped, limit, rebuilt=True))
     return max(sizes)
+
+
+def _has_non_schema_entry(schema: Mapping[str, Any]) -> bool:
+    """True when a root table holds an entry that the Vertex rebuild drops."""
+    for key in ("$defs", "definitions"):
+        table = schema.get(key)
+        if isinstance(table, Mapping) and len(_schemas_only(table)) != len(table):
+            return True
+    return False
 
 
 def expanded_size(schema: Any, limit: int = CAP_BYTES) -> int:

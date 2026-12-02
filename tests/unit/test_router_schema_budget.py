@@ -787,7 +787,32 @@ def _random_graph(rng: random.Random) -> dict[str, Any]:
     return copy.deepcopy(schema)
 
 
-@pytest.mark.parametrize("seed", range(20))
+def test_a_null_target_is_counted_as_litellm_keeps_it() -> None:
+    """Review of 406d719de1: on the raw path litellm keeps the ``$ref`` node of
+    a ``null`` target, siblings included. The raw view must count it."""
+    schema = {
+        "properties": {"x": {"$ref": "#/definitions/T", "description": "d" * 1_500_000}},
+        "$defs": {"T": {}},
+        "definitions": {"T": None},
+    }
+    assert expanded_size(schema, _BIG) >= _litellm_size(schema)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_the_count_is_never_below_litellm_on_wild_graphs(seed: int) -> None:
+    """Review of 406d719de1: the wild graphs hold ``null`` entries and
+    shadowed names, where one view read low."""
+    schema = wild_graph(random.Random(seed))
+    if expanded_size(schema, 2_000_000) > 2_000_000:
+        return
+    try:
+        plain = _litellm_size(schema)
+    except (AttributeError, TypeError):
+        return  # litellm crashes on a bool or scalar target, so no body is sent
+    assert expanded_size(schema, _BIG) >= plain
+
+
+@pytest.mark.parametrize("seed", range(40))
 def test_the_count_is_never_below_litellm(seed: int) -> None:
     rng = random.Random(4367_000 + seed)
     tried = 0
