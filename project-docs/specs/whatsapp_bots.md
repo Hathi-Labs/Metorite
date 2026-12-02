@@ -812,7 +812,7 @@ Fences (R7):
 
 **Files.** `apps/services/whatsapp_ingestion/whatsapp_ingestion/providers/base.py`, `providers/cloud_api.py` and `providers/webhook.py`, `apps/services/whatsapp_ingestion/whatsapp_ingestion/persist.py`, `apps/services/gateway/gateway/routes/whatsapp/org_events.py`, `org_handover.py`, `org_send.py` and `core.py`, `apps/services/gateway/gateway/main.py` (sweep start and stop), `packages/acb_common/acb_common/object_store.py` and `infra/postgres/102_whatsapp.sql`.
 
-**Migration.** The end states and the try count need new columns on `wa_media`. They are `fetch_state` TEXT with a CHECK, `fetch_error`, `fetch_tries` (NOT NULL with the constant default 0), and `fetched_at`. A partial index on `created_at` serves the sweep. The change is expand only (R6). The build booked number 596.
+**Migration.** The end states and the try count need new columns on `wa_media`. They are `fetch_state` TEXT with a CHECK, `fetch_error`, `fetch_tries` (NOT NULL with the constant default 0), and `fetched_at`. A partial index on `created_at` serves the sweep. The change is expand only (R6). The build booked number 601.
 
 **The constants of the build.** `org_media.URL_DEADLINE_S` is 240 seconds, one minute inside the 5-minute life of a URL. `org_media.MEDIA_ID_LIFE` is 30 days. `cloud_api.MEDIA_HOSTS` holds `lookaside.fbsbx.com` only. `org_media.SIZE_CAPS` and `MIME_TYPES` copy the media limits of Meta [R]. Each of the four is a [GAP] in §17 until a person reads Meta's documentation again.
 

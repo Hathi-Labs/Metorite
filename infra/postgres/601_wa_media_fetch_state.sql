@@ -5,9 +5,9 @@
 -- Spec: project-docs/specs/whatsapp_bots.md §14.3 (WB-1d-1) · R1 · R5 · R6 ·
 --   R7 · R8.
 --
--- R1: the number was taken at build time. main held 591, the open branches
---   held 592 and 593, and the book held 594 and 595. Check the number again
---   at merge (scripts/premerge.sh).
+-- R1: the number was taken at build time. main held 599, and the open pull
+--   requests held 597 and 600. Check the number again at merge
+--   (scripts/premerge.sh).
 --
 -- Why: the media sweep of the org numbers (routes/whatsapp/org_media.py)
 --   gets the bytes of each media row, puts them in the object store and
