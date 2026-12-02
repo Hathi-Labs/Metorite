@@ -6017,8 +6017,9 @@ that is on seamless and off inline (STL-7 owns those).
    with the value `{"on": true|false}` and no other key. One writer:
    `progress_notice.quiet_step()`, an async context manager that puts the event
    on the run's own queue. `build_tool` and `run_tool` wrap their inline body in
-   it, outside `hold_alive`, and it sends "off" on each exit path. The client
-   keeps `QUIET_STEP_WORDS` in `runStep.ts` and `quietStep` in `runStatus.ts`.
+   it, outside `hold_alive`, and it sends "off" on each exit path. The event
+   marks the run: the first overlapping step sends "on", and the last one sends
+   "off". The client keeps `QUIET_STEP_WORDS` in `runStep.ts` and `quietStep` in `runStatus.ts`.
    While a run works, the label is the fixed words when `quietStep` is on. The
    client ignores each other key and never draws a server string. **Member
    copy:** "Working on your request. This can take a few minutes." An open card
