@@ -76,8 +76,8 @@ describe("the toolbar (AMR-5)", () => {
     expect(out).toContain('aria-label="Agents shown"');
     expect(out).toContain('aria-label="Find a session, task or subagent"');
     expect(out).toContain("People");
-    // The People button, the two sides of the switch, Map and List, the two folds, the machine switch, and the find box.
-    expect(out.split("<button").length - 1).toBe(8);
+    // The People button, the two sides of the switch, Map and List, the two folds, the machine switch, the View options menu button (AMR-21b), and the find box.
+    expect(out.split("<button").length - 1).toBe(9);
     expect(out.split("<input").length - 1).toBe(1);
   });
   it("starts on Active", () => {

@@ -176,8 +176,10 @@ describe("the toolbar row of the Machines button (AMR-21b, rule 5)", () => {
     expect(source).toContain('className="min-w-12 max-w-64 flex-1 basis-12"');
   });
 
-  it("draws no View options button under Active, where no fold applies, and none on the phone", () => {
-    expect(toolbar(lenses({ initialMode: "active" }))).not.toContain("data-agent-toolbar-more");
+  it("draws the same View options button under Active as under All (AMR-23), and none on the phone", () => {
+    // AMR-23: Active draws the whole map too, so its toolbar holds the folds and the machine switch like All.
+    expect(toolbar(lenses({ initialMode: "active" }))).toContain("data-agent-toolbar-more");
+    expect(toolbar(lenses({ initialMode: "all" }))).toContain("data-agent-toolbar-more");
     expect(lenses({ phone: true })).not.toContain("data-agent-toolbar-more");
   });
 
