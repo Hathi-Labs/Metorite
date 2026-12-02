@@ -130,9 +130,10 @@ class IntakeIn(BaseModel):
 
 
 #: The wrapper sources that only the server writes. ``github`` marks an issue
-#: that ``gateway/github_issues.py`` captured (§4.2), so a request cannot
-#: claim it.
-SERVER_INTAKE_SOURCES: frozenset[str] = frozenset({"github"})
+#: that ``gateway/github_issues.py`` captured (§4.2), and ``whatsapp`` marks a
+#: WhatsApp hand-over (``whatsapp_bots.md`` §14.3 WB-5). The daily cap of WB-5
+#: counts the rows of ``whatsapp``, so a request cannot claim either source.
+SERVER_INTAKE_SOURCES: frozenset[str] = frozenset({"github", "whatsapp"})
 
 
 class AcceptIn(BaseModel):
