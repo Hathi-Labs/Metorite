@@ -16,6 +16,7 @@ proves the behaviour. This file needs no database.
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -28,10 +29,20 @@ FILES = (
     CRM / "modules.py", CRM / "field_sql.py", CRM / "catalogue.py", CRM / "aggregate.py",
     CRM / "fields.py", CRM / "questions.py", CRM / "suggestions.py",
     CRM / "mapping_plans.py", CRM / "sync.py", CRM / "export.py", SYNC / "fill.py",
+    # The other readers of the field definitions (task 4748).
+    CRM / "field_rules.py", CRM / "convert_mapping.py", SYNC / "map_pipeline.py",
+    SYNC / "engine.py",
 )
 
 FILTERS = ("NOT_SALESFORCE", "'salesforce'", "ext_source = 'zoho'", "ext_source = :src",
-           "ext_source = :ext_source")
+           "ext_source = :ext_source", "NOT_SALESFORCE",
+           # Field definitions carry ``source``: a Zoho source leaves Salesforce out.
+           "source = :src", "source = 'zoho'")
+
+#: A statement that reads, joins or changes the generic store, the field
+#: definitions or the ``{MODULE_TABLE}`` constant of the aggregate route.
+STORE = re.compile(r"\b(FROM|JOIN|UPDATE|DELETE FROM)\s+"
+                   r"(crm_module_records|crm_field_defs|\{MODULE_TABLE\})")
 
 #: ``(file, text in the statement)``: a statement whose WHERE a caller
 #: builds, and where that WHERE gets its filter.
@@ -42,6 +53,24 @@ CALLER_WHERE: dict[tuple[str, str], str] = {
         "_find_rows: list_contract(..., extra_where=('module = :module', NOT_SALESFORCE, ...))",
     ("field_sql.py", "FROM crm_module_records{DETOAST_JOIN} \"\n        f\"CROSS JOIN LATERAL unnest"):
         "the caller passes module_where (NOT_SALESFORCE) or the list contract",
+    ("aggregate.py", "FROM {MODULE_TABLE}{from_source(*sources)}{where_sql}{group_by_sql}"):
+        "where_sql comes from _read: module_where (NOT_SALESFORCE), then only ANDed",
+    ("aggregate.py", "FROM {MODULE_TABLE}{source}{where.sql}{group_clause}"):
+        "where is overlay_where, which starts from module_where (NOT_SALESFORCE)",
+    ("field_sql.py", "_ELSEWHERE_SQL = ("):
+        "the entities come from mirrored_modules, which leaves Salesforce out",
+    ("fields.py", "_FIELDS_SQL = ("):
+        "the entity is a value of FIELD_ENTITY_BY_SLUG (lead, contact, company, deal)",
+    ("fields.py", "_LAYOUT_FIELDS_SQL = ("):
+        "the entity is a value of FIELD_ENTITY_BY_SLUG (lead, contact, company, deal)",
+    ("questions.py", "_OPTIONS_SQL = ("):
+        "the entities come from module_entity of the approved Zoho plan items",
+    ("questions.py", "_IDENTIFIER_FIELDS_SQL = ("):
+        "the entity is FIELD_ENTITY_BY_SLUG of the company slug",
+    ("export.py", "_CUSTOM_COLUMNS_SQL = ("):
+        "the entity is a value of FIELD_ENTITY_BY_SLUG (lead, contact, company, deal)",
+    ("convert_mapping.py", "_FIELDS_SQL = ("):
+        "the entity is one of TARGET_ENTITIES (contact, company, deal)",
 }
 
 _SKIP = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.If, ast.For, ast.While,
@@ -58,7 +87,7 @@ def unfiltered(path: Path) -> list[str]:
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
             continue  # a docstring
         seg = ast.get_source_segment(src, node) or ""
-        if "FROM crm_module_records" not in seg and "UPDATE crm_module_records" not in seg:
+        if not STORE.search(seg):
             continue
         if any(f in seg for f in FILTERS):
             continue
@@ -86,3 +115,22 @@ def test_each_caller_where_still_names_its_statement() -> None:
     for (name, text) in CALLER_WHERE:
         path = next(p for p in FILES if p.name == name)
         assert text in path.read_text(encoding="utf-8"), (name, text)
+
+
+def test_the_scan_finds_a_module_table_read_with_no_filter(tmp_path: Path) -> None:
+    plant = tmp_path / "aggregate.py"
+    plant.write_text(
+        '_BAD = f"SELECT count(*) FROM {MODULE_TABLE} WHERE module = :m"\n'
+        '_OK = f"SELECT count(*) FROM {MODULE_TABLE} WHERE {NOT_SALESFORCE}"\n',
+        encoding="utf-8")
+    assert unfiltered(plant) == ["aggregate.py:1"]
+
+
+def test_the_scan_finds_a_field_defs_read_with_no_filter(tmp_path: Path) -> None:
+    plant = tmp_path / "fields.py"
+    plant.write_text(
+        '_BAD = "SELECT key FROM crm_field_defs WHERE entity = :entity"\n'
+        '_OK = "SELECT key FROM crm_field_defs WHERE source = :src"\n'
+        '_JOIN = "SELECT 1 FROM x JOIN crm_field_defs d ON d.key = x.key"\n',
+        encoding="utf-8")
+    assert unfiltered(plant) == ["fields.py:1", "fields.py:3"]
