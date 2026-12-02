@@ -760,10 +760,14 @@ def test_action_class_reads_the_object_op_and_else_the_catalog(uses, catalog, wa
 
 
 @pytest.mark.parametrize("uses,catalog,want", [c for c in _CLASS_CASES
-                                               if isinstance(c[0], str) and c[0] != "not a uses"])
+                                               if isinstance(c[0], str) and c[0] != "not a uses"
+                                               and not c[0].startswith("logic:")])
 def test_action_class_agrees_with_the_view_source_check(uses, catalog, want):
     """`_check_view_source` keeps its own shape of the rule. With a catalog, a
-    view source is refused exactly when `action_class` gives B or C."""
+    view source is refused exactly when `action_class` gives B or C.
+    A logic action is out of this rule: STU task 4848 refuses it as a view
+    source with or without a catalog, and
+    `test_a_logic_action_is_never_a_view_source_even_with_no_catalog` holds it."""
     refused = any(e.message.startswith(SOURCE_NOT_A_READ)
                   for e in validate_manifest(_sourced(uses), catalog={**CATALOG, **catalog}))
     assert refused == (want in ("B", "C")), (uses, catalog, want)
