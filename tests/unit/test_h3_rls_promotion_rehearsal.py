@@ -227,7 +227,7 @@ def promoted():
     _clone_promoted_database(admin_url, dedicated)
 
     ded_admin_url = admin_url.set(database=dedicated)
-    eng = create_engine(ded_admin_url, future=True)
+    eng = create_engine(ded_admin_url, future=True, poolclass=NullPool)
 
     # ── The non-privileged app role (handover §H3 pre-phase-1 SQL) ─────────────
     with create_engine(ded_admin_url, isolation_level="AUTOCOMMIT").connect() as c:
