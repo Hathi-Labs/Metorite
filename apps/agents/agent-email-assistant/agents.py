@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from acb_common import get_logger, get_settings
+from acb_common.brand import branded, product_name
 from acb_common.paging import bounds, page_line, paged, prefix_limit, prefix_page
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
@@ -334,7 +335,7 @@ def _unapproved_line() -> str | None:
 
 _INSTRUCTIONS_FILE = Path(__file__).parent / "instructions.md"
 _INSTRUCTIONS_TEXT = (
-    _INSTRUCTIONS_FILE.read_text(encoding="utf-8")
+    branded(_INSTRUCTIONS_FILE.read_text(encoding="utf-8"))
     if _INSTRUCTIONS_FILE.exists()
     else "You are the Email Assistant. Help the user check, categorize, and "
     "reply to their email using the provided tools."
@@ -1167,9 +1168,9 @@ async def update_account(
             return "Nothing changed. A disconnect changes nothing else. Ask for it alone."
         refusal = await _card_refusal(
             f"Disconnect {where}?",
-            "It removes the mailbox and all its synced mail, rules and settings from "
+            branded("It removes the mailbox and all its synced mail, rules and settings from "
             "Metorite. The mail at the provider stays. To use it again, connect it "
-            "again in the Email app.",
+            "again in the Email app."),
             "The mailbox stays connected.",
         )
         if refusal:
@@ -1248,14 +1249,14 @@ _REMOVAL_TIMEOUT_S = 120.0
 
 #: Where the member does each act in the Email app, for a refusal.
 _OLDER_WHERE = {
-    "remove older mail": 'Use "Remove older mail from Metorite" in the Email app.',
+    "remove older mail": branded('Use "Remove older mail from Metorite" in the Email app.'),
     "load older mail": ('Use "Load older messages from server" at the end of the '
                         "folder in the Email app."),
 }
 _OLDER_HELD = (
-    "Nothing changed. The chat does this only in the main chat of Metorite, "
+    branded("Nothing changed. The chat does this only in the main chat of Metorite, "
     "before that chat reads any email, and never in the chat of the Email app. "
-    "This chat cannot {act}. {where}")
+    "This chat cannot {act}. {where}"))
 _OLDER_SHARED = (
     "Nothing removed. {box} is a shared mailbox, and the chat does not remove "
     "the older mail of a shared mailbox. A member with the right to manage it "
@@ -1264,15 +1265,15 @@ _OLDER_NO_LIST = (
     "Nothing changed. I could not read your mailboxes, so I do not act on one. "
     "Try again.")
 _OLDER_NO_COUNT = (
-    "Nothing removed. Metorite could not count the older mail of this mailbox, "
-    "so it removed nothing. Try again.")
+    branded("Nothing removed. Metorite could not count the older mail of this mailbox, "
+    "so it removed nothing. Try again."))
 _OLDER_BUSY = (
-    "Nothing removed. A sync of this mailbox is running now, so Metorite did not "
-    "start the removal. Ask again when the sync ends.")
+    branded("Nothing removed. A sync of this mailbox is running now, so Metorite did not "
+    "start the removal. Ask again when the sync ends."))
 _OLDER_LATE = (
-    "The removal did not answer in time. It can still run in Metorite. Read the "
+    branded("The removal did not answer in time. It can still run in Metorite. Read the "
     "count again with get_account_overview and older_than={before} before you "
-    "say what it removed.")
+    "say what it removed."))
 
 
 async def _older_mail_held() -> bool:
@@ -1487,12 +1488,12 @@ async def _remove_older_mail(account_id: str, remove_before: str, *, alone: bool
     cutoff, shown, size = preview["before"], preview["messages"], preview["bytes"]
     day, when = preview["day"], preview["when"]
     if shown == 0:
-        return (f"Nothing to remove. Metorite keeps no mail of {label} received "
+        return (f"Nothing to remove. {product_name()} keeps no mail of {label} received "
                 f"before {when}, drafts aside.")
     noun = "email" if shown == 1 else "emails"
     refusal = await _card_refusal(
-        f"Remove {shown} older {noun} of {label} from Metorite?",
-        "Only Metorite's copy goes. The provider keeps the mail. There is no undo.",
+        f"Remove {shown} older {noun} of {label} from {product_name()}?",
+        branded("Only Metorite's copy goes. The provider keeps the mail. There is no undo."),
         "No mail was removed.",
         "\n".join([
             f"Mailbox: {label}",
@@ -1512,12 +1513,12 @@ async def _remove_older_mail(account_id: str, remove_before: str, *, alone: bool
     if said:
         return said
     if removed is None:
-        return (f"Metorite took the removal of the mail of {label} received before "
+        return (f"{product_name()} took the removal of the mail of {label} received before "
                 f"{when}, and gave no count. Read the count again with "
                 f"get_account_overview and older_than={day}.")
     lines = [
         f"Removed {removed} email(s) of {label} received before {when} from "
-        "Metorite. The provider keeps them.",
+        f"{product_name()}. The provider keeps them.",
     ]
     if removed != shown:
         lines.append(
@@ -1565,8 +1566,8 @@ async def _load_older_mail(account_id: str, folder: str | None, pages: Any) -> s
     try:
         listed = await _get(f"/email/accounts/{box}/folders")
     except (GatewayError, httpx.HTTPError):
-        return ("Nothing loaded. Metorite could not read the folders of this "
-                "mailbox, so it loaded nothing. Try again.")
+        return (branded("Nothing loaded. Metorite could not read the folders of this "
+                "mailbox, so it loaded nothing. Try again."))
     names = [_folder_name(f) for f in (listed or []) if isinstance(f, dict)]
     found = [n for n in names if n and n.lower() == want]
     if len(found) != 1:
@@ -1577,7 +1578,7 @@ async def _load_older_mail(account_id: str, folder: str | None, pages: Any) -> s
     most = pages * 100
     refusal = await _card_refusal(
         f"Read the newest {most} mails of a folder of {label} again?",
-        f"Metorite reads the newest {most} mails of this folder at the provider "
+        f"{product_name()} reads the newest {most} mails of this folder at the provider "
         "again, and keeps a copy of each one that it does not hold. It does not "
         "reach mail older than those. The provider is not changed.",
         "No mail was read.",
@@ -1597,9 +1598,9 @@ async def _load_older_mail(account_id: str, folder: str | None, pages: Any) -> s
                       {"folder": name, "max_pages": pages})
     res = res if isinstance(res, dict) else {}
     synced = _count(res.get("synced")) or 0
-    lines = [f"Metorite read {synced} mail(s) of that folder of {label} at the "
+    lines = [f"{product_name()} read {synced} mail(s) of that folder of {label} at the "
              "provider again, and kept a copy of each one that it did not hold. "
-             "The count holds mail that Metorite already kept. The provider is "
+             f"The count holds mail that {product_name()} already kept. The provider is "
              "not changed."]
     if res.get("exhausted") is True:
         lines.append(
@@ -2345,10 +2346,10 @@ async def _older_mail(account_id: str, before: str) -> str:
     return "\n".join([
         await _mailbox_line(box),
         f"Mail received before {when}: {data.get('messages', 0)} email(s), "
-        f"{size or '0 KB'} in Metorite. Drafts do not count.",
-        "A removal takes this mail out of Metorite only. The mailbox at the "
+        f"{size or '0 KB'} in {product_name()}. Drafts do not count.",
+        branded("A removal takes this mail out of Metorite only. The mailbox at the "
         "provider keeps it. The member removes it in the mailbox settings of "
-        "the Email app.",
+        "the Email app."),
     ])
 
 
@@ -3126,7 +3127,7 @@ async def _inbox_card(
         # P-2b decision 3 (task 3918): the card says where the mail goes, at
         # Metorite and at the provider, and it promises no undo.
         title = f"Move {n} {noun} to Trash?"
-        detail = (f"They go to Trash, in Metorite and in the mailbox at the "
+        detail = (f"They go to Trash, in {product_name()} and in the mailbox at the "
                   f"provider. Gmail deletes a draft for good. {where}")
         unchanged = "Nothing was moved to Trash."
     elif action == "spam":
@@ -3316,8 +3317,8 @@ async def _trash_drafts(rule: Any, message_ids: list[str]) -> str | None:
     try:
         read = await _summaries_for_trash(ids)
     except _CALL_ERRORS:
-        return ("Nothing changed. Metorite could not read the messages that you "
-                "named, so it trashed none of them. Try again.")
+        return (branded("Nothing changed. Metorite could not read the messages that you "
+                "named, so it trashed none of them. Try again."))
     if not any(rule.is_draft(m) or rule.is_trashed(m) for m in read.values()):
         return None
     try:
@@ -3330,12 +3331,12 @@ async def _trash_drafts(rule: Any, message_ids: list[str]) -> str | None:
     try:
         matches, plan.cut = await _matching_drafts(rule, plan.anchors)
     except _CALL_ERRORS:
-        return ("Nothing changed. Metorite could not read Drafts, so it trashed "
-                "nothing. Try again.")
+        return (branded("Nothing changed. Metorite could not read Drafts, so it trashed "
+                "nothing. Try again."))
     plan.ordered = rule.first_named(plan.named, matches)
     if not plan.ordered and not plan.others:
-        return ("Nothing changed. Each message that you named is already in Trash, "
-                "and no matching draft is in Drafts, as Metorite last synced it.")
+        return (branded("Nothing changed. Each message that you named is already in Trash, "
+                "and no matching draft is in Drafts, as Metorite last synced it."))
     named_ids = {str(m["id"]) for m in plan.named}
     from acb_skills import ask_tools
 
@@ -3424,7 +3425,7 @@ def _plain_card_context(
 
 
 #: The last line of a plain draft card with no draft that stays (task 4026).
-_NONE_STAYS = "No other matching draft is in Drafts, as Metorite last synced it."
+_NONE_STAYS = branded("No other matching draft is in Drafts, as Metorite last synced it.")
 _MORE_CAN_EXIST = "The Drafts list is longer than one page, so more matching drafts can exist."
 
 
@@ -7318,7 +7319,7 @@ async def rule_guidance(
             prov = [r for r in data.get("provider_rules") or [] if isinstance(r, dict)]
             lines.append(f"- The provider's own inbox rules: {len(prov)}.")
             lines += [f"  - {_one_line(r.get('name') or r.get('id') or '?', 120)}"
-                      + (" (made by Metorite)" if r.get("managed") else "")
+                      + (branded(" (made by Metorite)") if r.get("managed") else "")
                       for r in prov]
         else:
             lines.append("- The provider's own inbox rules cannot be read for this mailbox.")
@@ -7734,7 +7735,7 @@ def _not_attachable(paths: list[str], why: str = "") -> str:
 #: chat file (``send._artifact_refused``), a Metorite file that the member
 #: cannot see, files over the cap, and a reference of no known form.
 _FILE_REFUSAL_HEADS = (
-    "The attachment '", "A named Metorite file", "The files are larger than",
+    "The attachment '", branded("A named Metorite file"), "The files are larger than",
     "A task file is too large", "Name at most", "A file of a mail goes on",
 )
 
@@ -8802,8 +8803,8 @@ _NOT_DELETED_CHANGED = ("The draft was not deleted, because it changed after thi
                         "saved it. It is still in Drafts.")
 _NOT_DELETED_UNCHECKED = ("The draft was not deleted, because this chat could not check "
                           "it. Look in Drafts for it.")
-_NOT_DELETED_LIVE = ("The draft was not deleted, because it changed at the mailbox, or "
-                     "Metorite could not read it there. Look in Drafts for it.")
+_NOT_DELETED_LIVE = (branded("The draft was not deleted, because it changed at the mailbox, or "
+                     "Metorite could not read it there. Look in Drafts for it."))
 _NOT_CONFIRMED_DELETE = ("This chat could not confirm that the draft was deleted. Look in "
                          "Drafts for it.")
 
@@ -8833,7 +8834,7 @@ async def _delete_earlier(earlier: _Earlier) -> tuple[str, str]:
     if outcomes.get(did) == _LIVE_REFUSED:
         return _NOT_DELETED_LIVE, (
             f"The live draft at the mailbox is not the text that this chat saved, or "
-            f"Metorite could not read it there, so nothing was deleted (draft_id {did}). "
+            f"{product_name()} could not read it there, so nothing was deleted (draft_id {did}). "
             "Do not say that it was deleted.")
     head, data, tail = earlier.rule.report(tally, _card_text)
     report = _framed_drafts(head, data, tail)
@@ -11489,7 +11490,7 @@ async def _held_unsubscribe_many(account_id: str, emails: list[str]) -> str:
     for r in res.get("results") or []:
         shown = _card_text(r.get("sender"), 200)
         if r.get("action") == "block":
-            lines.append(f"- {shown}: blocked inside the mailbox, no request left Metorite")
+            lines.append(f"- {shown}: blocked inside the mailbox, no request left {product_name()}")
         elif r.get("unsubscribed"):
             lines.append(f"- {shown}: unsubscribed through host {r.get('host')}")
         else:
@@ -11543,7 +11544,7 @@ async def unsubscribe_sender(
         archived = int(res.get("archived") or 0)
         if res.get("action") == "block":
             return (f"Blocked {shown}: future mail is archived, and {archived} existing "
-                    "message(s) were archived. No request left Metorite.")
+                    f"message(s) were archived. No request left {product_name()}.")
         if res.get("unsubscribed"):
             return (f"Unsubscribed from {shown} through host {res.get('host')}; archived "
                     f"{archived} existing message(s).")

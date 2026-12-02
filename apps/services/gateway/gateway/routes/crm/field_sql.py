@@ -707,6 +707,8 @@ _ELSEWHERE_SQL = (
     "WHERE organization_id = CAST(:agf_org AS uuid) "
     "AND entity = ANY(CAST(:agf_entities AS text[])) "
     "AND (lower(key) = :agf_name OR lower(label) = :agf_name) "
+    # MIR-12a: no field of the Salesforce mirror (crm_connectors.md §4.7).
+    "AND source IS DISTINCT FROM 'salesforce' "
     f"ORDER BY entity LIMIT {CLOSE_MAX}"
 )
 

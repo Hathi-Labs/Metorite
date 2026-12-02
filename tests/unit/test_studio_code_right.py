@@ -833,7 +833,7 @@ def _store_src() -> str:
     return (_ROOT / _PACKAGES_STORE).read_text(encoding="utf-8")
 
 
-_UPDATE_MANIFEST_BODY = "    encoded = check_manifest(manifest)\n    current = await get_package("
+_UPDATE_MANIFEST_BODY = "    encoded = check_manifest(manifest, held=asked)\n    current = await get_package("
 
 
 def _in_update_manifest(src: str, line: str) -> str:
