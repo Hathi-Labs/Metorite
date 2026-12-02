@@ -14,13 +14,19 @@ import { pagesView, railView } from "./pagesTabModel";
 export interface OutlineOptions {
   /** True under the app frame flag. The tree then holds the Pages and Rail branches. Default false. */
   frame?: boolean;
+  /**
+   * The draft files (G8c). The tree then holds a Files branch, with one node for each path. Pass
+   * null or leave it out to keep the branch out of sight: a member with no files and no right to
+   * write has no Files branch.
+   */
+  files?: { paths: readonly string[] } | null;
 }
 
 export type OutlineKind =
-  | "app" | "branch" | "object" | "field" | "view" | "action" | "rule" | "workflow" | "skill" | "code" | "page" | "rail" | "none";
+  | "app" | "branch" | "object" | "field" | "view" | "action" | "rule" | "workflow" | "skill" | "code" | "page" | "rail" | "file" | "none";
 
 /** The centre tab that a click on a node shows. */
-export type OutlineTab = "preview" | "data" | "views" | "pages" | "code";
+export type OutlineTab = "preview" | "data" | "views" | "pages" | "code" | "files";
 
 export interface OutlineNode {
   /** Unique in the tree. */
@@ -35,6 +41,8 @@ export interface OutlineNode {
   tab?: OutlineTab;
   /** The page of the Pages tab that a click puts in focus. The page keeps it in local state. */
   page?: string;
+  /** The draft file that a click opens in the Files tab: its path. */
+  file?: string;
   /** Where the Code tab scrolls to, for a part that has no tab of its own. */
   reveal?: Reveal;
   children?: OutlineNode[];
@@ -53,7 +61,7 @@ export const EMPTY_HINT =
 
 /** The seven branches, in order. The ids are the ones that `branchOf` returns. */
 export const BRANCHES = ["data", "views", "actions", "rules", "workflows", "skill", "code"] as const;
-export type BranchId = (typeof BRANCHES)[number] | "pages" | "rail";
+export type BranchId = (typeof BRANCHES)[number] | "pages" | "rail" | "files";
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isObject) : []);
@@ -99,6 +107,13 @@ function codeNodes(manifest: Record<string, unknown>): OutlineNode[] {
     .map(([point, entries]) => ({
       id: `code:${point}`, kind: "code" as const, label: point, hint: `${(entries as unknown[]).length}`, tab: "code" as const,
     }));
+}
+
+/** The Files branch (G8c): one node for each draft file, in the order given. A click opens the Files tab. */
+function filesBranch(paths: readonly string[]): OutlineNode {
+  return branch("files", "Files", "files", paths.map((path): OutlineNode => ({
+    id: `file:${path}`, kind: "file", label: path, tab: "files", file: path,
+  })));
 }
 
 /** The Pages branch and the Rail branch. Every label is read-only text, and a click opens the Pages tab. */
@@ -167,6 +182,7 @@ export function buildOutline(manifest: unknown, opts: OutlineOptions = {}): Outl
         ...(opts.frame ? frameBranches(m) : []),
         branch("actions", "Actions", "code", actions),
         branch("rules", "Rules", "data", ruleNodes(m)),
+        ...(opts.files ? [filesBranch(opts.files.paths)] : []),
         branch("workflows", "Workflows", "code", workflows),
         branch("skill", "Skill", "code", skill),
         branch("code", "Code blocks", "code", codeNodes(m)),

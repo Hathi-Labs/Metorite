@@ -418,7 +418,8 @@ def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
     # paid by J2b-3 (task 3090) in P-9 (4 to 7).
     # PAR-12 (task 4129) paid Keep, Restore, the version read and the tool gaps (4 to 0).
     # J6b-2 (task 1426) added the install POST of the consent screen, paid by P-9 (0 to 1).
-    assert cp.DEBT_CEILING["studio"] == 1
+    # G8c (task 4859) added the draft files read and save of the Files branch, paid by P-9 (1 to 3). The chat tool is G16.
+    assert cp.DEBT_CEILING["studio"] == 3
 
 
 def test_par12_studio_rows_are_covered_by_their_chat_tools() -> None:
