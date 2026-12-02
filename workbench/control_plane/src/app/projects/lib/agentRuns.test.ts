@@ -652,6 +652,15 @@ describe("SW-43 who sees the withdraw line", () => {
     expect(withdrawShown(run, answer, true, false)).toBe(true);
   });
 
+  it("shows nothing under the answer of the person the question named", () => {
+    // SW-120. Mutation: drop the author test, and the member reads
+    // "Claude Code has your answer" under the answer of the addressee.
+    const mine = { ...run, member_email: "priya@example.com" } as AgentRun;
+    const theirs = { ...answer, actor: "Vijay@Example.com" } as AgentActivity;
+    expect(withdrawShown(mine, theirs, true, true)).toBe(false);
+    expect(withdrawShown(mine, { ...answer, actor: "Priya@example.com" }, true, true)).toBe(true);
+  });
+
   it("shows nothing with no live answer", () => {
     expect(withdrawShown({ ...run, answer: null } as AgentRun, answer, true, true)).toBe(false);
     expect(withdrawShown(run, null, true, true)).toBe(false);

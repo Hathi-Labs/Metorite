@@ -1618,6 +1618,10 @@ export function archiveWaitingText(
  * line, or nothing. Only the run's member sees either, because no other
  * member may withdraw. The held line shows only when a reply box shows too,
  * since it says "Reply below".
+ *
+ * SW-120: the live answer may be the answer of the person that the question
+ * named (AP-16 ``for``). It is not the member's answer, so the member sees
+ * neither the button nor "has your answer".
  */
 export function withdrawShown(
   run: AgentRun,
@@ -1626,6 +1630,9 @@ export function withdrawShown(
   canReply: boolean,
 ): boolean {
   if (!answer || !run.answer || !isMember) return false;
+  const by = answer.actor?.trim().toLowerCase();
+  const member = run.member_email?.trim().toLowerCase();
+  if (by && member && by !== member) return false;
   return run.answer.changeable || canReply;
 }
 

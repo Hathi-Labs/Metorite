@@ -1255,19 +1255,6 @@ def with_image_urls(content: Any) -> Any:
 
 
 def _activity_out(row: Any) -> dict[str, Any]:
-    """One activity of a run on the wire. SW-120: while
-    ``agent_answer_change_enabled`` is on, an elicitation also carries
-    ``for``, the address of the person it is for (``ASK_FOR_KEY``), or null.
-    It is a member address that :func:`ask_for_of` checked, so the edge sends
-    it on as data. With the flag off the wire is unchanged (the SW-43 rule)."""
-    out = _activity_wire(row)
-    if row.type == "elicitation" and answer_change_enabled():
-        named = (from_jsonb(row.content) or {}).get(ASK_FOR_KEY)
-        out["for"] = named.strip().lower() if isinstance(named, str) and named.strip() else None
-    return out
-
-
-def _activity_wire(row: Any) -> dict[str, Any]:
     return {
         "id": str(row.id),
         "run_id": str(row.run_id),

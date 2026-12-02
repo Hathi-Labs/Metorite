@@ -3503,7 +3503,9 @@ _RUN_SCHEMA = _object({
     # false, because it holds nothing. Read this, never state, for the lease.
     "holder_free": {"type": ["boolean", "null"]},
 })
-#: SW-43. The answer of the member that may still change. It is OPTIONAL: the
+#: SW-43. The live answer: of the member, or SW-120 of the person the question
+#: named in ``for``. ``changeable`` is true only for the member's own answer
+#: that may still change. It is OPTIONAL: the
 #: key is there only while ``agent_answer_change_enabled`` is on, so it is not
 #: in ``required`` and not in ``RUN_KEYS``.
 _RUN_SCHEMA["properties"]["answer"] = {"anyOf": [_object({
@@ -3533,12 +3535,6 @@ _RUN_ACTIVITY_SCHEMA = _object({
 #: dict display (EA3-9), so the tuples come from the schemas.
 RUN_KEYS: tuple[str, ...] = tuple(_RUN_SCHEMA["required"])
 RUN_ACTIVITY_KEYS: tuple[str, ...] = tuple(_RUN_ACTIVITY_SCHEMA["properties"])
-#: SW-120. The person that a question is for (AP-16 ``for``), a member address
-#: that the gateway checked, or null. It is OPTIONAL: the gateway sends it only
-#: on an elicitation, and only while ``agent_answer_change_enabled`` is on, so
-#: it is not in ``RUN_ACTIVITY_KEYS`` and not in ``required``.
-_RUN_ACTIVITY_SCHEMA["properties"]["for"] = _SHAPED_OR_NULL
-_QUESTION_SCHEMA["properties"]["for"] = _SHAPED_OR_NULL
 
 
 def _via(value: Any) -> str | None:
@@ -3579,7 +3575,7 @@ def _question(row: Any) -> dict[str, Any] | None:
     if not isinstance(row, dict):
         return None
     content, meta = _dict(row.get("content")), _dict(row.get("signal_metadata"))
-    out = {
+    return {
         "id": str(row.get("id")),
         "seq": _int_or_none(row.get("seq")),
         "body": untrusted(content.get("body")),
@@ -3588,16 +3584,6 @@ def _question(row: Any) -> dict[str, Any] | None:
         "created_at": _str_or_none(row.get("created_at")),
         "for": _member_of(content.get(ASK_FOR_KEY)),
     }
-    _pass_for(row, out)
-    return out
-
-
-def _pass_for(row: Mapping[str, Any], out: dict[str, Any]) -> None:
-    """SW-120. ``for`` of a question, when the gateway sent it: the address
-    of the person the question is for, shaped as :func:`assignee` shapes a
-    member, or null."""
-    if "for" in row:
-        out["for"] = _member_of(row.get("for"))
 
 
 def _line(row: Any) -> dict[str, Any] | None:
@@ -3769,7 +3755,7 @@ def run_activity(row: Mapping[str, Any]) -> dict[str, Any]:
     meta = _dict(row.get("signal_metadata"))
     kind = row.get("type")
     question = kind == "elicitation"
-    out = {
+    return {
         "id": str(row.get("id")),
         "seq": _int_or_none(row.get("seq")),
         "type": kind if isinstance(kind, str) else "",
@@ -3793,9 +3779,6 @@ def run_activity(row: Mapping[str, Any]) -> dict[str, Any]:
         "archived": archived if isinstance(archived := content.get("archived"), bool)
         else None,
     }
-    if question:
-        _pass_for(row, out)
-    return out
 
 
 async def _open_runs(ctx: Context, where: Mapping[str, str]) -> list[dict[str, Any]]:

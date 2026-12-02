@@ -30,11 +30,9 @@ Run::
   ``test_an_admin_answer_is_never_the_run_answer``.
 * M4. ``F`` ``live_answer_sql``: ``changeable`` drops the member test.
   ``test_the_member_cannot_withdraw_the_addressee_answer``.
-* M5. ``R`` ``_activity_out``: no ``for``.
+* M5. ``E`` ``_question`` or ``run_activity``: drop ``for`` (SW-123 code).
   ``test_a_read_shows_whom_a_question_is_for``.
-* M6. ``E`` ``run_activity`` or ``_question``: no ``for``.
-  ``test_a_read_shows_whom_a_question_is_for``.
-* M7. ``R`` ``_activity_out``: ``for`` with the flag off.
+* M6. ``R`` the runs wire: send ``answer`` with the flag off.
   ``test_with_the_flag_off_the_wire_is_unchanged``.
 """
 
@@ -172,7 +170,9 @@ async def test_the_member_cannot_withdraw_the_addressee_answer(on) -> None:
 async def test_a_read_shows_whom_a_question_is_for(on) -> None:
     """Acceptance 3. ``get_agent_run`` (the activities and the open question)
     and ``list_agent_runs`` (the open question) carry ``for``: the address on
-    an addressed question, null on one that is not."""
+    an addressed question, null on one that is not. SW-123 (task 4826) built
+    the edge half from ``content``. This test reads it end to end over the
+    real gateway reads."""
     async with _session(on.p) as call:
         run, asked = await _ask_for(on, call, LEAD)
         assert asked.status_code == 201, asked.text
@@ -187,38 +187,28 @@ async def test_a_read_shows_whom_a_question_is_for(on) -> None:
         assert len(found) == 1, found
         return found[0]
 
-    # The gateway wire.
-    assert asked_of(addressed)["for"] == LEAD
-    assert addressed["run"]["open_elicitation"]["for"] == LEAD
-    assert listed["open_elicitation"]["for"] == LEAD
-    assert asked_of(unaddressed)["for"] is None
-    assert unaddressed["run"]["open_elicitation"]["for"] is None
+    # The gateway keeps the address in ``content`` (AP-16).
+    assert asked_of(addressed)["content"].get("for") == LEAD
+    assert asked_of(unaddressed)["content"].get("for") is None
     # The edge, as get_agent_run and list_agent_runs give it to an agent.
     assert edge_tools.run_activity(asked_of(addressed))["for"] == LEAD
     assert edge_tools.agent_run(addressed["run"])["open_question"]["for"] == LEAD
     assert edge_tools.agent_run(listed)["open_question"]["for"] == LEAD
     assert edge_tools.run_activity(asked_of(unaddressed))["for"] is None
     assert edge_tools.agent_run(unaddressed["run"])["open_question"]["for"] is None
-    # A line that is not a question carries no ``for`` key at all.
-    others = [a for a in addressed["activities"] if a["type"] != "elicitation"]
-    assert all("for" not in edge_tools.run_activity(a) for a in others)
 
 
 @_DB_GATE
 async def test_with_the_flag_off_the_wire_is_unchanged(ask_for_w) -> None:  # noqa: F811
     """Acceptance 4 (the SW-43 rule). With ``agent_answer_change_enabled``
-    off, no read gains ``for`` or ``answer``."""
+    off, no read gains ``answer``, also after the addressee answers."""
     w = ask_for_w
     assert not get_settings().agent_answer_change_enabled
     async with _session(w.p) as call:
         run, asked = await _ask_for(w, call, LEAD)
         assert asked.status_code == 201, asked.text
-        assert "for" not in asked.json()["activity"]
         await _answer(call, w.lead, run, asked.json()["activity"]["id"])
         body = await _run(w, call, run)
         listed = await _listed(w, call, run)
     assert "answer" not in body["run"] and "answer" not in listed
-    assert all("for" not in a for a in body["activities"])
-    edge_run = edge_tools.agent_run(body["run"])
-    assert "answer" not in edge_run
-    assert all("for" not in edge_tools.run_activity(a) for a in body["activities"])
+    assert "answer" not in edge_tools.agent_run(body["run"])
