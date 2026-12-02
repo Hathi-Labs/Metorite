@@ -899,7 +899,7 @@ The answer is `{"asked": true, "new": <bool>}`, and `new` is false on a second p
 
 | Built piece | Fate |
 |---|---|
-| Workflow engine, editor, Copilot, Module Studio (`routes/workflows/`, `/workflows`) | **Keep.** The editor moves into Studio (A1). The engine does not change |
+| Workflow engine, editor, Copilot, Module Studio (`routes/workflows/`, `/workflows`) | **Keep.** The editor moves into Studio (A1). The engine does not change, with one exception: the stop check of J3c-1 (below) |
 | App Workshop tables (`apps`, `app_versions`, `app_grants`, `app_audit`, `app_templates`) | **Keep as the package store** (A3, built). A package is a row of `apps` with `format = 'manifest'`, and its manifest lives in `apps.manifest`. No second app table |
 | `app_data` (the `window.cc` storage) | **Keep for code-format apps** (L2). Studio objects live in the typed object store of C1 (D146) |
 | App Workshop builder (Monaco, `SandboxedHtml`, `window.cc`) | **Becomes the code block** (L1). The code-first builder stops being the default |
@@ -908,6 +908,8 @@ The answer is `{"asked": true, "new": <bool>}`, and `new` is false on a second p
 | Skill families (WS-23) and tool packs (WS-67) | **Keep.** A published skill becomes an org tool pack (F3) |
 | Member skills in the workspace (`agent-data/skills/`) | **Keep for sandbox runs.** A Studio skill lives in the database. F8 bridges the two formats |
 | `app_<slug>_<action>` agent tools (`orchestrator/app_tools.py`) | **Replace** with catalog actions in a skill (F3), then remove |
+
+**The one engine exception (J3c-1, task 4845, owner decision of 2026-11-11).** The runner calls the injected `NodeServices.is_stopped()` before each node that it does not replay, and before the gate. The seam reads `workflows.status` in the org of the run and writes nothing. On a stop, no new node starts, and the run ends `cancelled` with `workflow_stopped`. `WORKFLOW_STOP_ORGS` gates it, so with the flag empty the engine behaves as before. The engine keeps no DB import. `ai_studio_rows/J3c.md` owns the detail.
 
 **The old checklist.** Task #778 listed STU-1 to STU-8 before this spec. Their meanings map to the new ids: STU-1 → F1 and F2, STU-2 → E2, STU-3 → D8, STU-4 → the groups C, D and G, STU-5 → A1, STU-6 → F9, STU-7 → J1, STU-8 → E6. The old ids are retired, so no id carries two meanings (R2).
 
@@ -1191,8 +1193,9 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D13b** | 🔨 BUILT, dark (2026-11-14, task 1421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b.md) |
 | **D13b-2** | 🔨 BUILT, dark (2026-11-30, task 1421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b-2.md) |
 | **D13c** | 🔨 BUILT, dark (2026-12-01, task 1421) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/D13c.md) |
+| **D13c-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13c-2.md) |
 | **D13c-3** | 🔨 4771a BUILT, dark (2026-12-01, task 4771). 4771b open | HIGH | AGENT-SAFE, cap OWNER-GATE | [row](ai_studio_rows/D13c-3.md) |
-| **D13d** | open | STD | see row | [row](ai_studio_rows/D13d.md) |
+| **D13d** | open | STD | AGENT-SAFE, OWNER PREVIEW | [row](ai_studio_rows/D13d.md) |
 | **D14a** | 🔨 BUILT, dark, preview only (2026-11-15, task 2358) | STD | AGENT-SAFE | [row](ai_studio_rows/D14a.md) |
 | **D14b** | open | HIGH | see row | [row](ai_studio_rows/D14b.md) |
 | **D14c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/D14c.md) |
@@ -1442,10 +1445,10 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3.md) |
 | **J3a** | 🔨 BUILT, dark (2026-11-11, task 1201) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3a.md) |
 | **J3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3b.md) |
-| **J3c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3c.md) |
+| **J3c** | J3c-1 🔨 BUILT, dark (2026-12-01, task 4845). J3c-2 open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3c.md) |
 | **J4** | 🔨 BUILT, dark (2026-11-11, task 1202) | STD | AGENT-SAFE | [row](ai_studio_rows/J4.md) |
 | **J6** | J6a model, J6b-1 route and J6b-2 screen built (dark) | STD | AGENT-SAFE | [row](ai_studio_rows/J6.md) |
-| **J7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J7.md) |
+| **J7** | 🔨 J7a BUILT, dark (2026-12-01, task 4805). The rest is open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J7.md) |
 | **J8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J8.md) |
 | **J9** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J9.md) |
 | **J10** | 🔨 FLAG AND REGISTRY BUILT (2026-11-11) | HIGH | OWNER-GATE | [row](ai_studio_rows/J10.md) |
