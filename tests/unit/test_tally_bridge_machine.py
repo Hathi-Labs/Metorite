@@ -160,7 +160,8 @@ def test_a_body_of_the_wrong_type_gets_400(tmp_path, body):
 
 
 @pytest.mark.parametrize(
-    ("key", "origin"), [("x" + KEY, BASE), (KEY, "http://evil.example"), (KEY, None)]
+    ("key", "origin"), [("x" + KEY, BASE), (KEY, "http://evil.example"), (KEY, None)],
+    ids=["wrong-key", "wrong-origin", "no-origin"],
 )
 def test_the_route_needs_the_key_and_the_origin(tmp_path, key, origin):
     with _client(tmp_path, _Link()) as c:

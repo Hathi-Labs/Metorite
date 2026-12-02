@@ -1670,7 +1670,9 @@ def _advisory_waiters(promoted) -> int:  # noqa: F811
 
     with promoted.admin_engine.connect() as c:
         return int(c.execute(text(
-            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+            # CIV-4e-2: this database only. Another xdist worker shares the server.
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+            "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
         )).scalar() or 0)
 
 
