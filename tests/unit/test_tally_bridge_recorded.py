@@ -20,7 +20,7 @@ ROOT = REPO / "apps" / "connectors" / "tally_bridge"
 sys.path.insert(0, str(ROOT))
 
 from tally_bridge.reader import records  # noqa: E402
-from tally_bridge.reader.parse import clean, parse_answer  # noqa: E402
+from tally_bridge.reader.parse import TallyAnswerError, clean, parse_answer  # noqa: E402
 
 RECORDED = ROOT / "fixtures" / "recorded"
 
@@ -65,10 +65,26 @@ def test_a_tag_with_an_undeclared_prefix_is_read_not_refused():
         '<ENVELOPE><X A:y="1">1</X></ENVELOPE>',
         "<ENVELOPE><B xmlns:A='urn:a'><A:X>1</A:X></B><A:X>2</A:X></ENVELOPE>",
         "<A:ENVELOPE><A:X>1</A:X></A:ENVELOPE>",
+        # A comment or an instruction before the root holds no declaration.
+        "<!-- c <X> --><E><A:X/></E>",
+        "<?pi <X> ?><E><A:X/></E>",
+        '<E note="a > b"><A:X/></E>',
+        "<E/>",
     ],
 )
 def test_each_undeclared_prefix_gets_a_declaration_on_the_root(body):
     parse_answer(body.encode())
+
+
+@pytest.mark.parametrize("body", [b"<" + b"a" * 200_000, b"<E " + b'x="' * 100_000])
+def test_a_long_unclosed_tag_fails_fast(body):
+    # The root scan is linear: a truncated or hostile answer must not hang.
+    import time
+
+    start = time.monotonic()
+    with pytest.raises(TallyAnswerError):
+        parse_answer(body + b"<A:X/>")
+    assert time.monotonic() - start < 2
 
 
 def test_a_declared_prefix_is_not_declared_twice():

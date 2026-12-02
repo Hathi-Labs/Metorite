@@ -31,7 +31,8 @@ _DECL_TEXT = re.compile(r"^\s*<\?xml[^>]*\?>")
 _CHARSET = re.compile(r"charset=\"?([A-Za-z0-9._-]+)", re.I)
 # A prefix on a tag name or an attribute name, such as UDF in <UDF:X> or UDF:X="".
 _PREFIX_USE = re.compile(r"(?:</?|\s)([A-Za-z_][A-Za-z0-9_.-]*):[A-Za-z_][A-Za-z0-9_.-]*")
-_ROOT_TAG = re.compile(r"<([A-Za-z_][A-Za-z0-9_.:-]*)([^>]*?)(/?)>")
+_NAME_AT = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]*")
+_DECLARED = re.compile(r"xmlns:([A-Za-z_][A-Za-z0-9_.-]*)\s*=")
 _UNDECLARED_NS = "urn:tally-bridge:undeclared:"
 _BOMS = (
     # UTF-32 first: its little-endian mark starts with the UTF-16 one.
@@ -88,6 +89,49 @@ def clean(body: bytes, content_type: str | None = None) -> str:
     return _declare_prefixes(_CHAR_REF.sub(_drop_bad_ref, text))
 
 
+def _root_attrs(text: str) -> tuple[int, int] | None:
+    """Where the attributes of the root start tag lie: (start, end).
+
+    A plain scan, linear in the text: it passes over comments, processing
+    instructions and a DOCTYPE before the root, and over quoted attribute
+    values, where a ``>`` does not end the tag. None when no root reads.
+    """
+    i, n = 0, len(text)
+    while True:
+        i = text.find("<", i)
+        if i < 0 or i + 1 >= n:
+            return None
+        if text.startswith("<!--", i):
+            end = text.find("-->", i + 4)
+            if end < 0:
+                return None
+            i = end + 3
+        elif text[i + 1] in "?!":
+            end = text.find(">", i + 2)
+            if end < 0:
+                return None
+            i = end + 1
+        else:
+            break
+    name = _NAME_AT.match(text, i + 1)
+    if name is None:
+        return None
+    start = j = name.end()
+    quote = ""
+    while j < n:
+        ch = text[j]
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch == ">":
+            end = j - 1 if text[j - 1] == "/" else j
+            return start, end
+        j += 1
+    return None
+
+
 def _declare_prefixes(text: str) -> str:
     """Declare on the root each prefix that the root does not declare.
 
@@ -95,17 +139,18 @@ def _declare_prefixes(text: str) -> str:
     namespace of an added declaration is a fixed URN, so no answer text ever
     becomes part of a namespace name.
     """
-    root = _ROOT_TAG.search(text)
+    used = {m.group(1) for m in _PREFIX_USE.finditer(text)} - {"xml", "xmlns"}
+    if not used:
+        return text
+    root = _root_attrs(text)
     if root is None:
         return text
-    used = {m.group(1) for m in _PREFIX_USE.finditer(text)} - {"xml", "xmlns"}
-    declared = set(re.findall(r"xmlns:([A-Za-z_][A-Za-z0-9_.-]*)\s*=", root.group(2)))
+    declared = set(_DECLARED.findall(text, root[0], root[1]))
     missing = sorted(used - declared)
     if not missing:
         return text
     decls = "".join(f' xmlns:{p}="{_UNDECLARED_NS}{p}"' for p in missing)
-    at = root.start(2)
-    return text[:at] + decls + text[at:]
+    return text[: root[0]] + decls + text[root[0] :]
 
 
 def parse_answer(body: bytes, content_type: str | None = None) -> ET.Element:
