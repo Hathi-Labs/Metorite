@@ -77,7 +77,7 @@ class Books:
         if not self.up:
             raise TallyDown
         name = req.findtext("HEADER/ID")
-        if name == "BridgeLedgers":
+        if name == "BridgeLedgersToDate":
             return parse_answer((SYNTHETIC / "SYNTHETIC_ledgers.xml").read_bytes())
         assert name == "BridgeVouchersSince", name
         sv = req.find("BODY/DESC/STATICVARIABLES")
@@ -444,3 +444,24 @@ def test_a_later_copy_with_no_changes_is_fine(store):
     _sync(books, store)
     snap = _sync(books, store)
     assert list(snap.vouchers) == [G1]
+
+
+def test_a_closing_that_tally_did_not_give_stays_not_given_in_the_copy():
+    from tally_bridge.localcopy.store import from_json, to_json
+    from tally_bridge.reader.records import Ledger
+    from tally_bridge.reader.values import parse_amount
+
+    zero = parse_amount("")
+    snap = Snapshot(
+        company=CO,
+        copied_at=datetime(2026, 11, 22, tzinfo=UTC),
+        max_alter_id=0,
+        ledgers=[
+            Ledger("A", "G", zero, zero, closing_given=False),
+            Ledger("B", "G", zero, parse_amount("-5.00")),
+        ],
+        vouchers={},
+    )
+    back = from_json(to_json(snap)).ledgers
+    assert [(x.name, x.closing_given) for x in back] == [("A", False), ("B", True)]
+    assert back[1].closing.text == "5.00" and back[1].closing.side == "Dr"

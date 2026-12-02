@@ -140,6 +140,8 @@ OBJECT_KEY_PREFIX = f"{KEY_PREFIX}obj:"
 INCLUDE_KEY = f"{KEY_PREFIX}include"
 #: The most names in the include list.
 INCLUDE_MAX = 500
+#: The most characters of an object label that the state keeps (MIR-2d).
+LABEL_MAX = 120
 #: The skip code of an included name that the last discovery did not return.
 NOT_DISCOVERED = "not_discovered"
 
@@ -589,6 +591,9 @@ class _Run:
     #: MIR-2b: the sorted object names of the discovery. Before the
     #: discovery it is the list of the last run, so a stop keeps it.
     discovered: list[str] | None = None
+    #: MIR-2d: ``{api name: label}`` of the discovery, for the names in
+    #: ``discovered`` only. It follows ``discovered`` like the list does.
+    labels: dict[str, str] = field(default_factory=dict)
 
     @contextlib.asynccontextmanager
     async def tx(self) -> AsyncIterator[tuple[Any, datetime]]:
@@ -626,6 +631,7 @@ class _Run:
             "source_host": self.source_host,
             "source_org_id": self.source_org_id,
             "discovered": self.discovered,
+            "labels": self.labels,
         }
 
 
@@ -1236,6 +1242,8 @@ async def _read_objects(run: _Run) -> None:
     names = sorted(str(o["name"]) for o in discovered.get("objects") or [])
     run.objects = len(names)
     run.discovered = names
+    run.labels = _labels_of(
+        {str(o["name"]): o.get("label") for o in discovered.get("objects") or []}, names)
     run.skipped.update({str(s["name"]): str(s["code"]) for s in discovered.get("skipped") or []})
     if run.include:
         # MIR-2b: only the included objects that discovery returned. An
@@ -1286,6 +1294,7 @@ async def execute(org: str, run_id: str) -> str:
         # MIR-2b: the list of the last discovery stays until this run finds
         # a new one. The include list holds for the whole run.
         run.discovered = _names_of(last.state.get("discovered") if last is not None else None)
+        run.labels = _labels_of(last.state.get("labels") if last is not None else None, run.discovered)
         run.include = frozenset(_include_of(chosen.state if chosen is not None else None)) or None
         left = int(budget_view(budget_state, db_now)["left"] or 0)
         await _write_run(run, STATUS_RUNNING, None, final=False)
@@ -1454,6 +1463,8 @@ async def state(org: str) -> dict[str, Any]:
         # names of the last discovery (``None`` before the first one).
         "include": include,
         "discovered": _names_of(last.get("discovered")),
+        # MIR-2d: the readable label of each discovered name. ``{}`` when absent.
+        "labels": _labels_of(last.get("labels"), _names_of(last.get("discovered"))),
     }
 
 
@@ -1473,6 +1484,18 @@ def _names_of(value: Any) -> list[str] | None:
     if not isinstance(value, list):
         return None
     return sorted({n for n in value if isinstance(n, str) and NAME.fullmatch(n)})
+
+
+def _labels_of(value: Any, names: list[str] | None) -> dict[str, str]:
+    """The ``{name: label}`` map of a stored value. A name outside *names* is
+    dropped. A label that is no text is dropped. A long label is cut."""
+    if not isinstance(value, Mapping) or not names:
+        return {}
+    keep = set(names)
+    return {
+        k: v[:LABEL_MAX] for k, v in value.items()
+        if isinstance(k, str) and k in keep and isinstance(v, str) and v
+    }
 
 
 def _include_of(state: Mapping[str, Any] | None) -> list[str]:

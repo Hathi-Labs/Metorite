@@ -28,12 +28,18 @@ from ``chat_session`` under the bound tenant, as ``tool_gaps.py`` does. A
 chat of another org, or no chat, gives no row, and :func:`record_run`
 answers None. A Delete of the chat later sets ``thread_id`` to NULL and
 keeps the row (ON DELETE SET NULL).
+
+**The read of an approver (SBX-6c, §12.7 decision 11).** :func:`last_runs`
+gives the 5 newest rows of one package of the bound org. It names no member.
+``packages_store.tool_version_for_review`` is its one caller, after the
+check of ``studio:publish``.
 """
 
 from __future__ import annotations
 
 import re
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -79,6 +85,20 @@ _HAS_BUILD_SQL = (
     f"WHERE organization_id = {_BOUND_ORG} AND gap_id = CAST(:gap AS uuid) "
     "AND phase = 'build')"
 )
+
+
+#: The newest rows of ONE package in the bound org, for the approver of a
+#: version (SBX-6c, ``agent_sandbox.md`` §12.7 decision 11). It names no
+#: member. The org index and a filter on ``app_id`` serve it. Decision 11
+#: adds no index until a measurement asks for one.
+_LAST_RUNS_SQL = (
+    "SELECT phase, outcome, version, exit_code, wall_ms, api_reads, writes_held, "
+    "writes_approved, writes_refused, error_class, started_at, ended_at "
+    f"FROM user_tool_runs WHERE organization_id = {_BOUND_ORG} "
+    "AND app_id = CAST(:app AS uuid) ORDER BY started_at DESC, id DESC LIMIT :limit"
+)
+#: The most rows that :func:`last_runs` gives (§12.7 decision 11).
+LAST_RUNS = 5
 
 
 class ToolRunError(ValueError):
@@ -190,12 +210,58 @@ async def has_build_row(db: Any, gap_id: str) -> bool:
     return bool((await db.execute(text(_HAS_BUILD_SQL), {"gap": gap})).scalar())
 
 
+@dataclass(frozen=True)
+class ToolRun:
+    """One row of :func:`last_runs`. It holds no member, no run id and no
+    chat: the approver reads how the code ran, not who ran it."""
+
+    phase: str
+    outcome: str
+    version: int | None
+    exit_code: int | None
+    wall_ms: int | None
+    api_reads: int
+    writes_held: int
+    writes_approved: int
+    writes_refused: int
+    error_class: str | None
+    started_at: datetime
+    ended_at: datetime | None
+
+
+async def last_runs(db: Any, app_id: str, limit: int = LAST_RUNS) -> list[ToolRun]:
+    """The newest *limit* rows of the package *app_id* in the bound org,
+    newest first (SBX-6c, §12.7 decision 11).
+
+    *db* is a session that the caller opened with ``tenant_session()``, so
+    RLS binds the statement. A bad *app_id* or *limit* raises
+    :class:`ToolRunError` before any statement. *limit* is 1 to
+    :data:`LAST_RUNS`. The read takes no lock and writes nothing."""
+    app = _uuid(app_id, "app_id") if isinstance(app_id, str) and app_id else None
+    if app is None:
+        raise ToolRunError("app_id")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= LAST_RUNS:
+        raise ToolRunError("limit")
+    rows = (await db.execute(text(_LAST_RUNS_SQL), {"app": app, "limit": limit})).all()
+    return [ToolRun(phase=str(r[0]), outcome=str(r[1]),
+                    version=None if r[2] is None else int(r[2]),
+                    exit_code=None if r[3] is None else int(r[3]),
+                    wall_ms=None if r[4] is None else int(r[4]), api_reads=int(r[5]),
+                    writes_held=int(r[6]), writes_approved=int(r[7]),
+                    writes_refused=int(r[8]),
+                    error_class=None if r[9] is None else str(r[9]),
+                    started_at=r[10], ended_at=r[11]) for r in rows]
+
+
 __all__ = [
     "BACKENDS",
+    "LAST_RUNS",
     "OUTCOMES",
     "PHASES",
+    "ToolRun",
     "ToolRunError",
     "check_row",
     "has_build_row",
+    "last_runs",
     "record_run",
 ]
