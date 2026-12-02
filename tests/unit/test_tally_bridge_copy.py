@@ -411,14 +411,23 @@ def test_delete_all_also_removes_a_left_over_temp_file(store, tmp_path):
 # --- TLR-4: an empty answer from a book that holds vouchers --------------------------
 
 
-def test_a_first_copy_that_reads_nothing_from_a_full_book_is_not_saved(store):
-    from tally_bridge.reader.parse import TallyAnswerError
-
+def test_a_first_copy_that_reads_nothing_from_a_full_book_warns(store, caplog):
     books = Books()
-    books.held = 342  # CMPINFO says the book holds vouchers, as recorded R13 did.
-    with pytest.raises(TallyAnswerError):
-        _sync(books, store)
-    assert store.load(CO) is None
+    books.held = 342  # CMPINFO counts vouchers, as recorded R13 did.
+    with caplog.at_level("WARNING", logger="tally_bridge.localcopy.sync"):
+        snap = _sync(books, store)
+    # A company of an old financial year has vouchers, all before the
+    # window, so the copy is saved. The warning names the count.
+    assert snap.vouchers == {}
+    assert "342" in caplog.text
+
+
+def test_the_cmpinfo_count_is_never_a_copied_voucher(store):
+    books = Books()
+    books.held = 342
+    books.put(G1, TODAY, "Sales", "1", 5)
+    snap = _sync(books, store)
+    assert list(snap.vouchers) == [G1]
 
 
 def test_a_first_copy_of_an_empty_book_is_saved(store):

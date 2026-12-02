@@ -260,6 +260,32 @@ def test_list_vouchers_drops_a_voucher_outside_the_range_whatever_tally_sends():
     assert [v["date"] for v in body["vouchers"]] == ["2026-01-15", "2026-01-20"]
 
 
+class CountingReader(FakeReader):
+    """Answers a voucher collection as a real Tally does: DESC/CMPINFO with a
+    <VOUCHER> count first (recorded R13, 2026-12-02), then the vouchers."""
+
+    async def post(self, envelope: bytes):
+        self.sent.append(SafeET.fromstring(envelope))
+        body = (SYNTHETIC / "SYNTHETIC_day_book.xml").read_text(encoding="utf-8")
+        body = body.replace(
+            "<BODY>", "<BODY><DESC><CMPINFO><VOUCHER>342</VOUCHER></CMPINFO></DESC>", 1
+        )
+        assert "CMPINFO" in body
+        return parse_answer(body.encode())
+
+
+def test_list_vouchers_never_answers_the_cmpinfo_count_as_a_voucher():
+    body = ok(
+        call(
+            "list_vouchers",
+            {"from_date": "2026-01-01", "to_date": "2026-01-31"},
+            reader=CountingReader(),
+        )
+    )
+    assert [v["number"] for v in body["vouchers"]] == ["101", "7", "3"]
+    assert body["row_count"] == 3
+
+
 def test_list_vouchers_filters_and_pages():
     body = ok(
         call(

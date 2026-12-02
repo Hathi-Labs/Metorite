@@ -313,8 +313,13 @@ def _alter_id(text: str) -> int:
 
 
 def vouchers(root: ET.Element) -> list[Voucher]:
-    """Every VOUCHER element (R09 and R11)."""
-    return [_voucher(el) for el in root.iter("VOUCHER")]
+    """Every VOUCHER object (R09 and R11), never the count in ``CMPINFO``.
+
+    A collection answer holds ``DESC/CMPINFO/VOUCHER`` with the count of the
+    company's vouchers (recorded R13, 2026-12-02). It is not a voucher.
+    """
+    counts = {id(el) for info in root.iter("CMPINFO") for el in info.iter()}
+    return [_voucher(el) for el in root.iter("VOUCHER") if id(el) not in counts]
 
 
 @dataclass(frozen=True)

@@ -18,10 +18,13 @@ Writes never use the copy (writes are rung 3).
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, date, datetime, timedelta
 
 from tally_bridge.localcopy.store import CopyStore, Snapshot
-from tally_bridge.reader import TallyAnswerError, TallyReader, envelope, records
+from tally_bridge.reader import TallyReader, envelope, records
+
+log = logging.getLogger(__name__)
 
 
 def fy_start(d: date) -> date:
@@ -82,10 +85,16 @@ async def sync_company(
             if v.guid:
                 vouchers[v.guid] = v
     if old is None and not vouchers and held > 0:
-        # A first copy that read no voucher from a book that holds some is
-        # not proven, never "no vouchers" (TLR-4). R13 did this on a real
-        # Tally. The old copy stays, and the run reports a failure.
-        raise TallyAnswerError("The copy read no vouchers from a book that holds some.")
+        # A first copy read no voucher, while CMPINFO counts some. R13 did
+        # this on a real Tally (TLR-4). The count is for the whole company,
+        # not the window: a company of an old financial year has vouchers,
+        # all before the window. So this is a warning, not a failure. The
+        # next run asks again from AlterID 0, so a repaired request heals it.
+        log.warning(
+            "The first copy read no vouchers, and Tally counts %d in the company. "
+            "If the company has vouchers in the copy window, the request is wrong.",
+            held,
+        )
     # A new financial year moves the window: drop what fell out of it.
     vouchers = {g: v for g, v in vouchers.items() if v.on is None or v.on >= first}
     top = max((v.alter_id for v in vouchers.values()), default=0)
