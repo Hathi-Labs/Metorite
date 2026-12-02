@@ -1040,7 +1040,9 @@ Migration 599 revokes the table, sequence and function grants of both roles in
 `public`, and their default privileges. It removes only grants that the runner
 made. A grant of another grantor makes the file fail and name it. The fence is
 `tests/unit/test_revoke_anon_grants_r8.py`. Turning the Data API off stays an
-owner step, and so does applying 599 on a project.
+owner step.
+
+The release slot after the merge applies 599 on the application project. Before that, read the grantors there with the query on task 4935.
 
 📌 **This closed a hole. It did not build the tenancy mechanism.** RLS stays
 the real answer (D15, R5). `04_policies.sql` stays the staged half. H3 on the

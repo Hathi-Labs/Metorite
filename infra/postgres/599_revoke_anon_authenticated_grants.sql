@@ -64,6 +64,7 @@ DO $sec_anon$
 DECLARE
     r        text;
     owner_r  text;
+    obj      record;
 BEGIN
     FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
         IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = r) THEN
@@ -71,9 +72,33 @@ BEGIN
             CONTINUE;
         END IF;
 
-        EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I', r);
-        EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM %I', r);
-        EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM %I', r);
+        -- The bulk form fails as a whole when the runner holds no privilege on one
+        -- object. Then each object gets its own REVOKE, and the check at the end
+        -- names the objects that kept a grant.
+        BEGIN
+            EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I', r);
+            EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM %I', r);
+            EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM %I', r);
+        EXCEPTION WHEN insufficient_privilege THEN
+            RAISE NOTICE 'SEC-ANON: bulk REVOKE refused for %, going object by object', r;
+            FOR obj IN
+                SELECT CASE c.relkind WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END AS kind,
+                       c.oid::regclass::text AS name
+                  FROM pg_catalog.pg_class c
+                 WHERE c.relnamespace = 'public'::regnamespace
+                   AND c.relkind IN ('r', 'v', 'm', 'p', 'f', 'S')
+                UNION ALL
+                SELECT 'FUNCTION', f.oid::regprocedure::text
+                  FROM pg_catalog.pg_proc f
+                 WHERE f.pronamespace = 'public'::regnamespace
+            LOOP
+                BEGIN
+                    EXECUTE format('REVOKE ALL ON %s %s FROM %I', obj.kind, obj.name, r);
+                EXCEPTION WHEN insufficient_privilege THEN
+                    RAISE NOTICE 'SEC-ANON: no right to revoke % on % %', r, obj.kind, obj.name;
+                END;
+            END LOOP;
+        END;
 
         -- Default privileges belong to the role that creates the object. Supabase
         -- sets them for `postgres` and `supabase_admin`, and ours may sit under
@@ -122,6 +147,7 @@ BEGIN
           CROSS JOIN LATERAL pg_catalog.aclexplode(t.attacl) a
           JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
          WHERE n.nspname = 'public' AND g.rolname IN ('anon', 'authenticated')
+           AND NOT t.attisdropped
     ) s;
     IF rel_left IS NOT NULL THEN
         RAISE EXCEPTION 'SEC-ANON: grants remain on tables, views or columns (made by another grantor): %',

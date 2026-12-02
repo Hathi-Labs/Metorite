@@ -247,3 +247,29 @@ def test_a7_a_grant_of_another_grantor_fails_the_file(probe) -> None:
         _run(p, f"REVOKE ALL ON SCHEMA public FROM {other}")
         _run(p, f"DROP ROLE IF EXISTS {runner}")
         _run(p, f"DROP ROLE IF EXISTS {other}")
+
+
+def test_a8_a_dropped_column_grant_and_an_unreachable_table_do_not_block(probe) -> None:
+    """A grant on a dropped column cannot be revoked, so the check ignores it.
+    A table that the runner holds no privilege on must not stop the bulk REVOKE:
+    the file falls back to one REVOKE for each object and still clears the rest."""
+    p = probe
+    runner, other = "sec_anon_runner2", "sec_anon_other2"
+    for role in (runner, other):
+        _run(p, f"DO $$ BEGIN CREATE ROLE {role} NOLOGIN NOSUPERUSER; "
+                "EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$")
+    _run(p, f"GRANT {_owner(p)} TO {runner}")
+    _run(p, "DROP TABLE IF EXISTS public.sec_anon_dropcol, public.sec_anon_noaccess")
+    try:
+        _run(p, "CREATE TABLE public.sec_anon_dropcol (a int, b int)")
+        _run(p, "GRANT SELECT (b) ON public.sec_anon_dropcol TO anon")
+        _run(p, "ALTER TABLE public.sec_anon_dropcol DROP COLUMN b")
+        _run(p, "CREATE TABLE public.sec_anon_noaccess (id int)")
+        _run(p, "REVOKE ALL ON public.sec_anon_noaccess FROM anon, authenticated")
+        _run(p, f"ALTER TABLE public.sec_anon_noaccess OWNER TO {other}")
+        _apply(p, as_role=runner)
+        assert [g for g in _grants_of_public(p, "anon") if TABLE in g] == []
+    finally:
+        _run(p, "DROP TABLE IF EXISTS public.sec_anon_dropcol, public.sec_anon_noaccess")
+        _run(p, f"DROP ROLE IF EXISTS {runner}")
+        _run(p, f"DROP ROLE IF EXISTS {other}")
