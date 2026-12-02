@@ -350,12 +350,13 @@ class TestOneRegistry:
         # a needs provider: it registers before `approvals`, which stays last.
         # WS-ALN ALN-2b adds the gated `decisions` at the end of `needs.py`.
         # WS-55 EA-18c adds the gated `agent_questions`, after `chat`. AO-2
-        # adds the needs source `providers`, after `studio`.
+        # adds the needs source `providers`, after `studio`. IDLE-6d adds the
+        # gated `idle_work`, after `agent_questions`.
         assert list(shell.REGISTRY) == ["tasks", "projects", "email", "studio", "providers",
                                         "reminders", "approvals", "decisions", "calendar",
                                         "tasks_followups",
                                         "email_followups", "crm", "people", "chat",
-                                        "agent_questions", "knowledge"]
+                                        "agent_questions", "idle_work", "knowledge"]
         again = shell.Provider("tasks", ("projects",), shell.REGISTRY["tasks"].run,
                                frozenset({"overdue"}))
         with pytest.raises(ValueError, match="registers twice"):

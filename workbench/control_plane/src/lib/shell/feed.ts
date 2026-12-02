@@ -1125,6 +1125,8 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   reminder_unconfirmed: "Unconfirmed",
   // AO-2: an AI vendor account is out of credit or low, for the operator's admins.
   provider_alert: "AI vendor alert",
+  // IDLE-6d: the work that the machines I may see would do when idle.
+  idle_work: "Idle work",
 };
 
 /**

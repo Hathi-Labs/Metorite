@@ -320,7 +320,8 @@ def _six(c: TestClient, pid: str, body: bytes = _BAD) -> list[Any]:
 # ── The switch ─────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("value", ["", "other-org-id", f"{OTHER}"])
+@pytest.mark.parametrize("value", ["", "other-org-id", f"{OTHER}"],
+                         ids=["empty", "a-word", "other-org-id"])
 def test_a_org_outside_the_switch_is_404_on_each_route(world, monkeypatch, value):
     pid = _create(_client(world))
     monkeypatch.setattr(get_settings(), "studio_orgs", value)
@@ -532,7 +533,8 @@ def test_a_get_gives_the_hash_of_the_draft_that_a_save_needs(world):
     assert all("manifest_hash" not in p for p in c.get("/studio/packages").json()["packages"])
 
 
-@pytest.mark.parametrize("org,email", [(ORG, BEN), (OTHER, ANA)])
+@pytest.mark.parametrize("org,email", [(ORG, BEN), (OTHER, ANA)],
+                         ids=["same-org-other-member", "other-org"])
 def test_a_package_of_another_member_or_org_is_404_on_each_route(world, org, email):
     theirs = _create(_client(world, org=org, email=email))
     before = copy.deepcopy(world.packages[theirs])
