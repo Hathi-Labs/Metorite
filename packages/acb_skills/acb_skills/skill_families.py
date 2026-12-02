@@ -1615,15 +1615,16 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "summary": (
             "Read the agents, their skill switches, an agent repository's config, the "
             "self-mutation queue, the office roster, the AI cost, the activity and the run "
-            "history, and give an agent an avatar, turn its skill families off or on, or set "
-            "its display name."
+            "history, and give an agent an avatar, turn its skill families off or on, set "
+            "its display name, or register, pull or remove an agent."
         ),
         "description": (
             "A tool pack: the Agent Registry and its office view, for the main assistant "
             "to load when a turn asks about the agents of the organization. Each tool "
-            "calls the routes as the member. The tools change only the skills, the display "
-            "name and the avatar of an agent. No tool registers, pulls or removes an agent, "
-            "or reviews a commit. A run loads a pack only where tool packs are on, "
+            "calls the routes as the member. The tools change the skills, the display "
+            "name and the avatar of an agent, and register, pull or remove an agent, each "
+            "on one card. No tool reviews a commit. A run loads a pack only where tool "
+            "packs are on, "
             "so until then this switch has no effect."
         ),
         "tools": (
@@ -1636,6 +1637,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_registry_set_avatar",
             "agent_registry_set_skills",
             "agent_registry_rename",
+            "agent_registry_register",
+            "agent_registry_pull",
+            "agent_registry_remove",
         ),
         "owner": "org-admin",
         "core": False,

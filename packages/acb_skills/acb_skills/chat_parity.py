@@ -214,8 +214,9 @@ WAVES: dict[str, tuple[str, tuple[str, ...], tuple[int, ...]]] = {
     # Task 3970 (PAR-10 part a) built the reads and the avatar write of the Agent
     # Registry. PAR-10b-1 (task 4018) built the skills write and the rename. Task
     # 4818 holds the other writes and the diff read, which wait for the owner.
+    # PAR-10b-2a (task 4834) built the register, the pull and the remove.
     "P-6": ("Workflows, Custom Apps and the Agent Registry", ("workflows", "apps", "agents"),
-            (3115, 3903, 3950, 3970, 4018, 4818)),
+            (3115, 3903, 3950, 3970, 4018, 4818, 4834)),
     # PAR-11 part a (task 4012): the chat list of the member, in the pack chat-threads.
     # PAR-11 part b (task 4013): who is in a chat, in the same pack.
     # PAR-11 part c (task 4014): the files of this chat, in the pack chat-files.
@@ -551,6 +552,12 @@ COVERED: dict[str, str | tuple[str, str]] = {
     # The rename sends display_name only.
     "PUT /api/agent/{}/skills": "agent_registry_set_skills",
     "PATCH /api/agent/{}": "agent_registry_rename",
+    # PAR-10b-2a (task 4834, owner answer e9ef8df1 on task 4818): the register, the
+    # pull and the remove, each on one card. The register sends an owner/repo slug
+    # only, and never a path on the server.
+    "POST /api/agent/register": "agent_registry_register",
+    "POST /api/agent/{}/pull": "agent_registry_pull",
+    "DELETE /api/agent/{}": "agent_registry_remove",
     # P-5b-2 (task 3943, OD1 B): five self writes of the people pack. Each tool sends
     # the self route of selfservice.py (/people/me...) as the member, after one card.
     # The server finds the caller's row, and no tool sends email. The admin half of
@@ -1417,19 +1424,17 @@ DEBT: dict[str, str] = {
     "POST /api/apps/{}/tools/{}": "P-6",
     # ── Agent Registry ──
     # Task 3970 (PAR-10 part a) paid 9 reads and the avatar write. PAR-10b-1
-    # (task 4018) paid the skills write and the rename. These 7 writes of the
-    # registry and of the mutation queue, and the diff read, wait for the
-    # owner (chat_parity.md section 7) and task 4818.
+    # (task 4018) paid the skills write and the rename. PAR-10b-2a (task 4834)
+    # paid the register, the pull and the remove. These 4 writes of the
+    # mutation queue and the diff read wait for task 4835 (chat_parity.md
+    # section 7, items 20 to 22).
     # The chat shows no code diff. No pattern can prove that a diff holds no
     # secret, so this row stays debt.
     "GET /api/agent/mutations/{}/diff": "P-6",
     "DELETE /api/agent/mutations/{}/delete": "P-6",
     "DELETE /api/agent/mutations/{}/dismiss": "P-6",
-    "DELETE /api/agent/{}": "P-6",
     "POST /api/agent/mutations/{}/remutate": "P-6",
     "POST /api/agent/mutations/{}/{}": "P-6",
-    "POST /api/agent/register": "P-6",
-    "POST /api/agent/{}/pull": "P-6",
     # MCAP-3 (task 4490): the machine list of the Agents map. MCAP-4 (task 4491) gives the
     # chat a read of the machines and their room.
     "GET /api/agent-machines": "P-6",
@@ -1573,7 +1578,7 @@ DEBT_CEILING: dict[str, int] = {
     "memory": 4,  # P-5b-1 (task 3114, owner answer OD5 A) made the unmount save of the chat (POST /api/chat/memories) a chat exemption (5 to 4). The four Mem0 rows stay debt until KG-11 (OD2 A).
     "workflows": 0,  # STB-6a (task 3117) paid the list and the read of one workflow (24 to 22). STB-6b (task 3118) paid publish, rollback, disable and enable (22 to 18). PAR-8a (task 3903) paid the other 18 with seven tools of studio-workflows (18 to 0).
     "apps": 2,  # PAR-9: 26 rows paid by task 3950 with the six tools of studio-apps (28 to 2). The model call and the tool call of the cc bridge wait for an owner ruling on their kind.
-    "agents": 9,  # Task 3970 (PAR-10 part a) paid 9 reads of the Agent Registry and its office view and the avatar write with the seven tools of agent-registry (20 to 10). Paid by task 3970. The 9 writes of the registry and of the mutation queue, and the diff read of a pending commit, wait for task 4018. The chat shows no code diff: no pattern can prove that a diff holds no secret. MCAP-3 (task 4490) added the machine list read, GET /api/agent-machines (10 to 11). MCAP-4 (task 4491) builds its chat read. PAR-10b-1 (task 4018) paid the skills write and the rename with agent_registry_set_skills and agent_registry_rename (11 to 9).
+    "agents": 6,  # Task 3970 (PAR-10 part a) paid 9 reads of the Agent Registry and its office view and the avatar write with the seven tools of agent-registry (20 to 10). Paid by task 3970. The 9 writes of the registry and of the mutation queue, and the diff read of a pending commit, wait for task 4018. The chat shows no code diff: no pattern can prove that a diff holds no secret. MCAP-3 (task 4490) added the machine list read, GET /api/agent-machines (10 to 11). MCAP-4 (task 4491) builds its chat read. PAR-10b-1 (task 4018) paid the skills write and the rename with agent_registry_set_skills and agent_registry_rename (11 to 9). PAR-10b-2a (task 4834) paid register, pull and remove with agent_registry_register, agent_registry_pull and agent_registry_remove (9 to 6).
     "chat": 3,  # CO-11 (task 3510) added Pin and Unpin of a chat (25 to 27). CO-2b (task 3588) added the topic read, the topic create and the move of a chat (27 to 30). CO-11b (task 3563) paid both pin routes with pin_chat (30 to 28). PAR-11 part a, paid by task 4012: list_chats, edit_chat and delete_chat pay the list, the rename and archive, the delete and the three topic rows, and the pending asks, the suggestions and the model list are chat exemptions (28 to 19). PAR-11 part b, paid by task 4013: chat_room, share_directory, share_chat, change_chat_role, remove_from_chat, set_chat_history, add_chat_agent and remove_chat_agent pay the room read and write, the participant add, change and remove, the agent add and remove, and the directory (19 to 11). The vote of POST /api/feedback waits for an owner ruling. PAR-11 part c (task 4014) decided the ten rows of the chat files: five paid with the four tools of chat-files, and three exemptions. The two file uploads stay debt (11 to 3).
     "shell": 9,  # PKG-17c-1 (task 2969) added the PUT of the org shell layout. PAR-8b (task 3903) paid 9 rows with the Home tools (16 to 7). The two rows of the approval queue wait for the owner (chat_parity.md section 7, item 6). The intent row and the four push rows wait for an owner ruling on their kind (section 2). WS-AP AP-2a added GET /api/shell/waiting and its /count (7 to 9). The chat tool my_waits of AP-10 (task 1860) pays both. Paid by task 1860.
     "settings": 6,  # PZ-35 added the three chat summary actions, and RX-7 the zone read and write. SW-31b added the guidance read and save, paid by SW-31c (task 1531). PKG-20 added the appearance read and write. PAR-5 paid 20 rows with the settings pack (30 to 10). Paid by task 3108. Task 4662 paid GET /api/auth/me and GET /api/settings/llm with two parts of settings_read (10 to 8). SW-31c (task 1531) then paid the guidance read and save (8 to 6).
