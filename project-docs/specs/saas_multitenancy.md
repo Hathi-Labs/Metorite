@@ -1032,15 +1032,15 @@ this repo imports `@supabase/supabase-js` or calls `/rest/v1`. The Data API
 gives us nothing, and it re-exposes 157 tables.
 
 📌 **A second project, 2026-12-02 (SEC-ANON, task 4935).** The Supabase project
-`wbjpwtxigkileyjsgahk` still serves the Data API role grants. Its Data API
-answers 503 today, so the risk is latent. On 14 tables that RLS does not cover,
-`anon` and `authenticated` hold grants (provider_keys, agent_token,
-auth_email_otp_token, user_identity, organization, org_membership, mcp_servers
-and model_config among them). Migration 599 revokes every table, sequence and
-function grant of both roles in `public`, and their default privileges. The
-file is `infra/postgres/599_revoke_anon_authenticated_grants.sql`. Its fence is
-`tests/unit/test_revoke_anon_grants_r8.py`. Turning the Data API off in the
-dashboard stays an owner step. Applying 599 on a project is a production act.
+`wbjpwtxigkileyjsgahk` still gives table grants to `anon` and `authenticated`.
+Its Data API answers 503 today, so the risk is latent. On 14 tables without RLS
+both roles hold grants, among them provider_keys, agent_token and org_membership.
+
+Migration 599 revokes the table, sequence and function grants of both roles in
+`public`, and their default privileges. It removes only grants that the runner
+made. A grant of another grantor makes the file fail and name it. The fence is
+`tests/unit/test_revoke_anon_grants_r8.py`. Turning the Data API off stays an
+owner step, and so does applying 599 on a project.
 
 📌 **This closed a hole. It did not build the tenancy mechanism.** RLS stays
 the real answer (D15, R5). `04_policies.sql` stays the staged half. H3 on the

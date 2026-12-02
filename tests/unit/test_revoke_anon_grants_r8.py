@@ -12,7 +12,9 @@ privileges. It is found by CONTENT (the ``SEC-ANON`` marker), never by number
   for either role, so a table made later gets none.
 * **A4** a grant to any other role stays.
 * **A5** the file runs twice with no error.
-* **A6** a refused role (no ``anon`` on this database) is skipped, no error.
+* **A6** a role that does not exist is skipped, no error.
+* **A7** a grant of another grantor survives the REVOKE, so the file FAILS, names
+  it and rolls back (the runner is not a superuser).
 
 R7, the mutations. Each one turns a test here red:
 
@@ -23,6 +25,10 @@ R7, the mutations. Each one turns a test here red:
 * S5 make the revoke hit every role -> ``test_a4_a_grant_to_another_role_stays``.
 * S6 drop the ``authenticated`` name from the loop ->
   ``test_a1_neither_role_holds_a_grant_after_the_file``.
+* S7 drop the ``ON SEQUENCES`` or the ``ON FUNCTIONS`` default-privilege line ->
+  ``test_a3_a_new_table_gets_no_grant``.
+* S8 drop the last block (the survivor check) ->
+  ``test_a7_a_grant_of_another_grantor_fails_the_file``.
 
 Run (real Postgres)::
 
@@ -69,11 +75,23 @@ def _run(p, sql: str, **params):
             "SELECT") else c.execute(text(sql), params)
 
 
-def _apply(p) -> None:
+def _apply(p, sql: str | None = None, *, as_role: str | None = None) -> None:
+    sql = sql if sql is not None else migration().read_text(encoding="utf-8")
     with p.admin_engine.connect() as c:
-        with c.connection.dbapi_connection.cursor() as cur:
-            cur.execute(migration().read_text(encoding="utf-8"))
-        c.connection.dbapi_connection.commit()
+        raw = c.connection.dbapi_connection
+        try:
+            with raw.cursor() as cur:
+                if as_role:
+                    cur.execute(f"SET ROLE {as_role}")
+                cur.execute(sql)
+            raw.commit()
+        except BaseException:
+            raw.rollback()
+            raise
+        finally:
+            with raw.cursor() as cur:
+                cur.execute("RESET ROLE")
+            raw.commit()
 
 
 def _owner(p) -> str:
@@ -131,20 +149,22 @@ def probe(promoted):  # noqa: F811
         _run(p, f"GRANT EXECUTE ON FUNCTION public.{FN}() TO {role}")
     owner = _owner(p)
     for role in ROLES:
-        _run(p, f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public "
-                f"GRANT ALL ON TABLES TO {role}")
+        for kind in ("TABLES", "SEQUENCES", "FUNCTIONS"):
+            _run(p, f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public "
+                    f"GRANT ALL ON {kind} TO {role}")
     yield p
     _drop_probes(p)
     for role in ROLES:
-        _run(p, f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public "
-                f"REVOKE ALL ON TABLES FROM {role}")
+        for kind in ("TABLES", "SEQUENCES", "FUNCTIONS"):
+            _run(p, f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public "
+                    f"REVOKE ALL ON {kind} FROM {role}")
 
 
 def test_a0_the_probe_starts_with_grants(probe) -> None:
     """The setup is real. Without it every later test would pass for nothing."""
     for role in ROLES:
         assert len(_grants_of_public(probe, role)) >= 3
-        assert _default_entries(probe, role) == ["r"]
+        assert _default_entries(probe, role) == ["S", "f", "r"]
 
 
 def test_a1_neither_role_holds_a_grant_after_the_file(probe) -> None:
@@ -185,18 +205,45 @@ def test_a5_the_file_runs_twice(probe) -> None:
 
 
 def test_a6_a_missing_role_is_skipped(probe) -> None:
-    """On a database with no ``anon`` (Cloud SQL, the dev ladder) the file runs.
-    The roles are cluster-wide, so the test drops one only when nothing else in
-    the cluster depends on it."""
-    p = probe
-    _drop_probes(p)
+    """A database with no ``anon`` (Cloud SQL, the dev ladder) runs the file.
+    The roles are cluster-wide and other tests use them, so the test never
+    drops one. It runs a copy of the file that names two roles that do not
+    exist, and it checks that the real roles keep their grants."""
+    sql = migration().read_text(encoding="utf-8")
+    assert sql.count("'anon', 'authenticated'") >= 3
+    ghost = sql.replace("'anon', 'authenticated'", "'sec_anon_ghost_a', 'sec_anon_ghost_b'")
+    _apply(probe, ghost)
     for role in ROLES:
-        _run(p, f"ALTER DEFAULT PRIVILEGES FOR ROLE {_owner(p)} IN SCHEMA public "
-                f"REVOKE ALL ON TABLES FROM {role}")
-    _run(p, "DROP ROLE IF EXISTS authenticated")
-    try:
-        _apply(p)
-        assert _run(p, "SELECT 1 FROM pg_roles WHERE rolname = 'authenticated'") == []
-    finally:
-        _run(p, "DO $$ BEGIN CREATE ROLE authenticated NOLOGIN; "
+        assert len(_grants_of_public(probe, role)) >= 3, "the ghost run touched a real role"
+
+
+def test_a7_a_grant_of_another_grantor_fails_the_file(probe) -> None:
+    """REVOKE removes only a grant that the runner (or a role it acts for) made.
+    A grant of another grantor stays, with a WARNING that the runner hides. The
+    last block of the file finds it and fails, so a ledger line cannot say
+    "applied" while ``anon`` still reads a table. The failure rolls back all."""
+    p = probe
+    runner, other, table = "sec_anon_runner", "sec_anon_other", "sec_anon_foreign"
+    for role in (runner, other):
+        _run(p, f"DO $$ BEGIN CREATE ROLE {role} NOLOGIN NOSUPERUSER; "
                 "EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$")
+    _run(p, f"GRANT {_owner(p)} TO {runner}")
+    _run(p, f"DROP TABLE IF EXISTS public.{table}")
+    try:
+        _run(p, f"CREATE TABLE public.{table} (id int)")
+        _run(p, f"ALTER TABLE public.{table} OWNER TO {other}")
+        _run(p, f"GRANT USAGE ON SCHEMA public TO {other}")
+        with p.admin_engine.begin() as c:
+            c.execute(text(f"SET LOCAL ROLE {other}"))
+            c.execute(text(f"GRANT SELECT ON public.{table} TO anon, {runner}"))
+        with pytest.raises(Exception) as err:
+            _apply(p, as_role=runner)
+        assert "SEC-ANON: grants remain on tables, views or columns" in str(err.value)
+        assert f"anon on {table}" in str(err.value)
+        # The file ran in one transaction: the revoke before the check rolled back.
+        assert f"relation {TABLE}" in _grants_of_public(p, "anon")
+    finally:
+        _run(p, f"DROP TABLE IF EXISTS public.{table}")
+        _run(p, f"REVOKE ALL ON SCHEMA public FROM {other}")
+        _run(p, f"DROP ROLE IF EXISTS {runner}")
+        _run(p, f"DROP ROLE IF EXISTS {other}")

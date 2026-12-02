@@ -16,7 +16,12 @@
 --       Metorite reaches Postgres as `acb_app` (saas_multitenancy.md §1.9a). No
 --       file in this repo imports supabase-js or calls /rest/v1. The only use
 --       of the anon key is Supabase Auth (`operator_signin.py`), and Auth does
---       not read these tables as `anon`. So nothing needs these grants.
+--       not read these tables as `anon`. So no code of ours needs these grants.
+--       One thing to check before the run on a Supabase project: Storage
+--       policies on `storage.objects` act as `authenticated` (the backup and
+--       the file store sign in with the anon key). Run
+--       `select policyname, qual, with_check from pg_policies where
+--       schemaname = 'storage'` and confirm that none names `public.`.
 --
 -- WHAT IT DOES NOT TOUCH.
 --   * `service_role`. It bypasses RLS by design and Supabase owns that.
@@ -24,6 +29,14 @@
 --     The files 222, 230, 236, 263, 282, 300, 466 and 540 revoke it by name.
 --   * The grants of `acb_app`, `acb_definer` and the owner.
 --   * Schema USAGE. It lets a role see names only, and it is not a data grant.
+--
+-- THE FILE REMOVES THE GRANTS OF THE ROLE THAT RUNS IT. REVOKE removes only a
+-- grant that the current role (or a role it acts for) made. A grant made by
+-- another grantor stays, with a WARNING that the runner hides. So the last
+-- block reads the catalog again. A table, view or column grant that survives
+-- makes the file FAIL and name each one, and the transaction rolls back. A
+-- sequence or function grant that survives gives a WARNING. The remedy is to
+-- run the REVOKE as the grantor, by hand, and then run the file again.
 --
 -- A database with no `anon` or `authenticated` role (the dev ladder, Cloud SQL
 -- with no Supabase) skips each missing role. A default-privilege rule that is
@@ -85,5 +98,57 @@ BEGIN
     END LOOP;
 END
 $sec_anon$;
+
+-- Verify the result. The REVOKE above fails silently for a grant of another
+-- grantor, and a ledger line that says "applied" must not hide that (R8, rule 8).
+DO $sec_anon_check$
+DECLARE
+    rel_left text;
+    fn_left  text;
+BEGIN
+    SELECT string_agg(DISTINCT what, ', ' ORDER BY what) INTO rel_left FROM (
+        SELECT g.rolname || ' on ' || c.relname AS what
+          FROM pg_catalog.pg_class c
+          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+          CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a
+          JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+         WHERE n.nspname = 'public' AND g.rolname IN ('anon', 'authenticated')
+           AND c.relkind IN ('r', 'v', 'm', 'p', 'f')
+        UNION ALL
+        SELECT g.rolname || ' on ' || c.relname || '.' || t.attname
+          FROM pg_catalog.pg_attribute t
+          JOIN pg_catalog.pg_class c ON c.oid = t.attrelid
+          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+          CROSS JOIN LATERAL pg_catalog.aclexplode(t.attacl) a
+          JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+         WHERE n.nspname = 'public' AND g.rolname IN ('anon', 'authenticated')
+    ) s;
+    IF rel_left IS NOT NULL THEN
+        RAISE EXCEPTION 'SEC-ANON: grants remain on tables, views or columns (made by another grantor): %',
+            rel_left;
+    END IF;
+
+    SELECT string_agg(DISTINCT what, ', ' ORDER BY what) INTO fn_left FROM (
+        SELECT g.rolname || ' on ' || c.relname AS what
+          FROM pg_catalog.pg_class c
+          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+          CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a
+          JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+         WHERE n.nspname = 'public' AND g.rolname IN ('anon', 'authenticated')
+           AND c.relkind = 'S'
+        UNION ALL
+        SELECT g.rolname || ' on ' || f.proname || '()'
+          FROM pg_catalog.pg_proc f
+          JOIN pg_catalog.pg_namespace n ON n.oid = f.pronamespace
+          CROSS JOIN LATERAL pg_catalog.aclexplode(f.proacl) a
+          JOIN pg_catalog.pg_roles g ON g.oid = a.grantee
+         WHERE n.nspname = 'public' AND g.rolname IN ('anon', 'authenticated')
+    ) s;
+    IF fn_left IS NOT NULL THEN
+        RAISE WARNING 'SEC-ANON: grants remain on sequences or functions (made by another grantor): %',
+            fn_left;
+    END IF;
+END
+$sec_anon_check$;
 
 COMMIT;
