@@ -894,6 +894,18 @@ read asks it. The read cache keys on the flag, so a flip misses at once. A
 reload applies a change. The flip is `enforcement-flip`, and it waits for the
 owner preview (D218).
 
+`NOTES_AUTO_DISPATCH_ORGS` turns on the background dispatch of Notes action
+items for each listed org (`note_taker_app.md`, task 4778 slice B2). After
+notes generation, the confident drafts of a meeting dispatch in the org of
+the meeting, under RLS. An email item becomes a mailbox draft only, and the
+hold of task 4829 still applies.
+
+`*` lists every org in `NOTES_AUTO_DISPATCH_ORGS`, and the default is
+empty. Empty means `auto_dispatch` returns `flag: off` and reads no item.
+Its one reader is `gateway.routes.notes.dispatch.auto_dispatch_allowed`. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`),
+after the owner preview.
+
 `OPS_APPS_ORGS` turns on the listings of the Operations apps
 (`operations_apps.md` §11 and §13, OPM-1). For each listed org,
 `GET /studio/templates` lists the `operations` listing, and

@@ -1419,6 +1419,19 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_my_work_plan_order_r8.py.
     my_work_plan_order_orgs: str = ""
 
+    # ── Notes: the background dispatch of action items (task 4778 slice B2) ──
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, `notes.dispatch.auto_dispatch` returns at once with
+    # `flag: off`. It reads no action item and no settings, and it makes no
+    # task, no document and no mailbox call. On, the confident drafts of a
+    # meeting dispatch after notes generation, in the org of the meeting,
+    # under RLS. An email item becomes a mailbox draft only. The one reader is
+    # `gateway.routes.notes.dispatch.auto_dispatch_allowed`. A SIGHUP reload
+    # applies a change. A flip is OWNER-GATE (`enforcement-flip`), after the
+    # owner preview. Fence: tests/unit/test_notes_auto_dispatch_flag_r8.py.
+    notes_auto_dispatch_orgs: str = ""
+
     # `ops_apps_orgs` (WS-OPS OPM-1, task 2825, 2026-12-01) lists the
     # organization ids that get the listings of the Operations apps
     # (`operations_apps.md` §11 and §13), in the grammar of `studio_orgs`.

@@ -1031,6 +1031,19 @@ That role holds 628 grants of its own and belongs to no other role. No file in
 this repo imports `@supabase/supabase-js` or calls `/rest/v1`. The Data API
 gives us nothing, and it re-exposes 157 tables.
 
+📌 **A second project, 2026-12-02 (SEC-ANON, task 4935).** The Supabase project
+`wbjpwtxigkileyjsgahk` still gives table grants to `anon` and `authenticated`.
+Its Data API answers 503 today, so the risk is latent. On 14 tables without RLS
+both roles hold grants, among them provider_keys, agent_token and org_membership.
+
+Migration 599 revokes the table, sequence and function grants of both roles in
+`public`, and their default privileges. It removes only grants that the runner
+made. A grant of another grantor makes the file fail and name it. The fence is
+`tests/unit/test_revoke_anon_grants_r8.py`. Turning the Data API off stays an
+owner step.
+
+The release slot after the merge applies 599 on the application project. Before that, read the grantors there with the query on task 4935.
+
 📌 **This closed a hole. It did not build the tenancy mechanism.** RLS stays
 the real answer (D15, R5). `04_policies.sql` stays the staged half. H3 on the
 board stays the cutover. What changed is the schedule: that cutover can now

@@ -32,6 +32,23 @@ def _name(el: ET.Element) -> str:
     return _text(el, "NAME") or (el.get("NAME") or "").strip()
 
 
+def object_count(root: ET.Element, tag: str) -> int | None:
+    """The count of *tag* objects that ``CMPINFO`` gives, or None.
+
+    Recorded R13 (2026-12-02) came back with an empty collection, while its
+    ``CMPINFO`` said ``<VOUCHER>342</VOUCHER>``. The local copy reads this
+    count to tell an empty book from a request that read nothing.
+    """
+    for info in root.iter("CMPINFO"):
+        el = info.find(tag)
+        if el is not None:
+            try:
+                return int((el.text or "").strip())
+            except ValueError:
+                return None
+    return None
+
+
 def _objects(root: ET.Element, tag: str) -> list[ET.Element]:
     """Every *tag* element, except the counts in ``CMPINFO``.
 
