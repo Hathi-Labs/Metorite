@@ -446,6 +446,22 @@ def test_the_route_and_org_read_share_one_egress_seam() -> None:
         assert not hasattr(entry, "_https") and not hasattr(entry, "_Ready")
 
 
+def test_the_org_template_store_calls_no_egress_step() -> None:
+    """API-8a S3b (§2.14, E7): ``api_org_templates`` loads and plans, and it
+    sends nothing. The route sends the test read through ``api_egress``.
+    Mutation: add a call of ``api_egress.fetch`` or of
+    ``outbound_guard.request_https`` to the module, and this fails."""
+    from gateway.connections import api_org_templates
+
+    calls, imported = _calls_and_imports(api_org_templates)
+    assert not calls & _EGRESS_STEPS, calls & _EGRESS_STEPS
+    assert not {c for c in calls if c[0] in ("api_egress", "outbound_guard", "shared_token")}
+    assert "httpx" not in imported and "gateway.outbound_guard" not in imported
+    assert "gateway.connections.shared_token" not in imported
+    assert not any(name.startswith("gateway.connections.api_egress") for name in imported)
+    assert not any(name.startswith("acb_skills.integrations") for name in imported)
+
+
 def test_the_owning_app_is_the_one_of_the_connect_flow() -> None:
     from gateway.connections import api_egress
     from gateway.routes import integrations_api_connect
@@ -686,6 +702,9 @@ async def test_the_test_read_sends_one_request_through_fetch(monkeypatch, kind, 
     (sent,) = wire.sent
     assert sent.url == f"{f.ORG_HOST}/posts"
     assert sent.headers.get("Authorization") == header
+    if kind == "none":
+        # API-8a S3b review: the exact headers. No sign-in header of any name.
+        assert sent.headers == {"Accept": "application/json", "Accept-Encoding": "identity"}
     assert record.upstream == 200
 
 

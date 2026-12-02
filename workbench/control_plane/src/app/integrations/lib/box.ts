@@ -35,6 +35,14 @@ export const BOX_OFF_MESSAGE = "Box tokens are not turned on for your organizati
 
 export const BOX_TOKEN_WARNING = "Copy the token now. It cannot be shown again.";
 export const BOX_TOKEN_CARE = "Do not paste the token into a chat or a screenshot.";
+/**
+ * Step 4. On a box with no Claude Code the script asks to install it BEFORE it
+ * asks for the token, and that answer is hidden too. A member who pastes the
+ * token at the first question loses it, so the step says where to paste.
+ */
+export const BOX_PASTE_NOTE =
+  "Nothing shows while you paste. On a box with no Claude Code, the script first asks to install it. " +
+  "Type y there. Paste the token only at the second prompt.";
 export const BOX_NAME_HINT = "This name is the machine name on the Agents map.";
 
 // ── The steps for a fresh box (BOX-ON-0, task 4779) ────────────────────────
@@ -116,7 +124,7 @@ export function boxSteps(command: string | null, rotate: boolean = false): reado
       id: "paste",
       title: "Paste the token at the hidden prompt.",
       commands: [],
-      note: "Nothing shows while you paste.",
+      note: BOX_PASTE_NOTE,
     },
     {
       id: "check",

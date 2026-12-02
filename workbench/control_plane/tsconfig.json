@@ -25,6 +25,9 @@
     "paths": {
       "@/*": [
         "./src/*"
+      ],
+      "@cc/ui/blocks": [
+        "./src/lib/artifactUiBlocks.ts"
       ]
     }
   },

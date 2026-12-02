@@ -36,8 +36,21 @@ one token. Before the first request, the run refuses a row whose plain
 ``api_domain`` differs from the sealed one, and checks the host with
 ``call.check_host``.
 
+**The source of the copy (MIR-12a, §7.3 MS1 and MS2).** Each run writes the
+sealed ``api_domain`` of the connection into ``salesforce:run`` and into each
+``salesforce:obj:<Object>`` cursor, as ``source_host``. The host comes from
+the sealed credential only, never from a request. A run whose sealed host
+differs from a stored ``source_host`` stops with :data:`SOURCE_CHANGED`
+before its first read of an object. It writes no record, no field and no
+object cursor. A copy with no ``source_host`` counts as changed. Only the
+delete of the copy or the CRM start over clears the stored hosts, because
+each deletes ``salesforce:run`` and every object cursor. A refresh that
+brings another host raises :class:`SourceChanged` in the refresh itself
+(:func:`_same_host`), so no request goes with that credential. Each write
+after a Salesforce call checks the host again (:func:`_check_source`).
+
 **Logs.** A log line holds an object name, a count and a code. It holds no
-record value, no field value, no token and no secret.
+record value, no field value, no host, no token and no secret.
 
 **The deletes (MIR-1c, §4.4).** After the read of changes, each object reads
 its delete feed (``list_deleted``) from ``del_since`` and ``del_after`` of its
@@ -119,6 +132,18 @@ STATUS_OK = "ok"
 STATUS_STOPPED = "stopped"
 STATUS_FAILED = "failed"
 
+#: The code of a run whose connection names another Salesforce org than the
+#: copy (MIR-12a, MS2).
+SOURCE_CHANGED = "source_changed"
+
+#: The next step of a stop code that only an admin can clear. The state
+#: route shows it beside the code. It names no host and no record.
+NEXT_STEPS: dict[str, str] = {
+    SOURCE_CHANGED: (
+        "The Salesforce connection now names another Salesforce org than the "
+        "copy. Delete the copy, then sync again."),
+}
+
 #: The codes of a stop of the adapter that end the whole run. Any other code
 #: of a read of ``User`` means that the connection cannot read users, and the
 #: run goes on with no owner.
@@ -176,6 +201,10 @@ class RunActive(Exception):
 
 class TooManyRuns(Exception):
     """This process runs :data:`MAX_RUNS` Salesforce runs already."""
+
+
+class SourceChanged(Exception):
+    """The credential of the run names another host than the copy (MS2)."""
 
 
 # ── The lock row ────────────────────────────────────────────────────────────
@@ -445,6 +474,9 @@ class _Run:
     deleted: int = 0
     skipped: dict[str, str] = field(default_factory=dict)
     owners: dict[str, str] = field(default_factory=dict)
+    #: The sealed host of the copy (MS1). Before the check of MS2 it is the
+    #: host of the last run, so a stop keeps it.
+    source_host: str | None = None
 
     @contextlib.asynccontextmanager
     async def tx(self) -> AsyncIterator[tuple[Any, datetime]]:
@@ -479,6 +511,7 @@ class _Run:
             "rows_partial": int(getattr(src, "rows_partial", 0) or 0),
             "calls": int(getattr(src, "credits_used", 0) or 0),
             "skipped": dict(sorted(self.skipped.items())),
+            "source_host": self.source_host,
         }
 
 
@@ -531,7 +564,74 @@ async def _source_for(org: str, budget: int) -> Any:
         call.check_host(SALESFORCE, domain, api_templates.CLIENT_HOSTS)
     except UntrustedHost:
         return "untrusted_host"
-    return SalesforceSource(credential, refresh=refresh, budget=budget)
+    return SalesforceSource(credential, refresh=_same_host(refresh, domain), budget=budget)
+
+
+def _same_host(refresh: Any, host: str) -> Any:
+    """*refresh*, guarded (MS2): a fresh credential whose sealed host is not
+    *host* raises :class:`SourceChanged` in the refresh itself. So the
+    adapter sends no request with it, and no answer of the other org comes
+    back to a write, a skip or the summary."""
+    from gateway.crm_sources.zoho import auth
+
+    async def _guarded() -> SourceCredential | None:
+        fresh = await refresh()
+        if fresh is not None and fresh.provider_meta.get(auth.META_API_DOMAIN) != host:
+            raise SourceChanged()
+        return fresh
+
+    return _guarded
+
+
+# ── The source of the copy (MS1, MS2) ───────────────────────────────────────
+
+#: True when the org holds a Salesforce record or field definition.
+_COPY_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM crm_module_records WHERE organization_id = "
+    "CAST(:org AS uuid) AND ext_source = 'salesforce') OR EXISTS (SELECT 1 FROM "
+    "crm_field_defs WHERE organization_id = CAST(:org AS uuid) AND source = 'salesforce')"
+)
+
+
+def _host_of(state: Mapping[str, Any] | None) -> str | None:
+    """The ``source_host`` of a stored state, or ``None``."""
+    found = state.get("source_host") if isinstance(state, Mapping) else None
+    return found if isinstance(found, str) and found else None
+
+
+def _sealed_host(src: Any) -> str | None:
+    """The sealed ``api_domain`` of the credential that *src* holds now. A
+    refresh replaces the credential, so each call reads it again."""
+    from gateway.crm_sources.zoho import auth
+
+    credential = getattr(src, "credential", None)
+    meta = getattr(credential, "provider_meta", None)
+    found = meta.get(auth.META_API_DOMAIN) if isinstance(meta, Mapping) else None
+    return found if isinstance(found, str) and found else None
+
+
+async def _source_changed(run: _Run, host: str | None) -> bool:
+    """True when the copy of *run.org* names another source than *host*.
+
+    The stored hosts are the host of the last run and the host of each
+    object cursor. A cursor with no host counts as another source. A record
+    or a field of the copy with no stored host counts as another source too.
+    The read runs in a transaction that holds the lock of the run."""
+    async with run.tx() as (db, _):
+        cursors = await runs.read_cursors(db, run.org, OBJECT_KEY_PREFIX)
+        copy = bool((await db.execute(text(_COPY_SQL), {"org": run.org})).scalar())
+    stored: list[str | None] = [run.source_host] if run.source_host is not None else []
+    stored.extend(_host_of(row.state) for row in cursors.values())
+    if copy and not stored:
+        stored.append(None)
+    return host is None or any(found != host for found in stored)
+
+
+def _check_source(run: _Run) -> None:
+    """:class:`SourceChanged` when the credential of *run* names another host
+    than the copy. A refresh during the run can change the credential."""
+    if _sealed_host(run.source) != run.source_host:
+        raise SourceChanged()
 
 
 async def _write_run(run: _Run, status: str, code: str | None, *, final: bool) -> None:
@@ -567,6 +667,7 @@ async def _owners(run: _Run) -> None:
 
 async def _field_defs(run: _Run, sobject: str) -> None:
     definitions = await run.source.list_field_defs(sobject)
+    _check_source(run)
     async with run.tx() as (db, _):
         for position, definition in enumerate(definitions):
             params = _field_def_params(sobject, definition, position)
@@ -617,6 +718,7 @@ async def _read_object(run: _Run, sobject: str) -> None:
                 nxt_state = cursor
         else:
             nxt_state = nxt if nxt is not None else cursor
+        _check_source(run)
         async with run.tx() as (db, db_now):
             for record in page.records:
                 values = _record_values(record, name_field, run.owners,
@@ -640,6 +742,9 @@ async def _read_object(run: _Run, sobject: str) -> None:
                 "after": nxt_state.page_token if nxt_state else None,
                 "done": bool(state.get("done")) or done,
                 "keyset": described.keyset,
+                "source_host": run.source_host,
+                "secret_fields": int(described.secret_fields),
+                "secret_field_names": list(described.secret_field_names),
             }
             if done:
                 state["read_at"] = db_now.isoformat()
@@ -654,12 +759,14 @@ async def _read_object(run: _Run, sobject: str) -> None:
 
 
 async def _skip(run: _Run, sobject: str, code: str) -> None:
+    _check_source(run)
     run.skipped[sobject] = code
     key = _object_key(sobject)
     async with run.tx() as (db, _):
         found = await runs.read_cursors(db, run.org, key)
         row = found.get(key)
-        state = {**(dict(row.state or {}) if row is not None else {}), "skipped": code}
+        state = {**(dict(row.state or {}) if row is not None else {}), "skipped": code,
+                 "source_host": run.source_host}
         await runs.write_cursor(db, run.org, CursorRow(
             key, row.last_pulled_at if row else None, state,
             row.initial_done_at if row else None, None), "skipped")
@@ -729,9 +836,16 @@ def _whole(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-async def _merge_state(db: Any, org: str, key: str, changes: Mapping[str, Any]) -> None:
+async def _merge_state(
+    db: Any, org: str, key: str, changes: Mapping[str, Any], *, source_host: str | None,
+) -> None:
     """Merge *changes* into the state of the row *key*, in the caller's
-    transaction. A ``None`` value removes its key."""
+    transaction. A ``None`` value removes its key. Every other key stays, so
+    the cursor of the read of changes stays too.
+
+    *source_host* is the sealed host of the run (MIR-12a, MS1). The merge
+    writes it into the state, so each write of the delete feed and the id
+    walk names the source of the copy."""
     found = await runs.read_cursors(db, org, key)
     row = found.get(key)
     state = dict(row.state or {}) if row is not None else {}
@@ -740,6 +854,8 @@ async def _merge_state(db: Any, org: str, key: str, changes: Mapping[str, Any]) 
             state.pop(name, None)
         else:
             state[name] = value
+    if source_host is not None:
+        state["source_host"] = source_host
     await runs.write_cursor(db, org, CursorRow(
         key, row.last_pulled_at if row else None, state,
         row.initial_done_at if row else None, row.last_reconciled_at if row else None), "ok")
@@ -761,6 +877,7 @@ async def _read_deleted(run: _Run, sobject: str) -> None:
 
     src = run.source
     described = await src.described(sobject)
+    _check_source(run)
     module = module_of(sobject)
     key = _object_key(sobject)
     state = await _object_state(run.org, key)
@@ -775,8 +892,10 @@ async def _read_deleted(run: _Run, sobject: str) -> None:
         except SalesforceObjectSkipped as exc:
             if exc.code != "no_delete_feed":
                 raise
+            _check_source(run)
             async with run.tx() as (db, _):
-                await _merge_state(db, run.org, key, {DEL_FEED: "none"})
+                await _merge_state(db, run.org, key, {DEL_FEED: "none"},
+                                   source_host=run.source_host)
             return
         last = page.records[-1] if page.records else None
         nxt = page.next_cursor
@@ -788,6 +907,9 @@ async def _read_deleted(run: _Run, sobject: str) -> None:
             nxt_state = SourceCursor(since=at, page_token=last.ext_id) if keep else cursor
         else:
             nxt_state = nxt if nxt is not None else cursor
+        # MS2: the page names ids of the source. A credential of another
+        # host stops the run here, before any row goes.
+        _check_source(run)
         async with run.tx() as (db, _):
             removed = await delete_module_records_from_source(
                 db, EXT_SOURCE, module, [r.ext_id for r in page.records], org=run.org)
@@ -797,7 +919,7 @@ async def _read_deleted(run: _Run, sobject: str) -> None:
                 DEL_AFTER: nxt_state.page_token if nxt_state else None,
                 DEL_KEYSET: described.keyset,
                 DEL_FEED: None,
-            })
+            }, source_host=run.source_host)
         if nxt is None:
             if page.records:
                 _log.info("crm.salesforce_mirror.deletes_read sobject=%s listed=%s",
@@ -862,6 +984,9 @@ async def _end_walk(
                      "known=%s local=%s stale=%s", module, code, walked, known, local, len(stale))
         return prev, code
     if stale:
+        # MS2: the walk read the ids of the source. Check the host again
+        # before the delete, in the transaction of the last page.
+        _check_source(run)
         run.deleted += await delete_module_records_from_source(
             db, EXT_SOURCE, module, sorted(stale), org=run.org)
     _log.info("crm.salesforce_mirror.walk_done module=%s walked=%s known=%s dropped=%s",
@@ -890,12 +1015,13 @@ async def _walk_object(run: _Run, sobject: str) -> None:
         if last is not None and db_now - last < WALK_EVERY:
             return
         known = await src.count_records(sobject)
+        _check_source(run)
         async with run.tx() as (db, db_now):
             start = db_now
             await _merge_state(db, run.org, key, {
                 WALK_START: start.isoformat(), WALK_AFTER: None, WALK_COUNT: 0,
                 WALK_KNOWN: known if known is not None else -1,
-            })
+            }, source_host=run.source_host)
         walked, after = 0, None
     else:
         walked = _whole(state.get(WALK_COUNT)) or 0
@@ -907,6 +1033,9 @@ async def _walk_object(run: _Run, sobject: str) -> None:
         page = await src.list_ids(sobject, SourceCursor(page_token=after) if after else None)
         ids = [r.ext_id for r in page.records]
         done = page.next_cursor is None
+        # MS2: before the stamp of this page and before the delete of the
+        # last page.
+        _check_source(run)
         async with run.tx() as (db, db_now):
             if ids:
                 await mark_module_records_seen_from_source(
@@ -914,25 +1043,37 @@ async def _walk_object(run: _Run, sobject: str) -> None:
             walked += len(ids)
             after = ids[-1] if ids else after
             if not done:
-                await _merge_state(db, run.org, key, {WALK_AFTER: after, WALK_COUNT: walked})
+                await _merge_state(db, run.org, key, {WALK_AFTER: after, WALK_COUNT: walked},
+                                   source_host=run.source_host)
             else:
                 new_prev, code = await _end_walk(run, db, module, start, prev, walked, known)
                 await _merge_state(db, run.org, key, {
                     WALK_START: None, WALK_AFTER: None, WALK_COUNT: None, WALK_KNOWN: None,
                     WALK_PREV: new_prev.isoformat() if new_prev else None,
                     WALK_DONE: db_now.isoformat(), WALK_REFUSED: code,
-                })
+                }, source_host=run.source_host)
         if done:
             return
 
 
-async def _read_objects(run: _Run, names: list[str], taken: frozenset[str]) -> None:
-    """Read each object: its fields, its changes and its delete feed. Then
-    run the id walk of each object that was read. The walks go after every
-    read of changes, so a walk never spends the budget that a read of
-    changes needs (MIR-1c)."""
+async def _read_objects(run: _Run) -> None:
+    """Discover the objects of the source of *run*, and read each one: its
+    fields, its changes and its delete feed. Then run the id walk of each
+    object that was read. The walks go after every read of changes, so a
+    walk never spends the budget that a read of changes needs (MIR-1c)."""
     from gateway.crm_sources.salesforce.client import SalesforceObjectSkipped
 
+    discovered = await run.source.discover()
+    # The check runs before the summary takes any name of the answer, so a
+    # run that it stops keeps no object name of another org.
+    _check_source(run)
+    names = sorted(str(o["name"]) for o in discovered.get("objects") or [])
+    run.objects = len(names)
+    run.skipped.update({str(s["name"]): str(s["code"]) for s in discovered.get("skipped") or []})
+    await _write_run(run, STATUS_RUNNING, None, final=False)
+    await _owners(run)
+    _check_source(run)
+    taken = await _taken_modules(run.org)
     read: list[str] = []
     for sobject in names:
         if module_of(sobject) in taken:
@@ -963,6 +1104,10 @@ async def execute(org: str, run_id: str) -> str:
     try:
         async with tenant_session(org) as db:
             budget_state, db_now = await _lock_row(db, org, BUDGET_KEY)
+            last = (await runs.read_cursors(db, org, RUN_KEY)).get(RUN_KEY)
+        # The host of the last run goes into each summary of this run, so the
+        # first write below keeps it for the check of MS2.
+        run.source_host = _host_of(last.state if last is not None else None)
         left = int(budget_view(budget_state, db_now)["left"] or 0)
         await _write_run(run, STATUS_RUNNING, None, final=False)
         if left <= 0:
@@ -971,18 +1116,20 @@ async def execute(org: str, run_id: str) -> str:
         if isinstance(made, str):
             status = STATUS_FAILED if made == "untrusted_host" else STATUS_STOPPED
             code = made
+        elif await _source_changed(run, _sealed_host(made)):
+            # MS2: before any read of an object, and before any write of a
+            # record, a field or an object cursor.
+            raise SourceChanged()
         else:
+            run.source_host = _sealed_host(made)
             run.source = made
-            discovered = await made.discover()
-            names = sorted(str(o["name"]) for o in discovered.get("objects") or [])
-            run.objects = len(names)
-            run.skipped.update({str(s["name"]): str(s["code"]) for s in discovered.get("skipped") or []})
-            await _write_run(run, STATUS_RUNNING, None, final=False)
-            await _owners(run)
-            await _read_objects(run, names, await _taken_modules(org))
+            await _read_objects(run)
     except RunLost:
         _log.info("crm.salesforce_mirror.run_lost")
         return "lost"
+    except SourceChanged:
+        _log.warning("crm.salesforce_mirror.source_changed")
+        status, code = STATUS_STOPPED, SOURCE_CHANGED
     except BudgetExhausted:
         status, code = STATUS_STOPPED, "budget"
     except SalesforceStop as exc:
@@ -1082,22 +1229,33 @@ async def state(org: str) -> dict[str, Any]:
             continue
         sobject = key[len(OBJECT_KEY_PREFIX):]
         cursor = dict(row.state or {})
+        secret = cursor.get("secret_fields")
+        names = cursor.get("secret_field_names")
         objects[sobject] = {
             "name": sobject, "module": module_of(sobject), "count": 0,
             "done": bool(cursor.get("done")), "since": cursor.get("since"),
             "read_at": cursor.get("read_at"), "skipped": cursor.get("skipped"),
+            "secret_fields": secret if isinstance(secret, int) and not isinstance(secret, bool)
+            else 0,
+            # The names of the fields that the secret rule left out (§4.2).
+            "secret_field_names": [n for n in names if isinstance(n, str)]
+            if isinstance(names, list) else [],
         }
     for module, n in counts.items():
         sobject = module.removeprefix(MODULE_PREFIX)
         entry = objects.setdefault(sobject, {
             "name": sobject, "module": module, "count": 0, "done": False, "since": None,
-            "read_at": None, "skipped": None})
+            "read_at": None, "skipped": None, "secret_fields": 0,
+            "secret_field_names": []})
         entry["count"] = n
     found = last.get("skipped")
     skipped: dict[str, Any] = found if isinstance(found, dict) else {}
+    # The host stays out of the state: the code and its next step suffice.
     run = {k: last.get(k) for k in (
         "status", "code", "started_at", "finished_at", "objects", "written", "failed",
         "deleted", "rows_partial", "calls")} if last else None
+    if run is not None:
+        run["next_step"] = NEXT_STEPS.get(str(run.get("code") or ""))
     return {
         "active": _active(lock, db_now),
         "run": run,
@@ -1153,8 +1311,11 @@ __all__ = [
     "KEY_PREFIX",
     "MAX_RUNS",
     "MODULE_PREFIX",
+    "NEXT_STEPS",
+    "SOURCE_CHANGED",
     "NoConnection",
     "RunActive",
+    "SourceChanged",
     "TooManyRuns",
     "allowance",
     "claim",

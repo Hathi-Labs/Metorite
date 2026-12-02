@@ -461,7 +461,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         _log.warning("gateway.crm_mirror_sync_skipped", error=str(exc))
 
     # Start the Salesforce mirror loop (gateway/crm_sync/salesforce_scheduler.py;
-    # spec crm_connectors.md §7.3, WS-MIR MIR-1c). It READS Salesforce into the
+    # spec crm_connectors.md §7.5, WS-MIR MIR-1c). It READS Salesforce into the
     # mirror and writes nothing back. It is its own loop, apart from the Zoho
     # loop. It always starts, and each tick reads SALESFORCE_MIRROR_ORGS, so a
     # reload applies. With the flag empty a tick makes no DB or HTTP call.

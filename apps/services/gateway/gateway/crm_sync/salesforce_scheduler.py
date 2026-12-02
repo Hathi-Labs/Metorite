@@ -1,4 +1,4 @@
-"""The schedule of the Salesforce mirror (WS-MIR MIR-1c, ``crm_connectors.md`` §7.3).
+"""The schedule of the Salesforce mirror (WS-MIR MIR-1c, ``crm_connectors.md`` §7.5).
 
 Every :data:`TICK_SECONDS` the loop looks at the orgs of
 ``SALESFORCE_MIRROR_ORGS``. It is its own loop, in the idiom of
