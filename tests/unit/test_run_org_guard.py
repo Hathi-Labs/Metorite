@@ -121,6 +121,15 @@ def test_row1_a_start_with_no_org_refuses_first_and_writes_nothing(relay, monkey
     log = _Log()
     monkeypatch.setattr(stream_relay, "_log", log)
     ran: list[str] = []
+    # The guard is the FIRST statement, so the start never asks for a
+    # client: not for a read and not for a write.
+    asked: list[str] = []
+
+    async def _no_client():
+        asked.append("client")
+        return relay
+
+    monkeypatch.setattr(stream_relay, "_get_client", _no_client)
 
     async def _gen():
         ran.append("started")
@@ -138,6 +147,7 @@ def test_row1_a_start_with_no_org_refuses_first_and_writes_nothing(relay, monkey
             asyncio.run(_go(fn))
         assert isinstance(caught.value, stream_relay.SupersedeRefused)
     assert ran == [], "the generator ran"
+    assert asked == [], "the start read Redis before the guard"
     assert relay.store == {}, f"a refused start wrote {sorted(relay.store)}"
     assert stream_relay._DETACHED_TASKS == {}
     assert stream_relay._DETACHED_ORGS == {}
