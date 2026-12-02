@@ -474,7 +474,7 @@ The R8 files must show no skip.
 
 **Non-goals.** No live Salesforce call, no SOQL, and no sum or average
 (MIR-4b). No write, no session mark (D-API-9), no new flag and no CRM screen.
-No WhatsApp until the owner answers MIR-Q7.
+No WhatsApp in rung 1 (MIR-Q7, answered 2026-12-02).
 
 **The copy can hold a secret.** A name rule cannot be complete. So the caps
 and the framing of MR8, MR9 and MR14 must not assume that the copy holds no
@@ -567,28 +567,24 @@ The R8 files must show no skip.
   `packages/acb_common/acb_common/flag_registry.py`, the name beside
   `API_CONNECTIONS_ORGS` in `packages/acb_common/acb_common/env_guard.py`, and
   `work_plan.md` §6 D4.
-- **MIR-Q6, who reads the copy.** §4.7 gives the grant of the connection. A wider
-  read (a sharing setting for the CRM team) is an owner decision after the demo.
-  The narrow question is open: may every member with `integrations:manage` read
-  every mirrored record and field, whatever that member's own Salesforce access?
-  Recommendation: yes for rung 1, with the grant admin-only.
-- **MIR-Q7, WhatsApp (open).** May the mirror read run in a member's own
-  WhatsApp chat? Recommendation: no for rung 1. Salesforce PII would go to a
-  third channel.
-- **MIR-Q8, deleted records (open).** May records deleted in Salesforce still
-  show until MIR-1c, with the `as_of` line? Recommendation: yes, and MIR-1c
-  comes next.
-- **MIR-Q9, the flags (open).** One set of flags, or a new
-  `SALESFORCE_MIRROR_CHAT_ORGS`? Recommendation: no new flag. The consequence:
-  a flip of `SALESFORCE_MIRROR_ORGS` on an org that has `API_CHAT_ORGS` opens
-  chat reads to admins at once.
-- **MIR-Q10, the session mark (open).** Does D-API-9 (no session mark) cover
-  mirror answers too? Recommendation: yes, for parity.
-- **What MIR-4 builds while MIR-Q6 to MIR-Q10 are open.** MIR-4 builds the
-  recommended behaviour, which is narrower than each other answer or equal to
-  it. It has no WhatsApp read. A deleted record shows, with the `as_of` line.
-  It adds no new flag, and it writes no session mark. No question blocks the
-  build. Each one binds before the flag flip.
+- **MIR-Q6 to MIR-Q10, answered 2026-12-02.** The owner chose "Accept all five"
+  (answer `ce3191b7` on task 4708, 2026-12-02 05:30 UTC). The five rules:
+  - **MIR-Q6, who reads the copy.** §4.7 gives the grant of the connection.
+    Every member with `integrations:manage` reads every mirrored record and
+    field, whatever that member's own Salesforce access. The grant is
+    admin-only today. A wider read (a sharing setting for the CRM team) is an
+    owner decision after the demo.
+  - **MIR-Q7, WhatsApp.** The mirror read does not run in a WhatsApp chat in
+    rung 1. Salesforce PII would go to a third channel.
+  - **MIR-Q8, deleted records.** A record that Salesforce deleted can still
+    show until MIR-1c. Each answer has the `as_of` line.
+  - **MIR-Q9, the flags.** No new flag. A flip of `SALESFORCE_MIRROR_ORGS` on
+    an org that has `API_CHAT_ORGS` opens chat reads to admins at once.
+  - **MIR-Q10, the session mark.** D-API-9 (no session mark) covers mirror
+    answers too.
+- **What MIR-4 builds.** MIR-4 builds these five rules. The answer does not
+  open the flag flip: the flip of each flag still needs the owner's own
+  approval.
 - **Residual risk, shared with API-4.** A mirror answer can enter the member's
   Mem0 memory and the Graphiti episode at run end (`routes/agent.py`
   `_extract_run_memory`). It stays after a disconnect or a grant change. A
