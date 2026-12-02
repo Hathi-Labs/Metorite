@@ -51,6 +51,8 @@ import typing
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from acb_common.brand import branded
+
 # ---------------------------------------------------------------------------
 # The registry (code-declared data; keep alphabetised inside each family)
 # ---------------------------------------------------------------------------
@@ -156,8 +158,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "documents": {
         "label": "Documents",
         "summary": (
-            "Make a report or a deck, with charts, tiles and tables, from "
-            "Metorite's data."
+            branded("Make a report or a deck, with charts, tiles and tables, from "
+            "Metorite's data.")
         ),
         "description": (
             "A report shows as a card in the chat, with a full view and a "
@@ -179,9 +181,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Compute",
         "summary": "Run Python over the tool results of this chat, with no network.",
         "description": (
-            "compute_run writes Python and runs it on tool results that the "
+            branded("compute_run writes Python and runs it on tool results that the "
             "chat already holds, by reference. The code has no network, no "
-            "secret and no access to Metorite. Files it writes show as cards."
+            "secret and no access to Metorite. Files it writes show as cards.")
         ),
         "tools": ("compute_run",),
         "core": False,
@@ -1565,7 +1567,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # Task 3970 (chat_parity.md wave P-6, PAR-10 part a): the Agent Registry
     # and its office view, the agent registry tools. Each calls the route of
     # the UI as the member, so the gate of each route decides. Six tools read.
-    # One gives an agent a character of the avatar library. The pack follows
+    # One gives an agent a character of the avatar library. PAR-10b-1 (task
+    # 4018) adds two writes: the skill switches and the display name. The pack follows
     # the example of "notes": owned by org-admin, which never runs as an
     # agent, and NOT in FOLLOWS. A run loads it where the owner lists it in the
     # pack list of the box, or where the list is "*" (tool_packs.packs_on).
@@ -1575,13 +1578,15 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "summary": (
             "Read the agents, their skill switches, an agent repository's config, the "
             "self-mutation queue, the office roster, the AI cost, the activity and the run "
-            "history, and give an agent an avatar."
+            "history, and give an agent an avatar, turn its skill families off or on, or set "
+            "its display name."
         ),
         "description": (
             "A tool pack: the Agent Registry and its office view, for the main assistant "
             "to load when a turn asks about the agents of the organization. Each tool "
-            "calls the routes as the member. No tool registers, changes or removes an "
-            "agent, or reviews a commit. A run loads a pack only where tool packs are on, "
+            "calls the routes as the member. The tools change only the skills, the display "
+            "name and the avatar of an agent. No tool registers, pulls or removes an agent, "
+            "or reviews a commit. A run loads a pack only where tool packs are on, "
             "so until then this switch has no effect."
         ),
         "tools": (
@@ -1592,6 +1597,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_registry_office",
             "agent_registry_runs",
             "agent_registry_set_avatar",
+            "agent_registry_set_skills",
+            "agent_registry_rename",
         ),
         "owner": "org-admin",
         "core": False,
