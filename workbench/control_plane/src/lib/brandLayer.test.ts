@@ -13,8 +13,8 @@
  *    one logo slot.
  *
  * The test reads the brand values from the blocks. Its one literal brand
- * colour is MARK.hex, the ink of the Aroh mark. Rule 1 does not scan this
- * test file.
+ * colour is MARK.hex, the Evergreen of the Aroh mark. Rule 1 does not scan
+ * this test file.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -118,15 +118,15 @@ describe("the brand layer holds the brand colours", () => {
   });
 
   it("1. no brand colour appears outside the two brand blocks", () => {
+    // The one exception: the Aroh mark draws in Evergreen in light mode. A
+    // logo keeps its colour under every accent, so it cannot read a token.
+    // Only this value, and only in the mark and its test, is exempt.
+    const MARK = { files: ["components/ArohMark.tsx", "components/arohMark.test.ts"], hex: "#1f6e4b" };
     const hits: string[] = [];
-    // The Aroh mark keeps its own fill, Evergreen Ink, under every accent
-    // (ArohMark.tsx, COLOR_EXCEPTIONS). The refresh frame uses the same ink as
-    // its text colour. A mark is not a theme decision, so it may repeat it.
-    const MARK = { files: ["components/ArohMark.tsx", "components/arohMark.test.ts"], hex: "#0b2519" };
     for (const { path, text } of scanned()) {
-      const isMark = MARK.files.some((f) => path.endsWith(f));
+      const isMark = MARK.files.some((f) => path.replaceAll("\\", "/").endsWith(f));
       for (const p of PATTERNS) {
-        if (isMark && p.source.startsWith(MARK.hex)) continue;
+        if (isMark && p.test(MARK.hex) && !p.test(text.replaceAll(MARK.hex, ""))) continue;
         if (p.test(text)) hits.push(`${path}: ${p.source}`);
       }
     }

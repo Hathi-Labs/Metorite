@@ -291,7 +291,7 @@ describe("a signed-in visitor can change the address", () => {
     const card = form.indexOf('className="rounded-lg border border-border bg-card p-8"');
     expect(card).toBeGreaterThan(-1);
     expect(form.indexOf("{body}", card)).toBeGreaterThan(card);
-    expect(form).toContain('<div className="rf-card p-6 sm:p-8 [&>*:first-child]:mt-0">{body}</div>');
+    expect(form).toContain('<div className="[&>*:first-child]:mt-0">{body}</div>');
     expect(form).toContain("Owner of the new organization");
   });
 

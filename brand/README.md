@@ -89,7 +89,7 @@ The source is the repo `Dewin-Solutions/aroh-web` at `cbb796d`. Its
 
 | File | Use |
 |---|---|
-| `aroh-logo.svg` | The figure, in Evergreen Ink (`#0b2519`), for **light** surfaces. The Aroh design forbids pure black. |
+| `aroh-logo.svg` | The figure, in Evergreen (`#1f6e4b`), for **light** surfaces. The mark is never black or near-black (Ishaan, 2026-12-02). |
 | `aroh-logo-dark.svg` | The same path in white, for **dark** surfaces. |
 | `aroh-logo.png` | The raster master (830×1200), rendered from `aroh-logo.svg`. `make_icons.py aroh` reads its alpha. |
 
