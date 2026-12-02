@@ -164,9 +164,8 @@ async def _local_context(meeting_id: str, db: Any = None) -> ContextPack:
     the owner check (task 3966). With no ``db`` it reads as before."""
     if db is not None:
         return await _read_local_context(db, meeting_id)
-    # H4: shared helper also consumed by the copilot orchestrator background
-    # task (`copilot._run` via `get()`), which has no ambient tenant; derive
-    # it from the meeting row before moving this off `_get_db`.
+    # H4: the unbound session. It reads no row under FORCE RLS. Since slice C
+    # of task 4778 the copilot task passes its bound session too.
     async with await _get_db() as db:
         return await _read_local_context(db, meeting_id)
 
@@ -313,10 +312,12 @@ async def consult(question: str) -> dict[str, str]:
 #: alone does not name one tenant. A route reads it only after the owner
 #: check. The copilot task inherits the tenant of the request that started it.
 #:
-#: Each value is ``(pack, bound)``. ``bound`` is True when a route built the
-#: pack in its tenant-bound session. The copilot task builds on an unbound
-#: session (H4), which reads nothing under FORCE RLS. So an unbound pack never
-#: answers a bound read, and it never replaces a bound pack.
+#: Each value is ``(pack, bound)``. ``bound`` is True when the caller built
+#: the pack in its tenant-bound session. A route does that, and since slice C
+#: of task 4778 the copilot task does too (``copilot._read_start``). A call
+#: with no ``db`` builds on an unbound session (H4), which reads nothing under
+#: FORCE RLS. So an unbound pack never answers a bound read, and it never
+#: replaces a bound pack.
 _CACHE: dict[tuple[str, str], tuple[ContextPack, bool]] = {}
 
 
@@ -354,7 +355,9 @@ async def get(
     """Cached per meeting — built once at session start, reused every prompt.
 
     ``db`` is the tenant-bound session of a route that already checked the
-    owner. The copilot task passes none."""
+    owner, or of the copilot task in the org of the meeting (task 4778
+    slice C). The copilot task asks with ``deep=False`` and runs the agent
+    fan-out after its session closes."""
     key = _cache_key(meeting_id)
     bound = db is not None
     cached = _CACHE.get(key)
