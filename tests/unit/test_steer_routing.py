@@ -15,8 +15,13 @@ import json
 from typing import Any
 
 import pytest
+from acb_common.tenant_redis import TenantRedis
 from orchestrator import steer
 from orchestrator.steer import Route, route_turn
+
+#: The org of every steer below. Task 4348 keys the steer store by the org,
+#: so each wire key reads ``cc:<ORG>:steer:<thread>``.
+ORG = "org-steer-a"
 
 
 # ---------------------------------------------------------------------------
@@ -180,6 +185,9 @@ class _FakeRedis:
 
 @pytest.fixture
 def fake_redis(monkeypatch) -> _FakeRedis:
+    """One fake behind both clients: the raw client of ``stream_relay`` (the
+    run stream) and the tenant wrapper of ``steer`` (task 4348). The wrapper
+    is the real one, so the fake sees the wire keys that production sends."""
     r = _FakeRedis()
 
     async def _get_client() -> _FakeRedis:
@@ -187,6 +195,7 @@ def fake_redis(monkeypatch) -> _FakeRedis:
 
     from orchestrator import stream_relay
     monkeypatch.setattr(stream_relay, "_get_client", _get_client)
+    monkeypatch.setattr(steer, "get_tenant_redis", lambda **_kw: TenantRedis(r))
     return r
 
 
@@ -202,14 +211,16 @@ def test_a_steer_is_persisted_before_it_is_dispatched(fake_redis, monkeypatch):
 
     async def _dispatch(tid: str, _cmd: dict[str, Any]) -> bool:
         seen_at_dispatch.append(
-            len(fake_redis.lists.get(f"cc:steer:{tid}", []))
+            len(fake_redis.lists.get(f"cc:{ORG}:steer:{tid}", []))
         )
         return False  # owner unreachable — the orphan case
 
     from orchestrator import stream_relay
     monkeypatch.setattr(stream_relay, "dispatch_control", _dispatch)
 
-    out = asyncio.run(steer.send_steer("t-orphan", "bob@x.io", "also check X"))
+    out = asyncio.run(steer.send_steer(
+        "t-orphan", "bob@x.io", "also check X", organization_id=ORG,
+    ))
 
     assert out["stored"] is True
     assert out["delivered"] is False
@@ -224,10 +235,10 @@ def test_an_orphaned_steer_is_replayed_into_the_next_run(fake_redis, monkeypatch
     from orchestrator import stream_relay
     monkeypatch.setattr(stream_relay, "dispatch_control", _dispatch)
 
-    asyncio.run(steer.send_steer("t-replay", "bob@x.io", "skip staging"))
+    asyncio.run(steer.send_steer("t-replay", "bob@x.io", "skip staging", organization_id=ORG))
 
     # …the next run starts and takes what is owed.
-    pending = asyncio.run(steer.take_pending_steers("t-replay"))
+    pending = asyncio.run(steer.take_pending_steers("t-replay", organization_id=ORG))
     assert len(pending) == 1
     assert pending[0]["text"] == "skip staging"
     assert "[steer from bob@x.io] skip staging" in steer.format_replayed(pending)
@@ -240,10 +251,10 @@ def test_taking_pending_steers_is_exactly_once(fake_redis, monkeypatch):
 
     from orchestrator import stream_relay
     monkeypatch.setattr(stream_relay, "dispatch_control", _dispatch)
-    asyncio.run(steer.send_steer("t-once", "bob@x.io", "skip staging"))
+    asyncio.run(steer.send_steer("t-once", "bob@x.io", "skip staging", organization_id=ORG))
 
-    first = asyncio.run(steer.take_pending_steers("t-once"))
-    second = asyncio.run(steer.take_pending_steers("t-once"))
+    first = asyncio.run(steer.take_pending_steers("t-once", organization_id=ORG))
+    second = asyncio.run(steer.take_pending_steers("t-once", organization_id=ORG))
     assert len(first) == 1
     assert second == [], "a replayed steer must not be replayed again"
 
@@ -255,13 +266,15 @@ def test_a_delivered_steer_is_discarded_so_it_is_not_replayed(fake_redis, monkey
     from orchestrator import stream_relay
     monkeypatch.setattr(stream_relay, "dispatch_control", _dispatch)
 
-    out = asyncio.run(steer.send_steer("t-live", "bob@x.io", "skip staging"))
-    asyncio.run(steer.discard_signal("t-live", str(out["id"])))
-    assert asyncio.run(steer.take_pending_steers("t-live")) == []
+    out = asyncio.run(steer.send_steer(
+        "t-live", "bob@x.io", "skip staging", organization_id=ORG,
+    ))
+    asyncio.run(steer.discard_signal("t-live", str(out["id"]), organization_id=ORG))
+    assert asyncio.run(steer.take_pending_steers("t-live", organization_id=ORG)) == []
 
 
 def test_no_pending_steers_is_an_empty_list_not_an_error(fake_redis):
-    assert asyncio.run(steer.take_pending_steers("t-never-used")) == []
+    assert asyncio.run(steer.take_pending_steers("t-never-used", organization_id=ORG)) == []
 
 
 # ---------------------------------------------------------------------------
@@ -380,14 +393,16 @@ def test_an_unread_steer_goes_back_to_the_store_at_the_terminal_event(fake_redis
 
     # The applier buffered it, and discarded the durable copy.
     assert steer.buffer_guidance("t-late", "alice@x.io", "add a due date", signal_id="s-1")
-    assert asyncio.run(steer.take_pending_steers("t-late")) == []
+    assert asyncio.run(steer.take_pending_steers("t-late", organization_id=ORG)) == []
 
     # The model wrote its last answer with no tool call. The run ends.
-    asyncio.run(stream_relay.push_event("t-late", {"type": "RUN_FINISHED"}))
+    asyncio.run(stream_relay.push_event(
+        "t-late", {"type": "RUN_FINISHED"}, organization_id=ORG,
+    ))
 
-    stored = fake_redis.lists.get("cc:steer:t-late", [])
+    stored = fake_redis.lists.get(f"cc:{ORG}:steer:t-late", [])
     assert len(stored) == 1, "the unread steer must go back to the store"
-    pending = asyncio.run(steer.take_pending_steers("t-late"))
+    pending = asyncio.run(steer.take_pending_steers("t-late", organization_id=ORG))
     assert [(p["id"], p["author"], p["text"]) for p in pending] == [
         ("s-1", "alice@x.io", "add a due date"),
     ]
@@ -413,8 +428,21 @@ def test_the_store_is_written_before_the_terminal_event(fake_redis):
 
     fake_redis.rpush, fake_redis.xadd = rpush, xadd
     steer.buffer_guidance("t-order", "alice@x.io", "and the owner", signal_id="s-2")
-    asyncio.run(stream_relay.push_event("t-order", {"type": "RUN_ERROR"}))
+
+    async def _in_the_run() -> None:
+        # No org argument: the run's own task binds its tenant
+        # (``start_detached._drain``), and the give-back reads it (task 4348).
+        from acb_common.db import bind_tenant, release_tenant
+
+        token = bind_tenant(ORG)
+        try:
+            await stream_relay.push_event("t-order", {"type": "RUN_ERROR"})
+        finally:
+            release_tenant(token)
+
+    asyncio.run(_in_the_run())
     assert order == ["store", "event"]
+    assert f"cc:{ORG}:steer:t-order" in fake_redis.lists
 
 
 def test_a_tool_event_gives_nothing_back(fake_redis):
@@ -424,14 +452,14 @@ def test_a_tool_event_gives_nothing_back(fake_redis):
 
     steer.buffer_guidance("t-mid", "alice@x.io", "skip staging", signal_id="s-3")
     asyncio.run(stream_relay.push_event("t-mid", {"type": "TOOL_CALL_END"}))
-    assert "cc:steer:t-mid" not in fake_redis.lists
+    assert f"cc:{ORG}:steer:t-mid" not in fake_redis.lists
     assert "skip staging" in steer.take_steer_turns("t-mid")[0]
 
 
 def test_a_closed_run_buffers_nothing():
     """After the terminal event a late steer is not buffered. The applier
     then acks it and keeps its durable copy, so the follow-up answers it."""
-    asyncio.run(steer.return_unconsumed("t-closed"))
+    asyncio.run(steer.return_unconsumed("t-closed", organization_id=ORG))
     assert steer.buffer_guidance("t-closed", "bob@x.io", "too late") is False
     assert not steer.has_guidance("t-closed")
     # The next run start opens the thread again.
@@ -440,7 +468,7 @@ def test_a_closed_run_buffers_nothing():
 
 
 def test_end_of_run_forgets_the_closed_mark(fake_redis):
-    asyncio.run(steer.end_of_run("t-end"))
+    asyncio.run(steer.end_of_run("t-end", organization_id=ORG))
     assert "t-end" not in steer._CLOSED
 
 
@@ -454,20 +482,22 @@ def test_a_returned_steer_is_replayed_once_even_with_its_first_copy_still_stored
 
     from orchestrator import stream_relay
     monkeypatch.setattr(stream_relay, "dispatch_control", _dispatch)
-    out = asyncio.run(steer.send_steer("t-dup", "bob@x.io", "check the invoice"))
+    out = asyncio.run(steer.send_steer(
+        "t-dup", "bob@x.io", "check the invoice", organization_id=ORG,
+    ))
     steer.buffer_guidance("t-dup", "bob@x.io", "check the invoice", signal_id=out["id"])
-    asyncio.run(steer.return_unconsumed("t-dup"))
-    assert len(fake_redis.lists["cc:steer:t-dup"]) == 2
-    pending = asyncio.run(steer.take_pending_steers("t-dup"))
+    asyncio.run(steer.return_unconsumed("t-dup", organization_id=ORG))
+    assert len(fake_redis.lists[f"cc:{ORG}:steer:t-dup"]) == 2
+    pending = asyncio.run(steer.take_pending_steers("t-dup", organization_id=ORG))
     assert [p["text"] for p in pending] == ["check the invoice"]
 
 
 def test_has_pending_steers(fake_redis):
-    assert asyncio.run(steer.has_pending_steers("t-none")) is False
+    assert asyncio.run(steer.has_pending_steers("t-none", organization_id=ORG)) is False
     asyncio.run(steer.persist_signal("t-some", steer.make_signal(
         thread_id="t-some", author="a@x.io", text="hi",
-    )))
-    assert asyncio.run(steer.has_pending_steers("t-some")) is True
+    ), organization_id=ORG))
+    assert asyncio.run(steer.has_pending_steers("t-some", organization_id=ORG)) is True
 
 
 def test_a_replayed_steer_is_not_also_a_history_turn():
@@ -508,14 +538,21 @@ def test_the_durable_copy_goes_only_when_the_model_reads_the_note(fake_redis, mo
     monkeypatch.setattr(stream_relay, "dispatch_control", _dispatch)
 
     async def _go():
-        out = await steer.send_steer("t-read", "bob@x.io", "check the invoice")
+        # The run binds its tenant (``start_detached._drain``). The model call
+        # reads it on its own frame, and the discard callback gets it by value.
+        from acb_common.db import bind_tenant
+
+        bind_tenant(ORG)
+        out = await steer.send_steer(
+            "t-read", "bob@x.io", "check the invoice", organization_id=ORG,
+        )
         steer.buffer_guidance("t-read", "bob@x.io", "check the invoice", signal_id=out["id"])
         await asyncio.sleep(0.01)
-        kept = len(fake_redis.lists.get("cc:steer:t-read", []))
+        kept = len(fake_redis.lists.get(f"cc:{ORG}:steer:t-read", []))
         result = " ".join(await asyncio.to_thread(steer.take_steer_turns, "t-read"))
         for _ in range(20):
             await asyncio.sleep(0.01)
-        return kept, result, len(fake_redis.lists.get("cc:steer:t-read", []))
+        return kept, result, len(fake_redis.lists.get(f"cc:{ORG}:steer:t-read", []))
 
     kept, result, left = asyncio.run(_go())
     assert kept == 1, "buffering must keep the durable copy"
@@ -542,11 +579,15 @@ def test_pz31_the_signal_and_its_command_carry_the_typed_flag(fake_redis, monkey
 
     from orchestrator import stream_relay
     monkeypatch.setattr(stream_relay, "dispatch_control", _dispatch)
-    typed = asyncio.run(steer.send_steer("t-typed", "bob@x.io", "skip staging", typed=True))
-    plain = asyncio.run(steer.send_steer("t-typed", "bob@x.io", "and the owner"))
+    typed = asyncio.run(steer.send_steer(
+        "t-typed", "bob@x.io", "skip staging", organization_id=ORG, typed=True,
+    ))
+    plain = asyncio.run(steer.send_steer(
+        "t-typed", "bob@x.io", "and the owner", organization_id=ORG,
+    ))
     assert (typed["typed"], plain["typed"]) == (True, False), "the default is False"
     assert [c["typed"] for c in sent] == [True, False]
-    stored = [json.loads(x) for x in fake_redis.lists["cc:steer:t-typed"]]
+    stored = [json.loads(x) for x in fake_redis.lists[f"cc:{ORG}:steer:t-typed"]]
     assert [s["typed"] for s in stored] == [True, False]
     # Only a real True is typed.
     assert steer.make_signal(thread_id="t", author="a", text="b", typed="yes")["typed"] is False
@@ -557,9 +598,9 @@ def test_pz31_a_steer_put_back_in_the_store_keeps_its_typed_flag(fake_redis):
     copies it. Neither may drop the flag."""
     steer.buffer_guidance("t-back", "alice@x.io", "I like tea", signal_id="s-t", typed=True)
     steer.buffer_guidance("t-back", "alice@x.io", "and coffee", signal_id="s-f")
-    asyncio.run(steer.return_unconsumed("t-back"))
-    taken = asyncio.run(steer.take_pending_steers("t-back"))
+    asyncio.run(steer.return_unconsumed("t-back", organization_id=ORG))
+    taken = asyncio.run(steer.take_pending_steers("t-back", organization_id=ORG))
     assert [(s["id"], s["typed"]) for s in taken] == [("s-t", True), ("s-f", False)]
-    asyncio.run(steer.give_back("t-back", taken))
-    again = asyncio.run(steer.take_pending_steers("t-back"))
+    asyncio.run(steer.give_back("t-back", taken, organization_id=ORG))
+    again = asyncio.run(steer.take_pending_steers("t-back", organization_id=ORG))
     assert [(s["id"], s["typed"]) for s in again] == [("s-t", True), ("s-f", False)]
