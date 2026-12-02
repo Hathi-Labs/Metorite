@@ -599,7 +599,8 @@ describe("layoutAgentMap: dispatch lines", () => {
     expect([...sessionXs][0]).toBeGreaterThan(280);
     expect(new Set(layoutAgentMap(without, NOW, BY_MACHINE).nodes.filter((n) => n.kind === "session").map((n) => n.x))).toEqual(
       new Set([280]),
-    );    expect(lineEdges(withLines, BY_MACHINE)).toHaveLength(3);
+    );
+    expect(lineEdges(withLines, BY_MACHINE)).toHaveLength(3);
     expectNoOverlap(withLines, BY_MACHINE);
   });
 });
