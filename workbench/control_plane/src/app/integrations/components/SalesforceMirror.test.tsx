@@ -1,4 +1,4 @@
-// MIR-2a: the Salesforce copy on the connection sheet (crm_connectors.md §7.5,
+// MIR-2a: the Salesforce copy on the connection sheet (crm_connectors.md §7.6,
 // S1 to S4). The runner has no DOM, so each view is rendered to a string and
 // each flow runs as a function over a stubbed fetch. A press is the onClick of
 // the element that the view returns.

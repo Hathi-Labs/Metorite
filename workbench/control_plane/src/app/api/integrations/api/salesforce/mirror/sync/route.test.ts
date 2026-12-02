@@ -1,5 +1,5 @@
 // The BFF relay of Sync on the Salesforce mirror (MIR-2a, crm_connectors.md
-// §7.5, S3). It RUNS the handler: each gateway answer passes on with its
+// §7.6, S3). It RUNS the handler: each gateway answer passes on with its
 // status and its short code, and nothing goes upstream from the browser.
 import { NextRequest, NextResponse } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";

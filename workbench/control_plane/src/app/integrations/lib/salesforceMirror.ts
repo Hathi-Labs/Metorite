@@ -1,6 +1,6 @@
 /**
  * The Salesforce mirror on the connection sheet (MIR-2a,
- * `project-docs/specs/crm_connectors.md` §4.8 and §7.5): the client of the
+ * `project-docs/specs/crm_connectors.md` §4.8 and §7.6): the client of the
  * three BFF routes, and every rule of the section as a pure function.
  *
  * `components/SalesforceMirror.tsx` only draws what this file decides. The

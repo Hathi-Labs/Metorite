@@ -1,7 +1,7 @@
 /**
  * POST /api/integrations/api/salesforce/mirror/sync — start a run of the
  * org's Salesforce mirror (MIR-2a, `project-docs/specs/crm_connectors.md`
- * §4.8 and §7.5).
+ * §4.8 and §7.6).
  *
  * The gateway answers 202 `{"started": true}`, 409 `no_connection`, 409
  * `run_active`, 429 `too_many_runs`, or 404 for a dark org. This route passes

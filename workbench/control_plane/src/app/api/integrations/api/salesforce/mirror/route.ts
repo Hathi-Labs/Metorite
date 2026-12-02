@@ -1,7 +1,7 @@
 /**
  * GET and DELETE /api/integrations/api/salesforce/mirror — the state of the
  * org's Salesforce mirror, and the delete of its copy (MIR-2a,
- * `project-docs/specs/crm_connectors.md` §4.8 and §7.5).
+ * `project-docs/specs/crm_connectors.md` §4.8 and §7.6).
  *
  * The gateway routes need `integrations:manage`. Each answers 404 for an org
  * that `SALESFORCE_MIRROR_ORGS` or `API_CONNECTIONS_ORGS` does not hold, and
