@@ -833,3 +833,360 @@ async def test_the_layer_c_build_logs_its_layer(store, monkeypatch) -> None:
         await loader.load_early(agent, context)
     [line] = _detail(logs)
     assert line["layer"] == "turn_kind" and line["reason"] == "cap_packs"
+
+
+# ── STL-4 (task 4685): swap in the middle of a turn (§11.5.4) ───────────────
+# With ``SEAMLESS_TOOLS_ORGS`` on, two more orders follow orders 1 to 3 of
+# ``PackRun.spare``: order 4, a pack of the surface or a pack whose calls all
+# returned, that the words do not name, and order 5, a named pack whose calls
+# all returned, when the words name the pack that comes in too. A pack with a
+# call in flight, a card that waits or a need of a skill never leaves. A pack
+# that left loads again in the run, at most twice.
+
+from tests.unit.test_load_skill_tools import (  # noqa: E402 - the STL-4 section
+    X_OWNER,
+    _call_with,
+    _in_run,
+    _pack_live,
+    _set_loader,
+    _x_packs,
+)
+
+#: The four small packs of these cases: 2 tools each, of the owner ``x-agent``.
+_X = {"pa": 2, "pb": 2, "pc": 2, "pd": 2}
+
+
+@pytest.fixture
+def stl(monkeypatch) -> None:
+    """``SEAMLESS_TOOLS_ORGS`` names ORG, beside the switch of this file."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "seamless_tools_orgs", ORG, raising=False)
+    assert tp.seamless_on(ORG), "non-vacuity: the flag is on"
+
+
+def _named(monkeypatch, words: dict[str, str]) -> None:
+    """Give each x pack of *words* one word, so the words of a turn name it."""
+    for slug, word in words.items():
+        monkeypatch.setitem(tp.PACKS, slug, tp.Pack(slug=slug, rules=f"{slug} RULES",
+                                                     words=(word,)))
+
+
+def _xrun(layers: dict[str, str], *, words: str = "", needs: tuple[str, ...] = (),
+          sticky: tuple[tp.Sticky, ...] = ()) -> tp.PackRun:
+    """The record of a run that holds the packs of *layers*, each by its layer."""
+    slugs = tuple(layers)
+    turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 9, sticky, words, True)
+    choice = tp.Choice(slugs=slugs, layers=dict(layers),
+                       first={e.slug: e.first for e in sticky})
+    return tp.PackRun.of(turn, choice, [(slug, False) for slug in slugs], needs=needs)
+
+
+def _ran(run: tp.PackRun, *slugs: str) -> None:
+    """A call of each pack of *slugs* starts and returns, in that order."""
+    for slug in slugs:
+        tp.pack_tool_runs(slug, {tp.PACKS_KEY: run})
+        tp.pack_tool_done(slug, {tp.PACKS_KEY: run})
+
+
+async def _load(run: tp.PackRun, slug: str, live: list[Any], **over: Any) -> str:
+    """One ``load_skill_tools`` call of *slug*. The loader offers ``pc`` only,
+    so a pack that left loads by the return path alone."""
+    loader = _set_loader(run, ("pc",), **over)
+    with _in_run(loader):
+        return await _call_with(loader, {"packs": [slug]}, live)
+
+
+async def test_returned_surface_pack_leaves(stl, store, monkeypatch) -> None:
+    """A pack of the surface whose call returned leaves for a load, and a pack
+    of a reference that never ran stays. With the flag off it is not spare.
+    Mutation: give ``spare`` no order 4 -> the load refuses -> red. Mutation:
+    keep the test of ``ran`` in ``can_leave`` for order 4 -> red."""
+    _x_packs(monkeypatch, _X)
+    run = _xrun({"pa": "surface", "pb": "reference"})
+    _ran(run, "pa")
+    assert run.spare("pc") == ("pa",)
+    live = await _pack_live(("pa", "pb"), 124)
+    assert len(live) == tp.SEAMLESS_REQUEST_TOOLS
+    answer = await _load(run, "pc", live)
+    assert answer.startswith("Loaded the PC tools"), answer
+    assert run.left == {"pa"} and run.holds() == ("pb", "pc")
+    assert answer.endswith(tp.LOAD_MADE_ROOM_PLAIN.format(labels="PA")), answer
+    assert len(live) == tp.SEAMLESS_REQUEST_TOOLS
+
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "seamless_tools_orgs", "", raising=False)
+    off = _xrun({"pa": "surface", "pb": "reference"})
+    _ran(off, "pa")
+    assert off.spare("pc") == (), "the flag off keeps orders 1 and 2"
+
+
+async def test_in_flight_pack_stays(stl, store, monkeypatch) -> None:
+    """A pack with a call in flight never leaves. The load says to finish that
+    call, and after the call returns the same load moves the pack out.
+    Mutation: drop the test of ``flight`` in order 4 -> red."""
+    _x_packs(monkeypatch, _X)
+    run = _xrun({"pa": "surface", "pb": "reference"})
+    tp.pack_tool_runs("pa", {tp.PACKS_KEY: run})
+    assert run.flight == {"pa": 1} and run.spare("pc") == ()
+    assert run.waiting("pc") == ("pa",)
+    live = await _pack_live(("pa", "pb"), 124)
+    answer = await _load(run, "pc", live)
+    assert answer == tp.LOAD_PAST_CAP_WAIT.format(label="PC", slug="pc"), answer
+    assert run.left == set() and len(live) == tp.SEAMLESS_REQUEST_TOOLS
+
+    tp.pack_tool_done("pa", {tp.PACKS_KEY: run})
+    assert run.spare("pc") == ("pa",) and run.waiting("pc") == ()
+    answer = await _load(run, "pc", live)
+    assert answer.startswith("Loaded the PC tools") and run.left == {"pa"}, answer
+
+
+async def test_swap_limit(stl, store, monkeypatch) -> None:
+    """Two packs swap in one run until each left twice. Then neither is spare,
+    and the load refuses with the plain text. The log counts each swap.
+    Mutation: drop the test of ``SWAP_LIMIT`` in ``spare`` -> the fifth load
+    swaps again -> red."""
+    from structlog.testing import capture_logs
+
+    _x_packs(monkeypatch, _X)
+    run = _xrun({"pa": "surface", "pb": "reference"}, needs=("pb",))
+    live = await _pack_live(("pa", "pb"), 124)
+    with capture_logs() as logs:
+        for incoming, leaving in (("pc", "pa"), ("pa", "pc"), ("pc", "pa"), ("pa", "pc")):
+            _ran(run, leaving)
+            answer = await _load(run, incoming, live)
+            assert answer.startswith(f"Loaded the {incoming.upper()} tools"), answer
+            assert leaving in run.left and incoming in run.holds(), (incoming, run.left)
+        _ran(run, "pa")
+        answer = await _load(run, "pc", live)
+    assert run.leaves_n == {"pa": 2, "pc": 2}, run.leaves_n
+    assert answer == tp.LOAD_PAST_CAP_PLAIN.format(label="PC"), answer
+    assert run.holds() == ("pa", "pb") and "pb" not in run.left
+    swaps = [e["swap"] for e in logs if e.get("event") == "tool_packs.pack_left"]
+    assert swaps == [1, 2, 3, 4], swaps
+    assert len(live) == tp.SEAMLESS_REQUEST_TOOLS
+
+
+async def test_order5_needs_named_incoming(stl, store, monkeypatch) -> None:
+    """A named pack whose calls returned leaves only for a pack that the words
+    name too. Mutation: give order 5 for any pack that comes in -> the load of
+    ``pc`` moves ``pb`` out -> red."""
+    _x_packs(monkeypatch, _X)
+    _named(monkeypatch, {"pa": "alpha", "pb": "beta", "pd": "delta"})
+    run = _xrun({"pa": "words", "pb": "words"}, words="alpha beta and delta")
+    assert {"pa", "pb", "pd"} <= run.named and "pc" not in run.named
+    _ran(run, "pb", "pa")
+    assert run.spare("pc") == () and run.spare("pd") == ("pb", "pa")
+    live = await _pack_live(("pa", "pb"), 124)
+    assert await _load(run, "pc", live) == tp.LOAD_PAST_CAP_PLAIN.format(label="PC")
+    assert run.left == set()
+    loader = _set_loader(run, ("pd",))
+    with _in_run(loader):
+        answer = await _call_with(loader, {"packs": ["pd"]}, live)
+    assert answer.startswith("Loaded the PD tools") and run.left == {"pb"}, answer
+
+
+def test_key_least_recently_called_first(stl, monkeypatch) -> None:
+    """Order 4 sorts by the last call, the least recent first, then by the
+    first load. A pack of the surface that was never called leaves first.
+    Mutation: sort by the first load alone -> red."""
+    _x_packs(monkeypatch, _X)
+    run = _xrun({"pa": "surface", "pb": "reference", "pc": "reference", "pd": "surface"})
+    _ran(run, "pc", "pb")
+    assert run.spare("x") == ("pa", "pd", "pc", "pb"), run.spare("x")
+    _ran(run, "pc")
+    assert run.spare("x") == ("pa", "pd", "pb", "pc")
+
+
+async def test_waiting_card_pack_stays(stl, store, monkeypatch) -> None:
+    """A send card blocks inside the gate of the pack call, so its call is in
+    flight until the member answers. A load in that gap keeps the pack and
+    says to finish the call. Mutation: call ``pack_tool_done`` before the
+    gated tool -> the pack leaves while its card waits -> red."""
+    import asyncio
+
+    _x_packs(monkeypatch, _X)
+    run = _xrun({"pa": "surface", "pb": "reference"})
+    _ran(run, "pa")
+    answered = asyncio.Event()
+
+    async def waits_on_a_card() -> str:
+        await answered.wait()
+        return "sent"
+
+    monkeypatch.setattr(ti, "_gate_injected_tool", lambda fn: fn)
+    live = await _pack_live(("pa", "pb"), 124)
+    loader = _set_loader(run, ("pc",))
+    call = ti._pack_call(waits_on_a_card, X_OWNER, False, loader.run_key, "pa")
+    with _in_run(loader):
+        task = asyncio.create_task(call())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert run.flight == {"pa": 1}, run.flight
+        answer = await _call_with(loader, {"packs": ["pc"]}, live)
+        assert answer == tp.LOAD_PAST_CAP_WAIT.format(label="PC", slug="pc"), answer
+        assert "pa" in run.holds() and run.left == set()
+        answered.set()
+        assert await task == "sent"
+        assert run.flight == {"pa": 0} and run.spare("pc") == ("pa",)
+
+
+async def test_needs_never_leaves(stl, store, monkeypatch) -> None:
+    """A pack that a loaded skill needs never leaves, by any order, also when
+    it returned, is of the surface and is named. Mutation: drop the test of
+    ``needs`` in order 4 or 5 -> red."""
+    _x_packs(monkeypatch, _X)
+    _named(monkeypatch, {"pb": "beta", "pc": "gamma"})
+    run = _xrun({"pa": "surface", "pb": "words"}, words="beta gamma", needs=("pa", "pb"))
+    _ran(run, "pa", "pb")
+    assert run.spare("pc") == () and run.waiting("pc") == ()
+    live = await _pack_live(("pa", "pb"), 124)
+    assert await _load(run, "pc", live) == tp.LOAD_PAST_CAP_PLAIN.format(label="PC")
+    assert run.left == set()
+
+
+async def test_second_call_in_flight_blocks_leave(stl, store, monkeypatch) -> None:
+    """Two calls of one pack: the pack stays until both end. A call that
+    starts while the load builds keeps the pack too (``can_leave``).
+    Mutation: let ``_admit_pack`` take ``spare`` with no ``can_leave`` -> the
+    pack leaves under its call -> red."""
+    _x_packs(monkeypatch, _X)
+    run = _xrun({"pa": "surface", "pb": "reference"})
+    ctx = {tp.PACKS_KEY: run}
+    tp.pack_tool_runs("pa", ctx)
+    tp.pack_tool_runs("pa", ctx)
+    tp.pack_tool_done("pa", ctx)
+    assert run.flight == {"pa": 1} and run.spare("pc") == ()
+    tp.pack_tool_done("pa", ctx)
+    assert run.spare("pc") == ("pa",) and run.can_leave("pa")
+
+    real = ti._build_pack_for_load
+
+    async def a_call_starts_while_it_builds(*args: Any, **kwargs: Any) -> Any:
+        tp.pack_tool_runs("pa", ctx)
+        return await real(*args, **kwargs)
+
+    live = await _pack_live(("pa", "pb"), 124)
+    answer = await _load(run, "pc", live, build=a_call_starts_while_it_builds)
+    assert not run.can_leave("pa")
+    assert answer == tp.LOAD_PAST_CAP_WAIT.format(label="PC", slug="pc"), answer
+    assert run.left == set() and "pc" not in run.holds()
+
+
+async def test_left_pack_returns_in_the_run(stl, store, monkeypatch) -> None:
+    """A pack that left loads again in the same run, also when the loader does
+    not offer it, and its sticky state is written again. Mutation: refuse a
+    pack of ``left`` in ``_gate`` -> red. Mutation: keep it in ``left`` in
+    ``add`` -> it is not held -> red."""
+    _x_packs(monkeypatch, _X)
+    run = _xrun({"pa": "surface", "pb": "reference"})
+    live = await _pack_live(("pa", "pb"), 124)
+    _ran(run, "pa")
+    await _load(run, "pc", live)
+    assert run.left == {"pa"}
+    _ran(run, "pc")
+    answer = await _load(run, "pa", live)
+    assert answer.startswith("Loaded the PA tools"), answer
+    assert "pa" in run.holds() and run.left == {"pc"}, (run.holds(), run.left)
+    assert "pa" in run.noted and run.leaves_n == {"pa": 1, "pc": 1}
+    assert {"pa_t0", "pa_t1"} <= set(_names(live)) and not {"pc_t0", "pc_t1"} & set(_names(live))
+    with _tenant():
+        later = await tp.begin_turn(ORG, SESSION, MEMBER, "")
+    assert "pa" in {s.slug for s in later.sticky}, "the state holds it again"
+
+
+def test_flag_off_spare_unchanged(monkeypatch) -> None:
+    """With the flag off, ``spare`` gives orders 1 and 2 only, whatever the
+    pack that comes in, the calls, the clock and the count of leaves. With it
+    on, orders 1 and 2 stay first. Mutation: read ``incoming`` or
+    ``leaves_n`` with the flag off -> red."""
+    _x_packs(monkeypatch, _X | {"pe": 2})
+    sticky = (_st("pa", 5, 0), _st("pb", 6, 1))
+    run = _xrun({"pa": "sticky", "pb": "sticky", "pc": "words", "pd": "surface",
+                 "pe": "reference"}, sticky=sticky)
+    _ran(run, "pe")
+    run.leaves_n["pa"] = tp.SWAP_LIMIT
+    assert not tp.seamless_on(ORG)
+    old = ("pa", "pb", "pc")
+    assert run.spare() == run.spare("pe") == run.spare("pd") == old
+    assert run.waiting("pc") == () and run.late == set()
+
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "seamless_tools_orgs", ORG, raising=False)
+    assert run.spare("pc") == ("pb", "pc", "pd", "pe"), "orders 1 and 2 first, then 4"
+
+
+async def test_a_raise_ends_the_call_in_flight(stl, store, monkeypatch) -> None:
+    """``_pack_call`` ends the call in a ``finally``, so a tool that raises
+    leaves no call in flight, and its pack may leave. Mutation: call
+    ``pack_tool_done`` after the result only -> red."""
+    _x_packs(monkeypatch, _X)
+    run = _xrun({"pa": "surface", "pb": "reference"})
+
+    async def breaks() -> str:
+        raise RuntimeError("the vendor fell over")
+
+    monkeypatch.setattr(ti, "_gate_injected_tool", lambda fn: fn)
+    loader = _set_loader(run, ("pc",))
+    call = ti._pack_call(breaks, X_OWNER, False, loader.run_key, "pa")
+    with _in_run(loader), contextlib.suppress(RuntimeError):
+        await call()
+    assert "pa" in run.ran and run.flight == {"pa": 0}, run.flight
+    assert "pa" in run.last_call and run.spare("pc") == ("pa",)
+
+
+async def test_flag_off_left_pack_stays_left(store, monkeypatch) -> None:
+    """With the flag off and ``HELD_CARD_WRITES_ORGS`` on, the return path of
+    STL-4 is shut, so a pack that left answers what it answered before.
+    (a) A load of a set asks ``_gate``: a pack that left and that the loader
+    does not offer answers ``LOAD_UNKNOWN``, and ``left`` holds it.
+    (b) A load of one pack that the loader offers adds its tools as before,
+    and ``add`` keeps it in ``left``. Mutation: drop the flag test of the
+    ``_gate`` clause -> (a) red. Mutation: drop the flag test in ``add`` ->
+    (b) red."""
+    _x_packs(monkeypatch, _X)
+    assert not tp.seamless_on(ORG) and tp.room_rule_on(ORG)
+    run = _xrun({"pa": "sticky", "pb": "sticky"}, sticky=(_st("pa", 5, 0), _st("pb", 6, 1)))
+    live = await _pack_live(("pa", "pb"), 106)
+    assert len(live) == tp.MAX_REQUEST_TOOLS
+    first = _set_loader(run, ("pc",), multi=False)
+    with _in_run(first):
+        answer, _ = await _call(first, "pc", live)
+    assert answer.startswith("Loaded the PC tools") and run.left == {"pa"}, answer
+
+    many = _set_loader(run, ("pc",))
+    with _in_run(many):
+        again = await _call_with(many, {"packs": ["pa"]}, live)
+    assert again == tp.LOAD_UNKNOWN.format(slug="pa", offered="none"), again
+    assert run.left == {"pa"} and "pa" not in run.holds()
+
+    one = _set_loader(run, ("pc", "pd"), multi=False)
+    with _in_run(one):
+        await one._make_room(
+            FunctionInvocationContext(function=one.tool, arguments={}, tools=live),
+            run, ("pc",), live)
+        assert run.left == {"pa", "pc"}
+        answer, _ = await _call(one, "pc", live)
+    assert answer.startswith("Loaded the PC tools"), answer
+    assert run.left == {"pa", "pc"} and "pc" not in run.holds(), "the base keeps it in left"
+
+
+async def test_set_pack_in_flight_never_waits(stl, store, monkeypatch) -> None:
+    """A pack of the set with a call in flight never turns the refusal of
+    another pack of the set into the text that waits: a pack never leaves
+    for its own set. Mutation: take the set out of ``keep`` in ``_load_set``
+    -> the answer says to finish the call -> red."""
+    _x_packs(monkeypatch, _X)
+    run = _xrun({"pa": "surface", "pb": "reference"}, needs=("pb",))
+    _ran(run, "pa")
+    tp.pack_tool_runs("pa", {tp.PACKS_KEY: run})
+    assert run.waiting("pc") == ("pa",), "non-vacuity: pa waits for a load of pc alone"
+    live = await _pack_live(("pa", "pb"), 124)
+    loader = _set_loader(run, ("pc",))
+    with _in_run(loader):
+        answer = await _call_with(loader, {"packs": ["pa", "pc"]}, live)
+    assert tp.LOAD_ALREADY.format(label="PA") in answer
+    assert answer.endswith(tp.LOAD_PAST_CAP_PLAIN.format(label="PC")), answer
+    assert tp.LOAD_PAST_CAP_WAIT.format(label="PC", slug="pc") not in answer

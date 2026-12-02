@@ -1047,6 +1047,10 @@ _ENV_WRITE_SITES: dict[tuple[str, str], tuple[int, str]] = {
         1, "thread-count limits of the reader worker process."),
     ("scripts/check_whatsapp_calling.py", "load_env"): (
         1, "an operator script that reads its own env file."),
+    ("scripts/dev_seed_salesforce_mirror.py", "main"): (
+        1, "MIR-4 dev seed: sets the DATABASE_URL of the local dev stack for "
+           "its own process, before it opens the one DB engine. It copies no "
+           "stored key and no provider key."),
     ("scripts/pytest_only_selected.py", "pytest_configure"): (
         1, "PYTHONPATH of a test runner."),
 }

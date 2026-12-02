@@ -80,9 +80,10 @@ member approved the scopes on the build card, and the build stored them in
 
 1. **The package (R5).** The org and the member come from the run binding.
    The model gives the package id only, and
-   ``packages_store.live_tool_files`` reads it in SQL under RLS, filtered on
-   the member. A package of another member or org, a paused package, an
-   archived package and a live version with no files refuse.
+   ``packages_store.runnable_tool_files`` reads it in SQL under RLS, for the
+   member (SBX-6b). A package that no rule of §12.7 decision 5 gives the
+   member, a package of another org, a paused package, an archived package,
+   a version that is not approved and a version with no files refuse.
 2. **The hash** (decision 14). :func:`stored_files` checks the hash of the
    stored files before each run, before any file reaches the run-data dir.
    :func:`check_package` rules then run on the stored bytes again.
@@ -2129,6 +2130,9 @@ PKG_NOT_FOUND = "not_found"
 PKG_PAUSED = "paused"
 PKG_ARCHIVED = "archived"
 PKG_NO_FILES = "no_files"
+#: SBX-6b: the version that an install or a pin gives a member who is not
+#: the owner is not approved (``packages_store.TOOL_NOT_APPROVED``).
+PKG_NOT_APPROVED = "not_approved"
 PKG_FILES_HASH = "files_hash_mismatch"
 PKG_UNREADABLE = "store_unavailable"
 #: The prefix of a package id in the answer of ``find_tools``
@@ -2149,12 +2153,20 @@ def package_ref(value: Any) -> str | None:
 
 async def _stored_tool(org: str, member: str,
                        package_id: str) -> tuple[CheckedCopy | None, int | None, str | None]:
-    """The stored files of the live version of *package_id*, checked, with
-    the version, or ``(None, None, code)`` (§12.6 decisions 14 and 15).
+    """The stored files of the version of *package_id* that *member* runs,
+    checked, with the version, or ``(None, None, code)`` (§12.6 decisions 14
+    and 15, §12.7 decision 5).
 
-    ONE ``tenant_session(org)`` reads the row, with the org and the member of
-    the run binding (R5). The SQL filters on the member, so a package of
-    another member or org reads as :data:`PKG_NOT_FOUND`. Then the hash
+    ONE ``tenant_session(org)`` reads the row through
+    ``packages_store.runnable_tool_files``, with the org and the member of
+    the run binding (R5). The owner runs the live version. A member who is
+    not the owner runs only a version that their own pin or an install gives
+    them, while ``user_tool_share_orgs`` holds the org (SBX-6b). Each other
+    package reads as :data:`PKG_NOT_FOUND`, and a version that is not
+    approved as :data:`PKG_NOT_APPROVED`. The row names no owner. The run
+    then mints for the CALLER and writes the run row in the caller's name,
+    in the caller's own tool dir, with no gap row: a share shares code,
+    never authority. Then the hash
     check of :func:`stored_files`, and the rules of :func:`check_package` on
     the stored bytes, with the read scopes of the door. The capability
     takes its scopes from this copy only.
@@ -2169,12 +2181,14 @@ async def _stored_tool(org: str, member: str,
 
     try:
         async with tenant_session(org) as db:
-            live = await packages_store.live_tool_files(db, member, package_id)
+            live = await packages_store.runnable_tool_files(db, member, package_id)
     except Exception as exc:
         _log.warning("user_tool_build.stored_read_failed", error=type(exc).__name__)
         return None, None, PKG_UNREADABLE
     if live is None:
         return None, None, PKG_NOT_FOUND
+    if live.refusal is not None:
+        return None, live.version, str(live.refusal)
     if live.status == "archived":
         return None, live.version, PKG_ARCHIVED
     if live.paused:

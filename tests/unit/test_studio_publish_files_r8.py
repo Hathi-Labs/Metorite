@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/ai_studio_rows/G8.md``, section G8b (task 4858).
 Code: ``gateway/studio/packages_store.py`` (``publish_version``, ``rollback``,
-``live_tool_files`` and ``approve_version``) and the publish route of
+``runnable_tool_files`` and ``approve_version``) and the publish route of
 ``gateway/routes/studio/packages.py``. The hermetic half is
 ``test_studio_publish_files.py``.
 
@@ -293,7 +293,7 @@ def test_r8_a_writer_publishes_the_draft_files(world, app_engine) -> None:  # no
         published = await _publish(ana, pid, files_based_on=saved["draft_files_sha256"])
         approvals = await _call(admin, packages.list_approvals, state=None)
         async with tenant_session(world.a) as db:
-            live = await store.live_tool_files(db, ana.email, pid)
+            live = await store.runnable_tool_files(db, ana.email, pid)
         return pid, saved, published, approvals, live
 
     pid, saved, published, approvals, live = _run(world, go)
@@ -508,7 +508,7 @@ def test_r8_org_b_never_reads_or_publishes_the_files_of_org_a(world, app_engine)
             out["rollback"] = await store.rollback(db, ana.email, pid, 1, catalog={},
                                                    author=store.NO_HISTORY,
                                                    studio_held=True)
-            out["live"] = await store.live_tool_files(db, ana.email, pid)
+            out["live"] = await store.runnable_tool_files(db, ana.email, pid)
             out["versions"] = (await db.execute(text(
                 "SELECT files FROM app_versions WHERE app_id = CAST(:p AS uuid)"),
                 {"p": pid})).all()
@@ -617,6 +617,7 @@ def test_r8_a_publish_of_draft_files_needs_their_hash(world) -> None:
     pid, before, unnamed, after, named, plain, plain_one, built, explicit = _run(world, go)
     assert _is_http(unnamed, 409, "draft_changed"), unnamed
     assert unnamed.detail["message"] == store.DRAFT_FILES_UNNAMED_TEXT
+    assert unnamed.detail["reason"] == "files_unnamed", "G16a, task 4887: not a race"
     assert after == before == (before[0], 0, []), "no version, no audit row, no install"
     assert not isinstance(named, HTTPException), named.detail
     assert _versions(world, pid) == [(1, APP, _sha(APP), "auto")]
