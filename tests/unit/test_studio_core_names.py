@@ -1,10 +1,12 @@
-"""WS-STU REL-R4a: the closed list of core targets, and the CRM names of the door, with no database.
+"""WS-STU REL-R4a and REL-R4c-1: the closed list of core targets, and the core names of the door, with no database.
 
-Spec: ``project-docs/specs/ai_studio_rows/REL-R4a.md`` and ``ai_studio.md`` §3.1.
+Spec: ``project-docs/specs/ai_studio_rows/REL-R4a.md``, ``REL-R4c.md`` (row R4c-1)
+and ``ai_studio.md`` §3.1.
 Code: ``studio_fields.CORE_RELATION_TARGETS``, ``CORE_TARGET_ALIASES`` and
 ``core_kind_of`` (the rule and A2), ``routes/studio/flags.core_names_allowed``
 (the flag), and ``invoke._relation_names`` and ``invoke._core_names`` (the door).
-The real database half is ``test_studio_core_names_r8.py``.
+The real database half is ``test_studio_core_names_r8.py`` (the CRM) and
+``test_studio_core_names_r4c_r8.py`` (a task and a person).
 
 **The mutations (R7).** Each was run on 2026-12-01, and each turned a test red.
 
@@ -36,6 +38,19 @@ Repair round 2 (each run on 2026-12-01, each red, with no database):
 * M20. ``studio_tools._stored_held``: answer the targets of the manifest. Four chat tests go red.
 * M21. ``studio_tools._package_held``: skip the live version. Two tests go red.
 * M22. ``studio_tools.studio_outline``: pass no held target. One chat test goes red.
+
+REL-R4c-1 (each run on 2026-12-02, each red, with the R8 half too):
+
+* M23. ``_core_by_source``: send a task ref to the CRM source. 13 tests here go red.
+* M24. ``_core_names``: ask the sources of a chunk with ``asyncio.gather``.
+  ``test_the_sources_run_one_after_the_other`` goes red.
+* M25. ``_core_read``: catch only ``TimeoutError``. The failure tests go red (9 tests).
+* M26. ``_core_read``: stop all reads at the first failure. Five failure tests go red.
+* M27. ``_core_names``: read with every right and no agent scope. Nine tests go red.
+* M28. ``Source.reaches``, ``_tasks_opened`` and ``_people_opened``: drop the feature
+  gate. Two gate tests go red.
+* M29. ``_relation_ids``: call ``core_kind_of`` with no declared objects. Three tests go red.
+* M30. ``_relation_names``: take the ref kind from ``partition(".")``. The R8 half goes red.
 """
 
 from __future__ import annotations

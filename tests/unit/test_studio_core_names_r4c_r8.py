@@ -39,8 +39,28 @@ names each task and person above, a missing id of each kind and an id that is
 no UUID. Each member except Owen reads the app through an install, so each
 reads by the rights of the viewer, never of the author.
 
-**The mutations (R7).** Each was run on 2026-12-02, and each turned a test
-red. The build report of REL-R4c-1 lists them.
+**The mutations (R7).** Each was run on 2026-12-02. Each but M6 turned a
+test here red.
+
+* M1. ``_core_by_source``: send a task ref to the CRM source. 11 tests go red.
+* M2. ``_core_names``: ask the sources with ``asyncio.gather``.
+  ``test_r8_the_door_holds_no_pool_connection_during_the_reads`` goes red.
+* M3. ``_run_executor``: call ``_core_names`` inside the session block. The
+  same test goes red.
+* M4. ``_core_read``: catch only ``TimeoutError``, or stop at the first
+  failure. ``test_r8_a_task_read_error_keeps_the_person_names_and_the_page_answers_200``
+  goes red.
+* M5. ``_core_names``: read with every right and no agent scope, in place of
+  the caller. Seven tests go red: three viewers, the member with no feature,
+  and the three agents.
+* M6. ``directory.OPEN_PEOPLE_SQL``: drop the bound tenant. The suite stays
+  green, because FORCE RLS still binds the read. The two layers each hold the
+  org, so one alone turns no test red.
+* M7. ``directory.OPEN_PEOPLE_SQL``: drop ``status = 'active'``. Nine tests go
+  red, because the alumni person gets a name.
+* M8. ``Source.reaches`` and the two open readers: drop the feature gate.
+  ``test_r8_a_member_without_the_features_gets_the_same_null_and_reads_no_record``
+  goes red.
 """
 
 from __future__ import annotations
