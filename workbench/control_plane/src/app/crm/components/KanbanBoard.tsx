@@ -22,6 +22,11 @@
  * bind the same three drop handlers (`dropProps`), so a stage move does not
  * change.
  *
+ * CRM-X10b: at phone width the board draws ONE lane, and a picker above it
+ * chooses the lane. Each card has "Move to…", a list of stages, for a move with
+ * no drag. It calls the same `onMove` as a drop. The rules are in
+ * ../lib/phoneLane.ts. At any other width the board is as before.
+ *
  * WS-53 CRM-C2: a lane is the shared `BoardColumn`, and a card is the shared
  * `TaskCardShell`. So this board has the shape of the Projects and My Tasks
  * boards. The lane colour is `stageAccent`, in the inset chip of the header.
@@ -34,7 +39,9 @@ import Icon from "@/components/Icon";
 import { TaskCardShell, TaskCardTitle } from "@/components/TaskCardShell";
 import { TaskMeta } from "@/components/TaskMeta";
 import Button from "@/components/ui/Button";
+import SelectButton from "@/components/ui/SelectButton";
 import { SkeletonBoard } from "@/components/ui/Skeleton";
+import { useViewMode } from "@/components/ViewModeProvider";
 import { accentForHue } from "@/lib/statusAccent";
 import type { MetaChip } from "@/lib/taskCard";
 import { useEffect, useRef, useState } from "react";
@@ -65,7 +72,9 @@ import { isLocked, type CrmMode } from "../lib/connect";
 import { isRetired } from "../lib/emptyStages";
 import type { FieldDef } from "../lib/fields";
 import { money, shortEmail, stageAgeLabel } from "../lib/format";
+import { CLOSED_CHOICE, laneChoices, moveTargets, MOVE_LABEL, shownChoice, showsMoveTo } from "../lib/phoneLane";
 import { plusLabel } from "../lib/reports";
+import { STATUS_TYPE_LABELS } from "../lib/settings";
 import { useCompactMoney } from "../lib/useCompactMoney";
 import { nextActivityChip } from "../lib/nextActivity";
 import type { Deal, Lead, Status } from "../lib/types";
@@ -133,6 +142,9 @@ export default function KanbanBoard({
 }) {
   const [dragging, setDragging] = useState<Card | null>(null);
   const [over, setOver] = useState<string | null>(null);
+  // CRM-X10b: the phone shows one lane. The pick lives in this component only.
+  const { isMobile: phone } = useViewMode();
+  const [phonePick, setPhonePick] = useState<string | null>(null);
   const isDeals = entity === "deals";
   const fields = shownCardFields(entity, shape?.shape.cardFields ?? null, fieldDefs);
   const folded = new Set(shape?.shape.folded ?? []);
@@ -228,10 +240,20 @@ export default function KanbanBoard({
     },
   });
 
+  // CRM-X10b: the stages that "Move to…" lists, in board order.
+  const targetsOf = (lane: BoardLane | LeadLane) =>
+    phone && !readOnly ? moveTargets(all, lane.status.id) : [];
+
   const cardsOf = (lane: BoardLane | LeadLane) =>
     (lane.rows as Card[]).map((card) => (
       <RecordCard
         key={card.id}
+        phone={phone}
+        targets={targetsOf(lane)}
+        onMoveTo={(target) => {
+          const move = planMove(card, target.id);
+          if (move) onMove(move, target);
+        }}
         entity={entity}
         card={card}
         locked={readOnly}
@@ -296,108 +318,152 @@ export default function KanbanBoard({
     ) : undefined;
   };
 
+  /** One open lane. On a phone it fills the width and does not fold. */
+  const openLane = (lane: BoardLane | LeadLane, laneIndex: number) => {
+    const isTarget = over === lane.status.id;
+    const isFolded = !phone && folded.has(lane.status.id);
+    return (
+      <BoardColumn
+        key={lane.status.id}
+        // One ring for one column: the first stage carries the guide anchor.
+        guideAnchor={laneIndex === 0}
+        header={{
+          accent: stageAccent(lane.status, mode),
+          title: lane.status.name,
+          count: lane.count,
+          icon: stageIcon(lane.status.type),
+        }}
+        folded={isFolded}
+        fullWidth={phone}
+        headerActions={phone ? undefined : foldButton(lane.status, isFolded)}
+        dropTarget={isTarget && !readOnly}
+        // CRM-C3: a hidden stage, or one that Zoho no longer lists, shows
+        // only with records, and says so.
+        hidden={isRetired(lane.status)}
+        empty={lane.rows.length === 0 ? "Nothing here" : undefined}
+        totals={<LaneTotals lane={lane} isDeals={isDeals} />}
+        footer={moreButton(lane)}
+        {...dropProps(lane.status)}
+      >
+        {cardsOf(lane)}
+      </BoardColumn>
+    );
+  };
+
+  /** The merged won and lost lane (CRM-X8b). */
+  const closedLane = () => (
+    <BoardColumn
+      key="closed"
+      guideAnchor={open.length === 0}
+      header={{
+        accent: accentForHue("gray"),
+        title: CLOSED_LANE_TITLE,
+        // A count of deals. The lane draws no money of its own.
+        count: closed.reduce((n, lane) => n + lane.count, 0),
+        icon: "Archive",
+      }}
+      fullWidth={phone}
+    >
+      {closed.map((lane) => {
+        const { status } = lane;
+        const showing = openClosed.has(status.id);
+        return (
+          <div
+            key={status.id}
+            role="group"
+            aria-label={`${status.name}, ${lane.count} ${lane.count === 1 ? "deal" : "deals"}`}
+            data-closed-stage={status.id}
+            className={`tech-transition flex shrink-0 flex-col gap-2 rounded-md border border-border bg-background p-2 ${
+              over === status.id && !readOnly ? "ring-2 ring-primary/40" : ""
+            }`}
+            {...dropProps(status)}
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <StageChip
+                accent={stageAccent(status, mode)}
+                title={status.name}
+                count={lane.count}
+                icon={stageIcon(status.type)}
+              />
+              {isRetired(status) ? (
+                <span className="shrink-0 text-[10px] text-muted-foreground">Hidden</span>
+              ) : null}
+            </div>
+            <div className="px-1 text-[10px] text-muted-foreground">
+              {/* The figures of this stage, as the gateway sent them. */}
+              <LaneTotals lane={lane} isDeals paged={showing} />
+            </div>
+            {lane.count > 0 ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="w-full justify-start"
+                icon={showing ? "ChevronDown" : "ChevronRight"}
+                aria-expanded={showing}
+                aria-label={`${showing ? "Hide" : "Show"} the ${status.name} deals`}
+                disabled={!shape}
+                onClick={() =>
+                  shape?.change({ openClosed: toggleId(shape.shape.openClosed, status.id) })
+                }
+              >
+                {showing ? "Hide deals" : "Show deals"}
+              </Button>
+            ) : null}
+            {showing ? cardsOf(lane) : null}
+            {showing ? moreButton(lane) : null}
+          </div>
+        );
+      })}
+    </BoardColumn>
+  );
+
+  const emptyLine =
+    !loading && emptyNote ? (
+      // The lanes stay, so the stages stay in view (CRM-Q17b item 4).
+      <p role="status" className="shrink-0 border-b border-border px-4 py-2 text-xs text-muted-foreground">
+        {emptyNote}
+      </p>
+    ) : null;
+
+  if (phone) {
+    // CRM-X10b: one lane, and a picker with each stage name and its count.
+    const choices = laneChoices(open, closed, CLOSED_LANE_TITLE);
+    const shown = shownChoice(phonePick, choices);
+    const shownIndex = open.findIndex((lane) => lane.status.id === shown);
+    return (
+      <>
+        {emptyLine}
+        <div className="shrink-0 px-3 pt-3" data-phone-lane-picker="">
+          <SelectButton
+            label="Lane"
+            prefix="Lane"
+            widthClass="w-full"
+            value={shown ?? ""}
+            options={choices.map((choice) => ({
+              value: choice.id,
+              label: choice.label,
+              hint: String(choice.count),
+            }))}
+            onChange={setPhonePick}
+          />
+        </div>
+        <Board data-guide="crm.pipeline" className="flex-1">
+          {shown === CLOSED_CHOICE
+            ? closedLane()
+            : shownIndex >= 0
+              ? openLane(open[shownIndex], shownIndex)
+              : null}
+        </Board>
+      </>
+    );
+  }
+
   return (
     <>
-      {!loading && emptyNote ? (
-        // The lanes stay, so the stages stay in view (CRM-Q17b item 4).
-        <p role="status" className="shrink-0 border-b border-border px-4 py-2 text-xs text-muted-foreground">
-          {emptyNote}
-        </p>
-      ) : null}
+      {emptyLine}
       <Board data-guide="crm.pipeline" className="flex-1">
-        {open.map((lane, laneIndex) => {
-          const isTarget = over === lane.status.id;
-          const isFolded = folded.has(lane.status.id);
-          return (
-            <BoardColumn
-              key={lane.status.id}
-              // One ring for one column: the first stage carries the guide anchor.
-              guideAnchor={laneIndex === 0}
-              header={{
-                accent: stageAccent(lane.status, mode),
-                title: lane.status.name,
-                count: lane.count,
-                icon: stageIcon(lane.status.type),
-              }}
-              folded={isFolded}
-              headerActions={foldButton(lane.status, isFolded)}
-              dropTarget={isTarget && !readOnly}
-              // CRM-C3: a hidden stage, or one that Zoho no longer lists, shows
-              // only with records, and says so.
-              hidden={isRetired(lane.status)}
-              empty={lane.rows.length === 0 ? "Nothing here" : undefined}
-              totals={<LaneTotals lane={lane} isDeals={isDeals} />}
-              footer={moreButton(lane)}
-              {...dropProps(lane.status)}
-            >
-              {cardsOf(lane)}
-            </BoardColumn>
-          );
-        })}
-        {closed.length > 0 ? (
-          <BoardColumn
-            key="closed"
-            guideAnchor={open.length === 0}
-            header={{
-              accent: accentForHue("gray"),
-              title: CLOSED_LANE_TITLE,
-              // A count of deals. The lane draws no money of its own.
-              count: closed.reduce((n, lane) => n + lane.count, 0),
-              icon: "Archive",
-            }}
-          >
-            {closed.map((lane) => {
-              const { status } = lane;
-              const showing = openClosed.has(status.id);
-              return (
-                <div
-                  key={status.id}
-                  role="group"
-                  aria-label={`${status.name}, ${lane.count} ${lane.count === 1 ? "deal" : "deals"}`}
-                  data-closed-stage={status.id}
-                  className={`tech-transition flex shrink-0 flex-col gap-2 rounded-md border border-border bg-background p-2 ${
-                    over === status.id && !readOnly ? "ring-2 ring-primary/40" : ""
-                  }`}
-                  {...dropProps(status)}
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <StageChip
-                      accent={stageAccent(status, mode)}
-                      title={status.name}
-                      count={lane.count}
-                      icon={stageIcon(status.type)}
-                    />
-                    {isRetired(status) ? (
-                      <span className="shrink-0 text-[10px] text-muted-foreground">Hidden</span>
-                    ) : null}
-                  </div>
-                  <div className="px-1 text-[10px] text-muted-foreground">
-                    {/* The figures of this stage, as the gateway sent them. */}
-                    <LaneTotals lane={lane} isDeals paged={showing} />
-                  </div>
-                  {lane.count > 0 ? (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="w-full justify-start"
-                      icon={showing ? "ChevronDown" : "ChevronRight"}
-                      aria-expanded={showing}
-                      aria-label={`${showing ? "Hide" : "Show"} the ${status.name} deals`}
-                      disabled={!shape}
-                      onClick={() =>
-                        shape?.change({ openClosed: toggleId(shape.shape.openClosed, status.id) })
-                      }
-                    >
-                      {showing ? "Hide deals" : "Show deals"}
-                    </Button>
-                  ) : null}
-                  {showing ? cardsOf(lane) : null}
-                  {showing ? moreButton(lane) : null}
-                </div>
-              );
-            })}
-          </BoardColumn>
-        ) : null}
+        {open.map(openLane)}
+        {closed.length > 0 ? closedLane() : null}
       </Board>
     </>
   );
@@ -469,9 +535,17 @@ function RecordCard({
   onDragEnd,
   onOpen,
   mode,
+  phone,
+  targets,
+  onMoveTo,
 }: {
   entity: "deals" | "leads";
   card: Card;
+  /** Phone width: the card offers "Move to…" (CRM-X10b). */
+  phone: boolean;
+  /** The stages that "Move to…" lists. */
+  targets: Status[];
+  onMoveTo: (target: Status) => void;
   /** Mirror mode: the card never drags. */
   locked: boolean;
   mode: CrmMode;
@@ -500,12 +574,15 @@ function RecordCard({
   const showAge = Boolean(deal) && fields.has("stage_age");
   const source = lead && fields.has("source") ? lead.lead_source : null;
   const showOwner = fields.has("owner");
+  // The one rule of a drag and of "Move to…": Mirror mode and a record that
+  // Zoho owns do not move here.
+  const canMove = !locked && !isLocked(card as unknown as Record<string, unknown>, mode);
   return (
     <TaskCardShell
       // A record that Zoho owns does not move here (CRM-Z7): the write would
       // be refused, and a card that snaps back reads as a bug. In Mirror mode
       // no card moves at all.
-      draggable={!locked && !isLocked(card as unknown as Record<string, unknown>, mode)}
+      draggable={canMove}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
       onActivate={() => onOpen()}
@@ -585,6 +662,34 @@ function RecordCard({
               needs reason
             </span>
           )}
+        </div>
+      ) : null}
+      {showsMoveTo(phone, canMove, targets.length) ? (
+        // The list sits in the card, so a tap or a key on it must not open the
+        // record. A portalled list bubbles through React, so the wrapper stops both.
+        <div
+          data-card-move=""
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+        >
+          <SelectButton
+            label={`Move ${title} to a stage`}
+            widthClass="w-full"
+            value=""
+            prompt={MOVE_LABEL}
+            options={targets.map((target) => ({
+              value: target.id,
+              label: target.name,
+              hint:
+                target.type === "won" || target.type === "lost"
+                  ? STATUS_TYPE_LABELS[target.type]
+                  : undefined,
+            }))}
+            onChange={(id) => {
+              const target = targets.find((t) => t.id === id);
+              if (target) onMoveTo(target);
+            }}
+          />
         </div>
       ) : null}
     </TaskCardShell>

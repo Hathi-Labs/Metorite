@@ -16,10 +16,12 @@ import { fieldSpecs, formFields } from "@/lib/studio/packagePreview";
 import type { RelationTargets } from "@/lib/studio/relationPick";
 import type { ObjectRow } from "@/lib/studio/realDoor";
 
-export default function StudioNewButton({ button, object, door, targets }: {
+export default function StudioNewButton({ button, object, door, targets, declared }: {
   button: NewButton; object: ObjectRow; door: StudioDataDoor;
   /** REL-R3. The objects that a relation field of the form picks from. */
   targets?: RelationTargets;
+  /** REL-R4c-3. The names of all the objects that the manifest declares. */
+  declared?: readonly string[];
 }) {
   const [open, setOpen] = useState(false);
   const fields = useMemo(() => formFields(fieldSpecs(object), computedKeys(object.rules)), [object]);
@@ -29,7 +31,7 @@ export default function StudioNewButton({ button, object, door, targets }: {
         {button.label}
       </Button>
       <StudioFormDialog open={open} onClose={() => setOpen(false)} title={button.title} fields={fields}
-        door={door} action={button.action} targets={targets} submitLabel="Add record" savedMessage="Record added" />
+        door={door} action={button.action} targets={targets} declared={declared} submitLabel="Add record" savedMessage="Record added" />
     </>
   );
 }

@@ -143,9 +143,11 @@ Production holds `*` (owner, 2026-12-01). So the chat tools of API-4 need
 
 `API_DISCOVERY_ORGS` lets the admins of an org connect an API template of
 their own (`api_connections.md` §2.14, API-8a). The connect route
-`POST /integrations/api/org/connect` also needs `API_CONNECTIONS_ORGS`. `*`
-lists every org, and the default is empty. Empty is the kill switch: the
-route answers 404, and the loader and `closed_list` read no org row. Its one
+`POST /integrations/api/org/connect` also needs `API_CONNECTIONS_ORGS`. The
+draft route `POST /integrations/api/org/draft` (S4a) reads the same two
+flags. `*` lists every org, and the default is empty. Empty is the kill
+switch: both routes answer 404, and the loader and `closed_list` read no org
+row. Its one
 reader is `acb_common.api_connections_flag.api_discovery_allowed`.
 
 A reload applies a change to `API_DISCOVERY_ORGS`. The flip is owner-only
@@ -944,6 +946,9 @@ default is empty. Its one reader is
 `gateway.crm_sync.salesforce_mirror.mirror_allowed`, so a reload applies a
 change. The flip is owner-only (`work_plan.md` §6 D4). A run reads the
 records of a third party and spends the Salesforce API calls of the org.
+The chat read tools of MIR-4 need it too, beside `API_CONNECTIONS_ORGS`,
+`API_CHAT_ORGS` and `CONNECTED_SYSTEMS_ORGS`. Each call reads the four
+lists again, so a reload closes the tools at the next call.
 
 `SANDBOX_DOOR_ORGS` opens the sandbox door (`agent_sandbox.md` §12.2,
 SBX-2). Empty, each request with a capability gets 401 before any read. `*`
@@ -1071,11 +1076,16 @@ Since I9b-1, a need that names `scopes` also fails closed when the connected row
 Before a flip, count five things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows. Count the connected rows of each provider whose `scopes` is empty. Count the versions whose `connections` name `scopes`, with the scope names of each.
 
 `STUDIO_CORE_NAMES_ORGS` lets the Studio action door name a relation to a CRM
-record (`ai_studio_rows/REL-R4a.md`). For each listed org, a get or a list
-answers the title of each `crm.lead`, `crm.contact`, `crm.company` and
-`crm.deal` id in `names`. The door reads it through the open reader of the
-CRM, as the caller, after its own session closes. `*` lists every org, and the
-default is empty. Empty means the door answer stays the same as before REL-R4a.
+record, a task, a person or a project (`ai_studio_rows/REL-R4a.md`,
+`REL-R4c.md`). For each listed org, a get or a list answers the title of each
+`crm.lead`, `crm.contact`, `crm.company` and `crm.deal` id in `names`
+(REL-R4a). It also names each id of a relation to a bare `task`, `person`
+or `project` that is no declared object of the app (REL-R4c-1, REL-R4c-2).
+The door reads each title through the open reader of the owning app, as the
+caller, after its own session closes.
+
+`*` lists every org, and the default is empty. Empty means the door answer
+stays the same as before REL-R4a.
 
 Its one reader is `gateway.routes.studio.flags.core_names_allowed`, and each
 request asks it. The door also needs `STUDIO_ORGS`. A reload applies a change,
@@ -1254,6 +1264,17 @@ The one reader is `acb_skills.user_tool_build.inline_on`. It reads the
 bound tenant only, and a fault reads as off. A reload applies a change.
 The flip stays OWNER-GATE (`enforcement-flip`). Do not turn it on before
 SBX-21 merges.
+
+`USER_TOOL_SHARE_ORGS` is the share switch of the stored user tools
+(`agent_sandbox.md` §12.7 decision 6, SBX-6b). It is an allow list. The
+default is empty, and then only the owner of a tool runs it. For a listed
+org, a member runs the version that their own private install or the widest
+install that reaches them gives, when that version is approved.
+
+While `SELF_SERVE_SIGNUP_ENABLED` is true, a `*` entry reads as off, and only
+an explicit org entry opens an org. The one reader is
+`gateway.studio.packages_store.tool_share_open`. A reload applies a change.
+The flip is OWNER-ONLY (gate SBX-G7).
 
 `WAITING_ORGS` opens `GET /shell/waiting` and `GET /shell/waiting/count`
 (`waiting_on_me.md` §7.3). Its one reader is

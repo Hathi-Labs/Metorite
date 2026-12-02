@@ -76,8 +76,17 @@ TRIPWIRE = "outbound call in a preview"
 
 #: Each public function of ``outbound_guard`` that opens or resolves a network
 #: connection. A new one must be added here with a preview decision.
+#: ``client_for`` (LNK-3b) picks the client of an MCP row: ``mcp_client`` for a
+#: URL row, a link client for a ``link`` row. The preview decision: the same as
+#: ``mcp_client``. Only the live read reaches it, and a link client sends
+#: through ``httpx.AsyncClient.send``, which the tripwire refuses too
+#: (``TestTheLivePreview::test_a_link_row_sends_nothing_down_the_link``).
 OUTBOUND_ENTRY_POINTS = frozenset(
-    {"check_url", "check_mcp_url", "send", "request", "request_https", "mcp_client"})
+    {"check_url", "check_mcp_url", "send", "request", "request_https", "mcp_client",
+     "client_for"})
+
+#: The real ``client_for``, kept before any fixture replaces it.
+_REAL_CLIENT_FOR = outbound_guard.client_for
 
 WF_A = str(uuid.uuid4())
 
@@ -436,8 +445,9 @@ class TestThePreviewDoorSendsNothing:
 # ── The live preview read (I11a) ───────────────────────────────────────────
 
 #: The one function that a preview may reach the network through, and the
-#: path to it. ``outbound_guard.mcp_client`` is called in ``mcp_tools._pinned``
-#: only, for ``_sdk_list`` or ``_sdk_call``, inside ``call_read_tool``.
+#: path to it. ``outbound_guard.client_for`` is called in ``mcp_tools._pinned``
+#: only, for ``_sdk_list`` or ``_sdk_call``, inside ``call_read_tool``. For a
+#: URL row it calls ``mcp_client`` (LNK-3b).
 ALLOWED_LIVE_PATH = ("_run_live_read", "call_read_tool", "_pinned")
 
 
@@ -452,7 +462,7 @@ def lp(pw, monkeypatch):
     """The preview door with the live switch on, a fake Redis, a fake registry
     and the member holding ``mcp:github``. The REAL ``_sdk_list`` and
     ``_sdk_call`` run, so a call meets the tripwire at
-    ``outbound_guard.mcp_client``. Each hit there keeps its call stack."""
+    ``outbound_guard.client_for``. Each hit there keeps its call stack."""
     from acb_common import get_settings
     from acb_common.tenant_redis import TenantRedis
     from gateway.connections import mcp as mcp_registry
@@ -477,10 +487,10 @@ def lp(pw, monkeypatch):
 
     stacks: list[list[str]] = []
 
-    async def _mcp_client(*_a: Any, **_k: Any) -> Any:
+    async def _client_for(*_a: Any, **_k: Any) -> Any:
         import inspect
 
-        pw.hits.append("outbound_guard.mcp_client")
+        pw.hits.append("outbound_guard.client_for")
         stacks.append([f.function for f in inspect.stack()])
         raise AssertionError(TRIPWIRE)
 
@@ -505,7 +515,7 @@ def lp(pw, monkeypatch):
     pw.real_live_unmet = invoke._live_unmet
     monkeypatch.setattr(invoke, "_live_unmet", lambda manifest, met: (
         invoke._resolve.first_unmet_connection(manifest, met, True)))
-    monkeypatch.setattr(outbound_guard, "mcp_client", _mcp_client)
+    monkeypatch.setattr(outbound_guard, "client_for", _client_for)
     monkeypatch.setattr(get_settings(), "studio_live_preview_orgs", "*")
     pw.raw, pw.server, pw.stacks = raw, server, stacks
 
@@ -547,13 +557,13 @@ def _gclient(lp: Any) -> Any:
 
 class TestTheLivePreview:
     def test_the_one_allowed_path_reaches_the_network_once(self, lp):
-        """A class A read with a fresh list reaches ``mcp_client`` ONCE, for the
+        """A class A read with a fresh list reaches ``client_for`` ONCE, for the
         ``tools/call``, through the named path. The tripwire refuses it, so
         the answer is 502 and nothing is sent."""
         lp.warm()
         r = _post(_gclient(lp), _live_pid(lp), "issue_a", {})
         assert (r.status_code, _code(r)) == (502, "mcp_unreachable")
-        assert lp.hits == ["outbound_guard.mcp_client"]
+        assert lp.hits == ["outbound_guard.client_for"]
         [stack] = lp.stacks
         assert all(name in stack for name in ALLOWED_LIVE_PATH), stack
         assert "_sdk_call" in stack and "_sdk_list" not in stack
@@ -572,8 +582,34 @@ class TestTheLivePreview:
         so no ``tools/call`` follows."""
         r = _post(_gclient(lp), _live_pid(lp), "issue_a", {})
         assert (r.status_code, _code(r)) == (502, "mcp_unreachable")
-        assert lp.hits == ["outbound_guard.mcp_client"]
+        assert lp.hits == ["outbound_guard.client_for"]
         assert "_sdk_list" in lp.stacks[0] and "_sdk_call" not in lp.stacks[0]
+
+    def test_a_link_row_sends_nothing_down_the_link(self, lp, monkeypatch):
+        """LNK-3b: with the REAL ``client_for`` and a ``link`` row, the live
+        read builds a link client. Its send meets the ``httpx`` tripwire, so
+        nothing goes to the link queue."""
+        from acb_auth import connector_link
+        from acb_common import get_settings
+
+        enqueued: list[Any] = []
+
+        async def _enqueue(*a: Any, **k: Any) -> Any:
+            enqueued.append(a)
+            raise AssertionError(TRIPWIRE)
+
+        monkeypatch.setattr(connector_link, "enqueue", _enqueue)
+        monkeypatch.setattr(outbound_guard, "client_for", _REAL_CLIENT_FOR)
+        monkeypatch.setattr(get_settings(), "link_connector_orgs", "*")
+        lp.server.transport = "link"
+        lp.server.url = ""
+        lp.server.connection_id = str(uuid.uuid4())
+        lp.server.organization_id = ORG
+        lp.warm()
+        r = _post(_gclient(lp), _live_pid(lp), "issue_a", {})
+        assert (r.status_code, _code(r)) == (502, "mcp_unreachable")
+        assert lp.hits == ["httpx.AsyncClient"]
+        assert enqueued == []
 
     @pytest.mark.parametrize("action,code", [
         ("issue_b", "source_not_open"),

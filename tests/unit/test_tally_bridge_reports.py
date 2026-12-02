@@ -25,17 +25,18 @@ from tally_bridge.settings import Settings  # noqa: E402
 from tally_bridge.tools import build_read_server  # noqa: E402
 
 SYNTHETIC = ROOT / "fixtures" / "synthetic"
+RECORDED = ROOT / "fixtures" / "recorded"
 ANSWERS = {
-    "Trial Balance": "SYNTHETIC_trial_balance.xml",
-    "Profit and Loss": "SYNTHETIC_profit_and_loss.xml",
-    "Ledger Vouchers": "SYNTHETIC_ledger_vouchers.xml",
-    "Bills Receivable": "SYNTHETIC_bills_receivable.xml",
-    "Bills Payable": "SYNTHETIC_bills_receivable.xml",
-    "Day Book": "SYNTHETIC_day_book.xml",
-    "BridgeVouchersInRange": "SYNTHETIC_day_book.xml",
-    "BridgeLedgerVouchers": "SYNTHETIC_day_book.xml",
-    "BridgeOneLedger": "SYNTHETIC_ledgers.xml",
-    "Stock Summary": "SYNTHETIC_stock_summary.xml",
+    "Trial Balance": SYNTHETIC / "SYNTHETIC_trial_balance.xml",
+    "Profit and Loss": RECORDED / "RECORDED_SCRUBBED_R05_profit_and_loss.xml",
+    "Ledger Vouchers": SYNTHETIC / "SYNTHETIC_ledger_vouchers.xml",
+    "Bills Receivable": SYNTHETIC / "SYNTHETIC_bills_receivable.xml",
+    "Bills Payable": SYNTHETIC / "SYNTHETIC_bills_receivable.xml",
+    "Day Book": SYNTHETIC / "SYNTHETIC_day_book.xml",
+    "BridgeVouchersInRange": SYNTHETIC / "SYNTHETIC_day_book.xml",
+    "BridgeLedgerVouchers": SYNTHETIC / "SYNTHETIC_day_book.xml",
+    "BridgeOneLedger": SYNTHETIC / "SYNTHETIC_ledgers.xml",
+    "Stock Summary": SYNTHETIC / "SYNTHETIC_stock_summary.xml",
 }
 GUID = "a1b2c3d4-0000-1111-2222-333344445555-00000065"
 ONE = Settings(allowed_companies=("Alpha Co",))
@@ -56,7 +57,7 @@ class FakeReader:
         if req.find("HEADER/ID").text == "BridgeVoucherByGuid":
             guid = req.find("BODY/DESC/STATICVARIABLES/BridgeVchGuid").text
             return _one_voucher(guid) if self.filters else _all_vouchers()
-        return parse_answer((SYNTHETIC / ANSWERS[req.find("HEADER/ID").text]).read_bytes())
+        return parse_answer(ANSWERS[req.find("HEADER/ID").text].read_bytes())
 
 
 def _all_vouchers():
@@ -120,13 +121,27 @@ def test_trial_balance_in_april_starts_the_same_april():
 
 
 def test_profit_and_loss_groups_and_net():
-    body = ok(call("profit_and_loss", {"from_date": "2025-04-01", "to_date": "2026-03-31"}))
-    assert body["groups"] == [
-        {"name": "Sales Accounts", "amount": "90000.00", "side": "Cr"},
-        {"name": "Purchase Accounts", "amount": "60000.00", "side": "Dr"},
-        {"name": "Indirect Expenses", "amount": "5000.25", "side": "Dr"},
+    # The recorded R05 of a real TallyPrime (scrubbed: amounts scaled).
+    body = ok(call("profit_and_loss", {"from_date": "2026-04-01", "to_date": "2026-11-30"}))
+    assert [(g["name"], g["level"]) for g in body["groups"]] == [
+        ("Sales Accounts", "group"),
+        ("Direct Incomes", "group"),
+        ("Cost of Sales :", "group"),
+        ("Opening Stock", "detail"),
+        ("Add: Purchase Accounts", "detail"),
+        ("Less: Closing Stock", "detail"),
+        ("Direct Expenses", "detail"),
+        ("Indirect Incomes", "group"),
+        ("Indirect Expenses", "group"),
     ]
-    assert body["net"] == {"amount": "24999.75", "side": "Cr", "result": "profit"}
+    assert body["groups"][0] == {
+        "name": "Sales Accounts",
+        "level": "group",
+        "amount": "6985969.09",
+        "side": "Cr",
+    }
+    # Group rows only: 6985969.09 - 2484556.59 + 25767.16 - 4807959.50.
+    assert body["net"] == {"amount": "280779.84", "side": "Dr", "result": "loss"}
 
 
 def test_profit_and_loss_refuses_more_than_a_year():
@@ -265,6 +280,7 @@ def test_outstanding_receivable_with_age_and_total():
         "party": "Alpha Traders",
         "due": "2026-01-31",
         "age_days": 59,
+        "overdue_days": 59,
         "amount": "11800.00",
         "side": "Dr",
     }

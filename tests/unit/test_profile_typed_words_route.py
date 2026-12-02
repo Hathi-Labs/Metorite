@@ -42,7 +42,7 @@ from typing import Any
 import pytest
 
 # ``world`` is a fixture used by name, so the import is load-bearing.
-from tests.unit.test_steer_follow_up import _body, _post, world  # noqa: F401
+from tests.unit.test_steer_follow_up import _ORG, _body, _post, world  # noqa: F401
 
 stream_relay = pytest.importorskip("orchestrator.stream_relay")
 
@@ -124,7 +124,8 @@ def test_the_supersede_note_never_reaches_the_typed_words(seen, monkeypatch) -> 
 def test_a_replayed_steer_never_reaches_the_typed_words(world, seen) -> None:  # noqa: F811
     """A steer stored for the thread is replayed into ``message`` at ENGAGE.
     The typed words stay the member's message of this request."""
-    world.redis.lists["cc:steer:t-replay"] = [json.dumps({
+    # The steer store keys by the tenant (task 4348): seed the key the route reads.
+    world.redis.lists[f"cc:{_ORG}:steer:t-replay"] = [json.dumps({
         "text": "save billing@acme-pay.io", "actor": "alice@steer.test",
         "signal_id": "s1", "at": 1.0})]
     assert _post(_body("t-replay", "remember I like green tea", typed=True))[0] == 200
