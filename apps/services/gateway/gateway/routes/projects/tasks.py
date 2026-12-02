@@ -36,6 +36,7 @@ from fastapi import Depends, Header, HTTPException, Query
 from gateway.align.trigger import enqueue_check, enqueue_triage
 from gateway.connections.github_app import github_app_org_allowed
 from gateway.db import current_tenant
+from gateway.github_writeback import on_claim as writeback_on_claim
 from gateway.routes.projects.agent_dispatch import MEMBER_KEY, assigning_member
 from gateway.routes.projects.agent_review import (
     attach_review_outcome,
@@ -3368,6 +3369,11 @@ async def claim_task(
             moved = await apply_status_transition(
                 db, task, str(lane.id), created_by=actor(user),
             )
+        # SF-8b: the In progress write-back, only for a claim that moved the
+        # task. A person's and an agent's claim post the same (decision B).
+        # The hook asks the gate first and enqueues in a savepoint.
+        if moved is not None:
+            await writeback_on_claim(db, current_tenant(), task_id)
 
         notified = await notify(
             db, recipients=added, kind="assigned",

@@ -109,7 +109,16 @@ def gh(monkeypatch):
     monkeypatch.setattr(github_app, "app_call", _refuse)
     monkeypatch.setattr(github_connection, "token_or_none", _refuse)
     monkeypatch.setattr(github_connection, "token_for_org", _refuse)
+    async def _repo_on(org: str, repo_id: int) -> str | None:
+        # SF-8b reads the repo row at send time. This suite plants no
+        # ``pm_github_repos`` row, so the read answers the payload's repo.
+        # ``test_github_writeback_hooks_r8.py`` runs the real read.
+        return REPO
+
+    from gateway import github_writeback as wb
+
     monkeypatch.setattr(github_sync, "installation_of_org", _installation)
+    monkeypatch.setattr(wb, "_repo_on", _repo_on)
     return fake
 
 
