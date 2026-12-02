@@ -16,6 +16,8 @@ d. The headers: ``inline`` for a PDF only, ``nosniff``, ``private, no-store``.
 e. A viewer takes a reader slot. An owner takes none.
 f. The migration is expand-only and tenant-scoped. One module runs SQL on the
    table. The route runs none.
+g. D13c-3. The sweep of a render names the bound org, the package, the
+   object, the record and the field, and keeps the new row.
 """
 
 from __future__ import annotations
@@ -436,6 +438,40 @@ def test_put_file_refuses_a_bad_file_before_a_statement() -> None:
                    {"field_key": "Bad"}, {"record_id": "x"}):
         with pytest.raises(files_store.FileStoreError):
             asyncio.run(files_store.put_file(_Db(), ANA, **{**base, **change}))
+
+
+def test_the_drop_sql_names_the_bound_org_and_the_field() -> None:
+    """D13c-3. The sweep of a render deletes the older rows of ONE field of
+    ONE record in the bound org, and keeps the new row. Mutations: drop the
+    field filter, or drop ``id <>``, and this goes red (the R8 twin too)."""
+    sql = files_store._DROP_SQL
+    assert sql.startswith("DELETE FROM studio_record_files ")
+    assert f"organization_id = {files_store._BOUND_ORG}" in sql
+    for bind in ("package_id = CAST(:pid AS uuid)", "object_id = CAST(:oid AS uuid)",
+                 "record_id = CAST(:rid AS uuid)", "field_key = :key",
+                 "id <> CAST(:keep AS uuid)"):
+        assert bind in sql, bind
+    seen: dict[str, Any] = {}
+
+    class _Db:
+        async def execute(self, stmt: Any, params: dict[str, Any]) -> Any:
+            seen.update(params, sql=str(stmt))
+            return SimpleNamespace(rowcount=2)
+
+    got = asyncio.run(files_store.drop_replaced(
+        _Db(), package_id=PID, object_id=OID, record_id=RID, field_key="pdf", keep_id=FID))
+    assert got == 2 and seen["sql"] == sql
+    assert (seen["pid"], seen["oid"], seen["rid"], seen["key"], seen["keep"]) == (
+        PID, OID, RID, "pdf", FID)
+
+    class _NoDb:
+        async def execute(self, *a: Any, **k: Any) -> Any:  # pragma: no cover
+            raise AssertionError("no statement")
+
+    base = dict(package_id=PID, object_id=OID, record_id=RID, field_key="pdf", keep_id=FID)
+    for change in ({"keep_id": "x"}, {"field_key": "Bad"}, {"record_id": ""}):
+        with pytest.raises(files_store.FileStoreError):
+            asyncio.run(files_store.drop_replaced(_NoDb(), **{**base, **change}))
 
 
 # ── The binds of the read, the I1a gate, a busy store and the viewer type ──

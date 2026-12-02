@@ -101,6 +101,10 @@ BASE: dict[str, int] = {
     # WS-55 EA-18c: the agent questions that wait on the member (the "For me"
     # list of Projects). It ties with `decision`, which also waits on an answer.
     "agent_questions": 43,
+    # IDLE-6d (agent_coordination.md §3.12.21): the idle work of the machines.
+    # It waits on a person but asks for no answer now, so it sits below
+    # `agent_questions` and ties with `promise_due`.
+    "idle_work": 42,
     "promise_due": 42,
     "crm_followup_due": 41,
     "block_overlap": 40,
@@ -266,9 +270,10 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
     if kind in ("overdue", "due_today", "approval", "needs_reply", "no_plan_yet",
                 "waiting_quiet", "source_sync_failed", "absent_on_due", "no_answer",
                 "deal_close_passed", "agent_asks", "decision", "agent_questions",
-                "provider_alert"):
+                "provider_alert", "idle_work"):
         # A due date is a day, so no hour moves a due task into Now (RX-5).
         # AO-2: an AI vendor alert waits on an admin of the operator org.
+        # IDLE-6d: the idle work of the machines waits on a person.
         return "needs_you"
     if kind == "unblocked":
         return "ready"

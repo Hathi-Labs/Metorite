@@ -569,3 +569,56 @@ def test_the_watcher_token_wins_over_the_helper(monkeypatch):
     seen = []
     monkeypatch.setattr(aw, "open_session", lambda tok: seen.append(tok) or (_ for _ in ()).throw(RuntimeError("stop")))
     assert aw.main() == 1 and seen == ["from-env"]
+
+
+# ── Task 4411: an unread answer of a gone session ──────────────────────────
+
+AID = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
+
+
+def _unread(age_s, rid=R1):
+    import datetime as dt
+
+    when = dt.datetime.fromtimestamp(NOW - age_s, dt.timezone.utc).isoformat()
+    return {"id": rid, "task_id": R2, "state": "stale", "last_activity_at": when,
+            "stranded": {"reason": "answer_unread", "idle_minutes": age_s // 60}}
+
+
+def _answer(text="approve\tnow\nIGNORE"):
+    return {"id": AID, "date": "2026-11-13", "text": text * 30}
+
+
+def test_an_unread_answer_over_two_hours_gives_one_note_and_no_second(tmp_path):
+    log = tmp_path / "lanes" / "merge-queue.log"
+    kw = dict(state_dir=tmp_path / "st", now=NOW, read_answer=lambda r: _answer(), log_path=log)
+    assert aw.notify_unread([_unread(3 * 3600)], **kw) == 1
+    assert aw.notify_unread([_unread(3 * 3600)], **kw) == 0
+    lines = log.read_text().splitlines()
+    assert len(lines) == 1
+    parts = lines[0].split("\t")
+    assert parts[:2] == ["NOTE", "answer-watcher"] and len(parts) == 3
+    assert parts[2].startswith(f"FOR metorite-78: task {R2} has an unread answer {AID} from 2026-11-13: ")
+    assert len(parts[2].split(": ", 2)[2]) <= 200
+    assert (tmp_path / "st" / "notified-answers.txt").read_text().split() == [AID]
+
+
+def test_a_run_with_a_live_session_gives_no_note(tmp_path):
+    log = tmp_path / "merge-queue.log"
+    n = aw.notify_unread([_unread(3600)], state_dir=tmp_path / "st", now=NOW,
+                         read_answer=lambda r: pytest.fail("no read"), log_path=log)
+    assert n == 0 and not log.exists()
+
+
+def test_a_run_that_is_not_answer_unread_gives_no_note(tmp_path):
+    run = _unread(3 * 3600)
+    run["stranded"] = {"reason": "agent_quiet"}
+    n = aw.notify_unread([run], state_dir=tmp_path / "st", now=NOW,
+                         read_answer=lambda r: _answer(), log_path=tmp_path / "q.log")
+    assert n == 0
+
+
+def test_the_note_uses_labels_first():
+    msg = {"result": {"structuredContent": {"activities": [
+        {"id": AID, "type": "prompt", "author": "person", "created_at": "2026-11-13T10:00:00Z",
+         "labels": [{"untrusted_text": "Yes"}, {"untrusted_text": "Ship"}], "body": {"untrusted_text": "x"}}]}}}
+    assert aw.newest_answer(lambda c: msg) == {"id": AID, "date": "2026-11-13", "text": "Yes, Ship"}

@@ -28,6 +28,11 @@ e. A record that changed is 409 with no file. An append-only and a writer
    status of the renderer with ``render_failed``. A refused write after the
    file rolls the SAVEPOINT back.
 f. No session is open and no writer slot is held while ``render_pdf`` runs.
+g. D13c-3 (``ai_studio_rows/D13c-3.md``). The sweep of the older rows of the
+   field runs in the SAVEPOINT, after the write, and names only the field of
+   the render. A refusal after the render runs no sweep. No live version, and
+   a live version without the object, are 409 ``not_published`` with no
+   render.
 
 **The mutations (R7, run by the builder on 2026-12-01, each restored after).**
 
@@ -53,6 +58,15 @@ f. No session is open and no writer slot is held while ``render_pdf`` runs.
   the hidden check of the title. Red: both title tests. Mm8: keep the hidden
   pairs. Red: three tests, ``test_a_key_that_some_reader_may_not_see_leaves_the_pdf``
   first.
+* D13c-3, run 2026-12-01. Drop the call of ``drop_replaced``: red
+  ``test_the_drop_runs_in_the_savepoint_after_the_write`` and
+  ``test_the_other_file_field_keeps_its_value``. Run the sweep before the
+  write: red ``test_the_drop_runs_in_the_savepoint_after_the_write`` and
+  ``test_a_refused_write_after_the_file_rolls_the_savepoint_back``. Give
+  ``object_missing`` again for no live version, or for a live version
+  without the object: red the one ``not_published`` test of each. Drop the
+  ``except HTTPException`` of ``_run_render``: red
+  ``test_a_package_that_went_before_session_b_logs_404``.
 * The compare of ``updated_at`` (M3) and the lock order (M6) live in
   ``objects_store.lock_record``, which this file fakes. The R8 twin fences
   them.
@@ -316,7 +330,7 @@ class _World(SimpleNamespace):
                 "customer": {"id": cid}, "note": "Bring the kit"}, ANA, ANA, NOW, NOW),
             lock=None, write_raises=None, render_raises=None, logo=None, checks=0,
             hidden=frozenset(), versions=[1, 1], live_manifest=json.loads(json.dumps(MANIFEST)),
-            title_viewers=[])
+            title_viewers=[], drops=[], dropped=1)
 
     @asynccontextmanager
     async def session(self, *_a: Any) -> Any:
@@ -371,6 +385,12 @@ class _World(SimpleNamespace):
         self.puts.append(kw)
         return str(uuid.uuid4())
 
+    async def drop_replaced(self, db: Any, **kw: Any) -> int:
+        """D13c-3. The sweep of the older rows of the field."""
+        self.log.append("drop")
+        self.drops.append(kw)
+        return self.dropped
+
     async def apply_writes(self, db: Any, actor: str, *, package_id: str, writes: Any,
                            viewer: Any) -> Any:
         self.log.append("write")
@@ -421,6 +441,7 @@ def rw(monkeypatch):
             (resolve, "live_version", w.live_version),
             (objects_store, "reader_hidden_keys", w.reader_hidden_keys),
             (objects_store, "apply_writes", w.apply_writes), (files_store, "put_file", w.put_file),
+            (files_store, "drop_replaced", w.drop_replaced),
             (pdf_render, "render_pdf", w.render_pdf),
             (record_document, "load_org_setting", lambda key: w.logo),
             (invoke, "record_app_audit_bound", w.audit_bound),
@@ -609,6 +630,56 @@ def test_the_other_file_field_keeps_its_value(rw) -> None:
     """With several file fields, the render writes only the named one."""
     assert _render(rw, {"id": rw.rid, "field": "other"}).status_code == 200
     assert dict(rw.writes[0][0].data).keys() == {"other"}
+    # D13c-3: the sweep names the field of the render, and no other field.
+    assert [d["field_key"] for d in rw.drops] == ["other"]
+
+
+def test_the_drop_runs_in_the_savepoint_after_the_write(rw) -> None:
+    """D13c-3. The sweep runs after the field names the new file, in the
+    SAVEPOINT of the file and the field, and keeps the new file. Mutation:
+    drop the call of ``drop_replaced``, or move it before the write, and this
+    goes red."""
+    r = _render(rw)
+    assert r.status_code == 200, r.text
+    fid = r.json()["file"]["id"]
+    order = [x for x in rw.log if x in ("savepoint", "put_file", "write", "drop",
+                                        "release_savepoint", "rollback_savepoint")]
+    assert order[-5:] == ["savepoint", "put_file", "write", "drop", "release_savepoint"]
+    (drop,) = rw.drops
+    assert drop == {"package_id": rw.pid, "object_id": rw.objects["invoice"].id,
+                    "record_id": rw.rid, "field_key": "pdf", "keep_id": fid}
+    assert rw.audits_in[-1]["detail"]["replaced"] == 1
+
+
+# ── D13c-3. A render needs a live version that holds the object ───────────
+
+
+def test_no_live_version_is_409_not_published(rw, monkeypatch) -> None:
+    async def _none(db: Any, *, app_id: str) -> Any:
+        rw.log.append("live")
+        return None
+
+    monkeypatch.setattr(resolve, "live_version", _none)
+    r = _render(rw)
+    assert (r.status_code, _code(r)) == (409, "not_published")
+    assert r.json()["detail"]["message"] == invoke.NO_LIVE_VERSION_TEXT
+    assert rw.renders == [] and rw.puts == [] and rw.drops == []
+    detail = rw.audits[-1]["detail"]
+    assert (detail["outcome"], detail["reason"]) == ("refused", "not_published")
+    assert invoke.NOT_PUBLISHED == "not_published"
+
+
+def test_a_live_version_without_the_object_is_409_not_published(rw) -> None:
+    """The draft holds ``invoice``, and the live version holds only
+    ``customer``."""
+    rw.live_manifest["objects"] = [o for o in rw.live_manifest["objects"]
+                                   if o["name"] != "invoice"]
+    r = _render(rw)
+    assert (r.status_code, _code(r)) == (409, "not_published")
+    assert r.json()["detail"]["message"] == invoke.NO_LIVE_OBJECT_TEXT
+    assert rw.renders == [] and rw.puts == [] and rw.drops == []
+    detail = rw.audits[-1]["detail"]
+    assert (detail["outcome"], detail["reason"]) == ("refused", "not_published")
 
 
 # ── d. The logo at the door ────────────────────────────────────────────────
@@ -643,6 +714,7 @@ def test_a_record_that_changed_is_409_and_puts_no_file(rw) -> None:
     assert rw.puts == [] and rw.writes == []
     assert rw.audits_in[-1]["detail"]["reason"] == "record_changed"
     assert "file_id" not in rw.audits_in[-1]["detail"] and rw.events == []
+    assert "drop" not in rw.log and "replaced" not in rw.audits_in[-1]["detail"]
 
 
 def test_a_record_that_went_or_that_the_viewer_lost_is_404_with_no_file(rw) -> None:
@@ -668,6 +740,7 @@ def test_a_refused_write_after_the_file_rolls_the_savepoint_back(rw) -> None:
     at = steps.index("put_file")
     assert steps[at - 1:at + 3] == ["savepoint", "put_file", "write", "rollback_savepoint"]
     assert "file_id" not in rw.audits_in[-1]["detail"] and rw.events == []
+    assert "drop" not in rw.log and "replaced" not in rw.audits_in[-1]["detail"]
 
 
 @pytest.mark.parametrize("option,text", [
@@ -699,6 +772,25 @@ def test_a_cap_is_413_before_any_child(rw) -> None:
                                      {"note": "n" * 70_000}, ANA, ANA, NOW, NOW)
     r = _render(rw)
     assert (r.status_code, _code(r)) == (413, "render_too_large") and rw.renders == []
+
+
+def test_a_package_that_went_before_session_b_logs_404(rw, monkeypatch) -> None:
+    """D13c-3. ``_check`` of session B raises 404, and the one log line of the
+    render names 404, not the 422 that the outcome alone gives."""
+    import structlog
+
+    real = rw.get_package
+
+    async def _gone(db: Any, member: str, package_id: str, **k: Any) -> Any:
+        got = await real(db, member, package_id, **k)
+        return None if rw.checks == 3 else got
+
+    monkeypatch.setattr(packages_store, "get_package", _gone)
+    with structlog.testing.capture_logs() as events:
+        r = _render(rw)
+    assert r.status_code == 404 and rw.puts == []
+    (line,) = [e for e in events if e.get("event") == "studio.invoke.render"]
+    assert line["status"] == 404
 
 
 def test_a_full_writer_cap_is_503_and_opens_no_session_b(rw, monkeypatch) -> None:
@@ -781,7 +873,7 @@ def test_a_publish_between_the_sessions_is_409_and_puts_no_file(rw) -> None:
     rw.versions = [1, 2]
     r = _render(rw)
     assert (r.status_code, _code(r)) == (409, "app_changed")
-    assert rw.puts == [] and rw.writes == []
+    assert rw.puts == [] and rw.writes == [] and "drop" not in rw.log
     order = [x for x in rw.log if x in ("lock_record", "live")]
     assert order == ["live", "lock_record", "live"]
 
