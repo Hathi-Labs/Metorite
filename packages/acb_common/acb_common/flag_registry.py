@@ -1591,6 +1591,18 @@ class FlagRegistry(BaseSettings):
     # section 6A.17b. Fence: tests/unit/test_provider_alerts.py.
     provider_alert_orgs: str = ""
 
+    # `public_door_orgs` (CRM-FORMS S1, STU-O1, task 1506, 2026-12-02) lists
+    # the organization ids whose public doors answer (`/f/{token}` and
+    # `/f/{token}/submit`, crm_conversational.md CRM-M10, ai_studio_rows/O1.md),
+    # in the grammar of `crm_orgs`, or `*`. Default empty means NO
+    # organization: the door checks the list AFTER the token resolves, and
+    # an org off the list gets the same flat 404 as a forged token. The one
+    # reader is `gateway.public_door.door_allowed`. A `*_ORGS` key, so a
+    # SIGHUP reload applies it (`docs/flag_reload.md`). It opens a surface
+    # with no sign-in to the internet for the org, so the flip is owner-only.
+    # Fences: tests/unit/test_public_door.py, tests/unit/test_flag_reload.py.
+    public_door_orgs: str = ""
+
     # OB-8: PUSH_PROMPT_ORGS lists the org ids whose phone members see the
     # chat sheet that asks them to turn on push. `*` opens every org. Empty
     # opens none. Reader: `gateway.push.flags.prompt_allowed`. Spec:
@@ -2150,6 +2162,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     projects_sprints_orgs
     projects_templates_orgs
     provider_alert_orgs
+    public_door_orgs
     salesforce_mirror_orgs
     seamless_tools_orgs
     spawn_subagents_orgs

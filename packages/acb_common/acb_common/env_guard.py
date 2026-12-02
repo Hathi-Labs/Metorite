@@ -285,6 +285,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the pairing of a program on a customer's machine. It opens a credential
     # path for the org, so only the owner writes it.
     "LINK_CONNECTOR_ORGS",
+    # crm_conversational.md CRM-M10, STU-O1 (task 1506): the orgs whose public
+    # doors answer with no sign-in. It opens a surface to the internet for the
+    # org, so only the owner writes it.
+    "PUBLIC_DOOR_ORGS",
     # Task 4701: the orgs whose console draws the new integrations catalog.
     # It changes what each member of the org sees, so only the operator writes
     # it.

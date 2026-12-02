@@ -10,6 +10,8 @@ A chat that read outside mail does not keep the approve of a plan. The member th
 
 **Task 3955 (2026-11-27, in review, no migration, no flag).** It built the open questions of CRM-M2h. The chat reads the questions, the member's own picks and the check of a sum. A CRM admin answers, dismisses or accepts a batch of best guesses on one card each. The card of a batch shows what the route applies, from its own dry run. A chat that read outside mail drops the batch. P-3e builds the last three question rows (2026-11-29, in review, no migration, no flag). The chat undoes a dismissal, clears the member's own pick and changes an answer in use, on one card each. Each path is an entry of `_LISTED_WRITES` (owner answer 47891971 on task 3994). A chat that read outside mail drops all three.
 
+**Task 1506 (STU-O1, CRM-FORMS slice S1) is built (2026-12-02, in review, migration 600, dark behind `PUBLIC_DOOR_ORGS`).** It builds the one public door of CRM-M10, with the token table `public_doors` and the SECURITY DEFINER lookup `public_door_for_token`. The shared limiter is `acb_common.door_limiter`. The Origin check, the 16 KiB cap, the flat 404 and the rule of no cookie are in `gateway/public_door.py`. `GET /f/{token}` and `POST /f/{token}/submit` answer the flat 404 until a surface registers a handler. No CRM form uses the door yet: S2 and S3 add the form.
+
 Verified against code on 2026-11-02 at `main` `930839f2e`. The research notes are the comment "Research notes, 2026-11-02" on Metorite epic #477. They were made at `fc1b5edb6`.
 
 **CRM-SIG, customer signals (§14), is specified, and nothing is built (2026-11-09, epic task 2430).**
