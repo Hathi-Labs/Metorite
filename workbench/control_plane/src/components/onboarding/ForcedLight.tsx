@@ -17,28 +17,44 @@
  * default, so nothing changes.
  */
 import { usePathname } from "next/navigation";
-import { createContext, useContext, useEffect, useState } from "react";
+import { ThemeProvider } from "next-themes";
+import type { ComponentProps, ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useState } from "react";
 
 import { DESIGN_REFRESH, refreshForcesLight } from "@/lib/designRefresh";
 
 const ForceLightContext = createContext<(on: boolean) => void>(() => {});
 
-/** Light while the caller is mounted. A no-op with the flag off. */
+/**
+ * Light while the caller is mounted. A no-op with the flag off. A layout
+ * effect, so the client-only "no organization" card never paints in the
+ * member's dark mode first.
+ */
 export function useForceLight(): void {
   const set = useContext(ForceLightContext);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!DESIGN_REFRESH) return;
     set(true);
     return () => set(false);
   }, [set]);
 }
 
-/** The `forcedTheme` of next-themes, and the setter that cards call. */
-export function useForcedTheme(): { forcedTheme: "light" | undefined; setForced: (on: boolean) => void } {
+/**
+ * The next-themes provider, with `forcedTheme` from the refresh. It takes
+ * `children` from its parent, so a route change re-renders only this
+ * component and React skips the stable children. `Providers` and the tree
+ * under it do not re-render on navigation, as before the refresh.
+ */
+export function RefreshThemeProvider({
+  children,
+  ...props
+}: Omit<ComponentProps<typeof ThemeProvider>, "forcedTheme"> & { children: ReactNode }) {
   const pathname = usePathname();
   const [held, setForced] = useState(false);
   const on = DESIGN_REFRESH && (held || refreshForcesLight(pathname));
-  return { forcedTheme: on ? "light" : undefined, setForced };
+  return (
+    <ThemeProvider {...props} forcedTheme={on ? "light" : undefined}>
+      <ForceLightContext.Provider value={setForced}>{children}</ForceLightContext.Provider>
+    </ThemeProvider>
+  );
 }
-
-export const ForceLightProvider = ForceLightContext.Provider;

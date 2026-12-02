@@ -12,8 +12,9 @@
  * 5. Only `ProductMark` imports `MetoriteMark` or `ArohMark`, so it stays the
  *    one logo slot.
  *
- * The test reads the brand values from the blocks. It holds no brand colour
- * itself, so it does not need an exemption from rule 1.
+ * The test reads the brand values from the blocks. Its one literal brand
+ * colour is MARK.hex, the ink of the Aroh mark. Rule 1 does not scan this
+ * test file.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";

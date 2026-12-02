@@ -15,6 +15,8 @@
  * right. It appears once per view, so the header shows it only on a narrow
  * screen, where the large one is hidden.
  *
+ * The frame is a `div`: the app shell already gives the page its `main`.
+ *
  * The frame is light (`useForceLight`), and the member's own mode is kept for
  * every other screen.
  */
@@ -49,7 +51,7 @@ export function OnboardingFrame({
         </span>
         <span className="rf-wordmark">{name}</span>
       </header>
-      <main className="relative z-10 mx-auto grid w-full max-w-[1320px] flex-1 grid-cols-1 items-center gap-10 px-[max(5vw,16px)] py-10 lg:grid-cols-12">
+      <div className="relative z-10 mx-auto grid w-full max-w-[1320px] flex-1 grid-cols-1 items-center gap-10 px-[max(5vw,16px)] py-10 lg:grid-cols-12">
         <div className="w-full max-w-[560px] lg:col-span-6">
           <h1 className="rf-display">{heading}</h1>
           {lead && <p className="rf-lead">{lead}</p>}
@@ -60,7 +62,7 @@ export function OnboardingFrame({
             <ProductMark size={360} />
           </div>
         </div>
-      </main>
+      </div>
     </div>
   );
 }
