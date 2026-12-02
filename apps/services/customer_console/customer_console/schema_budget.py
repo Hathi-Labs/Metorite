@@ -49,8 +49,8 @@ One cap for every vendor keeps the serving loop safe on each path.
 made early so that a bomb costs no gate and no provider call. Three times a
 rewrite between the count and litellm changed the schema, and the prediction
 read low. So the count is not the guarantee. :func:`install_litellm_bound`
-is. It puts :func:`_bounded_unpack_defs` in place of litellm's
-``unpack_defs`` at both bindings that litellm 1.103.0 calls it through. Every
+is. It puts a bound in place of each litellm 1.103.0 function that inlines
+a ``$ref`` (``unpack_defs`` and OCI's own resolver), at each binding. Every
 expansion then runs with litellm's own byte budget, and the expanded schema
 is measured exactly. Past the cap it raises :class:`SchemaTooLarge`, and no
 body is sent. This is the ONE place where expansion happens, after every
@@ -648,21 +648,6 @@ def budget_rule(tools: Any, response_format: Any) -> str | None:
 #: exact measure below holds the real cap. The work stays in proportion.
 _LITELLM_INLINE_BUDGET = 4 * CAP_BYTES
 
-#: The modules that hold a name ``unpack_defs`` which litellm 1.103.0 calls.
-#: ``factory._bedrock_tools_pt`` and the Anthropic transform import it from
-#: ``common_utils`` at call time, and ``unpack_legacy_defs`` reads it there,
-#: so one binding covers them. ``vertex_ai/common_utils.py`` binds its own
-#: name at import. ``TestTheOutboundBodyIsBounded`` fails if litellm adds a
-#: third binding.
-_LITELLM_BINDINGS = (
-    "litellm.litellm_core_utils.prompt_templates.common_utils",
-    "litellm.llms.vertex_ai.common_utils",
-)
-
-#: The litellm function that the bound replaces at each binding.
-_LITELLM_NAME = "unpack_defs"
-
-
 class SchemaTooLarge(ValueError):
     """An expansion past the cap. litellm raises ``ValueError`` for its own
     budget, so this is a ``ValueError`` too. The text is :data:`RULE`."""
@@ -694,18 +679,101 @@ def _bounded_unpack_defs(
         raise SchemaTooLarge from None
 
 
+def _bounded_resolve_oci_schema_refs(schema: Any) -> Any:
+    """litellm's ``resolve_oci_schema_refs``, with a budget DURING the work.
+
+    OCI has its own resolver, and it takes no budget. This copy gives the
+    same output (``test_the_oci_copy_matches_litellm`` checks it on the oracle
+    graphs). Each node it builds adds a lower bound of its JSON bytes, and a
+    total past :data:`_LITELLM_INLINE_BUDGET` raises at once. The result is
+    then measured exactly against :data:`CAP_BYTES`.
+    """
+    raw_defs = schema.get("$defs") if isinstance(schema, dict) else None
+    defs: dict[str, Any] = raw_defs if isinstance(raw_defs, dict) else {}
+    resolving_stack: set[str] = set()
+    spent = 0
+
+    def _charge(cost: int) -> None:
+        nonlocal spent
+        spent += cost
+        if spent > _LITELLM_INLINE_BUDGET:
+            raise SchemaTooLarge
+
+    def _resolve(obj: Any) -> Any:
+        if isinstance(obj, dict):
+            ref = obj.get("$ref")
+            if ref is not None:
+                if isinstance(ref, str) and ref.startswith("#/$defs/"):
+                    _charge(1)
+                    key = ref.split("/")[-1]
+                    if key in resolving_stack:
+                        return {"type": "object"}
+                    resolving_stack.add(key)
+                    try:
+                        return _resolve(defs.get(key, obj))
+                    finally:
+                        resolving_stack.discard(key)
+                _charge(2)
+                return obj
+            # `{}` and, for each entry, at least `"":` and a separator.
+            _charge(2 + 4 * len(obj))
+            return {k: _resolve(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            _charge(2 + len(obj))
+            return [_resolve(item) for item in obj]
+        _charge(1)
+        return obj
+
+    resolved = _resolve(schema)
+    if isinstance(resolved, dict):
+        resolved.pop("$defs", None)
+    try:
+        _json_size(resolved, CAP_BYTES)
+    except _Over:
+        raise SchemaTooLarge from None
+    return resolved
+
+
+#: Each litellm 1.103.0 function that inlines a ``$ref`` by itself, the bound
+#: that replaces it, and the modules that hold a name for it. A module that
+#: imports the name at call time reads it from the first module, so one entry
+#: covers it. ``factory._bedrock_tools_pt``, the Anthropic transform and
+#: ``unpack_legacy_defs`` read ``unpack_defs`` from ``common_utils``.
+#: ``TestTheOutboundBodyIsBounded`` fails if litellm adds a new binding.
+_LITELLM_RESOLVERS: tuple[tuple[str, Any, tuple[str, ...]], ...] = (
+    (
+        "unpack_defs",
+        _bounded_unpack_defs,
+        (
+            "litellm.litellm_core_utils.prompt_templates.common_utils",
+            "litellm.llms.vertex_ai.common_utils",
+        ),
+    ),
+    (
+        "resolve_oci_schema_refs",
+        _bounded_resolve_oci_schema_refs,
+        (
+            "litellm.llms.oci.common_utils",
+            "litellm.llms.oci.chat.generic",
+            "litellm.llms.oci.chat.cohere",
+        ),
+    ),
+)
+
+
 def install_litellm_bound() -> None:
-    """Put :func:`_bounded_unpack_defs` at each binding. Safe to call again."""
+    """Put each bound at each of its bindings. Safe to call again."""
     import importlib
 
-    modules = [importlib.import_module(name) for name in _LITELLM_BINDINGS]
-    original = getattr(_bounded_unpack_defs, "original", None)
-    if original is None:
-        original = getattr(modules[0], _LITELLM_NAME)
-        _bounded_unpack_defs.original = original  # type: ignore[attr-defined]
-    for module in modules:
-        bound = getattr(module, _LITELLM_NAME)
-        if bound is not _bounded_unpack_defs:
-            if bound is not original:
-                raise RuntimeError(f"{module.__name__}.unpack_defs is not litellm's own")
-            setattr(module, _LITELLM_NAME, _bounded_unpack_defs)
+    for name, bound, module_names in _LITELLM_RESOLVERS:
+        modules = [importlib.import_module(m) for m in module_names]
+        original = getattr(bound, "original", None)
+        if original is None:
+            original = getattr(modules[0], name)
+            bound.original = original
+        for module in modules:
+            held = getattr(module, name)
+            if held is not bound:
+                if held is not original:
+                    raise RuntimeError(f"{module.__name__}.{name} is not litellm's own")
+                setattr(module, name, bound)

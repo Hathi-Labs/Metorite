@@ -1008,7 +1008,8 @@ the schema as Bedrock sees it and as Gemini sees it after its passes. A count
 that fails refuses the request.
 
 The count is a prediction, and the bound is the guarantee. `main` replaces
-litellm's `unpack_defs` at its two bindings with a bounded copy. Each
+each litellm resolver of a `$ref` at each binding with a bounded copy. These
+are `unpack_defs` and OCI's `resolve_oci_schema_refs`. Each
 expansion runs with a byte budget and is measured, and past the cap no body
 is sent. `customer_console/schema_budget.py` holds both, and
 `tests/unit/test_router_schema_budget.py` is the fence.

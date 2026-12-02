@@ -420,27 +420,34 @@ def _walk_dicts(node: Any) -> list[dict[str, Any]]:
     return found
 
 
-#: The child of :class:`TestTheOutboundBodyIsBounded`. It caps its own
-#: address space at 4 GB, installs the bound as ``main`` does, and runs the
-#: REAL litellm transforms with no provider call: Gemini's ``_map_function``
-#: on the raw tool and on the Vertex rebuild (``vertex_identity._tool``),
-#: Gemini's response schema map, and Bedrock's ``_bedrock_tools_pt``. Each
-#: line it prints is one path: the size of the body it built, or "raised".
+#: The child of :class:`TestTheOutboundBodyIsBounded`. It installs the bound
+#: as ``main`` does, and runs the REAL litellm transforms with no provider
+#: call: Gemini's ``_map_function`` on the raw tool and on the Vertex rebuild
+#: (``vertex_identity._tool``), Gemini's response schema map, Bedrock's
+#: ``_bedrock_tools_pt``, and OCI's generic and Cohere tool maps. Each line it
+#: prints is one path: the size of the body it built, or the error it raised.
+#: Small limits make a broken bound fail in seconds (review of 86abb4ea9f):
+#: 1 GB of address space and CHILD_CPU seconds of CPU. A bounded case needs
+#: about 250 MB and 3 s.
 _OUTBOUND_CHILD = r"""
 import copy, json, random, resource, sys
-resource.setrlimit(resource.RLIMIT_AS, (4 * 1024**3,) * 2)
+resource.setrlimit(resource.RLIMIT_AS, (1024**3,) * 2)
+cpu = int(sys.argv[3])
+resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu + 1))
 from customer_console import schema_budget as sb, vertex_identity as vi
 from litellm.litellm_core_utils.prompt_templates.factory import _bedrock_tools_pt
+from litellm.llms.oci.chat import cohere, generic
 from litellm.llms.vertex_ai.gemini.vertex_and_google_ai_studio_gemini import VertexGeminiConfig
+from litellm.types.llms.oci import OCIVendors
 from tests.unit import test_router_schema_budget as t
 
 sb.install_litellm_bound()
 kind = sys.argv[1]
 if kind == "random":
     rng = random.Random(int(sys.argv[2]))
-    schemas = [t.wild_graph(rng) for _ in range(25)]
+    schemas = [t.wild_graph(rng) for _ in range(12)]
     rng = random.Random(4367_000 + int(sys.argv[2]))
-    schemas += [t._random_graph(rng) for _ in range(5)]
+    schemas += [t._random_graph(rng) for _ in range(3)]
 else:
     schemas = [{
         "chain": lambda: t.chain_bomb(30), "strict": t.strict_bomb,
@@ -464,83 +471,139 @@ paths = {
                          if vertex(s) is not None else None),
     "response": lambda s: VertexGeminiConfig()._map_response_schema(copy.deepcopy(s)),
     "bedrock": lambda s: _bedrock_tools_pt([tool(s)]),
+    "oci_generic": lambda s: generic.adapt_tool_definition_to_oci_standard(
+        [tool(s)], OCIVendors.GENERIC),
+    "oci_cohere": lambda s: cohere._resolved_oci_parameter_schema(copy.deepcopy(s)),
 }
 for index, schema in enumerate(schemas):
-    gate = sb.budget_rule([tool(schema)], None) is None
     for name, build in paths.items():
         try:
             body = build(schema)
+        except MemoryError:
+            print(json.dumps({"i": index, "path": name, "raised": "MemoryError"}), flush=True)
+            sys.exit(3)
         except Exception as error:
-            print(json.dumps({"i": index, "path": name, "gate": gate,
-                              "raised": type(error).__name__}))
+            print(json.dumps({"i": index, "path": name, "raised": type(error).__name__}))
             continue
-        print(json.dumps({"i": index, "path": name, "gate": gate,
+        print(json.dumps({"i": index, "path": name,
                           "size": len(json.dumps(body, default=str))}))
 """
+
+#: The paths the child runs, one line each.
+_OUTBOUND_PATHS = 6
 
 
 class TestTheOutboundBodyIsBounded:
     """The guarantee (review of f7a2b122a9). Whatever the count predicts, the
-    body that litellm builds for Gemini, Vertex or Bedrock never holds an
+    body that litellm builds for Gemini, Vertex, Bedrock or OCI never holds an
     expansion past the cap: the expansion raises first. Measured on the real
-    transforms, each case in a child with a 4 GB address cap."""
+    transforms, each case in a child with small limits, so a broken bound
+    fails in seconds and not at a long timeout."""
 
     #: litellm adds a few keys after the expansion (``type: object`` and
     #: ``propertyOrdering``), so the built body may pass the expanded size by
     #: a linear factor. The bound is two caps. The expansion itself holds one.
     BODY_LIMIT = 2 * CAP_BYTES
 
-    @staticmethod
-    def _run(*args: str) -> list[dict[str, Any]]:
+    #: The CPU seconds of one child, and the wall seconds before a kill.
+    CHILD_CPU = 15
+    CHILD_TIMEOUT = 45
+
+    @classmethod
+    def _run(cls, *args: str) -> list[dict[str, Any]]:
         import os
         import subprocess
         import sys
 
-        done = subprocess.run(
-            [sys.executable, "-c", _OUTBOUND_CHILD, *args],
-            capture_output=True, text=True, timeout=600, env=os.environ.copy(), check=False,
-        )
-        assert done.returncode == 0, done.stderr[-3000:]
+        try:
+            done = subprocess.run(
+                [sys.executable, "-c", _OUTBOUND_CHILD, *args, str(cls.CHILD_CPU)],
+                capture_output=True, text=True, timeout=cls.CHILD_TIMEOUT,
+                env=os.environ.copy(), check=False,
+            )
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"the child ran past {cls.CHILD_TIMEOUT} s: an expansion is unbounded")
+        # A CPU kill (SIGXCPU), a MemoryError (exit 3) or any crash is a FAIL.
+        assert done.returncode == 0, (done.returncode, done.stdout[-500:], done.stderr[-2000:])
         return [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
 
     @pytest.mark.parametrize("bomb", ["chain", "strict", "null", "inner_null",
                                       "self_feeding", "anyof"])
     def test_no_bomb_leaves_the_process(self, bomb: str) -> None:
-        rows = self._run(bomb)
-        assert len(rows) == 4
+        rows = self._run(bomb, "0")
+        assert len(rows) == _OUTBOUND_PATHS
         for row in rows:
             assert row.get("size", 0) <= self.BODY_LIMIT, row
 
-    @pytest.mark.parametrize("seed", [1, 2])
+    @pytest.mark.parametrize("seed", [1, 2, 3, 4])
     def test_no_random_graph_leaves_the_process_too_large(self, seed: str) -> None:
         rows = self._run("random", str(seed))
-        assert len(rows) == 4 * 30
+        assert len(rows) == _OUTBOUND_PATHS * 15
         for row in rows:
             assert row.get("size", 0) <= self.BODY_LIMIT, row
 
     def test_each_binding_of_litellm_is_bounded(self) -> None:
-        """A litellm upgrade that adds a third way to reach ``unpack_defs``
-        fails here, so the bound cannot be passed by a new path."""
+        """Each resolver is bounded at each binding. A litellm upgrade that
+        adds a binding, or a new file that reads ``$ref``, fails here."""
         import importlib
         import re
 
+        import litellm
         from customer_console import main  # noqa: F401  (installs the bound)
 
-        for name in schema_budget._LITELLM_BINDINGS:
-            assert importlib.import_module(name).unpack_defs is schema_budget._bounded_unpack_defs
-        import litellm
-
         root = Path(litellm.__file__).parent
-        sites = sorted(
-            str(p.relative_to(root)) for p in root.rglob("*.py")
-            if re.search(r"import[^\n]*\bunpack_defs\b|^\s+unpack_defs,\s*$",
-                         p.read_text(encoding="utf-8", errors="replace"), re.M)
+        texts = {
+            str(p.relative_to(root)): p.read_text(encoding="utf-8", errors="replace")
+            for p in root.rglob("*.py")
+        }
+        expected = {
+            "unpack_defs": [
+                "litellm_core_utils/prompt_templates/factory.py",
+                "llms/anthropic/chat/transformation.py",
+                "llms/vertex_ai/common_utils.py",
+            ],
+            "resolve_oci_schema_refs": [
+                "llms/oci/chat/cohere.py",
+                "llms/oci/chat/generic.py",
+            ],
+        }
+        for name, bound, modules in schema_budget._LITELLM_RESOLVERS:
+            for module in modules:
+                assert getattr(importlib.import_module(module), name) is bound, module
+            sites = sorted(
+                path for path, text in texts.items()
+                if re.search(rf"import[^\n]*\b{name}\b|^\s+{name},\s*$", text, re.M)
+            )
+            assert sites == expected[name], (name, sites)
+        # The full sweep: every file outside the proxy that reads `$ref`.
+        # A new one is a new resolver until a person proves it is not.
+        readers = sorted(
+            path for path, text in texts.items()
+            if re.search(r"""["']\$ref["']""", text)
+            and not path.startswith(("proxy/", "types/proxy/"))
         )
-        assert sites == [
-            "litellm_core_utils/prompt_templates/factory.py",
-            "llms/anthropic/chat/transformation.py",
-            "llms/vertex_ai/common_utils.py",
-        ], sites
+        assert readers == [
+            "litellm_core_utils/prompt_templates/common_utils.py",  # unpack_defs, flatten
+            "llms/base_llm/base_utils.py",  # rewrites a $ref string, inlines none
+            "llms/oci/common_utils.py",  # resolve_oci_schema_refs
+        ], readers
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_the_oci_copy_matches_litellm(seed: int) -> None:
+    """The bounded OCI resolver gives litellm's output on the oracle graphs
+    and on the wild graphs. litellm runs only when the copy passed, so it
+    never runs a bomb."""
+    from litellm.llms.oci.common_utils import resolve_oci_schema_refs
+
+    plain = getattr(resolve_oci_schema_refs, "original", resolve_oci_schema_refs)
+    for schema in (_random_graph(random.Random(4367_000 + seed)),
+                   wild_graph(random.Random(seed))):
+        try:
+            bounded = schema_budget._bounded_resolve_oci_schema_refs(copy.deepcopy(schema))
+        except schema_budget.SchemaTooLarge:
+            continue
+        assert bounded == plain(copy.deepcopy(schema))
 
 
 class TestTheCountRunsOnce:
