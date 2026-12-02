@@ -565,6 +565,14 @@ export interface ConfirmCopy {
 
 /** What Disconnect does, as it really happens. The caller shows these words. */
 export function disconnectCopy(row: Connection): ConfirmCopy {
+  // LNK-4: a local connector ends its link. The machine must pair again.
+  if (row.kind === "mcp" && row.detail?.transport === "link") {
+    return {
+      title: "Disconnect this connector?",
+      body: "The program stops getting calls. Pair the machine again to add it back.",
+      confirmLabel: "Disconnect",
+    };
+  }
   if (row.kind === "mcp") {
     return {
       title: "Remove this MCP server?",

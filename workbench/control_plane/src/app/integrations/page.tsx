@@ -52,6 +52,7 @@ import { canUseFeature } from "@/lib/access";
 import { safeStudioReturn } from "@/lib/studio/returnPath";
 
 import AddMcpModal from "./components/AddMcpModal";
+import ConnectorPairModal from "./components/ConnectorPairModal";
 import AgentsView from "./components/AgentsView";
 import ApiKeysView from "./components/ApiKeysView";
 import CatalogView from "./components/CatalogView";
@@ -101,6 +102,8 @@ function IntegrationsPageInner() {
     router.replace(viewHref("agents"), { scroll: false });
   }, [accessLoading, hasFeature, requested, router]);
   const [addingMcp, setAddingMcp] = useState(false);
+  // LNK-4: the pairing dialog of a local connector.
+  const [pairing, setPairing] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
 
   // I8a: Studio's ask opens the Add form once, with the name, when this member may add a server.
@@ -237,7 +240,10 @@ function IntegrationsPageInner() {
               onSelect: () => window.location.assign("/email?connect=1"),
             },
             ...(mcpOpen
-              ? [{ kind: "item" as const, label: "MCP server", onSelect: () => setAddingMcp(true) }]
+              ? [
+                  { kind: "item" as const, label: "MCP server", onSelect: () => setAddingMcp(true) },
+                  { kind: "item" as const, label: "Pair a local connector", onSelect: () => setPairing(true) },
+                ]
               : []),
             {
               kind: "item" as const,
@@ -252,6 +258,16 @@ function IntegrationsPageInner() {
         <ShellJob
           id="add-mcp"
           onOpen={() => setAddingMcp(true)}
+        />
+      )}
+
+      {pairing && (
+        <ConnectorPairModal
+          onClose={() => setPairing(false)}
+          onPaired={() => {
+            invalidateConnections();
+            if (view !== "connections") router.push(viewHref("connections", {}, catalog));
+          }}
         />
       )}
 

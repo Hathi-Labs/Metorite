@@ -208,7 +208,7 @@ export interface PickList {
   onRetry: () => void;
 }
 
-function Picker({
+export function Picker({
   title,
   list,
   picked,
