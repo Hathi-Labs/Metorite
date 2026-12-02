@@ -462,14 +462,16 @@ def plain_https_url(value: object, most: int = MAX_SOURCE_URL) -> bool:
     that sees case). It holds no space, no control character, no backslash,
     no user name, no port, no query and no fragment, and it is at most
     *most* characters. The host is ASCII letters, digits, dots and hyphens
-    only. ``urlsplit`` alone lower-cases the scheme and strips a leading
-    space, so it is only the last check. A key in an address hides in a user
-    name, a query or a fragment, so the rule refuses all three.
+    only, so an ``@`` in the authority (a user name) is refused. An ``@`` in
+    the path, such as ``/npm/x@1.2/openapi.yaml``, is allowed. ``urlsplit``
+    alone lower-cases the scheme and strips a leading space, so it is only
+    the last check. A key in an address hides in a user name, a query or a
+    fragment, so the rule refuses all three.
     """
     if (not isinstance(value, str) or not text_ok(value, most)
             or not value.startswith("https://") or not value.isprintable()
             or any(ch.isspace() for ch in value)
-            or any(ch in value for ch in "\\?#@")):
+            or any(ch in value for ch in "\\?#")):
         return False
     try:
         parts = urlsplit(value)

@@ -48,6 +48,21 @@ test and restored the file. The named test failed each time.
 | D22 | a required header stays | ``test_ot38_the_rules_of_a_parameter`` |
 | D23 | the route parses in the event loop | ``test_the_parse_and_the_converter_run_in_a_worker_thread`` |
 | D24 | the size budget of the draft is gone | ``test_ot15_the_largest_draft_still_fits_the_connect_body`` |
+| E1 | a test candidate may have a required query key | ``test_r2_1_an_op_with_a_required_query_key_is_no_candidate`` |
+| E2 | a draft with no test candidate answers 200 | ``test_r2_1_a_draft_with_no_test_candidate_is_422_no_test_op`` |
+| E3 | the scan drops the rule of a long number scalar | ``test_r2_2_a_long_number_scalar_is_refused_fast[base60_160k]`` |
+| E4 | the rule skips a scalar with an explicit number tag | ``test_r2_2_a_long_number_scalar_is_refused_fast[tagged_int]`` |
+| E5 | a long ``$ref`` is split | ``test_r2_3_a_long_ref_is_bad_ref_and_the_budget_truncates`` |
+| E6 | the caps of requirements and scheme names are gone | ``test_r2_3_the_ref_and_security_work_is_bounded[requirements_60000]`` |
+| E7 | the budget of ``$ref`` steps is gone | ``test_r2_3_a_long_ref_is_bad_ref_and_the_budget_truncates`` |
+| E8 | the node count on the JSON text is gone | ``test_r2_4_the_worst_json_never_builds_its_tree`` |
+| E9 | an op ignores its own ``security`` | ``test_r2_5_the_ops_carry_the_sign_in_when_the_document_does_not`` |
+| E10 | a name with no definition gives no kind | ``test_r2_5_a_name_with_no_definition_is_undefined`` |
+| E11 | ``check_tree`` drops the depth check of a map (verifier M4) | ``test_r2_6_a_deep_json_dict_is_refused`` |
+| E12 | the converter skips ``validate_org`` (verifier M16) | ``test_r2_6_an_op_that_fails_validate_org_leaves_with_its_rule`` |
+| E13 | the scan drops its node cap (verifier M18) | ``test_r2_6_the_scan_refuses_200001_yaml_nodes_before_the_loader`` |
+| E14 | ``plain_https_url`` refuses ``@`` in the path | ``test_r2_7_an_at_sign_in_the_path_is_allowed`` |
+| E15 | a host that does not resolve is ``untrusted_document_host`` | ``test_r2_7_a_host_that_does_not_resolve_is_unreachable`` |
 """
 
 from __future__ import annotations
@@ -462,11 +477,10 @@ def test_ot34_the_scan_refuses_before_the_loader_builds(monkeypatch) -> None:
     b"openapi: [unclosed",
     b"\xff\xfe\x00bad",
     b'{"openapi": "3.0.0", "n": ' + b"1" * 5000 + b"}",
-    b"openapi: 3.0.0\nn: " + b"1" * 5000 + b"\n",
     b"!!python/object/apply:os.system ['echo PWNED']\n",
     b"openapi: 3.0.0\n---\nopenapi: 3.0.0\n",
 ], ids=["v4", "openapi_2", "swagger_1", "swagger_float", "paths_list", "no_paths", "root_list",
-        "text", "bad_yaml", "bad_utf8", "huge_int_json", "huge_int_yaml", "python_tag",
+        "text", "bad_yaml", "bad_utf8", "huge_int_json", "python_tag",
         "two_documents"])
 async def test_ot35_a_document_that_is_not_openapi(monkeypatch, body) -> None:
     _world(monkeypatch, _answer(body, media="text/plain"))
@@ -629,19 +643,22 @@ async def test_ot37_the_hostile_document(monkeypatch) -> None:
         "other_int", "date", "enum_word", "enum_other", "boolean", "string", "string_null"])
 def test_ot38_each_row_of_the_preset_table(param, preset) -> None:
     path = "/items/{itemId}" if param["in"] == "path" else "/items"
-    doc = _doc(paths={path: _get("readItems", params=[{**param, "required": param["in"] == "path"}])})
-    (op,) = _convert(doc).draft["operations"]
+    # A list op with no argument is the test op, so the draft is valid.
+    doc = _doc(paths={"/all": _get("listAll"),
+                      path: _get("readItems", params=[{**param, "required": param["in"] == "path"}])})
+    op = _ops(_convert(doc))["read_items"]
     keys = op["path_keys"] if param["in"] == "path" else op["query_keys"]
     assert keys == {("item_id" if param["in"] == "path" else param["name"]): preset}
 
 
 def test_ot38_the_swagger_2_parameters_use_the_same_table() -> None:
     doc = {"swagger": "2.0", "info": {"title": "Two"}, "host": API_HOST, "basePath": "/api",
-           "paths": {"/items/{id}": {"get": {"operationId": "getItem", "parameters": [
+           "paths": {"/all": {"get": {"operationId": "listAll"}},
+                     "/items/{id}": {"get": {"operationId": "getItem", "parameters": [
                {"name": "id", "in": "path", "required": True, "type": "integer"},
                {"name": "limit", "in": "query", "type": "integer"},
                {"name": "since", "in": "query", "type": "string", "format": "date"}]}}}}
-    (op,) = _convert(doc).draft["operations"]
+    op = _ops(_convert(doc))["get_item"]
     assert op["path"] == "/api/items/{id}"
     assert op["path_keys"] == {"id": "number"}
     assert op["query_keys"] == {"limit": "page_size", "since": "date"}
@@ -1183,3 +1200,376 @@ def test_the_answer_is_the_contract_of_s5() -> None:
     assert answer["guessed"] is False and answer["suggested_document_url"] is None
     assert set(answer["counts"]) == {"seen", "kept", "dropped"}
     assert answer["test_op_candidates"] == ["list_posts"]
+
+
+# ── Round 2 of the review (2026-12-02) ──────────────────────────────────────
+#
+# R2-1: a test candidate has no path key and no required query key, and a
+# draft with none is 422 ``no_test_op``. R2-2: a long number scalar of YAML.
+# R2-3: the cost of ``$ref`` and of ``security``. R2-4: the memory of a JSON
+# tree. R2-5: the sign-in of each op. R2-6: three tests that a mutation
+# survived. R2-7: ``@`` in a path, and a host that does not resolve.
+
+
+async def test_r2_1_a_draft_with_no_test_candidate_is_422_no_test_op(monkeypatch) -> None:
+    """GETs with a path key only, a list whose required array parameter was
+    dropped, and a search with a required query key: no op can be the test
+    op, so ``plan_connect`` could never accept the draft."""
+    docs = {
+        "path_keys_only": _doc(paths={"/users/{id}": _get("getUser", params=[_p("id")]),
+                                      "/orgs/{id}": _get("getOrg", params=[_p("id")])}),
+        "required_array_dropped": _doc(paths={
+            "/users": _get("listUsers", params=[_q("ids", "array", required=True)]),
+            "/users/{id}": _get("getUser", params=[_p("id")])}),
+        "required_query": _doc(paths={
+            "/search": _get("search", params=[_q("q", required=True)]),
+            "/items/{id}": _get("getItem", params=[_p("id")])}),
+    }
+    world, fetch = _world(monkeypatch)
+    for name, doc in docs.items():
+        fetch.answer = _answer(doc)
+        r = await _draft()
+        assert r.status_code == 422, (name, r.text)
+        detail = r.json()["detail"]
+        assert detail["code"] == "no_test_op" and set(detail) == {"code", "dropped"}, name
+        if name == "required_array_dropped":
+            assert {"op": "list_users", "reason": "no_preset"} in detail["dropped"]
+    assert world.templates.rows == {}
+
+
+def test_r2_1_an_op_with_a_required_query_key_is_no_candidate() -> None:
+    draft = _convert(_doc(paths={
+        "/search": _get("search", params=[_q("q", required=True)]),
+        "/list": _get("listAll", params=[_q("q"), _q("limit", "integer")]),
+    }))
+    assert draft.test_op_candidates == ("list_all",)
+    assert "search" in _ops(draft) and set(_ops(draft)["search"]) == aot.OP_KEYS
+
+
+def test_r2_1_the_only_candidate_may_have_an_optional_query_key() -> None:
+    draft = _convert(_doc(paths={"/items/{id}": _get("getItem", params=[_p("id")]),
+                                 "/items": _get("listItems", params=[_q("q")])}))
+    assert draft.test_op_candidates == ("list_items",)
+
+
+def test_r2_1_the_50th_op_gives_way_to_a_test_candidate() -> None:
+    paths = {f"/s{i}": _get(f"s{i}", params=[_q("q", required=True)]) for i in range(55)}
+    paths["/plain"] = _get("plain")
+    draft = _convert(_doc(paths=paths))
+    names = [op["name"] for op in draft.draft["operations"]]
+    assert len(names) == 50 and names[-1] == "plain" and draft.test_op_candidates == ("plain",)
+
+
+def _fuzz_doc(rng: Any, index: int) -> tuple[dict[str, Any], set[str]]:
+    """A random small document, and the names of its ops that have a
+    required query key."""
+    kinds = ["string", "integer", "boolean", "number", "array"]
+    paths: dict[str, Any] = {}
+    needs: set[str] = set()
+    for j in range(rng.randint(1, 8)):
+        params: list[Any] = []
+        with_path = rng.random() < 0.5
+        path = f"/r{j}" + ("/{rid}" if with_path else "")
+        if with_path:
+            params.append(_p("rid", rng.choice(kinds)))
+        for k in range(rng.randint(0, 4)):
+            required = rng.random() < 0.3
+            params.append(_q(f"k{k}", rng.choice(kinds), required=required))
+        if rng.random() < 0.2:
+            params.append({"name": "X-T", "in": "header", "required": rng.random() < 0.5,
+                           "schema": {"type": "string"}})
+        op_id = f"op{index}_{j}"
+        paths[path] = _get(op_id, rng.choice([None, "Read it.", "See api.example.com"]), params)
+        if any(p.get("in") == "query" and p["required"] and p["schema"]["type"] != "number"
+               and p["schema"]["type"] != "array" for p in params):
+            needs.add(op_id)
+    security = rng.choice([None, [{"b": []}], [{"o": []}], [], [{"o": []}, {}]])
+    doc = _doc(paths=paths, components={"securitySchemes": {
+        "b": {"type": "http", "scheme": "bearer"}, "o": {"type": "oauth2"}}})
+    if security is not None:
+        doc["security"] = security
+    return doc, needs
+
+
+def test_r2_1_no_200_draft_ever_fails_plan_connect() -> None:
+    """A fuzz of 400 seeded documents. Each draft that the converter gives
+    passes ``plan_connect`` with each op approved, the first candidate as
+    the test op and the key of its kind. No candidate has a required query
+    key."""
+    import random
+
+    rng = random.Random(4739)
+    accepted = refused = 0
+    for index in range(400):
+        doc, needs = _fuzz_doc(rng, index)
+        try:
+            draft = _convert(doc)
+        except disc.Refused as exc:
+            assert exc.code in ("no_test_op", "no_operations", "sign_in_unsupported"), exc.code
+            refused += 1
+            continue
+        # The op name of ``op<i>_<j>`` is the same text in snake case.
+        assert not needs & set(draft.test_op_candidates)
+        body = {"draft": draft.draft,
+                "approved": [op["name"] for op in draft.draft["operations"]],
+                "test_op": draft.test_op_candidates[0], "confirmed_host": draft.draft["host"]}
+        if draft.draft["sign_in"]["kind"] == "key_header":
+            body["key"] = f.S_KEY
+        plan = aot.plan_connect(json.dumps(body).encode())
+        test_op = plan.template.op(plan.test_op)
+        assert test_op is not None and not test_op.path_shapes
+        accepted += 1
+    assert accepted > 100 and refused > 10, (accepted, refused)
+
+
+# ── R2-2: a long number scalar of YAML ──────────────────────────────────────
+
+
+def _base60(parts: int) -> bytes:
+    return ("openapi: 3.0.0\nx: 1" + ":1" * parts + "\n").encode()
+
+
+BOMBS = {
+    "base60_160k": _base60(160_000),
+    "base60_1m": _base60(1_000_000),
+    "base60_4mib": _base60((disc.DOCUMENT_MAX_BYTES - 40) // 2),
+    "base60_float": ("openapi: 3.0.0\nx: 1" + ":1" * 1_000_000 + ".5\n").encode(),
+    "tagged_int": ('openapi: 3.0.0\nx: !!int "1' + ":1" * 1_000_000 + '"\n').encode(),
+    "tagged_float": ("openapi: 3.0.0\nx: !!float '1" + ":1" * 1_000_000 + ".5'\n").encode(),
+    # An explicit key: a plain implicit key stops at 1024 characters.
+    "long_key": ("openapi: 3.0.0\n? 1" + ":1" * 1_000_000 + "\n: x\n").encode(),
+    "huge_int": b"openapi: 3.0.0\nn: " + b"1" * 5000 + b"\n",
+    "long_timestamp": ("openapi: 3.0.0\nx: 2001-12-14t21:59:43." + "1" * 3_000_000 + "Z\n").encode(),
+}
+
+
+@pytest.mark.parametrize("name", list(BOMBS))
+async def test_r2_2_a_long_number_scalar_is_refused_fast(monkeypatch, name) -> None:
+    """Before the fix, 160k base-60 parts took 8.4 seconds and the 4 MiB form
+    minutes. Now each is ``document_unsafe`` in under 2 seconds."""
+    body = BOMBS[name]
+    assert len(body) <= disc.DOCUMENT_MAX_BYTES
+    _world(monkeypatch, _answer(body, media="application/yaml"))
+    started = time.perf_counter()
+    r = await _draft()
+    took = time.perf_counter() - started
+    assert r.status_code == 422 and r.json()["detail"] == {"code": "document_unsafe"}, r.text
+    assert took < 2.0, took
+
+
+def test_r2_2_short_numbers_and_long_text_still_load() -> None:
+    """A number of 64 characters, a quoted long number with no tag, a long
+    plain word and a short base-60 value load as before."""
+    import yaml
+
+    number = "1" * 64
+    text = (f"openapi: 3.0.0\na: {number}\nb: '{'1' * 5000}'\nc: {'w' * 5000}\n"
+            "d: 10:30:00\ne: 2001-12-14t21:59:43.10Z\n")
+    tree = disc.parse_document(text.encode())
+    assert tree["a"] == int(number) and tree["b"] == "1" * 5000 and tree["d"] == 37800
+    assert yaml.safe_load(text)["c"] == tree["c"]
+    with pytest.raises(disc.Refused):
+        disc.parse_document(f"a: {'1' * 65}\n".encode())
+
+
+# ── R2-3: the cost of $ref and of security ──────────────────────────────────
+
+
+def _long_ref_doc(names: int) -> bytes:
+    schemes = {f"s{i}": {"$ref": "#/components/P"} for i in range(names)}
+    doc = {"openapi": "3.0.0", "info": {"title": "T"}, "paths": {"/a": {"get": {}}},
+           "components": {"P": {"$ref": "#/" + "x/" * 1_200_000}, "securitySchemes": schemes},
+           "security": [{f"s{i}": [] for i in range(names)}]}
+    return json.dumps(doc).encode()
+
+
+def _paths_ref_doc(count: int) -> bytes:
+    doc = {"openapi": "3.0.0", "info": {"title": "T"},
+           "paths": {f"/p{i}": {"$ref": "#/components/P"} for i in range(count)},
+           "components": {"P": {"$ref": "#/" + "x/" * 1_200_000}}}
+    return json.dumps(doc).encode()
+
+
+def _requirements_doc(count: int) -> bytes:
+    doc = {"openapi": "3.0.0", "info": {"title": "T"}, "paths": {"/a": {"get": {}}},
+           "security": [{f"s{i}": []} for i in range(count)]}
+    return json.dumps(doc).encode()
+
+
+WORK = {
+    "long_ref_30000_names": (_long_ref_doc(30_000), 422, "sign_in_unsupported"),
+    "paths_ref_2000": (_paths_ref_doc(2_000), 422, "no_operations"),
+    "requirements_60000": (_requirements_doc(60_000), 422, "sign_in_unsupported"),
+}
+
+
+@pytest.mark.parametrize("name", list(WORK))
+async def test_r2_3_the_ref_and_security_work_is_bounded(monkeypatch, name) -> None:
+    """Before the fix: 1,000 names took 9.3 s, 2,000 paths 18.7 s and 60,000
+    requirements 16.2 s. Now each answers in under 2 seconds."""
+    body, status, code = WORK[name]
+    assert len(body) <= disc.DOCUMENT_MAX_BYTES
+    _world(monkeypatch, _answer(body))
+    started = time.perf_counter()
+    r = await _draft()
+    took = time.perf_counter() - started
+    assert r.status_code == status and r.json()["detail"]["code"] == code, r.text
+    assert took < 2.0, took
+
+
+def test_r2_3_a_long_ref_is_bad_ref_and_the_budget_truncates(monkeypatch) -> None:
+    long_ref = "#/" + "a/" * 200
+    deep_ref = "#/" + "/".join(["a"] * (disc.MAX_DEPTH + 1))
+    assert len(deep_ref) <= disc.MAX_REF_CHARS
+    draft = _convert(_doc(paths={
+        "/list": _get("listAll"),
+        "/long": _get("long", params=[{"$ref": long_ref}]),
+        "/deep": _get("deep", params=[{"$ref": deep_ref}]),
+    }))
+    assert {("long", "bad_ref"), ("deep", "bad_ref")} <= {
+        (d["op"], d["reason"]) for d in draft.dropped}
+    monkeypatch.setattr(disc, "MAX_REF_RESOLUTIONS", 20)
+    paths = {f"/i{i}": {"$ref": "#/components/pathItems/item"} for i in range(30)}
+    draft = _convert(_doc(paths=paths, components={"pathItems": {"item": _get("item")}}))
+    assert draft.truncated is True and draft.seen == 20
+
+
+# ── R2-4: the memory of a JSON tree ─────────────────────────────────────────
+
+
+def test_r2_4_the_worst_json_never_builds_its_tree() -> None:
+    """Before the fix, 4 MiB of ``[{},{},...]`` peaked at 196 MB before the
+    422. The node count now runs on the text, before ``json.loads``."""
+    import tracemalloc
+
+    body = ("[" + ",".join(["{}"] * (disc.DOCUMENT_MAX_BYTES // 3)) + "]").encode()
+    assert len(body) <= disc.DOCUMENT_MAX_BYTES
+    tracemalloc.start()
+    try:
+        with pytest.raises(disc.Refused) as caught:
+            disc.parse_document(body)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert caught.value.code == "document_unsafe"
+    assert peak < 100 * 1024 * 1024, peak
+
+
+def _tree_nodes(tree: Any) -> int:
+    if isinstance(tree, dict):
+        return 1 + len(tree) + sum(_tree_nodes(v) for v in tree.values())
+    if isinstance(tree, list):
+        return 1 + sum(_tree_nodes(v) for v in tree)
+    return 1
+
+
+@pytest.mark.parametrize("value", [
+    [], {}, [[]], [{}], {"a": []}, {"a": {}, "b": [1, {"c": None}]}, "x", 1,
+    {"s": 'a,b:[c]{d}"e\\', "t": ['"', "]", "{", "\\\""]}, [[], {}, [[], [{}]]],
+    _doc(), {"k": [{"x": "y,z"}] * 7},
+])
+def test_r2_4_the_count_on_the_text_is_exact(value) -> None:
+    for text in (json.dumps(value), json.dumps(value, indent=2), json.dumps(value, separators=(",", ":"))):
+        assert disc.json_node_count(text) == _tree_nodes(json.loads(text)), text[:80]
+
+
+# ── R2-5: the sign-in of each op ────────────────────────────────────────────
+
+
+SCHEMES = {"b": {"type": "http", "scheme": "bearer"},
+           "k": {"type": "apiKey", "in": "header", "name": "X-API-Key"},
+           "o": {"type": "oauth2"}}
+
+
+def test_r2_5_the_ops_carry_the_sign_in_when_the_document_does_not() -> None:
+    doc = _doc(paths={"/a": _get("a", security=[{"b": []}]), "/c": _get("c", security=[{"b": []}])},
+               components={"securitySchemes": SCHEMES}, security=[])
+    draft = _convert(doc)
+    assert draft.draft["sign_in"] == {"kind": "key_header", "header": "Authorization",
+                                      "scheme": "Bearer"}
+
+
+def test_r2_5_an_op_with_an_unsupported_or_other_scheme_leaves_alone() -> None:
+    doc = _doc(paths={"/a": _get("a", security=[{"b": []}]),
+                      "/o": _get("o", security=[{"o": []}]),
+                      "/k": _get("k", security=[{"k": []}]),
+                      "/open": _get("open", security=[])},
+               components={"securitySchemes": SCHEMES})
+    draft = _convert(doc)
+    assert list(_ops(draft)) == ["a", "open"]
+    assert {("o", "sign_in_unsupported"), ("k", "sign_in_differs")} <= {
+        (d["op"], d["reason"]) for d in draft.dropped}
+    assert draft.draft["sign_in"]["scheme"] == "Bearer"
+
+
+def test_r2_5_the_op_level_requirement_wins_over_the_document() -> None:
+    doc = _doc(paths={"/open": _get("open", security=[]), "/inherit": _get("inherit")},
+               components={"securitySchemes": SCHEMES}, security=[{"o": []}])
+    draft = _convert(doc)
+    assert list(_ops(draft)) == ["open"] and draft.draft["sign_in"] == {"kind": "none"}
+    assert ("inherit", "sign_in_unsupported") in {(d["op"], d["reason"]) for d in draft.dropped}
+
+
+def test_r2_5_a_name_with_no_definition_is_undefined() -> None:
+    refused = _refused(_doc(security=[{"nowhere": []}]))
+    assert (refused.code, refused.extra) == ("sign_in_unsupported", {"kind": "undefined"})
+    assert "undefined" in disc.UNSUPPORTED_KINDS
+
+
+# ── R2-6: the tests that a mutation survived ────────────────────────────────
+
+
+def test_r2_6_a_deep_json_dict_is_refused() -> None:
+    body = ('{"a":' * 65 + "1" + "}" * 65).encode()
+    with pytest.raises(disc.Refused) as caught:
+        disc.parse_document(body)
+    assert caught.value.code == "document_unsafe"
+    tree = disc.parse_document(('{"a":' * 64 + "1" + "}" * 64).encode())
+    assert isinstance(tree, dict)
+
+
+def test_r2_6_an_op_that_fails_validate_org_leaves_with_its_rule() -> None:
+    """``/password`` passes the converter's own path rule, but the plain
+    field rule of ``validate`` refuses a path with a header word."""
+    draft = _convert(_doc(paths={"/list": _get("listAll"), "/password": _get("pw", "Reset.")}))
+    assert ("pw", "rule_secret_in_field") in {(d["op"], d["reason"]) for d in draft.dropped}
+    assert list(_ops(draft)) == ["list_all"]
+
+
+def test_r2_6_the_scan_refuses_200001_yaml_nodes_before_the_loader(monkeypatch) -> None:
+    import yaml
+
+    called: list[int] = []
+    monkeypatch.setattr(yaml, "load", lambda *a, **k: called.append(1))
+    with pytest.raises(disc.Refused) as caught:
+        disc.parse_document(_yaml_nodes(200_001))
+    assert caught.value.code == "document_unsafe" and called == []
+
+
+# ── R2-7: @ in a path, and a host that does not resolve ─────────────────────
+
+
+async def test_r2_7_an_at_sign_in_the_path_is_allowed(monkeypatch) -> None:
+    url = "https://cdn.jsdelivr.net/npm/x@1.2/openapi.yaml"
+    _, fetch = _world(monkeypatch)
+    r = await _draft(url=url)
+    assert r.status_code == 200 and r.json()["draft"]["source_url"] == url, r.text
+    assert fetch.calls[0]["url"] == url
+    plan = aot.plan_connect(json.dumps(f.connect_body(f.org_draft(source_url=url))).encode())
+    assert plan.source_url == url
+    for bad in ("https://x@cdn.jsdelivr.net/npm/openapi.yaml", "https://a@b@cdn.example/x"):
+        assert aot.plain_https_url(bad) is False
+
+
+async def test_r2_7_a_host_that_does_not_resolve_is_unreachable(monkeypatch) -> None:
+    world = f.org_world(monkeypatch)
+    monkeypatch.setattr(connect_routes, "_redis", lambda: TenantRedis(world.redis))
+    seen = f.mock_wire(monkeypatch, lambda req: _wire(_doc()))
+
+    def _nowhere(host: str, port: int) -> list[str]:
+        raise OSError("no such host")
+
+    monkeypatch.setattr(outbound_guard, "_resolve", _nowhere)
+    r = await _draft()
+    assert r.status_code == 502 and r.json()["detail"] == {"code": "document_unreachable"}
+    assert seen == []

@@ -26,7 +26,11 @@ Then ``CSafeLoader`` loads it. The tree has a depth of at most
 operations only, resolves a ``$ref`` only as a local ``#/`` pointer in at most
 :data:`MAX_REF_STEPS` steps, maps each parameter to a preset, and keeps an op
 only when it passes ``template.preset_operation`` and ``validate_org`` alone.
-It NEVER reads a ``description``. ``routes/integrations.py``
+It NEVER reads a ``description``. A test candidate is an op with no path key
+and no required query key, and a draft with none is 422 ``no_test_op``.
+Each cost has a bound before the work: a long number scalar of YAML, the
+nodes of a JSON text, the length of a ``$ref``, the ``$ref`` steps of one
+document and the names of a ``security`` list. ``routes/integrations.py``
 ``_openapi_to_tool_defs`` is not used: it takes each method, copies
 third-party text and has no cap.
 
@@ -42,6 +46,7 @@ from __future__ import annotations
 
 import datetime
 import ipaddress
+import itertools
 import json
 import re
 from collections.abc import Mapping
@@ -96,6 +101,21 @@ MAX_PATH_ITEMS = 2_000
 MAX_OPERATIONS = 5_000
 #: The most steps of one ``$ref`` chain.
 MAX_REF_STEPS = 8
+#: The longest ``$ref``. A longer one, or one with more than
+#: :data:`MAX_DEPTH` parts, is ``bad_ref`` before the converter splits it.
+MAX_REF_CHARS = 256
+#: The most ``$ref`` steps that one document may cost in all. Past it, the
+#: converter stops the walk and the answer says ``truncated``.
+MAX_REF_RESOLUTIONS = 20_000
+#: The most requirements of one ``security`` list that the converter reads,
+#: and the most scheme names that it reads from them.
+MAX_REQUIREMENTS = 50
+MAX_SCHEME_NAMES = 20
+#: A YAML scalar longer than this that resolves as a number or a time (plain,
+#: or with an explicit ``!!int``, ``!!float`` or ``!!timestamp`` tag) is
+#: ``document_unsafe``. The constructor of PyYAML is quadratic for a base-60
+#: number, and a worker thread cannot be cancelled.
+MAX_NUMBER_CHARS = 64
 #: The most entries of ``dropped`` in the answer. ``counts`` holds the total.
 MAX_DROPPED = 50
 #: The largest draft, as ``json.dumps`` writes it with ASCII escapes. The
@@ -113,7 +133,8 @@ DISCOVER_DAILY_COUNTER = "org"
 #: The query keys that take the ``page_size`` preset when they are integers.
 PAGE_SIZE_NAMES: frozenset[str] = frozenset({"limit", "per_page", "page_size", "pageSize", "count"})
 #: The closed list of ``kind`` of a 422 ``sign_in_unsupported``.
-UNSUPPORTED_KINDS: tuple[str, ...] = ("key_query", "basic", "oauth2", "openid", "header")
+UNSUPPORTED_KINDS: tuple[str, ...] = (
+    "key_query", "basic", "oauth2", "openid", "header", "undefined")
 #: The one summary of a document draft. The converter copies no summary of
 #: the document into it.
 DRAFT_SUMMARY = "Read operations from an OpenAPI document."
@@ -128,6 +149,31 @@ _QUERY_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 _WORD = re.compile(r"[a-z_]{1,32}")
 _SERVER_NETLOC = re.compile(r"[A-Za-z0-9.-]{1,253}")
 _SCALARS = (str, int, float, bool, type(None), bytes, datetime.date, datetime.datetime)
+_NUMBER_TAGS = frozenset({"tag:yaml.org,2002:int", "tag:yaml.org,2002:float",
+                          "tag:yaml.org,2002:timestamp"})
+#: Each character that a YAML number or time can hold (YAML 1.1: base 2, 8,
+#: 10, 16 and 60, a float with an exponent, and a timestamp).
+_NUMBER_CHARS = "0123456789+-._:abcdefABCDEFxXoOtTzZ \t"
+#: The longest text that the resolver patterns read. A longer text of
+#: :data:`_NUMBER_CHARS` only is refused with no pattern.
+MAX_RESOLVER_CHARS = 4096
+_JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
+_JSON_SPACE = re.compile(r"[ \t\r\n]+")
+
+
+def _number_resolvers() -> dict[str | None, list[re.Pattern[str]]]:
+    """The implicit resolvers of PyYAML that make a number or a time, by the
+    first character that each one reads (as ``Resolver.resolve`` looks them
+    up)."""
+    found: dict[str | None, list[re.Pattern[str]]] = {}
+    for first, pairs in yaml.resolver.Resolver.yaml_implicit_resolvers.items():
+        for tag, regexp in pairs:
+            if tag in _NUMBER_TAGS:
+                found.setdefault(first, []).append(regexp)
+    return found
+
+
+_NUMBER_RESOLVERS = _number_resolvers()
 
 
 class Refused(Exception):
@@ -152,6 +198,10 @@ class _Drop(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class _Spent(Exception):
+    """The document spent :data:`MAX_REF_RESOLUTIONS`. The walk stops."""
 
 
 # ── Step 1: the address ─────────────────────────────────────────────────────
@@ -192,8 +242,9 @@ async def fetch_document(url: str) -> bytes:
     """The bytes of the document at *url*, through the ONE guard call.
 
     A redirect is 400 ``document_redirects``, and each other refusal of the
-    guard is 400 ``untrusted_document_host``. A timeout or a fault of the
-    transport is 502 ``document_unreachable``. A status that is not 2xx is
+    guard is 400 ``untrusted_document_host``. A timeout, a host name that
+    does not resolve, or a fault of the transport is 502
+    ``document_unreachable``. A status that is not 2xx is
     502 ``document_unreachable`` with the status only. A ``Content-Encoding``
     that is not identity, or HTML, is 415 ``bad_document_type``. A cut answer
     is 413 ``document_too_large``. No refusal holds the path, the query or
@@ -207,7 +258,7 @@ async def fetch_document(url: str) -> bytes:
         reason = str(exc.reason or "")
         if reason.startswith("redirect"):
             raise Refused(400, "document_redirects") from None
-        if reason == "timeout":
+        if reason in ("timeout", "unresolvable"):
             raise Refused(502, "document_unreachable") from None
         raise Refused(400, "untrusted_document_host") from None
     except (httpx.HTTPError, OSError):
@@ -242,6 +293,8 @@ def parse_document(body: bytes) -> Any:
     except UnicodeDecodeError:
         raise Refused(422, "not_openapi") from None
     if text.lstrip()[:1] in ("{", "["):
+        if json_node_count(text) > MAX_NODES:
+            raise Refused(422, "document_unsafe")
         try:
             tree = json.loads(text)
         except RecursionError:
@@ -252,6 +305,47 @@ def parse_document(body: bytes) -> Any:
         tree = _load_yaml(text)
     check_tree(tree)
     return tree
+
+
+def json_node_count(text: str) -> int:
+    """The nodes of a JSON text, counted on the text before ``json.loads``
+    builds a tree, so a document of 200,001 nodes costs no tree in memory.
+
+    Each string becomes ``""`` and the white space goes. Then the count is
+    the commas, the colons (the keys), the opening brackets and the root,
+    less the empty containers. For valid JSON it is the count of
+    :func:`check_tree` exactly. Each step is a regular expression or a
+    ``str.count``, so the cost is linear.
+    """
+    bare = _JSON_SPACE.sub("", _JSON_STRING.sub('""', text))
+    empty = bare.count("[]") + bare.count("{}")
+    return (bare.count(",") + bare.count(":") + bare.count("[") + bare.count("{") + 1
+            - empty)
+
+
+def _number_scalar(event: Any) -> bool:
+    """True for a scalar event that the constructor would build as a number
+    or a time: an explicit tag of :data:`_NUMBER_TAGS`, or a plain scalar
+    that an implicit resolver of a number or a time matches.
+
+    A text with a character outside :data:`_NUMBER_CHARS` is never a number
+    or a time, and ``str.strip`` finds that with no allocation. Past
+    :data:`MAX_RESOLVER_CHARS`, a text of those characters only counts as a
+    number without the regular expression, because the repeat of a resolver
+    pattern keeps a mark for each ``:1`` part (300 MB for 4 MiB).
+    """
+    if event.tag in _NUMBER_TAGS:
+        return True
+    value = event.value
+    # The C parser gives ``""`` for a plain scalar, and the Python one ``None``.
+    if event.style not in (None, "") or not event.implicit[0] or not value:
+        return False
+    resolvers = _NUMBER_RESOLVERS.get(value[0], []) + _NUMBER_RESOLVERS.get(None, [])
+    if not resolvers or value.strip(_NUMBER_CHARS):
+        return False
+    if len(value) > MAX_RESOLVER_CHARS:
+        return True
+    return any(regexp.match(value) for regexp in resolvers)
 
 
 def _load_yaml(text: str) -> Any:
@@ -272,7 +366,11 @@ def scan_yaml(text: str) -> None:
 
     An anchor or an alias is 422 ``document_unsafe``, so no node is shared
     and no walk can expand. The scan also counts the depth and the nodes,
-    so a deep or huge document stops before the loader builds a tree.
+    so a deep or huge document stops before the loader builds a tree. A
+    scalar longer than :data:`MAX_NUMBER_CHARS` that would be built as a
+    number or a time is ``document_unsafe`` too, because the constructor is
+    quadratic for a base-60 number such as ``1:1:1``. Each regular
+    expression of a resolver is linear, so the check is linear.
     """
     loader = yaml.CSafeLoader(text)
     depth = nodes = 0
@@ -290,6 +388,8 @@ def scan_yaml(text: str) -> None:
                 depth -= 1
             elif isinstance(event, yaml.ScalarEvent):
                 nodes += 1
+                if len(event.value) > MAX_NUMBER_CHARS and _number_scalar(event):
+                    raise Refused(422, "document_unsafe")
             if nodes > MAX_NODES:
                 raise Refused(422, "document_unsafe")
     except yaml.YAMLError:
@@ -366,9 +466,12 @@ def draft_from_document(document: Any, *, document_url: str) -> Draft:
     """The draft of a parsed OpenAPI document (§2.14). Pure: no I/O.
 
     The order: the version (422 ``not_openapi``), the host (422
-    ``no_usable_server``), the sign-in (422 ``sign_in_unsupported``), the id
-    (409 ``id_reserved``), then the ops. A draft with no op is 422
-    ``no_operations``, because ``plan_connect`` needs one op.
+    ``no_usable_server``), the id (409 ``id_reserved``), then the ops and the
+    sign-in. With no op left, the answer is 422 ``sign_in_unsupported`` when
+    an op left for its sign-in, else 422 ``no_operations``. With no test
+    candidate (an op with no path key and no required query key), the answer
+    is 422 ``no_test_op``, because the connect needs a test read. Both carry
+    ``dropped``: the op names and the codes, and no text of the document.
     """
     url = check_document_url(document_url)
     if not isinstance(document, dict):
@@ -379,27 +482,34 @@ def draft_from_document(document: Any, *, document_url: str) -> Draft:
         raise Refused(422, "not_openapi")
     document_host = (urlsplit(url).hostname or "").lower()
     host, base = _server(document, version, url)
-    sign_in = _sign_in(document, version)
+    refs = _Refs(document)
+    signs = _SignIns(document, version, refs)
     template_id = _template_id(document, host)
     if template_id in api_templates.TEMPLATES:
         raise Refused(409, "id_reserved")
     label = _label(document, template_id)
-    ops = _Ops(document=document, version=version, base=base, template_id=template_id,
-               label=label, host=host, sign_in=sign_in)
+    ops = _Ops(refs=refs, signs=signs, global_auth=signs.global_auth(), version=version,
+               base=base, template_id=template_id, label=label, host=host)
     draft: dict[str, Any] = {
         "service_id": template_id, "label": label, "summary": DRAFT_SUMMARY, "host": host,
-        "sign_in": sign_in, "source": "openapi", "source_url": url, "operations": [],
+        "sign_in": dict(_LARGEST_SIGN_IN), "source": "openapi", "source_url": url,
+        "operations": [],
     }
     ops.budget = DRAFT_MAX_BYTES - _size(draft)
     ops.run(paths)
     if not ops.kept:
-        raise Refused(422, "no_operations")
+        if ops.unsupported_kind is not None:
+            raise Refused(422, "sign_in_unsupported", kind=ops.unsupported_kind)
+        raise Refused(422, "no_operations", dropped=list(ops.dropped))
+    candidates = tuple(op["name"] for op in ops.kept if op["name"] in ops.candidates)
+    if not candidates:
+        raise Refused(422, "no_test_op", dropped=list(ops.dropped))
+    draft["sign_in"] = dict(ops.sign_in or _NONE)
     draft["operations"] = ops.kept
     return Draft(
         draft=draft, template_id=template_id, host=host, document_host=document_host,
-        test_op_candidates=tuple(op["name"] for op in ops.kept if not op["path_keys"]),
-        dropped=tuple(ops.dropped), truncated=ops.truncated, seen=ops.seen,
-        kept=len(ops.kept), dropped_count=ops.dropped_count,
+        test_op_candidates=candidates, dropped=tuple(ops.dropped), truncated=ops.truncated,
+        seen=ops.seen, kept=len(ops.kept), dropped_count=ops.dropped_count,
     )
 
 
@@ -522,39 +632,92 @@ def _scheme(scheme: object) -> tuple[dict[str, str] | None, str | None]:
     return None, "header"
 
 
-def _sign_in(document: Mapping[str, Any], version: str) -> dict[str, str]:
-    """The sign-in of the draft (§2.14). The schemes are the names of the
-    top-level ``security``, or each defined scheme when it has none. The
-    first scheme that maps wins. An empty requirement allows ``none``."""
-    if version == "3":
-        components = document.get("components")
-        schemes = components.get("securitySchemes") if isinstance(components, dict) else None
-    else:
-        schemes = document.get("securityDefinitions")
-    schemes = schemes if isinstance(schemes, dict) else {}
-    security = document.get("security")
-    optional = False
+_NONE: dict[str, str] = {"kind": "none"}
+#: The largest sign-in of a draft, for the size budget before the walk.
+_LARGEST_SIGN_IN: dict[str, str] = {"kind": "key_header", "header": "Authorization",
+                                    "scheme": "Bearer"}
+
+
+@dataclass(frozen=True)
+class _Unsupported:
+    """A requirement that no draft sign-in can meet. ``kind`` is of
+    :data:`UNSUPPORTED_KINDS`."""
+
+    kind: str
+
+
+def _requirement_names(security: list[Any]) -> tuple[list[str], bool]:
+    """The scheme names of a ``security`` list, in order, and True when an
+    empty requirement makes the sign-in optional. It reads at most
+    :data:`MAX_REQUIREMENTS` requirements and :data:`MAX_SCHEME_NAMES`
+    names, so the cost stays fixed."""
     names: list[str] = []
-    if isinstance(security, list):
-        for requirement in security:
-            if isinstance(requirement, dict):
-                optional = optional or not requirement
-                names += [n for n in requirement if isinstance(n, str) and n not in names]
-    else:
-        names = [n for n in schemes if isinstance(n, str)]
-    unsupported: str | None = None
-    for name in names:
-        try:
-            scheme = _resolve(document, schemes.get(name))
-        except _Drop:
-            scheme = {"type": "unknown"}
-        found, kind = _scheme(scheme)
-        if found is not None:
-            return found
-        unsupported = unsupported or kind
-    if unsupported is None or optional:
-        return {"kind": "none"}
-    raise Refused(422, "sign_in_unsupported", kind=unsupported)
+    seen: set[str] = set()
+    optional = False
+    for requirement in security[:MAX_REQUIREMENTS]:
+        if not isinstance(requirement, dict):
+            continue
+        optional = optional or not requirement
+        for name in itertools.islice(requirement, MAX_SCHEME_NAMES):
+            if isinstance(name, str) and name not in seen and len(names) < MAX_SCHEME_NAMES:
+                seen.add(name)
+                names.append(name)
+    return names, optional
+
+
+class _SignIns:
+    """The security schemes of one document, and the sign-in of a
+    requirement (§2.14 "The sign-in"). Each scheme maps once."""
+
+    def __init__(self, document: Mapping[str, Any], version: str, refs: _Refs) -> None:
+        if version == "3":
+            components = document.get("components")
+            schemes = components.get("securitySchemes") if isinstance(components, dict) else None
+        else:
+            schemes = document.get("securityDefinitions")
+        self.schemes: Mapping[str, Any] = schemes if isinstance(schemes, dict) else {}
+        self.security = document.get("security")
+        self.refs = refs
+        self.cache: dict[str, tuple[dict[str, str] | None, str]] = {}
+
+    def scheme(self, name: str) -> tuple[dict[str, str] | None, str]:
+        """The draft sign-in of the scheme *name*, or ``None`` with its
+        unsupported kind. A name with no definition is ``undefined``."""
+        if name not in self.cache:
+            raw = self.schemes.get(name)
+            try:
+                scheme = self.refs.resolve(raw) if raw is not None else None
+            except _Drop:
+                scheme = {"type": "unknown"}
+            found, kind = _scheme(scheme)
+            self.cache[name] = (found, kind or "undefined")
+        return self.cache[name]
+
+    def effective(self, names: list[str], optional: bool) -> dict[str, str] | _Unsupported:
+        """The first scheme of *names* that maps. With none, ``none`` when no
+        name was given or the sign-in is optional, else :class:`_Unsupported`
+        with the kind of the first name."""
+        unsupported: str | None = None
+        for name in names:
+            found, kind = self.scheme(name)
+            if found is not None:
+                return found
+            unsupported = unsupported or kind
+        if unsupported is None or optional:
+            return _NONE
+        return _Unsupported(unsupported)
+
+    def of(self, security: Any) -> dict[str, str] | _Unsupported:
+        """The sign-in of a ``security`` list of an op or of the document."""
+        return self.effective(*_requirement_names(security))
+
+    def global_auth(self) -> dict[str, str] | _Unsupported:
+        """The sign-in that an op with no ``security`` of its own takes: the
+        top-level ``security``, or each defined scheme when it has none."""
+        if isinstance(self.security, list):
+            return self.of(self.security)
+        names = [n for n in itertools.islice(self.schemes, MAX_SCHEME_NAMES) if isinstance(n, str)]
+        return self.effective(names, False)
 
 
 # ── The id and the label ────────────────────────────────────────────────────
@@ -595,28 +758,44 @@ def _label(document: Mapping[str, Any], template_id: str) -> str:
 # ── The ops ─────────────────────────────────────────────────────────────────
 
 
-def _resolve(document: Any, node: Any) -> Any:
-    """*node* with each ``$ref`` followed, as a local ``#/`` pointer, in at
-    most :data:`MAX_REF_STEPS` steps. An external ref, a loop or a missing
-    target raises :class:`_Drop`. No ref causes a request."""
-    steps = 0
-    while isinstance(node, dict) and "$ref" in node:
-        steps += 1
-        if steps > MAX_REF_STEPS:
-            raise _Drop("ref_loop")
-        ref = node["$ref"]
-        if not isinstance(ref, str) or not ref.startswith("#/"):
-            raise _Drop("external_ref")
-        node = document
-        for raw in ref[2:].split("/"):
-            part = raw.replace("~1", "/").replace("~0", "~")
-            if isinstance(node, dict) and part in node:
-                node = node[part]
-            elif isinstance(node, list) and part.isdigit() and int(part) < len(node):
-                node = node[int(part)]
-            else:
+class _Refs:
+    """The ``$ref`` steps of one document, with one budget for all of them."""
+
+    def __init__(self, document: Any) -> None:
+        self.document = document
+        self.used = 0
+
+    def resolve(self, node: Any) -> Any:
+        """*node* with each ``$ref`` followed, as a local ``#/`` pointer, in
+        at most :data:`MAX_REF_STEPS` steps. An external ref, a loop or a
+        missing target raises :class:`_Drop`. A ref longer than
+        :data:`MAX_REF_CHARS`, or with more than :data:`MAX_DEPTH` parts, is
+        ``bad_ref`` before the split. Each step spends one of
+        :data:`MAX_REF_RESOLUTIONS`, and past it :class:`_Spent` stops the
+        walk. No ref causes a request."""
+        steps = 0
+        while isinstance(node, dict) and "$ref" in node:
+            steps += 1
+            if steps > MAX_REF_STEPS:
+                raise _Drop("ref_loop")
+            self.used += 1
+            if self.used > MAX_REF_RESOLUTIONS:
+                raise _Spent
+            ref = node["$ref"]
+            if not isinstance(ref, str) or not ref.startswith("#/"):
+                raise _Drop("external_ref")
+            if len(ref) > MAX_REF_CHARS or ref.count("/") > MAX_DEPTH:
                 raise _Drop("bad_ref")
-    return node
+            node = self.document
+            for raw in ref[2:].split("/"):
+                part = raw.replace("~1", "/").replace("~0", "~")
+                if isinstance(node, dict) and part in node:
+                    node = node[part]
+                elif isinstance(node, list) and part.isdigit() and int(part) < len(node):
+                    node = node[int(part)]
+                else:
+                    raise _Drop("bad_ref")
+        return node
 
 
 def _snake(value: str) -> str:
@@ -638,10 +817,10 @@ def _op_name(operation_id: object, segments: list[str]) -> str:
     return name if _OP_NAME.fullmatch(name) else "get_op"
 
 
-def _schema_of(document: Any, version: str, param: Mapping[str, Any]) -> Mapping[str, Any]:
+def _schema_of(refs: _Refs, version: str, param: Mapping[str, Any]) -> Mapping[str, Any]:
     if version == "2":
         return param
-    schema = _resolve(document, param.get("schema"))
+    schema = refs.resolve(param.get("schema"))
     return schema if isinstance(schema, dict) else {}
 
 
@@ -680,27 +859,44 @@ class _Candidate:
     title: str | None
     path_keys: dict[str, str]
     query_keys: dict[str, str]
+    #: True when the op has a required query key. The draft does not hold
+    #: it (``OP_KEYS`` is closed), but such an op is no test candidate.
+    needs_query: bool = False
+
+    @property
+    def testable(self) -> bool:
+        """The test read sends no argument, so only an op with no path key
+        and no required query key can be the test op."""
+        return not self.path_keys and not self.needs_query
 
 
 @dataclass
 class _Ops:
-    """The walk of ``paths``: the kept ops, the dropped ops and the counts."""
+    """The walk of ``paths``: the kept ops, the dropped ops, the counts and
+    the one sign-in of the draft."""
 
-    document: Any
+    refs: _Refs
+    signs: _SignIns
+    global_auth: dict[str, str] | _Unsupported
     version: str
     base: str
     template_id: str
     label: str
     host: str
-    sign_in: dict[str, str]
     budget: int = DRAFT_MAX_BYTES
     kept: list[dict[str, Any]] = field(default_factory=list)
+    #: The names of the kept ops that can be the test op.
+    candidates: set[str] = field(default_factory=set)
     dropped: list[dict[str, Any]] = field(default_factory=list)
     dropped_count: int = 0
     seen: int = 0
     truncated: bool = False
     used: int = 0
     replaced: bool = False
+    #: The sign-in of the first kept op that signs in. ``None`` until then.
+    sign_in: dict[str, str] | None = None
+    #: The kind of the first op that left for its sign-in.
+    unsupported_kind: str | None = None
 
     def drop(self, op: str | None, reason: str) -> None:
         self.dropped_count += 1
@@ -709,6 +905,12 @@ class _Ops:
             self.dropped.append({"op": name, "reason": reason})
 
     def run(self, paths: Mapping[str, Any]) -> None:
+        try:
+            self._walk(paths)
+        except _Spent:
+            self.truncated = True
+
+    def _walk(self, paths: Mapping[str, Any]) -> None:
         items = operations = 0
         for raw_path, item in paths.items():
             if items >= MAX_PATH_ITEMS or operations >= MAX_OPERATIONS:
@@ -716,7 +918,7 @@ class _Ops:
                 return
             items += 1
             try:
-                item = _resolve(self.document, item)
+                item = self.refs.resolve(item)
             except _Drop as exc:
                 self.seen += 1
                 self.drop(None, exc.reason)
@@ -730,16 +932,34 @@ class _Ops:
             self.seen += 1
             self.one(raw_path, item, op)
 
+    def _full_and_settled(self) -> bool:
+        """True when no later op can enter the draft: it holds 50 ops, and
+        it holds a test candidate or the 50th op was already replaced."""
+        return len(self.kept) >= MAX_ORG_OPS and (self.replaced or bool(self.candidates))
+
     def one(self, raw_path: object, item: Mapping[str, Any], op: Mapping[str, Any]) -> None:
+        if self._full_and_settled():
+            # No work for an op that cannot enter: no ref is followed.
+            self.drop(_op_name(op.get("operationId"), _segments(raw_path)), "too_many_ops")
+            return
         try:
             found = self.candidate(raw_path, item, op)
         except _Drop as exc:
             self.drop(_op_name(op.get("operationId"), _segments(raw_path)), exc.reason)
             return
         full = len(self.kept) >= MAX_ORG_OPS
-        if full and (self.replaced or found.path_keys
-                     or any(not k["path_keys"] for k in self.kept)):
+        if full and not found.testable:
             self.drop(found.base_name, "too_many_ops")
+            return
+        own = op.get("security")
+        auth = self.signs.of(own) if isinstance(own, list) else self.global_auth
+        if isinstance(auth, _Unsupported):
+            self.unsupported_kind = self.unsupported_kind or auth.kind
+            self.drop(found.base_name, "sign_in_unsupported")
+            return
+        signs_in = auth.get("kind") != "none"
+        if signs_in and self.sign_in is not None and auth != self.sign_in:
+            self.drop(found.base_name, "sign_in_differs")
             return
         out = self.kept[-1] if full else None
         names = {k["name"] for k in self.kept if k is not out}
@@ -747,7 +967,7 @@ class _Ops:
         title = found.title or _title_of(name)
         try:
             operation = preset_operation(name, found.path, title, found.path_keys, found.query_keys)
-            validate_org(self._alone(operation), api_templates.CLIENT_HOSTS)
+            validate_org(self._alone(operation, auth), api_templates.CLIENT_HOSTS)
         except TemplateError as exc:
             self.drop(name, f"rule_{exc.rule}")
             return
@@ -760,19 +980,24 @@ class _Ops:
             return
         if out is not None:
             self.kept.pop()
+            self.candidates.discard(out["name"])
             self.used -= freed
             self.drop(out["name"], "too_many_ops")
             self.replaced = True
         self.kept.append(entry)
+        if found.testable:
+            self.candidates.add(name)
+        if signs_in and self.sign_in is None:
+            self.sign_in = dict(auth)
         self.used += size
 
-    def _alone(self, operation: Any) -> Template:
+    def _alone(self, operation: Any, auth: Mapping[str, str]) -> Template:
         """The op in a template of its own, as the loader builds one."""
         return Template(
             id=self.template_id, label=self.label, summary=DRAFT_SUMMARY,
             hosts=((REGION, f"https://{self.host}"),),
-            sign_in=SignIn(kind=self.sign_in["kind"], header=self.sign_in.get("header", ""),
-                           scheme=self.sign_in.get("scheme", "")),
+            sign_in=SignIn(kind=auth["kind"], header=auth.get("header", ""),
+                           scheme=auth.get("scheme", "")),
             context=(), operations=(operation,), limits=ORG_TEMPLATE_LIMITS, version=1)
 
     def candidate(self, raw_path: object, item: Mapping[str, Any],
@@ -807,7 +1032,7 @@ class _Ops:
         return _Candidate(
             base_name=_op_name(op.get("operationId"), raw_path[1:].split("/")), path=path,
             title=str(summary) if _plain(summary) and len(str(summary)) <= MAX_TEXT else None,
-            path_keys=path_keys, query_keys=dict(query))
+            path_keys=path_keys, query_keys=dict(query), needs_query=bool(required))
 
     def params(self, item: Mapping[str, Any], op: Mapping[str, Any], renamed: dict[str, str],
                ) -> tuple[dict[str, str], list[tuple[str, str]], list[tuple[str, str]]]:
@@ -817,7 +1042,7 @@ class _Ops:
         merged: dict[tuple[str, str], Mapping[str, Any]] = {}
         for source in (item.get("parameters"), op.get("parameters")):
             for raw in source if isinstance(source, list) else []:
-                param = _resolve(self.document, raw)
+                param = self.refs.resolve(raw)
                 if isinstance(param, dict) and isinstance(param.get("name"), str):
                     merged[(param["name"], str(param.get("in")))] = param
         path_keys: dict[str, str] = {}
@@ -828,12 +1053,12 @@ class _Ops:
             if place == "path":
                 if name not in renamed:
                     continue
-                preset = _preset("path", name, _schema_of(self.document, self.version, param))
+                preset = _preset("path", name, _schema_of(self.refs, self.version, param))
                 if preset is None:
                     raise _Drop("no_preset")
                 path_keys[renamed[name]] = preset
             elif place == "query":
-                schema = _schema_of(self.document, self.version, param)
+                schema = _schema_of(self.refs, self.version, param)
                 preset = _preset("query", name, schema) if _QUERY_KEY.fullmatch(name) else None
                 if preset is None:
                     if needed:

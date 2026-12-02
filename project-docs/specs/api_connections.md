@@ -1300,11 +1300,13 @@ S4 makes a draft and saves nothing. It has two halves, and each half is one pull
 
 **The fetch (S4a).** The fetch, the parse and the converter live in a new module, `connections/api_discovery.py`.
 
-1. `document_url` starts with exactly `https://`. It holds no user name, no port, no query and no fragment. It is at most 500 characters and passes `text_ok`. Else the route answers 400 `bad_document_url`, and no lookup runs.
+1. `document_url` starts with exactly `https://`. It holds no user name, no port, no query and no fragment. An `@` in the path, as in `/npm/x@1.2/openapi.yaml`, is allowed. It is at most 500 characters and passes `text_ok`. Else the route answers 400 `bad_document_url`, and no lookup runs.
 2. The gateway sends one GET through `outbound_guard.request_https`, with `max_bytes=DOCUMENT_MAX_BYTES` (4 MiB) and `total_s=DOCUMENT_TOTAL_S` (20 seconds). The request holds `Accept` only. It holds no sign-in header, no cookie and no key.
-3. A refusal of the guard answers 400 `untrusted_document_host`. A 3xx answers 400 `document_redirects`. Another status that is not 2xx answers 502 `document_unreachable` with the status only. A cut answer gets 413 `document_too_large`.
+3. A refusal of the guard answers 400 `untrusted_document_host`. A host name that does not resolve answers 502 `document_unreachable` with no status. A 3xx answers 400 `document_redirects`. Another status that is not 2xx answers 502 `document_unreachable` with the status only. A cut answer gets 413 `document_too_large`.
 4. A `Content-Encoding` other than `identity` answers 415 `bad_document_type`, and so does `text/html`. The guard reads raw bytes, so it decompresses no answer.
 5. JSON goes through `json.loads`. YAML goes first through the C event parser of PyYAML, and an anchor or an alias answers 422 `document_unsafe`. Then `CSafeLoader` loads it. The parse runs in a worker thread.
+   - The scan also refuses a scalar of more than 64 characters that the loader would build as a number or a time, with `document_unsafe`. The constructor of PyYAML is quadratic for a base-60 number such as `1:1:1`, and a worker thread cannot be cancelled.
+   - The JSON text gets its node count before `json.loads` builds a tree. So a document of 200,001 nodes costs no tree in memory.
 6. The parsed tree has a depth of at most 64 and at most 200,000 nodes. Else the route answers 422 `document_unsafe`.
 7. The document is OpenAPI 3.0, OpenAPI 3.1 or Swagger 2.0. Else the route answers 422 `not_openapi`.
 
@@ -1312,12 +1314,15 @@ S4 makes a draft and saves nothing. It has two halves, and each half is one pull
 
 - The converter reads `get` operations only. It stops after 2,000 path items or 5,000 operations, and the answer then says `truncated`.
 - A `$ref` resolves only as a local pointer that starts with `#/`, in at most 8 steps. An external `$ref` or a loop removes the op. No `$ref` causes a request.
+- A `$ref` longer than 256 characters, or with more than 64 parts, is `bad_ref` before the split. One document spends at most 20,000 `$ref` steps. Past that, the walk stops and the answer says `truncated`.
 - The path of an op is the base path of the server plus the path in the document. A placeholder name goes to snake case. A segment that fails the segment rule of `template.py` removes the op. A path that ends in `/` removes the op.
 - Each parameter maps to a preset by the table below. A required parameter that fits no preset removes the op. An optional query parameter that fits no preset leaves the draft, and the op stays. A required header or cookie parameter removes the op. An op keeps at most 10 query keys, the required keys first.
 - The op name is `operationId` in snake case, or `get_` plus the path segments. A second op with the same name takes `_2`, `_3` and so on.
 - The title is `summary` when it passes `text_ok` and the plain-field rule of `validate`. Else the converter makes the title from the op name. The converter never reads a `description`.
 - Each op passes `template.preset_operation` and `validate_org` alone, or it leaves the draft. The answer gives the code of each removal.
-- The draft keeps at most 50 ops, in the order of the document. When none of them has no path key and a later op has none, the first such op takes the place of the 50th.
+- A test candidate is an op with no path key and no required query key, because the test read sends no argument. The draft does not hold the required mark, so `OP_KEYS` stays closed.
+- The draft keeps at most 50 ops, in the order of the document. When none of them is a test candidate and a later op is one, the first such op takes the place of the 50th.
+- A draft with no test candidate answers 422 `no_test_op`, because `plan_connect` could never accept it.
 
 | Parameter | Preset |
 |---|---|
@@ -1337,7 +1342,11 @@ S4 makes a draft and saves nothing. It has two halves, and each half is one pull
 - With no usable entry, the route answers 422 `no_usable_server`.
 - The answer holds `document_host` and `host_differs`. S5 shows the two hosts when they differ.
 
-**The sign-in (S4a).** An `apiKey` in a header of `ORG_KEY_HEADERS` gives `key_header` with no scheme. An http `bearer` scheme gives `Authorization` with `Bearer`. No scheme gives `none`. Each other scheme answers 422 `sign_in_unsupported`, with a `kind` of `key_query`, `basic`, `oauth2`, `openid` or `header`.
+**The sign-in (S4a).** An `apiKey` in a header of `ORG_KEY_HEADERS` gives `key_header` with no scheme. An http `bearer` scheme gives `Authorization` with `Bearer`. No scheme gives `none`. Each other scheme answers 422 `sign_in_unsupported`, with a `kind` of `key_query`, `basic`, `oauth2`, `openid`, `header` or `undefined`. A requirement name with no scheme definition is `undefined`.
+
+- An op with its own `security` uses it. Each other op uses the top-level `security`, or each defined scheme when the document has none. The converter reads at most 50 requirements and 20 scheme names of one list.
+- The first kept op that signs in sets the sign-in of the draft. A later op with another sign-in leaves the draft as `sign_in_differs`.
+- An op whose requirement fits no draft sign-in leaves the draft as `sign_in_unsupported`. When no op stays and one left for this reason, the route answers 422 `sign_in_unsupported` with the `kind` of the first such op.
 
 **The id (S4a).** `service_id` comes from `info.title`. When `template_id_of` gives no id, the id is `api_` plus the first label of the host. A T1 id answers 409 `id_reserved`, so S5 can point to the built-in connector. `replaces_existing` is True when the org holds a template of that id.
 
@@ -1363,7 +1372,9 @@ S4 makes a draft and saves nothing. It has two halves, and each half is one pull
 ```
 
 - `draft` holds the keys of `DRAFT_KEYS` only, and S5 sends it back unchanged. A draft of S4a holds the checked `document_url` as `source_url`.
+- `test_op_candidates` holds at least one name: each op with no path key and no required query key.
 - With each op approved, the first candidate as `test_op` and the host confirmed, `plan_connect` accepts the draft.
+- The refusals: 400 `bad_document_url`, `untrusted_document_host`, `document_redirects`. 413 `document_too_large`. 415 `bad_document_type`. 409 `id_reserved`. 422 `bad_body`, `document_unsafe`, `not_openapi`, `no_usable_server`, `sign_in_unsupported` (with `kind`), and `no_operations` and `no_test_op` (each with `dropped`). 429 `rate_limit` or `discover_daily_cap`, with `Retry-After`. 502 `document_unreachable` (with `status` when the host answered). 503 `limiter_unavailable` or `budget_unavailable`.
 - `dropped` holds at most 50 entries. `op` is a name that fits the op pattern, or null. No field outside the draft holds text of the document or of the model.
 
 **The log.** One line, `api.discover_draft`: the mode, the draft host and the counts. It never holds the path or the query of `document_url`, the document or the answer of the model.
@@ -1372,14 +1383,14 @@ S4 makes a draft and saves nothing. It has two halves, and each half is one pull
 
 **Built (S4a, 2026-12-02).** The code adds these rules where the text above is silent:
 
-- A timeout of the fetch, or a fault of the transport, answers 502 `document_unreachable` with no status.
+- A timeout of the fetch, a host name that does not resolve, or a fault of the transport answers 502 `document_unreachable` with no status.
 - A body other than `{document_url}` answers 422 `bad_body`. S4b adds `name`.
 - A draft with no op answers 422 `no_operations`, because `plan_connect` needs one op.
 - A path longer than `MAX_TEXT` (200 characters) removes its op, because `plan_connect` holds each text to that length.
 - The draft is at most 48 KiB (`DRAFT_MAX_BYTES`), so the connect body fits 64 KiB. An op past that size leaves the draft as `too_large`.
 - A server host with a private last label (`PRIVATE_SUFFIXES`) is not usable.
 
-The sign-in reads the scheme names of the top-level `security`. With no `security`, it reads each defined scheme. The first scheme that maps wins, and an empty requirement allows `none`. The codes of `dropped` are `bad_path`, `no_preset`, `header_param`, `too_many_query_keys`, `external_ref`, `ref_loop`, `bad_ref`, `too_many_ops`, `too_large`, and `rule_` plus a rule of `validate_org`.
+The first scheme of a requirement list that maps wins, and an empty requirement allows `none`. The codes of `dropped` are `bad_path`, `no_preset`, `header_param`, `too_many_query_keys`, `external_ref`, `ref_loop`, `bad_ref`, `sign_in_unsupported`, `sign_in_differs`, `too_many_ops`, `too_large`, and `rule_` plus a rule of `validate_org`.
 
 **IN-D15.** The Console already meters the discovery call. Task 2449 A6 sent it through `acb_llm.client.complete` to the Console Router, which bills the org and answers 402 at the hard cap (D19.3). S4b adds the names, the 402 answer and the limits. The usage row is a row of the Console, so S4 needs no migration.
 
@@ -1420,14 +1431,14 @@ The sign-in reads the scheme names of the top-level `security`. With no `securit
 | OT31 | Each of these values of `document_url` answers 400 `bad_document_url`, and no DNS lookup runs: http, a user name, port 8443, a query, a fragment, a control character, 501 characters | S4a | `test_api_discovery_draft.py` |
 | OT32 | The route makes exactly one call of `outbound_guard.request_https`, with `max_bytes=DOCUMENT_MAX_BYTES` (4 MiB) and `total_s=DOCUMENT_TOTAL_S` (20). The headers hold `Accept` only, with no sign-in header, no cookie and no key | S4a | `test_api_discovery_draft.py` |
 | OT33 | A 3xx gives 400 `document_redirects`. A refusal of the guard gives 400 `untrusted_document_host`. A cut answer gives 413 `document_too_large`. A status that is not 2xx gives 502 `document_unreachable` with the status only. A `Content-Encoding` that is not identity, or `text/html`, gives 415 `bad_document_type`. No case gives a draft | S4a | `test_api_discovery_draft.py` |
-| OT34 | A YAML anchor or alias (a billion-laughs document), a depth of 65, more than 200,000 nodes, and JSON nested past the recursion limit each answer 422 `document_unsafe` in under 2 seconds | S4a | `test_api_discovery_draft.py` |
+| OT34 | A YAML anchor or alias (a billion-laughs document), a depth of 65 (a list or a map), more than 200,000 nodes, and JSON nested past the recursion limit each answer 422 `document_unsafe` in under 2 seconds. The YAML scan refuses 200,001 nodes before the loader runs | S4a | `test_api_discovery_draft.py` |
 | OT35 | A document that is not OpenAPI 3.0, OpenAPI 3.1 or Swagger 2.0 answers 422 `not_openapi` | S4a | `test_api_discovery_draft.py` |
-| OT36 | A `$ref` resolves only as a local `#/` pointer, in at most 8 steps. An external `$ref` removes its op, and so does a loop. The whole route makes one network call | S4a | `test_api_discovery_draft.py` |
+| OT36 | A `$ref` resolves only as a local `#/` pointer, in at most 8 steps. An external `$ref` removes its op, and so does a loop, and so does a ref of more than 256 characters or 64 parts. The whole route makes one network call | S4a | `test_api_discovery_draft.py` |
 | OT37 | The hostile document (instructions in descriptions, a server of `https://169.254.169.254` and of `http://localhost`, the paths `/a%2Fb` and `/x/../y`, 10,000 paths) gives no draft text from a description and no private host. The bad paths are in `dropped`, `truncated` is true, the answer is under 64 KiB, and the run takes under 5 seconds | S4a | `test_api_discovery_draft.py` |
 | OT38 | Each row of the preset table maps as the table says. A required parameter that fits no preset removes its op. An optional query parameter that fits no preset leaves the draft, and the op stays. A required header or cookie parameter removes its op. An op keeps at most 10 query keys, the required keys first | S4a | `test_api_discovery_draft.py` |
-| OT39 | Each op that the draft keeps passes `preset_operation` and `validate_org` alone. The op name and its `_2` suffix, the snake case of a placeholder, the trailing `/` and the rule of the 50th op hold | S4a | `test_api_discovery_draft.py` |
+| OT39 | Each op that the draft keeps passes `preset_operation` and `validate_org` alone, and an op that fails `validate_org` leaves with its `rule_` code. The op name and its `_2` suffix, the snake case of a placeholder, the trailing `/` and the rule of the 50th op hold | S4a | `test_api_discovery_draft.py` |
 | OT40 | The host rule: a relative server or no `servers` entry gives the document host. An entry with http, a port, a template variable, an IP, a user name or an `xn--` label is skipped. With no usable entry, the route answers 422 `no_usable_server`. `host_differs` is true when the hosts differ | S4a | `test_api_discovery_draft.py` |
-| OT41 | The sign-in rule: `key_header` for an `apiKey` in a header of `ORG_KEY_HEADERS`, `Authorization` with `Bearer` for http `bearer`, and `none` for no scheme. Each other scheme answers 422 `sign_in_unsupported` with a `kind` of the closed list | S4a | `test_api_discovery_draft.py` |
+| OT41 | The sign-in rule: `key_header` for an `apiKey` in a header of `ORG_KEY_HEADERS`, `Authorization` with `Bearer` for http `bearer`, and `none` for no scheme. Each other scheme answers 422 `sign_in_unsupported` with a `kind` of the closed list. A name with no definition is `undefined` | S4a | `test_api_discovery_draft.py` |
 | OT42 | A T1 id answers 409 `id_reserved`. `replaces_existing` is true for a template that this org holds, and false when only org B holds the id (R8, no skip) | S4a | `test_api_discovery_draft.py`, `test_api_discovery_r8.py` (R8) |
 | OT43 | One call of `mcp_tools._spend` in `api-discover`, and one call of `api_egress.spend_day` with the counter `org` and `DISCOVER_DAILY_CAP` (30), run before the fetch. Over a limit, the route answers 429 with `Retry-After`. A cache that does not answer gives 503. Nothing goes out in either case | S4a | `test_api_discovery_draft.py` |
 | OT44 | No answer or log line holds the path or query of the document address, any document text, or the body, outside `draft`. A sentinel case proves it | S4a | `test_api_discovery_draft.py` |
@@ -1438,6 +1449,10 @@ The sign-in reads the scheme names of the top-level `security`. With no `securit
 | OT49 | The prompt holds the name that the admin typed, in the frame of `acb_skills.untrusted`, and no document text or web result. In this mode, neither `httpx` nor `request_https` is called | S4b | `test_api_discovery_ai.py` (new) |
 | OT50 | Each key outside the closed answer shape is dropped. Each op goes through the checks of OT39. The draft has `source` `ai` and no `source_url`. `guessed` is true. `suggested_document_url` passes rule 1 of the fetch and is never fetched | S4b | `test_api_discovery_ai.py` (new) |
 | OT51 | `discover_api`: with the flag off, its answer does not change. With the flag on, each result also has `host` and `openapi_url`. It answers 402 `no_credits` for a 402 of the Router, and it names its app and its feature on the meter | S4b | `test_integrations_discover_routed.py`, `test_api_discovery_ai.py` (new) |
+| OT52 | A test candidate has no path key and no required query key. A draft with no candidate (path keys only, a dropped required list argument, a required search key) answers 422 `no_test_op` with `dropped`. A fuzz of 400 documents gives no 200 draft that `plan_connect` refuses | S4a | `test_api_discovery_draft.py` |
+| OT53 | The work is bounded, each case under 2 seconds through the route: a base-60 YAML number of 160k, 1M and 4 MiB parts, a tagged number, a long time, 30,000 scheme names behind one long ref, 2,000 path items behind it, and 60,000 requirements. 4 MiB of `[{},{},...]` peaks under 100 MB, and the count on the text equals the tree count | S4a | `test_api_discovery_draft.py` |
+| OT54 | The sign-in of an op: its own `security` wins over the top-level one. An op with an unsupported scheme leaves as `sign_in_unsupported`, and an op with another scheme leaves as `sign_in_differs` | S4a | `test_api_discovery_draft.py` |
+| OT55 | An `@` in the path of `document_url` or `source_url` is allowed, and an `@` in the authority is refused. A host name that does not resolve answers 502 `document_unreachable` | S4a | `test_api_discovery_draft.py`, `test_api_org_templates.py` |
 
 #### Verify
 
@@ -1634,7 +1649,7 @@ The R8 files must show no skip.
 | API-8a S3a: `none` sends no sign-in header and `key_header` sends the sealed key, with no refresh. The sealed host equals the plain host. `test_read` gives a bool and never the body (§2.14, OT5, OT8, OT26, OT28) | `tests/unit/test_api_call_egress.py` (extended) |
 | API-8a S3b: the table, its cascade and its tenant bucket. The flag `API_DISCOVERY_ORGS`. The new module sends through the one egress seam (§2.14) | `test_tenant_coverage.py`, `test_tenancy_boundary.py`, `test_org_purge_tenant.py`, `test_flag_registry.py`, `test_flag_reload.py`, `test_flag_doc_sorted.py`, `test_api_call_egress.py::test_the_route_and_org_read_share_one_egress_seam` |
 | API-8a S3b: `closed_list`, the member view and the chat list read the org rows only through the loader (§2.14) | `test_integration_access_rules.py`, `test_integration_access_r8.py` (R8), `test_auth_me_integrations.py`, `test_auth_me_integrations_r8.py` (R8), `test_api_chat_tools.py` |
-| API-8a S4a: the draft route gives GET ops only, and only `connections/api_discovery.py` and `crm_sources/salesforce/` pass a cap (§2.14, OT15, OT16, OT30 to OT46) | `tests/unit/test_api_discovery_draft.py`, `tests/unit/test_api_discovery_r8.py`, `tests/unit/test_outbound_guard_cap.py` |
+| API-8a S4a: the draft route gives GET ops only, and only `connections/api_discovery.py` and `crm_sources/salesforce/` pass a cap (§2.14, OT15, OT16, OT30 to OT46, OT52 to OT55) | `tests/unit/test_api_discovery_draft.py`, `tests/unit/test_api_discovery_r8.py`, `tests/unit/test_outbound_guard_cap.py` |
 | Each `gap` row of G6 becomes a path or a written reason | `tests/unit/test_connector_chat_reach.py`, `test_integration_kinds_chat_reach.py` |
 
 ## 6. Seams that other specs own
