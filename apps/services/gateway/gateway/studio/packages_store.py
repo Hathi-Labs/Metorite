@@ -2322,7 +2322,7 @@ async def list_pending_versions(db: Any, *, can_publish: bool,
 # (``create_package``) is not visible to any other session, so it needs no
 # lock.
 #
-# G17b (migration 598 at build): each revision holds the FULL draft, the
+# G17b (migration 600 at merge, 598 at build): each revision holds the FULL draft, the
 # manifest and the draft files (``files``, ``files_sha256``). A revision
 # holds a draft when the pair (``manifest_hash``, ``files_sha256``) is the
 # same. ``save_draft_files`` writes a revision too. A NULL in ``files`` is a

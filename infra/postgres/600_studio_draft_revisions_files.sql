@@ -1,5 +1,5 @@
 -- ============================================================================
--- 598_studio_draft_revisions_files.sql — a draft revision holds the files too
+-- 600_studio_draft_revisions_files.sql — a draft revision holds the files too
 -- (WS-STU G17b, Metorite task 4866).
 --
 -- What: two columns and one CHECK on `studio_draft_revisions`. `files` holds
@@ -43,7 +43,7 @@
 -- runner tries the whole file again, and the file is idempotent: ADD COLUMN
 -- IF NOT EXISTS, and a DO block on pg_constraint for the CHECK.
 --
--- The number is taken at build time (R1): 598 for task 4866 on 2026-12-02.
+-- The number is taken at build time (R1): 598 for task 4866 on 2026-12-02, and 600 at merge because main took 599.
 -- Main's highest is 596, and 597 is on an open branch. Check it again at
 -- merge. Pinned by tests/unit/test_studio_draft_revisions_files_r8.py, which
 -- finds this file by CONTENT, never by number (R1).

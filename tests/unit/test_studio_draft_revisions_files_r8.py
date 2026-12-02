@@ -4,7 +4,7 @@ Spec: ``project-docs/specs/ai_studio_rows/G17b.md`` (task 4866). Code:
 ``gateway/studio/packages_store.py`` (``save_draft_files``,
 ``revert_to_revision``, ``rollback``, ``publish_version``) and the file
 route of ``gateway/routes/studio/packages.py``. Migration: the file that adds
-``studio_draft_revisions.files`` (598 at build), found by CONTENT, never by
+``studio_draft_revisions.files`` (600 at merge, 598 at build), found by CONTENT, never by
 number (R1). The hermetic half is ``tests/unit/test_studio_draft_revisions.py``.
 
 The world, the people, the code right and the route helpers come from
