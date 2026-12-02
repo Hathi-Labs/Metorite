@@ -1247,7 +1247,9 @@ CHILD_TOOLS: dict[str, frozenset[str]] = {
         "notifications"}),
     "projects-authority": frozenset({"agent_questions", "find_similar_tasks", "list_project_updates",
                                      "project_authorities",  # SF-2: find_similar_tasks
-                                     "triage_verdict"}),  # SF-5b: the verdict read
+                                     "triage_verdict",  # SF-5b: the verdict read
+                                     # AGA-11: the agents at work and the runs of one
+                                     "agents_list", "agent_recent_runs"}),
     "projects-cycles": frozenset({"cycle_detail", "list_cycles"}),  # WS-39 SP-5a
     # WS-AP AP-10a: both tools write, so a child holds none of them.
     "projects-waiting": frozenset(),

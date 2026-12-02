@@ -269,6 +269,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # opens an egress path for the chat of the org, so only the operator
     # writes it.
     "API_CHAT_ORGS",
+    # api_connections.md API-8a S3b: the orgs whose admins may connect an API
+    # template of their own. It opens an egress path to a host that an admin
+    # gives, so only the operator writes it.
+    "API_DISCOVERY_ORGS",
     # crm_connectors.md MIR-1b: the orgs whose admins may run the Salesforce
     # mirror. It reads a third party's records into Metorite and spends the
     # org's Salesforce API calls, so only the operator writes it.
@@ -550,6 +554,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-MDC CC-11: the visual capture of e2e/visual/cc11.visual.ts. Only a
     # local capture run sets it. It adds the long card lots to the feed.
     "CC11_LOTS",
+    # STU-L4a (task 4784): the capture rig of e2e/studio-kit-frame.spec.ts.
+    # Only a local capture run sets it. It names the folder for the captures.
+    "KIT_FRAME_SHOTS",
     # Server: uvicorn reads these from the env of acb-gateway.service.
     "FORWARDED_ALLOW_IPS", "WEB_CONCURRENCY",
     # CIV-14f: the answer watcher of the home box (scripts/home_server). The

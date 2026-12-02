@@ -39,12 +39,13 @@ from pathlib import Path
 from typing import Any
 
 from acb_common import get_settings
+from acb_common.brand import branded
 
 _INSTRUCTIONS_FILE = Path(__file__).parent / "instructions.md"
-INSTRUCTIONS = _INSTRUCTIONS_FILE.read_text(encoding="utf-8") if _INSTRUCTIONS_FILE.exists() else (
-    "You are a Metorite sub-agent. Do the one job you are given, only read, and "
+INSTRUCTIONS = branded(_INSTRUCTIONS_FILE.read_text(encoding="utf-8")) if _INSTRUCTIONS_FILE.exists() else (
+    branded("You are a Metorite sub-agent. Do the one job you are given, only read, and "
     'end with one JSON object {"items": [{"value": ..., "kind": "quoted" | '
-    '"inferred", "source": ...}]}.'
+    '"inferred", "source": ...}]}.')
 )
 
 #: The name the registry, the run allowlist and the usage ledger know.

@@ -378,7 +378,8 @@ def _source(user: Any) -> str:
     via = ACTOR_VIA.get("")
     if getattr(user, "agent", None) is not None or via.startswith("mcp:"):
         return "api"
-    if via.startswith("chat:"):
+    # H-444 gap 5: a dispatched run is the assistant at work, as a chat is.
+    if via.startswith(("chat:", "dispatch:")):
         return "chat"
     # No caller sends a WhatsApp stamp yet. RM-9 adds that arm, and the
     # CHECK of migration 307 already holds `whatsapp` for it.
