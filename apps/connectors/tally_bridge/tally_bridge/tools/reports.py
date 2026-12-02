@@ -263,9 +263,7 @@ def _vouchers(
             first, last = day_range(from_date, to_date, VOUCHER_DAYS)
             name = pick_company(settings, company)
             root, snap = await tally_or_copy(
-                lambda: reader.post(
-                    envelope.report("Day Book", company=name, from_date=first, to_date=last)
-                ),
+                lambda: reader.post(envelope.vouchers_in_range(first, last, company=name)),
                 copy,
                 name,
                 settings.copy_max_age_days,
@@ -415,7 +413,12 @@ def _stock(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
 def _listed(root: Any, snap: Any, first: date, last: date) -> list[Any]:
     """The vouchers of [first, last], from TallyPrime or from the local copy."""
     if root is not None:
-        return records.vouchers(root)
+        # The period of the request bounds the answer. A voucher outside it
+        # never reaches the member, whatever a Tally sends.
+        return sorted(
+            (v for v in records.vouchers(root) if v.on is None or first <= v.on <= last),
+            key=lambda v: (v.on or first, v.number),
+        )
     return sorted(
         (v for v in snap.vouchers.values() if v.on and first <= v.on <= last),
         key=lambda v: (v.on, v.number),
