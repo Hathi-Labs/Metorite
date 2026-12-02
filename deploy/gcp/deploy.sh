@@ -113,6 +113,16 @@ as_acb env APP_DIR="$APP" bash "$GCP_DIR/db_init.sh"
 # heap is the one of scripts/vps_apply.sh (NEXT_BUILD_HEAP_MB). BRAND goes to
 # the build, because next.config inlines it as NEXT_PUBLIC_BRAND. The stamp
 # holds the brand too, so a change of brand builds again.
+# The heap of the build: 60% of the box's memory, at least 3072 MB (the old
+# fixed value) and at most 8192 MB. The fixed 3072 MB ran out on main at
+# 2026-12-02 11:44 UTC on aroh-prod-1 (16 GB): "JavaScript heap out of
+# memory", SIGABRT, no deploy (task 4927). The two builds run one at a time.
+mem_mb="$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)"
+[[ "$mem_mb" =~ ^[0-9]+$ ]] || fail "could not read MemTotal from /proc/meminfo"
+heap_mb=$(( mem_mb * 6 / 10 ))
+[ "$heap_mb" -ge 3072 ] || heap_mb=3072
+[ "$heap_mb" -le 8192 ] || heap_mb=8192
+note "the Next.js builds get a heap of $heap_mb MB (MemTotal $mem_mb MB)"
 build_next() {  # DIR NAME
   local dir="$1" name="$2" stamp="$1/.aroh-build-sha"
   if [ -f "$dir/.next/BUILD_ID" ] && [ "$(cat "$stamp" 2>/dev/null || true)" = "$sha $BRAND" ]; then
@@ -120,7 +130,7 @@ build_next() {  # DIR NAME
     return 0
   fi
   as_acb bash -c "cd '$dir' && PATH=/usr/local/bin:\$PATH npm ci --no-audit --no-fund --loglevel=error"
-  as_acb bash -c "cd '$dir' && PATH=/usr/local/bin:\$PATH BRAND='$BRAND' NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=3072 timeout -k 60 1800 npm run build"
+  as_acb bash -c "cd '$dir' && PATH=/usr/local/bin:\$PATH BRAND='$BRAND' NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=$heap_mb timeout -k 60 1800 npm run build"
   [ -f "$dir/.next/BUILD_ID" ] || fail "$name: no .next/BUILD_ID after the build"
   as_acb sh -c "printf '%s\n' '$sha $BRAND' > '$stamp'"
   note "$name: built (BRAND=$BRAND)"
