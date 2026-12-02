@@ -26,8 +26,11 @@ sealed Salesforce org id beside the host (MR5). The dev seed of MR18 is
 owner run of MR18 on dev_up, with the captures, is open.
 
 MIR-2a is BUILT (task 4710): the admin section of the mirror in the
-Salesforce connection sheet, dark behind the same flag. The include list and
-the neutral `Shape` are MIR-2b (task 4880).
+Salesforce connection sheet, dark behind the same flag.
+
+MIR-2b is BUILT for the backend (task 4880, §7.7), dark. A fourth route, PUT
+`include`, stores the objects to include, and a run reads only those objects.
+The screen for the list is MIR-2c (task 4908). The neutral `Shape` moves to MIR-3.
 
 MIR-1c (rung 2) is BUILT (task 4707), dark: the schedule
 (`crm_sync/salesforce_scheduler.py`), the delete feed and the id walk (§7.5).
@@ -371,7 +374,7 @@ The review of MIR-1b found three more paths, and MIR-1b changes them too:
 | The field step of the switch, `cutover.own_cutover_fields` | Makes each field that is not `metorite` a Metorite field | It keeps the source of each Salesforce field |
 | The module reads of §4.7 | Read a module by its name only | They leave out each Salesforce row and field |
 
-## 5. Shape fitting (MIR-2b builds step 1, steps 2 to 5 are PLANNED in MIR-3)
+## 5. Shape fitting (PLANNED in MIR-3, steps 1 to 5)
 
 1. **Shape.** Discovery produces one neutral `Shape`. It holds the objects, the
    fields, the relations, the pipelines, the users, the edition and the limits.
@@ -404,7 +407,8 @@ email, and no member is ever made from a source user.
 | **MIR-12a** | 4708 | HIGH | 1 | AGENT-SAFE | The store-side safety pass, with no reader: the copy names its source, a wider deny list, a fence over every reader | MS1 to MS6 |
 | **MIR-4** | 4709 | HIGH | 1 | AGENT-SAFE. Each flag flip is OWNER-GATE | The chat reads the mirror: find an object, read its records, count them. It holds the reader checks of MIR-12. After MIR-12a | MR1 to MR19 |
 | **MIR-2a** | 4710 | STANDARD | 1 | AGENT-SAFE | The admin screen of the mirror: status, Sync and Delete, in the connection sheet of Salesforce. UI only, no backend change | §7.6 |
-| **MIR-2b** | 4880 | HIGH | 1 | Audit | The "objects to include" setting and the neutral `Shape`: the include list in the `salesforce:include` cursor key, a PUT route, and `Shape` in `crm_sources/base.py`. MIR-1c is merged, and both edit `salesforce_mirror.py` | The screen offers the list, and a run reads only the included objects |
+| **MIR-2b** | 4880 | HIGH | 1 | AGENT-SAFE. The flip of `SALESFORCE_MIRROR_ORGS` is OWNER-GATE | The "objects to include" setting: the include list in the `salesforce:include` cursor key and a PUT route. The `Shape` moves to MIR-3. Dark | SD1 to SD9 |
+| **MIR-2c** | 4908 | STANDARD | 1 | AGENT-SAFE | The include list in the mirror section of the connection sheet | The sheet lists `discovered` with checkboxes, Save sends the PUT, and 422 and 409 each show a message |
 | **MIR-3** | 4711 | HIGH | 2 | Audit | The Salesforce mapping plan on the CRX-2 engine | A dry run and an approved plan, with Undo |
 
 **Rung 1 order.** MIR-1a, then MIR-1b. Then MIR-12a and MIR-2 in parallel.
@@ -611,6 +615,27 @@ connection sheet of the `api:salesforce` row in `/integrations`.
 MIR-2a uses a mocked read, or a seeded mirror state on dev_up, because dev_up has no
 Salesforce double. The flip of `SALESFORCE_MIRROR_ORGS` stays an owner act, and the owner
 preview gates it.
+
+### 7.7 Done when, MIR-2b
+
+The audit of 2026-12-02 narrowed MIR-2b to the backend. Nothing in this slice
+calls a `Shape`, so the `Shape` moves to MIR-3. The screen is MIR-2c. The list is
+a key in `crm_sync_cursors`, so the slice adds no migration.
+
+| # | Done when | Fence |
+|---|---|---|
+| SD1 | `PUT /integrations/api/salesforce/mirror/include` takes `{"objects": [names]}` on the router of §4.8. With either flag off, it answers 404. It needs `integrations:manage`. The org comes from the session only. It writes an audit line | `tests/unit/test_salesforce_mirror_r8.py` |
+| SD2 | Each name must match `objects.NAME`. The route takes at most 500 names, removes duplicates and sorts them. An empty list clears the key. A bad name or too many names answers 422. A name that the last run did not discover answers 422 `unknown_object`. With no discovered list, the route answers 409 `run_first`. The route makes no Salesforce call | The same file |
+| SD3 | A run stores the sorted discovered names in `salesforce:run` as `discovered`. The state read gives `include`, `discovered`, and `included` for each object | The same file |
+| SD4 | With a list, a run reads, walks and reads the delete feed of the included discovered objects only. A missing or empty list reads every object. An included name that the run did not discover is skipped with `not_discovered` | The same file |
+| SD5 | An object out of the list keeps its rows, its fields and its cursor. Its delete feed and its id walk do not run. When an admin puts it back, its walk keys are cleared, so two new complete walks must miss a row before the row goes | The same file |
+| SD6 | Delete and the CRM start over remove the list. A setup change keeps it | The same file |
+| SD7 | Org B cannot change or read the list of org A | The same file |
+| SD8 | The scheduler does not change. A tick obeys the list | The same file |
+| SD9 | An org in the query, a header or the body of a request reaches no list of another org | The same file |
+
+R8: SD1 to SD9 run against a real database, with no skip. OWNER-GATE: no value in
+`SALESFORCE_MIRROR_ORGS` on any box, and no live Salesforce call.
 
 ## 8. Owner acts and open points
 

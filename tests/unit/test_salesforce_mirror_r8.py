@@ -49,6 +49,20 @@ MIR-1c (§7.5, SC1 to SC9) adds the schedule, the delete feed and the id walk:
 
 Each MIR-1c test names in its docstring the mutation that turns it red.
 
+MIR-2b (the include list, SD1 to SD8) adds:
+
+| Row | Tests |
+|---|---|
+| SD1 | ``test_either_flag_off_is_404_on_each_route``, ``test_a_member_with_no_manage_is_refused`` (the PUT is in ``_ROUTES``), ``test_the_include_route_writes_the_list_and_the_state_shows_it`` |
+| SD2 | ``test_each_bad_include_is_refused_and_writes_nothing``, ``test_with_no_discovered_list_the_include_route_answers_409`` |
+| SD3 | ``test_the_include_route_writes_the_list_and_the_state_shows_it`` |
+| SD4, SD8 | ``test_a_tick_reads_only_the_included_objects_and_keeps_the_others`` |
+| SD5 | ``test_a_tick_reads_only_the_included_objects_and_keeps_the_others``, ``test_an_object_put_back_needs_two_new_walks_before_a_row_goes`` |
+| SD6 | ``test_the_delete_and_the_start_over_remove_the_list_and_a_setup_change_keeps_it`` |
+| SD7 | ``test_org_b_cannot_change_or_see_the_list_of_org_a``, ``test_a_spoofed_org_in_the_request_reaches_no_list_of_another_org`` |
+
+Each MIR-2b test names in its docstring the mutation that turns it red.
+
 Each security row fails without its code. The mutation that breaks it:
 
 - SB3: drop ``organization_id`` from ``_COUNTS_SQL`` and run with the RLS off,
@@ -259,7 +273,8 @@ def _app() -> Any:
     return _APP
 
 
-async def _call(p: Any, user: Any, method: str, path: str, body: Any = None) -> httpx.Response:
+async def _call(p: Any, user: Any, method: str, path: str, body: Any = None,
+                headers: dict[str, str] | None = None) -> httpx.Response:
     """One request through the real routers, as *user*, then each run that it
     started, inside the same engine scope. The tenant comes from the user."""
     from acb_auth import get_current_user
@@ -277,7 +292,7 @@ async def _call(p: Any, user: Any, method: str, path: str, body: Any = None) -> 
         async with tenant_engine_scope(_dsn(p)):
             async with REAL_CLIENT(transport=httpx.ASGITransport(app=app),
                                    base_url="http://gateway.test") as client:
-                res = await client.request(method, path, json=body)
+                res = await client.request(method, path, json=body, headers=headers)
             tasks = [t for t in salesforce_mirror._runs.values() if t is not None]
             if tasks:
                 await asyncio.gather(*tasks)
@@ -1250,6 +1265,7 @@ _ROUTES = (
     ("POST", "/integrations/api/salesforce/mirror/sync"),
     ("GET", "/integrations/api/salesforce/mirror"),
     ("DELETE", "/integrations/api/salesforce/mirror"),
+    ("PUT", "/integrations/api/salesforce/mirror/include"),
 )
 
 
@@ -2432,3 +2448,306 @@ async def test_a_source_host_change_stops_the_run_before_a_delete(
     keys = ("del_since", "del_after") if where == "feed" else ("walk_prev", "walk_done_at")
     assert {k: after.get(k) for k in keys} == {k: before.get(k) for k in keys}
     assert after["source_host"] == ORIGIN
+
+
+# ── MIR-2b: the include list (SD1 to SD8) ───────────────────────────────────
+
+INCLUDE = "/integrations/api/salesforce/mirror/include"
+STATE = "/integrations/api/salesforce/mirror"
+#: The object names that the double gives to the discovery. ``LoginHistory``
+#: is denied, so it is a skip and not a discovered name.
+DISCOVERED = ["Account", "Contact", "Hidden__c", "User"]
+
+
+def _contact_id(i: int) -> str:
+    return f"003A{i:014d}"
+
+
+def _field_counts(p: Any, org: str) -> dict[str, int]:
+    return {r.entity: int(r.n) for r in _q(
+        p, "SELECT entity, count(*) AS n FROM crm_field_defs WHERE organization_id = "
+           "CAST(:o AS uuid) AND source = 'salesforce' GROUP BY entity", o=org)}
+
+
+async def test_the_include_route_writes_the_list_and_the_state_shows_it(sf, app_engine) -> None:
+    """SD1, SD2 and SD3: the route writes the sorted names with no duplicate,
+    writes one audit line, and makes no Salesforce call. The state shows
+    ``include``, ``discovered`` and ``included`` on each object. An empty
+    list removes the key.
+
+    Red when ``_read_objects`` keeps no ``discovered`` list (the PUT then
+    answers 409), when ``clean_include`` keeps a duplicate or the order of
+    the body, when the route drops its ``_audit``, or when ``state`` drops
+    ``include``, ``discovered`` or ``included``."""
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    assert _cursor(sf, sf.org_a, "salesforce:run")["discovered"] == DISCOVERED
+    body = (await _call(sf, _admin(sf.org_a), "GET", STATE)).json()
+    assert body["include"] == [] and body["discovered"] == DISCOVERED
+    assert all(o["included"] for o in body["objects"])
+
+    sf.sf.requests.clear()
+    sf.sf.lookups.clear()
+    sf.audits.clear()
+    res = await _call(sf, _admin(sf.org_a), "PUT", INCLUDE,
+                      {"objects": ["User", "Account", "Account"]})
+    assert res.status_code == 200, res.text
+    assert res.json() == {"include": ["Account", "User"], "restored": []}
+    assert sf.sf.requests == [] and sf.sf.lookups == []
+    assert _cursor(sf, sf.org_a, "salesforce:include") == {"objects": ["Account", "User"]}
+    assert [a.action for a in sf.audits] == ["integration.salesforce_mirror.include"]
+    assert sf.audits[0].payload["objects"] == 2
+    body = (await _call(sf, _admin(sf.org_a), "GET", STATE)).json()
+    assert body["include"] == ["Account", "User"]
+    assert {o["name"]: o["included"] for o in body["objects"]} == {
+        "Account": True, "Contact": False, "Hidden__c": False, "User": True}
+
+    cleared = await _call(sf, _admin(sf.org_a), "PUT", INCLUDE, {"objects": []})
+    assert cleared.status_code == 200 and cleared.json()["include"] == []
+    assert _cursor(sf, sf.org_a, "salesforce:include") is None
+    body = (await _call(sf, _admin(sf.org_a), "GET", STATE)).json()
+    assert body["include"] == [] and all(o["included"] for o in body["objects"])
+    assert sf.sf.requests == []
+
+
+_BAD_INCLUDES: list[tuple[Any, int, str]] = [
+    ({"objects": ["Account;DROP"]}, 422, "bad_name"),
+    ({"objects": ["1Account"]}, 422, "bad_name"),
+    ({"objects": ["A" * 81]}, 422, "bad_name"),
+    ({"objects": [5]}, 422, "bad_name"),
+    ({"objects": "Account"}, 422, "bad_name"),
+    ({"objects": [f"Obj{i}" for i in range(501)]}, 422, "too_many"),
+    ({"objects": ["Account"], "org": "x"}, 422, "bad_body"),
+    (["Account"], 422, "bad_body"),
+    ({"objects": ["Opportunity"]}, 422, "unknown_object"),
+]
+
+
+@pytest.mark.parametrize(("body", "status", "code"), _BAD_INCLUDES)
+async def test_each_bad_include_is_refused_and_writes_nothing(
+        sf, app_engine, body, status, code) -> None:
+    """SD2: a name off ``objects.NAME``, more than 500 names, a bad body or a
+    name that the last discovery did not return is refused. Nothing is
+    written and no audit line goes.
+
+    Red when ``clean_include`` drops its ``fullmatch`` or its cap, when
+    ``set_include`` drops the ``unknown_object`` check, or when the route
+    reads a key other than ``objects``."""
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    sf.audits.clear()
+    sf.sf.requests.clear()
+    res = await _call(sf, _admin(sf.org_a), "PUT", INCLUDE, body)
+    assert res.status_code == status, res.text
+    assert res.json()["detail"] == code
+    assert _cursor(sf, sf.org_a, "salesforce:include") is None
+    assert sf.audits == [] and sf.sf.requests == []
+
+
+async def test_with_no_discovered_list_the_include_route_answers_409(sf, app_engine) -> None:
+    """SD2: before the first discovery no name can be checked, so a list
+    answers 409 ``run_first``. An empty list still clears.
+
+    Red when ``set_include`` drops the ``RunFirst`` check (the list is then
+    written unchecked)."""
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    res = await _call(sf, _admin(sf.org_a), "PUT", INCLUDE, {"objects": ["Account"]})
+    assert res.status_code == 409 and res.json()["detail"] == "run_first"
+    assert _cursor(sf, sf.org_a, "salesforce:include") is None
+    cleared = await _call(sf, _admin(sf.org_a), "PUT", INCLUDE, {"objects": []})
+    assert cleared.status_code == 200, cleared.text
+    assert sf.sf.requests == []
+
+
+async def test_a_tick_reads_only_the_included_objects_and_keeps_the_others(
+        sf, app_engine, monkeypatch) -> None:
+    """SD4, SD5 and SD8: a scheduled run reads only the included objects
+    that discovery returned. An object left out keeps its rows, its fields
+    and its cursor, and its delete feed and its id walk do not run. An
+    included name that discovery did not return is skipped with
+    ``not_discovered``.
+
+    Red when ``execute`` does not read ``salesforce:include`` (User is then
+    described, its delete feed removes the soft-deleted row, and its cursor
+    moves), or when ``_read_objects`` drops the ``not_discovered`` skip."""
+    from gateway.crm_sync import salesforce_mirror
+
+    _assert_non_priv(app_engine)
+    monkeypatch.setattr(salesforce_mirror, "WALK_EVERY", timedelta(0))
+    _flag(monkeypatch, sf.org_a)
+    await _connect(sf, sf.org_a)
+    assert len(await _tick(sf)) == 1
+    res = await _call(sf, _admin(sf.org_a), "PUT", INCLUDE, {"objects": ["Account", "Contact"]})
+    assert res.status_code == 200, res.text
+    # Contact leaves the Salesforce org, and a User row goes to the bin.
+    del sf.sf.objects["Contact"]
+    sf.sf.delete(USER_OUT)
+    sf.sf.objects["Account"].rows[0]["Name"] = "Account 0 renamed"
+    sf.sf.objects["Account"].rows[0]["SystemModstamp"] = T5
+    user_before = _cursor(sf, sf.org_a, "salesforce:obj:User")
+    contact_before = _cursor(sf, sf.org_a, "salesforce:obj:Contact")
+    fields_before = _field_counts(sf, sf.org_a)
+    sf.sf.requests.clear()
+    _age_run(sf, sf.org_a)
+    assert len(await _tick(sf)) == 1
+
+    paths = sf.sf.paths()
+    assert not [p for p in paths if "/sobjects/User/" in p or "/sobjects/Hidden__c/" in p]
+    queries = sf.sf.queries()
+    assert not [q for q in queries if "FROM User" in q and (
+        "IsDeleted = true" in q or "COUNT()" in q or q.startswith("SELECT Id FROM"))]
+    assert not [q for q in queries if "FROM Contact" in q]
+    assert _rows(sf, sf.org_a)[_account_id(0)].name == "Account 0 renamed"
+    assert _sf_counts(sf, sf.org_a) == {"SF_Account": 3, "SF_Contact": 2, "SF_User": 2}
+    assert _field_counts(sf, sf.org_a) == fields_before
+    assert _cursor(sf, sf.org_a, "salesforce:obj:User") == user_before
+    assert _cursor(sf, sf.org_a, "salesforce:obj:Contact") == contact_before
+    last = _cursor(sf, sf.org_a, "salesforce:run")
+    assert last["status"] == "ok" and last["skipped"]["Contact"] == "not_discovered"
+    assert last["discovered"] == ["Account", "Hidden__c", "User"]
+
+
+async def test_an_object_put_back_needs_two_new_walks_before_a_row_goes(
+        sf, app_engine, monkeypatch) -> None:
+    """SD5: when an admin puts an object back, its walk keys go, so a row
+    that a walk before the time out missed stays after the first new walk,
+    and goes after the second.
+
+    Red when ``set_include`` does not clear ``walk_prev`` of a restored
+    object (the first walk after the put back then deletes the row), or
+    when an object out of the list still runs its id walk."""
+    from gateway.crm_sync import salesforce_mirror
+
+    _assert_non_priv(app_engine)
+    monkeypatch.setattr(salesforce_mirror, "WALK_EVERY", timedelta(0))
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    gone = _contact_id(1)
+    sf.sf.purge(gone)
+    assert await _run(sf, sf.org_a) == "ok"
+    assert gone in _rows(sf, sf.org_a, "SF_Contact"), "one walk missed it"
+
+    res = await _call(sf, _admin(sf.org_a), "PUT", INCLUDE, {"objects": ["Account"]})
+    assert res.status_code == 200 and res.json()["restored"] == []
+    out = _cursor(sf, sf.org_a, "salesforce:obj:Contact")
+    assert out["walk_prev"]
+    assert await _run(sf, sf.org_a) == "ok"
+    assert gone in _rows(sf, sf.org_a, "SF_Contact"), "a left-out object ran its walk"
+    assert _cursor(sf, sf.org_a, "salesforce:obj:Contact") == out
+
+    res = await _call(sf, _admin(sf.org_a), "PUT", INCLUDE, {"objects": ["Account", "Contact"]})
+    assert res.status_code == 200 and res.json()["restored"] == ["Contact"]
+    back = _cursor(sf, sf.org_a, "salesforce:obj:Contact")
+    assert not set(salesforce_mirror.WALK_KEYS) & set(back)
+    assert {k: back.get(k) for k in ("since", "after", "done", "source_host")} == {
+        k: out.get(k) for k in ("since", "after", "done", "source_host")}
+    assert await _run(sf, sf.org_a) == "ok"
+    assert gone in _rows(sf, sf.org_a, "SF_Contact"), "one new walk missed it"
+    assert await _run(sf, sf.org_a) == "ok"
+    assert set(_rows(sf, sf.org_a, "SF_Contact")) == {_contact_id(0)}
+
+
+async def test_the_delete_and_the_start_over_remove_the_list_and_a_setup_change_keeps_it(
+        sf, app_engine) -> None:
+    """SD6: the delete of the copy and the CRM start over each remove
+    ``salesforce:include``. A setup change keeps it.
+
+    Red when ``_DELETE_CURSORS_SQL`` or ``RESET_KEEP_ROWS`` keeps the key,
+    or when ``_reset_setup`` deletes a ``salesforce:`` key."""
+    _assert_non_priv(app_engine)
+    admin = _admin(sf.org_a)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    assert (await _call(sf, admin, "PUT", INCLUDE, {"objects": ["Account"]})).status_code == 200
+    deleted = await _call(sf, admin, "DELETE", STATE)
+    assert deleted.status_code == 200, deleted.text
+    assert _cursor(sf, sf.org_a, "salesforce:include") is None
+
+    _seed_zoho(sf, sf.org_a, mode="native", records=False)
+    assert await _run(sf, sf.org_a) == "ok"
+    assert (await _call(sf, admin, "PUT", INCLUDE, {"objects": ["Account"]})).status_code == 200
+    changed = await _call(sf, admin, "PATCH", "/crm/settings", {"mode": None})
+    assert changed.status_code == 200, changed.text
+    assert _cursor(sf, sf.org_a, "salesforce:include") == {"objects": ["Account"]}
+
+    reset = await _call(sf, admin, "POST", "/crm/reset", {"confirm": "DELETE", "then": "none"})
+    assert reset.status_code == 200, reset.text
+    assert _cursor(sf, sf.org_a, "salesforce:include") is None
+
+
+async def test_org_b_cannot_change_or_see_the_list_of_org_a(sf, app_engine) -> None:
+    """SD7: the list is a row of the org of the session, under FORCE ROW
+    LEVEL SECURITY. A PUT of org B leaves the list of org A, and the state
+    of org B never shows it.
+
+    Red when ``set_include`` takes the org from the request, or when a
+    statement of the include list drops ``organization_id`` and runs with
+    the RLS off."""
+    from acb_common.db import tenant_session
+
+    _assert_non_priv(app_engine)
+    await _connect(sf, sf.org_a)
+    assert await _run(sf, sf.org_a) == "ok"
+    a, b = _admin(sf.org_a), _admin(sf.org_b)
+    assert (await _call(sf, a, "PUT", INCLUDE, {"objects": ["Account"]})).status_code == 200
+    # Org B has no discovery of its own, so a list answers 409.
+    refused = await _call(sf, b, "PUT", INCLUDE, {"objects": ["Account"]})
+    assert refused.status_code == 409 and refused.json()["detail"] == "run_first"
+    assert (await _call(sf, b, "PUT", INCLUDE, {"objects": []})).status_code == 200
+    assert _cursor(sf, sf.org_a, "salesforce:include") == {"objects": ["Account"]}
+    seen = (await _call(sf, b, "GET", STATE)).json()
+    assert seen["include"] == [] and seen["discovered"] is None and seen["objects"] == []
+
+    await _connect(sf, sf.org_b)
+    assert await _run(sf, sf.org_b) == "ok"
+    assert (await _call(sf, b, "PUT", INCLUDE, {"objects": ["Contact"]})).status_code == 200
+    assert _cursor(sf, sf.org_a, "salesforce:include") == {"objects": ["Account"]}
+    assert (await _call(sf, a, "GET", STATE)).json()["include"] == ["Account"]
+    assert (await _call(sf, b, "GET", STATE)).json()["include"] == ["Contact"]
+    async with tenant_engine_scope(_dsn(sf)), tenant_session(sf.org_b) as db:
+        rows = (await db.execute(text(
+            "SELECT cursor_state FROM crm_sync_cursors WHERE module = 'salesforce:include'"
+        ))).fetchall()
+    assert [r.cursor_state for r in rows] == [{"objects": ["Contact"]}]
+
+
+async def test_a_spoofed_org_in_the_request_reaches_no_list_of_another_org(
+        sf, app_engine) -> None:
+    """SD7 and R5: the include route and the state take the org from the
+    session only. Org B sends the org of org A in the query, in a header and
+    in the body. The list of org A does not change, and org B never sees it.
+
+    Red when the route takes the org from the request, for example
+    ``org = request.query_params.get("org") or _organization(user)``, or
+    from a header, or reads a body key other than ``objects``."""
+    _assert_non_priv(app_engine)
+    for org in (sf.org_a, sf.org_b):
+        await _connect(sf, org)
+        assert await _run(sf, org) == "ok"
+    a, b = _admin(sf.org_a), _admin(sf.org_b)
+    assert (await _call(sf, a, "PUT", INCLUDE, {"objects": ["Account"]})).status_code == 200
+
+    res = await _call(sf, b, "PUT", f"{INCLUDE}?org={sf.org_a}", {"objects": ["Contact"]})
+    assert res.status_code == 200, res.text
+    assert _cursor(sf, sf.org_a, "salesforce:include") == {"objects": ["Account"]}
+    assert _cursor(sf, sf.org_b, "salesforce:include") == {"objects": ["Contact"]}
+
+    res = await _call(sf, b, "PUT", INCLUDE, {"objects": ["User"]},
+                      headers={"X-Organization-Id": sf.org_a})
+    assert res.status_code == 200, res.text
+    assert _cursor(sf, sf.org_a, "salesforce:include") == {"objects": ["Account"]}
+    assert _cursor(sf, sf.org_b, "salesforce:include") == {"objects": ["User"]}
+
+    # The body parser refuses any key but ``objects``.
+    res = await _call(sf, b, "PUT", INCLUDE,
+                      {"objects": ["Contact"], "organization_id": sf.org_a})
+    assert res.status_code == 422 and res.json()["detail"] == "bad_body"
+    assert _cursor(sf, sf.org_a, "salesforce:include") == {"objects": ["Account"]}
+    assert _cursor(sf, sf.org_b, "salesforce:include") == {"objects": ["User"]}
+
+    seen = await _call(sf, b, "GET", f"{STATE}?org={sf.org_a}",
+                       headers={"X-Organization-Id": sf.org_a})
+    assert seen.status_code == 200 and seen.json()["include"] == ["User"]
