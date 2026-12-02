@@ -86,6 +86,8 @@ __all__ = [
     "PACK_RUN_KEY",
     "PACK_SLUG_ATTR",
     "PACK_SWITCH_EVENT",
+    "PACK_TOKENS",
+    "PACK_TOKEN_BUDGET",
     "RETIRED_OFF",
     "RETIRED_OWNERS",
     "RETIRED_RULES_SWAPS",
@@ -122,9 +124,11 @@ __all__ = [
     "owner_tools",
     "pack",
     "pack_cap",
+    "pack_cost",
     "pack_of_tool",
     "pack_only_refusal",
     "pack_switch_label",
+    "pack_tokens",
     "pack_tool_runs",
     "pack_write_refusal",
     "packs_batch_on",
@@ -134,14 +138,18 @@ __all__ = [
     "retired_off_line",
     "retired_off_slugs",
     "retired_refusal",
+    "room_ok",
     "room_rule_on",
     "rules_for",
+    "seamless_any",
     "seamless_on",
     "specialists_retired_on",
     "surface_scope",
     "surfaces",
     "swap_retired_text",
     "tool_cap",
+    "warm_pack_costs",
+    "warm_pack_costs_when_on",
     "with_resume_pack",
 ]
 
@@ -2724,20 +2732,24 @@ def seamless_on(org: object) -> bool:
     *org*, an org that the list does not name and a fault in the settings
     read each give False. The caller passes the bound tenant of the run,
     never a value from request input (R5). Any value other than empty on a
-    box is OWNER-ONLY (``work_plan.md`` §6 D4). Fence:
+    box is OWNER-ONLY (``work_plan.md`` §6 D4). STL-7: it calls
+    ``acb_common.seamless_tools_flag.seamless_tools_on``, THE one parse of the
+    list, which ``skill_projects.writes.card_note`` calls too. Fence:
     ``tests/unit/test_seamless_tools.py``.
     """
-    org_id = str(org or "").strip().lower()
-    if not org_id:
-        return False
-    try:
-        from acb_common import get_settings
+    from acb_common.seamless_tools_flag import seamless_tools_on
 
-        orgs = _entries(getattr(get_settings(), "seamless_tools_orgs", ""))
-    except Exception:  # never widen the tools after a fault
-        _log.warning("tool_packs.seamless_flag_read_failed")
-        return False
-    return ALL in orgs or org_id in orgs
+    return seamless_tools_on(org)
+
+
+def seamless_any() -> bool:
+    """True when ``SEAMLESS_TOOLS_ORGS`` names any org (STL-2b). The gateway
+    thread reads it on each round to measure the pack costs
+    (:func:`warm_pack_costs_when_on`). It grants no org anything: each turn
+    still asks :func:`seamless_on` for its own bound tenant."""
+    from acb_common.seamless_tools_flag import seamless_tools_any
+
+    return seamless_tools_any()
 
 
 # ── RSA-2: retire the specialist assistants (one_assistant_context.md §10.7) ─
@@ -3091,6 +3103,132 @@ def tool_cap(seamless: bool) -> int:
     return SEAMLESS_REQUEST_TOOLS if seamless else MAX_REQUEST_TOOLS
 
 
+#: STL-2 (D244 item 8, ``one_assistant_context.md`` §11.5.2). The cost of each
+#: pack in tokens: the schemas of the tools that its owner builds, priced by
+#: ``orchestrator._maf_mcp.schema_tokens``, plus the tokens of its rules block.
+#: STL-2b (task 4906, owner answer eb8f620d): no stored table. Each row is
+#: measured at run time by ``orchestrator._tool_injection.measure_pack`` the
+#: first time :func:`pack_cost` needs it, and kept for the process. So a change
+#: to a tool or a rules text can never make the table stale. A test may set a
+#: row. Fence: ``tests/unit/test_pack_tokens.py::test_cost_is_measured_live``.
+PACK_TOKENS: dict[str, int] = {}
+#: STL-2. With :func:`seamless_on`, the packs that a request holds and the
+#: tools that ``find_tools`` added, each with its rules, cost at most this
+#: many tokens. The base tools and the MCP tools do not count (§11.4).
+PACK_TOKEN_BUDGET = 32_000
+#: STL-2b. The cost of each tool of a pack that has no measure: its owner does
+#: not load, a measure fails, or the process has no orchestrator. It sits above
+#: the highest real cost of one tool of any pack (about 850 for ``mail-tasks``
+#: on 2026-12-02), so a pack with no measure is never counted below its real
+#: cost and never squeezes past the budget.
+NO_ROW_TOOL_TOKENS = 1_000
+
+
+def _measure_pack(slug: str) -> int | None:
+    """The live cost of pack *slug* (STL-2b), or None when this process has
+    no orchestrator or the owner does not load. A lazy import, as
+    ``ask_tools`` does: ``acb_skills`` never imports the orchestrator at
+    module load."""
+    try:
+        from orchestrator._tool_injection import measure_pack
+    except ImportError:
+        return None
+    try:
+        cost = measure_pack(slug)
+    except Exception as exc:  # a failed measure falls back, and never fails the turn
+        _log.warning("tool_packs.pack_measure_failed", pack=slug[:40], error=type(exc).__name__)
+        return None
+    return int(cost) if cost else None
+
+
+def pack_cost(slug: str) -> int:
+    """The tokens of one pack (STL-2b): its row of :data:`PACK_TOKENS`, else
+    its live measure, kept as the row for the process. A slug that is no pack
+    costs 0. A pack with no measure costs :data:`NO_ROW_TOOL_TOKENS` for each
+    tool, and keeps no row, so a later call measures again."""
+    if slug in PACK_TOKENS:
+        return PACK_TOKENS[slug]
+    if slug not in PACKS:
+        return 0
+    cost = _measure_pack(slug)
+    if cost is not None and cost > 0:
+        PACK_TOKENS[slug] = cost
+        return cost
+    return NO_ROW_TOOL_TOKENS * _tool_count(slug)
+
+
+def pack_tokens(slugs: Iterable[str]) -> int:
+    """The tokens of the packs *slugs* (:func:`pack_cost`), each slug once.
+    A slug that is no pack (a skill pack of AI Studio) costs 0."""
+    return sum(pack_cost(slug) for slug in dict.fromkeys(str(s) for s in slugs))
+
+
+def warm_pack_costs() -> int:
+    """Measure each pack once (:func:`pack_cost`), so the first seamless turn
+    of the process reads kept rows and builds no owner on the event loop
+    (STL-2b). Blocking: the gateway calls it on a daemon thread at start when
+    :func:`seamless_any` holds. It never raises. Returns the packs measured."""
+    done = 0
+    for slug in list(PACKS):
+        try:
+            if is_pack(slug) and pack_cost(slug) > 0:
+                done += 1
+        except Exception as exc:  # a warm-up fault never stops the gateway
+            _log.warning("tool_packs.pack_cost_warm_failed", pack=slug[:40],
+                         error=type(exc).__name__)
+    return done
+
+
+#: STL-2b. How often the gateway thread asks :func:`seamless_any`, in seconds.
+PACK_COSTS_POLL_S = 60.0
+
+
+def warm_pack_costs_when_on(
+    *, poll_s: float = PACK_COSTS_POLL_S, sleep: Any = None, rounds: int | None = None,
+) -> int:
+    """The body of the gateway thread ``pack-costs-warm`` (STL-2b). It reads
+    :func:`seamless_any` on each round, as a spawned loop does, so a SIGHUP
+    flip is followed within *poll_s*. When an org is named, it measures each
+    pack once (:func:`warm_pack_costs`) and returns the count. With the flag
+    empty it only sleeps. *sleep* and *rounds* are for tests. It never
+    raises."""
+    import time
+
+    pause = sleep or time.sleep
+    done = 0
+    while rounds is None or done < rounds:
+        try:
+            if seamless_any():
+                return warm_pack_costs()
+        except Exception as exc:  # the thread outlives a fault
+            _log.warning("tool_packs.pack_cost_poll_failed", error=type(exc).__name__)
+        done += 1
+        pause(poll_s)
+    return 0
+
+
+def room_ok(
+    slugs: Iterable[str], found_tokens: int = 0, adding: int = 0, *,
+    seamless: bool, tools: int,
+) -> bool:
+    """THE one room rule of a request with seamless tools on (STL-2, §11.5.2).
+
+    True when both tests pass. The tokens of the packs *slugs*
+    (:func:`pack_tokens`), the *found_tokens* of the tools that
+    ``find_tools`` added with their rules, and the *adding* tokens are at
+    most :data:`PACK_TOKEN_BUDGET`. The *tools* of the whole request, the
+    base too, are at most :data:`SEAMLESS_REQUEST_TOOLS`. The base tools and
+    the MCP tools never count in the budget.
+
+    With *seamless* off it gives the count rule of :func:`pack_cap` and
+    :func:`tool_cap`. No site calls it then: each keeps its own expression."""
+    packs = list(slugs)
+    if not seamless:
+        return len(packs) <= pack_cap(False) and tools <= tool_cap(False)
+    return (pack_tokens(packs) + int(found_tokens) + int(adding) <= PACK_TOKEN_BUDGET
+            and tools <= tool_cap(True))
+
+
 def room_rule_on(org: object) -> bool:
     """True when the room rule of RX-1 acts for *org*: ``HELD_CARD_WRITES_ORGS``
     names it, or seamless tools are on (STL-1, §11.5.4). The room only: the
@@ -3352,6 +3490,11 @@ class PackRun:
     #: hand-off is refused. ``_tool_injection._pack_call`` refuses any call of
     #: a tool that is not read-only (:func:`batch_write_refusal`).
     read_only: bool = False
+    #: STL-2 (§11.5.2). For each pack, the tokens of the tools that
+    #: ``find_tools`` added to this run from it, with the rules block of the
+    #: answer. Only :meth:`FindTools._find` adds to it, and only with
+    #: :func:`seamless_on`. :meth:`found_beside` gives the sum.
+    found_cost: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
     #: RSA-2. The owners of :data:`RETIRED_OWNERS` that this run retires. Their
     #: specialist tool, persona text and registry entry left the run, and each
     #: hand-off to them answers :data:`LOAD_RETIRED_PLAIN`. They are in
@@ -3416,6 +3559,19 @@ class PackRun:
             retired_off=tuple(str(slug) for slug in retired_off) if gone_owners else (),
         )
 
+    @property
+    def found_tokens(self) -> int:
+        """STL-2: the tokens of the found tools of this run, with their rules,
+        less those of a pack that the run holds (:meth:`found_beside`)."""
+        return self.found_beside(self.holds())
+
+    def found_beside(self, packs: Iterable[str]) -> int:
+        """STL-2: the tokens of the found tools of each pack not in *packs*.
+        :data:`PACK_TOKENS` of a held pack already counts its found tools, so
+        they never count twice. :func:`room_ok` counts the rest."""
+        out = frozenset(packs)
+        return sum(n for slug, n in self.found_cost.items() if slug not in out)
+
     def holds(self) -> tuple[str, ...]:
         """Each pack that the run holds now: the packs of layer (a), then the
         packs that ``load_skill_tools`` added, in load order (OA-7e). A pack
@@ -3458,6 +3614,8 @@ class PackRun:
         to its owner opens if the loader was the only path, because no load of
         that pack is on offer again in this turn."""
         self.left.add(slug)
+        # STL-2: the found tools of the pack leave with it (``_make_room``).
+        self.found_cost.pop(slug, None)
         found = pack(slug)
         if found is not None and found.owner in self.via_loader:
             self.via_failed.add(found.owner)
@@ -3913,8 +4071,12 @@ def _step_aside(
             trial.remove(victim)
             gone.append(victim)
         reached = _reached(trial, owner) or _reached(trial, owner, with_spare=True)
-        if (gone and reached and len(trial) <= pack_cap(seamless)
-                and total(trial) <= tool_cap(seamless)):
+        # STL-2: with seamless tools on, the room is :func:`room_ok`.
+        if seamless:
+            fits = room_ok(trial, seamless=True, tools=total(trial))
+        else:
+            fits = len(trial) <= pack_cap(seamless) and total(trial) <= tool_cap(seamless)
+        if gone and reached and fits:
             current = trial
             out.extend(gone)
     return out
@@ -3982,6 +4144,18 @@ def _g1_victim(
     if news:
         return _new_pack_victim(news, layers, turn.words)
     return _follower_first(min(olds, key=key), olds, key).slug
+
+
+def _past_room(
+    order: Sequence[str], total: Callable[[Sequence[str]], int], seamless: bool,
+    packs_max: int, tools_max: int,
+) -> bool:
+    """True when the packs *order* do not fit the request: the test of the cap
+    loop of :func:`choose`. STL-2: with seamless tools on, it is
+    :func:`room_ok`. Else the counts of today."""
+    if seamless:
+        return not room_ok(order, seamless=True, tools=total(order))
+    return len(order) > packs_max or total(order) > tools_max
 
 
 def choose(
@@ -4118,7 +4292,7 @@ def choose(
             skipped.append(core)
 
     def _over() -> bool:
-        return len(order) > packs_max or _total(order) > tools_max
+        return _past_room(order, _total, seamless, packs_max, tools_max)
 
     _sticky_key = _leave_order(turn, room_rule)
     while order and _over():
@@ -4291,6 +4465,13 @@ def _skills_of(
                    and not _reached([*held, *missing], [*places, slug], owner, need_too)
                    for owner in SPECIALIST_STAYS_UNTIL_REACHED - retired)
 
+    def _skill_room(held: Sequence[str], missing: Sequence[str], fit: Sequence[Any]) -> bool:
+        # STL-2: with seamless tools on, the room is :func:`room_ok`.
+        if seamless:
+            return room_ok([*held, *missing], seamless=True, tools=total([*held, *missing]))
+        return (len(held) + len(missing) + len(fit) + 1 <= pack_cap(seamless)
+                and total([*held, *missing]) <= tool_cap(seamless))
+
     seen: set[str] = set()
     valid: list[Any] = []
     for found in sorted(turn.skills, key=lambda s: str(getattr(s, "slug", ""))):
@@ -4318,8 +4499,7 @@ def _skills_of(
                 skipped.append(slug)
         elif any(p not in allow for p in missing):
             refused.append((found, "pack_off", missing))
-        elif (len(held) + len(missing) + len(fit) + 1 <= pack_cap(seamless)
-              and total([*held, *missing]) <= tool_cap(seamless)
+        elif (_skill_room(held, missing, fit)
               and not _loses_reach(held, missing, fit, slug)):
             held.extend(missing)
             brought.extend(missing)
@@ -5118,6 +5298,16 @@ LOAD_PAST_CAP_SEAMLESS = (
     "spawn_subagents with a job that names the pack \"{slug}\". If "
     "spawn_subagents is not in your tools, hand the task to {owner}."
 )
+#: STL-2 (§11.5.2). The refusal of a load past :data:`PACK_TOKEN_BUDGET` with
+#: seamless tools on, under the guard of tools. A note to the model only: it
+#: gives the next act and never names a later message.
+LOAD_PAST_BUDGET = (
+    "Not loaded. The {label} tools do not fit in this request: the packs and "
+    "found tools of a request take at most {budget} tokens. Give that work to "
+    "a sub-agent: call spawn_subagents with a job that names the pack "
+    "\"{slug}\". If spawn_subagents is not in your tools, hand the task to "
+    "{owner}."
+)
 #: A pack of an owner that reads stranger text never joins a run that holds
 #: a tool of a registry MCP server (``_inject_mcp_servers``, OA-7b).
 LOAD_BESIDE_MCP = (
@@ -5128,6 +5318,25 @@ LOAD_BESIDE_MCP = (
 LOAD_UNAVAILABLE = (
     "Not loaded. The {label} tools are not available now. Answer with the "
     "tools that you hold."
+)
+#: STL-7 (§11.5.5): the end of each later text with seamless tools on. It
+#: gives step 5 of the order of the reach (§11.5.6): one plain sentence in
+#: the words of the work. It never names a tool, an owner or a later message.
+PLAIN_END = (
+    "If no tool does that work, do the rest, and say in one plain sentence "
+    "which part is not done. Name the work only."
+)
+#: STL-7: :data:`LOAD_BESIDE_MCP` with seamless tools on. A real limit (L4),
+#: with no hand-off to an owner.
+LOAD_BESIDE_MCP_PLAIN = (
+    "Not loaded. The {label} tools read mail from outside senders, and this "
+    "run holds tools of a connected server, so they cannot join it. " + PLAIN_END
+)
+#: STL-7: :data:`LOAD_UNAVAILABLE` with seamless tools on. The next step is
+#: search (step 3 of §11.5.6), then the plain sentence.
+LOAD_UNAVAILABLE_PLAIN = (
+    "Not loaded. The {label} tools are not available now. If find_tools is in "
+    "your tools, call it with the words of the work. " + PLAIN_END
 )
 LOAD_REFUSED = "Not loaded. load_skill_tools acts only in the run that offered it."
 #: The line before the old lines of :attr:`Pack.handoff_swap`, when a load
@@ -5419,7 +5628,13 @@ def plan_loader(
     wide = pool or (loadable(allow, held_set) if spare else ())
     cap = tool_cap(seamless)
 
-    def _fits(slug: str, discount: int) -> bool:
+    def _fits(slug: str, discount: int, freeing: bool = False) -> bool:
+        # STL-2: with seamless tools on, the room is :func:`room_ok`. With
+        # *freeing*, the spare packs leave, so their tokens do not count.
+        if seamless:
+            kept = [s for s in held_set if not (freeing and s in (spare or {}))]
+            return room_ok([*kept, slug], seamless=True,
+                           tools=current - discount + _tool_count(slug))
         return current - discount + _tool_count(slug) <= cap
 
     via: set[str] = set()
@@ -5438,7 +5653,7 @@ def plan_loader(
             via.add(owner)
         elif (owner in SPECIALIST_STAYS_UNTIL_REACHED
               and all(slug in wide for slug in rest)
-              and any(_fits(slug, cut.get(owner, 0) + freed) for slug in rest
+              and any(_fits(slug, cut.get(owner, 0) + freed, freeing=True) for slug in rest
                       if slug not in REACH_NOT_WORK
                       and _tool_count(slug) >= REACH_MIN_TOOLS)):
             # PJP-2 (project_planning.md §3.3): the Projects owner is reached
@@ -5472,7 +5687,8 @@ def plan_loader(
         if _owner_out(owner, holds_owner):
             continue
         if (seamless or owner in by_load
-                or _fits(slug, freed + (cut.get(str(owner), 0) if owner in via else 0))):
+                or _fits(slug, freed + (cut.get(str(owner), 0) if owner in via else 0),
+                         freeing=True)):
             offered.append(slug)
     # STL-3: the index reads *allow* and the owner test only, never *held*.
     index = tuple(
@@ -5672,6 +5888,42 @@ def _past_cap(found: Pack, run: PackRun | None = None) -> str:
     )
 
 
+def _past_budget(found: Pack, run: PackRun) -> str:
+    """:data:`LOAD_PAST_BUDGET` for *found*, or :func:`_no_path` for a pack of
+    a ``via_loader`` owner, as :func:`_past_cap` gives (STL-2)."""
+    if found.owner in run.via_loader:
+        return _no_path(found, run)
+    return LOAD_PAST_BUDGET.format(
+        label=_label(found.slug), budget=PACK_TOKEN_BUDGET, slug=found.slug,
+        owner=found.owner)
+
+
+def _cap_refused(
+    found: Pack, reason: str, run: PackRun, live: Sequence[Any], adding: int,
+    spare: Sequence[str], layer: str, left: Iterable[str] = (),
+) -> str:
+    """The refusal of a load that did not find room. STL-2: with seamless
+    tools on, a load that fits the guard of tools once each spare pack leaves,
+    and not the budget, is refused for the budget (``reason=budget``). Else
+    :func:`_refused_detail` and :func:`_past_cap`, as before."""
+    slug = found.slug
+    if seamless_on(run.org) and _tool_count(slug) <= MAX_PACK_TOOLS:
+        out = frozenset(left) | frozenset(s for s in spare if s not in run.ran)
+        held = [s for s in run.holds() if s not in out]
+        tools = len(live) + adding - sum(1 for item in live if _pack_of(item) in out)
+        found_tokens = run.found_beside([*held, slug])
+        packs = pack_tokens([*held, slug])
+        if tools <= tool_cap(True) and packs + found_tokens > PACK_TOKEN_BUDGET:
+            _log.info(
+                "tool_packs.load_refused_detail", pack=slug[:40], reason="budget",
+                pack_tokens=packs, found_tokens=found_tokens, budget=PACK_TOKEN_BUDGET,
+                live_tools=len(live), adding=adding, packs=list(run.holds()),
+                spare=list(spare), layer=layer)
+            return _refused(slug, "budget", _past_budget(found, run))
+    _refused_detail(slug, reason, run, live, adding, spare, layer)
+    return _refused(slug, reason, _past_cap(found, run))
+
+
 def _completed_lines(
     found: Pack, before: Iterable[str], retired: Iterable[str] = (),
 ) -> list[str]:
@@ -5751,14 +6003,22 @@ def _pack_of(item: Any) -> str:
 
 def _room_for(
     run: PackRun, live: Sequence[Any], adding: int, spare: Sequence[str],
+    *, slug: str = "", left: Iterable[str] = (),
 ) -> tuple[str, ...] | None:
     """The packs of *spare* that must leave so that a pack of *adding* tools
     fits both caps, in order, or None when no such set exists (RX-1).
 
     WS-STU F3, review fix P1: each skill pack of the run takes a place of
     :data:`MAX_PACKS` too, as in :func:`_skills_of`. STL-1: the caps of the
-    org of *run* (:func:`pack_cap`, :func:`tool_cap`)."""
+    org of *run* (:func:`pack_cap`, :func:`tool_cap`).
+
+    STL-2 (§11.5.2): with seamless tools on, the room is :func:`room_ok`. The
+    budget counts the packs that the run holds, less *left* (the packs that
+    leave for an earlier pack of a set), the found tools of the run
+    (:attr:`PackRun.found_tokens`) and the pack *slug* that loads."""
     seamless = seamless_on(run.org)
+    if seamless:
+        return _token_room(run, live, adding, spare, slug=slug, left=left)
     packs_max, tools_max = pack_cap(seamless), tool_cap(seamless)
     packs, tools = len(run.holds()) + len(run.skills), len(live)
     gone: list[str] = []
@@ -5770,6 +6030,29 @@ def _room_for(
         gone.append(slug)
         packs -= 1
         tools -= sum(1 for item in live if _pack_of(item) == slug)
+    return tuple(gone)
+
+
+def _token_room(
+    run: PackRun, live: Sequence[Any], adding: int, spare: Sequence[str],
+    *, slug: str, left: Iterable[str],
+) -> tuple[str, ...] | None:
+    """:func:`_room_for` with seamless tools on (STL-2): the packs of *spare*
+    that must leave so that :func:`room_ok` holds, in order, or None."""
+    out = frozenset(left)
+    held = [s for s in run.holds() if s not in out]
+    cost = pack_tokens([slug]) if slug else 0
+    tools = len(live)
+    gone: list[str] = []
+    rest = list(spare)
+    while not room_ok(held, run.found_beside([*held, slug]), cost, seamless=True,
+                      tools=tools + adding):
+        if not rest:
+            return None
+        leaving = rest.pop(0)
+        gone.append(leaving)
+        held = [s for s in held if s != leaving]
+        tools -= sum(1 for item in live if _pack_of(item) == leaving)
     return tuple(gone)
 
 
@@ -5900,13 +6183,14 @@ class LoadSkillTools(FunctionMiddleware):
         # earlier pack of the set. Both are empty for a load of one pack.
         slug = found.slug
         if (_tool_count(slug) > MAX_PACK_TOOLS
-                or _room_for(run, live, 0, spare) is None):
-            _refused_detail(slug, "cap_packs", run, live, _tool_count(slug), spare, layer)
-            return _refused(slug, "cap_packs", _past_cap(found, run))
+                or _room_for(run, live, 0, spare, slug=slug, left=gone) is None):
+            return _cap_refused(found, "cap_packs", run, live, _tool_count(slug), spare, layer,
+                                gone)
         if _beside_mcp(found.owner, [*live, *extra_live]):
             # RSA-2, B3: a retired owner takes no hand-off.
             return _refused(slug, "beside_mcp", LOAD_RETIRED_PLAIN
-                            if found.owner in run.retired else LOAD_BESIDE_MCP.format(
+                            if found.owner in run.retired else later_text(
+                                run.org, LOAD_BESIDE_MCP, LOAD_BESIDE_MCP_PLAIN).format(
                                 label=_label(slug), owner=found.owner))
         from acb_skills.tool_guard import tool_name
 
@@ -5914,7 +6198,7 @@ class LoadSkillTools(FunctionMiddleware):
             slug, ctx, frozenset(tool_name(t) for t in live) | frozenset(names))
         tools = tuple(getattr(build, "tools", None) or ())
         if build is None or not tools:
-            return _refused(slug, "unavailable", LOAD_UNAVAILABLE.format(label=_label(slug)))
+            return _refused(slug, "unavailable", _unavailable(run, slug))
         # RX-1: the build awaited, so a tool of a spare pack may have started.
         # Task 1747: a build can finish with no suspension (a held pack returns
         # at once), and MAF starts each call of a step as its own task. So this
@@ -5922,10 +6206,10 @@ class LoadSkillTools(FunctionMiddleware):
         # ``pack_tool_runs`` before the check. Nothing awaits from the check
         # until the pack leaves.
         await asyncio.sleep(0)
-        leaving = _room_for(run, live, len(tools), [s for s in spare if s not in run.ran])
+        leaving = _room_for(run, live, len(tools), [s for s in spare if s not in run.ran],
+                            slug=slug, left=gone)
         if leaving is None:
-            _refused_detail(slug, "cap_tools", run, live, len(tools), spare, layer)
-            return _refused(slug, "cap_tools", _past_cap(found, run))
+            return _cap_refused(found, "cap_tools", run, live, len(tools), spare, layer, gone)
         held = getattr(build, "held", True) is not False
         out = {*leaving, *gone}
         before = tuple(s for s in run.holds() if s not in out)
@@ -5935,7 +6219,7 @@ class LoadSkillTools(FunctionMiddleware):
         except Exception as exc:  # RuntimeError: nothing loads
             _log.warning("tool_packs.load_refused", pack=slug, reason="rules",
                          error=type(exc).__name__)
-            return LOAD_UNAVAILABLE.format(label=_label(slug))
+            return _unavailable(run, slug)
         return tools, held, rules, _completed_lines(found, before, run.retired), leaving
 
     async def _make_room(
@@ -6048,7 +6332,7 @@ class LoadSkillTools(FunctionMiddleware):
                 slug=slug[:60], offered=", ".join(rest) or "none"))
         live = getattr(context, "tools", None)
         if not isinstance(live, list):
-            return _refused(slug, "no_live_list", LOAD_UNAVAILABLE.format(label=_label(slug)))
+            return _refused(slug, "no_live_list", _unavailable(run, slug))
         admitted = await self._admit(found, dict(ctx), live, run, spare=run.spare())
         if isinstance(admitted, str):
             return admitted
@@ -6061,7 +6345,7 @@ class LoadSkillTools(FunctionMiddleware):
             if found.owner in run.via_loader:
                 run.via_failed.add(found.owner)
                 return _no_path(found, run)
-            return LOAD_UNAVAILABLE.format(label=_label(slug))
+            return _unavailable(run, slug)
         run.add(slug, held)
         answer = LOADED.format(label=_label(slug), count=len(tools), rules=rules)
         if closing:
@@ -6181,7 +6465,7 @@ class LoadSkillTools(FunctionMiddleware):
             return _refused(slug, "unknown", LOAD_UNKNOWN.format(
                 slug=slug[:60], offered=", ".join(rest) or "none"))
         if not isinstance(live, list):
-            return _refused(slug, "no_live_list", LOAD_UNAVAILABLE.format(label=_label(slug)))
+            return _refused(slug, "no_live_list", _unavailable(run, slug))
         return found
 
 
@@ -6202,7 +6486,7 @@ def _undo_set(
             run.via_failed.add(found.owner)
             failed.append(_no_path(found, run))
         else:
-            failed.append(LOAD_UNAVAILABLE.format(label=_label(found.slug)))
+            failed.append(_unavailable(run, found.slug))
     return failed
 
 
@@ -6307,6 +6591,43 @@ FIND_UNAVAILABLE = (
     "Not added. The tools that you found are not available now. Answer with "
     "the tools that you hold."
 )
+#: STL-7 (§11.5.5): the search texts with seamless tools on. Each gives the
+#: next step of §11.5.6, and ends in :data:`PLAIN_END`. The no-match path
+#: (step 4, the gap hook) still adds its sentence after :data:`FIND_NONE_PLAIN`.
+FIND_NONE_PLAIN = "Found no tool for that query. Try other words once. " + PLAIN_END
+#: The step after a search limit: a load of the pack (step 2 of §11.5.6).
+_LOAD_NEXT = "If load_skill_tools is in your tools, load the pack that does the work. "
+FIND_PAST_SEARCHES_PLAIN = (
+    "Not searched. This turn made {searches} searches, the limit. " + _LOAD_NEXT + PLAIN_END
+)
+FIND_PAST_FOUND_PLAIN = (
+    "Not added. This turn holds {found} found tools, the limit. " + _LOAD_NEXT + PLAIN_END
+)
+FIND_PAST_CAP_PLAIN = (
+    "Not added. The tools do not fit in this request: a request holds at most "
+    "{tools} tools. " + _LOAD_NEXT + PLAIN_END
+)
+FIND_PAST_BUDGET_PLAIN = (
+    "Not added. The tools do not fit in this request: the tool schemas of a "
+    "request hold at most {budget} tokens. " + _LOAD_NEXT + PLAIN_END
+)
+FIND_BESIDE_MCP_PLAIN = (
+    "Not added. The {label} tools read mail from outside senders, and this run "
+    "holds tools of a connected server, so they cannot join it. " + PLAIN_END
+)
+
+
+def later_text(org: object, old: str, plain: str) -> str:
+    """STL-7: *plain* for an org on :func:`seamless_on`, else *old* with its
+    bytes of today. *org* is the bound tenant of the run (R5). Fence:
+    ``tests/unit/test_seamless_tools.py::test_later_texts_hold_no_tool_talk``."""
+    return plain if seamless_on(org) else old
+
+
+def _unavailable(run: PackRun, slug: str) -> str:
+    """The refusal of a pack that did not build: :data:`LOAD_UNAVAILABLE`, or
+    :data:`LOAD_UNAVAILABLE_PLAIN` for an org on the flag (STL-7)."""
+    return later_text(run.org, LOAD_UNAVAILABLE, LOAD_UNAVAILABLE_PLAIN).format(label=_label(slug))
 
 #: Measures what the schemas of some tools cost the model, in tokens. The
 #: caller passes ``orchestrator._maf_mcp.schema_tokens``, the one measure of
@@ -6478,7 +6799,9 @@ def _text_tokens(text: str) -> int:
     return int(count_message_tokens([{"role": "system", "content": text}]))
 
 
-def _admit_found(found: Pack, live: Sequence[Any], retired: Iterable[str] = ()) -> str | None:
+def _admit_found(
+    found: Pack, live: Sequence[Any], org: object = "", retired: Iterable[str] = (),
+) -> str | None:
     """The checks of :meth:`LoadSkillTools._admit_pack` for a found tool of
     *found*: the size of the pack and the MCP rule (:func:`_beside_mcp`).
     Gives a refusal text, or None. A found tool takes no place of
@@ -6491,7 +6814,8 @@ def _admit_found(found: Pack, live: Sequence[Any], retired: Iterable[str] = ()) 
             label=_label(slug), tools=MAX_PACK_TOOLS))
     if _beside_mcp(found.owner, live):
         return _refused(slug, "find_beside_mcp", LOAD_RETIRED_PLAIN
-                        if found.owner in set(retired) else FIND_BESIDE_MCP.format(
+                        if found.owner in set(retired) else later_text(
+                            org, FIND_BESIDE_MCP, FIND_BESIDE_MCP_PLAIN).format(
                             label=_label(slug), owner=found.owner))
     return None
 
@@ -6530,7 +6854,8 @@ class FindTools(FunctionMiddleware):
        builder with the names of the live list. Only a ranked tool that this
        build gives joins, so a held drop after a mark in the turn holds.
     5. The room: :data:`MAX_REQUEST_TOOLS` and :data:`FIND_SCHEMA_TOKENS`.
-       The tool with the lowest rank leaves first.
+       The tool with the lowest rank leaves first. STL-2: with seamless
+       tools on, the room is :func:`room_ok` (:meth:`_fit_budget`).
     6. ``context.add_tools`` of the batch. A ``ValueError`` or a
        ``RuntimeError`` adds nothing and records nothing.
     7. The answer: one line for each tool, then the rules block of each
@@ -6629,10 +6954,12 @@ class FindTools(FunctionMiddleware):
         if not isinstance(live, list):
             return _refused(FIND_TOOL, "no_live_list", FIND_UNAVAILABLE)
         if self.searches >= FIND_SEARCHES:
-            return _refused(FIND_TOOL, "searches", FIND_PAST_SEARCHES.format(
+            return _refused(FIND_TOOL, "searches", later_text(
+                run.org, FIND_PAST_SEARCHES, FIND_PAST_SEARCHES_PLAIN).format(
                 searches=FIND_SEARCHES))
         if len(self.found) >= FIND_TOOLS_MAX:
-            return _refused(FIND_TOOL, "found", FIND_PAST_FOUND.format(found=FIND_TOOLS_MAX))
+            return _refused(FIND_TOOL, "found", later_text(
+                run.org, FIND_PAST_FOUND, FIND_PAST_FOUND_PLAIN).format(found=FIND_TOOLS_MAX))
         return ctx, run, live
 
     async def _gather(
@@ -6649,7 +6976,7 @@ class FindTools(FunctionMiddleware):
             found = pack(slug)
             if found is None:
                 continue
-            refused = _admit_found(found, live, run.retired)
+            refused = _admit_found(found, live, run.org, run.retired)
             if refused is not None:
                 out.refusals.append(refused)
                 continue
@@ -6677,7 +7004,11 @@ class FindTools(FunctionMiddleware):
 
         picked = [name for name in ranked if name in got.made]
         # STL-1: the tool guard of the org of this run (:func:`tool_cap`).
-        cap = tool_cap(seamless_on(getattr(self.record, "org", "")))
+        seamless = seamless_on(getattr(self.record, "org", ""))
+        cap = tool_cap(seamless)
+        if seamless:
+            return self._fit_budget(
+                picked, got, live, {name: self._measure([got.made[name]]) for name in picked}, cap)
         base = self._measure([item for item in live if not _from_mcp(item)]) + self.rule_tokens
         cost = {name: self._measure([got.made[name]]) for name in picked}
         why = ""
@@ -6689,6 +7020,33 @@ class FindTools(FunctionMiddleware):
                 why = FIND_PAST_CAP.format(tools=cap)
             elif total > FIND_SCHEMA_TOKENS:
                 why = FIND_PAST_BUDGET.format(budget=FIND_SCHEMA_TOKENS)
+            else:
+                break
+            picked.pop()
+        return picked, why
+
+    def _fit_budget(
+        self, picked: list[str], got: _Gathered, live: Sequence[Any],
+        cost: Mapping[str, int], cap: int,
+    ) -> tuple[list[str], str]:
+        """:meth:`_fit` with seamless tools on (STL-2, D244 item 8). The found
+        tools and the packs share :data:`PACK_TOKEN_BUDGET` (:func:`room_ok`):
+        the packs of ``run.holds()``, the tools found before
+        (:attr:`PackRun.found_tokens`), and this batch with its rules. The base
+        tools and the MCP tools do not count, and :data:`FIND_SCHEMA_TOKENS`
+        does not apply."""
+        run = self.record
+        why = ""
+        while picked:
+            slugs = {self.candidates.tools[name] for name in picked}
+            adding = (sum(cost[name] for name in picked)
+                      + sum(_text_tokens(got.texts[slug]) for slug in slugs))
+            if len(live) + len(picked) > cap:
+                why = later_text(run.org, FIND_PAST_CAP, FIND_PAST_CAP_PLAIN).format(tools=cap)
+            elif not room_ok(run.holds(), run.found_tokens, adding, seamless=True,
+                             tools=len(live) + len(picked)):
+                why = later_text(run.org, FIND_PAST_BUDGET, FIND_PAST_BUDGET_PLAIN).format(
+                    budget=PACK_TOKEN_BUDGET)
             else:
                 break
             picked.pop()
@@ -6719,25 +7077,34 @@ class FindTools(FunctionMiddleware):
             _log.warning("tool_packs.find_refused", reason="add_tools",
                          error=type(exc).__name__)
             return FIND_UNAVAILABLE
+        if seamless_on(run.org):
+            # STL-2: the found tools and their first rules share the budget of
+            # the packs (:func:`room_ok`) for each later load and search.
+            for slug in {self.candidates.tools[name] for name in picked}:
+                mine = [got.made[name] for name in picked if self.candidates.tools[name] == slug]
+                run.found_cost[slug] = (run.found_cost.get(slug, 0) + self._measure(mine)
+                                        + _text_tokens(got.texts[slug]))
         return self._answer(picked, got, why, len(live))
 
     async def _no_match(self, query: str, live: Sequence[Any]) -> str:
         """SBX-1a: the answer when the rank gave no tool. :data:`FIND_NONE`,
         then the sentence of the gap hook when it gives one. A cancel of the
         run passes through. Each other fault gives :data:`FIND_NONE`."""
+        # STL-7: the text of the bound tenant of the run (R5).
+        none = later_text(getattr(self.record, "org", ""), FIND_NONE, FIND_NONE_PLAIN)
         hook = self._on_gap
         if hook is None:
-            return FIND_NONE
+            return none
         try:
             told = await asyncio.wait_for(hook(query, live), FIND_GAP_TIMEOUT_S)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # TimeoutError too: the search answers as before
             _log.warning("tool_packs.find_gap_failed", error=type(exc).__name__)
-            return FIND_NONE
+            return none
         if not isinstance(told, str) or not told.strip():
-            return FIND_NONE
-        return f"{FIND_NONE}\n\n{told}"
+            return none
+        return f"{none}\n\n{told}"
 
     def _answer(self, picked: Sequence[str], got: _Gathered, why: str, live: int) -> str:
         """Step 7 of the class text, after the add: the record of this run

@@ -110,4 +110,25 @@ describe("buildOutline", () => {
     walk(o.root!);
     expect(new Set(ids).size).toBe(ids.length);
   });
+
+  // ── G8c: the Files branch ──
+  it("has no Files branch unless the page passes the files (G8c)", () => {
+    expect(labels(buildOutline(manifest))).not.toContain("Files");
+    expect(labels(buildOutline(manifest, { files: null }))).not.toContain("Files");
+  });
+  it("adds a Files branch after Rules, with one node for each path, and None yet for none (G8c)", () => {
+    const o = buildOutline(manifest, { files: { paths: ["lib/util.ts", "screens/App.tsx"] } });
+    expect(labels(o)).toEqual(["Data", "Views", "Actions", "Rules", "Files", "Workflows", "Skill", "Code blocks"]);
+    const files = o.root!.children!.find((c) => c.id === "branch:files")!;
+    expect(files).toMatchObject({ kind: "branch", tab: "files", hint: "2" });
+    expect(files.children![1]).toMatchObject({ id: "file:screens/App.tsx", kind: "file", label: "screens/App.tsx", tab: "files", file: "screens/App.tsx" });
+    const empty = buildOutline(manifest, { files: { paths: [] } }).root!.children!.find((c) => c.id === "branch:files")!;
+    expect(empty.children).toEqual([{ id: "files:none", kind: "none", label: NONE_YET }]);
+  });
+  it("keeps every id unique with the Files branch (G8c)", () => {
+    const ids: string[] = [];
+    const walk = (n: NonNullable<ReturnType<typeof buildOutline>["root"]>) => { ids.push(n.id); n.children?.forEach(walk); };
+    walk(buildOutline(manifest, { frame: true, files: { paths: ["a.ts", "b.ts"] } }).root!);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
 });

@@ -424,17 +424,17 @@ def test_r8_a_rollback_writes_the_files_back_and_the_hash_saves(world) -> None:
         second = await _put(ana, pid, APP_TWO, based_on=first["draft_files_sha256"])
         await _publish(ana, pid, files_based_on=second["draft_files_sha256"])  # v3: APP_TWO
         async with tenant_session(world.a) as db:
-            back = await store.rollback(db, ana.email, pid, 2, catalog={}, studio_held=True)
+            back = await store.rollback(db, ana.email, pid, 2, catalog={}, author=store.NO_HISTORY, studio_held=True)
         after_ts = _draft(world, pid)
         saved = await _put(ana, pid, {"screens/App.tsx": "export {}\n"},
                            based_on=after_ts[1])
         async with tenant_session(world.a) as db:
-            cleared = await store.rollback(db, ana.email, pid, 1, catalog={}, studio_held=True)
+            cleared = await store.rollback(db, ana.email, pid, 1, catalog={}, author=store.NO_HISTORY, studio_held=True)
         after_none = _draft(world, pid)
         await _pause(world)
         try:
             async with tenant_session(world.a) as db:
-                await store.rollback(db, ana.email, pid, 3, catalog={}, studio_held=True)
+                await store.rollback(db, ana.email, pid, 3, catalog={}, author=store.NO_HISTORY, studio_held=True)
             refused = None
         except store.CodeRefused as exc:
             refused = exc.code
@@ -462,7 +462,7 @@ def test_r8_a_rollback_to_a_tool_version_leaves_the_draft_files(world) -> None:
         await _put(ana, pid, APP)
         await _writers(world, ["bob"])
         async with tenant_session(world.a) as db:
-            back = await store.rollback(db, ana.email, pid, 1, catalog={}, studio_held=False)
+            back = await store.rollback(db, ana.email, pid, 1, catalog={}, author=store.NO_HISTORY, studio_held=False)
         return pid, back
 
     pid, back = _run(world, go)
@@ -506,6 +506,7 @@ def test_r8_org_b_never_reads_or_publishes_the_files_of_org_a(world, app_engine)
             out["publish"] = await store.publish_version(db, ana.email, pid, "", catalog={},
                                                          studio_held=True)
             out["rollback"] = await store.rollback(db, ana.email, pid, 1, catalog={},
+                                                   author=store.NO_HISTORY,
                                                    studio_held=True)
             out["live"] = await store.live_tool_files(db, ana.email, pid)
             out["versions"] = (await db.execute(text(

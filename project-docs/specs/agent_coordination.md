@@ -31,7 +31,7 @@
 
 **AMR-10 (task 4228, the program strip and the ended fold) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr10-mt-f7ee2b9c-program-strip`. The visual review and the owner preview are open.**
 
-**AMR-5c (task 4162, the calm map, §3.12.8) is built, 2026-11-30, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr5c-mt-afb3e1ad-calm-map`. A working card of the map takes a still border, and says "Working" in its first line. Item 2, one trunk for idle lanes, is not built. The captures and the owner preview are open.**
+**AMR-5c (task 4162, the calm map, §3.12.8) is built, 2026-11-30, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr5c-mt-afb3e1ad-calm-map`. A working card of the map takes a still border, and says "Working" in its first line. Item 2, one trunk for idle lanes, is not built. The captures and the owner preview are open. AMR-21b (task 4744) is built, 2026-12-01, client only: one toolbar row with the Machines button, and a scroll and a marker for a Machines pick under List.**
 
 **AMR-18 (task 4301, one suggestion chip) is built, 2026-11-30, dark behind `AGENT_LENSES_ORGS`, on branch `mt-71929bb6-amr18`. It needs SF-12 (PR 3104) first. The map read gives `advice` to an admin, and the strip draws one chip. The visual review and the owner preview are open.**
 
@@ -1807,7 +1807,13 @@ The owner asked a question, and gave no order. metorite-78 decided the details, 
 2. **One Agents.** Since HDR-1, this is true wherever the Agents tab shows. There, the lens button of Agents at work leaves the toolbar (HDR-Q1). AMR-21 changes nothing in that rule. Where the Agents tab does not show, the button stays. So a member of an organization with `AGENTS_VIEW_ORGS` and without `AGENT_MAP_ORGS` keeps an agents view.
 3. **Map | List.** Under All, the desktop toolbar has a second switch beside Active and All. It is the shared `ModeSwitch`. Map draws the canvas. List draws the whole map as the outline (`AgentsOutline`).
 4. **List is under All only.** The outline draws the tree of All, and Active draws a summary that has no outline. So under Active the switch does not show, and the summary map draws. The kept choice comes back when the member picks All again.
-5. **One toolbar row.** The switch adds no row. With no "Ended (N)" pill and no question pager, the toolbar is one row at 1920, 1600, 1440 and 1024. It is one row at 1440 with the dock open too. With the pager it is one row at 1600 too. With the pill or the pager, the row still wraps at 1440 and 1024, as it did before AMR-21. With the "Machines (N)" button of MCAP-3 (`AGENT_BOX_HEALTH_ORGS` on), the row also wraps at 1440 and 1024, and at 1600 with the pager, as `main` does. Map and List show their icons only below 80 rem, and the other words hide below 40 rem. Each control that can show its icon alone has a tip. The cue "Loading…" takes room only while a new choice loads.
+5. **One toolbar row.** The switch adds no row. AMR-21b (task 4744) keeps the row to one row with the Machines button on (`AGENT_BOX_HEALTH_ORGS`). This holds at 1920, 1600, 1440 and 1024, with or without the question pager. It holds with the dock or the Machines panel open too.
+    - **"Group by machine" in the toolbar.** The switch sits in the row only from 80 rem of toolbar, where its label shows. Below 80 rem it sits in the "View options" menu as a checked item (`AgentToolbarMore.tsx`, the shared `ContextMenu`). A bare toggle with no label would say nothing. The menu item is on by default (AMR-20d) and changes the one kept choice of the account (`pickByMachine`).
+    - **"Collapse all" and "Expand all".** They sit in the row from 56 rem, as icons with a title and an aria-label. Below 56 rem they sit in the same menu too. So the menu button shows below 80 rem. It holds only the switch from 56 to 80 rem, and all three below 56 rem.
+    - **People.** The select keeps 7 rem below 46 rem, so "Everyone" shows whole.
+    - Map and List, the folds, "Machines" and "Needs you" show their icons only below 80 rem. The other words hide below 46 rem. People and the row buttons take less room there.
+    - Find takes the room that is left, and never less than 3 rem (it was 4 rem before the review of AMR-21b). Each control that can show its icon alone has a tip. The cue "Loading…" takes room only while a new choice loads.
+    - Not covered: the pill "Ended (N)" and the pager together at 1024, and at 1440 with the panel open. The pager with the panel open at 1280.
 6. **The same tree.** List takes THE tree of the canvas (`wholeTree`) and its folds (`TreeFolds`). Find, "Group by machine", the scale group, the station filter and the ended pill apply to it too. A fold that hides the open session closes its details.
 7. **The same details.** A click on a row opens the same details dock as a click on its node. A person row opens the person, as on the canvas (§3.12.13 rule 4). AMR-20d: a machine row opens its machine card. The chevron folds. The outline selects the row of the open node. The host chip of a card (§3.12.18) stays on the canvas.
 8. **The row in view.** On the desktop List, a jump and a new Find scroll their row to the middle of the list. A jump is the `focus` of the canvas: "Waits on people", a link of the dock or "Needs you". The Agents view keeps what scrolled, so each jump scrolls once only while the view lives. No jump comes back after Map and back, Active and All, a cleared Find, or a fold and an unfold. A Find scrolls again only when its text changes. A plain click and the refresh of each 30 s move nothing.
@@ -1838,7 +1844,13 @@ HDR-1 hides the lens button wherever the map is on. There, the state and the rec
 
 **A known gap.** The phone list does not scroll to a Find match, because its Find box sits inside the scroll area.
 
-**With the Machines panel (MCAP-3, §3.12.19).** The "Machines (N)" button follows rule 5: below 40 rem it shows its icon and its count, and its name and tip keep the word. Under List, a machine row of the panel selects the rows of its agents, as it lights their cards on the canvas. The List does not dim the other rows and does not scroll to them. A row inside a folded branch shows no selection. A row click under List while the panel is open selects that row only, and the panel keeps its pressed row.
+**With the Machines panel (MCAP-3, §3.12.19).** The "Machines (N)" button follows rule 5. Below 80 rem it shows its icon and its count. Its name and tip keep the word. Under List, a machine row of the panel selects the rows of its agents, as it lights their cards on the canvas. The List does not dim the other rows.
+
+AMR-21b (task 4744) sets three limits for a pick under List.
+
+- **Scroll.** The List scrolls to the first selected row, with `block: "nearest"`. It uses no motion when the member asks for less motion.
+- **Folded branch.** A selected agent inside a folded branch does not open its branch, and the saved folds stay as they are. The folded row that holds the agent takes the marker of a selected row. Its count reads "N selected" before the rollup.
+- **One selection.** A row click under List with the panel open selects that row only. The panel keeps its pressed row. One set of rows shows as selected at a time.
 
 **Open question for metorite-78.** Must the lens button go where the Agents tab does not show, too? Today HDR-Q1 keeps it there, and it is then the only agents view of that member. AMR-21 does not decide it.
 
@@ -3631,6 +3643,7 @@ They keep their own gates.
 - **Built, 2026-11-30.** Rules 1 to 12 of §3.12.22 are built, client only.
 - **Verifier fixes, 2026-11-30.** The switch adds no row to the toolbar (rule 5 names the widths). The lens button keeps the rule of HDR-Q1. The list scrolls a jump and a Find into view. A person or a machine row opens its details. The rows have a sensible width. The table of §3.12.22 names the built-in and org agents.
 - **Verifier fixes, round 2, 2026-11-30.** The outline of the phone scrolls nothing. A jump scrolls once only while the view lives. Map and List keep their icons below 80 rem, and each icon control has a tip.
+- **AMR-21b (task 4744), built 2026-12-01, client only, no flag.** It closes three gaps that the screen check of PR 3137 found after MCAP-3 merged. First, the toolbar keeps one row with the Machines button on (rule 5). Second, a Machines pick under List scrolls to its first row. A folded parent that holds it takes a marker. The spec marks and does not unfold, because unfolding would change the saved folds. Third, one selection at a time under List. Fence: `AgentToolbarMore.test.ts`, `AgentsOutlinePick.test.ts`, and `AgentLensesLayout.test.ts`.
 
 #### AMR-20d · The machine level by default again
 
@@ -3917,7 +3930,7 @@ S is severity, O is occurrence and D is detection, each from 1 to 10. O is 8 or 
 | 3 | A fleet reads session state "blocked" and lane messages as waits | False "waits on the owner". Idle lanes hold no work. | RC-D | None | 8 | 9 | 10 | 720 | Box tooling (§5.13.5) |
 | 4 | The answer rule and the watcher vet act only on a prompt of the run's member | An addressee's answer never moves the work. It contradicts the `ask_on_task` text. | RC-A, RC-E | Lane rules only | 8 | 8 | 10 | 640 | SW-121 |
 | 5 | The edge drops `for`, `needs_agent`, `holder_free`, `can_answer` and `content.system` | No reader can check whom a question waits on, why a run is listed, or the lease | RC-B | None | 6 | 9 | 10 | 540 | SW-123 |
-| 6 | The bell audience differs from the answer set. With the flag off, the addressee gets no bell. | A watcher gets a bell and then a 403. An admin may answer and gets no bell. | RC-A, RC-E | Partial (`test_agent_questions_r8.py`) | 6 | 7 | 10 | 420 | SW-126 |
+| 6 | The bell audience differs from the answer set. With the flag off, the addressee gets no bell. | A watcher gets a bell and then a 403. An admin may answer and gets no bell (the rule since SW-126, owner answer `cfb5e3b5`). | RC-A, RC-E | Partial (`test_agent_questions_r8.py`) | 6 | 7 | 10 | 420 | SW-126 |
 | 7 | Two reads of "waiting on whom" disagree (analytics waiting names the member, the roll-up names the addressee) | Two panels give two answers | RC-A | None | 5 | 8 | 10 | 400 | SW-121 |
 | 8 | The run's member may answer a question addressed to the owner | A member's click passes as an owner gate | RC-A | Lane rules only | 9 | 7 | 6 | 378 | SW-121, after Q24 |
 | 9 | Server lines reach the agent as `author: person` by the member. The hover note shows server text as the agent's. | An agent may treat a server line as a member prompt | RC-C | None | 7 | 6 | 9 | 378 | SW-123 |
@@ -3960,6 +3973,7 @@ Order: SW-128 first, so each fix flips a matrix cell. Then the STANDARD slices. 
 - **SW-124 · One word, one meaning.** `idle_work.py` S5 reads `holder_free`. `stuck_runs_sweep.py` reads `waiting`. The texts of `get_agent_run` (answered, then stale) and `my_work` (`run_answered`) match the SQL. **Fence.** Unit tests on S5 and on the sweep. A test pins each text. **Risk.** STANDARD.
 - **SW-125 · The newest activities first.** `get_agent_run` takes `order: newest`. Without it, the output is unchanged. **Fence.** An R8 test on a run with more than 200 activities. **Risk.** STANDARD.
 - **SW-126 · The bell audience comes from the answer set.** The bell, For me and the `ask_on_task` text read one audience text. The text names the flag. **Fence.** A matrix row for the bell. **Risk.** STANDARD.
+  - **Owner ruling (2026-12-02, answers `7d33be22` and `cfb5e3b5`).** A role holder gets no bell unless named in `for`. `external_agent_access.md` §12.8 records it.
 - **SW-127 · A reopened run binds no old question.** A prompt on a run that reopened after a finish binds no question from before the finish. **Fence.** An R8 test. **Risk.** STANDARD.
 
 #### 5.13.7 Owner question
@@ -4447,6 +4461,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-12-01, Active is the whole map, and one routing.** Task 4782 (AMR-23), an owner report and decision. Active draws the map of All with the live agents only. One routing draws every line, and each line enters the left side of its card. It amends §3.12.8, §3.12.9, §3.12.13 rule 1 and §3.12.17 (rule 8), and adds the row AMR-23. Built, client only.
 - **2026-11-30, each agent under its own host.** Task 4597, a second amendment by the owner. The verifier found that a lane stood under the machine of its orchestrator. It amends §3.12.13 rules 2, 3 and 4, §3.12.18 rules 1 and 9, §3.12.20 rule 7 and the AMR-20d row. Built, client only, and dark.
 - **2026-11-30, one of each in the project toolbar.** Task 4379, a delegated decision of metorite-78 (owner delegation, 2026-11-27). It adds §3.12.22, the row AMR-21 and its verify row. It amends §3.12.13 rule 10. The slice is built, client only, and List is dark. The lens button keeps the rule of HDR-Q1.
+- **2026-12-01, AMR-21b (task 4744).** The Agents toolbar keeps one row with the Machines button on (rule 5 of §3.12.22). A Machines pick under List scrolls and marks a folded parent. Client only, no flag.
 - **2026-11-29, teams on the map.** Task 4209. It adds §3.12.16, the row AMR-8 and its verify row. The slice is built, client only, and dark. It reuses the SW-115 write and adds none.
 - **2026-11-26, at scale.** The owner's rules for a large fleet. It adds §3.12.9, the row AMR-4 and its verify row. The slice is built and dark behind `AGENT_LENSES_ORGS`.
 - **2026-11-29.** Task 4223 builds SW-116b: the lane scripts report their jobs, and the kit text says the same. The release job is deferred.
