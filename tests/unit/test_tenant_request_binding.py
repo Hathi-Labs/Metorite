@@ -202,9 +202,10 @@ def test_the_dependency_takes_no_host_derived_input_at_all(identity):
     """
     import inspect
 
-    # H-444 gap 5 (task 4696) added the parameter `x_run_agent`. Task 4842
-    # removed it again: branch 1a reads `X-Run-Agent` from the request, and
-    # the scan allows that one read (`_RUN_HEADERS`).
+    # H-444 gap 5 (task 4696) added the parameter `x_run_agent`, and gap 4
+    # (task 4692) added `x_run_task`. Task 4842 removed both again: branches
+    # 1a and 1b read `X-Run-Agent` and `X-Run-Task` from the request, and the
+    # scan allows those reads (`_RUN_HEADERS`).
     params = set(inspect.signature(deps.get_current_user).parameters)
     assert params == {"x_user_email", "x_user_role", "authorization", "request"}
     for banned in ("host", "x_forwarded_host", "origin", "referer"):
@@ -299,7 +300,8 @@ _SANDBOX_FUNCTIONS = frozenset({"_is_sandbox_request", "_sandbox_user"})
 #: ``request.headers.getlist(<CONSTANT>)``, and only in the body of a top-level
 #: ``if bearer_ok ...`` that comes after branch 0 (branch 1a, and 1b of gap 4).
 #: See :meth:`_InvertedScan.run_header`. Branch 0 cannot read one.
-_RUN_HEADERS: dict[str, str] = {"RUN_AGENT_HEADER": "x-run-agent"}
+_RUN_HEADERS: dict[str, str] = {"RUN_AGENT_HEADER": "x-run-agent",
+                                 "RUN_TASK_HEADER": "x-run-task"}
 _RUN_HEADER_READER = "get_current_user"
 #: EA-6a (EA3-28): the ONE function that may read the body, and only as
 #: ``await request.body()`` with no argument. It hashes the body of a write
@@ -953,7 +955,8 @@ def test_each_run_header_constant_spells_its_header():
     """Task 4842. Each constant of :data:`_RUN_HEADERS` is a module global of
     ``deps`` that spells its header. No run header names a host, starts with
     ``X-Agent-`` (which sends a request to branch 0), or is a branch-0 header.
-    The real code reads each one exactly once, in a bearer branch."""
+    The real code reads each one exactly twice: once in branch 1a, and once
+    in branch 1b for its refusal (gap 4)."""
     import ast
 
     for name, header in _RUN_HEADERS.items():
@@ -966,7 +969,7 @@ def test_each_run_header_constant_spells_its_header():
              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
              and n.func.attr == "getlist" and n.args
              and isinstance(n.args[0], ast.Name) and n.args[0].id in _RUN_HEADERS]
-    assert sorted(reads) == sorted(_RUN_HEADERS)
+    assert sorted(reads) == sorted([*_RUN_HEADERS, *_RUN_HEADERS])
 
 
 def test_both_modules_never_evaluate_annotations():
@@ -1449,16 +1452,36 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # before it were 3.12 ``6931b02b…a9a1e50b39f1b`` and 3.13
     # ``bbc8c616…bc682c54be7e4b0b1f``. CPython 3.12 and 3.13 gave the new pins
     # with this test's own function.
-    # H-444 gap 5, build time (2026-12-01, task 4842): `get_current_user` has
-    # no `x_run_agent` parameter now. FastAPI analysed that parameter again in
-    # each route's dependency tree, and each fresh app build got slower.
-    # Branch 1a reads `request.headers.getlist(RUN_AGENT_HEADER)` after the
-    # bearer checked. The scan allows that one read only in a bearer branch
-    # after branch 0 (`_RUN_HEADERS`, B83 to B91). The tripwire takes the
-    # header only through `getlist`, and only outside branch 0, its trigger
-    # and the sandbox sibling (`RUN_HEADERS`). Branch 0 and the sandbox
-    # sibling do not change. The pins before it were 3.12
-    # ``4174edbf…1edfb4353`` and 3.13 ``3753e501…3fabb3583``. CPython 3.12.16
+    # H-444 gap 4 (2026-12-01, task 4692): `get_current_user` also takes the
+    # header `X-Run-Task` as the `Header` parameter `x_run_task`, with
+    # `include_in_schema=False` as `x_run_agent` has. Only branch 1a passes it
+    # to `_with_run_agent`. Branch 0 and the sandbox sibling do not change.
+    # The pins cover both headers. The pins before it were the gap 5 fix's,
+    # 3.12 ``4174edbf…1edfb4353`` and 3.13 ``3753e501…3fabb3583``. CPython
+    # 3.12.16 and 3.13.18 gave the new pins with this test's own function.
+    # This pin needs the diff-reviewer review and the independent
+    # verification.
+    # H-444 gap 4, fix round 3 (2026-12-01, task 4692): branch 1b of
+    # `get_current_user` refuses a call with `X-Run-Agent` or `X-Run-Task`
+    # and no member. It returns nobody, so a run cannot reach the gateway as
+    # the service principal. Branch 0 and the sandbox sibling do not change.
+    # The pins before it were 3.12 ``e008f2a1…1e2f081`` and 3.13
+    # ``58db6950…02ab68a9``. CPython 3.12.16 and 3.13.18 gave the new pins
+    # with this test's own function. This pin needs the diff-reviewer review
+    # and the independent verification.
+    # H-444 gaps 5 and 4, build time (2026-12-01, task 4842): neither
+    # `x_run_agent` nor `x_run_task` is a parameter of `get_current_user` now.
+    # FastAPI analysed each one again in each route's dependency tree, and
+    # each fresh app build got slower. Branch 1a reads
+    # `request.headers.getlist(RUN_AGENT_HEADER)` and `(RUN_TASK_HEADER)`
+    # after the bearer checked. Branch 1b reads both for its refusal. The scan
+    # allows these reads only in a bearer branch after branch 0
+    # (`_RUN_HEADERS`, B83 to B92). The tripwire takes the headers only
+    # through `getlist`, and only outside branch 0, its trigger and the
+    # sandbox sibling (`RUN_HEADERS`). Branch 0 and the sandbox sibling do not
+    # change. The pins before it were 3.12 ``565e1544…7ab35a4e`` and 3.13
+    # ``6837478f…5e28ff2a33``. The gap 5 fix alone pinned 3.12
+    # ``1a76e7d4…5d5aedd3`` and 3.13 ``84bfb6d7…a0573b967``. CPython 3.12.16
     # and 3.13.18 gave the new pins with this test's own function. This pin
     # needs the diff-reviewer review and the independent verification.
     # Task 4842, fix round 1 (2026-12-01): the tripwire fails closed. A run
@@ -1466,13 +1489,14 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # open. Its default is shut. Only the agent trigger opens it, when it
     # answers "not branch 0" inside `current_user_override`, and the override
     # shuts it again. So an executor thread, branch 0, the triggers and the
-    # sandbox sibling all trip. `get_current_user` does not change in its
-    # AST. The pins before it were 3.12 ``1a76e7d4…5d5aedd3`` and 3.13
-    # ``84bfb6d7…a0573b967``. CPython 3.12.16 and 3.13.18 gave the new pins
+    # sandbox sibling all trip. The window holds `x-run-task` too, for
+    # branches 1a and 1b of gap 4. `get_current_user` does not change in its
+    # AST. The pins before it were 3.12 ``5b5a44dc…faad8307`` and 3.13
+    # ``a5a2d7f4…a0cf493``. CPython 3.12.16 and 3.13.18 gave the new pins
     # with this test's own function. This pin needs the diff-reviewer review
     # and the independent verification.
-    (3, 12): "4ae1811f0eb659fdbc864801f75714491316d7cdedc60141ab5e204cdc5280d4",
-    (3, 13): "5fc1396385796164258d5574eeb5a6f22e26eae616b111a4c23124f0717b3cbd",
+    (3, 12): "82d896f96f09f2ea81bd91a440a378662415b58d183cf1062a2b635b3efcb295",
+    (3, 13): "20751d13ec1658257f59e243eda429327eb608f6df8b8a452e7f5d70bfb5e368",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see
@@ -1769,6 +1793,8 @@ _BYPASSES: dict[str, tuple[str, str, list[str], dict[str, str]]] = {
         "get_current_user", _A_1A, ["_h = request.headers.getlist('host')"], {}),
     "B91 branch 1a reads another constant": (
         "get_current_user", _A_1A, ["_h = request.headers.getlist(RUN_AGENT_PATTERN)"], {}),
+    "B92 branch 0 reads X-Run-Task": (
+        "_agent_user", _A_AGENT, ["_h = request.headers.getlist(RUN_TASK_HEADER)"], {}),
 }
 
 
@@ -1803,8 +1829,8 @@ def test_the_scan_turns_red_for_each_bypass(label):
 def test_the_bypass_list_has_the_count_the_spec_names():
     """79 until EA-6a, which added B76 to B80 for the body read. SBX-2 adds
     B81 and B82: a header of the sandbox sibling read in branch 0. Task 4842
-    adds B83 to B91: a read of a run header outside the bearer branch."""
-    assert len(_BYPASSES) == 95
+    adds B83 to B92: a read of a run header outside the bearer branch."""
+    assert len(_BYPASSES) == 96
 
 
 # ── The runtime tripwire ─────────────────────────────────────────────────────
@@ -1873,6 +1899,8 @@ _TRIPWIRE_MUTANTS: dict[str, tuple[str, str, list[str]]] = {
         "_agent_user", _A_AGENT, ["_h = request.headers.getlist(RUN_AGENT_HEADER)"]),
     "branch 0 reads X-Run-Agent with get": (
         "_agent_user", _A_AGENT, ["_h = request.headers.get(RUN_AGENT_HEADER)"]),
+    "branch 0 reads X-Run-Task": (
+        "_agent_user", _A_AGENT, ["_h = request.headers.getlist(RUN_TASK_HEADER)"]),
     # ── EA-6a: a GET never reads its body, even when the error is caught ──
     "a GET reads the body, error caught": (
         "_agent_user", _A_AGENT,
@@ -2107,6 +2135,16 @@ _RUN_WINDOW_MUTANTS: dict[str, tuple[str, str, list[str], dict[str, str]]] = {
         "_agent_user", _A_AGENT, _EXECUTOR_READ, {"signed": "yes"}),
     "(d) branch 1a reads the run header in an executor thread": (
         "get_current_user", _A_1A, _EXECUTOR_READ, _RUN_CALL),
+    # Gap 4: the task header of the run, by the same window.
+    "(a) branch 1a reads X-Run-Task with get": (
+        "get_current_user", _A_1A, ["_h = request.headers.get(RUN_TASK_HEADER)"],
+        {**_RUN_CALL, "X-Run-Task": "55555555-5555-5555-5555-555555555555"}),
+    "(d) branch 1b reads X-Run-Task in an executor thread": (
+        "get_current_user", _A_1B,
+        ["import asyncio",
+         "_h = await asyncio.get_running_loop().run_in_executor(",
+         "    None, request.headers.getlist, RUN_TASK_HEADER)"],
+        {"Authorization": "Bearer tok", "X-Run-Task": "55555555-5555-5555-5555-555555555555"}),
 }
 
 
@@ -2141,7 +2179,7 @@ def test_the_run_window_catches_each_read_outside_it(monkeypatch, label):
         raised = exc
     found = list(tripwire.VIOLATIONS)
     tripwire.VIOLATIONS.clear()
-    assert any("X-Run-Agent" in f or "x-run-agent" in f.lower() for f in found), (
+    assert any("x-run-agent" in f.lower() or "x-run-task" in f.lower() for f in found), (
         label, found, raised)
 
 
