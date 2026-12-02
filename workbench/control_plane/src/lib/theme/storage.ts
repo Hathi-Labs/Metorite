@@ -19,7 +19,7 @@
 import type { Density, ThemeMode } from "./types";
 import { DENSITY_SCALE } from "./types";
 
-import { accentInk } from "./contrast";
+import { accentFill, accentInk, accentText } from "./contrast";
 
 export const STORAGE_KEYS = {
   /** The member's own density choice. Absent means "follow the org default". */
@@ -32,6 +32,11 @@ export const STORAGE_KEYS = {
   //: a second, minified copy inside a template string is precisely the kind of
   //: duplicate that drifts and that nobody can test.
   accentInk: "cc-accent-ink",
+  //: The fill under that ink (UI-INK), computed by `accentFill` at the same time.
+  accentFill: "cc-accent-fill",
+  //: The accent as TEXT for each colour mode (UI-INK-2), `onDark|onLight`, computed
+  //: by `accentText` at the same time as the fill.
+  accentText: "cc-accent-text",
   /**
    * Last-known organisation defaults, cached so a member who has never opened
    * Settings still gets the company look on first paint instead of a flash of
@@ -65,6 +70,23 @@ export const ACCENT_PROPERTIES = ["--primary", "--ring", "--sidebar-primary"] as
  * `accentInk(accent)`, the others get the accent itself.
  */
 export const ACCENT_INK_PROPERTIES = ["--primary-foreground", "--sidebar-primary-foreground"] as const;
+
+/**
+ * The surface under the ink (UI-INK, task 4788). `bg-primary`, `bg-accent` and
+ * `bg-sidebar-primary` read it. It is the accent, or a darker shade of it that
+ * lets white text read. `--primary` stays the accent for text and rings.
+ */
+export const ACCENT_FILL_PROPERTY = "--primary-fill";
+
+/**
+ * The accent as text, one value per colour mode (UI-INK-2, task 4897). CSS
+ * picks one into `--primary-text`, which `text-primary` reads. `--primary`
+ * stays the accent for rings and borders.
+ */
+export const ACCENT_TEXT_PROPERTIES = { dark: "--primary-text-on-dark", light: "--primary-text-on-light" } as const;
+
+/** `onDark|onLight` of {@link ACCENT_TEXT_PROPERTIES}, as stored. */
+export const ACCENT_TEXT_SEPARATOR = "|";
 
 /**
  * localStorage key next-themes uses for the colour mode. next-themes reads
@@ -238,11 +260,16 @@ export const themeStorage = {
   setDensity: (d: Density | null) => tabWrite(STORAGE_KEYS.density, d),
   getAccent: () => read(inTab(STORAGE_KEYS.accent)),
   getAccentInk: () => read(inTab(STORAGE_KEYS.accentInk)),
+  getAccentFill: () => read(inTab(STORAGE_KEYS.accentFill)),
+  getAccentText: () => read(inTab(STORAGE_KEYS.accentText)),
   setAccent: (c: string | null) => {
     tabWrite(STORAGE_KEYS.accent, c);
     // Written together so the two can never disagree, and cleared together so
     // removing the accent cannot leave orphaned ink behind.
     tabWrite(STORAGE_KEYS.accentInk, c ? accentInk(c) || null : null);
+    tabWrite(STORAGE_KEYS.accentFill, c ? (accentFill(c)?.fill ?? null) : null);
+    const text = c ? accentText(c) : null;
+    tabWrite(STORAGE_KEYS.accentText, text ? `${text.onDark}${ACCENT_TEXT_SEPARATOR}${text.onLight}` : null);
   },
   getOrgDensity: () => read(inTab(STORAGE_KEYS.orgDensity)) as Density | null,
   setOrgDensity: (d: Density) => tabWrite(STORAGE_KEYS.orgDensity, d),

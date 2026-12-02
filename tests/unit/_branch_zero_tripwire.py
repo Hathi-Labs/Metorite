@@ -19,6 +19,9 @@ What a wrapped request answers, and nothing else:
   :data:`ALLOWED_HEADERS`. The name must be an exact ``str``: a ``str``
   subclass (which can change its own ``lower()``) is a violation. ``items``,
   ``keys``, ``values``, ``raw``, ``repr`` and ``str`` are violations.
+  ``getlist`` also takes :data:`RUN_HEADERS`, but ONLY while the run window
+  is open (task 4842, :data:`_RUN_WINDOW`). The window is shut by default, so
+  a thread or an executor that loses the context trips.
   ⚠️ ``iter(headers)`` yields the header NAMES, a deliberate exception: the
   trigger of §10.1 is "any header whose name starts with ``X-Agent-``".
 * ``scope.get`` and ``scope[key]`` for :data:`ALLOWED_SCOPE_KEYS`. Inside a
@@ -71,6 +74,12 @@ SANDBOX_HEADERS = frozenset({
     "x-sandbox-ticket",
 })
 
+#: Task 4842: the headers of a dispatched run. Branches 1a and 1b of
+#: ``get_current_user`` read them with ``getlist``, after the internal bearer
+#: checked. Allowed ONLY through ``getlist``, and ONLY while
+#: :data:`_RUN_WINDOW` is open. So a read of one in branch 0 trips.
+RUN_HEADERS = frozenset({"x-run-agent", "x-run-task"})
+
 #: ``route`` and ``app`` find the matched template. ``path`` and
 #: ``query_string`` are the signed path and query. CIV-14b:
 #: ``acb.agent_signed_body`` is the copy of the body of a signed form that the
@@ -96,6 +105,19 @@ _IN_MATCHES: contextvars.ContextVar[bool] = contextvars.ContextVar(
 #: True while the sandbox sibling (``deps._sandbox_user``) runs.
 _IN_SANDBOX: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "branch_zero_tripwire_in_sandbox", default=False)
+
+#: Task 4842: the run window. It FAILS CLOSED: the default is shut, so a
+#: thread or an executor that does not copy the context cannot open it. Only
+#: the agent trigger opens it, when it answers "not branch 0", and only inside
+#: :func:`current_user_override`. So it covers the part of
+#: ``get_current_user`` after branch 0 and nothing else. The override shuts
+#: it again when the real ``get_current_user`` returns.
+_RUN_WINDOW: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "branch_zero_tripwire_run_window", default=False)
+
+#: True while :func:`current_user_override` runs the real ``get_current_user``.
+_IN_OVERRIDE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "branch_zero_tripwire_in_override", default=False)
 
 #: The classes this module makes, so a wrapped request is never wrapped twice.
 _WRAPPER_CLASSES: set[type] = set()
@@ -166,8 +188,10 @@ MONITOR = _Monitor()
 
 
 def _headers(real: Any, log: list[str]) -> Any:
-    def _check(name: Any) -> None:
+    def _check(name: Any, run: bool = False) -> None:
         allowed = ALLOWED_HEADERS | SANDBOX_HEADERS if _IN_SANDBOX.get() else ALLOWED_HEADERS
+        if run and _RUN_WINDOW.get() is True:
+            allowed = allowed | RUN_HEADERS  # task 4842: after branch 0, by getlist
         if type(name) is not str or name.lower() not in allowed:
             _violate(f"the header {name!r} (type {type(name).__name__})")
         log.append(name.lower())
@@ -180,7 +204,7 @@ def _headers(real: Any, log: list[str]) -> Any:
             return real.get(key, default)
 
         def getlist(self, key: Any) -> list[str]:
-            _check(key)
+            _check(key, run=True)
             return real.getlist(key)
 
         def __getitem__(self, key: Any) -> Any:
@@ -355,15 +379,25 @@ def arm(monkeypatch: Any, deps: Any, agent_user: Any = None) -> Armed:
     sandbox_user = deps._sandbox_user
 
     def _trigger(request: Any) -> bool:
-        return is_agent(armed.wrap(request))
+        _RUN_WINDOW.set(False)
+        hit = is_agent(armed.wrap(request))
+        if hit is False and _IN_OVERRIDE.get() is True:
+            # Task 4842: branch 0 does not run, so the rest of
+            # `get_current_user` may read the run headers. The override shuts
+            # the window when the real function returns.
+            _RUN_WINDOW.set(True)
+        return hit
 
     async def _branch_zero(request: Any) -> Any:
+        _RUN_WINDOW.set(False)
         return await user(armed.wrap(request))
 
     def _sandbox_trigger(request: Any) -> bool:
+        _RUN_WINDOW.set(False)
         return is_sandbox(armed.wrap(request))
 
     async def _sandbox_branch(request: Any) -> Any:
+        _RUN_WINDOW.set(False)
         token = _IN_SANDBOX.set(True)
         try:
             return await sandbox_user(armed.wrap(request))
@@ -393,11 +427,19 @@ def current_user_override(armed: Armed) -> Any:
         authorization: Annotated[str | None, Header(alias="Authorization")] = None,
         request: Request = None,  # type: ignore[assignment]
     ) -> Any:
-        return await real_get_current_user(
-            x_user_email=x_user_email, x_user_role=x_user_role,
-            authorization=authorization,
-            request=armed.wrap(request) if request is not None else None,
-        )
+        # Task 4842: the run window starts shut, and only the agent trigger
+        # opens it. It is shut again when the real function returns.
+        window = _RUN_WINDOW.set(False)
+        inside = _IN_OVERRIDE.set(True)
+        try:
+            return await real_get_current_user(
+                x_user_email=x_user_email, x_user_role=x_user_role,
+                authorization=authorization,
+                request=armed.wrap(request) if request is not None else None,
+            )
+        finally:
+            _IN_OVERRIDE.reset(inside)
+            _RUN_WINDOW.reset(window)
 
     return _get_current_user
 

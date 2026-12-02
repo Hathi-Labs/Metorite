@@ -2,12 +2,20 @@
 
 Tier: HIGH
 
-Gate: OWNER-GATE: one answer. Task 3385 holds the question
+Gate: AGENT-SAFE. The owner answered on 2026-11-15 at 14:07 UTC: "In-process reads, CRM first". Task 3385 records it in comment 2ea33e91-5bbc-48e8-8d66-d8901964da4b. Task 3381 holds the same answer
 
 ## What
 
-**The names of a relation to a core object.** A target of the form `<app>.<object>` (for example `crm.company`) gets no entry in `names` in REL-R1. The row needs an owner answer on how a core record is named and who may read it. Task 3385 holds the question.
+**The names of a relation to a core object.** REL-R1 gives no entry in `names` to a target of the form `<app>.<object>`. The owner decided how a core record gets its name and who may read it. The door reads the name in the process, through the open reader of the owning app, as the viewer. The CRM goes first.
+
+§3.1 holds the rule. It names the closed list of the seven core targets and the alias `crm.account`. It also holds the spelling rule of the bare names `task`, `project` and `person`.
+
+REL-R4 is split into three rows. Each row has its own file and its own index line in §14.
+
+- **REL-R4a** (task 3385, HIGH, [row](REL-R4a.md)): the closed list in A2, and the CRM names in the door, dark behind `STUDIO_CORE_NAMES_ORGS`. Backend only.
+- **REL-R4b** (task 4776, STD, UI gate, [row](REL-R4b.md)): the render of a CRM name in a relation cell, the record title and the form. After REL-R2 (PR 3279), REL-R3 (PR 3321) and REL-R4a.
+- **REL-R4c** (task 4777, HIGH, [row](REL-R4c.md)): the names of a task, a project and a person. After REL-R4a and REL-R4b.
 
 ## Done when
 
-The owner answers the question of task 3385, and this row then names its done condition.
+REL-R4a, REL-R4b and REL-R4c are each done by their own row.

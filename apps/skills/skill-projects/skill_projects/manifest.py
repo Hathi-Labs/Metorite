@@ -705,15 +705,15 @@ MANIFEST: tuple[Route, ...] = (
     # chat reads the same counts through a tool after EA-12e.
     Route("GET", "/projects/{project_id}/agent-summary", "agent_summary", "A"),
     # WS-AGA AGA-7 (agents_view.md §6): the member view of agents, dark behind
-    # AGENTS_VIEW_ORGS. A read, so class A. The chat tool comes with the pack
-    # `agents-overview` of AGA-11. It is in no door set (no MCP_ROUTES row).
+    # AGENTS_VIEW_ORGS. A read, so class A. AGA-11 (task 2125) built its chat
+    # tool `agents_list`. It is in no door set (no MCP_ROUTES row).
     # WS-MCP SW-102 adds `shape=map` (the map read, dark behind
     # AGENT_MAP_ORGS too) to the same route. The manifest keys on the method
     # and the path, so the map shares this class A row and its tool.
     Route("GET", "/projects/agents/overview", "agents_list", "A"),
     # WS-AGA AGA-9: the drill-down, the last 40 runs of one agent, dark behind
-    # the same flag. A read, so class A. Its tool is `agent_recent_runs` of the
-    # AGA-11 pack. It is in no door set.
+    # the same flag. A read, so class A. Its tool is `agent_recent_runs`
+    # (AGA-11, task 2125). It is in no door set.
     Route("GET", "/projects/agents/{agent_key}/runs", "agent_recent_runs", "A"),
     # ── needs_attention.py — Needs attention (WS-55 SW-11a, spec §12.7) ──────
     # Stalled runs, open runs of closed tasks and tasks blocked by parked work,
@@ -743,19 +743,11 @@ MANIFEST: tuple[Route, ...] = (
     # `undo_duplicate` action of `triage_intake`.
     Route("POST", "/projects/intake/{task_id}/undo-duplicate", "triage_intake", "B"),
     # WS-SF SF-4d (task 4649): the stored triage verdicts of the queue, for
-    # the Triage rail. Dark behind TRIAGE_VERDICT_ORGS. Class X until SF-5b
-    # (task 4385) builds the tool `triage_verdict`, as SW-62 did for
-    # releaseSession. A class A row would put a PLANNED tool in UI_ACTIONS,
-    # and the debt ratchet of `acb_skills.chat_parity` refuses that. It is in
-    # no door set (no MCP_ROUTES row).
-    Route(
-        "GET",
-        "/projects/intake/verdicts",
-        "",
-        "X",
-        "The verdict read of the Triage rail (SF-4d), dark. Class X until SF-5b "
-        "(task 4385) builds its chat and MCP tool triage_verdict.",
-    ),
+    # the Triage rail. Dark behind TRIAGE_VERDICT_ORGS. SF-5b (task 4385)
+    # built the read tool `triage_verdict`, so the row is class A. The class B
+    # `check_known_bug` reads it before its card (COMPOSITE). It is in no door
+    # set (no MCP_ROUTES row): SF-5c waits on an owner ruling.
+    Route("GET", "/projects/intake/verdicts", "triage_verdict", "A"),
     Route("GET", "/projects/notifications", "notifications", "A"),
     Route("POST", "/projects/notifications/read", "mark_notifications_read", "B"),
     # ── templates.py (WS-39 TPL-1a, task 18) ─────────────────────────────
@@ -817,10 +809,8 @@ PLANNED: dict[str, str] = {
     # replace of SW-43a and SW-43b.
     # WS-55 EA-13e (2026-10-18) added the summary route for the board strip.
     "agent_summary": "WS-55, in-product chat parity, after EA-12e",
-    # WS-AGA AGA-7 (2026-11-11) added the member view of agents.
-    "agents_list": "WS-AGA AGA-11 (Metorite task 2114), the chat pack agents-overview",
-    # WS-AGA AGA-9 (2026-11-11) added the drill-down of one agent.
-    "agent_recent_runs": "WS-AGA AGA-11 (Metorite task 2114), the chat pack agents-overview",
+    # WS-AGA AGA-11 (task 2125) built `agents_list` and `agent_recent_runs`
+    # in the projects-authority pack.
     # WS-55 EA-6b (2026-10-15) added the claim route for an outside agent.
     # The chat assigns through `assign` and moves through `update_task`.
     "claim_task": "WS-55, in-product chat parity, after EA-12e",
@@ -881,6 +871,10 @@ COMPOSITE: dict[str, frozenset[str]] = {
     "ask_person": frozenset({"my_decisions"}),
     "withdraw_ask": frozenset({"my_decisions"}),
     "add_subtasks": frozenset({"create_task"}),
+    # WS-SF SF-5b (task 4385): the verdict card of one intake item. It reads
+    # the verdict through `triage_verdict`'s route, and Approve writes through
+    # `triage_intake`'s duplicate or accept route under the one card.
+    "check_known_bug": frozenset({"triage_verdict", "triage_intake"}),
     # WS-55 EA-18d (spec §12.8): the member answers one agent question under
     # one card. The write is ONE `prompt` on `POST …/agent-runs/{id}/activities`,
     # which stays the route of `post_agent_activity` (PLANNED for EA-12e). The
@@ -1006,7 +1000,8 @@ READ_ONLY_POSTS: frozenset[tuple[str, str]] = frozenset(
 #: (R11, user_management_contract.md). The fence ignores these four and
 #: fails on any other header a dependency adds.
 IDENTITY_HEADERS: frozenset[str] = frozenset(
-    {"x-user-email", "x-user-role", "authorization", "x-actor-via"}
+    {"x-user-email", "x-user-role", "authorization", "x-actor-via", "x-run-agent",
+     "x-run-task"}
 )
 
 #: For each mapped route: request field -> the tool that sends it. The value is
@@ -1460,9 +1455,18 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "page": "intake_queue",
         "page_size": "intake_queue",
     },
+    # WS-SF SF-5b: the verdict read. `check_known_bug` sends the one item.
+    ("GET", "/projects/intake/verdicts"): {
+        "project_id": "triage_verdict.project_id",
+        "page": "triage_verdict",
+        "page_size": "triage_verdict",
+        "task_id": ("triage_verdict.task_id", "check_known_bug.task_id"),
+    },
     ("POST", "/projects/intake/{task_id}/accept"): {"status_id": "triage_intake.status"},
     ("POST", "/projects/intake/{task_id}/duplicate"): {
         "duplicate_of_task_id": "triage_intake.duplicate_of",
+        # WS-SF SF-5b: Approve on a duplicate verdict attaches the report.
+        "attach": "check_known_bug",
     },
     ("POST", "/projects/intake/{task_id}/snooze"): {"until": "triage_intake.until"},
     ("GET", "/projects/notifications"): {
@@ -1716,10 +1720,6 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     ("GET", "/projects/teams"): {"team": _TEAM_SCOPE_REASON},
     ("GET", "/projects/tree"): {"team": _TEAM_SCOPE_REASON},
     ("GET", "/projects/assignable-members"): {"project_id": _MEMBERS_ROUTE_REASON},
-    # WS-SF SF-4 (task 4310): the attach of the Triage rail. SF-5 gives it to the chat.
-    ("POST", "/projects/intake/{task_id}/duplicate"): {
-        "attach": "The attach of a report to a known bug on the Triage rail (SF-4). SF-5 (task 4311) gives it to the chat.",
-    },
     # LBB-2 (engineering_practice.md section 7b.2): the label of an agent session. A
     # person's chat has no session label and holds no PR of a lane.
     ("GET", "/projects/agent-work/landing"): {
@@ -1791,7 +1791,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     ("GET", "/projects/tasks"): {
         "from_issues": (
             "The Issues filter of the project list and board (SF-7a, task 4380). "
-            "Pull request 2 builds its control. The chat reads the same tasks with "
+            "It is page state of that view. The chat reads the same tasks with "
             "list_tasks, with no filter for the repository."
         ),
         "assigned": _AUDIT_FILTER_REASON,
@@ -1894,8 +1894,9 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     ("PUT", "/projects/agent-runs/{run_id}/plan"): {
         "topology": _AGENT_SESSION_REASON,
     },
-    # The read of the agents overview (AGA-7). The chat reads agents with the
-    # run tools. These fields shape the web section only.
+    # The read of the agents overview (AGA-7). The chat reads the plain list
+    # with `agents_list` (AGA-11), which sends no field. These fields shape the
+    # web section only.
     ("GET", "/projects/agents/overview"): {
         "project_id": _AGENT_OVERVIEW_REASON,
         "shape": _AGENT_OVERVIEW_REASON,
@@ -2195,7 +2196,11 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
         # each task itself.
         "with_task": "G23",
     },
-    ("GET", "/projects/agent-runs/{run_id}"): {"after": "G23", "wait_s": "G23"},
+    # SW-125: `order` (oldest or newest) is a read field like `after`. The
+    # MCP edge tool `get_agent_run` sends it. The chat has no run tool yet.
+    ("GET", "/projects/agent-runs/{run_id}"): {
+        "after": "G23", "wait_s": "G23", "order": "G23",
+    },
     ("POST", "/projects/tasks/{task_id}/agent-runs"): {
         "external_link": "G23", "idempotency_key": "G23",
         "connection_id": "G23", "body": "G23",
@@ -2246,6 +2251,11 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
 UI_ACTIONS: dict[str, str] = {
     # ── projectsApi: the tree and the roll-ups ───────────────────────────
     "projectsApi.tree": "projects_tree",
+    # SF-7a (task 4380): the GitHub repository dialog. One tool reads the link,
+    # sets it and clears it.
+    "projectsApi.githubRepo": "set_project_github_repo",
+    "projectsApi.linkGithubRepo": "set_project_github_repo",
+    "projectsApi.unlinkGithubRepo": "set_project_github_repo",
     "projectsApi.summary": "project_summary",
     "projectsApi.node": "project_summary",
     "projectsApi.portfolio": "project_summary",
@@ -2409,10 +2419,19 @@ UI_ACTIONS: dict[str, str] = {
     "intakeApi.undoDuplicate": "triage_intake",
     # ── questionsApi (WS-55 EA-18b): Questions for me ────────────────────
     "questionsApi.list": "agent_questions",
+    # ── agentsOverviewApi · agentMapApi · agentRecentRunsApi (WS-AGA AGA-11) ─
+    # The Agents at work section, the Agents map and the Recent runs list.
+    # The map is `shape=map` of the overview route, so it shares its tool.
+    "agentsOverviewApi.read": "agents_list",
+    "agentMapApi.read": "agents_list",
+    "agentRecentRunsApi.read": "agent_recent_runs",
     # ── templatesApi (WS-39 TPL-1b): project templates ───────────────────
     "templatesApi.list": "list_templates",
     "templatesApi.save": "save_as_template",
     "templatesApi.apply": "create_project_from_template",
+    # WS-SF SF-5b (task 4385): the verdict read of the Triage rail. The chat
+    # reads it and shows the one card of the verdict.
+    "intakeApi.verdicts": "check_known_bug",
     # ── export (WS-64 OP-6c) ─────────────────────────────────────────────
     # Task 4038: the CSV and the Excel path are two functions, so each path
     # has one decision. The Excel twin is in UI_EXEMPT.
@@ -2423,12 +2442,6 @@ UI_ACTIONS: dict[str, str] = {
 #: exemption only where the route the method calls is class X. Where a tool
 #: reaches the route, the method names the tool in ``UI_ACTIONS``.
 UI_EXEMPT: dict[str, str] = {
-    # WS-SF SF-4d (task 4649). The route is class X until SF-5b builds its
-    # tool. SF-5b then moves this row to UI_ACTIONS.
-    "intakeApi.verdicts": (
-        "The verdict read of the Triage rail (SF-4d), dark behind TRIAGE_VERDICT_ORGS. "
-        "SF-5b (task 4385) builds its chat tool and moves this row to UI_ACTIONS."
-    ),
     "agentRunsApi.releaseSession": (
         "The Release all runs button of a session on the Agents map (SW-62 item 4). "
         "The route is class X until SW-62 item 5 builds its chat tool."

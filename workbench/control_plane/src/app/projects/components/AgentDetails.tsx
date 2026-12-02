@@ -62,7 +62,23 @@ import {
 import { isJobRow, reconcileJobs } from "../lib/agentDownstream";
 import { MODEL_ICON, NOT_REPORTED, hostKindIcon, hostKindWord, hostSourceSentence } from "../lib/agentPlace";
 import { isActive } from "../lib/agentScale";
-import { type MachineRef, machineChip, machineSessions, sessionsOfMachine } from "../lib/agentTree";
+import {
+  type MachineRef,
+  NO_MACHINE_WORD,
+  UNNAMED_TIP_WORDS,
+  machineChip,
+  machinePlace,
+  machineNodeId,
+  machineUnnamed,
+  machineSessions,
+  noMachineHint,
+  namedMachines,
+  sessionsOfMachine,
+  type TeamSpread,
+  type WholeTree,
+  teamSpread,
+} from "../lib/agentTree";
+import { elsewhereWords, teamCountWords, topologyChip } from "../lib/agentTeams";
 import { waitingText } from "../lib/agentRuns";
 import { WINDOW_ABOVE, sessionNodeId } from "../lib/agentScale";
 import type { SessionRead } from "../lib/agentSessionReads";
@@ -71,7 +87,7 @@ import { workPath } from "../lib/agentWorkPath";
 import { AgentJobs } from "./AgentJobs";
 import { AgentRunPanel } from "./AgentRunPanel";
 import { AgentSessionRelease } from "./AgentSessionRelease";
-import { STATE_PILL, StatePill, pressKeys } from "./AgentSessionCard";
+import { PausedLimitChip, STATE_PILL, StatePill, pressKeys } from "./AgentSessionCard";
 import { AgentSubagents } from "./AgentSubagents";
 import { AgentWorkPath } from "./AgentWorkPath";
 
@@ -91,12 +107,39 @@ export type LensSelection =
   /**
    * AMR-20: the machine of a host chip. `key` is the key of THE machine
    * grouping (`machineChip`), and `from` is the card whose chip opened it.
+   * AMR-20d: `person` is set when a machine node or a machine row opened it.
+   * The card then shows the agents of that person on that machine, as the node does.
    */
-  | { kind: "machine"; key: string; from: string };
+  | { kind: "machine"; key: string; from: string; person?: string };
 
 /** AMR-20: the selection that the host chip of a card opens: the machine of that card. */
 export function machineSelection(s: Pick<LensSession, "id" | "host" | "hostKind" | "hostSource">): LensSelection {
   return { kind: "machine", key: machineChip(s).key, from: s.id };
+}
+
+/**
+ * AMR-20d (task 4597). The selection that a machine node of the canvas, or a
+ * machine row of the desktop List, opens: the machine card of that person.
+ * `null` for a machine with no session.
+ */
+export function machineNodeSelection(person: string, sessions: readonly Pick<LensSession, "id" | "host" | "hostKind" | "hostSource">[]): LensSelection | null {
+  const first = sessions[0];
+  return first ? { kind: "machine", key: machineChip(first).key, from: first.id, person } : null;
+}
+
+/**
+ * AMR-20d. The sessions of the machine card. A card that a machine node opened
+ * reads the sessions of the map (`mapSessions`) of its person, so its count is
+ * the count of the node. A card that a host chip opened reads every session of
+ * the model on that machine.
+ */
+export function machineCardSessions(
+  model: LensModel,
+  selection: Extract<LensSelection, { kind: "machine" }>,
+  mapSessions?: readonly LensSession[] | null,
+): LensSession[] {
+  if (!selection.person) return machineSessions(model.sessions, selection.key);
+  return machineSessions((mapSessions ?? model.sessions).filter((s) => s.person === selection.person), selection.key);
 }
 
 /**
@@ -111,9 +154,10 @@ export function selectedSessionId(selection: LensSelection | null): string | nul
 export function selectionNodeId(selection: LensSelection | null): string | null {
   if (!selection) return null;
   if (selection.kind === "session") return `s:${selection.id}`;
-  // AMR-20 review P3: a machine has no node of its own, so this ring lights none.
+  // AMR-20 review P3: the machine of a host chip has no node of its own, so this ring lights none.
   // MCAP-3: `selectionNodeIds` lights the nodes of its agents, while the Machines panel shows it.
-  if (selection.kind === "machine") return null;
+  // AMR-20d: the machine card of a machine node lights that node.
+  if (selection.kind === "machine") return selection.person ? machineNodeId(selection.person, selection.key) : null;
   if (selection.kind === "context") return `c:${selection.id}`;
   if (selection.kind === "root") return ROOT_ID;
   return `p:${selection.person}`;
@@ -131,6 +175,13 @@ export function selectionNodeIds(
   panelShows: boolean,
   picked?: MachineRef | null,
 ): ReadonlySet<string> {
+  // AMR-20d: the machine card of a machine node lights the node and the agent cards of that person on it.
+  // Every other node dims (`isDimmed`), as for a pick of the Machines panel.
+  if (selection?.kind === "machine" && selection.person && !panelShows) {
+    const person = selection.person;
+    const on = machineSessions(model.sessions.filter((s) => s.person === person), selection.key);
+    return new Set([machineNodeId(person, selection.key), ...on.map((s) => sessionNodeId(s.id))]);
+  }
   if (selection?.kind === "machine") {
     if (!panelShows) return new Set();
     // `picked`: the row of the panel. It lights the agents of that member on that label (B6),
@@ -151,7 +202,7 @@ export function selectionTitle(
   if (selection.kind === "session") return model.byId.get(selection.id)?.name ?? null;
   if (selection.kind === "context") return model.contexts.find((c) => c.id === selection.id)?.name ?? null;
   if (selection.kind === "machine") {
-    const on = machineSessions(model.sessions, selection.key);
+    const on = machineCardSessions(model, selection);
     return on.length > 0 ? machineChip(on[0]).label : null;
   }
   if (selection.kind === "person") {
@@ -176,6 +227,21 @@ export interface DetailsProps {
   projectId?: string;
   /** SW-62 item 4: reads the map again after a release of a session. */
   onReleased?: () => void;
+  /**
+   * AMR-20c: the sessions that the whole map shows. "Machines" of a person or
+   * of the root then reads the set of their rollup. Absent under Active.
+   */
+  mapSessions?: readonly LensSession[] | null;
+  /** AMR-20d: the tree that the whole map draws. The head of a team with no frame then names its team. */
+  tree?: WholeTree | null;
+}
+
+/** AMR-20d: the term of the team of a head whose team spans machines. */
+export const TEAM_TERM = "Team";
+
+/** AMR-20d: "Pipeline · 4 agents · 1 here · 2 on other machines", the team fact of the dock. */
+export function spreadTeamWords(spread: TeamSpread): string {
+  return [topologyChip(spread.team), teamCountWords(spread.team), `${spread.here} here`, elsewhereWords(spread.elsewhere)].join(" · ");
 }
 
 /** The height of one session row and of one task row, in rem. A long list sums it. */
@@ -231,6 +297,7 @@ function SessionList({
                 <span className="truncate text-sm font-medium text-foreground">{s.name}</span>
                 <span className="truncate text-xs text-muted-foreground">{sessionLine(s, nowMs)}</span>
               </span>
+              <PausedLimitChip limit={s.pausedLimit} />
               <span className="shrink-0 text-[11px] text-muted-foreground">{relativeTime(s.lastAt, nowMs)}</span>
             </div>
           </li>
@@ -352,6 +419,7 @@ export function firstRun(session: Pick<LensSession, "runs">): LensSession["runs"
 
 function SessionDetails({ session, ...props }: DetailsProps & { session: LensSession }) {
   const { model, nameOf, nowMs, onSelect, onOpenTask, personLabels } = props;
+  const spread = props.tree ? teamSpread(props.tree, session.id) : null;
   // The panel opens on the run that asks. The first choice stays, so a re-read
   // never swaps the panel (and a typed reply) under the member.
   const [picked, setPicked] = useState<string | null>(() => firstRun(session)?.run_id ?? null);
@@ -399,11 +467,16 @@ function SessionDetails({ session, ...props }: DetailsProps & { session: LensSes
     <div className="flex flex-col gap-3" data-agent-details="session">
       <div className="flex flex-wrap items-center gap-1.5">
         <StatePill state={session.state} />
+        <PausedLimitChip limit={session.pausedLimit} />
         <span className="text-xs text-muted-foreground">
           {nameOf(session.person)} · {session.client}
         </span>
       </div>
       <dl className="flex flex-col gap-1.5">
+        {spread ? (
+          // AMR-20d: its team draws no frame on the map, so the dock names it.
+          <Fact term={TEAM_TERM}>{spreadTeamWords(spread)}</Fact>
+        ) : null}
         <Fact term="Machine">
           {place.host ?? NOT_REPORTED}
           {place.kind ? ` (${hostKindWord(place.kind)})` : ""}
@@ -465,10 +538,27 @@ function SessionDetails({ session, ...props }: DetailsProps & { session: LensSes
   );
 }
 
+/** AMR-20c: the words of "Machines" with no session on the map. */
+export const NO_MACHINES = "None";
+
+/**
+ * AMR-20c: "Machines" of a person or of the root: the names of
+ * `namedMachines`, the helper of "N machines", and the words of the tip when an
+ * agent names no machine.
+ */
+export function machineNames(sessions: readonly LensSession[]): string {
+  const { named, unnamed } = namedMachines(sessions);
+  const names = named.map((m) => m.host).join(", ");
+  if (!names) return unnamed.length > 0 ? NO_MACHINE_WORD : NO_MACHINES;
+  return unnamed.length > 0 ? `${names}, ${UNNAMED_TIP_WORDS}` : names;
+}
+
 /** The counts, the machines and the questions of a set of sessions. */
 function CountDetails({ sessions, ...props }: DetailsProps & { sessions: readonly LensSession[] }) {
   const counts = countStates(sessions);
-  const machines = [...new Set(sessions.filter((s) => s.state !== "idle" && s.host).map((s) => s.host as string))];
+  // AMR-20c: under All the machines are those of the sessions that the map shows.
+  const ids = new Set(sessions.map((s) => s.id));
+  const machines = machineNames(props.mapSessions?.filter((s) => ids.has(s.id)) ?? sessions);
   const asks = sessions.filter((s) => s.state === "you");
   return (
     <>
@@ -478,7 +568,7 @@ function CountDetails({ sessions, ...props }: DetailsProps & { sessions: readonl
             {counts[state]}
           </Fact>
         ))}
-        <Fact term="Machines">{machines.join(", ") || NOT_REPORTED}</Fact>
+        <Fact term="Machines">{machines}</Fact>
       </dl>
       {asks.length > 0 ? (
         <section aria-label="Needs you" className="flex flex-col gap-1">
@@ -525,18 +615,25 @@ export const NO_LIVE_SESSION = "No live session.";
  * map. The heartbeat (memory, load, quota, disk, offline) is not in the read.
  */
 function MachineDetails({ sessions, ...props }: DetailsProps & { sessions: readonly LensSession[] }) {
-  const first = sessions[0];
-  const chip = machineChip(first);
+  const chip = machineChip(sessions[0]);
+  // AMR-20c: one name is one machine. A known kind and "checked" win.
+  const place = machinePlace(sessions);
   const live = sessions.filter(isActive).sort(compareSessions);
   return (
     <div className="flex flex-col gap-3" data-agent-details="machine">
       <div className="flex min-w-0 items-center gap-2">
-        <Icon name={hostKindIcon(first.hostKind)} size={16} className="shrink-0 text-muted-foreground" aria-hidden />
+        <Icon name={hostKindIcon(place.kind)} size={16} className="shrink-0 text-muted-foreground" aria-hidden />
         <span className="truncate text-sm font-semibold text-foreground">{chip.label}</span>
       </div>
+      {machineUnnamed(sessions[0]) ? (
+        // AMR-20d: "Machine not named" says how to fix it, as text, so a phone reads it with no hover.
+        <p className="text-xs text-muted-foreground" data-agent-machine-hint="">
+          {noMachineHint(sessions.length)}
+        </p>
+      ) : null}
       <dl className="flex flex-col gap-1.5">
-        <Fact term="Kind">{hostKindWord(first.hostKind)}</Fact>
-        <Fact term="Source">{hostSourceSentence(first.hostSource)}</Fact>
+        <Fact term="Kind">{hostKindWord(place.kind)}</Fact>
+        <Fact term="Source">{hostSourceSentence(place.source)}</Fact>
         <Fact term="Agents">{`${sessions.length} · ${live.length} live`}</Fact>
         <Fact term={MACHINE_HEALTH_TERM}>{NOT_REPORTED}</Fact>
       </dl>
@@ -555,7 +652,7 @@ function MachineDetails({ sessions, ...props }: DetailsProps & { sessions: reado
 export function AgentDetails(props: DetailsProps) {
   const { model, selection } = props;
   if (selection.kind === "machine") {
-    const on = machineSessions(model.sessions, selection.key);
+    const on = machineCardSessions(model, selection, props.mapSessions);
     return on.length > 0 ? <MachineDetails {...props} sessions={on} /> : null;
   }
   if (selection.kind === "context") {

@@ -842,6 +842,7 @@ async def test_a_second_build_in_the_thread_gets_busy(
     monkeypatch.setattr(s, "maf_coding_scope", "tools:*")
     monkeypatch.setattr(s, "sandbox_egress_enabled", True)
     monkeypatch.setattr(s, "sandbox_egress_door_upstream", "10.0.0.5:8080")
+    monkeypatch.setattr(s, "acb_env", "dev")  # SBX-15b1 D6: a local tools start is dev only
     broker = sb.SandboxBroker(docker=FakeDocker())  # type: ignore[arg-type]
     monkeypatch.setattr(ute, "_broker", lambda: broker)
 
@@ -1076,6 +1077,10 @@ _INJECTED = frozenset({"build_tool", "run_tool"})
 
 
 INJECTION = "apps/services/orchestrator/orchestrator/_tool_injection.py"
+#: SBX-20b (§12.8 decision 1): the no-match path reads the one flag reader
+#: of the inline build, and nothing else of the engine.
+GAP_PATH = "apps/services/orchestrator/orchestrator/tool_gap_path.py"
+_GAP_PATH_NAMES = frozenset({"inline_on"})
 
 
 def _engine_imports(tree: Any) -> set[str]:
@@ -1147,18 +1152,20 @@ def _scan_engine(root: Path = REPO_ROOT) -> list[str]:
     import ast
 
     found = [f"{rel} uses the engine"
-             for rel in _callers_of(_ENTRY, frozenset({ENGINE, INJECTION}), root)]
-    injection = root / INJECTION
-    if injection.is_file():
-        names = _engine_imports(ast.parse(injection.read_text(encoding="utf-8")))
-        if names - _INJECTED:
-            found.append(f"{INJECTION} imports {sorted(names - _INJECTED)}")
-        tree = ast.parse(injection.read_text(encoding="utf-8"))
+             for rel in _callers_of(_ENTRY, frozenset({ENGINE, INJECTION, GAP_PATH}), root)]
+    for rel, allowed in ((INJECTION, _INJECTED), (GAP_PATH, _GAP_PATH_NAMES)):
+        module = root / rel
+        if not module.is_file():
+            continue
+        tree = ast.parse(module.read_text(encoding="utf-8"))
+        names = _engine_imports(tree)
+        if names - allowed:
+            found.append(f"{rel} imports {sorted(names - allowed)}")
         entries = ("start_build", "start_run", "acquire_tool")
         if any((isinstance(n, ast.Name) and n.id in entries)
                or (isinstance(n, ast.Attribute) and n.attr in entries)
                for n in ast.walk(tree)):
-            found.append(f"{INJECTION} names start_build, start_run or acquire_tool in code")
+            found.append(f"{rel} names start_build, start_run or acquire_tool in code")
     engine = root / ENGINE
     if engine.is_file():
         tree = ast.parse(engine.read_text(encoding="utf-8"))
@@ -1183,7 +1190,8 @@ def test_only_build_tool_starts_a_build_after_the_card() -> None:
     production module imports the engine, and ``_tool_injection.py``
     imports ``build_tool`` and ``run_tool`` (SBX-5b4) and nothing else of
     it. Only ``run_tool`` names ``start_run``. Only the engine reaches
-    ``acquire_tool``.
+    ``acquire_tool``. SBX-20b: ``tool_gap_path.py`` imports ``inline_on``,
+    the one flag reader of the inline build, and nothing else of it.
 
     Mutations: call ``start_build`` before the card, or drop the ``is not
     True`` return, or import ``start_build`` in ``_tool_injection.py``, or
@@ -1218,7 +1226,11 @@ def test_the_engine_scan_turns_red(tmp_path: Path) -> None:
         "    approved = await request_confirmation('t')\n"
         "    if approved is not True:\n        return 'no'\n"
         "async def other():\n    return start_build\n", encoding="utf-8")
+    gap_path = tmp_path / GAP_PATH
+    gap_path.write_text("from acb_skills.user_tool_build import inline_on, start_build\n",
+                        encoding="utf-8")
     found = _scan_engine(tmp_path)
+    assert any(f"{GAP_PATH} imports ['start_build']" in f for f in found), found
     assert any("imports ['start_build']" in f for f in found), found
     assert any("names start_build" in f for f in found), found
     eng_runs = tmp_path / "runs" / ENGINE
@@ -1506,15 +1518,19 @@ async def test_the_card_waits_the_setting_and_checks_again(chat: Any, change: st
         assert told.startswith("build_tool refused: the gap"), told
 
 
-@pytest.mark.parametrize("off", ["scope", "other_org", "door", "find", "egress", "delegated",
-                                 "whatsapp", "agent", "no_agent", "none"])
+@pytest.mark.parametrize("off", ["scope", "other_org", "disabled", "disabled_all", "door",
+                                 "find", "egress", "delegated", "whatsapp", "agent",
+                                 "no_agent", "none"])
 async def test_build_tool_checks_the_gate_on_each_call(
         chat: Any, off: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """SBX-F7 at the call (decision 12). The tool reads the four switches and
     the turn again on each call, so a flip, a delegated run (no pack run
     key), a WhatsApp run or another agent gets the fixed refusal and no read.
+    SBX-6a (§12.7 done-when 4): so does an org in ``user_tool_disabled_orgs``,
+    and every org when that list holds ``*``.
 
-    Mutation: drop ``build_tool_open`` or ``_chat_turn`` from the tool -> red."""
+    Mutation: drop ``build_tool_open`` or ``_chat_turn`` from the tool, or
+    ask the scope in place of ``tools_enabled`` -> red."""
     from acb_skills import whatsapp_ui
     from acb_skills.tool_packs import PACK_RUN_KEY
     from acb_skills.write_artifact import derive_artifact_context
@@ -1525,6 +1541,10 @@ async def test_build_tool_checks_the_gate_on_each_call(
         monkeypatch.setattr(s, "maf_coding_scope", "")
     elif off == "other_org":
         monkeypatch.setattr(s, "maf_coding_scope", "tools:bbbbbbbb-0000-4000-8000-000000000001")
+    elif off == "disabled":
+        monkeypatch.setattr(s, "user_tool_disabled_orgs", ENGINE_ORG.upper())
+    elif off == "disabled_all":
+        monkeypatch.setattr(s, "user_tool_disabled_orgs", "*")
     elif off == "door":
         monkeypatch.setattr(s, "sandbox_door_orgs", "")
     elif off == "find":
@@ -1935,6 +1955,7 @@ def real_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coding_sandbox_i
     monkeypatch.setattr(sb, "_process_ids", real_ids)
     monkeypatch.setattr(s, "sandbox_image", coding_sandbox_image)
     monkeypatch.setattr(s, "maf_coding_scope", "tools:*")
+    monkeypatch.setattr(s, "acb_env", "dev")  # SBX-15b1 D6: a local tools start is dev only
     monkeypatch.setattr(s, "sandbox_egress_enabled", True)
     monkeypatch.setattr(s, "sandbox_egress_allow_hosts", STUB_HOST)
     monkeypatch.setattr(ute, "INSTALL_HOSTS", (STUB_HOST,))

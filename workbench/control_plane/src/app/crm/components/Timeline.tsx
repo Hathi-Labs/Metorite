@@ -46,12 +46,17 @@ import { dateTime, dwellLabel } from "../lib/format";
 import { afterDialogsClose, browserHost } from "../lib/shellJobs";
 import {
   entryKind,
-  filterTimeline,
+  filteredEmptyLine,
+  hiddenLine,
+  narrowTimeline,
+  TASK_STATES,
+  taskStateCounts,
   TIMELINE_FILTERS,
   taskDueChips,
   threadStatusLabel,
   timelineBranch,
   timelineKey,
+  type TaskState,
   type TimelineFilter,
 } from "../lib/timeline";
 import type { TimelineEntry } from "../lib/types";
@@ -117,16 +122,40 @@ export default function Timeline({
   // waits for it. Its own record sheet is a dialog too, and does not count.
   useEffect(() => {
     if (!callRequest) return;
-    return afterDialogsClose(
-      () => composer.current?.focus(),
-      browserHost(composer.current),
-    );
+    const field = () => composer.current;
+    const keep = () => {
+      // The composer stays in view (CRM-X10a). A phone's keyboard cuts the
+      // visible height, so the field scrolls to its place after the resize.
+      if (document.activeElement === field()) field()?.scrollIntoView?.({ block: "nearest" });
+    };
+    const viewport = window.visualViewport;
+    viewport?.addEventListener("resize", keep);
+    const cancel = afterDialogsClose(() => {
+      field()?.focus();
+      keep();
+    }, browserHost(composer.current));
+    return () => {
+      cancel();
+      viewport?.removeEventListener("resize", keep);
+    };
   }, [callRequest]);
   const [draft, setDraft] = useState("");
   const [due, setDue] = useState("");
   const [filter, setFilter] = useState<TimelineFilter>("all");
-  const shown = filterTimeline(entries, filter);
-  const filterLabel = TIMELINE_FILTERS.find((f) => f.id === filter)?.label ?? "";
+  // The task state belongs to the Tasks filter (CRM-UI-5). Another filter ignores it.
+  const [taskState, setTaskState] = useState<TaskState>("any");
+  const { shown, hidden } = narrowTimeline(entries, filter, taskState);
+  const hiddenText = hiddenLine(hidden, entries.length);
+  const filtered = filter !== "all";
+  // "Clear filter" leaves the screen when it works, so focus moves to the "All"
+  // pill first: the first button of the type row. The pill is on screen already.
+  const typeRow = useRef<HTMLDivElement>(null);
+  const clearFilters = () => {
+    typeRow.current?.querySelector("button")?.focus();
+    setFilter("all");
+    setTaskState("any");
+  };
+  const stateCounts = taskStateCounts(entries);
 
   function submit() {
     const value = draft.trim();
@@ -201,15 +230,35 @@ export default function Timeline({
       )}
 
       {/* The filter of the stream (CRM-X4 item 3). Each kind shows its count. */}
-      <FilterPills
-        items={TIMELINE_FILTERS.map((f) => ({
-          id: f.id,
-          label: f.label,
-          count: f.id === "all" ? entries.length : entries.filter((e) => entryKind(e) === f.id).length,
-        }))}
-        activeId={filter}
-        onChange={(id) => setFilter(id as TimelineFilter)}
-      />
+      <div ref={typeRow} className="shrink-0">
+        <FilterPills
+          items={TIMELINE_FILTERS.map((f) => ({
+            id: f.id,
+            label: f.label,
+            count: f.id === "all" ? entries.length : entries.filter((e) => entryKind(e) === f.id).length,
+          }))}
+          activeId={filter}
+          onChange={(id) => setFilter(id as TimelineFilter)}
+        />
+      </div>
+      {filter === "task" ? (
+        <FilterPills
+          items={TASK_STATES.map((s) => ({ id: s.id, label: s.label, count: stateCounts[s.id] }))}
+          activeId={taskState}
+          onChange={(id) => setTaskState(id as TaskState)}
+        />
+      ) : null}
+      {filtered && hiddenText ? (
+        <p
+          className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-[11px] text-muted-foreground sm:px-4"
+          data-testid="timeline-hidden"
+        >
+          <span>{hiddenText}</span>
+          <Button variant="ghost" size="sm" onClick={clearFilters}>
+            Clear filter
+          </Button>
+        </p>
+      ) : null}
 
       <div className="flex-1 overflow-y-auto p-3">
         {shown.length === 0 && (
@@ -218,7 +267,7 @@ export default function Timeline({
               ? readOnly
                 ? READ_ONLY_EMPTY
                 : "Nothing logged yet."
-              : `No ${filterLabel.toLowerCase()} on this record.`}
+              : filteredEmptyLine(filter, taskState)}
           </p>
         )}
         <ol className="space-y-3">

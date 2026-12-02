@@ -61,10 +61,10 @@ const DISPATCH_TOGGLES: {
   },
   {
     key: "auto_dispatch_emails",
-    label: "Send committed emails automatically",
+    label: "Draft committed emails automatically",
     help:
-      "Only when the recipient is clearly one of the attendees — otherwise a " +
-      "draft is left in your mailbox instead. Nothing is ever guessed.",
+      "A draft is left in your mailbox for you to check and send. Nothing is " +
+      "sent automatically.",
   },
   {
     key: "auto_dispatch_docs",
@@ -224,7 +224,7 @@ export default function NotesSettingsModal({ onClose }: { onClose: () => void })
                     className={`rounded-lg border px-3 py-1 text-xs capitalize ${
                       s.copilot_sensitivity === lvl
                         ? "border-primary bg-primary/10 text-primary"
-                        : "border-border hover:bg-accent"
+                        : "border-border hover:bg-muted"
                     }`}
                   >
                     {lvl}
@@ -250,7 +250,7 @@ export default function NotesSettingsModal({ onClose }: { onClose: () => void })
                     className={`rounded-lg border px-3 py-1 text-xs ${
                       s.live_transcription === value
                         ? "border-primary bg-primary/10 text-primary"
-                        : "border-border hover:bg-accent"
+                        : "border-border hover:bg-muted"
                     }`}
                   >
                     {label}
@@ -383,7 +383,7 @@ export default function NotesSettingsModal({ onClose }: { onClose: () => void })
           )}
           <button
             onClick={onClose}
-            className="rounded-lg border border-border px-3 py-1.5 text-sm hover:bg-accent"
+            className="rounded-lg border border-border px-3 py-1.5 text-sm hover:bg-muted"
           >
             Cancel
           </button>

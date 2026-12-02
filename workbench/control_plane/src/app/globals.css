@@ -27,6 +27,8 @@
    ──────────────────────────────────────────────────────────────────────── */
 
 :root {
+  /* UI-INK-2 (task 4897): the accent as text, dark mode. See `.light`. */
+  --primary-text: var(--primary-text-on-dark, var(--primary));
   /* Structural tokens — shape, typography and effects. */
   --border-width: 1px;
   /* A platform stack follows each webfont handle: if the face never
@@ -189,6 +191,9 @@
 
 /* ── Light theme ──────────────────────────────────────────────────────── */
 .light {
+  /* UI-INK-2 (task 4897): the accent as text. The store writes both values of a
+     member's accent. With no accent set, `--primary` stays. */
+  --primary-text: var(--primary-text-on-light, var(--primary));
   --background: hsl(0 0% 100%);
   --foreground: hsl(222.2 84% 4.9%);
 
@@ -293,6 +298,9 @@
    Rules for these blocks:
      • They come AFTER `:root` and `.light`. themes.test.ts reads the FIRST
        `:root {` and `.light {` in this file as classic.
+     • `--primary-fill` is the surface under `--primary-foreground` (UI-INK).
+       For the glass blue in dark it is a darker shade, so white reads. A
+       member's accent sets the pair inline (`accentFill`).
      • `html[data-look="glass"]` (0,1,1) out-specifies `:root` (0,1,0), and
        `…].light` (0,2,1) out-specifies `.light`. The density and accent
        inline styles on <html> still win over both.
@@ -350,11 +358,14 @@ html[data-look="glass"] {
 
   /* The tint. Apple's dark-mode blue: 4.5 : 1 as text on black and on dark
      cards. A member's or an organization's accent replaces it inline.
-     The ink on it is black, not Apple's white: white on #0a84ff is 3.65 : 1,
-     under AA for a button's label. `accentInk()` makes the same choice for
-     an accent this light. Open for the owner: glass_look.md §9 Q3. */
+     A filled surface takes `--primary-fill`, a darker shade, with white ink
+     (owner, 2026-12-01, task 4788). It answers glass_look.md §9 Q3.
+     `accentFill()` gives the same pair. */
   --primary: #0a84ff;
-  --primary-foreground: #000000;
+  --primary-fill: #0975e3;
+  --primary-foreground: #ffffff;
+  /* The ink on the raw tint, for a sandboxed frame (glassTokens.ts). */
+  --primary-tint-foreground: #000000;
 
   /* Fills are translucent, as Apple's are, so they read on any surface. */
   --secondary: rgb(118 118 128 / 0.24);
@@ -440,11 +451,13 @@ html[data-look="glass"] {
   --sidebar-background: rgb(30 30 32 / 0.66);
   --sidebar-foreground: #f5f5f7;
   --sidebar-primary: #0a84ff;
-  --sidebar-primary-foreground: #000000;
+  --sidebar-primary-foreground: #ffffff;
   --sidebar-accent: rgb(118 118 128 / 0.28);
   --sidebar-accent-foreground: #f5f5f7;
   --sidebar-border: rgb(255 255 255 / 0.08);
   --sidebar-ring: #0a84ff;
+  /* UI-INK-2 (task 4897): the glass blue as text reads 4.5 : 1 on its tint; a member accent replaces it. */
+  --primary-text: var(--primary-text-on-dark, #4fa6ff);
 }
 
 /* ── The glass look, light ──────────────────────────────────────────────── */
@@ -466,7 +479,9 @@ html[data-look="glass"].light {
   /* Apple blue, a shade deeper than iOS's #007aff, so text in the tint
      passes 4.5 : 1 on white and on the grouped grey. */
   --primary: #0068d6;
+  --primary-fill: var(--primary);
   --primary-foreground: #ffffff;
+  --primary-tint-foreground: #ffffff;
 
   --secondary: rgb(120 120 128 / 0.12);
   --secondary-foreground: #1d1d1f;
@@ -527,6 +542,8 @@ html[data-look="glass"].light {
   --sidebar-accent-foreground: #1d1d1f;
   --sidebar-border: rgb(60 60 67 / 0.1);
   --sidebar-ring: #007aff;
+  /* UI-INK-2: the same, light mode. */
+  --primary-text: var(--primary-text-on-light, #0056b2);
 }
 
 /* Without backdrop blur, glass falls back to an opaque surface. */
@@ -562,17 +579,23 @@ html[data-look="glass"].light {
 html[data-look="glass"][data-brand="aroh"] {
   /* Ink by accentInk(): this green is light, so the ink is black. */
   --primary: #5cc85e;
+  --primary-fill: var(--primary);
   --primary-foreground: #000000;
   --ring: #5cc85e;
   --sidebar-primary: #5cc85e;
   --sidebar-primary-foreground: #000000;
+  /* UI-INK-2: the brand colour is its own text, as it was. */
+  --primary-text: var(--primary-text-on-dark, var(--primary));
 }
 html[data-look="glass"][data-brand="aroh"].light {
   --primary: #24451e;
+  --primary-fill: var(--primary);
   --primary-foreground: #ffffff;
   --ring: #24451e;
   --sidebar-primary: #24451e;
   --sidebar-primary-foreground: #ffffff;
+  /* UI-INK-2: the same, light mode. */
+  --primary-text: var(--primary-text-on-light, var(--primary));
 }
 /* BRAND-LAYER-END */
 
@@ -614,6 +637,19 @@ html[data-look="glass"][data-brand="aroh"].light {
   --color-tooltip-foreground: var(--tooltip-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
+  /* UI-INK-2 (task 4897): `text-primary` draws the accent as text. It reads the
+     text-safe accent of the colour mode, which is the accent itself when that
+     reads. Rings and borders keep `--color-primary`. */
+  --text-color-primary: var(--primary-text, var(--primary));
+  /* UI-INK (task 4788): a filled surface takes the fill, which carries the
+     ink at 4.5 : 1. Tailwind reads `--background-color-*` before `--color-*`
+     for the `bg-` utilities only, so `text-primary` and rings keep the accent. */
+  --background-color-primary: var(--primary-fill, var(--primary));
+  /* The hover of a filled control (`hover:bg-primary-hover`). It darkens the
+     fill only. A filter or an opacity dims the ink too. */
+  --background-color-primary-hover: color-mix(in srgb, var(--primary-fill, var(--primary)) 90%, #000);
+  --background-color-accent: var(--primary-fill, var(--accent));
+  --background-color-sidebar-primary: var(--primary-fill, var(--sidebar-primary));
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
@@ -1305,6 +1341,21 @@ html[data-look="glass"] .cc-control:is(input, textarea) {
   outline-offset: -1px;
 }
 
+/* A field that the model refused (STU-AF7f, task 4865). The field carries
+   `data-refused="true"`, so it takes the danger border, and its focus ring
+   turns to the danger colour too. A blue ring on a refused field told the
+   member that nothing was wrong. One rule for the field of an editor that sets the
+   attribute (CommitInput), so no app writes its own colour. It is not keyed
+   on `aria-invalid`: other screens set that, and nobody has looked at them
+   with a red border. Fence:
+   src/lib/theme/fieldFocus.test.ts. */
+.cc-control:is(input, textarea)[data-refused="true"] {
+  border-color: var(--destructive);
+}
+.cc-control:is(input, textarea)[data-refused="true"]:focus-visible {
+  outline-color: var(--destructive);
+}
+
 /* ── Prose that follows the theme ───────────────────────────────────────
    `@tailwindcss/typography` ships one grey palette for light and
    `prose-invert` for dark. This app is dark by default and turns light
@@ -1951,7 +2002,7 @@ textarea.kb-title::placeholder { color: var(--muted-foreground); opacity: 0.6; }
   background: var(--background);
   cursor: pointer;
 }
-.kb-editor ul[data-type="taskList"] input[type="checkbox"]:checked { border-color: var(--primary); background: var(--primary); }
+.kb-editor ul[data-type="taskList"] input[type="checkbox"]:checked { border-color: var(--primary); background: var(--primary-fill, var(--primary)); }
 .kb-editor ul[data-type="taskList"] input[type="checkbox"]:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 .kb-editor ul[data-type="taskList"] input[type="checkbox"]:disabled { cursor: default; }
 .kb-editor ul[data-type="taskList"] li[data-checked="true"] > div { color: var(--muted-foreground); text-decoration: line-through; }

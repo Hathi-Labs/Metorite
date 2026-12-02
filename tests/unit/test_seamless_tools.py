@@ -332,8 +332,8 @@ async def test_notes_hold_no_ask_again(seamless) -> None:
     or put "new message" back in ``WROTE_HANDOFF_REFUSED`` -> red."""
     names = [name for name in dir(tp) if _NOTE_NAME.fullmatch(name)
              and isinstance(getattr(tp, name), str)]
-    assert {"LOAD_NO_PATH", "LOAD_PAST_CAP", "PACKS_LEFT_OFF", "WROTE_HANDOFF_REFUSED",
-            "HANDED_WRITE_REFUSED"} <= set(names)
+    assert {"LOAD_NO_PATH", "LOAD_PAST_CAP", "LOAD_PAST_BUDGET", "PACKS_LEFT_OFF",
+            "WROTE_HANDOFF_REFUSED", "HANDED_WRITE_REFUSED"} <= set(names)
     for name in names:
         assert not _asks_again(getattr(tp, name)), name
     legacy = {name for name in dir(tp) if name.startswith("LEGACY_")}
@@ -379,6 +379,33 @@ async def test_notes_hold_no_ask_again(seamless) -> None:
     old.wrote["email-assistant"] = "send_email"
     assert old.wrote_refusal("email-assistant") == tp.LEGACY_WROTE_HANDOFF_REFUSED.format(
         tool="send_email")
+
+
+# ── 5b. STL-5: the loader takes a set with the flag on ──────────────────────
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_offer_takes_a_set_only_with_the_flag(on: bool, seamless) -> None:
+    """``_offer_pack_loader`` passes ``multi`` from ``seamless_on`` of the org
+    of the record, the bound tenant (R5). With the flag on, the tool takes
+    ``packs``. With it off, the tool is the tool of today. Mutation: pass
+    ``multi=True`` always, or never -> red at one of the two cases."""
+    from agent_framework import Agent
+    from orchestrator import _tool_injection as ti
+    from orchestrator import executor as ex
+
+    from tests.unit.test_find_tools_maf_loop import _own_tools, _Recorder
+
+    seamless(on)
+    plan = tp.LoaderPlan(offered=("email",), via_loader=frozenset(), index=("email",))
+    agents = [Agent(client=_Recorder(), name="orchestrator", tools=_own_tools(2))]
+    applied = ti.PackApply(builds=(), record=_run(), run_key="key-stl5")
+    assert ti._offer_pack_loader(agents, applied, plan, None) is True
+    loader = ex._pack_loader(agents[0])
+    assert loader is not None and loader.multi is on
+    assert ("packs" in loader.tool.parameters()["properties"]) is on
+    assert str(loader.tool.description) == str(tp.load_tool(
+        ("email",), ("email",), multi=on).description)
 
 
 # ── 6. The flag ─────────────────────────────────────────────────────────────

@@ -130,6 +130,9 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/studio/packages"),
     ("GET", "/studio/packages/{package_id}"),
     ("PUT", "/studio/packages/{package_id}/draft"),
+    # WS-STU G8a, the draft files of a package (behind the code-right gate).
+    ("GET", "/studio/packages/{package_id}/files"),
+    ("PUT", "/studio/packages/{package_id}/files"),
     # C11b, the CSV import of an object.
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import"),
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import/preview"),
@@ -181,6 +184,11 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/studio/mcp/{server}/tools/{tool}/approve"),
     # SBX-1a, the gap view of an approver (agent_sandbox.md §9.2).
     ("GET", "/studio/tool-gaps"),
+    # WS-STU J7a, the admin routes of the code right.
+    ("GET", "/studio/settings/code"),
+    ("PUT", "/studio/settings/code"),
+    ("POST", "/studio/settings/code/pause"),
+    ("POST", "/studio/settings/code/resume"),
 )
 
 _PARAMS = {
@@ -250,6 +258,7 @@ def no_store(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return _fn
 
     from gateway.routes.studio import (
+        code_settings,
         connections,
         files,
         invoke,
@@ -259,7 +268,8 @@ def no_store(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         views,
     )
 
-    for module in (actions, connections, files, invoke, packages, skills, tool_gaps, views):
+    for module in (actions, code_settings, connections, files, invoke, packages, skills,
+                   tool_gaps, views):
         if hasattr(module, "_tenant_session"):
             monkeypatch.setattr(module, "_tenant_session", _trip(f"{module.__name__}.session"))
     monkeypatch.setattr(actions, "catalog_rows", _trip("catalog_rows"))

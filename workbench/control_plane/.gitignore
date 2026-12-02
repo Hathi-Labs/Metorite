@@ -43,3 +43,10 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 office-preview.html
+
+# The runtime asset of a custom screen (L1a). `npm run build:screen` writes it.
+# `npm run build` and `npm run dev` run it first when the flag is on. The two
+# dot folders are its temp and old folders of the atomic swap.
+/public/studio/screen/
+/public/studio/.screen-tmp-*/
+/public/studio/.screen-old-*/
