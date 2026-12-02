@@ -78,6 +78,11 @@ const PUBLIC_PAGES = new Set([
   // client id. It is the same public JSON for every caller and names nobody.
   // With MCP_OAUTH_ENABLED off the route answers 404.
   "/oauth/mcp-client.json",
+  // BOX-ON-0 (task 4779): the one command that connects a fresh box. That box
+  // has no session. It is fixed script text of this build, with no member data
+  // and no value of the request (`lib/connectBoxScripts.ts`). This exact path
+  // only. Fences: `proxy.test.ts` and `lib/connectBoxScripts.test.ts`.
+  "/connect-box.sh",
 ]);
 
 /**

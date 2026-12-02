@@ -42,7 +42,8 @@ card of questions says why Submit is off) was built 2026-10-17, on a
 branch. §26 (a plan row with no owner is an unassigned task, and one card
 approves many tasks) was built 2026-10-17, on a branch. §20.9 (a reply
 never draws above its prompt, task 4146) was built 2026-11-28, on a
-branch.** §10 says which
+branch. §21.19 (a member of one org cannot control a live run of another
+org, task 4831) was built 2026-12-01, on a branch.** §10 says which
 slice each part belongs to. §4.4 lists what the chat reuses, file by file.
 
 The design was verified against the tree on 2026-09-22. Every "already
@@ -5115,6 +5116,85 @@ The `-rs` output must show no skip. On the code before this change, 17 of
 the 23 cases failed. The R8 fold case logged the exact error of the incident.
 Fix round 1 added 14 cases. On the code of the first round, 12 of them failed,
 and the other 2 are cases that must stay refused. The file now has 37 cases.
+
+### 21.19 A live run of another org is not yours (task 4831)
+
+**The defect.** `rooms._unsaved_thread` gives a thread with no
+`chat_session` row to the caller. §21.11 refuses a SAVED thread of another
+org. But a run can be live on a thread with no row anywhere, for example an
+automation run.
+
+The run keys of `stream_relay` (`cc:active`, `cc:runowner`, `cc:runactor`,
+the stream) carry no tenant. So a member of org B could control such a run
+of org A, if the member knew its thread id. The member could stop it, steer
+it, answer its question, edit over it, or start a run that superseded it.
+The 409 of `_refuse_if_another_run_is_active` and of an edit also named the
+member of org A.
+
+**The rule.** "No row is yours" holds only in two cases. The thread has no
+live run, or the run record of the live run names the caller's org.
+
+1. `run_liveness.run_control_verdict(thread_id, organization_id)` reads the
+   org of a live run from its run record (`cc:instance-runs:{owner}`).
+   `start_detached` writes the `"org"` of that record from the session.
+   Nothing refreshes `cc:runowner` on a long run, so a record can be
+   missing. Then the run is the caller's only when the caller's own
+   live-run index (`cc:<org>:liveruns`) lists the thread. The answer is
+   `idle`, `own`, `foreign` or `unknown`. It adds no store.
+2. `gateway/rooms.py` `refuse_run_of_another_org` is the ONE guard. It acts
+   only for a room with `unknown_session` and no `resolve_failed`. A saved
+   room keeps the room check of §21.11.
+3. The guard answers 404 "Session not found" for `foreign`. That is the
+   answer of a session of another tenant. It answers 503 for `unknown` (Redis did not
+   answer) on a thread with no row, at every door. This fails closed, and
+   it has a cost. During a Redis outage, a member's first message in a new
+   chat gets 503. `/agent/run` on a new thread gets 503 too. Before this
+   change, the stream door fell back to the direct stream. The member can
+   send again when Redis is back.
+4. Five doors call it after their room check and before they act:
+   - the cancel route (`POST /agent/run/{thread_id}/cancel`),
+   - the stream door (`POST /agent/run/stream`), before the mint and the
+     turn route,
+   - `_guard_run_thread` (`POST /agent/run`, `POST /agent/run/async`),
+   - `POST /agent/respond-input`,
+   - the edit route (`POST /chat/sessions/{id}/supersede`).
+5. `stream_relay.cancel_run(thread_id, organization_id=...)` checks the org
+   again, and does not touch a `foreign` run. The cancel route and
+   `chat_supersede.settle_active_run` give it the session's org.
+   `settle_active_run` asks the verdict first. A `foreign` run refuses the
+   edit at once with a 409 that names nobody, and no cancel or wait runs.
+   `cancel_run` does
+   not refuse `unknown`. The guard refuses `unknown` first for a thread
+   with no row. The database names the members of a saved room. So when
+   Redis is down, a Stop there still cancels the local task. A call that gives
+   no org acts as before.
+6. The org always comes from `UserContext.organization_id` (R5).
+
+**Fence (R7).** The R8 fence is `tests/unit/test_run_control_tenant_r8.py`.
+It runs the real room check as the app role. The hermetic fence is
+`tests/unit/test_run_control_tenant.py`. Before the fix, the R8 case of the
+cancel route failed. Org B stopped the live run of org A.
+
+Before fix round 1, the R8 case of the edit route failed. With no `cc:runactor`, the
+edit stopped the run of org A. With a `cc:runactor`, the 409 named the
+member of org A.
+
+**Not in this slice.**
+
+- The reconnect route (`GET /agent/run/{thread_id}/reconnect`) replays the
+  stream of a thread with no row to any caller. That is a read. The stream
+  stays for one hour after the run ends, when no run record is left. The
+  fix needs the org on the stream itself (the relay prefix of §21.11,
+  H-201).
+- `/copilot/chat` (`gateway/main.py`) has no room check, so the guard has
+  no room to read. It starts `run_detached` on a thread id from the
+  request. With no Redis, the start-time guard of `start_detached` fails
+  open, and the start cancels a local task of the same thread.
+- A race in `start_detached`. It calls `mark_active` before
+  `register_live_run` and `record_instance_run`. In that short window a
+  live run has no record and no index entry, so the verdict is `foreign`.
+  A Stop of the member's own run then answers `cancelled: false`, or 404
+  on a thread with no row. This slice does not change the order.
 
 ## 22. Chat attachments, read on the platform (H-229)
 

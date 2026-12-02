@@ -230,7 +230,7 @@ export function FilterSheetBody({
         >
           Archived
           {typeof archivedCount === "number" && archivedCount > 0 ? (
-            <span className="ml-1 opacity-70">{archivedCount}</span>
+            <span className={filters.archived ? "ml-1" : "ml-1 opacity-70"}>{archivedCount}</span>
           ) : null}
         </Button>
       </div>
