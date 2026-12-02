@@ -1005,8 +1005,13 @@ It writes no usage row, and it gives the credit hold back.
 
 The count runs once, on a worker thread, and never on the event loop. It reads
 the schema as Bedrock sees it and as Gemini sees it after its passes. A count
-that fails refuses the request. `customer_console/schema_budget.py` holds the
-count, and `tests/unit/test_router_schema_budget.py` is the fence.
+that fails refuses the request.
+
+The count is a prediction, and the bound is the guarantee. `main` replaces
+litellm's `unpack_defs` at its two bindings with a bounded copy. Each
+expansion runs with a byte budget and is measured, and past the cap no body
+is sent. `customer_console/schema_budget.py` holds both, and
+`tests/unit/test_router_schema_budget.py` is the fence.
 
 ### 4.3 Identity and attribution
 

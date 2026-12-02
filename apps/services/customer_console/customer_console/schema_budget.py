@@ -45,9 +45,22 @@ passes litellm's own 10 MB budget today. A schema with a live table whose
 expansion copies more than 250 KB is refused too. Those changes are intended.
 One cap for every vendor keeps the serving loop safe on each path.
 
-**The guarantee.** The count is never below the length of ``json.dumps`` of
-the schema after the real ``unpack_defs``. ``tests/unit/test_router_schema_budget.py``
-checks this on generated graphs, with litellm as the oracle.
+**The hard bound (review of f7a2b122a9).** The count above is a PREDICTION,
+made early so that a bomb costs no gate and no provider call. Three times a
+rewrite between the count and litellm changed the schema, and the prediction
+read low. So the count is not the guarantee. :func:`install_litellm_bound`
+is. It puts :func:`_bounded_unpack_defs` in place of litellm's
+``unpack_defs`` at both bindings that litellm 1.103.0 calls it through. Every
+expansion then runs with litellm's own byte budget, and the expanded schema
+is measured exactly. Past the cap it raises :class:`SchemaTooLarge`, and no
+body is sent. This is the ONE place where expansion happens, after every
+rewrite, ours and litellm's. ``main`` installs it when it loads.
+``tests/unit/test_router_schema_budget.py::TestTheOutboundBodyIsBounded``
+runs the real Gemini, Vertex and Bedrock transforms on bombs and random graphs.
+
+**The prediction is never low against plain litellm.** The count is never
+below the length of ``json.dumps`` of the schema after the real
+``unpack_defs``. The oracle test checks this on generated graphs.
 """
 from __future__ import annotations
 
@@ -59,8 +72,10 @@ from typing import Any
 __all__ = [
     "CAP_BYTES",
     "RULE",
+    "SchemaTooLarge",
     "budget_rule",
     "expanded_size",
+    "install_litellm_bound",
     "request_size",
 ]
 
@@ -622,3 +637,75 @@ def request_size(tools: Any, response_format: Any, limit: int = CAP_BYTES) -> in
 def budget_rule(tools: Any, response_format: Any) -> str | None:
     """:data:`RULE` when the schemas of one request pass :data:`CAP_BYTES`, else None."""
     return RULE if request_size(tools, response_format) > CAP_BYTES else None
+
+
+# ── The hard bound: litellm's own expansion, bounded and measured ────────────
+
+
+#: litellm's byte budget for one expansion, in litellm's estimate. The
+#: estimate counts a number as 24 bytes, so it can be above the real size.
+#: Four times the cap keeps such a schema from a false refusal, and the
+#: exact measure below holds the real cap. The work stays in proportion.
+_LITELLM_INLINE_BUDGET = 4 * CAP_BYTES
+
+#: The modules that hold a name ``unpack_defs`` which litellm 1.103.0 calls.
+#: ``factory._bedrock_tools_pt`` and the Anthropic transform import it from
+#: ``common_utils`` at call time, and ``unpack_legacy_defs`` reads it there,
+#: so one binding covers them. ``vertex_ai/common_utils.py`` binds its own
+#: name at import. ``TestTheOutboundBodyIsBounded`` fails if litellm adds a
+#: third binding.
+_LITELLM_BINDINGS = (
+    "litellm.litellm_core_utils.prompt_templates.common_utils",
+    "litellm.llms.vertex_ai.common_utils",
+)
+
+#: The litellm function that the bound replaces at each binding.
+_LITELLM_NAME = "unpack_defs"
+
+
+class SchemaTooLarge(ValueError):
+    """An expansion past the cap. litellm raises ``ValueError`` for its own
+    budget, so this is a ``ValueError`` too. The text is :data:`RULE`."""
+
+    status_code = 400
+
+    def __init__(self) -> None:
+        super().__init__(RULE)
+
+
+def _bounded_unpack_defs(
+    schema: dict[str, Any], defs: dict[str, Any], max_inlined_bytes: int | None = None
+) -> None:
+    """litellm's ``unpack_defs``, always with a budget, then measured.
+
+    The caller's budget holds when it is smaller. After the expansion the
+    schema is measured exactly, and a schema past :data:`CAP_BYTES` raises.
+    """
+    budget = _LITELLM_INLINE_BUDGET
+    if max_inlined_bytes is not None:
+        budget = min(budget, max_inlined_bytes)
+    try:
+        _bounded_unpack_defs.original(schema, defs, max_inlined_bytes=budget)  # type: ignore[attr-defined]
+    except ValueError:
+        raise SchemaTooLarge from None
+    try:
+        _json_size(schema, CAP_BYTES)
+    except _Over:
+        raise SchemaTooLarge from None
+
+
+def install_litellm_bound() -> None:
+    """Put :func:`_bounded_unpack_defs` at each binding. Safe to call again."""
+    import importlib
+
+    modules = [importlib.import_module(name) for name in _LITELLM_BINDINGS]
+    original = getattr(_bounded_unpack_defs, "original", None)
+    if original is None:
+        original = getattr(modules[0], _LITELLM_NAME)
+        _bounded_unpack_defs.original = original  # type: ignore[attr-defined]
+    for module in modules:
+        bound = getattr(module, _LITELLM_NAME)
+        if bound is not _bounded_unpack_defs:
+            if bound is not original:
+                raise RuntimeError(f"{module.__name__}.unpack_defs is not litellm's own")
+            setattr(module, _LITELLM_NAME, _bounded_unpack_defs)

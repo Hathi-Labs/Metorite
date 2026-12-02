@@ -31,7 +31,8 @@ def _litellm_size(schema: dict[str, Any]) -> int:
     """The oracle: the Gemini, Vertex and Bedrock path of litellm 1.103.0."""
     work = copy.deepcopy(schema)
     defs = work.pop("$defs", {})
-    unpack_defs(work, defs)
+    # The plain litellm function, even when `main` has put the bound in place.
+    getattr(unpack_defs, "original", unpack_defs)(work, defs)
     return len(json.dumps(work))
 
 
@@ -366,6 +367,180 @@ class TestTheCostOfOneCount:
         assert result["refused"], result
         assert result["cpu"] < 2.0, result
         assert result["peak"] < 64 * 2**20, result
+
+
+def null_shadow_bomb(inner: bool) -> dict[str, Any]:
+    """Review of f7a2b122a9: a ``null`` entry shadows a 2^30 chain. litellm
+    keeps the ``$ref`` as written, and the Vertex rebuild drops the shadow."""
+    schema = chain_bomb(30)
+    if inner:
+        schema["properties"]["x"]["definitions"] = {"D0": None}
+    else:
+        schema["definitions"] = {"D0": None}
+    return schema
+
+
+def wild_graph(rng: random.Random) -> dict[str, Any]:
+    """A random graph with every shape the three reviews found: ``null`` and
+    other non-object entries, shadowed names, ``strict`` and
+    ``additionalProperties`` keys, and tables below the root."""
+    schema = _random_graph(rng)
+    tables = [n for n in _walk_dicts(schema) if any(k in n for k in ("$defs", "definitions"))]
+    for node in tables:
+        for key in ("$defs", "definitions"):
+            table = node.get(key)
+            if not isinstance(table, dict) or not table:
+                continue
+            name = rng.choice(sorted(table))
+            roll = rng.random()
+            if roll < 0.2:
+                other = "definitions" if key == "$defs" else "$defs"
+                node.setdefault(other, {})[name] = rng.choice([None, 7, "x", True, {}])
+            elif roll < 0.35:
+                table[name] = rng.choice([None, 7, "x", True])
+    for node in _walk_dicts(schema):
+        roll = rng.random()
+        if roll < 0.1:
+            node["strict"] = rng.choice([True, {"$ref": "#/$defs/N0"}])
+        elif roll < 0.2:
+            node["additionalProperties"] = rng.choice([False, {"$ref": "#/$defs/N1"}])
+    return schema
+
+
+def _walk_dicts(node: Any) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    stack = [node]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            found.append(item)
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return found
+
+
+#: The child of :class:`TestTheOutboundBodyIsBounded`. It caps its own
+#: address space at 4 GB, installs the bound as ``main`` does, and runs the
+#: REAL litellm transforms with no provider call: Gemini's ``_map_function``
+#: on the raw tool and on the Vertex rebuild (``vertex_identity._tool``),
+#: Gemini's response schema map, and Bedrock's ``_bedrock_tools_pt``. Each
+#: line it prints is one path: the size of the body it built, or "raised".
+_OUTBOUND_CHILD = r"""
+import copy, json, random, resource, sys
+resource.setrlimit(resource.RLIMIT_AS, (4 * 1024**3,) * 2)
+from customer_console import schema_budget as sb, vertex_identity as vi
+from litellm.litellm_core_utils.prompt_templates.factory import _bedrock_tools_pt
+from litellm.llms.vertex_ai.gemini.vertex_and_google_ai_studio_gemini import VertexGeminiConfig
+from tests.unit import test_router_schema_budget as t
+
+sb.install_litellm_bound()
+kind = sys.argv[1]
+if kind == "random":
+    rng = random.Random(int(sys.argv[2]))
+    schemas = [t.wild_graph(rng) for _ in range(25)]
+    rng = random.Random(4367_000 + int(sys.argv[2]))
+    schemas += [t._random_graph(rng) for _ in range(5)]
+else:
+    schemas = [{
+        "chain": lambda: t.chain_bomb(30), "strict": t.strict_bomb,
+        "null": lambda: t.null_shadow_bomb(False), "inner_null": lambda: t.null_shadow_bomb(True),
+        "self_feeding": lambda: t.TestALiveTable._self_feeding(16),
+        "anyof": lambda: t.anyof_chain(30),
+    }[kind]()]
+
+def tool(schema):
+    return {"type": "function", "function": {"name": "f", "parameters": copy.deepcopy(schema)}}
+
+def vertex(schema):
+    try:
+        return [vi._tool(tool(schema))]
+    except vi.VertexRefused:
+        return None
+
+paths = {
+    "gemini": lambda s: VertexGeminiConfig()._map_function([tool(s)], optional_params={}),
+    "vertex": lambda s: (VertexGeminiConfig()._map_function(vertex(s), optional_params={})
+                         if vertex(s) is not None else None),
+    "response": lambda s: VertexGeminiConfig()._map_response_schema(copy.deepcopy(s)),
+    "bedrock": lambda s: _bedrock_tools_pt([tool(s)]),
+}
+for index, schema in enumerate(schemas):
+    gate = sb.budget_rule([tool(schema)], None) is None
+    for name, build in paths.items():
+        try:
+            body = build(schema)
+        except Exception as error:
+            print(json.dumps({"i": index, "path": name, "gate": gate,
+                              "raised": type(error).__name__}))
+            continue
+        print(json.dumps({"i": index, "path": name, "gate": gate,
+                          "size": len(json.dumps(body, default=str))}))
+"""
+
+
+class TestTheOutboundBodyIsBounded:
+    """The guarantee (review of f7a2b122a9). Whatever the count predicts, the
+    body that litellm builds for Gemini, Vertex or Bedrock never holds an
+    expansion past the cap: the expansion raises first. Measured on the real
+    transforms, each case in a child with a 4 GB address cap."""
+
+    #: litellm adds a few keys after the expansion (``type: object`` and
+    #: ``propertyOrdering``), so the built body may pass the expanded size by
+    #: a linear factor. The bound is two caps. The expansion itself holds one.
+    BODY_LIMIT = 2 * CAP_BYTES
+
+    @staticmethod
+    def _run(*args: str) -> list[dict[str, Any]]:
+        import os
+        import subprocess
+        import sys
+
+        done = subprocess.run(
+            [sys.executable, "-c", _OUTBOUND_CHILD, *args],
+            capture_output=True, text=True, timeout=600, env=os.environ.copy(), check=False,
+        )
+        assert done.returncode == 0, done.stderr[-3000:]
+        return [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
+
+    @pytest.mark.parametrize("bomb", ["chain", "strict", "null", "inner_null",
+                                      "self_feeding", "anyof"])
+    def test_no_bomb_leaves_the_process(self, bomb: str) -> None:
+        rows = self._run(bomb)
+        assert len(rows) == 4
+        for row in rows:
+            assert row.get("size", 0) <= self.BODY_LIMIT, row
+
+    @pytest.mark.parametrize("seed", [1, 2])
+    def test_no_random_graph_leaves_the_process_too_large(self, seed: str) -> None:
+        rows = self._run("random", str(seed))
+        assert len(rows) == 4 * 30
+        for row in rows:
+            assert row.get("size", 0) <= self.BODY_LIMIT, row
+
+    def test_each_binding_of_litellm_is_bounded(self) -> None:
+        """A litellm upgrade that adds a third way to reach ``unpack_defs``
+        fails here, so the bound cannot be passed by a new path."""
+        import importlib
+        import re
+
+        from customer_console import main  # noqa: F401  (installs the bound)
+
+        for name in schema_budget._LITELLM_BINDINGS:
+            assert importlib.import_module(name).unpack_defs is schema_budget._bounded_unpack_defs
+        import litellm
+
+        root = Path(litellm.__file__).parent
+        sites = sorted(
+            str(p.relative_to(root)) for p in root.rglob("*.py")
+            if re.search(r"import[^\n]*\bunpack_defs\b|^\s+unpack_defs,\s*$",
+                         p.read_text(encoding="utf-8", errors="replace"), re.M)
+        )
+        assert sites == [
+            "litellm_core_utils/prompt_templates/factory.py",
+            "llms/anthropic/chat/transformation.py",
+            "llms/vertex_ai/common_utils.py",
+        ], sites
 
 
 class TestTheCountRunsOnce:

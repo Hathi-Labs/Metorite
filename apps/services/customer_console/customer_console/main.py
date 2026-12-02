@@ -207,6 +207,11 @@ from customer_console.wav import wav_seconds
 
 _log = logging.getLogger("platform.router")
 
+# 🔴 Task 4367. Every litellm expansion of a `$ref` runs with a byte budget and
+# is measured, so no schema past the cap leaves this process. This is the
+# guarantee. The count in `_refuse_a_schema_past_the_budget` is the early 400.
+schema_budget.install_litellm_bound()
+
 
 # ── The feed's clock (owner directive, 2026-08-30) ──────────────────────────
 #
