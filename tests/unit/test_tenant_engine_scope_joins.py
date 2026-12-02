@@ -124,3 +124,42 @@ async def test_an_end_below_an_open_scope_of_another_url_never_moves_it() -> Non
         "an end of scope A disposed the engine of open scope B")
     assert seen["url_after_b"] == _URL and seen["engine_b_after"] is True
     assert "DATABASE_URL" not in os.environ
+
+
+async def test_a_scope_disposes_an_engine_built_outside_any_scope(monkeypatch) -> None:
+    """Setup outside any scope built the engine, and DATABASE_URL already holds
+    the url. No frame is open, so the scope pushes its own and disposes what
+    it finds. It never joins only because DATABASE_URL matches."""
+    monkeypatch.setenv("DATABASE_URL", _URL)
+    found = shared._ENGINE = _Engine("built outside any scope")
+    async with tenant_engine_scope(_URL):
+        assert found.disposed, "the scope kept an engine built outside any scope"
+        assert shared._ENGINE is None
+    assert os.environ["DATABASE_URL"] == _URL
+
+
+async def test_a_nested_scope_of_the_same_url_in_one_task_disposes_as_before() -> None:
+    """The rule that test_deployment_resolve_cache.py pins: a scope nested in
+    the same task disposes the engine that the outer scope built. Only a
+    concurrent scope of another task joins."""
+    async with tenant_engine_scope(_URL):
+        outer = shared._ENGINE = _Engine("outer")
+        async with tenant_engine_scope(_URL):
+            assert outer.disposed, "a nested scope of the same task joined"
+            assert shared._ENGINE is None
+            shared._ENGINE = _Engine("inner")
+        assert os.environ["DATABASE_URL"] == _URL
+    assert "DATABASE_URL" not in os.environ
+
+
+async def test_a_task_started_inside_a_scope_nests_and_does_not_join() -> None:
+    """``_in_scope`` runs its work in a task that it starts inside the scope.
+    A scope in that task is nested in the outer one, so it disposes too."""
+    async with tenant_engine_scope(_URL):
+        outer = shared._ENGINE = _Engine("outer")
+
+        async def child() -> bool:
+            async with tenant_engine_scope(_URL):
+                return outer.disposed
+
+        assert await asyncio.create_task(child()), "a scope in a child task joined"

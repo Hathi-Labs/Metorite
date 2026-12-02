@@ -651,7 +651,9 @@ and `gitleaks detect` over the diff of the next refresh PR gives no finding.
   other request then built an engine from the default DSN. The race needs a
   slow machine, so serial runs did not show it.
 - `tests/unit/_tenant_ladder.py`: a scope of the url of the newest open scope
-  now joins it. Each scope keeps its own record, and its exit ends exactly that
+  now joins it, when another task opened that scope. A scope nested in the
+  same task, or in a task that the scope started, disposes the engine it finds,
+  as before. Each scope keeps its own record, and its exit ends exactly that
   record. Only the newest record may change the engine and DATABASE_URL, so no
   exit order can point an open scope at another database. Fence:
   `test_tenant_engine_scope_joins.py`, with the exit order that the verifier
