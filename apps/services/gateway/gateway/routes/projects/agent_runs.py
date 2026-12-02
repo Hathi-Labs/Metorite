@@ -170,6 +170,7 @@ from gateway.routes.projects.filters import (
     AGENT_RUN_OPEN_STATUSES,
     AGENT_RUN_STATE_SQL,
     AGENT_RUN_WAITING_MAX_MIN,
+    ASK_FOR_KEY,
     BOUND_ORG_SQL,
     OPEN_STRANDS_SQL,
     agent_questions_allowed,
@@ -178,6 +179,7 @@ from gateway.routes.projects.filters import (
     agent_runs_enabled,
     answer_change_enabled,
     app_lead_runs_allowed,
+    ask_for_is_sql,
     attach_agent_state,
     connection_gone_sql,
     holder_free,
@@ -2088,12 +2090,11 @@ async def wait_ref_of(db: Any, run: Any, ref: WaitingRefIn | None) -> tuple[str,
 
 # ── AP-16: the person that a question is for (waiting_on_me.md §4.5, D239) ──
 
-#: AP-16. The key of ``content`` of an elicitation that holds the address of
-#: the named person, in lower case. Only :func:`ask_for_of` fills it. It goes
-#: in ``content`` and not in ``content_metadata``, because a question with
-#: ``content_metadata`` is a typed request that only the member answers
-#: (:func:`typed_question`).
-ASK_FOR_KEY = "for"
+#: AP-16. ``ASK_FOR_KEY`` (imported from ``filters``, SW-120) is the key of
+#: ``content`` of an elicitation that holds the address of the named person,
+#: in lower case. Only :func:`ask_for_of` fills it. It goes in ``content`` and
+#: not in ``content_metadata``, because a question with ``content_metadata``
+#: is a typed request that only the member answers (:func:`typed_question`).
 
 #: AP-16. The code of the 422 of a ``for`` that :func:`ask_for_of` refuses.
 ASK_FOR_REFUSED = agent_oauth.RUN_ASK_FOR_REFUSED
@@ -5169,7 +5170,7 @@ def asked_you_sql(run_id: str, *, me: str = "me") -> str:
         "    AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities fp"
         "                     WHERE fp.run_id = fq.run_id AND fp.in_reply_to = fq.id)"
         "  ORDER BY fq.seq DESC LIMIT 1) fn"
-        f" WHERE lower(fn.content ->> '{ASK_FOR_KEY}') = :{me})"
+        f" WHERE {ask_for_is_sql('fn', f':{me}')})"
     )
 
 

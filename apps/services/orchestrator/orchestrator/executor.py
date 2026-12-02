@@ -12650,13 +12650,16 @@ def _is_answer_event(event: Any) -> bool:
     if kind == "CUSTOM":
         from acb_common.assistant_profile import PROFILE_USED_EVENT
         from acb_skills.progress_notice import EVENT as PROGRESS_EVENT
+        from acb_skills.progress_notice import QUIET_EVENT
 
         # HRD-6: the line of a slow tool is live only, and the fold drops it.
         # CS-3a: the phase of the run is no output, and the fold drops it.
+        # SBX-21a: the quiet step of a user-tool call is live only too.
         return not (
             _is_route_event(event) or _is_hold_beat(event)
             or event.get("name") in (
                 "frontend_tool", PROFILE_USED_EVENT, PROGRESS_EVENT, _run_phase.EVENT,
+                QUIET_EVENT,
             )
         )
     return False

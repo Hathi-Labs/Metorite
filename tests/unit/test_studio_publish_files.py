@@ -174,11 +174,15 @@ def gate(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 def _publish(db: FakeDB, **kw: Any) -> Any:
     kw.setdefault("studio_held", True)
+    # The fake holds no draft revision (G17). test_studio_publish_files_r8.py
+    # publishes with the default, and there a publish names its revision.
+    kw.setdefault("name_revision", False)
     return asyncio.run(store.publish_version(db, ANA, PID, "Notes.", catalog={}, **kw))
 
 
 def _rollback(db: FakeDB, version: int, held: bool | None = True) -> Any:
-    return asyncio.run(store.rollback(db, ANA, PID, version, catalog={}, studio_held=held))
+    return asyncio.run(store.rollback(db, ANA, PID, version, catalog={},
+                                      author=store.NO_HISTORY, studio_held=held))
 
 
 # ── Acceptance 1: the draft files reach the version ────────────────────────
@@ -246,7 +250,8 @@ def test_a_missing_feature_answer_fails_closed(monkeypatch: pytest.MonkeyPatch) 
     ok = GateDB(draft=SCREEN)
     assert asyncio.run(store.publish_version(ok, ANA, PID, "", catalog={},
                                              files_expected_hash=_sha(SCREEN),
-                                             studio_held=True)) is not None
+                                             studio_held=True,
+                                             name_revision=False)) is not None
 
 
 # ── Acceptance 3: no draft files, no gate ──────────────────────────────────

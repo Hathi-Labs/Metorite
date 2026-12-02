@@ -228,8 +228,7 @@ ANSWER_CELLS = [
     _cell("member", "wake", True),
     _cell("member", "author", "person"),
 
-    _cell("addressee", "answer", True, SW120,
-          "live_answer_sql counts a prompt by the run's member only (FM 1)"),
+    _cell("addressee", "answer", True),  # SW-120 (task 4819) fixed FM 1.
     _cell("addressee", "state", "answered"),
     _cell("addressee", "needs_agent", "answered"),
     _cell("addressee", "wake", True, SW121,
