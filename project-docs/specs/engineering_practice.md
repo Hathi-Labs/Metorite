@@ -1236,8 +1236,10 @@ actions were unsafe until someone took two decisions, so LBB-3 has two parts.
      `docs/home_box.md` each say so in one line. The merge bot itself still
      never reads it.
   2. **The update budget.** The sweeper makes at most 4 branch updates in
-     each 2-hour run. So it starts at most 48 GitHub CI runs in a day. It
-     makes no update, and no act at all, while `release_freeze.sh` exits 75.
+     each 2-hour run. So it starts at most 48 GitHub CI runs in a day. That
+     count holds only when two runs never overlap, and the run lock makes
+     sure of it. Only an update call that worked counts. It makes no update,
+     and no act at all, while `release_freeze.sh` exits 75.
   The rules below are the rules that LBB-3b acts on. LBB-3a reports them,
   so one day of its report shows what LBB-3b would do.
 
@@ -1263,7 +1265,9 @@ lane-land reads it):
 `<UTC time><TAB><N><TAB><head sha><TAB><would><TAB><reason>`.
 `would` is one of `SKIP`, `UPDATE`, `HANDOVER`, `REQUEUE`, `LAND`, `WAIT`, `ASK` or
 `CLOSE`. In `on`, the reason of an act ends with `(done: <what>)` or
-`(not done: <why>)`. In `on`, the sweeper appends each line right after its act.
+`(not done: <why>)`. The sweeper cuts the reason at 500 characters first, so
+the result always stays on the line. In `on`, the sweeper appends each line
+right after its act.
 
 **What it reads.**
 - `gh pr list --state open --limit 300 --json number,author,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,mergeable,title,body,createdAt`.
@@ -1309,11 +1313,16 @@ lane-land reads it):
    (a freeze, or an answer it cannot read).
 3. `LAND`: `mergeable` is `CONFLICTING`, or a required check is red, and the
    PR is older than 48 hours. The reason names the conflict or the red checks.
-4. `UPDATE`: the head does not hold main
-   (`git merge-base --is-ancestor origin/main <head>` fails in the clone),
-   and no required check is green on the head. A head that is green but
-   behind is not updated: the merger merges it (lane-merge.md "do not merge
-   main into a green branch").
+   A `CONFLICTING` PR that is younger gets `WAIT`, with reason
+   `merge conflict, PR younger than 48 hours`. An update cannot fix a conflict.
+4. `UPDATE`: the head does not hold main, and `mergeable` is `MERGEABLE`.
+   Also, no required check is green on the head. "Does not hold main" means
+   that `git merge-base --is-ancestor origin/main <head>` fails in the clone.
+   The sweeper does not update a green head that is behind. The merger merges
+   it (lane-merge.md "do not merge main into a green branch").
+   - When a required check is pending (queued or in progress), the PR gets
+     `WAIT` with reason `a required check is pending`. pr-check cancels a run
+     in progress, so an update then wastes that run.
 5. `HANDOVER` or `REQUEUE`: every required check is green, the body has the
    line `VERIFY: PASS <sha>` (regex `^VERIFY: PASS ([0-9a-f]{7,40})`, the last
    such line wins), and the own diff of the head has the same
@@ -1327,6 +1336,11 @@ lane-land reads it):
      the title (`(HIGH`, `(STANDARD` or `(LOW`). With neither, the tier is
      HIGH, on purpose: most PRs name no tier, and HIGH goes to a person.
      HIGH is always `REQUEUE`.
+   - When the newest hand-over row of N has the current head, and the bot
+     sent it back, a new hand-over loops. Then the PR gets `LAND` with reason
+     `the bot sent this head back: <reason>`. Two BACK reasons are transient,
+     and the PR can get `HANDOVER` again: `main moved during premerge` and
+     `cancelled`.
 6. `LAND` with reason `no verify sha`: green, older than 48 hours, and no
    `VERIFY: PASS` line.
 7. `ASK` (LBB-3c): rules 1 to 6 did not decide, and the body has an owner-wait
@@ -1340,8 +1354,8 @@ lane-land reads it):
    - With no token or a failed read, the PR gets `SKIP` with reason
      `owner wait, question unknown`. The sweeper never asks on a guess.
    - In `dry`, the report names the task. In `on` (LBB-3b), the sweeper
-     appends a `NOTE` line to `~/lanes/merge-queue.tsv` (the acts below). It
-     never posts on a task.
+     appends a NOTE FOR metorite-78 to `~/lanes/merge-queue.log`, as for
+     `LAND` (the acts below). It never posts on a task.
 8. `CLOSE` (LBB-3c): the head branch matches `durations-refresh-YYYY-MM-DD`,
    and an open PR has the same prefix and a later date. The reason is
    `replaced by PR M`, with M the newest twin. The sweeper decides from the PR
@@ -1360,16 +1374,19 @@ pushes, never force-pushes, never merges and never edits a PR.
 |---|---|
 | `UPDATE` | `gh api -X PUT repos/{owner}/{repo}/pulls/N/update-branch -f expected_head_sha=<head>`. The head is the one that the sweeper read, so GitHub refuses a head that moved. GitHub merges main into the head. At most 4 calls in a run (decision 2). The fifth gets no call, and its reason says that the budget is used |
 | `REQUEUE` | One line in `~/lanes/merge-queue.tsv`: `REQUEUE<TAB>N<TAB><task><TAB>landing-sweeper<TAB><reason>`. The format of rule 2. The task is the task of the newest hand-over row of N, else `task <number>` in the title or the body, else `-` |
-| `HANDOVER` | `bash scripts/hand_over.sh N <task> <tier> "landing sweeper: <reason>"`, with `HAND_OVER_LANE=landing-sweeper`. The task comes from the earlier hand-over row of rule 5. `hand_over.sh` and `lane_handover.sh` make every check. The sweeper copies none of them |
+| `HANDOVER` | `bash scripts/hand_over.sh N <task> <tier> "landing sweeper: <reason>"`, with `HAND_OVER_LANE=landing-sweeper`. The task comes from the earlier hand-over row of rule 5. Right before the call, one read, `gh pr view N --json headRefOid,commits`, pins the head. A head that moved, or a last commit younger than 24 hours, gives no call. `hand_over.sh` and `lane_handover.sh` make every other check. The sweeper copies none of them |
 | `LAND` | One NOTE in `~/lanes/merge-queue.log`: `NOTE<TAB>landing-sweeper<TAB><HH:MM> UTC: FOR metorite-78: LAND PR N (<title>): <reason>`. The form of `lane-orch.md` |
-| `ASK` | One line in `~/lanes/merge-queue.tsv`: `NOTE<TAB>N<TAB><task id><TAB>landing-sweeper<TAB>ASK: <reason>` |
+| `ASK` | One NOTE in `~/lanes/merge-queue.log`: `NOTE<TAB>landing-sweeper<TAB><HH:MM> UTC: FOR metorite-78: ASK PR N (<title>): <reason>` |
 | `CLOSE` | No call. The line ends with `(not done: report only, LBB-3d)` |
 
 - **CLOSE acting is a later slice, LBB-3d.** It needs an owner yes, because a
   close is an outward act that the owner did not name.
-- **The run time budget.** After 600 s of run time, the next `UPDATE` and
-  `HANDOVER` get no call. Their reason says that the budget is used. So the
-  run ends inside `TimeoutStartSec=900` of the unit.
+- **The run time budget.** After 600 s of run time, no new `UPDATE` or
+  `HANDOVER` starts. Their reason says that the budget is used. The budget
+  does not stop an act that already started. A hand-over waits 300 s at most,
+  so the run ends inside `TimeoutStartSec=900` of the unit.
+- **The run lock.** Each run holds `flock` on `~/lanes/landing-sweeper.lock`
+  with no wait. When another run holds it, the run logs one line and exits 0.
 - **No act in a freeze.** Right before each act, the sweeper runs
   `release_freeze.sh` again. Any exit other than 0 gives no act. A run that
   reaches a window part way acts no more.
@@ -1417,6 +1434,13 @@ patch-ids, and temp queue files):
    - A refresh date that does not parse gives no `CLOSE`.
    - `on` with a `CLOSE` verdict makes no `gh` call.
    - After 600 s of run time, `UPDATE` and `HANDOVER` make no call.
+   - A BACK at the current head gives `LAND`, and no hand-over in three runs.
+     `main moved during premerge` hands over again.
+   - `ASK` writes a NOTE FOR metorite-78 in `~/lanes/merge-queue.log`.
+   - A conflict or a pending check gives `WAIT`, not `UPDATE`. A conflict
+     does not use the budget, and only an update call that worked counts.
+   - A head that moved before the hand-over gives no hand-over call.
+   - A held run lock ends the run with no call.
    - A tab or a newline in a title cannot break a line.
 
 **Verify with.**

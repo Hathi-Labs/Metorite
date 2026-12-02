@@ -20,6 +20,14 @@ LBB-3b (task 4410):
 - test_close_date_*                 a refresh date that does not parse gives no CLOSE
 - test_on_close_*                   CLOSE stays report-only in `on` (LBB-3d needs an owner yes)
 - test_on_run_time_budget_*         after 600 s of run time, no UPDATE and no HANDOVER call
+Review round (task 4410):
+- test_back_*                       a BACK at the current head gives LAND, not a hand-over loop
+- test_on_ask_*                     ASK is a NOTE FOR metorite-78 in merge-queue.log
+- test_conflict_*, test_pending_*   no UPDATE for a conflict or a pending check
+- test_on_update_budget_counts_*    only an update call that worked counts
+- test_on_handover_*_head_*         a fresh head read pins the hand-over
+- test_run_lock_*                   a held run lock ends the run with no call
+- test_report_cut_*                 the act result is after the cut of the reason
 - test_on_untrusted_*               a tab or a newline in a title cannot break a line
 """
 from __future__ import annotations
@@ -47,6 +55,9 @@ a = sys.argv[1:]
 with open(os.path.join(d, "calls.txt"), "a", encoding="utf-8") as f:
     f.write(json.dumps(a) + "\n")
 if "-X" in a or a[:2] == ["pr", "close"]:
+    fail = [x for x in os.environ.get("FAKE_GH_WRITE_FAIL_PRS", "").split(",") if x]
+    if any("/pulls/%s/" % x in " ".join(a) for x in fail):
+        sys.exit(1)
     sys.exit(int(os.environ.get("FAKE_GH_WRITE_RC", "0")))
 if a[:2] == ["pr", "list"]:
     name = "list.json"
@@ -145,7 +156,8 @@ class World:
         pr.update(over)
         self.prs.append(pr)
         self.write("list.json", self.prs)
-        self.write(f"view-{n}.json", {"commits": [{"committedDate": _iso(commit_age + 5)}, {"committedDate": _iso(commit_age)}]})
+        self.write(f"view-{n}.json", {"headRefOid": sha,
+                                      "commits": [{"committedDate": _iso(commit_age + 5)}, {"committedDate": _iso(commit_age)}]})
         rows = {
             "green": [{"name": r, "bucket": "pass"} for r in REQUIRED],
             "red": [{"name": "lint", "bucket": "fail"}, {"name": "test", "bucket": "pass"}],
@@ -280,7 +292,8 @@ def test_dry_one_line_for_each_open_pr_and_read_calls_only(w):
         assert argv[:2] in (["pr", "list"], ["pr", "view"], ["pr", "checks"]) or argv[0] == "api"
         assert "-X" not in argv and "--method" not in argv
         assert not set(argv) & {"merge", "edit", "comment", "ready", "close"}
-    after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in w.lanes.iterdir() if p.name != "landing-sweeper.tsv"}
+    own = ("landing-sweeper.tsv", "landing-sweeper.lock")  # the report and the empty run lock
+    after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in w.lanes.iterdir() if p.name not in own}
     assert {k: v for k, v in before.items()} == after
     # one run, one line per PR, appended (a second run appends again)
     w.sweep()
@@ -521,7 +534,7 @@ def test_rule3_wins_over_rule_4(w):
 
 
 def test_rule4_update_when_behind_and_no_check_green(w):
-    w.add_pr(1, w.base, checks="pending")
+    w.add_pr(1, w.base, checks=[{"name": r, "bucket": "fail"} for r in REQUIRED], created_age=40)
     w.sweep()
     assert w.verdict(1)[0] == "UPDATE"
 
@@ -668,7 +681,7 @@ def test_freeze_turns_every_action_into_wait(w, rc):
     w.freeze_rc = rc
     _x, _head = _verified_world(w, n=10)
     w.add_pr(11, w.main, mergeable="CONFLICTING")      # would LAND
-    w.add_pr(12, w.base, checks="pending")             # would UPDATE
+    w.add_pr(12, w.base, checks="none")                # would UPDATE
     w.add_pr(13, w.main, created_age=100)              # would LAND (no verify sha)
     w.sweep()
     rep = w.report()
@@ -912,7 +925,7 @@ def _full_world(w: World) -> dict[str, int]:
     w.g("checkout", "-q", "--detach", x11)
     w.g("merge", "--no-ff", "-q", "-m", "merge main", w.main)
     w.add_pr(11, w.g("rev-parse", "HEAD"), title="PR (HIGH) task 4410", body=f"VERIFY: PASS {x11[:10]}\n")
-    w.add_pr(12, w.base, checks="pending")                                  # UPDATE
+    w.add_pr(12, w.base, checks="none")                                     # UPDATE
     w.add_pr(13, w.main, mergeable="CONFLICTING", title="old PR")           # LAND
     _ready(w, 14, body="Owner preview first\n" + TASK_LINE)                 # ASK
     _ready(w, 15, headRefName="durations-refresh-2026-11-20")               # CLOSE
@@ -942,12 +955,12 @@ def test_on_makes_exactly_the_calls_of_the_spec(w):
     tsv = [ln.split("\t") for ln in _lane_file(w, "merge-queue.tsv")]
     assert tsv[0][:4] == ["REQUEUE", "11", "4410", "landing-sweeper"] and len(tsv[0]) == 5
     assert "tier HIGH" in tsv[0][4]
-    assert tsv[1][:4] == ["NOTE", "14", TASK_ID, "landing-sweeper"] and tsv[1][4].startswith("ASK: ")
-    assert len(tsv) == 2
-    [note] = _lane_file(w, "merge-queue.log")
-    f = note.split("\t")
-    assert len(f) == 3 and f[:2] == ["NOTE", "landing-sweeper"]
-    assert " UTC: FOR metorite-78: LAND PR 13 (old PR): merge conflict" in f[2]
+    assert len(tsv) == 1
+    land, ask = (n.split("\t") for n in _lane_file(w, "merge-queue.log"))
+    assert len(land) == 3 and land[:2] == ["NOTE", "landing-sweeper"]
+    assert " UTC: FOR metorite-78: LAND PR 13 (old PR): merge conflict" in land[2]
+    assert len(ask) == 3 and ask[:2] == ["NOTE", "landing-sweeper"]
+    assert " UTC: FOR metorite-78: ASK PR 14 (PR 14): owner wait, no open question on task " + TASK_ID in ask[2]
 
 
 def test_on_requeue_line_holds_the_pr_in_the_next_run(w):
@@ -971,7 +984,7 @@ def test_on_land_note_goes_out_once_for_a_head(w):
 
 def test_on_update_budget_stops_the_fifth_update(w):
     for n in range(21, 27):
-        w.add_pr(n, w.base, checks="pending")
+        w.add_pr(n, w.base, checks="none")
     w.sweep("on")
     puts = [c for c in _writes(w) if "-X" in c]
     assert len(puts) == 4
@@ -1031,7 +1044,8 @@ def test_dry_and_off_make_no_write_call(w):
         w.sweep(mode)
         assert _writes(w) == [], mode
         assert _handovers(w) == [], mode
-        after = {p.name: p.read_bytes() for p in w.lanes.iterdir() if p.name != "landing-sweeper.tsv"}
+        after = {p.name: p.read_bytes() for p in w.lanes.iterdir()
+                 if p.name not in ("landing-sweeper.tsv", "landing-sweeper.lock")}
         assert after == before, mode
     assert {r[1] for r in w.report().values()} >= {"UPDATE", "REQUEUE", "HANDOVER", "LAND"}
     assert all("(done:" not in r[2] and "(not done:" not in r[2] for r in w.report().values())
@@ -1141,3 +1155,131 @@ def test_on_run_time_budget_not_used_leaves_the_acts(w):
     _sweep_with_clock(w, _Clock(599))
     rep = w.report()
     assert "(done:" in rep[kinds["UPDATE"]][2] and "(done:" in rep[kinds["HANDOVER"]][2]
+
+
+# ── Review round (task 4410) ────────────────────────────────────────────────
+
+
+def _back_world(w: World, reason: str) -> str:
+    """A verified STANDARD PR 10 with a hand-over row at its CURRENT head, and a BACK for it."""
+    _x, head = _verified_world(w, n=10, title="PR (STANDARD slice) task 4410")
+    w.queue("merge-bot-queue.tsv", ["#hdr", _hand_row(10, head)])
+    w.queue("merge-bot.log", [f"BACK 10 {reason}"])
+    return head
+
+
+def test_back_at_the_current_head_gives_land_and_no_handover_over_three_runs(w):
+    _back_world(w, "premerge: test_x failed")
+    for _ in range(3):
+        w.sweep("on")
+    assert _handovers(w) == []
+    lines = [ln.split("\t") for ln in (w.lanes / "landing-sweeper.tsv").read_text(encoding="utf-8").splitlines()]
+    assert [ln[3] for ln in lines] == ["LAND"] * 3
+    assert lines[0][4] == "the bot sent this head back: premerge: test_x failed (done: NOTE in merge-queue.log)"
+    assert all("not done: a NOTE for this head went out at" in ln[4] for ln in lines[1:])
+    assert len(_lane_file(w, "merge-queue.log")) == 1
+
+
+@pytest.mark.parametrize("reason", ["main moved during premerge", "cancelled twice: run 123"])
+def test_back_for_a_transient_reason_hands_over_again(w, reason):
+    _back_world(w, reason)
+    w.sweep("on")
+    assert w.verdict(10)[0] == "HANDOVER"
+    assert len(_handovers(w)) == 1
+
+
+def test_back_at_an_older_head_still_hands_over(w):
+    x, _head = _verified_world(w, n=10)
+    w.queue("merge-bot-queue.tsv", [_hand_row(10, x)])
+    w.queue("merge-bot.log", ["BACK 10 premerge: old failure"])
+    w.sweep("on")
+    assert w.verdict(10)[0] == "HANDOVER"
+
+
+def test_on_ask_is_a_note_for_metorite_78_in_the_log(w):
+    _ready(w, 14, body="Owner preview first\n" + TASK_LINE, title="t\tx")
+    _sweep_q(w, {TASK_ID: False})
+    w.sweep("on")
+    [note] = _lane_file(w, "merge-queue.log")
+    assert note.split("\t")[:2] == ["NOTE", "landing-sweeper"] and len(note.split("\t")) == 3
+    assert "FOR metorite-78: ASK PR 14 (t x): owner wait" in note
+    assert _lane_file(w, "merge-queue.tsv") == []
+
+
+def test_conflict_gives_wait_and_leaves_the_budget(w):
+    for n in range(31, 35):
+        w.add_pr(n, w.base, checks="none", mergeable="CONFLICTING", created_age=40)
+    w.add_pr(35, w.base, checks="none")
+    w.sweep("on")
+    rep = w.report()
+    for n in range(31, 35):
+        assert rep[n][1:] == ("WAIT", "merge conflict, PR younger than 48 hours")
+    assert rep[35][1] == "UPDATE" and "(done: update-branch asked)" in rep[35][2]
+    assert [c[3] for c in _writes(w)] == ["repos/{owner}/{repo}/pulls/35/update-branch"]
+
+
+def test_pending_check_gives_wait_not_update(w):
+    w.add_pr(1, w.base, checks="pending", created_age=40)
+    w.sweep("on")
+    assert w.verdict(1) == ("WAIT", "a required check is pending")
+    assert _writes(w) == []
+
+
+def test_on_update_budget_counts_only_calls_that_worked(w, monkeypatch):
+    monkeypatch.setenv("FAKE_GH_WRITE_FAIL_PRS", "21,22")
+    for n in range(21, 28):
+        w.add_pr(n, w.base, checks="none")
+    w.sweep("on")
+    rep = w.report()
+    assert "not done: update-branch exit 1" in rep[21][2] and "not done: update-branch exit 1" in rep[22][2]
+    assert all("(done: update-branch asked)" in rep[n][2] for n in range(23, 27))
+    assert "update budget of 4" in rep[27][2]
+    assert len([c for c in _writes(w) if "-X" in c]) == 6
+
+
+def test_on_handover_with_a_moved_head_makes_no_call(w):
+    x10, _head = _verified_world(w, n=10)
+    w.queue("merge-bot-queue.tsv", [_hand_row(10, x10)])
+    w.queue("merge-bot.log", ["BACK 10 x"])
+    _view_with(w, 10, headRefOid="f" * 40)
+    w.sweep("on")
+    would, why = w.verdict(10)
+    assert would == "HANDOVER" and why.endswith("(not done: the head moved)")
+    assert _handovers(w) == []
+    assert ["pr", "view", "10", "--json", "headRefOid,commits"] in w.calls()
+
+
+def test_on_handover_fresh_read_checks_the_24_hours_again(w, monkeypatch):
+    monkeypatch.setenv("FAKE_GH_DIR", str(w.gh_dir))
+    w.write("view-7.json", {"headRefOid": "a" * 40, "commits": [{"committedDate": _iso(1)}]})
+    s = _load().Sweeper(w.env("on"), "on")
+    s.src.mkdir(parents=True, exist_ok=True)
+    assert s.head_moved(7, "a" * 40) == "last commit is less than 24 hours old"
+    w.write("view-7.json", {"headRefOid": "a" * 40, "commits": [{"committedDate": _iso(30)}]})
+    assert s.head_moved(7, "a" * 40) is None
+    (w.gh_dir / "view-7.json").unlink()
+    assert s.head_moved(7, "a" * 40) == "cannot read the head again"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the run lock needs fcntl")
+def test_run_lock_held_ends_the_run_with_no_call(w, capsys):
+    import fcntl
+
+    w.add_pr(12, w.base, checks="none")
+    with open(w.lanes / "landing-sweeper.lock", "a", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert w.sweep("on") == 0
+    assert w.calls() == [] and w.report() == {}
+    assert "another run holds the lock" in capsys.readouterr().out
+    assert w.sweep("on") == 0
+    assert w.verdict(12)[0] == "UPDATE"
+
+
+def test_report_cut_keeps_the_act_result(w):
+    _back_world(w, "premerge: " + "x" * 900)
+    w.sweep("on")
+    w.sweep("on")
+    lines = (w.lanes / "landing-sweeper.tsv").read_text(encoding="utf-8").splitlines()
+    assert lines[0].endswith("(done: NOTE in merge-queue.log)")
+    assert "not done: a NOTE for this head went out at" in lines[1]
+    assert len(_lane_file(w, "merge-queue.log")) == 1

@@ -17,10 +17,12 @@ other value reads as ``off``.
   expected_head_sha=<head>``, at most UPDATE_BUDGET in a run. REQUEUE: one
   ``REQUEUE`` line in ``~/lanes/merge-queue.tsv``. HANDOVER: ``hand_over.sh N
   <task> <tier> <note>``. LAND: one NOTE FOR metorite-78 in
-  ``~/lanes/merge-queue.log``. ASK: one ``NOTE`` line in merge-queue.tsv.
-  CLOSE stays report-only (a later slice, LBB-3d, needs an owner yes). No act
-  at all while ``release_freeze.sh`` does not exit 0. After RUN_TIME_BUDGET_S
-  of run time, no UPDATE and no HANDOVER. Never a push, a merge or a force.
+  ``~/lanes/merge-queue.log``. ASK: one NOTE FOR metorite-78 in
+  merge-queue.log. CLOSE stays report-only (a later slice, LBB-3d, needs an
+  owner yes). No act at all while ``release_freeze.sh`` does not exit 0. After
+  RUN_TIME_BUDGET_S of run time, no new UPDATE and no new HANDOVER starts. A
+  run holds ``<lanes>/landing-sweeper.lock``, so two runs never overlap. Never a
+  push, a merge or a force.
 
 LBB-3c (task 4409) adds the verdicts ASK and CLOSE. ASK reads one MCP tool,
 ``get_task``, through answer_watcher.py (reads only). Seams: ``LANDING_SWEEPER_MCP_DISABLE=1``
@@ -43,6 +45,11 @@ import subprocess
 import sys
 import time
 from typing import Any
+
+try:
+    import fcntl  # the box is Linux. Windows has no fcntl, and then no run lock.
+except ImportError:  # pragma: no cover - only on Windows
+    fcntl = None  # type: ignore[assignment]
 
 REPO_URL_DEFAULT = "https://github.com/Hathi-Labs/Metorite.git"
 GH_FIELDS = (
@@ -80,6 +87,10 @@ HANDOVER_TIMEOUT_S = 240
 #: After this much run time, no UPDATE and no HANDOVER, so the run ends inside
 #: TimeoutStartSec=900 of the unit.
 RUN_TIME_BUDGET_S = 600
+#: A BACK of the bot for these reasons is transient: the sweeper may hand the head over again.
+TRANSIENT_BACK = ("main moved during premerge", "cancelled")
+#: The cut of the reason in a report line. The act result comes after the cut.
+REASON_CUT = 500
 #: The verdicts that act in `on`. CLOSE only reports (LBB-3d needs an owner yes).
 ACT_KINDS = ("UPDATE", "REQUEUE", "HANDOVER", "LAND", "ASK", "CLOSE")
 
@@ -351,6 +362,22 @@ class Sweeper:
                 done = done or m.group(1) == "DONE"
         return n, done
 
+    def newest_back(self, pr: int) -> tuple[list[str], str] | None:
+        """(the newest hand-over row of *pr*, the reason of its BACK line), or None.
+
+        The bot gives the nth hand-over of a PR the nth DONE or BACK line. None
+        when the PR has no hand-over, no result line for the newest one yet, or
+        a DONE.
+        """
+        rows = self.handovers(pr)
+        if not rows:
+            return None
+        pat = re.compile(rf"^(DONE|BACK) {pr}(?: (.*))?$")
+        res = [m for line in self.read_lines("merge-bot.log") if (m := pat.match(line.rstrip("\r")))]
+        if len(res) < len(rows) or res[len(rows) - 1].group(1) != "BACK":
+            return None
+        return rows[-1], (res[len(rows) - 1].group(2) or "").strip()
+
     def requeued(self, pr: int) -> bool:
         for line in self.read_lines("merge-queue.tsv"):
             f = line.rstrip("\r").split("\t")
@@ -496,6 +523,7 @@ class Sweeper:
         buckets = [(best.get(r) or {}).get("bucket") or "" for r in required]
         red = [r for r, b in zip(required, buckets, strict=False) if b == "fail"]
         green_n = sum(1 for b in buckets if b in ("pass", "skipping"))
+        pending = any(b == "pending" for b in buckets)
         all_green = green_n == len(required)
         age_h = (self.now - (parse_time(pr.get("createdAt")) or self.now)).total_seconds() / HOUR
         old = age_h > 48
@@ -510,6 +538,9 @@ class Sweeper:
             if mergeable == "CONFLICTING":
                 return act("LAND", "merge conflict, PR older than 48 hours")
             return act("LAND", "red checks: " + ", ".join(red) + ", PR older than 48 hours")
+        # LBB-3b review: a conflict gets no update. Rule 3 takes it after 48 hours.
+        if mergeable == "CONFLICTING":
+            return "WAIT", "merge conflict, PR younger than 48 hours"
         # The clone, for rules 4 and 5.
         if not self.fetch_pr(n):
             return "SKIP", "error fetch"
@@ -520,7 +551,11 @@ class Sweeper:
         if holds_main is None:
             return "SKIP", "error ancestry"
         if not holds_main and green_n == 0:
-            return act("UPDATE", "head does not hold main and no required check is green")
+            # pr-check cancels a run in progress, so an update while a check is pending wastes it.
+            if pending:
+                return "WAIT", "a required check is pending"
+            if mergeable == "MERGEABLE":
+                return act("UPDATE", "head does not hold main and no required check is green")
         # Rule 5 and 6.
         verifies = VERIFY_RE.findall((pr.get("body") or "").replace("\r", ""))
         if all_green and verifies:
@@ -546,6 +581,11 @@ class Sweeper:
         self.facts.setdefault(n, {})["tier"] = tier
         if tier == "HIGH":
             return act("REQUEUE", f"verified at {vsha[:12]}, tier HIGH")
+        # LBB-3b review: the bot sent this very head back. A new hand-over loops,
+        # unless the reason is transient.
+        back = self.newest_back(n)
+        if back and back[0][4] == sha and not back[1].startswith(TRANSIENT_BACK):
+            return act("LAND", f"the bot sent this head back: {back[1] or 'no reason'}")
         for row in self.handovers(n):
             if self.commit_ok(row[4]) and self.own_patch_id(row[4]) == head_pid:
                 self.facts[n]["task"] = row[1]
@@ -593,6 +633,28 @@ class Sweeper:
                 return f[0]
         return None
 
+    def head_moved(self, n: int, sha: str) -> str | None:
+        """A fresh read of the head right before a hand-over. None when it holds.
+
+        One read: ``gh pr view N --json headRefOid,commits``. It also checks the
+        24-hour rule of rule 1 again, on the fresh commits.
+        """
+        rc, out = self.gh_("pr", "view", str(n), "--json", "headRefOid,commits")
+        if rc != 0:
+            return "cannot read the head again"
+        try:
+            data = json.loads(out)
+            head = data.get("headRefOid") or ""
+            commits = data.get("commits") or []
+            pushed = parse_time(commits[-1].get("committedDate")) if commits else None
+        except (ValueError, AttributeError, TypeError):
+            return "cannot read the head again"
+        if head != sha:
+            return "the head moved"
+        if pushed is not None and (dt.datetime.now(dt.UTC) - pushed).total_seconds() < 24 * HOUR:
+            return "last commit is less than 24 hours old"
+        return None
+
     def act(self, pr: dict[str, Any], would: str, reason: str) -> str:
         """Do the act of *would* for *pr*, in mode `on` only. Returns "done: ..." or
         "not done: ...". Every failure is a "not done", never a raise."""
@@ -616,10 +678,13 @@ class Sweeper:
             return "not done: release freeze"
         facts = self.facts.get(n, {})
         if would == "UPDATE":
-            self.updates += 1
             rc, _ = self.gh_("api", "-X", "PUT", f"repos/{{owner}}/{{repo}}/pulls/{n}/update-branch",
                              "-f", f"expected_head_sha={sha}")
-            return "done: update-branch asked" if rc == 0 else f"not done: update-branch exit {rc}"
+            if rc != 0:
+                return f"not done: update-branch exit {rc}"
+            # The budget counts CI runs, and only a call that worked starts one.
+            self.updates += 1
+            return "done: update-branch asked"
         if would == "REQUEUE":
             row = "\t".join(["REQUEUE", str(n), self.task_of(pr), LANE, clean(reason)])
             return "done: REQUEUE line" if self.append_line("merge-queue.tsv", row) else "not done: merge-queue.tsv"
@@ -627,6 +692,9 @@ class Sweeper:
             task, tier = facts.get("task") or "", facts.get("tier") or ""
             if not (task.isdigit() and task.isascii()) or tier not in ("LOW", "STANDARD"):
                 return "not done: no task number or tier for hand_over.sh"
+            moved = self.head_moved(n, sha)
+            if moved:
+                return f"not done: {moved}"
             env = {k: v for k, v in os.environ.items() if k != "METORITE_RUN_ID"}
             env.update(HAND_OVER_LANE=LANE, HAND_OVER_TIMEOUT=str(HANDOVER_TIMEOUT_S))
             rc, _ = self._run([*self.handover_cmd, str(n), task, tier, clean(f"landing sweeper: {reason}")],
@@ -636,21 +704,38 @@ class Sweeper:
             when = self.noted_before(n, sha, would)
             if when:
                 return f"not done: a NOTE for this head went out at {when}"
-            if would == "LAND":
-                hhmm = dt.datetime.now(dt.UTC).strftime("%H:%M")
-                note = (f"NOTE\t{LANE}\t{hhmm} UTC: FOR {DISPATCHER}: LAND PR {n} "
-                        f"({clean(pr.get('title'), 120)}): {clean(reason)}")
-                return "done: NOTE in merge-queue.log" if self.append_line("merge-queue.log", note) \
-                    else "not done: merge-queue.log"
-            task = clean(facts.get("task_id") or self.task_of(pr), 64) or "-"
-            row = "\t".join(["NOTE", str(n), task, LANE, f"ASK: {clean(reason)}"])
-            return "done: NOTE in merge-queue.tsv" if self.append_line("merge-queue.tsv", row) \
-                else "not done: merge-queue.tsv"
+            hhmm = dt.datetime.now(dt.UTC).strftime("%H:%M")
+            note = (f"NOTE\t{LANE}\t{hhmm} UTC: FOR {DISPATCHER}: {would} PR {n} "
+                    f"({clean(pr.get('title'), 120)}): {clean(reason)}")
+            return "done: NOTE in merge-queue.log" if self.append_line("merge-queue.log", note) \
+                else "not done: merge-queue.log"
         return "not done: no act for this verdict"
 
     # -- the run --
 
     def run(self) -> int:
+        """One run, under the run lock. A held lock ends the run with exit 0."""
+        if fcntl is None:
+            return self._run_once()
+        try:
+            self.lanes.mkdir(parents=True, exist_ok=True)
+            fh = open(self.lanes / "landing-sweeper.lock", "a", encoding="utf-8")  # noqa: SIM115 - held for the run
+        except OSError:
+            log("cannot open the run lock: no report this run")
+            return 0
+        try:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                log("another run holds the lock: no report this run")
+                return 0
+            return self._run_once()
+        finally:
+            fh.close()
+
+    def _run_once(self) -> int:
+        if self.started is None:
+            self.started = self.clock()
         if not self.ensure_clone():
             log("cannot make or fetch the clone: no report this run")
             return 0
@@ -667,8 +752,6 @@ class Sweeper:
             log("the answer of gh pr list did not parse: no report this run")
             return 0
         self.open_prs = prs
-        if self.started is None:
-            self.started = self.clock()
         stamp = self.now.strftime("%Y-%m-%dT%H:%M:%SZ")
         lines = []
         acted = 0
@@ -676,12 +759,14 @@ class Sweeper:
             for pr in prs:
                 others = {p.get("baseRefName") or "" for p in prs if p is not pr}
                 would, reason = self.classify(pr, others)
-                reason = re.sub(r"\s+", " ", reason).strip()
+                reason = clean(reason, REASON_CUT)
+                text = reason
                 if self.mode == "on" and would in ACT_KINDS:
                     result = self.act(pr, would, reason)
                     acted += result.startswith("done")
-                    reason = f"{reason} ({result})"
-                line = f"{stamp}\t{pr['number']}\t{clean(pr.get('headRefOid'), 64)}\t{would}\t{clean(reason, 600)}\n"
+                    # After the cut, so the dedupe of noted_before always sees the result.
+                    text = f"{reason} ({clean(result, 120)})"
+                line = f"{stamp}\t{pr['number']}\t{clean(pr.get('headRefOid'), 64)}\t{would}\t{text}\n"
                 if self.mode == "on":
                     # LBB-3b: an act is on the record at once, before the next PR.
                     self.append_line("landing-sweeper.tsv", line)
