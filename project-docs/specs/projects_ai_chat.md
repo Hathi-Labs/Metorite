@@ -5195,8 +5195,9 @@ live run, or the run record of the live run names the caller's org.
    - `cancel_run` refuses a local task of another org. Each applier of the
      control bus carries its run's org, and a command of another org does
      not reach it.
-   - Design G (decided, answer 70025e60): a start of another org refuses
-     while the run lives.
+   - Design G (decided, task 4348, answer 70025e60): a start of another
+     org refuses while the run lives. The commits named "DESIGN G ONLY"
+     hold this code. A revert of them must change this line too.
    - Fences: `tests/unit/test_run_org_guard.py`,
      `tests/unit/test_run_org_guard_design_g.py`.
 
