@@ -111,13 +111,6 @@ line — never reclaim a number by deleting the other entry.
 - **Check:** `grep -c -E '^### D[0-9]+ .*(Cloud SQL|production database)' project-docs/work_plan.md` → 0 means STILL PENDING.
 - **Added:** 2026-11-19 · branch `gcp-aroh-record`
 
-### H-449 · Make the first live call from the AI Router to Gemini on Vertex · [AGENT]
-- **Metorite:** #4241.
-- **Why:** The Router code for Vertex is merged behind `CUSTOMER_CONSOLE_VERTEX_PROJECT` (`docs/gcp_aroh.md` §7a). No live call ran, because the dev box has no Vertex rights. `sa-aroh-dev` holds no roles (H-446).
-- **Do this:** Wait until `gcloud` on `aroh-dev-1` has Vertex rights. Then make one call to `vertex_ai/gemini-3.1-pro-preview` through the Router of a local stack. Keep the cost under USD 0.05. Post the answer text and the token count on #4241. Ask the admin to give `roles/aiplatform.user` to the service account of the app VM.
-- **Check:** read the comments of #4241. A comment with the answer text and the token count of a live call means done. Delete this entry then.
-- **Added:** 2026-11-19 · branch `gcp-aroh-record` · rewritten 2026-11-28, task 4241
-
 ### H-444 · Close five gaps before the `PROJECTS_AGENT_DISPATCH` flip · [AGENT]
 - **Metorite:** no task yet, so the full entry is here. The parent is #688 (H-240).
 - **Why:** H-240 gives a dispatched run the member who assigned the task. The flag stays OFF, because five gaps stay open:

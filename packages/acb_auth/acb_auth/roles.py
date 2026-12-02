@@ -130,6 +130,12 @@ class UserContext:
     #: is not a sandbox call. Only the sandbox sibling of branch 0 sets it,
     #: with ``dataclasses.replace``.
     sandbox: SandboxScope | None = None
+    #: The agent of a dispatched run (H-444 gap 5, D-PM-9), or ``None``. Only
+    #: branch 1a of ``deps.get_current_user`` sets it, with
+    #: ``dataclasses.replace``, and only when the internal bearer checks and
+    #: ``X-Run-Agent`` holds a valid name. It names the agent that acts. It
+    #: grants nothing: the access stays the member's.
+    run_agent: str | None = None
 
     # ── Legacy coarse role ──────────────────────────────────────────────────
 

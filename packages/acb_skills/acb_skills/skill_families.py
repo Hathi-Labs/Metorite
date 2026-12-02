@@ -51,6 +51,8 @@ import typing
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from acb_common.brand import branded
+
 # ---------------------------------------------------------------------------
 # The registry (code-declared data; keep alphabetised inside each family)
 # ---------------------------------------------------------------------------
@@ -156,8 +158,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "documents": {
         "label": "Documents",
         "summary": (
-            "Make a report or a deck, with charts, tiles and tables, from "
-            "Metorite's data."
+            branded("Make a report or a deck, with charts, tiles and tables, from "
+            "Metorite's data.")
         ),
         "description": (
             "A report shows as a card in the chat, with a full view and a "
@@ -179,9 +181,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Compute",
         "summary": "Run Python over the tool results of this chat, with no network.",
         "description": (
-            "compute_run writes Python and runs it on tool results that the "
+            branded("compute_run writes Python and runs it on tool results that the "
             "chat already holds, by reference. The code has no network, no "
-            "secret and no access to Metorite. Files it writes show as cards."
+            "secret and no access to Metorite. Files it writes show as cards.")
         ),
         "tools": ("compute_run",),
         "core": False,
@@ -766,8 +768,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "contract of an epic: read the pinned pages, pin or unpin one, "
             "read, post or delete an update, set the contract of an epic, "
             "list or answer the questions that agents put to the member, "
-            "find the tasks most like a report, and read or act on the triage "
-            "verdict of an intake item."
+            "find the tasks most like a report, read or act on the triage "
+            "verdict of an intake item, and list the agents at work and the "
+            "recent runs of one agent."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools for the "
@@ -780,12 +783,16 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "It also holds the read that finds the known tasks most like a "
             "report (\"is this a known bug?\"), the read of the stored triage "
             "verdicts, and the card that acts on the verdict of one item. "
+            "It also holds the reads of the agents that the member can see "
+            "and of the recent runs of one agent. "
             "Each change asks the member first. A run loads a pack only "
             "where tool packs are on, so until then this switch has no "
             "effect."
         ),
         "tools": (
             "agent_questions",
+            "agent_recent_runs",
+            "agents_list",
             "answer_agent_question",
             "check_known_bug",
             "delete_project_update",

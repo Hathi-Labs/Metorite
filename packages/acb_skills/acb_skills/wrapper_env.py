@@ -29,11 +29,13 @@ import itertools
 import re
 from dataclasses import dataclass, field
 
+from acb_common.brand import branded
+
 #: What a refused tool says when the model calls it.
 WRAPPER_REFUSED_TEXT = (
-    "This tool is off. Its wrapper in agents.py passes the whole server "
+    branded("This tool is off. Its wrapper in agents.py passes the whole server "
     "environment to the script, and Metorite could not upgrade it. Edit the "
-    "wrapper to use child_env (WS-49 BH-1)."
+    "wrapper to use child_env (WS-49 BH-1).")
 )
 CHILD_ENV_IMPORT = "from acb_common.child_env import child_env as _child_env"
 #: The name of a module-level spawn in the lists that come back.
