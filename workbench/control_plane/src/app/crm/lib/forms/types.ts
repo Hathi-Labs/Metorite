@@ -103,8 +103,10 @@ export interface FormsApi {
 export type FormsHost = {
   /** The origin, with the scheme and no trailing slash: "https://forms.aroh.example". */
   origin: string;
-  /** The path of the embed script on that origin. */
+  /** The path of the embed script on that origin: "/embed/form.js". */
   script_path: string;
+  /** The path prefix of a hosted form page: "/f". The page is `${origin}${page_path}/${token}`. */
+  page_path: string;
 };
 
 /** Source tags that the embed passes to the hosted page. */
