@@ -1,0 +1,385 @@
+/**
+ * J7-UI fence: the card "Who can write code".
+ *
+ * The suite runs in `node` with no DOM. Two ways in. `CodeRightView` draws
+ * each state to markup. `CodeRightCard` runs with a small hook store (below),
+ * so a test can read its props, press its handlers and see what it shows
+ * while a call is still open.
+ *
+ * Mutation (d): draw the controls for a refusal (drop the `refused` branch of
+ * `Body`). "a 403 and a 404 draw no control" turns red.
+ * Mutation (e): set the list before the call ends (an optimistic `setLoad`
+ * in `remove` or `add`). "shows the old list until the server answers" turns red.
+ */
+import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// ── a small hook store, so the card runs without a DOM ─────────────────────
+const hooks: { slots: unknown[]; i: number; effects: (() => unknown)[] } = { slots: [], i: 0, effects: [] };
+vi.mock("react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react")>();
+  const useState = (init: unknown) => {
+    const at = hooks.i++;
+    if (!(at in hooks.slots)) hooks.slots[at] = typeof init === "function" ? (init as () => unknown)() : init;
+    const set = (v: unknown) => {
+      hooks.slots[at] = typeof v === "function" ? (v as (p: unknown) => unknown)(hooks.slots[at]) : v;
+    };
+    return [hooks.slots[at], set];
+  };
+  const useRef = (init: unknown) => {
+    const at = hooks.i++;
+    if (!(at in hooks.slots)) hooks.slots[at] = { current: init };
+    return hooks.slots[at];
+  };
+  const useEffect = (fn: () => unknown) => { hooks.effects.push(fn); };
+  return { ...actual, default: { ...actual, useState, useRef, useEffect }, useState, useRef, useEffect };
+});
+
+const { default: CodeRightCard, CodeRightView } = await import("./CodeRightCard");
+type Props = import("./CodeRightCard").CodeRightViewProps;
+type Load = import("./CodeRightCard").CodeRightLoad;
+import {
+  EMPTY_LIST,
+  NO_RIGHT,
+  NOT_AVAILABLE,
+  UNREADABLE_READ,
+  type CodeSetting,
+} from "@/lib/studio/codeRightModel";
+
+const SETTING: CodeSetting = {
+  writers: ["ada@x.io", "group:design"], paused: false, paused_at: null, paused_by: null,
+  updated_by: "boss@x.io", updated_at: "2026-12-01T10:00:00+00:00",
+};
+const noop = () => {};
+const view = (over: Partial<Props> = {}): string =>
+  renderToStaticMarkup(createElement(CodeRightView, {
+    load: { kind: "ready", setting: SETTING }, busy: false, draft: "", fieldError: null, failure: null, notice: null,
+    onDraft: noop, onAdd: noop, onRemove: noop, onToggle: noop, onRetry: noop, ...over,
+  }));
+const asLoad = (setting: CodeSetting): Load => ({ kind: "ready", setting });
+
+describe("the card draws each state", () => {
+  it("draws the title and the list, each row with a Remove button named for its writer", () => {
+    const html = view();
+    expect(html).toContain("Who can write code");
+    expect(html).toContain("ada@x.io");
+    expect(html).toContain(">design<");
+    expect(html).toContain('aria-label="Remove ada@x.io"');
+    expect(html).toContain('aria-label="Remove group:design"');
+    expect(html.match(/>Remove</g)).toHaveLength(2);
+  });
+  it("draws the add field with a label, an Add button and a form, so Enter adds", () => {
+    const html = view();
+    expect(html).toMatch(/<form/);
+    expect(html).toMatch(/<label[^>]*for="code-right-writer"[^>]*>Add a person or a group</);
+    expect(html).toMatch(/<button[^>]*type="submit"[^>]*>(?:(?!<\/button>)[\s\S])*Add<\/button>/);
+  });
+  it("says code is on, and labels the switch with the act", () => {
+    const html = view();
+    expect(html).toContain("Code is on for the people below.");
+    expect(html).toContain("Pause code for everyone");
+    expect(html).not.toContain("Resume code");
+  });
+  it("draws the paused state in words, with a Resume button, and keeps the list", () => {
+    const html = view({ load: asLoad({ ...SETTING, paused: true, paused_at: "2026-12-01T10:00:00+00:00", paused_by: "boss@x.io" }) });
+    expect(html).toMatch(/Code is paused since [^<]*2026[^<]* by boss@x\.io\./);
+    expect(html).toContain("Resume code");
+    expect(html).not.toContain("Pause code for everyone");
+    expect(html).toContain("ada@x.io");
+  });
+  it("names the last change", () => {
+    expect(view()).toMatch(/Last changed by boss@x\.io at [^<]*2026/);
+  });
+  it("draws the empty list with its words, and says code is off", () => {
+    const html = view({ load: asLoad({ ...SETTING, writers: [] }) });
+    expect(html).toContain(EMPTY_LIST);
+    expect(html).toContain("code is off for every member");
+    expect(html).not.toContain(">Remove<");
+    expect(html).toContain("Add a person or a group");
+  });
+  it("draws the words under the add field and links them to it", () => {
+    const html = view({ fieldError: "That writer is on the list already." });
+    expect(html).toContain("That writer is on the list already.");
+    expect(html).toMatch(/aria-invalid="true"/);
+    expect(html).toMatch(/aria-describedby="code-right-writer-error"/);
+    expect(html).toMatch(/id="code-right-writer-error"[^>]*role="alert"|role="alert"[^>]*id="code-right-writer-error"/);
+  });
+  it("draws a failure that is not about the field, and a notice", () => {
+    const html = view({ failure: "The server did not answer.", notice: "Saved." });
+    expect(html).toContain("The server did not answer.");
+    expect(html).toContain("Saved.");
+  });
+  it("draws a loading line", () => {
+    const html = view({ load: { kind: "loading" } });
+    expect(html).toContain("Loading who can write code");
+    expect(html).not.toContain("<input");
+  });
+  it("draws a retry button for a read that failed, and nothing else to press", () => {
+    const html = view({ load: { kind: "error", words: UNREADABLE_READ } });
+    expect(html).toContain(UNREADABLE_READ);
+    expect(html.match(/<button/g)).toHaveLength(1);
+    expect(html).toContain("Try again");
+    expect(html).not.toContain("<input");
+  });
+  it("a 403 and a 404 draw no control", () => {
+    for (const words of [NO_RIGHT, NOT_AVAILABLE]) {
+      const html = view({ load: { kind: "refused", words } });
+      expect(html).toContain(words);
+      expect(html).not.toContain("<button");
+      expect(html).not.toContain("<input");
+      expect(html).not.toContain("<form");
+      expect(html).not.toContain("ada@x.io");
+    }
+  });
+  it("busy turns each button and the field off", () => {
+    const html = view({ busy: true });
+    const buttons = html.match(/<button[^>]*>/g) ?? [];
+    expect(buttons.length).toBe(4);
+    for (const b of buttons) expect(b, b).toContain('disabled=""');
+    expect(html.match(/<input[^>]*>/)?.[0]).toContain('disabled=""');
+  });
+  it("at rest each button is on", () => {
+    for (const b of view().match(/<button[^>]*>/g) ?? []) expect(b, b).not.toContain('disabled=""');
+  });
+  it("long writers wrap and a row wraps at 390 px", () => {
+    const html = view({ load: asLoad({ ...SETTING, writers: ["a".repeat(60) + "@example.com"] }) });
+    expect(html).toContain("break-words");
+    expect(html).toContain("flex-wrap");
+  });
+});
+
+// ── the card, with its calls ────────────────────────────────────────────────
+type Pending = { resolve: (status: number, body: unknown) => void };
+let calls: { url: string; init?: RequestInit }[] = [];
+let pending: Pending[] = [];
+
+function stubServer() {
+  calls = [];
+  pending = [];
+  vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+    calls.push({ url, init });
+    return new Promise<Response>((res) => {
+      pending.push({ resolve: (status, body) => res(new Response(JSON.stringify(body), { status })) });
+    });
+  }));
+}
+const tick = () => new Promise((r) => setTimeout(r, 0));
+function render(): Props {
+  hooks.i = 0;
+  hooks.effects = [];
+  const el = (CodeRightCard as unknown as () => { props: Props })();
+  return el.props;
+}
+/** Mount: render, run the effects, answer the first read with `first`. */
+async function mount(first: { status: number; body: unknown }): Promise<Props> {
+  hooks.slots = [];
+  render();
+  for (const e of hooks.effects) e();
+  pending.shift()!.resolve(first.status, first.body);
+  await tick();
+  return render();
+}
+const writersOf = (p: Props) => (p.load.kind === "ready" ? p.load.setting.writers : null);
+
+beforeEach(stubServer);
+afterEach(() => vi.unstubAllGlobals());
+
+describe("the card, with its calls", () => {
+  it("loads, then shows the server list", async () => {
+    hooks.slots = [];
+    const first = render();
+    expect(first.load.kind).toBe("loading");
+    for (const e of hooks.effects) e();
+    expect(calls[0].url).toBe("/api/studio/settings/code");
+    pending.shift()!.resolve(200, SETTING);
+    await tick();
+    expect(writersOf(render())).toEqual(["ada@x.io", "group:design"]);
+  });
+  it("a 503 on the read shows plain words and a retry that reads again", async () => {
+    const p = await mount({ status: 503, body: { detail: { code: "setting_unreadable", message: "RAW" } } });
+    expect(p.load).toEqual({ kind: "error", words: UNREADABLE_READ });
+    p.onRetry();
+    expect(render().load.kind).toBe("loading");
+    for (const e of hooks.effects) e();
+    expect(calls).toHaveLength(2);
+  });
+  it("a 403 and a 404 on the read leave words and no controls", async () => {
+    let p = await mount({ status: 403, body: { detail: { code: "forbidden", message: "x" } } });
+    expect(p.load).toEqual({ kind: "refused", words: NO_RIGHT });
+    p = await mount({ status: 404, body: { detail: "Not found" } });
+    expect(p.load).toEqual({ kind: "refused", words: NOT_AVAILABLE });
+  });
+  it("an add sends the whole list with If-Match, and shows the server answer, not the list it sent", async () => {
+    let p = await mount({ status: 200, body: SETTING });
+    p.onDraft("  New@X.io ");
+    p = render();
+    p.onAdd();
+    // The call is open. The card still shows the old list, and each button is off.
+    p = render();
+    expect(writersOf(p)).toEqual(["ada@x.io", "group:design"]);
+    expect(p.busy).toBe(true);
+    expect(calls[1].init?.method).toBe("PUT");
+    expect(JSON.parse(String(calls[1].init?.body))).toEqual({ writers: ["ada@x.io", "group:design", "new@x.io"] });
+    expect((calls[1].init?.headers as Record<string, string>)["If-Match"]).toBe(SETTING.updated_at);
+    // The server answers with a list that differs from the one that was sent.
+    pending.shift()!.resolve(200, { ...SETTING, writers: ["ada@x.io", "new@x.io"], updated_at: "2026-12-01T11:00:00+00:00", changed: true });
+    await tick();
+    p = render();
+    expect(writersOf(p)).toEqual(["ada@x.io", "new@x.io"]);
+    expect(p.busy).toBe(false);
+    expect(p.draft).toBe("");
+    expect(p.notice).toBe("Saved.");
+  });
+  it("shows the old list until the server answers a remove", async () => {
+    let p = await mount({ status: 200, body: SETTING });
+    p.onRemove("ada@x.io");
+    p = render();
+    expect(writersOf(p)).toEqual(["ada@x.io", "group:design"]);
+    expect(JSON.parse(String(calls[1].init?.body))).toEqual({ writers: ["group:design"] });
+    pending.shift()!.resolve(200, { ...SETTING, writers: ["group:design"], changed: true });
+    await tick();
+    expect(writersOf(render())).toEqual(["group:design"]);
+  });
+  it("the next write sends the updated_at of the server answer", async () => {
+    let p = await mount({ status: 200, body: SETTING });
+    p.onRemove("ada@x.io");
+    pending.shift()!.resolve(200, { ...SETTING, writers: ["group:design"], updated_at: "2026-12-01T12:00:00+00:00", changed: true });
+    await tick();
+    p = render();
+    p.onRemove("group:design");
+    expect((calls[2].init?.headers as Record<string, string>)["If-Match"]).toBe("2026-12-01T12:00:00+00:00");
+  });
+  it("a bad writer never calls the server, and says why under the field", async () => {
+    let p = await mount({ status: 200, body: SETTING });
+    for (const bad of ["org", "nobody", "ADA@x.io", ""]) {
+      p.onDraft(bad);
+      p = render();
+      p.onAdd();
+      p = render();
+      expect(p.fieldError, bad).toBeTruthy();
+    }
+    expect(calls).toHaveLength(1);
+  });
+  it("one press at a time: a second add while a call runs sends nothing", async () => {
+    let p = await mount({ status: 200, body: SETTING });
+    p.onDraft("new@x.io");
+    p = render();
+    p.onAdd();
+    p.onAdd();
+    p.onRemove("ada@x.io");
+    p.onToggle();
+    expect(calls).toHaveLength(2);
+  });
+  it("a 412 shows the server message and replaces the list with the current one", async () => {
+    let p = await mount({ status: 200, body: SETTING });
+    p.onRemove("ada@x.io");
+    const current = { ...SETTING, writers: ["zed@x.io"], updated_at: "2026-12-01T13:00:00+00:00" };
+    pending.shift()!.resolve(412, { detail: { code: "precondition_failed", message: "Another admin changed the list since you loaded it. Load it again, then make your change.", current } });
+    await tick();
+    p = render();
+    expect(writersOf(p)).toEqual(["zed@x.io"]);
+    expect(p.failure).toContain("Another admin changed the list since you loaded it.");
+    expect(p.failure).not.toContain("precondition_failed");
+    expect(p.busy).toBe(false);
+  });
+  it("a 422 shows the server message under the field", async () => {
+    let p = await mount({ status: 200, body: SETTING });
+    p.onDraft("new@x.io");
+    p = render();
+    p.onAdd();
+    pending.shift()!.resolve(422, { detail: { code: "bad_subject", message: "A writer is at most 320 characters." } });
+    await tick();
+    p = render();
+    expect(p.fieldError).toBe("A writer is at most 320 characters.");
+    expect(p.failure).toBeNull();
+    expect(p.draft).toBe("new@x.io");
+  });
+  it("a 403 on a write leaves words and no list", async () => {
+    let p = await mount({ status: 200, body: SETTING });
+    p.onRemove("ada@x.io");
+    pending.shift()!.resolve(403, { detail: { code: "forbidden", message: NO_RIGHT } });
+    await tick();
+    p = render();
+    expect(p.load).toEqual({ kind: "refused", words: NO_RIGHT });
+  });
+  it("a 503 on a write keeps the list and says nothing changed", async () => {
+    let p = await mount({ status: 200, body: SETTING });
+    p.onRemove("ada@x.io");
+    pending.shift()!.resolve(503, { detail: { code: "setting_unreadable", message: "RAW" } });
+    await tick();
+    p = render();
+    expect(writersOf(p)).toEqual(["ada@x.io", "group:design"]);
+    expect(p.failure).toContain("Nothing changed");
+    expect(p.failure).not.toContain("RAW");
+  });
+  it("pause and resume call their route, and show the server answer", async () => {
+    let p = await mount({ status: 200, body: SETTING });
+    p.onToggle();
+    expect(calls[1].url).toBe("/api/studio/settings/code/pause");
+    expect(calls[1].init?.method).toBe("POST");
+    expect(p.load.kind === "ready" && p.load.setting.paused).toBe(false);
+    pending.shift()!.resolve(200, { ...SETTING, paused: true, paused_at: "2026-12-01T14:00:00+00:00", paused_by: "boss@x.io", changed: true });
+    await tick();
+    p = render();
+    expect(p.load.kind === "ready" && p.load.setting.paused).toBe(true);
+    expect(writersOf(p)).toEqual(["ada@x.io", "group:design"]);
+    p.onToggle();
+    expect(calls[2].url).toBe("/api/studio/settings/code/resume");
+  });
+  it("a write that changed nothing says so", async () => {
+    let p = await mount({ status: 200, body: SETTING });
+    p.onToggle();
+    pending.shift()!.resolve(200, { ...SETTING, changed: false });
+    await tick();
+    p = render();
+    expect(p.notice).toMatch(/Nothing changed/);
+  });
+});
+
+describe("the sources", () => {
+  const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
+  const card = read("./CodeRightCard.tsx");
+  const page = read("../../app/studio/settings/page.tsx");
+  it("the card and the page never fetch /api/studio by hand: the one client does", () => {
+    for (const src of [card, page]) {
+      expect(src).not.toMatch(/\bfetch\(/);
+      expect(src).not.toContain("/api/studio");
+    }
+    expect(card).toContain("@/lib/studio/codeRightApi");
+  });
+  it("the card never asks the member route", () => {
+    expect(card).not.toContain("settings/code/mine");
+  });
+  it("no hex colour, no px colour, no library icon, no raw palette class", () => {
+    for (const src of [card, page]) {
+      expect(src).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+      expect(src).not.toMatch(/\b(?:rgb|rgba|hsl|hsla)\(/);
+      expect(src).not.toMatch(/\[\d+px\]/);
+      expect(src).not.toContain("lucide-react");
+      expect(src).not.toMatch(/\b(?:bg|text|border)-(?:sky|red|green|blue|slate|gray|zinc|amber|white|black)\b/);
+    }
+  });
+  it("the card uses the shared controls and draws no raw button, input or select", () => {
+    expect(card).toContain('@/components/ui/Button');
+    expect(card).toContain('@/components/ui/Input');
+    expect(card).not.toMatch(/<button\b/);
+    expect(card).not.toMatch(/<input\b/);
+    expect(card).not.toMatch(/<select\b/);
+  });
+  it("the page holds the card under the one app bar, with a way back", () => {
+    expect(page).toContain("<AppTopBar");
+    expect(page).toContain("<CodeRightCard />");
+    expect(page).toContain('href: "/studio"');
+    expect(page).toContain("Studio settings");
+  });
+  it("the Studio home links to the page", () => {
+    const home = read("../../app/studio/page.tsx");
+    expect(home).toMatch(/href="\/studio\/settings"/);
+    expect(home).toContain("Studio settings");
+  });
+  it("sets no value from the request: the card takes no prop", () => {
+    expect(card).toMatch(/export default function CodeRightCard\(\)/);
+  });
+});
