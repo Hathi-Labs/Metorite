@@ -2,7 +2,7 @@
 §11.5.2 and D244 item 8.
 
 With ``SEAMLESS_TOOLS_ORGS`` naming the org, the held packs (schema and rules,
-:data:`tool_packs.PACK_TOKENS`) and the found tools share ONE budget of 32,000
+:func:`tool_packs.pack_cost`, measured live since STL-2b) and the found tools share ONE budget of 32,000
 tokens, and the request still holds at most 128 tools. ``room_ok`` is the one
 rule, and each of the six room sites calls it. The base tools and the MCP
 tools never count. With the flag off, each site counts as before, and
@@ -13,7 +13,7 @@ Run: ``uv run pytest tests/unit/test_pack_tokens.py -q``.
 """
 from __future__ import annotations
 
-import importlib.util
+import dataclasses
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -31,8 +31,8 @@ ORG = "0a0a0a0a-0000-4000-8000-0000000000c2"
 SESSION = "chat-stl2"
 EVERY = frozenset(sf.pack_slugs())
 ALLOW = frozenset(tp.loadable(EVERY))
-#: Six packs of owners that the step-aside does not touch: 29,736 tokens and
-#: 101 tools on the table of 2026-12-01. No pack of the Projects owner with
+#: Six packs of owners that the step-aside does not touch: about 29,700 tokens
+#: (live measure, 2026-12-02) and 101 tools. No pack of the Projects owner with
 #: 11 tools or more fits beside them.
 #: Rule 2 of ``scripts/affected_tests.py``: the files that the table reads,
 #: by path, so a change to an owner module selects this test.
@@ -51,15 +51,6 @@ TABLE_SOURCES = (
 HELD = ("email", "email-setup", "studio-more", "crm-records", "studio", "studio-apps")
 #: The pack that takes :data:`HELD` past the budget, with 9 tools only.
 OVER = "studio-workflows"
-
-
-def _script() -> Any:
-    spec = importlib.util.spec_from_file_location(
-        "pack_tokens_script", REPO / "scripts" / "pack_tokens.py")
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
 
 
 def _size(slug: str) -> int:
@@ -137,17 +128,57 @@ def _missing_rows() -> list[str]:
 # ── 1. The table ────────────────────────────────────────────────────────────
 
 
-def test_table_matches_the_registry() -> None:
-    """The script measures each pack again in this process: the built tool
-    functions by ``schema_tokens`` and the rules block. The table in
-    ``tool_packs.py`` and the golden must equal it. Mutation: change one
-    row, or one tool or rules text of a pack -> red."""
-    script = _script()
-    table = script.measure()
-    hint = f"PACK_TOKENS is stale. Run: {script.WRITE_HINT}"
-    assert table == tp.PACK_TOKENS, hint
-    assert script.stale(table) == [], hint
-    assert set(table) == {s for s in tp.PACKS if tp.is_pack(s)}, hint
+def test_cost_is_measured_live(monkeypatch) -> None:
+    """STL-2b (task 4906): no stored table. With no rows kept, each pack
+    costs what ``measure_pack`` measures now, above 0, and the second call
+    keeps the row and measures no more. A longer rules text costs more at
+    once, with no script to run. Mutation: put a literal table back, keep no
+    row, or price a pack from a stored number -> red."""
+    from orchestrator._tool_injection import measure_pack
+
+    monkeypatch.setattr(tp, "PACK_TOKENS", {})
+    calls: list[str] = []
+    real = tp._measure_pack
+
+    def counted(slug: str) -> int | None:
+        calls.append(slug)
+        return real(slug)
+
+    monkeypatch.setattr(tp, "_measure_pack", counted)
+    packs = [s for s in tp.PACKS if tp.is_pack(s)]
+    for slug in packs:
+        cost = tp.pack_cost(slug)
+        assert cost == measure_pack(slug) and cost > 0, slug
+    assert calls == packs
+    assert tp.pack_tokens(packs) == sum(tp.PACK_TOKENS[s] for s in packs)
+    assert calls == packs  # the rows are kept: no second measure
+    before = tp.PACK_TOKENS.pop("settings")
+    longer = tp.PACKS["settings"].rules + " Keep each answer short." * 40
+    monkeypatch.setitem(tp.PACKS, "settings", dataclasses.replace(tp.PACKS["settings"], rules=longer))
+    assert tp.pack_cost("settings") > before
+
+
+def test_no_stored_table() -> None:
+    """STL-2b: the repo holds no copy of the table that a merge on main can
+    make stale. Mutation: commit a golden, or the BEGIN marker -> red."""
+    assert not (REPO / "tests" / "unit" / "golden" / "pack_tokens.json").exists()
+    source = (REPO / "packages" / "acb_skills" / "acb_skills" / "tool_packs.py").read_text(
+        encoding="utf-8")
+    assert "# BEGIN PACK_TOKENS" not in source
+
+
+def test_unmeasured_pack_costs_the_ceiling(monkeypatch) -> None:
+    """A pack with no measure (its owner does not load, or no orchestrator in
+    the process) costs :data:`tool_packs.NO_ROW_TOOL_TOKENS` for each tool,
+    and keeps no row, so a later call measures again. A slug that is no pack
+    costs 0. Mutation: keep the ceiling as a row, or price it at 0 -> red."""
+    monkeypatch.setattr(tp, "PACK_TOKENS", {})
+    monkeypatch.setattr(tp, "_measure_pack", lambda _slug: None)
+    assert tp.pack_cost("settings") == tp.NO_ROW_TOOL_TOKENS * tp._tool_count("settings")
+    assert "settings" not in tp.PACK_TOKENS
+    assert tp.pack_cost("no-such-pack") == 0
+    monkeypatch.setattr(tp, "_measure_pack", lambda _slug: 77)
+    assert tp.pack_cost("settings") == 77 and tp.PACK_TOKENS["settings"] == 77
 
 
 def test_table_sources_name_each_owner_module() -> None:
@@ -166,17 +197,16 @@ def test_table_sources_name_each_owner_module() -> None:
     assert all((REPO / rel).is_file() for rel in TABLE_SOURCES)
 
 
-def test_every_pack_has_a_row(monkeypatch) -> None:
-    """Each pack has a row above 0, and the table holds no slug that is no
-    pack. A pack with no row fails this test. Mutation: delete a row of
-    ``PACK_TOKENS`` -> red."""
+def test_every_pack_measures(monkeypatch) -> None:
+    """Each pack of the registry measures above 0 in this process, so no pack
+    falls back to the ceiling in production. Mutation: an owner that builds
+    no tool, or a measure that returns 0 -> red."""
+    monkeypatch.setattr(tp, "PACK_TOKENS", {})
+    assert _missing_rows() == [s for s in tp.PACKS if tp.is_pack(s)]
+    for slug in [s for s in tp.PACKS if tp.is_pack(s)]:
+        tp.pack_cost(slug)
     assert _missing_rows() == []
     assert set(tp.PACK_TOKENS) <= set(tp.PACKS)
-    monkeypatch.setitem(sf.SKILL_FAMILIES, "zz-new", {
-        "label": "ZZ", "summary": "z", "description": "z", "owner": "x-agent",
-        "tools": ("zz_t0",)})
-    monkeypatch.setitem(tp.PACKS, "zz-new", tp.Pack(slug="zz-new", rules="ZZ"))
-    assert _missing_rows() == ["zz-new"]
 
 
 # ── 2. The budget at each site ──────────────────────────────────────────────

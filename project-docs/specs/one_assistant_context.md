@@ -3743,7 +3743,7 @@ The budget counts the schemas and the rules blocks of the packs and the found to
 
 #### 11.5.2 Load by budget, not by count
 
-- **The table.** `PACK_TOKENS` in `tool_packs.py` holds the schema and rules tokens of each pack, by the measure of `schema_tokens`. A script makes it. A golden test fails when the tools or the rules of a pack change and the table does not.
+- **The table.** `tool_packs.pack_cost` gives the schema and rules tokens of each pack, by the measure of `schema_tokens`. STL-2b (task 4906, owner answer eb8f620d, 2026-12-02) measures each pack at run time (`orchestrator._tool_injection.measure_pack`) and keeps the row in `PACK_TOKENS` for the process. No stored table exists, so a change to a tool or a rules text cannot make it stale. The first design was a literal with a golden. It went stale five times in one day, because each tool merge on main moved it during a CI round.
 - **The rule.** With the flag on, one function decides room: the sum of `PACK_TOKENS` of the held packs, plus the found tools, against the budget. `choose`, `plan_loader`, `_room_for`, `_admit_pack`, `_skills_of`, the step-aside and `_COMPUTE_ROOM` (`_tool_injection.py:5301`) call it. The count guard of 160 stays.
 - **The offer.** With the flag on, each pack turn holds `load_skill_tools`, and the offer holds each allowed pack, also one that does not fit now. A load that does not fit makes room (§11.5.4).
 - **Off.** With the flag off, each path counts as today, so each pin of 3 and 110 stays green.
@@ -3843,6 +3843,7 @@ Each rung ends in a demo on production in the own org of the owner, after the ow
 | STL-1 | 4679 | The flag, G1, the room switch, the guard of 128, no `MAX_PACKS`, the offer of each allowed pack, and the rung-0 texts of §11.5.5 | STD, shared seam, Opus builder | AGENT-SAFE, dark. Flip OWNER-GATE | 0 |
 | STL-8 | 4681 | The `stl` arm, its chats and checks, scripted | LOW | AGENT-SAFE | 0 |
 | STL-2 | 4682 | `PACK_TOKENS`, its golden, and the budget in each room site | STD, shared seam, Opus builder | AGENT-SAFE, dark | 1 |
+| STL-2b | 4906 | Measure each pack at run time, and drop the literal and the golden | STD, shared seam | AGENT-SAFE, dark | 1 |
 | STL-3 | 4683 | The stable index in the load description, and the check of an integration | STD | AGENT-SAFE, dark | 1 |
 | STL-5 | 4684 | Several packs in one load | STD | AGENT-SAFE, dark | 1 |
 | STL-4 | 4685 | Leave orders 4 and 5, the swap limit, and the probe of a swap in one run | STD, shared seam, Opus builder | AGENT-SAFE, dark | 2 |
@@ -3896,7 +3897,9 @@ Each slice needs its own spec audit (spec-auditor, Opus) before dispatch.
 
 A pending chat runs and is reported, and stop result 13 skips it. `::test_pending_list` pins the list. STL-6 took its tag out. STL-4 takes the last tag out, and then the list is empty.
 
-**STL-2.** Files: `tool_packs.py`, `_tool_injection.py`, `scripts/pack_tokens.py` (new) and `tests/unit/golden/pack_tokens.json` (new). Done when: no room site reads a count under the flag. Fences: `test_pack_tokens.py::test_table_matches_the_registry` and `::test_budget_binds_each_room_site`.
+**STL-2.** Files: `tool_packs.py`, `_tool_injection.py`, `scripts/pack_tokens.py` (new) and `tests/unit/golden/pack_tokens.json` (new). Done when: no room site reads a count under the flag. Fences: `test_pack_tokens.py::test_cost_is_measured_live` (STL-2b replaced `::test_table_matches_the_registry`) and `::test_budget_binds_each_room_site`.
+
+**STL-2b (task 4906).** Files: `tool_packs.py` (`pack_cost`, `_measure_pack`), `_tool_injection.py` (`measure_pack`), `scripts/pack_tokens.py` (a report now). It deletes `tests/unit/golden/pack_tokens.json`. Done when: no test compares against a stored table, and a pack with no measure costs `NO_ROW_TOOL_TOKENS` for each tool. Fences: `test_pack_tokens.py::test_cost_is_measured_live`, `::test_no_stored_table`, `::test_unmeasured_pack_costs_the_ceiling` and `::test_every_pack_measures`.
 
 **STL-3.** Files: `tool_packs.py` (`load_tool`, `catalog`) and `_tool_injection.py` (`_offer_pack_loader`, `_pack_available`). Done when: the description is the same for each held set of one org. Fences: `test_seamless_index.py::test_index_is_stable`, `::test_index_under_2000_tokens` and `::test_index_skips_off_integration`.
 

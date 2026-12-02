@@ -124,6 +124,7 @@ __all__ = [
     "owner_tools",
     "pack",
     "pack_cap",
+    "pack_cost",
     "pack_of_tool",
     "pack_only_refusal",
     "pack_switch_label",
@@ -3091,66 +3092,60 @@ def tool_cap(seamless: bool) -> int:
 #: STL-2 (D244 item 8, ``one_assistant_context.md`` §11.5.2). The cost of each
 #: pack in tokens: the schemas of the tools that its owner builds, priced by
 #: ``orchestrator._maf_mcp.schema_tokens``, plus the tokens of its rules block.
-#: ``scripts/pack_tokens.py --write`` makes the block between the two markers
-#: and ``tests/unit/golden/pack_tokens.json``. The table is a literal, so the
-#: import reads no file and builds no tool. Fence:
-#: ``tests/unit/test_pack_tokens.py::test_table_matches_the_registry``.
-# BEGIN PACK_TOKENS (uv run python scripts/pack_tokens.py --write)
-PACK_TOKENS: dict[str, int] = {
-    "email": 8573,
-    "email-setup": 8198,
-    "crm-records": 3889,
-    "projects": 7864,
-    "projects-plan": 6967,
-    "projects-structure": 6671,
-    "projects-bulk": 5964,
-    "projects-reminders": 4781,
-    "projects-reports": 2699,
-    "projects-authority": 3587,
-    "projects-cycles": 1353,
-    "projects-waiting": 822,
-    "calendar-day": 6594,
-    "mail-tasks": 1703,
-    "calendar-day-state": 475,
-    "settings": 1730,
-    "studio": 2983,
-    "studio-more": 4610,
-    "studio-approvals": 1421,
-    "studio-workflows": 2784,
-    "studio-repair": 289,
-    "studio-apps": 1696,
-    "studio-views": 845,
-    "studio-share": 163,
-    "org-admin": 3158,
-    "people": 1951,
-    "calendar-connections": 366,
-    "notes": 4303,
-    "chat-threads": 1910,
-    "chat-files": 834,
-    "agent-registry": 1898,
-}
-# END PACK_TOKENS
+#: STL-2b (task 4906, owner answer eb8f620d): no stored table. Each row is
+#: measured at run time by ``orchestrator._tool_injection.measure_pack`` the
+#: first time :func:`pack_cost` needs it, and kept for the process. So a change
+#: to a tool or a rules text can never make the table stale. A test may set a
+#: row. Fence: ``tests/unit/test_pack_tokens.py::test_cost_is_measured_live``.
+PACK_TOKENS: dict[str, int] = {}
 #: STL-2. With :func:`seamless_on`, the packs that a request holds and the
 #: tools that ``find_tools`` added, each with its rules, cost at most this
 #: many tokens. The base tools and the MCP tools do not count (§11.4).
 PACK_TOKEN_BUDGET = 32_000
-#: STL-2. The cost of each tool of a pack with no row in :data:`PACK_TOKENS`:
-#: the budget shared over the 128 tools of the guard. The golden fence fails
-#: on such a pack, so only a test pack takes this cost.
+#: STL-2. The cost of each tool of a pack that has no measure: the budget
+#: shared over the 128 tools of the guard. A pack takes it when its owner does
+#: not load, or in a process with no orchestrator. The cost is high on
+#: purpose, so a pack with no measure never squeezes past the budget.
 NO_ROW_TOOL_TOKENS = PACK_TOKEN_BUDGET // SEAMLESS_REQUEST_TOOLS
 
 
+def _measure_pack(slug: str) -> int | None:
+    """The live cost of pack *slug* (STL-2b), or None when this process has
+    no orchestrator or the owner does not load. A lazy import, as
+    ``ask_tools`` does: ``acb_skills`` never imports the orchestrator at
+    module load."""
+    try:
+        from orchestrator._tool_injection import measure_pack
+    except ImportError:
+        return None
+    try:
+        cost = measure_pack(slug)
+    except Exception as exc:  # a failed measure falls back, and never fails the turn
+        _log.warning("tool_packs.pack_measure_failed", pack=slug[:40], error=type(exc).__name__)
+        return None
+    return int(cost) if cost else None
+
+
+def pack_cost(slug: str) -> int:
+    """The tokens of one pack (STL-2b): its row of :data:`PACK_TOKENS`, else
+    its live measure, kept as the row for the process. A slug that is no pack
+    costs 0. A pack with no measure costs :data:`NO_ROW_TOOL_TOKENS` for each
+    tool, and keeps no row, so a later call measures again."""
+    if slug in PACK_TOKENS:
+        return PACK_TOKENS[slug]
+    if slug not in PACKS:
+        return 0
+    cost = _measure_pack(slug)
+    if cost is not None and cost > 0:
+        PACK_TOKENS[slug] = cost
+        return cost
+    return NO_ROW_TOOL_TOKENS * _tool_count(slug)
+
+
 def pack_tokens(slugs: Iterable[str]) -> int:
-    """The tokens of the packs *slugs* (:data:`PACK_TOKENS`), each slug once.
-    A slug that is no pack (a skill pack of AI Studio) costs 0. A pack with no
-    row costs :data:`NO_ROW_TOOL_TOKENS` for each of its tools."""
-    total = 0
-    for slug in dict.fromkeys(str(s) for s in slugs):
-        if slug in PACK_TOKENS:
-            total += PACK_TOKENS[slug]
-        elif slug in PACKS:
-            total += NO_ROW_TOOL_TOKENS * _tool_count(slug)
-    return total
+    """The tokens of the packs *slugs* (:func:`pack_cost`), each slug once.
+    A slug that is no pack (a skill pack of AI Studio) costs 0."""
+    return sum(pack_cost(slug) for slug in dict.fromkeys(str(s) for s in slugs))
 
 
 def room_ok(
