@@ -29,6 +29,8 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``POST /packages/{id}/versions/{n}/``    the owner asks for the approval for
 ``approval``                             the org (202)
 ``GET /approvals?state=pending``         what waits for an approval (holders)
+``GET /approvals/{id}/versions/{n}``     the files, scopes and runs of one
+                                         pending version (holders, SBX-6c)
 ``POST .../approval/approve``            a holder approves one version (200)
 ``POST .../approval/reject``             a holder rejects one version (200)
 =======================================  ======================================
@@ -148,7 +150,26 @@ package is 423 ``package_paused``, the code of the door of J3a, even with
 an approval. A live version in another state makes the route ask for the
 approval (``store.request_org_approval``) and install nothing: 202
 ``{install: null, review_status: pending}``. A rejected live version is 409
-``review_conflict``. The group branch does not change.
+``review_conflict``.
+
+**The approval at each scope (SBX-6c, ``agent_sandbox.md`` §12.7 decision
+7).** A package whose live version holds ``files`` is a code package. Its
+group install and its share with people need the live version ``approved``.
+Else the answer is 409 ``approval_required`` with the live ``version`` and
+its ``review_status``, and the route writes no install, no grant and no
+audit row. It asks for no approval: the owner asks with ``POST
+.../versions/{n}/approval``. The check is ``_approval_gate`` over
+``store.InstallTarget.approval_required``, after the row lock and before
+each write. A declarative package keeps the behaviour of before. The run
+read of SBX-6b (``store.runnable_tool_files``) is the real fence. This
+refusal is for the screen of the member.
+
+**The approver's read (SBX-6c, §12.7 decision 11).** ``GET
+/approvals/{id}/versions/{n}`` gives the files, the ``tool.json`` scopes,
+the ``runtime.packages`` and the last 5 ``user_tool_runs`` rows of one
+``pending`` version, through ``store.tool_version_for_review``. Only a
+holder of ``studio:publish`` reads it (403, with no session). A version in
+another state, another org and an id that names nothing get 404.
 
 **The install consent (WS-STU J6b-1, ``ai_studio.md`` §14 J6).**
 ``GET /packages/{id}/install/consent?scope=org`` or ``?scope=group:<slug>``
@@ -550,6 +571,13 @@ BAD_PATH_VERSION = ("The version is a whole number from 1. Send a version that t
                     "list names.")
 NO_REVIEW_RIGHT = ("Only a holder of studio:publish reads the apps that wait for an approval. "
                    "Ask the owner of your organization for that right.")
+#: SBX-6c (``agent_sandbox.md`` §12.7 decision 7): the 409 of a group install
+#: or a share with people of a code package whose live version is not
+#: approved. The answer names the live version and its state.
+APPROVAL_REQUIRED = "approval_required"
+NEEDS_APPROVAL = ("This app runs code, so another holder of studio:publish must approve its "
+                  "live version first. Nothing was installed or shared. Ask for the approval, "
+                  "then try again.")
 
 
 def _not_found() -> HTTPException:
@@ -1565,6 +1593,21 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
             "version": asked.version}
 
 
+def _approval_gate(pid: str, target: store.InstallTarget) -> None:
+    """The one refusal of SBX-6c (``agent_sandbox.md`` §12.7 decision 7). A
+    code package whose live version is not ``approved`` is 409
+    :data:`APPROVAL_REQUIRED`. The group install and the share with people
+    call it after their row lock and before any write, so the refusal writes
+    no install, no grant and no audit row. A declarative package passes."""
+    if not target.approval_required:
+        return
+    _log.info("studio.packages.approval_required", package_id=pid,
+              version=target.live_version, review_status=target.live_review)
+    raise HTTPException(status_code=409, detail={
+        "code": APPROVAL_REQUIRED, "message": NEEDS_APPROVAL,
+        "version": target.live_version, "review_status": target.live_review})
+
+
 @router.post("/packages/{package_id}/install", status_code=201)
 async def install_package(
     package_id: str,
@@ -1633,6 +1676,9 @@ async def install_package(
             if asked is not None:
                 response.status_code = 202
                 return asked
+        else:
+            # SBX-6c: a code package goes to a group only at an approved version.
+            _approval_gate(pid, target)
         try:
             kept, made = await studio_app.keep_scope_install(
                 db, app_id=pid, version=version.version, scope_kind=kind,
@@ -1877,11 +1923,13 @@ async def share_package(
     async with _tenant_session() as db:
         # The apps row FOR KEY SHARE first, then the org lock of the share:
         # the lock order of a publish (``package_host.md`` §5.5).
-        install_id = await _owned_private_install(db, user, pid)
+        target, install_id = await _owned_private_install(db, user, pid)
         body = _parse_json(raw)
         if install_id is None:
             raise HTTPException(status_code=409, detail={
                 "code": PRIVATE_ONLY, "message": NO_PRIVATE_SHARE})
+        # SBX-6c: a code package goes to people only at an approved version.
+        _approval_gate(pid, target)
         try:
             people = await promotion.share_with_people(
                 db, install_id=install_id, emails=body.get("people"), sharer=user.email or "")
@@ -1931,7 +1979,7 @@ async def unshare_package(
     async with _tenant_session() as db:
         # The apps row FOR KEY SHARE first, then the org lock of the unshare:
         # the lock order of a publish (``package_host.md`` §5.5).
-        install_id = await _owned_private_install(db, user, pid)
+        _target, install_id = await _owned_private_install(db, user, pid)
         if install_id is None:
             raise HTTPException(status_code=409, detail={
                 "code": PRIVATE_ONLY, "message": NO_PRIVATE_SHARE})
@@ -1953,22 +2001,26 @@ async def unshare_package(
 # ── Keep and Restore of the private install (WS-PKG PKG-10d) ───────────────
 
 
-async def _owned_private_install(db: Any, user: UserContext, pid: str) -> str | None:
+async def _owned_private_install(db: Any, user: UserContext,
+                                 pid: str) -> tuple[store.InstallTarget, str | None]:
     """The ONE owner rule of the private install (PKG-10d, PKG-10e-1). It
-    answers the id of the private install of the session member for the
-    package *pid*, in the session *db*, or None when the owner has none.
+    answers the package row that ``lock_for_install`` read, and the id of
+    the private install of the session member for the package *pid*, in the
+    session *db*. The id is None when the owner has none.
 
     ``lock_for_install`` first holds the ``apps`` row ``FOR KEY SHARE``: the
     lock order of §5.5, before the org lock of the install store. It answers
     None for a package of another member or org, an App Workshop app and an
     archived package, so each of them is 404 ``Not found``. Keep and Restore
-    call it through :func:`_own_private_install`. The lifetime read calls it
-    direct."""
+    call it through :func:`_own_private_install`. The lifetime read and the
+    unshare call it direct. The share with people reads the row for the
+    approval of SBX-6c (:func:`_approval_gate`)."""
     with _store_errors():
         target = await store.lock_for_install(db, user.email, pid)
     if target is None:
         raise _not_found()
-    return await host_store.private_install_id(db, app_id=pid, member=user.email or "")
+    found = await host_store.private_install_id(db, app_id=pid, member=user.email or "")
+    return target, found
 
 
 async def _own_private_install(db: Any, user: UserContext, pid: str) -> str:
@@ -1976,7 +2028,7 @@ async def _own_private_install(db: Any, user: UserContext, pid: str) -> str:
     *pid*, through :func:`_owned_private_install`. An owner with no private
     install gets 409 :data:`PRIVATE_ONLY`, because Keep and Restore have no
     row to change."""
-    found = await _owned_private_install(db, user, pid)
+    _target, found = await _owned_private_install(db, user, pid)
     if found is None:
         raise HTTPException(status_code=409, detail={
             "code": PRIVATE_ONLY, "message": NO_PRIVATE_INSTALL})
@@ -2071,7 +2123,7 @@ async def package_lifetime(
         raise _not_found()
     pid = _package_id(package_id)
     async with _tenant_session() as db:
-        install_id = await _owned_private_install(db, user, pid)
+        _target, install_id = await _owned_private_install(db, user, pid)
         life = (None if install_id is None
                 else await host_store.read_lifetime(db, install_id=install_id))
     if life is None:
@@ -2162,6 +2214,56 @@ async def list_approvals(
         with _store_errors(), _review_errors():
             rows, more = await store.list_pending_versions(db, can_publish=can)
     return {"state": PENDING, "approvals": [_pending_out(r) for r in rows], "truncated": more}
+
+
+def _review_read_out(found: store.VersionForReview) -> dict[str, Any]:
+    """The approver's read of one pending version (SBX-6c, decision 11)."""
+    return {
+        "package_id": found.package_id, "name": found.name, "owner_email": found.owner_email,
+        "version": found.version, "published_by": found.published_by,
+        "published_at": _iso(found.published_at), "files": found.files,
+        "files_sha256": found.files_sha256,
+        "scopes": {"read": None if found.read_scopes is None else list(found.read_scopes),
+                   "write": None if found.write_scopes is None else list(found.write_scopes)},
+        "packages": found.packages,
+        "runs": [{"phase": r.phase, "outcome": r.outcome, "version": r.version,
+                  "exit_code": r.exit_code, "wall_ms": r.wall_ms, "api_reads": r.api_reads,
+                  "writes_held": r.writes_held, "writes_approved": r.writes_approved,
+                  "writes_refused": r.writes_refused, "error_class": r.error_class,
+                  "started_at": _iso(r.started_at), "ended_at": _iso(r.ended_at)}
+                 for r in found.runs]}
+
+
+@router.get("/approvals/{package_id}/versions/{version}")
+async def read_approval(
+    package_id: str,
+    version: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The files, the ``tool.json`` scopes, the ``runtime.packages`` and the
+    last 5 runs of one ``pending`` version of the bound org, for its approver
+    (SBX-6c, ``agent_sandbox.md`` §12.7 decision 11).
+
+    Only a holder of ``studio:publish`` reads it, and each other caller gets
+    403 with no session. A version in another state, another org and an id
+    that names nothing get 404, so a holder learns nothing of a private
+    package. A read: no audit row."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    pid = _package_id(package_id)
+    v = _path_version(version)
+    # D180.3: the holder of the share verb reads what it approves. Fail closed.
+    can = user.has_permission(SHARE_RIGHT)
+    if not can:
+        raise _forbidden(NO_REVIEW_RIGHT)
+    async with _tenant_session() as db:
+        with _store_errors(), _review_errors():
+            found = await store.tool_version_for_review(db, pid, v, can_publish=can)
+    if found is None:
+        raise _not_found()
+    return _review_read_out(found)
 
 
 async def _decide(user: UserContext, package_id: str, version: str, move: str,

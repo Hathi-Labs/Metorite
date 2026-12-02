@@ -1,10 +1,19 @@
-"""SBX-6b — the run read seam of a stored tool, on a real database (R8).
+"""SBX-6b and SBX-6c — the review of a stored tool, on a real database (R8).
 
 Spec: ``project-docs/specs/agent_sandbox.md`` §12.7 decisions 5 and 6, and
 the done-when 8 to 13 of SBX-6b (task 4800). Code:
 ``gateway/studio/packages_store.runnable_tool_files`` and
 ``tool_share_open``. No migration. The hermetic half (done-when 14 and 15,
 SBX-F13) is ``tests/unit/test_user_tool_review.py``.
+
+SBX-6c (task 4801), decisions 7 and 11, the done-when 16 to 18: the group
+install and the share with people of a code package need an approved live
+version (``routes/studio/packages._approval_gate`` over
+``InstallTarget.approval_required``), and ``tool_version_for_review`` and
+``GET /studio/approvals/{id}/versions/{n}`` give the approver one pending
+version. These tests call the real route handlers with the org bound, as
+the auth layer does. The rows of ``user_tool_runs`` are seeds of the
+superuser, because their writer needs a chat of the org.
 
 Each read runs as the non-privileged app role of the ``promoted`` fixture
 (NOSUPERUSER, NOBYPASSRLS), so FORCE RLS binds. Two orgs, and these members
@@ -42,13 +51,17 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from acb_auth import UserContext, UserRole, build_access
 from acb_common import get_settings
-from acb_common.db import tenant_session
+from acb_common.db import bind_tenant, release_tenant, tenant_session
+from fastapi import HTTPException, Response
 from gateway.package_host import promotion
 from gateway.package_host import store as host
+from gateway.routes.studio import packages as routes
 from gateway.studio import packages_store as store
 from sqlalchemy import text
 
+from tests.unit._install_consent import with_consent
 from tests.unit._studio_approval import approve_live
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -100,6 +113,19 @@ git checkout restored the code after it. Each named test went red.
   test_with_the_share_list_empty_only_the_owner_runs.
 * M8. tool_share_open reads a fixed org, not the bound org of the session.
   test_a_member_with_no_install_and_another_org_get_not_found.
+
+SBX-6c, run on 2026-12-02 on the branch of SBX-6c in the same way:
+
+* M9. install_package skips _approval_gate on the group branch.
+  test_a_code_package_goes_to_a_group_or_to_people_only_when_approved.
+* M10. share_package skips _approval_gate.
+  test_a_code_package_goes_to_a_group_or_to_people_only_when_approved.
+* M11. InstallTarget.approval_required ignores live_holds_code.
+  test_a_declarative_package_keeps_the_behaviour_of_today.
+* M12. _REVIEW_VERSION_SQL drops the pending filter.
+  test_the_approver_reads_one_pending_version_and_nothing_else.
+* M13. _LAST_RUNS_SQL drops the app_id filter.
+  test_the_approver_reads_one_pending_version_and_nothing_else.
 """
 
 
@@ -145,7 +171,8 @@ def world(promoted, monkeypatch):  # noqa: F811
     with p.admin_engine.begin() as c:
         ids = [str(r[0]) for r in c.execute(text(
             "SELECT id FROM apps WHERE owner_email LIKE :t"), {"t": _LIKE}).all()]
-        for table in ("app_audit", "app_grants", "package_install", "app_versions"):
+        for table in ("app_audit", "app_grants", "package_install", "app_versions",
+                      "user_tool_runs"):
             c.execute(text(f"DELETE FROM {table} WHERE app_id = ANY(CAST(:ids AS uuid[]))"),
                       {"ids": ids})
         c.execute(text("DELETE FROM app_audit WHERE user_email LIKE :t"), {"t": _LIKE})
@@ -466,3 +493,275 @@ def test_with_the_share_list_empty_only_the_owner_runs(world) -> None:
     assert all(star[w] is not None and star[w].refusal is None
                for w in (OWEN, ANA, BEA, CAT, DAN))
     assert star[DAN].via == store.VIA_PIN and star[ANA].via == store.VIA_INSTALL
+
+
+# ── SBX-6c: the approval at each scope (done-when 16 and 17) ──────────────
+
+PUBLISHER = ("feature:studio", "studio:publish")
+STUDIO = ("feature:studio",)
+
+
+@pytest.fixture
+def routes_on(world, monkeypatch):
+    """Studio and the package host on for org A only."""
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+    monkeypatch.setattr(get_settings(), "package_host_orgs", world.a)
+    return world
+
+
+def _user(org: str, email: str, grants: tuple[str, ...] = PUBLISHER) -> UserContext:
+    return UserContext(email=email, role=UserRole.EMPLOYEE,
+                       access=build_access(list(grants)), organization_id=org)
+
+
+class _Body:
+    """The body stream that a package handler reads."""
+
+    def __init__(self, payload: Any) -> None:
+        self._raw = json.dumps(payload).encode("utf-8")
+
+    async def stream(self) -> Any:
+        yield self._raw
+
+
+async def _route(org: str, fn: Any, **kwargs: Any) -> tuple[int, Any]:
+    """Call the real handler *fn* with *org* bound. Answers the status and
+    the answer, or the status and the detail of a refusal."""
+    response = Response()
+    response.status_code = None  # type: ignore[assignment]
+    if fn is routes.install_package:
+        kwargs["response"] = response
+    token = bind_tenant(org)
+    try:
+        got = await fn(**kwargs)
+        default = 201 if fn is routes.install_package else 200
+        return response.status_code or default, got
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    finally:
+        release_tenant(token)
+
+
+async def _group(org: str, pid: str, scope: str = OPS) -> tuple[int, Any]:
+    body = await with_consent(org, OWEN, pid, {"scope": scope})
+    return await _route(org, routes.install_package, package_id=pid, request=_Body(body),
+                        user=_user(org, OWEN))
+
+
+async def _people(org: str, pid: str, people: list[str]) -> tuple[int, Any]:
+    return await _route(org, routes.share_package, package_id=pid,
+                        request=_Body({"people": people}), user=_user(org, OWEN))
+
+
+def _writes(world: Any, pid: str) -> dict[str, Any]:
+    """What the routes wrote for *pid*, read as the superuser: the group
+    installs and their versions, the share rows, and the ops of the audit."""
+    with world.p.admin_engine.connect() as c:
+        groups = [(str(r[0]), r[1]) for r in c.execute(text(
+            "SELECT scope_subject, version FROM package_install "
+            "WHERE app_id = CAST(:p AS uuid) AND scope_kind = 'group'"), {"p": pid}).all()]
+        grants = c.execute(text(
+            "SELECT count(*) FROM app_grants WHERE app_id = CAST(:p AS uuid)"),
+            {"p": pid}).scalar_one()
+        ops = [str(r[0]) for r in c.execute(text(
+            "SELECT detail->>'op' FROM app_audit WHERE app_id = CAST(:p AS uuid) "
+            "AND detail->>'op' IN ('package.install', 'package.share') ORDER BY id"),
+            {"p": pid}).all()]
+    return {"groups": groups, "grants": int(grants), "ops": ops}
+
+
+async def _ask(org: str, pid: str, version: int) -> None:
+    async with tenant_session(org) as db:
+        assert await store.request_org_approval(db, OWEN, pid, version) is not None
+
+
+def test_a_code_package_goes_to_a_group_or_to_people_only_when_approved(routes_on) -> None:
+    """Done-when 16 (decision 7). A group install and a share with people of
+    a code package whose live version is ``auto`` or ``pending`` get 409
+    ``approval_required``. Each refusal writes no install, no grant and no
+    audit row. After the approval of another holder (ABE), both pass. A
+    later version that holds code moves the group pin only once approved,
+    and the 409 keeps the install at its approved version (decision 8)."""
+    w = routes_on
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        pid = await _tool(a)
+        await _install(a, pid, OWEN)
+        out["group_auto"] = await _group(a, pid)
+        out["share_auto"] = await _people(a, pid, [CAT])
+        out["after_auto"] = _writes(w, pid)
+        await _ask(a, pid, 1)
+        out["group_pending"] = await _group(a, pid)
+        out["share_pending"] = await _people(a, pid, [CAT])
+        out["after_pending"] = _writes(w, pid)
+        async with tenant_session(a) as db:
+            assert await store.approve_version(db, ABE, pid, 1, can_publish=True)
+        out["group_ok"] = await _group(a, pid)
+        out["share_ok"] = await _people(a, pid, [CAT])
+        await _second(a, pid)
+        out["move_auto"] = await _group(a, pid)
+        out["after_move"] = _writes(w, pid)
+        await approve_live(a, OWEN, pid, ABE)
+        out["move_ok"] = await _group(a, pid)
+        out["after_ok"] = _writes(w, pid)
+        out["org_b"] = await _route(w.b, routes.install_package, package_id=pid,
+                                    request=_Body({"scope": OPS}), user=_user(w.b, ZED))
+        return out
+
+    out = _go(w, go)
+    for key, state in (("group_auto", "auto"), ("share_auto", "auto"),
+                       ("group_pending", "pending"), ("share_pending", "pending")):
+        status, detail = out[key]
+        assert status == 409, (key, detail)
+        assert detail == {"code": routes.APPROVAL_REQUIRED, "message": routes.NEEDS_APPROVAL,
+                          "version": 1, "review_status": state}, key
+    nothing = {"groups": [], "grants": 0, "ops": []}
+    assert out["after_auto"] == nothing
+    assert out["after_pending"] == nothing
+    assert out["group_ok"][0] == 201, out["group_ok"]
+    assert out["share_ok"] == (200, {"people": [CAT]})
+    status, detail = out["move_auto"]
+    assert status == 409 and detail["version"] == 2 and detail["review_status"] == "auto"
+    assert out["after_move"]["groups"] == [(OPS, 1)], "the 409 keeps the approved pin"
+    assert out["after_move"]["ops"] == ["package.install", "package.share"]
+    assert out["move_ok"][0] == 200, out["move_ok"]
+    assert out["after_ok"]["groups"] == [(OPS, 2)]
+    assert out["org_b"][0] == 404, "org B reaches no package of org A"
+
+
+def test_a_declarative_package_keeps_the_behaviour_of_today(routes_on) -> None:
+    """Done-when 17. A package whose live version holds no files installs
+    for a group and shares with people at an ``auto`` version, as before.
+    Each act writes its one audit row."""
+    w = routes_on
+    a = w.a
+
+    async def go() -> dict[str, Any]:
+        async with tenant_session(a) as db:
+            pkg = await store.create_package(db, OWEN, _manifest(), author=store.NO_HISTORY)
+        async with tenant_session(a) as db:
+            assert await store.publish_version(db, OWEN, pkg.id, "v1", catalog=CATALOG)
+        await _install(a, pkg.id, OWEN)
+        return {"group": await _group(a, pkg.id), "share": await _people(a, pkg.id, [CAT]),
+                "writes": _writes(w, pkg.id)}
+
+    out = _go(w, go)
+    assert out["group"][0] == 201, out["group"]
+    assert out["share"] == (200, {"people": [CAT]})
+    assert out["writes"] == {"groups": [(OPS, 1)], "grants": 1,
+                             "ops": ["package.install", "package.share"]}
+
+
+# ── SBX-6c: the approver's read (done-when 18) ────────────────────────────
+
+TOOL_FILES = {
+    "SKILL.md": "---\nname: count\n---\nCount the deals.\n",
+    "tool.json": json.dumps({"input_schema": {"type": "object"},
+                             "output_schema": {"type": "object"},
+                             "read_scopes": ["crm.read"], "write_scopes": []}),
+    "main.py": "print('count')\n",
+    "requirements.lock": "requests==2.32.3 --hash=sha256:" + "0" * 64 + "\n",
+    "smoke.json": json.dumps({"input": {}}),
+}
+PINS = {"kind": "packages", "packages": {"requests": "2.32.3"}}
+
+
+def _seed_runs(world: Any, org: str, pid: str, count: int, *, outcome: str = "succeeded",
+               first_minute: int = 0) -> None:
+    """*count* rows of ``user_tool_runs`` for *pid* in *org*, one a minute
+    apart, as the superuser. The newest has the highest minute."""
+    with world.p.admin_engine.begin() as c:
+        for i in range(count):
+            c.execute(text(
+                "INSERT INTO user_tool_runs (organization_id, app_id, version, member_email, "
+                "run_id, phase, backend, outcome, wall_ms, api_reads, started_at, ended_at) "
+                "VALUES (:org, CAST(:p AS uuid), 1, :m, :r, 'run', 'docker-runc', :o, :w, 2, "
+                "now() - make_interval(mins => :ago), now() - make_interval(mins => :ago))"),
+                {"org": org, "p": pid, "m": ANA, "r": f"run-{TAG}-{i}", "o": outcome,
+                 "w": first_minute + i, "ago": 100 - first_minute - i})
+
+
+def test_the_approver_reads_one_pending_version_and_nothing_else(routes_on) -> None:
+    """Done-when 18 (decision 11). ``tool_version_for_review`` gives the five
+    files, the ``tool.json`` scopes, the ``runtime.packages`` and the 5
+    newest runs of the package to a holder (ABE). Only a ``pending`` version
+    shows: an ``auto`` and an ``approved`` version give None. A caller with
+    no right raises before any statement. Org B and an id that names nothing
+    give None, and a run row of org B or of another package never shows.
+    The route answers 200, 403 and 404 for the same cases."""
+    w = routes_on
+    a, b = w.a, w.b
+
+    async def go() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        async with tenant_session(a) as db:
+            pkg = await store.create_package(db, OWEN, _manifest(runtime=PINS),
+                                             author=store.NO_HISTORY)
+        async with tenant_session(a) as db:
+            assert await store.publish_version(db, OWEN, pkg.id, "v1", catalog=CATALOG,
+                                               files=TOOL_FILES)
+        pid = pkg.id
+        other = await _tool(a)
+        _seed_runs(w, a, pid, 6)
+        _seed_runs(w, a, other, 1, outcome="failed", first_minute=50)
+        _seed_runs(w, b, pid, 1, outcome="timeout", first_minute=60)
+
+        async def read(org: str, version: int, can: Any = True, p: str = pid) -> Any:
+            async with tenant_session(org) as db:
+                return await store.tool_version_for_review(db, p, version, can)
+
+        out["auto"] = await read(a, 1)
+        await _ask(a, pid, 1)
+        out["pending"] = await read(a, 1)
+        for label, can in (("false", False), ("truthy", "yes"), ("none", None)):
+            try:
+                await read(a, 1, can)
+                out[label] = "read"
+            except store.ApprovalRefused:
+                out[label] = "refused"
+        out["org_b"] = await read(b, 1)
+        out["unknown"] = await read(a, 1, p=str(uuid.uuid4()))
+        out["no_version"] = await read(a, 9)
+
+        def get(org: str, who: str, grants: tuple[str, ...] = PUBLISHER,
+                version: str = "1") -> Any:
+            return _route(org, routes.read_approval, package_id=pid, version=version,
+                          user=_user(org, who, grants))
+
+        out["route_ok"] = await get(a, ABE)
+        out["route_owner"] = await get(a, OWEN)
+        out["route_plain"] = await get(a, ANA, STUDIO)
+        out["route_b"] = await get(b, ZED)
+        async with tenant_session(a) as db:
+            assert await store.approve_version(db, ABE, pid, 1, can_publish=True)
+        out["approved"] = await read(a, 1)
+        out["route_approved"] = await get(a, ABE)
+        return out
+
+    out = _go(w, go)
+    assert out["auto"] is None, "an auto version never shows"
+    got = out["pending"]
+    assert got is not None
+    assert got.files == TOOL_FILES and got.files_sha256 == _sha(TOOL_FILES)
+    assert (got.read_scopes, got.write_scopes) == (("crm.read",), ())
+    assert got.packages == {"requests": "2.32.3"}
+    assert len(got.runs) == 5, "at most 5 runs"
+    assert [r.wall_ms for r in got.runs] == [5, 4, 3, 2, 1], "newest first, of this package"
+    assert {r.outcome for r in got.runs} == {"succeeded"}, "no run of org B or another package"
+    assert (got.owner_email, got.published_by, got.version) == (OWEN, OWEN, 1)
+    assert out["false"] == out["truthy"] == out["none"] == "refused"
+    assert out["org_b"] is None and out["unknown"] is None and out["no_version"] is None
+    status, body = out["route_ok"]
+    assert status == 200, body
+    assert body["files"] == TOOL_FILES
+    assert body["scopes"] == {"read": ["crm.read"], "write": []}
+    assert body["packages"] == {"requests": "2.32.3"}
+    assert [r["wall_ms"] for r in body["runs"]] == [5, 4, 3, 2, 1]
+    assert not any(ANA in json.dumps(r) for r in body["runs"]), "a run names no member"
+    assert out["route_owner"][0] == 200, "a holder who owns it reads it too"
+    assert out["route_plain"] == (403, {"code": "forbidden", "message": routes.NO_REVIEW_RIGHT})
+    assert out["route_b"][0] == 404
+    assert out["approved"] is None, "an approved version never shows"
+    assert out["route_approved"][0] == 404

@@ -29,8 +29,9 @@
   SBX-5c2 is not built (read 2026-12-01 at `774fb29e2`). §12.7 holds the
   spec of SBX-6 (task 3805). SBX-6a (task 4799) is merged dark (PR 3380,
   `62d6b53a1`): `tools_enabled` and `user_tool_disabled_orgs`. SBX-6b (task
-  4800) is built dark on a branch, not merged: `runnable_tool_files` and
-  `user_tool_share_orgs`. The SBX-1
+  4800) is merged dark (PR 3411, `fe4a63e52`): `runnable_tool_files` and
+  `user_tool_share_orgs`. SBX-6c (task 4801) is built dark on a branch, not
+  merged: the refusal `approval_required` and `tool_version_for_review`. The SBX-1
   audit (2026-11-26, §12.1) splits SBX-1 into SBX-1a and SBX-1b.
   **D233** (2026-11-26, §0d) unpauses AI Studio, and adds the build in the same
   chat turn (SBX-20, SBX-21). SBX-20a (task 3981, 2026-12-01) is built,
@@ -532,7 +533,7 @@ reading.
 | SBX-3 | SBX-3a built dark and merged (task 3802, 2026-11-27, `8b249bbb7`, PR 2926). SBX-3b built dark and merged (task 4084, PR 2935, `be49e45e9`) | `gateway/sandbox_batch.py`. `SANDBOX_WRITE_ROUTES` in `acb_common/app_manifests`. `tests/unit/test_sandbox_door_writes.py` |
 | SBX-4 | SBX-4a merged dark (PR 2862, `527025658`). SBX-4b1 parts (a) to (c) merged dark (PR 2896). The step engine of SBX-4b1 merged dark (PR 2961, `c3b6b6141`). SBX-4b2 merged dark (PR 2972, `c53cf6fde`) | `TOOLS_TARGET` and `acquire_tool` in `sandbox_broker.py`. `acb_skills/user_tool_build.py` |
 | SBX-5 | SBX-5a merged dark (PR 2982, `541b395f37`, migration 534). SBX-5b1 merged dark (`627c03afb5`, migration 536). SBX-5b2 merged dark (`03945b1727`). SBX-5b3 merged dark (`9622a1a2a0`). SBX-5b4 merged dark (PR 3154, `aae416ce68`): `run_tool`, reuse and the injection. SBX-5c1 merged dark (PR 3184, `6077e312b`, task 4232): the run half of a tool that writes. SBX-5c2 not built (task 4567, B3 open). §12.6 holds the spec, the split and the done-when 1 to 42 (tasks 3804, 4231, 4232, 4293 to 4295, 4567) | `user_tool_build.py` (the first run, the persist and `run_tool`), `packages_store.persist_tool`, `packages_store.runnable_tool_files` (SBX-6b replaced `live_tool_files`), `acb_auth/sandbox_door_faults.py` |
-| SBX-6 | Partly built. SBX-6a (task 4799) is merged dark (PR 3380, `62d6b53a1`). SBX-6b (task 4800) is built dark on a branch, not merged. SBX-6c and SBX-6d are not built. §12.7 holds the spec, in four slices: SBX-6a to SBX-6d (tasks 4799 to 4802) | Its inputs are partly built, see PKG-11 and J2 below |
+| SBX-6 | Partly built. SBX-6a (task 4799) is merged dark (PR 3380, `62d6b53a1`). SBX-6b (task 4800) is merged dark (PR 3411, `fe4a63e52`). SBX-6c (task 4801) is built dark on a branch, not merged. SBX-6d is not built. §12.7 holds the spec, in four slices: SBX-6a to SBX-6d (tasks 4799 to 4802) | Its inputs are partly built, see PKG-11 and J2 below |
 | SBX-22 | Not built (task 4173, after SBX-5) | The cohesion rule 3 of 2026-11-28 (task 4163). No code yet |
 | SBX-7 | Not built | No `sandbox` row in `task_catalog` (`git grep` of the SQL) |
 | SBX-8 | Built, dark (PR 2625, 2026-11-19). The cost of gVisor is not measured | `RUNTIME_RUNSC` in `sandbox_broker.py` |
@@ -5312,10 +5313,13 @@ GitHub, and a skip there fails it. Done-when 25 runs on the dev stack
 ### 12.7 SBX-6 — the review controls and the off switch of an org
 
 **Status:** SBX-6a (task 4799) is merged dark (PR 3380, `62d6b53a1`).
-SBX-6b (task 4800) is built dark on a branch, not merged: the one run read
+SBX-6b (task 4800) is merged dark (PR 3411, `fe4a63e52`): the one run read
 `packages_store.runnable_tool_files` and the allow list
-`user_tool_share_orgs`, which stays empty (SBX-G7). SBX-6c and SBX-6d are not
-built. The spec audit of 2026-12-01 (task 3805, Opus
+`user_tool_share_orgs`, which stays empty (SBX-G7). SBX-6c (task 4801) is
+built dark on a branch, not merged: the refusal `approval_required` of the
+group install and the share with people, and the approver's read
+`tool_version_for_review` behind `GET /studio/approvals/{id}/versions/{n}`.
+It adds no migration and no flag. SBX-6d is not built. The spec audit of 2026-12-01 (task 3805, Opus
 spec-auditor, `774fb29e2`) wrote this section. It ships dark. Tier HIGH: a
 read across members, the sandbox gate and a run of code of another member.
 
@@ -6832,6 +6836,15 @@ here, and each needs its own check before anyone acts on it.
 
 ## 16. Changelog
 
+- 2026-12-02: SBX-6c (task 4801) built dark, with no migration and no flag.
+  A code package (its live version holds `files`) gets 409
+  `approval_required` at a group install and at a share with people until
+  another holder approves its live version (`InstallTarget.approval_required`,
+  `_approval_gate`). `tool_version_for_review` and `GET
+  /studio/approvals/{id}/versions/{n}` give a holder of `studio:publish`
+  the files, the scopes, the packages and the last 5 runs of one pending
+  version. The read shows each file of a version (G8.md decision 5). The
+  refusal of an approve of a version with TS files stays.
 - 2026-12-02: SBX-21 spec (task 3982). §12.11 holds the full slice from the Opus
   audit of 2026-12-02. §12.8 follows the merged SBX-20b (PR 3415) and adds
   SBX-20c, the owner call O4 about outside content.

@@ -1,4 +1,9 @@
-"""SBX-6b — the run read seam of a stored tool, the hermetic half (SBX-F13).
+"""SBX-6b and SBX-6c — the review of a stored tool, the hermetic half (SBX-F13).
+
+SBX-6c (task 4801, §12.7 decisions 7 and 11) adds the tests of the done-when
+16 to 18 at the end of this file: the rule ``InstallTarget.approval_required``,
+the place of ``_approval_gate`` in the two routes, and the refusals of the
+approver's read. The R8 half is in ``test_user_tool_review_r8.py``.
 
 Spec: ``project-docs/specs/agent_sandbox.md`` §12.7 decisions 5 and 6, and
 the done-when 14 and 15 of SBX-6b (task 4800). Code:
@@ -220,3 +225,165 @@ async def test_runnable_tool_follows_the_refusal(monkeypatch: pytest.MonkeyPatch
     assert await tgp.runnable_tool(object(), "no@x.test", SHARED_PKG) is False
     assert await tgp.runnable_tool(object(), "files@x.test", SHARED_PKG) is False
     assert await tgp.runnable_tool(object(), "none@x.test", SHARED_PKG) is False
+
+
+# ── SBX-6c: the approval at each scope (done-when 16 and 17) ──────────────
+
+APPROVAL_MUTATIONS = """
+Run on 2026-12-02 on the branch of SBX-6c. Each mutation ran this file, and
+git checkout restored the code after it. Each named test went red.
+
+* H7. approval_required returns live_review != "approved" for any package.
+  test_approval_required_holds_only_for_code_that_is_not_approved.
+* H8. share_package calls _approval_gate after promotion.share_with_people.
+  test_the_group_install_and_the_share_check_the_approval_before_a_write.
+* H9. tool_version_for_review checks the right after its statement.
+  test_the_reader_refuses_a_caller_with_no_right_before_any_statement.
+"""
+
+
+@pytest.mark.parametrize(("code", "review", "refused"), [
+    (True, "auto", True), (True, "pending", True), (True, "rejected", True),
+    (True, None, True), (True, "approved", False),
+    (False, "auto", False), (False, "pending", False), (False, None, False),
+])
+def test_approval_required_holds_only_for_code_that_is_not_approved(
+        code: bool, review: str | None, refused: bool) -> None:
+    """Done-when 16 and 17 (decision 7). A code package (its live version
+    holds files) needs ``approved``. A declarative package is never
+    refused, so it keeps the behaviour of today."""
+    from gateway.studio import packages_store as store
+
+    target = store.InstallTarget(package_id=SHARED_PKG, live_version=1,
+                                 live_review=review, live_holds_code=code)
+    assert target.approval_required is refused
+    plain = store.InstallTarget(package_id=SHARED_PKG, live_version=1)
+    assert plain.approval_required is False, "the defaults keep the behaviour of today"
+
+
+def _calls(name: str) -> dict[str, list[int]]:
+    from gateway.routes.studio import packages
+
+    tree = ast.parse(Path(packages.__file__).read_text(encoding="utf-8"))
+    fn = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
+    out: dict[str, list[int]] = {}
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Call):
+            out.setdefault(ast.unparse(node.func), []).append(node.lineno)
+    return out
+
+
+def test_the_group_install_and_the_share_check_the_approval_before_a_write() -> None:
+    """Done-when 16, by source. Each of the two routes calls
+    ``_approval_gate`` once, after the row lock and before its first write
+    and its audit row. The install calls it on the group branch only: the
+    org branch keeps ``_org_gate`` (J2b-1)."""
+    from gateway.routes.studio import packages
+
+    install = _calls("install_package")
+    (gate,) = install["_approval_gate"]
+    assert min(install["store.lock_for_install"]) < gate
+    assert gate < min(install["studio_app.keep_scope_install"])
+    assert gate < min(install["record_app_audit_in"])
+    branch = next(n for n in ast.walk(ast.parse(Path(packages.__file__).read_text(
+        encoding="utf-8"))) if isinstance(n, ast.If) and ast.unparse(n.test) == "kind == 'org'"
+        and any(isinstance(c, ast.Call) and ast.unparse(c.func) == "_org_gate"
+                for c in ast.walk(n)))
+    assert [ast.unparse(c.func) for s in branch.orelse for c in ast.walk(s)
+            if isinstance(c, ast.Call)] == ["_approval_gate"]
+    share = _calls("share_package")
+    (gate,) = share["_approval_gate"]
+    assert min(share["_owned_private_install"]) < gate
+    assert gate < min(share["promotion.share_with_people"])
+    assert gate < min(share["record_app_audit_in"])
+
+
+def test_the_gate_answers_409_approval_required_with_the_live_version() -> None:
+    """Done-when 16. The refusal is 409 ``approval_required``, with the live
+    version and its state. A declarative package passes."""
+    from fastapi import HTTPException
+    from gateway.routes.studio import packages
+    from gateway.studio import packages_store as store
+
+    code = store.InstallTarget(package_id=SHARED_PKG, live_version=4, live_review="pending",
+                               live_holds_code=True)
+    with pytest.raises(HTTPException) as caught:
+        packages._approval_gate(SHARED_PKG, code)
+    assert caught.value.status_code == 409
+    assert caught.value.detail == {"code": "approval_required",
+                                   "message": packages.NEEDS_APPROVAL,
+                                   "version": 4, "review_status": "pending"}
+    packages._approval_gate(SHARED_PKG, dataclasses.replace(code, live_holds_code=False))
+    packages._approval_gate(SHARED_PKG, dataclasses.replace(code, live_review="approved"))
+
+
+# ── SBX-6c: the approver's read (done-when 18) ────────────────────────────
+
+
+class _NoDb:
+    async def execute(self, *_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the read ran a statement")
+
+
+@pytest.mark.parametrize("can", [False, None, "yes", 1])
+async def test_the_reader_refuses_a_caller_with_no_right_before_any_statement(can: Any) -> None:
+    """Done-when 18. Only ``can_publish is True`` passes, and a refusal runs
+    no statement."""
+    from gateway.studio import packages_store as store
+
+    with pytest.raises(store.ApprovalRefused):
+        await store.tool_version_for_review(_NoDb(), SHARED_PKG, 1, can)
+
+
+@pytest.mark.parametrize("limit", [0, 6, True, "5"])
+async def test_last_runs_refuses_a_bad_limit_before_any_statement(limit: Any) -> None:
+    """Decision 11: at most 5 rows, and a bad value runs no statement."""
+    from gateway.studio import user_tool_runs
+
+    with pytest.raises(user_tool_runs.ToolRunError):
+        await user_tool_runs.last_runs(_NoDb(), SHARED_PKG, limit)
+
+
+def test_the_run_row_of_the_approver_names_no_member() -> None:
+    """Decision 11. The approver reads how the code ran, not who ran it."""
+    from gateway.studio import user_tool_runs
+
+    names = {f.name for f in dataclasses.fields(user_tool_runs.ToolRun)}
+    assert not any("email" in n or "member" in n or n in ("run_id", "thread_id") for n in names)
+    assert "member_email" not in user_tool_runs._LAST_RUNS_SQL
+
+
+def test_the_read_route_is_403_for_a_caller_with_no_right_and_opens_no_session(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Done-when 18, the route. A caller with ``feature:studio`` only gets
+    403 before any session. A bad version is 422, and a bad id is 404."""
+    from contextlib import asynccontextmanager
+
+    from acb_auth import UserContext, UserRole, build_access, get_current_user
+    from acb_common import get_settings
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from gateway.routes.studio import actions, packages
+
+    opened: list[int] = []
+
+    @asynccontextmanager
+    async def session() -> Any:
+        opened.append(1)
+        yield _NoDb()
+
+    monkeypatch.setattr(packages, "_tenant_session", session)
+    monkeypatch.setattr(get_settings(), "studio_orgs", "*")
+    monkeypatch.setattr(get_settings(), "package_host_orgs", "*")
+    app = FastAPI()
+    app.include_router(actions.router)
+    app.dependency_overrides[get_current_user] = lambda: UserContext(
+        email="ana@x.test", role=UserRole.EMPLOYEE, organization_id=ENGINE_ORG,
+        access=build_access(["feature:studio"]))
+    client = TestClient(app)
+    r = client.get(f"/studio/approvals/{SHARED_PKG}/versions/1")
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"] == {"code": "forbidden", "message": packages.NO_REVIEW_RIGHT}
+    assert client.get(f"/studio/approvals/{SHARED_PKG}/versions/x").status_code == 422
+    assert client.get("/studio/approvals/nope/versions/1").status_code == 404
+    assert opened == []
