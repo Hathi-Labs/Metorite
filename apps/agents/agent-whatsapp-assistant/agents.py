@@ -32,6 +32,7 @@ from urllib.parse import quote
 
 import httpx
 from acb_common import get_logger, get_settings
+from acb_common.brand import branded
 from acb_common.card_body import CARD_CLIP, one_line
 from acb_common.paging import prefix_limit, prefix_page
 from acb_common.settings import internal_auth_headers
@@ -805,11 +806,11 @@ _DEFAULT_CATEGORIES: tuple[tuple[str, str, str, str, int | None], ...] = (
 #: What the policies do. Only ``automation/rules.py`` reads them, for the rule
 #: preview, which sends nothing. A fence holds that claim.
 _POLICY_NOTE = (
-    "Today only the rule preview reads these policies. Metorite sends no "
+    branded("Today only the rule preview reads these policies. Metorite sends no "
     "automatic reply from them.\n"
     "The values holding and answer_from_system permit an automatic reply with "
     "no card, when automatic replies run.\n"
-    "VIP and Family & personal never auto-send."
+    "VIP and Family & personal never auto-send.")
 )
 
 _NOT_CHANGED = "Nothing was changed."

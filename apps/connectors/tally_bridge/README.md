@@ -226,6 +226,22 @@ The uninstall stops and removes the service, then runs `uninstall-windows`.
 It also deletes `%ProgramData%\TallyBridge`. A stop gives open requests 10 s,
 well inside the 30 s that Windows waits.
 
+## The brand of the words (AROH-3d)
+
+The bridge names the product in its messages and on the setup page. The
+value is `metorite` (the default) or `aroh`. An unknown value reads as
+`metorite`. The bridge takes the first source that holds a value:
+
+1. The setting `BRAND`. On a dev box, set `TALLY_BRIDGE_BRAND=aroh`. With
+   `--windows`, add `"BRAND": "aroh"` to
+   `%ProgramData%\TallyBridge\settings.json`, then restart the service.
+2. The `BRAND` environment variable of the process.
+3. The default of the build. Run `installer\build.ps1 -Brand aroh` to make an
+   Aroh installer.
+
+`tally_bridge/brand.py` holds the copy of the product names, and
+`tests/unit/test_brand_backend.py` fences it.
+
 ## Link mode (TLY-2a, rung 2)
 
 In link mode the program calls out to Metorite over HTTPS. The office opens

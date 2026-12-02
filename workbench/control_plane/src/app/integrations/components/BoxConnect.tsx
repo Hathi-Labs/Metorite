@@ -12,6 +12,10 @@
  * ⚠️ The raw token lives in the state of one inner component, which unmounts
  * when the dialog closes. It is in no URL, no storage, no log and no cached
  * list. The decisions and the requests are in `../lib/box.ts`.
+ *
+ * The panel also shows "Waiting for the box..." and then "Connected, seen just
+ * now" (BOX-ON-1). That poll is in `./BoxSeen.tsx` and `../lib/boxSeen.ts`. This
+ * file holds no timer, and `BoxConnect.test.tsx` fences that.
  */
 
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
@@ -54,6 +58,7 @@ import {
   type IssuedBoxToken,
 } from "../lib/box";
 import type { AgentConnection } from "../lib/agents";
+import { BoxSeenStatus, useBoxSeen } from "./BoxSeen";
 
 function useCopy(): (text: string, what: string, onCopied?: () => void) => void {
   const toast = useToast();
@@ -162,6 +167,7 @@ export function BoxTokenPanel({
   onDone,
   holdRef,
   rotate = false,
+  rotateNow = false,
 }: {
   issued: IssuedBoxToken;
   onDone: () => void;
@@ -169,8 +175,12 @@ export function BoxTokenPanel({
   holdRef?: MutableRefObject<boolean>;
   /** A rotation: the connect command replaces the old entry. */
   rotate?: boolean;
+  /** Rotate now: the old token is dead, so a call is a call with the new token. */
+  rotateNow?: boolean;
 }) {
   const copy = useCopy();
+  // BOX-ON-1: the poll gets the id of the connection and never the token.
+  const seen = useBoxSeen(issued.connection_id, rotate);
   useEffect(() => {
     if (holdRef) holdRef.current = true;
     return () => {
@@ -215,6 +225,7 @@ export function BoxTokenPanel({
         </p>
       </div>
       <BoxSteps command={buildBoxCommand(rotate)} rotate={rotate} />
+      <BoxSeenStatus state={seen} rotate={rotate} now={rotateNow} />
       <div className="flex justify-end">
         <Button variant="primary" size="sm" onClick={onDone}>
           Done
@@ -258,14 +269,23 @@ export function useTokenCloseGuard(close: () => void) {
 }
 
 /** The panel in a dialog, for a rotation. `issued` null means closed. */
-export function BoxTokenModal({ issued, onClose }: { issued: IssuedBoxToken | null; onClose: () => void }) {
+export function BoxTokenModal({
+  issued,
+  onClose,
+  now = false,
+}: {
+  issued: IssuedBoxToken | null;
+  onClose: () => void;
+  /** The rotation was Rotate now. */
+  now?: boolean;
+}) {
   const guard = useTokenCloseGuard(onClose);
   return (
     <>
       <Modal open={issued !== null} onClose={guard.request} title="New box token" icon="KeyRound" size="lg">
         <div className="p-4">
           {issued ? (
-            <BoxTokenPanel issued={issued} onDone={guard.request} holdRef={guard.holdRef} rotate />
+            <BoxTokenPanel issued={issued} onDone={guard.request} holdRef={guard.holdRef} rotate rotateNow={now} />
           ) : null}
         </div>
       </Modal>
