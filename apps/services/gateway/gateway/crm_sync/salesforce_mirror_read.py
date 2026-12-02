@@ -205,7 +205,12 @@ _MATCHED_SQL = (
 _FIELDS_OF_SQL = (
     "SELECT f.entity, f.key, f.label, f.type FROM crm_field_defs f "
     "WHERE f.organization_id = CAST(:org AS uuid) AND f.source = 'salesforce' "
-    "AND f.entity = ANY (CAST(:entities AS text[])) ORDER BY f.entity, f.position, f.key"
+    "AND f.entity = ANY (CAST(:entities AS text[])) "
+    # A field that matches a word comes first (MIR-4b), so the cap of
+    # MAX_FIND_FIELDS never hides it. The rest keep the describe order.
+    "ORDER BY f.entity, "
+    "(lower(f.key || ' ' || f.label) LIKE ANY (CAST(:patterns AS text[]))) DESC, "
+    "f.position, f.key"
 )
 #: One page, newest first, by the keyset ``(ext_modified_at, id)`` (MR10).
 #: Postgres cuts each value (MR9). ``{where}`` holds the bound terms of
@@ -500,8 +505,9 @@ async def find_objects(caller: Any, words: Any) -> Found:
             picked = ranked[:MAX_FIND]
             fields: dict[str, list[Field]] = {n: [] for n in picked}
             if picked:
-                for r in (await db.execute(text(_FIELDS_OF_SQL), {"org": org, "entities": [
-                        f"{prefix}{n}" for n in picked]})).fetchall():
+                for r in (await db.execute(text(_FIELDS_OF_SQL), {
+                        "org": org, "patterns": [f"%{w}%" for w in found_words],
+                        "entities": [f"{prefix}{n}" for n in picked]})).fetchall():
                     name = str(r.entity)[len(prefix):]
                     if name in fields and len(fields[name]) < MAX_FIND_FIELDS:
                         fields[name].append(Field(str(r.key), str(r.label or r.key),
