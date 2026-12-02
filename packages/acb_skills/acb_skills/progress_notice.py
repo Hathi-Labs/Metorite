@@ -49,6 +49,17 @@ Rules that bind:
    A beat is no line. ``orchestrator.executor._is_hold_beat`` accepts it, so
    the native loop resets its wait and shows nothing, and each relay drops
    it (``_relayable``). No flag gates it, because no byte reaches the member.
+8. **The quiet step of an inline user-tool call (SBX-21a, task 3982).**
+   :func:`quiet_step` is the one writer of the closed ``CUSTOM`` event
+   :data:`QUIET_EVENT`. Its value is ``{"on": true}`` or ``{"on": false}``,
+   and no other key. The client draws its own fixed words for it, and never
+   a server string. ``build_tool`` and ``run_tool`` wrap their inline body in
+   it, outside :func:`hold_alive`, only when ``user_tool_build.inline_on``
+   names the bound tenant. Inside the step, the timer of rule 2 stops for
+   that call (as :func:`member_wait` does), and the step takes the "showing"
+   place of rule 4 with no ``progress`` event. So a parallel slow call gets
+   its line only after "off". "Off" goes on each exit path. With no run
+   queue it does nothing.
 
 The event and the line hold no tool argument and no result text.
 """
@@ -400,8 +411,15 @@ def _release(call: _Call) -> None:
     queue.put_nowait(_event(call, ""))
     showing: set[str] = getattr(queue, _OPEN_ATTR, None) or set()
     showing.discard(call.key)
+    _promote(queue, showing)
+
+
+def _promote(queue: Any, showing: set[str]) -> None:
+    """When no line shows, the oldest call that waits and still runs gets
+    its line, once (rule 4)."""
     if showing:
         return
+    waiting: list[_Call] = getattr(queue, _WAIT_ATTR, None) or []
     while waiting:
         nxt = waiting.pop(0)
         if nxt.ended or nxt.shown or not nxt.due_text:
@@ -438,6 +456,92 @@ def member_wait() -> None:
         _release(call)
     except Exception as exc:  # a notice never fails the call
         _log.warning("progress_notice.member_wait_failed", error=type(exc).__name__)
+
+
+#: The closed event of the quiet step (rule 8). The value is ``{"on": bool}``
+#: and nothing else.
+QUIET_EVENT = "quiet_step"
+
+
+#: The count of the quiet steps now open on a run queue (beside the slot set).
+_QUIET_COUNT_ATTR = "_acb_quiet_steps"
+
+
+def _quiet_event(on: bool) -> dict[str, Any]:
+    return {"type": "CUSTOM", "name": QUIET_EVENT, "value": {"on": bool(on)}}
+
+
+def _quiet_start(queue: Any, key: str) -> None:
+    """Take the "showing" place for *key*, and stop the timer of the call on
+    this frame (rule 8). The order matters: the place first, so the release
+    of a line of this call promotes no parallel call."""
+    showing: set[str] = getattr(queue, _OPEN_ATTR, None) or set()
+    showing.add(key)
+    setattr(queue, _OPEN_ATTR, showing)
+    call = _CALL.get()
+    if call is not None and not call.ended:
+        call.sent = True
+        call.due_text = None
+        if call.timer is not None:
+            call.timer.cancel()
+        _release(call)
+
+
+def _quiet_end(queue: Any, key: str) -> None:
+    """Give the "showing" place back. The oldest call that waits gets its
+    line now, after "off" (rule 4)."""
+    showing: set[str] = getattr(queue, _OPEN_ATTR, None) or set()
+    showing.discard(key)
+    _promote(queue, showing)
+
+
+@contextlib.asynccontextmanager
+async def quiet_step() -> AsyncIterator[None]:
+    """One quiet step on the run's own queue (rule 8). THE one writer of
+    :data:`QUIET_EVENT`.
+
+    It puts ``{"on": true}`` when the block starts and ``{"on": false}`` on
+    each exit path: a result, a fault, a refusal or a cancel. Inside the
+    block, the call on this frame sends no ``progress`` line, and no parallel
+    call shows one. With no run queue (a batch run, a test) it does nothing.
+    The caller gates it on ``user_tool_build.inline_on``. A notice never
+    fails the call, so a fault of the queue is logged and the block runs.
+    """
+    queue = _run_queue()
+    if queue is None:
+        yield
+        return
+    key = f"quiet:{uuid.uuid4().hex}"
+    counted = False
+    try:
+        _quiet_start(queue, key)
+        # The event marks the RUN, not the call: "on" goes out on the first
+        # overlapping step and "off" on the last, so a client that keeps one
+        # boolean stays right when two inline calls overlap (review P2).
+        before = int(getattr(queue, _QUIET_COUNT_ATTR, 0) or 0)
+        setattr(queue, _QUIET_COUNT_ATTR, before + 1)
+        counted = True
+        if before == 0:
+            queue.put_nowait(_quiet_event(True))
+    except Exception as exc:  # a notice never fails the call
+        _log.warning("progress_notice.quiet_failed", error=type(exc).__name__)
+    try:
+        yield
+    finally:
+        def _off() -> None:
+            if not counted:
+                return
+            left = max(0, int(getattr(queue, _QUIET_COUNT_ATTR, 1) or 1) - 1)
+            setattr(queue, _QUIET_COUNT_ATTR, left)
+            if left == 0:
+                queue.put_nowait(_quiet_event(False))
+
+        # "off" goes out before the slot is freed, so a promoted line follows it.
+        for step in (_off, lambda: _quiet_end(queue, key)):
+            try:
+                step()
+            except Exception as exc:  # a notice never fails the call
+                _log.warning("progress_notice.quiet_failed", error=type(exc).__name__)
 
 
 async def settle_channel(run: Any, timeout: float = SETTLE_S) -> None:
@@ -529,6 +633,7 @@ __all__ = [
     "HOLD_EVENT",
     "LONG_READ_TEXT",
     "NOTICE_AFTER_S",
+    "QUIET_EVENT",
     "SETTLE_S",
     "SLOW_STEP_TEXT",
     "SOURCE_ID",
@@ -540,5 +645,6 @@ __all__ = [
     "hold_alive",
     "member_wait",
     "progress_notice_on",
+    "quiet_step",
     "settle_channel",
 ]

@@ -137,18 +137,33 @@ def is_guid(text: str) -> bool:
     return GUID.fullmatch(text) is not None
 
 
+# One voucher by its GUID. The object export (TYPE Object, ID TYPE="GUID")
+# failed on a real TallyPrime 7.1: "Could not find Voucher:<guid>" with
+# RESPSTATUS 0 (recorded R11, 2026-12-02), for a GUID taken from the day book.
+# The collection by type and number (R12) worked, so this request takes the
+# same shape: a fixed formula, and the GUID only as a variable value. The GUID
+# must also match the GUID pattern, so no other text reaches Tally.
+_BY_GUID = "BridgeVoucherByGuid"
+_VAR_GUID = "BridgeVchGuid"
+_BY_GUID_FILTER = f"$Guid = ##{_VAR_GUID}"
+
+
 def voucher(guid: str, *, company: str) -> bytes:
-    """One voucher by its GUID, as an object export."""
+    """One voucher by its GUID, as a collection export (RERECORD R11b)."""
     if not is_guid(guid):
         raise ValueError("Not a Tally voucher GUID.")
-    env, desc = _envelope("Object", "Voucher")
-    env.find("HEADER/ID").set("TYPE", "GUID")
-    env.find("HEADER/ID").text = guid
-    ET.SubElement(env.find("HEADER"), "SUBTYPE").text = "Voucher"
+    env, desc = _envelope("Collection", _BY_GUID)
     _statics(desc, company)
-    fetch = ET.SubElement(desc, "FETCHLIST")
-    for field in VOUCHER_FETCH:
-        ET.SubElement(fetch, "FETCH").text = field
+    ET.SubElement(desc.find("STATICVARIABLES"), _VAR_GUID).text = guid
+    message = ET.SubElement(ET.SubElement(desc, "TDL"), "TDLMESSAGE")
+    coll = ET.SubElement(message, "COLLECTION", {"NAME": _BY_GUID, "ISMODIFY": "No"})
+    ET.SubElement(coll, "TYPE").text = "Voucher"
+    ET.SubElement(coll, "FETCH").text = ", ".join((*VOUCHER_FETCH, "Guid"))
+    ET.SubElement(coll, "FILTER").text = "BridgeVchGuidMatch"
+    ET.SubElement(
+        message, "SYSTEM", {"TYPE": "Formulae", "NAME": "BridgeVchGuidMatch"}
+    ).text = _BY_GUID_FILTER
+    ET.SubElement(ET.SubElement(message, "VARIABLE", {"NAME": _VAR_GUID}), "TYPE").text = "String"
     return _bytes(env)
 
 
@@ -182,38 +197,71 @@ def voucher_by_number(voucher_type: str, number: str, *, company: str) -> bytes:
     return _bytes(env)
 
 
-# TLY-4, the local copy: the vouchers changed after one AlterID, in one date
-# range. As with the by-number request, the formula is fixed text, and the
-# three inputs reach Tally only as the values of TDL variables, typed by the
-# bridge (an int and two dates). No member text reaches this request.
+# The vouchers of one date range (TLR-2) and the vouchers changed after one
+# AlterID (TLR-4, the local copy). Recorded on 2026-12-02:
+# - R09, the Day Book report, ignored SVFROMDATE and SVTODATE and answered the
+#   vouchers of one day only, each a whole voucher object of about 54 KB.
+# - R13, a collection with TDL Date variables in its filter, came back empty.
+# So both requests are a voucher collection whose period is SVFROMDATE and
+# SVTODATE, the dates of the report period that Tally binds a voucher
+# collection to. No date variable is in the filter. The only filter is on
+# AlterID, and its number is an int that the bridge checks, written into the
+# fixed formula: no member text reaches it. The fetch names fields, and the
+# sub-fields of the ledger entries, so a voucher is a few hundred bytes.
+_IN_RANGE = "BridgeVouchersInRange"
 _SINCE = "BridgeVouchersSince"
-_VAR_AFTER = "BridgeAfterAlter"
-_VAR_FROM = "BridgeFromDate"
-_VAR_TO = "BridgeToDate"
-_SINCE_FILTER = f"$AlterID > ##{_VAR_AFTER} AND $Date >= ##{_VAR_FROM} AND $Date <= ##{_VAR_TO}"
+LIST_FETCH = (
+    "Date",
+    "VoucherTypeName",
+    "VoucherNumber",
+    "PartyLedgerName",
+    "Guid",
+    "AlterID",
+    "AllLedgerEntries.LedgerName",
+    "AllLedgerEntries.Amount",
+)
+
+
+def _voucher_collection(
+    name: str, first: date, last: date, company: str, fetch: tuple[str, ...], formula: str | None
+) -> bytes:
+    if last < first:
+        raise ValueError("The range ends before it starts.")
+    env, desc = _envelope("Collection", name)
+    _statics(desc, company, first, last)
+    message = ET.SubElement(ET.SubElement(desc, "TDL"), "TDLMESSAGE")
+    coll = ET.SubElement(message, "COLLECTION", {"NAME": name, "ISMODIFY": "No"})
+    ET.SubElement(coll, "TYPE").text = "Voucher"
+    ET.SubElement(coll, "FETCH").text = ", ".join(fetch)
+    if formula is not None:
+        ET.SubElement(coll, "FILTER").text = f"{name}Filter"
+        ET.SubElement(
+            message, "SYSTEM", {"TYPE": "Formulae", "NAME": f"{name}Filter"}
+        ).text = formula
+    return _bytes(env)
+
+
+def vouchers_in_range(from_date: date, to_date: date, *, company: str) -> bytes:
+    """The vouchers of [from_date, to_date], named fields only (RERECORD R09b)."""
+    return _voucher_collection(_IN_RANGE, from_date, to_date, company, LIST_FETCH, None)
+
+
+def since_filter(after_alter_id: int) -> str:
+    """The fixed formula of the copy of changes, for a checked whole number."""
+    if (
+        isinstance(after_alter_id, bool)
+        or not isinstance(after_alter_id, int)
+        or after_alter_id < 0
+    ):
+        raise ValueError("after_alter_id is a whole number, 0 or more.")
+    return f"$AlterID > {after_alter_id}"
 
 
 def vouchers_since(after_alter_id: int, from_date: date, to_date: date, *, company: str) -> bytes:
-    """The vouchers of one date range whose AlterID is above *after_alter_id*."""
-    if not isinstance(after_alter_id, int) or after_alter_id < 0:
-        raise ValueError("after_alter_id is a whole number, 0 or more.")
-    env, desc = _envelope("Collection", _SINCE)
-    _statics(desc, company)
-    sv = desc.find("STATICVARIABLES")
-    ET.SubElement(sv, _VAR_AFTER).text = str(after_alter_id)
-    ET.SubElement(sv, _VAR_FROM).text = to_tally_date(from_date)
-    ET.SubElement(sv, _VAR_TO).text = to_tally_date(to_date)
-    message = ET.SubElement(ET.SubElement(desc, "TDL"), "TDLMESSAGE")
-    coll = ET.SubElement(message, "COLLECTION", {"NAME": _SINCE, "ISMODIFY": "No"})
-    ET.SubElement(coll, "TYPE").text = "Voucher"
-    ET.SubElement(coll, "FETCH").text = ", ".join((*VOUCHER_FETCH, "Guid", "AlterID"))
-    ET.SubElement(coll, "FILTER").text = "BridgeVchSince"
-    ET.SubElement(
-        message, "SYSTEM", {"TYPE": "Formulae", "NAME": "BridgeVchSince"}
-    ).text = _SINCE_FILTER
-    for var, kind in ((_VAR_AFTER, "Number"), (_VAR_FROM, "Date"), (_VAR_TO, "Date")):
-        ET.SubElement(ET.SubElement(message, "VARIABLE", {"NAME": var}), "TYPE").text = kind
-    return _bytes(env)
+    """The vouchers of one date range whose AlterID is above *after_alter_id* (R13b)."""
+    formula = since_filter(after_alter_id)
+    fetch = (*VOUCHER_FETCH, "Guid", "AlterID")
+    return _voucher_collection(_SINCE, from_date, to_date, company, fetch, formula)
 
 
 VOUCHER_FETCH = (

@@ -403,7 +403,7 @@ def test_r8_an_org_off_the_flag_gets_source_not_open_also_on_a_copy(ops, monkeyp
 
     async def draft() -> str:
         async with tenant_session(w.b) as db:
-            made = await packages_store.create_package(db, ZED, copy)
+            made = await packages_store.create_package(db, ZED, copy, author=packages_store.NO_HISTORY)
         return made.id
 
     pid = _run(w, draft)

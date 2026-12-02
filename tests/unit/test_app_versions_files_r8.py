@@ -144,7 +144,7 @@ def _go(world: Any, fn: Any) -> Any:
 
 async def _create(org: str) -> store.Package:
     async with tenant_session(org) as db:
-        return await store.create_package(db, ANA, _manifest())
+        return await store.create_package(db, ANA, _manifest(), author=store.NO_HISTORY)
 
 
 async def _publish(org: str, pid: str, files: dict[str, str] | None = None) -> Any:
@@ -154,7 +154,7 @@ async def _publish(org: str, pid: str, files: dict[str, str] | None = None) -> A
 
 async def _edit(org: str, pid: str, doc: dict[str, Any]) -> None:
     async with tenant_session(org) as db:
-        assert await store.update_manifest(db, ANA, pid, doc) is not None
+        assert await store.update_manifest(db, ANA, pid, doc, author=store.NO_HISTORY) is not None
 
 
 async def _files(org: str, pid: str) -> list[tuple[int, Any, Any]]:
@@ -390,11 +390,11 @@ def test_rollback_copies_the_files(world) -> None:
         await _edit(a, pkg.id, _manifest(name="Tool two"))
         await _publish(a, pkg.id, FILES_TWO)
         async with tenant_session(a) as db:
-            v4 = await store.rollback(db, ANA, pkg.id, 2, catalog=CATALOG)
+            v4 = await store.rollback(db, ANA, pkg.id, 2, catalog=CATALOG, author=store.NO_HISTORY)
         async with tenant_session(a) as db:
-            v5 = await store.rollback(db, ANA, pkg.id, 1, catalog=CATALOG)
+            v5 = await store.rollback(db, ANA, pkg.id, 1, catalog=CATALOG, author=store.NO_HISTORY)
         async with tenant_session(a) as db:
-            v6 = await store.rollback(db, ANA, pkg.id, 3, catalog=CATALOG)
+            v6 = await store.rollback(db, ANA, pkg.id, 3, catalog=CATALOG, author=store.NO_HISTORY)
         return v4, v5, v6, await _files(a, pkg.id)
 
     v4, v5, v6, rows = _go(world, go)
@@ -450,7 +450,7 @@ def test_another_org_reads_no_files(world) -> None:
             any_files = (await db.execute(text(
                 "SELECT count(*) FROM app_versions WHERE files_sha256 = :s"),
                 {"s": _sha(FILES_ONE)})).scalar()
-            back = await store.rollback(db, ANA, pkg.id, 1, catalog=CATALOG)
+            back = await store.rollback(db, ANA, pkg.id, 1, catalog=CATALOG, author=store.NO_HISTORY)
         moved = await _run_sql(
             b, "UPDATE app_versions SET review_status = 'pending' "
             "WHERE app_id = CAST(:i AS uuid)", {"i": pkg.id})
@@ -470,7 +470,7 @@ BEA = f"bea.{TAG}@sbx5a.test"
 
 def test_the_run_reads_only_the_live_files_of_the_member(world) -> None:
     """SBX-5b4 (§12.6 decisions 14 and 15, done-when 24, R8). The SQL of
-    ``live_tool_files`` on a real database, as the app role. The owner
+    ``runnable_tool_files`` on a real database, as the app role. The owner
     reads the files, the hash, the version, the status and the pause of the
     live version. Another member of the org and a session of another org
     read no row. A pause and an archive show in the row. A draft with no
@@ -485,7 +485,7 @@ def test_the_run_reads_only_the_live_files_of_the_member(world) -> None:
 
     async def read(org: str, member: str, pid: str) -> Any:
         async with tenant_session(org) as db:
-            return await store.live_tool_files(db, member, pid)
+            return await store.runnable_tool_files(db, member, pid)
 
     async def go() -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -516,7 +516,7 @@ def test_the_run_reads_only_the_live_files_of_the_member(world) -> None:
 
     out = _go(world, go)
     own = out["own"]
-    assert own == store.LiveToolFiles(package_id=out["tool"], status="live", paused=False,
+    assert own == store.RunnableToolFiles(package_id=out["tool"], status="live", paused=False,
                                       version=1, files=FILES_ONE,
                                       files_sha256=_sha(FILES_ONE))
     assert out["upper"] == own, "the store reads the member in lower case"

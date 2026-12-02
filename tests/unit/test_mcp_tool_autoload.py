@@ -34,7 +34,7 @@ pytest.importorskip("agent_framework", reason="agent_framework not installed")
 pytest.importorskip("mcp", reason="mcp not installed")
 
 from acb_common.db import clear_tenant
-from acb_skills import egress
+from acb_skills import egress, unknown_tool
 from acb_skills.unknown_tool import MEMBER_LINE
 from agent_framework import ChatResponse, ChatResponseUpdate, Content, Message, ResponseStream
 from agent_framework._feature_stage import ExperimentalWarning
@@ -54,6 +54,23 @@ _AGENT = "apis-config"
 #: The org that ``_a_tenant`` binds.
 _ORG = "org-native-maf-probe"
 _SERVER = "probe-srv"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_loggers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each logging module of the run a fresh logger proxy.
+
+    A module ``_log`` that an earlier test of the batch used can keep the
+    processor list of an older configure call, and ``capture_logs`` edits the
+    CURRENT list. Then the line never reaches the capture, and the test reads
+    ``[]``. This showed in a batch of 62 earlier files (task 4925). The idiom
+    of test_permission_policy.py. Mutation: drop this fixture, and that batch
+    fails at test_a_server_that_the_grant_refuses_never_loads_end_to_end.
+    """
+    monkeypatch.setattr(_tool_injection, "_log",
+                        structlog.get_logger("orchestrator.tool_injection"))
+    monkeypatch.setattr(_maf_mcp, "_log", structlog.get_logger("orchestrator.maf_mcp"))
+    monkeypatch.setattr(unknown_tool, "_log", structlog.get_logger("acb_skills.unknown_tool"))
 
 
 @pytest.fixture(autouse=True)

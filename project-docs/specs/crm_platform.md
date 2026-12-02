@@ -2,6 +2,7 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
+> **Built 2026-12-02, task 4909, not merged:** Tab reaches each toggle in the Board options panel, and Escape gives the focus back to its button (§21.9). Frontend only.
 > **Built 2026-12-01, CRM-UI-3 (task 3707), not merged:** each saved-view chip shows its record count, and a count that cannot be exact shows no number. Each read of the list or board on screen reads the counts again (§21.3). A related list (the address names a record) shows no chip number, because no chip is that list. Frontend only.
 > **Built 2026-12-01 on branch `crm-ui4-mt-b17cb141`, not merged, task 3708 (CRM-UI-4):** "View all" on a related list opens the CRM list of the same records (§21.3).
 > **Built 2026-12-01, task 4638 (follow-up of CRM-UI-1a):** the date editor says that a day counts in the CRM's time zone. A picklist filter keeps its values in option order. A ticked comma value can be removed, and its row shows the reason as text (§21.3).
@@ -13193,7 +13194,7 @@ review. A fence file below is new unless the row says so.
 | **CRM-UI-5** Timeline and related filters ✅ built 2026-12-02 on `crm-ui5-mt-56431465`, not merged | 3709 | STANDARD | The builder first names the missing filter on the task. The type filter of the timeline is built (CRM-X4). Built: the task state filter (§21.3a) | `crmUI5.test.ts` |
 | **CRM-U17b** One save mark | 1318 | STANDARD | §20.21 states it | §20.21 |
 | **CRM-X8b** Shape the board (built, §21.6) | 4602 | STANDARD | A member chooses card fields, folds a lane and sees one won and lost lane | `crmX8b.test.ts` |
-| **CRM-X10** Phone | 4603 (phone part X10a built 2026-12-02, not merged, §21.7) | STANDARD | One lane with a picker, a stage move from the lane card with no drag, and "Log this call" with its composer in view | `crmX10.test.ts` |
+| **CRM-X10** Phone | 4603 (X10a merged, §21.7. X10b built 2026-12-02, not merged, §21.8) | STANDARD | One lane with a picker, a stage move from the lane card with no drag, and "Log this call" with its composer in view | `crmX10.test.ts` |
 
 **Order inside a step.** Build UX-1, UX-2 and UI-1a first, because they change
 no gateway code. Then build UI-3 and X9.
@@ -13414,3 +13415,64 @@ move from the lane card wait for CRM-X8b (PR 3374), which changes the board.
 - No gateway change and no migration.
 
 Fence: `src/app/crm/components/crmX10.test.ts`.
+
+### 21.8 CRM-X10b built note (2026-12-02, task 4603)
+
+**Built, not merged.** The board part of CRM-X10. It is frontend only. It has
+no gateway change, no migration and no flag.
+
+**The interaction.** On a phone, a member picks a lane from a list, and the
+board shows that lane alone. The member opens "Move to…" on a card, picks a
+stage, and the card moves at once.
+
+- **Phone width** is `isMobile` of `ViewModeProvider` (under 768 px). The board
+  draws the picker and one lane only then. The tablet and the desktop board
+  draw as before, and a capture at 1440 px shows the same lanes.
+- **The lane picker** is the shared `SelectButton`, as in the Projects filter
+  row. It lists each lane with its name and its count. With "Won and lost in
+  one lane" on, the last choice is that lane, with the sum of its counts.
+- **The pick** lives in the state of the board. No browser store holds it. A
+  lane that leaves the board (a filter, a hidden empty stage) gives the first
+  lane.
+- **A lane on a phone** fills the width (`fullWidth` of `BoardColumn`). It does
+  not fold, and it has no fold button.
+- **"Move to…"** is a `SelectButton` at the foot of each card. It lists every
+  stage on the board except the current one and a hidden one. A won stage and a
+  lost stage are in the list, with their type.
+- **Same path as a drop.** A pick calls `onMove`, as a drop does. So the page
+  runs `moveCard`: the lost-reason dialog and the required-field gate still
+  run. A cancelled dialog moves nothing. A refusal by the gateway puts the card
+  back and shows the error of the board, as a refused drop does.
+- **Mirror mode and a record that Zoho owns** show no "Move to…". The rule is
+  the one that sets `draggable` on the card.
+- A tap on the list does not open the record.
+- The rules are in `app/crm/lib/phoneLane.ts`.
+
+**Open.** A stage that the board hides while it is empty is not in the list.
+The desktop drop has the same limit. Nobody tested touch drag.
+
+Fence: `src/app/crm/components/crmX10.test.ts`.
+
+### 21.9 Task 4909 built note (2026-12-02): Tab reaches the Board options
+
+**Built, not merged.** Frontend only. No gateway change and no migration.
+
+The fault: the Board options panel portals to the end of the page. So Tab
+went from the "Board options" button to "Export", and a keyboard member could
+not reach a toggle in the panel.
+
+- `AnchoredPanel` has a new prop, `containFocus`. It is off by default.
+- With the prop on, the panel takes the focus when it opens. The focus goes
+  to the first control, or to the panel when it has no control.
+- Tab and Shift+Tab move through the controls of the panel and wrap at
+  each end. The focus does not leave the panel while it is open.
+- Escape closes the panel, and the focus goes back to the button.
+- A click outside closes the panel, and the focus stays where the click
+  put it.
+- "Card fields" closes the panel and opens its dialog. The dialog keeps
+  the focus.
+- `src/lib/panelFocus.ts` holds the rules.
+- Only the CRM's Board options sets the prop. The other callers of the
+  panel move the focus themselves, so their behaviour does not change.
+
+Fences: `src/lib/panelFocus.test.ts` and `src/components/ui/AnchoredPanel.test.ts`.
