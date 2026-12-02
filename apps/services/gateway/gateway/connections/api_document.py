@@ -915,9 +915,14 @@ class _Refs:
 
 
 def _snake(value: str) -> str:
-    """*value* in snake case, ASCII only."""
+    """*value* in snake case, ASCII only.
+
+    Each pattern is linear (task 4900). The old ``([A-Z]+)([A-Z][a-z])``
+    backtracked: one segment of 32,000 capitals cost about 9 seconds. The
+    lookaround form puts ``_`` at the same places, before the last capital
+    of a run that a lower-case letter follows."""
     out = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", value)
-    out = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", out)
+    out = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", out)
     out = re.sub(r"[^A-Za-z0-9]+", "_", out).strip("_").lower()
     return re.sub(r"_+", "_", out)
 
@@ -928,7 +933,8 @@ def _op_name(operation_id: object, segments: list[str]) -> str:
         name = _snake(operation_id)[:48].rstrip("_")
         if _OP_NAME.fullmatch(name):
             return name
-    parts = [_snake(s.strip("{}")) for s in segments]
+    # Task 4900: each segment is cut to MAX_TEXT before a pattern runs.
+    parts = [_snake(s[:MAX_TEXT].strip("{}")) for s in segments]
     name = "_".join(["get", *[p for p in parts if p]])[:48].rstrip("_")
     return name if _OP_NAME.fullmatch(name) else "get_op"
 
@@ -1175,7 +1181,7 @@ class _Ops:
         query = (required + optional)[:MAX_ORG_QUERY_KEYS]
         summary = op.get("summary")
         return _Candidate(
-            base_name=_op_name(op.get("operationId"), raw_path[1:].split("/")), path=path,
+            base_name=_op_name(op.get("operationId"), _segments(raw_path)), path=path,
             title=str(summary) if _plain(summary) and len(str(summary)) <= MAX_TEXT else None,
             path_keys=path_keys, query_keys=dict(query), needs_query=bool(required))
 
@@ -1239,7 +1245,7 @@ class _Ops:
                 query[name] = preset
         title = raw.get("title")
         return _Candidate(
-            base_name=_op_name(raw.get("name"), raw_path[1:].split("/")), path=path,
+            base_name=_op_name(raw.get("name"), _segments(raw_path)), path=path,
             title=str(title) if _plain(title) and len(str(title)) <= MAX_TEXT else None,
             path_keys=path_keys, query_keys=query)
 
@@ -1282,7 +1288,12 @@ class _Ops:
 
 
 def _segments(raw_path: object) -> list[str]:
-    return raw_path[1:].split("/") if isinstance(raw_path, str) and raw_path.startswith("/") else []
+    """The segments of the first ``MAX_TEXT`` characters of *raw_path*, for
+    the name of an op. The cut comes before any pattern (task 4900), so a
+    path of 64 KiB costs no more than a path of ``MAX_TEXT``."""
+    if not isinstance(raw_path, str) or not raw_path.startswith("/"):
+        return []
+    return raw_path[1:MAX_TEXT + 1].split("/")
 
 
 def _unique(name: str, taken: set[str]) -> str:
