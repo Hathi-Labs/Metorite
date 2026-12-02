@@ -87,7 +87,7 @@ describe("PagesTab sections editor", () => {
     expect(six).toContain(SECTIONS_FULL);
   });
 
-  it("says that a section needs one cell only on its disabled Remove", () => {
+  it("says that a section needs one cell once for the page, and on each disabled Remove as a tip", () => {
     const names = ["a", "b", "c", "d", "e", "f"];
     const six = draw(base(names.map((id) => ({ id, title: id.toUpperCase(), cells: [{ view: "form" }] }))));
     for (const id of names) {
@@ -95,9 +95,12 @@ describe("PagesTab sections editor", () => {
       expect(tag).toMatch(/\sdisabled=""/);
       expect(tag).toContain(`title="${SECTION_LAST_CELL_WHY}"`);
     }
-    // The sentence is the tip of the six disabled buttons, and it is never a line of its own.
-    expect(six.split(SECTION_LAST_CELL_WHY)).toHaveLength(names.length + 1);
-    expect(six.split(`title="${SECTION_LAST_CELL_WHY}"`).join("")).not.toContain(SECTION_LAST_CELL_WHY);
+    // The sentence is the tip of the six disabled buttons, and one line under the list reaches the
+    // member who has no hover and no focus on a disabled button.
+    expect(six.split(SECTION_LAST_CELL_WHY)).toHaveLength(names.length + 2);
+    expect(six.split(`title="${SECTION_LAST_CELL_WHY}"`).join("").split(SECTION_LAST_CELL_WHY)).toHaveLength(2);
+    const two = draw(base([{ id: "a", title: "A", cells: [{ view: "form" }, { view: "form" }] }]));
+    expect(two).not.toContain(SECTION_LAST_CELL_WHY); // no one-cell section, no line
   });
 
   it("says why a preset and tabs are refused in one line", () => {

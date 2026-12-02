@@ -10,12 +10,13 @@
  * STU-AF7f (task 4865): `maxChars` is a cap in code points, as the model counts. The field then
  * takes `fieldMaxLength(maxChars)` UTF-16 units, so it is never stricter than the model, and the
  * model refuses a longer text with its sentence. `invalid` is the id of that sentence. The field
- * then sets `aria-invalid`, `aria-describedby` and `data-refused`, and `globals.css` gives a field with `data-refused` the danger border. The text is clipped at `maxChars` code points while the member types, so a typed text is never refused for its length.
+ * clips what the member types (`typedText`) and what an IME composes (`compositionend`). The field
+ * then sets `aria-invalid`, `aria-describedby` and `data-refused`, and `globals.css` gives a field with `data-refused` the danger border. The text is clipped at `maxChars` code points as the member types.
  */
 import { useEffect, useState } from "react";
 
 import { Input } from "@/components/ui/Input";
-import { clipCodePoints, fieldMaxLength } from "@/lib/studio/codePoints";
+import { clipCodePoints, fieldMaxLength, typedText } from "@/lib/studio/codePoints";
 import { commitText } from "@/lib/studio/draftEdit";
 import { usePendingText } from "@/lib/studio/pendingText";
 
@@ -49,12 +50,21 @@ export default function CommitInput({ label, value, placeholder, className, disa
         maxLength={maxChars === undefined ? maxLength : fieldMaxLength(maxChars)} disabled={disabled}
         aria-invalid={invalid ? true : undefined} aria-describedby={invalid} data-refused={invalid ? "true" : undefined}
         onChange={(e) => {
-          // Clip at the cap in code points, as the model counts, but never in the middle of an IME
-          // composition. The browser cap above is only the net, and it is twice the cap.
+          if (maxChars === undefined) { setText(e.target.value); onEdit?.(); return; }
+          const el = e.currentTarget;
+          const prev = text ?? value;
           const composing = (e.nativeEvent as InputEvent).isComposing === true;
-          setText(maxChars !== undefined && !composing ? clipCodePoints(e.target.value, maxChars) : e.target.value);
+          const next = typedText(prev, el.value, maxChars, composing);
+          // A refused key puts the caret back where it was, after the browser moved it to the end.
+          if (next === prev && el.value !== prev) {
+            const caret = Math.max(0, (el.selectionStart ?? prev.length) - (el.value.length - prev.length));
+            setTimeout(() => el.setSelectionRange(caret, caret), 0);
+          }
+          setText(next);
           onEdit?.();
-        }} onBlur={commit}
+        }}
+        onCompositionEnd={(e) => { if (maxChars !== undefined) setText(clipCodePoints(e.currentTarget.value, maxChars)); }}
+        onBlur={commit}
         onKeyDown={(e) => { if (e.key === "Escape") setText(null); }} />
     </form>
   );

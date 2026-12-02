@@ -113,6 +113,10 @@ export default function SectionsEditor({ manifest, pageId, views, act, locked }:
           );
         })}
       </ul>
+      {/* Once for the page: a disabled button has no hover on touch and no focus, so its title is not enough. */}
+      {view.sections.some((x) => x.cells.some((c) => c.removeWhy === SECTION_LAST_CELL_WHY)) ? (
+        <p className={noteClass}>{SECTION_LAST_CELL_WHY}</p>
+      ) : null}
       <div className={rowClass}>
         <CommitInput className="w-48" label={`Title of the new section of the ${pageId} page`} value={newTitle}
           maxChars={PAGE_CAPS.sectionTitle} invalid={invalidOf("")} placeholder="Title, such as Done" disabled={locked || view.addWhy !== null} onEdit={clear}

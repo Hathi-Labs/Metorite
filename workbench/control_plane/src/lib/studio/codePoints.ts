@@ -23,5 +23,19 @@ export function fieldMaxLength(cap: number): number {
 /** The first `cap` code points of a text. A text within the cap comes back as it is. */
 export function clipCodePoints(text: string, cap: number): string {
   const points = [...text];
-  return points.length <= cap ? text : points.slice(0, cap).join("");
+  if (points.length <= cap) return text;
+  // A cut must not leave a joiner or a variation selector with nothing to join.
+  return points.slice(0, cap).join("").replace(/[\u200d\ufe0f]+$/u, "");
+}
+
+/**
+ * The text that a field keeps after a key (STU-AF7f). During an IME composition the text is kept
+ * as it is, and `compositionend` clips it. Within the cap it is kept. A key that adds one character
+ * (two UTF-16 units at most) to a field that is full is refused: the old text stays and the caret
+ * does not move. A paste that goes over the cap is clipped at the cap.
+ */
+export function typedText(prev: string, raw: string, cap: number, composing: boolean): string {
+  if (composing || codePointLength(raw) <= cap) return raw;
+  if (codePointLength(prev) >= cap && raw.length - prev.length <= 2) return prev;
+  return clipCodePoints(raw, cap);
 }
