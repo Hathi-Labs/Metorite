@@ -496,3 +496,64 @@ def test_the_holder_lives_as_long_as_the_active_flag_and_goes_at_the_end(monkeyp
     # A late push after the end never makes the holder again.
     asyncio.run(stream_relay.push_event(_TID, {"type": "RUN_FINISHED"}))
     assert owner not in r.store and active not in r.store
+
+
+class _WirePubSub:
+    """A pub/sub that hands the real listener the messages of a queue."""
+
+    def __init__(self, queue: asyncio.Queue) -> None:
+        self.queue = queue
+
+    async def subscribe(self, _channel: str) -> None:
+        return None
+
+    async def unsubscribe(self, _channel: str) -> None:
+        return None
+
+    async def listen(self):
+        while True:
+            yield await self.queue.get()
+
+    async def aclose(self) -> None:
+        return None
+
+
+def test_row3_the_real_listener_applies_by_the_sender_org_on_the_wire(relay, monkeypatch):
+    """Review F2 of 74cb94243b: the HERMETIC fence of the sender-org check.
+    The REAL ``_control_listener`` gets a cancel whose wire org is B, for a
+    local run of org A: A's applier is not called, and no ack is written.
+    The same command with A's org on the wire is applied and acked. Red
+    when the listener uses the run's org in place of the sender's."""
+    queue: asyncio.Queue = asyncio.Queue()
+    monkeypatch.setattr(relay, "pubsub", lambda: _WirePubSub(queue), raising=False)
+    calls: list[dict[str, Any]] = []
+    stream_relay.register_control_command(
+        _TID, "cancel", lambda c: calls.append(c) or True, organization_id=_ORG_A)
+    org_field = stream_relay._CONTROL_ORG_FIELD
+
+    async def _go():
+        listener = asyncio.get_running_loop().create_task(
+            stream_relay._control_listener(_TID))
+        await queue.put({"type": "message", "data": json.dumps(
+            {"cmd": "cancel", "ack_id": "ack-b", org_field: _ORG_B})})
+        await queue.put({"type": "message", "data": json.dumps(
+            {"cmd": "cancel", "ack_id": "ack-none"})})
+        for _ in range(20):
+            await asyncio.sleep(0)
+        refused = (list(calls), stream_relay._ack_key("ack-b") in relay.store,
+                   stream_relay._ack_key("ack-none") in relay.store)
+        await queue.put({"type": "message", "data": json.dumps(
+            {"cmd": "cancel", "ack_id": "ack-a", org_field: _ORG_A})})
+        for _ in range(20):
+            await asyncio.sleep(0)
+        listener.cancel()
+        await asyncio.gather(listener, return_exceptions=True)
+        return refused, list(calls), stream_relay._ack_key("ack-a") in relay.store
+
+    try:
+        refused, applied, acked = asyncio.run(_go())
+    finally:
+        stream_relay.unregister_control_handler(_TID)
+    assert refused == ([], False, False), "a command of org B, or of no org, reached org A"
+    assert applied == [{"cmd": "cancel", "ack_id": "ack-a"}], "the org of A did not apply"
+    assert acked is True
