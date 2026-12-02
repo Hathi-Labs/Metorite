@@ -8,6 +8,9 @@
  * (CPU, RAM used, disk busy), the quota chip, the agent count and "Room for N".
  * A row click picks the machine, and the map lights its agents.
  *
+ * LIMIT-1c (task 4704): a row of a machine that ran out of Claude capacity
+ * shows a red badge under its owner (`MachineLimitBadges`).
+ *
  * The panel is the shared `Modal`, as the details dock of the map is: a side
  * panel on a wide screen and the bottom sheet on a phone. It adds no shell seam
  * (D87 to D89).
@@ -38,6 +41,7 @@ import {
 } from "../lib/agentMachines";
 import { machineTone } from "../lib/agentTree";
 import type { MachinesRead } from "../lib/useAgentMachines";
+import { MachineLimitBadges } from "./MachineLimit";
 
 /**
  * One line for one figure: the label, the shared `ProgressBar` (bar only), and
@@ -142,6 +146,8 @@ function MachineRow({
             {ownerName}
           </span>
         </span>
+        {/* LIMIT-1c: outside the dim of an offline row, so the alarm stays clear. */}
+        <MachineLimitBadges limits={machine.limits} nowMs={nowMs} />
         <span className={`flex flex-col gap-2 ${off ? "opacity-60" : ""}`}>
           <MachineBar label="CPU" pct={machine.cpu_pct ?? null} muted={off} />
           <MachineBar label="RAM" pct={ramUsedPct(machine)} muted={off} />

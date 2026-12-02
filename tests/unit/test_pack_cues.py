@@ -51,7 +51,8 @@ WHEN = {
         "Also my areas, task inbox and notifications."),
     "projects-reports": "Load for a status report, saved reports, who gets a report and when, or to export tasks.",
     # SP-8a and WS-39 LP-1a share the authority pack.
-    "projects-authority": "Load for agents' questions to the member (list or answer), a project's authority page or update, an epic contract or a known bug.",  # SF-2: a known bug
+    # SF-2: a known bug. AGA-11: the agents at work and their runs.
+    "projects-authority": "Load for agents at work, their runs and questions, a project's authority page or update, an epic contract or a known bug.",
     # WS-39 SP-5a: the cycles pack.
     "projects-cycles": "Load for cycles (sprints): to list them, plan one, add or remove tasks, start one or close one.",
     "projects-waiting": "Load to ask a member a question about a task, to wait on someone, or to withdraw an ask.",
@@ -87,9 +88,10 @@ WHEN = {
         "Load to share a skill with the organization, end its share, or approve or reject "
         "a skill share."),
     # PAR-5 (task 3108): the member's settings, of the pack-only owner settings-keeper.
+    # Task 4662: the read of my access and of the AI tiers.
     "settings": (
         "Load to read or change your look, time zone, starred apps, number system, profile "
-        "or logo."),
+        "or logo, or to read your access or the AI tiers."),
     # PAR-9 (task 3950): the small pack of the Custom Apps, of the studio owner.
     "studio-apps": (
         "Load to read, change, publish, share or pin a Custom App of the App Workshop, its "

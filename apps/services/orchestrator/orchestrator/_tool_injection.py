@@ -30,6 +30,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import branded, product_name
 
 from orchestrator._copilot_session import _apply_copilot_infinite_sessions
 
@@ -954,9 +955,9 @@ def _with_voice(
     block. A sub-agent never reads a role, because it answers its parent.
     """
     from acb_llm.voice import (  # noqa: PLC0415
-        AGENT, VOICE_HEADING, core_prompt, voice_prompt,
+        AGENT, VOICE_HEADINGS, core_prompt, voice_prompt,
     )
-    if VOICE_HEADING in text:
+    if any(heading in text for heading in VOICE_HEADINGS):
         return text
     block = core_prompt() if sub_agent else voice_prompt(AGENT, role=role)
     return f"{text}\n\n{block}" if text else block
@@ -1516,7 +1517,7 @@ async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any]) ->
                       outcome="view_too_long")
             return False
         answer = await request_confirmation(
-            f"Run {tool_name}? It reaches outside Metorite",
+            f"Run {tool_name}? It reaches outside {product_name()}",
             "This chat read an answer from the email assistant, which reads "
             "outside email. A mail could ask for this call.",
             view,
@@ -2157,7 +2158,8 @@ def _build_gate_open(
     run, a WhatsApp turn, a chat turn with no pack and a run with no chat
     never pass. The run is not ``no_egress`` (H-236), because the tools
     reach PyPI. And the four switches of decision 12 are on for the org of
-    the binding: ``MAF_CODING_SCOPE`` names ``tools:<org>``,
+    the binding: ``sandbox_broker.tools_enabled`` is true (the scope names
+    ``tools:<org>`` and ``user_tool_disabled_orgs`` does not, SBX-6a),
     ``user_tool_find_enabled`` is on, ``SANDBOX_DOOR_ORGS`` names the org,
     and ``sandbox_egress_enabled`` is on. A fault reads as closed.
     """
@@ -2174,7 +2176,7 @@ def _build_gate_open(
         doors = door_orgs()
         return bool(
             org and bool(getattr(settings, "user_tool_find_enabled", False))
-            and sb.maf_coding_scope_allows(sb.TOOLS_TARGET, org)
+            and sb.tools_enabled(org)
             and (org in doors or "*" in doors) and sb.egress_enabled(settings))
     except Exception:
         return False
@@ -3148,7 +3150,7 @@ def _inject_agent_tools(
     # idempotency guard holds whichever one a given agent/sub-agent receives.
     _UI_DIRECTIVE_MARKER = "Rich UI by default"
     # Heads both the full and compact Copilot addendum → guards re-injection.
-    _ADDENDUM_MARKER = "## Metorite Platform Tools"
+    _ADDENDUM_MARKER = branded("## Metorite Platform Tools")
     # The output-discipline block opens with one of these (the full and the
     # compact variant) → the idempotency marker for the native-MAF append
     # below. It is no longer the load_design_system pointer, because an agent
@@ -5013,24 +5015,123 @@ def _read_only_build(build: PackBuild | None) -> PackBuild | None:
 def _turn_persona(
     persona: str, loaded: Sequence[tuple[str, bool]], bullets: Mapping[str, str],
     via: Iterable[str], build_ctx: Mapping[str, Any], *, skills: Sequence[Any],
-    builds: Sequence[PackBuild], read_only: bool,
+    builds: Sequence[PackBuild], read_only: bool, retired: frozenset[str] = frozenset(),
+    offered: Sequence[str] = (),
 ) -> str | None:
     """The persona of a pack turn, or None when the swap fails.
 
     ``tool_packs.persona_for`` for the web chat. G2 (task 3494): a WhatsApp
     turn (*read_only*) swaps out no delegation text, so the persona keeps
     its bytes, and ``tool_packs.batch_rules`` follows it. That one line names
-    the packs and no write tool."""
+    the packs and no write tool.
+
+    RSA-2: each owner of *retired* loses its delegation text too, and the
+    other persona lines that name it (``agents.RETIRED_PERSONA_SWAPS``). A
+    swap that fails gives None, so the run keeps the shape of main.
+    *offered* is ``plan.offered`` of the run: the rules of a retired owner
+    name a load only where the loader offers a pack of that owner."""
     from acb_skills import tool_packs
 
     if read_only:
         rules = tool_packs.batch_rules(b.slug for b in builds)
         return f"{persona.rstrip(chr(10))}\n\n{rules}\n" if rules else persona
     try:
-        return tool_packs.persona_for(persona, loaded, bullets, via, build_ctx, skills=skills)
+        text = tool_packs.persona_for(persona, loaded, bullets, via, build_ctx, skills=skills,
+                                      retired=retired, offered=offered)
     except RuntimeError as exc:
         _log.error("executor.packs_refused", reason="persona_swap", error=str(exc)[:200])
         return None
+    if not retired:
+        return text
+    try:
+        return tool_packs.swap_retired_text(text, retired, _retired_swaps()[0])
+    except Exception as exc:  # a failed swap keeps the shape of main
+        _log.error("executor.packs_refused", reason="retired_persona_swap",
+                   error=str(exc)[:200])
+        return None
+
+
+# ── RSA-2: retire the specialist assistants (one_assistant_context.md §10.7) ─
+# ``_apply_tool_packs`` decides the retired owners ONCE for each run
+# (:func:`_retired_owners`) and changes the agent only on the path that
+# builds a ``PackApply``. Each exit with None keeps every specialist (B9).
+# Fence: ``tests/unit/test_specialists_retired.py``.
+
+#: The tool whose docstring names the owners of a hand-off.
+_DELEGATE_TOOL = "delegate_to_agent"
+
+
+def _retired_owners(org: str, *, read_only: bool) -> frozenset[str]:
+    """The owners that this run retires (``tool_packs.RETIRED_OWNERS``), or
+    none.
+
+    *org* is the bound tenant of the run (``current_tenant()``), never a
+    request field (R5, B7). A read-only WhatsApp turn retires none (B2b),
+    and neither does a covered org (B2a, row K of §10.4): its Projects
+    specialist is the one path that the sandbox pins, so RSA-Q5 keeps it,
+    and the set acts for no owner there. ``_run_covered`` fails closed, so a
+    fault of the broker keeps each specialist. With the flag off it asks
+    nothing more."""
+    from acb_skills import tool_packs
+
+    if read_only or not tool_packs.specialists_retired_on(org):
+        return frozenset()
+    if _run_covered("projects-assistant", org):
+        _log.info("executor.specialists_kept", reason="covered")
+        return frozenset()
+    return tool_packs.RETIRED_OWNERS
+
+
+def _log_retired(record: Any, pool: Sequence[Any]) -> None:
+    """The line ``executor.specialists_retired``, once for each run that
+    retires an owner: the owners, the specialist tools that leave *pool* and
+    the packs that an admin turned off. Names only, no text of the member."""
+    gone = frozenset(getattr(record, "retired", ()) or ())
+    if not gone:
+        return
+    _log.info("executor.specialists_retired", owners=sorted(gone),
+              tools=sorted(_tool_name(t) for t in pool if _delegates_to(t) in gone),
+              off=list(getattr(record, "retired_off", ()) or ()))
+
+
+def _retired_swaps() -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+    """The swaps of the persona and of the ``delegate_to_agent`` docstring
+    that take out the name of a retired owner (``orchestrator.agents``). Only
+    a run that retires an owner imports them."""
+    from orchestrator.agents import RETIRED_DELEGATE_SWAPS, RETIRED_PERSONA_SWAPS
+
+    return RETIRED_PERSONA_SWAPS, RETIRED_DELEGATE_SWAPS
+
+
+def _retired_tool_swaps(pool: Sequence[Any], retired: frozenset[str]) -> dict[int, Any] | None:
+    """The new objects of the tools of *pool* whose description names a
+    retired owner, by the ``id`` of the old object: ``{}`` with no retired
+    owner, and None when a swap fails.
+
+    Today only ``delegate_to_agent`` names an owner in its docstring. The new
+    object is a copy of the tool of THIS run, so the function object, and so
+    the trust by identity of the egress control, stays. The docstring of the
+    module function and every other run keep their text."""
+    if not retired:
+        return {}
+    import copy
+
+    from acb_skills import tool_packs
+
+    swaps = _retired_swaps()[1]
+    out: dict[int, Any] = {}
+    try:
+        for item in pool:
+            text = getattr(item, "description", None)
+            if _tool_name(item) != _DELEGATE_TOOL or not isinstance(text, str):
+                continue
+            fresh = copy.copy(item)
+            fresh.description = tool_packs.swap_retired_text(text, retired, swaps)
+            out[id(item)] = fresh
+    except Exception as exc:  # a failed swap keeps the shape of main
+        _log.error("executor.packs_refused", reason="retired_tool_swap", error=str(exc)[:200])
+        return None
+    return out
 
 
 def _specialist_counts(
@@ -5127,10 +5228,15 @@ async def _apply_tool_packs(
     if not org:
         _log.warning("executor.packs_refused", reason="no_tenant")
         return None
+    # RSA-2 (B7): the owners that this run retires, decided ONCE from the bound
+    # tenant. Nothing changes on the agent until the last exit with None is
+    # behind (B9), so such an exit keeps every specialist.
+    retired = _retired_owners(org, read_only=read_only)
     # PJP-2 fix round 3 (P3-1): a pack of FOLLOWS is off where an admin turned
     # its parent off, as it is on where the pack flag names its parent.
     disabled = tool_packs.with_followers(_load_disabled_skill_families(agent_name))
-    allow = frozenset(allowed) - disabled
+    flag_on = frozenset(allowed)
+    allow = flag_on - disabled
     # TOF-3a F12c: the repair pack is off for an org off the switches of the
     # repair, so neither ``choose`` nor the loader offers it there.
     allow = _without_closed_repair(allow)
@@ -5190,7 +5296,7 @@ async def _apply_tool_packs(
                                 agent_config=agent_config, disabled=disabled)
     choice = tool_packs.choose(
         turn, allowed=allow, base_tools=base, specialists=specialists,
-        skill_packs=skill_map)
+        skill_packs=skill_map, retired=retired)
     loader_counted = False
     if offer_loader and (tool_packs.loadable(allow, choice.slugs)
                          or (seamless and tool_packs.loadable(allow))):
@@ -5208,7 +5314,7 @@ async def _apply_tool_packs(
         loader_counted = True
         choice = tool_packs.choose(
             turn, allowed=allow, base_tools=base, specialists=specialists,
-            skill_packs=skill_map)
+            skill_packs=skill_map, retired=retired)
     _log_skills_refused(choice.skills_refused)
     await tool_packs.drop_sticky(turn, choice.evicted)
     # CSY-4: the reason of an eviction rides on the log line only.
@@ -5256,7 +5362,7 @@ async def _apply_tool_packs(
     named = {name for s in skills for name in s.tools}
     needs = [b.slug for b in builds if named & {_tool_name(t) for t in b.tools}]
     draft = tool_packs.PackRun.of(turn, choice, loaded, skills=skill_slugs, needs=needs,
-                                  read_only=read_only)
+                                  read_only=read_only, retired=retired)
     kept = [t for t in pool if _delegates_to(t) not in draft.replaced]
     current = base + len(added) - (len(pool) - len(kept))
     plan = tool_packs.LoaderPlan()
@@ -5282,7 +5388,7 @@ async def _apply_tool_packs(
             agent_name=agent_name, no_egress=bool(run_ctx.get("no_egress")),
             is_authorized=is_authorized,
             spare={slug: built[slug] for slug in draft.spare() if slug in built},
-            available=available, seamless=seamless)
+            available=available, retired=retired, seamless=seamless)
     # STL-3: the run holds the loader while its index lists a pack. With
     # seamless tools on, that is also a run that holds each allowed pack, so
     # the tool list does not change with the held set. Off, index is offered.
@@ -5291,14 +5397,22 @@ async def _apply_tool_packs(
     via = plan.via_loader
     persona = _turn_persona(
         str(opts.get("instructions") or ""), loaded, bullets, via, build_ctx,
-        skills=skills, builds=builds, read_only=read_only)
-    if persona is None:
+        skills=skills, builds=builds, read_only=read_only, retired=retired,
+        offered=plan.offered)
+    # RSA-2: the copy of ``delegate_to_agent`` with no retired name. A failed
+    # swap takes the same exit as a failed persona swap.
+    tool_swaps = _retired_tool_swaps(pool, retired) if persona is not None else None
+    if persona is None or tool_swaps is None:
         return None
     # Task 1747: the record keeps the sticky packs that left at the start of
     # this turn, and which of them the loader offers. The context of the turn
     # names them (``executor._pack_left_block``, ``tool_packs.left_line``).
-    record = tool_packs.PackRun.of(turn, choice, loaded, via, offered=plan.offered,
-                                   skills=skill_slugs, needs=needs, read_only=read_only)
+    # RSA-2 (B4): it keeps the packs of a retired owner that an admin turned
+    # off too (``tool_packs.retired_off_line``).
+    record = tool_packs.PackRun.of(
+        turn, choice, loaded, via, offered=plan.offered, skills=skill_slugs, needs=needs,
+        read_only=read_only, retired=retired,
+        retired_off=tool_packs.retired_off_slugs(flag_on, disabled, retired))
     replaced = frozenset(record.replaced)
     # OA-8f: the count that the run sends once this apply is done: the base
     # (with the load tool only when the plan offers it, and with
@@ -5324,13 +5438,15 @@ async def _apply_tool_packs(
     # tool goes in, so the request never holds more than the cap.
     _BUILD_ROOM.set(bool(user_tools) and planned_tools <= cap)
     opts["instructions"] = persona
-    pool[:] = [t for t in pool if _delegates_to(t) not in replaced]
+    _log_retired(record, pool)
+    pool[:] = [tool_swaps.get(id(t), t) for t in pool if _delegates_to(t) not in replaced]
     pool.extend(added)
     # Fix round 1: the "Delegatable agents" block of the injection leaves out
     # an owner that the run may not hand off to, and only such an owner.
-    # OA-7i: an owner that the loader replaces is one of them.
+    # OA-7i: an owner that the loader replaces is one of them. RSA-2: so is
+    # each retired owner.
     with contextlib.suppress(Exception):
-        setattr(agent, PACK_REFUSED_ATTR, frozenset(record.refusals) | via)
+        setattr(agent, PACK_REFUSED_ATTR, frozenset(record.refusals) | via | record.retired)
     # OA-7h counts each ``executor.packs_loaded`` line before the first model
     # call as a pack load, so only a turn that built a pack logs it. The facts
     # of the plan ride on their own event (OA-7i fix round 1).
@@ -6502,6 +6618,7 @@ async def _plan_pack_loader(
     agent_name: str, no_egress: bool, is_authorized: Any,
     spare: Mapping[str, int] | None = None,
     available: Callable[[str], bool] | None = None,
+    retired: frozenset[str] = frozenset(),
     seamless: bool = False,
 ) -> Any:
     """THE one plan of the loader in a run (OA-7i): ``tool_packs.plan_loader``
@@ -6520,7 +6637,8 @@ async def _plan_pack_loader(
 
     *available* is the test of :func:`_pack_available` when the caller made
     it already (TS-2a, the search is on). With None the plan makes it here,
-    after the MCP lookahead, as before TS-2a.
+    after the MCP lookahead, as before TS-2a. RSA-2: *retired* names the
+    owners that the run retires, and the plan reaches none of them.
 
     STL-1: *seamless* is ``tool_packs.seamless_on`` of the bound tenant. With
     it, no count of packs binds, and the plan offers each allowed pack.
@@ -6548,7 +6666,7 @@ async def _plan_pack_loader(
         available = await _pack_available(allow, persona=persona, bullets=bullets)
     return tool_packs.plan_loader(
         allow, held, current=current, removable=removable, mcp=mcp, available=available,
-        spare=spare, seamless=seamless)
+        spare=spare, retired=retired, seamless=seamless)
 
 
 # ── Tool packs in the middle of a turn: layer (b) (WS-67 OA-7e, D117) ───────

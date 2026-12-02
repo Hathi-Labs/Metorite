@@ -218,7 +218,8 @@ class Box:
         self.log = tmp / "claude_calls.jsonl"
         self.agents = tmp / "agents.json"
         self.agents.write_text("[]", encoding="utf-8")
-        # The installed helper and the user entry, as box_connect.sh writes them.
+        # The installed helper and the user entry of a box from before BOX-ON-0,
+        # with the old helper name. ``use_new_helper`` gives the new one.
         self.helper = self.home / ".local" / "bin" / "metorite-box-headers"
         self.helper.parent.mkdir(parents=True)
         shutil.copyfile(_HELPER, self.helper)
@@ -228,6 +229,13 @@ class Box:
         self.env_file = self.dir / "box.env"
         self.entry({"type": "http", "url": url,
                     "headersHelper": f"{self.helper} {self.env_file}"})
+
+    def use_new_helper(self, url: str) -> None:
+        """The box that box_connect.sh writes today: the new name only."""
+        new = self.helper.with_name("mcp-box-headers")
+        self.helper.rename(new)
+        self.helper = new
+        self.entry({"type": "http", "url": url, "headersHelper": f"{new} {self.env_file}"})
 
     def entry(self, entry: dict | None) -> None:
         data = {"mcpServers": {"metorite": entry}} if entry else {"mcpServers": {}}
@@ -499,6 +507,21 @@ def test_a_switch_writes_box_env_active_org_and_one_line_each(box: Box, tokens, 
     whoami = [r for r in server.requests if r["method"] == "tools/call"]
     assert whoami[-1]["auth"] == f"Bearer {tokens['b']}"
     assert not [c for c in box.calls() if c[:1] == ["mcp"]]
+
+
+def test_a_switch_takes_the_new_helper_name(box: Box, tokens, server) -> None:
+    """BOX-ON-0 (task 4779): ``box_connect.sh`` writes ``mcp-box-headers``.
+    Each other case of this file holds a box with the old name. Mutation: a
+    switch script that takes one name only."""
+    box.use_new_helper(server.url)
+    assert not box.helper.with_name("metorite-box-headers").exists()
+    box.add("org-b", tokens["b"])
+    run = box.run("to", "org-b")
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert box.env_file.read_text(encoding="utf-8") == f"METORITE_BOX_TOKEN={tokens['b']}\n"
+    whoami = [r for r in server.requests if r["method"] == "tools/call"]
+    assert whoami[-1]["auth"] == f"Bearer {tokens['b']}"
+    _assert_no_token(run.stdout + run.stderr, tokens["a"], tokens["b"])
 
 
 def test_no_note_line_when_the_queue_log_is_absent(box: Box, tokens) -> None:
