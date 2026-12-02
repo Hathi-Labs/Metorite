@@ -36,6 +36,7 @@ from fastapi import Depends, Header, HTTPException, Query
 from gateway.align.trigger import enqueue_check, enqueue_triage
 from gateway.connections.github_app import github_app_org_allowed
 from gateway.db import current_tenant
+from gateway.github_writeback import on_claim as writeback_on_claim
 from gateway.routes.projects.agent_dispatch import MEMBER_KEY, assigning_member
 from gateway.routes.projects.agent_review import (
     attach_review_outcome,
@@ -161,6 +162,7 @@ from gateway.routes.projects.filters import (
     attach_parent_context,
     attach_relation_counts,
     build_task_filters,
+    hide_run_parents,
     holder_sql,
     task_closed_sql,
     unheld_clause,
@@ -1330,6 +1332,8 @@ async def get_task(
 
         await attach_work_stage(db, [result],
                                 organization_id=getattr(user, "organization_id", None))
+        # H-444 gap 4: for a dispatched run, a parent out of reach shows no id.
+        await hide_run_parents(db, vis, [result])
         return result
 
 
@@ -1835,6 +1839,8 @@ async def patch_task(
         # SW-18a — what the review rule did with an agent's done, only when it
         # ran: the review lane and its reviewer, or the note of no lane.
         attach_review_outcome(result, review)
+        # H-444 gap 4: for a dispatched run, a parent out of reach shows no id.
+        await hide_run_parents(db, vis, [result])
         if include_subtasks:
             result["subtasks_completed"] = len(cascade.ids) if cascade else 0
             result["subtask_changes"] = cascade.changes if cascade else []
@@ -3368,6 +3374,11 @@ async def claim_task(
             moved = await apply_status_transition(
                 db, task, str(lane.id), created_by=actor(user),
             )
+        # SF-8b: the In progress write-back, only for a claim that moved the
+        # task. A person's and an agent's claim post the same (decision B).
+        # The hook asks the gate first and enqueues in a savepoint.
+        if moved is not None:
+            await writeback_on_claim(db, current_tenant(), task_id)
 
         notified = await notify(
             db, recipients=added, kind="assigned",

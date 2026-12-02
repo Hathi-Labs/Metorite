@@ -441,7 +441,7 @@ A page is a grid of blocks, with tabs and an optional side panel. At 390 px the 
 Some needs no block covers: a custom chart, a scanner, a bespoke calculator, a 3D scene. **A custom screen** covers them. It is TypeScript or TSX code that a member writes in the IDE (G8), from the Metorite UI kit (L4). The owner chose this on 2026-11-08 (D202.2 and D202.4).
 
 - **The kit.** The code frame gets the same Board, Table, List, Tabs, Form, Detail and chart components that the app uses. They come from the same source files, with the same tokens and with TypeScript types. L4 grows the kit that exists, `@cc/ui` (`lib/artifactUi.tsx`), and adds no second kit.
-- **The standard set.** React, the UI kit, the icons (`lucide-react`) and three.js (L5). A screen imports nothing else. A screen gets no package list. B8 packages serve server code only, after SBX-9.
+- **The standard set.** React, the UI kit and three.js (L5). A screen takes its icons through the kit `Icon`, not from `lucide-react` (L4 pin 6). A screen imports nothing else. A screen gets no package list. B8 packages serve server code only, after SBX-9.
 - **Where it runs.** The viewer's browser runs it in the sandboxed frame of `SandboxedHtml`: `allow-scripts`, `connect-src 'none'` (§19.3, kind `browser`). The frame reaches data only through the `window.cc` bridge (`src/app/build/apps/lib/ccBridge.ts`). Each call goes through the catalog door as the viewer.
 - **Where it compiles.** In the browser, never on the production box (D127.2, D202.4). Today chat artifacts compile on the server (`lib/compileArtifact.ts`, `app/api/artifacts/compile/route.ts`). The Studio path does not use that route for member code. L3 must prove the browser compile first. If it fails, custom screens wait for SBX-9.
 - **Source only.** The server stores the source of a version, never a bundle that a browser sent. Each viewer's browser compiles the approved source, and keeps the output by the hash of the source. So the code that runs is the code that the reviewer read (§19.10 rule 15).
@@ -859,7 +859,7 @@ The owner asked on 2026-11-14 (task 3164). Studio apps, workflows and skills bui
 
 ### 8.2 Ask an admin: the store of an ask (I8b)
 
-A member who may not connect an org connection presses "Ask an admin" on the line of I8a (§8.1 rule 2). I8b-1a builds the store and the two routes, dark. I8b-1b shows each open ask to the admins as a Needs-you item. I8b-2 adds the buttons in the IDE.
+A member who may not connect an org connection presses "Ask an admin" on the line of I8a (§8.1 rule 2). I8b-1a builds the store and the two routes, dark. I8b-1b shows the open asks to the admins as Needs-you items, one item for each provider. I8b-2 adds the buttons in the IDE.
 
 **The store.** `integration_attention` holds one row for each item that needs an admin. The kind `ask` is the ask of one member for one provider. The kind `broken` is for I10a, and no code writes it yet. The table has the tenant `organization_id` and FORCE RLS. `connections/attention.py` is the one module that runs SQL on it, and it never names the credential column.
 
@@ -1206,7 +1206,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D13b-2** | 🔨 BUILT, dark (2026-11-30, task 1421) | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13b-2.md) |
 | **D13c** | 🔨 BUILT, dark (2026-12-01, task 1421) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/D13c.md) |
 | **D13c-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D13c-2.md) |
-| **D13c-3** | 🔨 4771a BUILT, dark (2026-12-01, task 4771). 4771b open | HIGH | AGENT-SAFE, cap OWNER-GATE | [row](ai_studio_rows/D13c-3.md) |
+| **D13c-3** | 🔨 4771a and 4771b BUILT, dark (2026-12-01, task 4771, migration 595) | HIGH | AGENT-SAFE, cap OWNER-GATE | [row](ai_studio_rows/D13c-3.md) |
 | **D13d** | open | STD | AGENT-SAFE, OWNER PREVIEW | [row](ai_studio_rows/D13d.md) |
 | **D14a** | 🔨 BUILT, dark, preview only (2026-11-15, task 2358) | STD | AGENT-SAFE | [row](ai_studio_rows/D14a.md) |
 | **D14b** | open | HIGH | see row | [row](ai_studio_rows/D14b.md) |
@@ -1265,7 +1265,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **AF-8b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-8b.md) |
 | **AF-9** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/AF-9.md) |
 | **AF-10a** | 🔨 BUILT, dark (2026-11-13, task 3158) | HIGH | AGENT-SAFE | [row](ai_studio_rows/AF-10a.md) |
-| **AF-10b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/AF-10b.md) |
+| **AF-10b** | 🔨 AF-10b-1 and AF-10b-2 BUILT, dark (2026-12-01, task 3291) | STD | AGENT-SAFE | [row](ai_studio_rows/AF-10b.md) |
 | **AF-10b-3** | 🔨 BUILT, dark (2026-11-29, task 3292) | HIGH | AGENT-SAFE | [row](ai_studio_rows/AF-10b-3.md) |
 | **AF-11a** | open | STD | see row | [row](ai_studio_rows/AF-11a.md) |
 | **AF-11b** | 🔨 BUILT, dark (2026-11-15, AF-11b-1 and AF-11b-2, tasks 3326 and 3327) | STD | AGENT-SAFE | [row](ai_studio_rows/AF-11b.md) |
@@ -1367,7 +1367,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **G5** | 🔨 BUILT, dark (2026-11-07, task 1190) | STD | AGENT-SAFE | [row](ai_studio_rows/G5.md) |
 | **G6** | open | STD | OWNER-GATE | [row](ai_studio_rows/G6.md) |
 | **G7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G7.md) |
-| **G8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G8.md) |
+| **G8** | 🔨 G8a, G8b-1 and G8c BUILT, dark (2026-12-02, tasks 4857, 4858 and 4859). G8d is open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G8.md) |
 | **G9** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G9.md) |
 | **G10** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G10.md) |
 | **G11** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G11.md) |
@@ -1376,7 +1376,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **G14** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G14.md) |
 | **G15** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G15.md) |
 | **G16** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G16.md) |
-| **G17** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17.md) |
+| **G17** | 🔨 BUILT, dark (2026-12-02, task 2390) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17.md) |
 | **G18** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G18.md) |
 | **G19** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G19.md) |
 | **G20** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G20.md) |
@@ -1417,9 +1417,9 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I8a** | 🔨 BUILT, dark (2026-11-14), task 3168 | STD | AGENT-SAFE | [row](ai_studio_rows/I8a.md) |
 | **I8b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I8b.md) |
 | **I8b-1a** | 🔨 BUILT, dark (2026-11-14), task 3215 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I8b-1a.md) |
-| **I8b-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I8b-1b.md) |
+| **I8b-1b** | 🔨 BUILT, dark (2026-12-01), task 3276 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I8b-1b.md) |
 | **I8b-2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I8b-2.md) |
-| **I8c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I8c.md) |
+| **I8c** | ✅ MERGED, dark (2026-11-14), PR 2313, task 3216 | STD | AGENT-SAFE | [row](ai_studio_rows/I8c.md) |
 | **I8d** | 🔨 BUILT, dark (2026-11-14), task 3217 | STD | AGENT-SAFE | [row](ai_studio_rows/I8d.md) |
 | **I8e** | open | HIGH | see row | [row](ai_studio_rows/I8e.md) |
 | **I8f** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I8f.md) |
@@ -1457,7 +1457,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3.md) |
 | **J3a** | 🔨 BUILT, dark (2026-11-11, task 1201) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3a.md) |
 | **J3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3b.md) |
-| **J3c** | J3c-1 🔨 BUILT, dark (2026-12-01, task 4845). J3c-2 open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3c.md) |
+| **J3c** | J3c-1 🔨 BUILT, dark (2026-12-01, task 4845). J3c-2 🔨 BUILT, dark (2026-12-02, task 4847) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3c.md) |
 | **J4** | 🔨 BUILT, dark (2026-11-11, task 1202) | STD | AGENT-SAFE | [row](ai_studio_rows/J4.md) |
 | **J6** | J6a model, J6b-1 route and J6b-2 screen built (dark) | STD | AGENT-SAFE | [row](ai_studio_rows/J6.md) |
 | **J7** | 🔨 J7a BUILT, dark (2026-12-01, task 4805). The rest is open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J7.md) |
@@ -1500,7 +1500,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **K9** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K9.md) |
 | **K9a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K9a.md) |
 | **K10** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K10.md) |
-| **L1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
+| **L1** | 🔨 L1a BUILT, dark (2026-12-02, task 4785). L1b to L1d open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
 | **L2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L2.md) |
 | **L3** | ✅ DONE: PASS (2026-12-01, task 4783) | LOW | AGENT-SAFE | [row](ai_studio_rows/L3.md) |
 | **L4** | 🔨 L4a BUILT, dark (2026-12-02, task 4784). L4b to L4d open | STD | AGENT-SAFE | [row](ai_studio_rows/L4.md) |
@@ -2061,6 +2061,8 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | Queue | 20 door calls a second for each frame | 16 calls for each runtime | None yet |
 | Warm runtimes | None | 1 for each org, and an idle runtime stops after 10 minutes | 1 container of this target for each org (`agent_sandbox.md` §5.6) |
 | Packages | The standard set only (§5.4) | 20 direct and 150 in all | §19.5 |
+
+**The unit of the source limit (G8a, task 4857).** The binding unit is the text of the files as jsonb, because the database CHECK counts that text. JSON escapes make it larger than the raw source. One file has no limit of its own. It stays inside the limit of the version. The same limit holds for the draft files of a package.
 
 **The error codes (proposed).** L6 fixes the set. Each code has one sentence that says what happened and what to do next.
 

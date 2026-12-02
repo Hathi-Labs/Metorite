@@ -94,6 +94,9 @@ const EVIDENCE: readonly string[] = [
   "find_similar_tasks",
   // WS-SF SF-5b: the stored triage verdicts of the intake queue.
   "triage_verdict",
+  // WS-AGA AGA-11: the agents at work, and the recent runs of one agent.
+  "agents_list",
+  "agent_recent_runs",
   "task_detail",
   "task_dataset",
   "my_work",

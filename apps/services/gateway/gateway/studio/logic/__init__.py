@@ -33,6 +33,13 @@ applies the proposal in :mod:`gateway.studio.logic.apply`, all or none.
 * A module refuses an input with :class:`ModuleRefused`, whose code comes from
   the closed list :data:`MODULE_CODES`. Each is a 422 with that code and one
   fixed sentence. Each other exception of a module is ``logic_failed``.
+* ``run`` returns a list of :class:`ProposedWrite`, or a :class:`ModuleResult`
+  (OPM-1e-1). A result adds a ``reply``: short facts that the door adds to its
+  answer. A reply key must be in ``reply_keys``, and a value is a bool or a
+  str of at most :data:`MAX_REPLY_TEXT` characters. A reply holds ids and
+  names, never a value of a record. ``apply.py`` refuses each other reply with
+  ``logic_bad_output``. A key of :data:`RESERVED_REPLY_KEYS` is the door's own,
+  so a module cannot declare it.
 
 **The registry** holds ``ops_post_stock`` (WS-OPS OPM-1c), and nothing else.
 A test adds its own module with ``monkeypatch.setitem``.
@@ -46,7 +53,7 @@ A member-authored module is B5, on the off-box sandbox. Fence:
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from pydantic import BaseModel
@@ -55,10 +62,13 @@ __all__ = [
     "LOCK_DEADLINE_S",
     "LOCK_ORG",
     "LOGIC_CLASS",
+    "MAX_REPLY_TEXT",
     "MODULES",
     "MODULE_CODES",
+    "RESERVED_REPLY_KEYS",
     "LogicModule",
     "ModuleRefused",
+    "ModuleResult",
     "ProposedWrite",
     "Reader",
 ]
@@ -78,6 +88,22 @@ class ProposedWrite:
     op: str
     id: str | None = None
     data: Mapping[str, Any] | None = None
+
+
+#: The longest str value of a reply (OPM-1e-1).
+MAX_REPLY_TEXT = 64
+#: The keys of the door's own answer of a logic run. A reply never takes one.
+RESERVED_REPLY_KEYS = frozenset({"writes", "preview", "simulated"})
+
+
+@dataclass(frozen=True)
+class ModuleResult:
+    """What a module returns when it has a reply (OPM-1e-1): the proposed
+    *writes*, which may be empty, and the *reply* that the door adds to its
+    answer. See the module text for the rules of a reply."""
+
+    writes: list[ProposedWrite]
+    reply: Mapping[str, str | bool] = field(default_factory=dict)
 
 
 #: The one value of ``LogicModule.lock`` (OPM-1c).
@@ -131,16 +157,22 @@ class LogicModule:
     input_model: type[BaseModel]
     reads: frozenset[str]
     writes: frozenset[tuple[str, str]]
-    run: Callable[[Any, Reader], Awaitable[list[ProposedWrite]]]
+    run: Callable[[Any, Reader], Awaitable[list[ProposedWrite] | ModuleResult]]
     title: str | None = None
     #: ``"org"`` or None (OPM-1c). See the module text.
     lock: str | None = None
     #: The name of the org setting that opens the module, or None (OPM-1c).
     flag: str | None = None
+    #: The keys that a :class:`ModuleResult` of the module may reply (OPM-1e-1).
+    reply_keys: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if self.lock not in (None, LOCK_ORG):
             raise ValueError("lock is 'org' or None")
+        if not isinstance(self.reply_keys, frozenset) \
+                or not all(type(k) is str for k in self.reply_keys) \
+                or self.reply_keys & RESERVED_REPLY_KEYS:
+            raise ValueError("reply_keys is a frozenset of str, with no key of the door")
 
 
 def _registry() -> dict[str, LogicModule]:

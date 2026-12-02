@@ -314,7 +314,9 @@ def test_a_studio_tool_belongs_to_the_studio_builder() -> None:
     assert "studio_approve" in names
     # STU-AF10b-3 (task 3292): the one view tool in studio-views (45 to 46).
     assert "studio_view_manage" in names
-    assert len(names) == 46
+    # PAR-9b (task 4816): the install tool joins studio-approvals (46 to 47).
+    assert "studio_install_package" in names
+    assert len(names) == 47
     for name in names:
         assert run.owner_of_tool(name) == pack.STUDIO, name
     assert run.owner_of_tool("read_email") == pack.EA

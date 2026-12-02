@@ -67,6 +67,7 @@ from acb_common.brand import product_name
 from fastapi import Depends, HTTPException
 from gateway.align.trigger import enqueue_check, enqueue_triage
 from gateway.db import current_tenant
+from gateway.github_writeback import on_triaged as writeback_on_triaged
 from gateway.routes.projects.core import (
     CLIENT_TASK_SOURCES,
     TRIAGE_CATEGORY,
@@ -703,6 +704,10 @@ async def accept_intake(
             task_id=task_id, body="Accepted from intake",
             meta={"intake": "accepted", "status_id": str(destination.id)},
         )
+        # SF-8b: the Triaged write-back. Only a person's accept posts
+        # (§4.3.1 item 2). The words are "planned".
+        if user.agent is None:
+            await writeback_on_triaged(db, current_tenant(), task_id)
         result = _shape(moved["row"], wrapper)
 
     await emit("pm.intake.accepted", {"task_id": task_id})
@@ -806,6 +811,11 @@ async def duplicate_intake(
             db, activity_type="system", created_by=actor(user),
             task_id=task_id, body="Marked duplicate at intake", meta=ruling,
         )
+        # SF-8b (decision C): a person's duplicate ruling posts Triaged with
+        # the duplicate words.
+        if user.agent is None:
+            await writeback_on_triaged(db, current_tenant(), task_id,
+                                       duplicate_of_task_id=original)
         result = _shape(task, wrapper)
         if payload.attach:
             count = await report_count(db, vis, original)

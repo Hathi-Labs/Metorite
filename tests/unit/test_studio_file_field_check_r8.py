@@ -193,7 +193,7 @@ async def _file(org: str, member: str, pid: str, oid: str, rid: str, key: str) -
     async with tenant_session(org) as db:
         return await files_store.put_file(
             db, member, package_id=pid, object_id=oid, record_id=rid, field_key=key,
-            name=f"{key}.pdf", mime="application/pdf", content=PDF)
+            name=f"{key}.pdf", mime="application/pdf", content=PDF, app_version=None)
 
 
 @pytest.fixture

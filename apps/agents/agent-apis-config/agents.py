@@ -21,11 +21,12 @@ from pathlib import Path
 from typing import Any
 
 from acb_common import get_settings
+from acb_common.brand import branded
 
 _INSTRUCTIONS_FILE = Path(__file__).parent / "instructions.md"
-INSTRUCTIONS = _INSTRUCTIONS_FILE.read_text(encoding="utf-8") if _INSTRUCTIONS_FILE.exists() else (
-    "You are the Metorite API Configuration Assistant. "
-    "Help users discover and configure API connections."
+INSTRUCTIONS = branded(_INSTRUCTIONS_FILE.read_text(encoding="utf-8")) if _INSTRUCTIONS_FILE.exists() else (
+    branded("You are the Metorite API Configuration Assistant. "
+    "Help users discover and configure API connections.")
 )
 
 

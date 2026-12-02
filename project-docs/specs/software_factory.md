@@ -1563,8 +1563,9 @@ The rules:
 - The comment holds the stage words, the public release name and a link,
   never the task text or a private field (D237.2).
 
-**Status (2026-11-30).** SF-8a BUILT, dark. SF-8b is not built. The audit of
-2026-11-30 (Opus) split the row into SF-8a and SF-8b (§12). SF-8a is
+**Status (2026-12-02).** SF-8a BUILT, dark. SF-8b BUILT, dark (task 4391,
+§4.3.4). The audit of 2026-11-30 (Opus) split the row into SF-8a and SF-8b
+(§12). SF-8a is
 `gateway/github_writeback.py`, the job kind `github.writeback`, the table
 `pm_github_writeback` and the flag `GITHUB_WRITEBACK_ORGS` (empty, off).
 
@@ -1631,8 +1632,9 @@ The write-back extends these, and adds no second version of any:
 - **The hooks (SF-8b):** `routes/projects/tasks.py` `claim_task` (In
   progress), the accept act of SF-4 (Triaged), and
   `routes/releases.py` `receive_release_record` after its INSERT (Live). The
-  task link is `pm_intake.source='github'` with
-  `source_ref='<repo>#<number>'` (SF-7).
+  task link is the `pm_github_issues` row of the task (`task_id`), joined to
+  `pm_github_repos` on `(organization_id, repo_id)` (SF-7). The hooks do not
+  read `pm_intake.source`. `align/triage.py` reads the same join.
 
 #### 4.3.3 SF-8a: the renderer, the ledger and the sender (dark)
 
@@ -1692,6 +1694,59 @@ enqueues.
 **Owner gate.** Turning on `GITHUB_WRITEBACK_ORGS` for a live org is a send
 to a third party (CLAUDE.md §3a rule 3). The owner sees the captures first
 (D218).
+
+**Status (2026-12-02).** BUILT, dark (task 4391). The build is AGENT-SAFE.
+The flag flip is OWNER-GATE, because it is a send to a third party.
+
+**What was built.**
+- `gateway/github_writeback.py` holds the hooks: `on_claim`, `on_triaged`
+  and `on_release`. Each hook asks `writeback_allowed(org)` first. With the
+  flag off, a hook runs no SQL and writes no job.
+- `task_issues` is the one map from a task to its issue: `pm_github_issues`
+  joined to `pm_github_repos`. A repo is on when `issues_enabled` and
+  `coalesce(writeback_enabled, false)` are both true.
+- Each map and each enqueue runs in a savepoint (`db.begin_nested()`). A
+  failure logs its class only, and the change of the caller still commits.
+- The org is the bound tenant of the session. No hook reads an org from the
+  request. The payload holds ids, the step and fixed facts, never task text.
+- `claim_task` calls `on_claim` only when the claim moved the task to In
+  progress. A second claim does not move it, so it enqueues nothing.
+- `accept_intake` calls `on_triaged` for a person only (`user.agent is
+  None`). The words are "planned".
+- `receive_release_record` calls `on_release` in its tenant session after
+  the INSERT. A new record takes all of its refs. A merge takes the refs that
+  it added, or every ref when `live_at` was null before. Only the org of
+  `release_record_org` gets Live (§4.3.1 item 5).
+- The handler reads `pm_github_repos` again at send time (`_repo_on`). A repo
+  that is gone, off or opted out gets no write. The handler uses the
+  `full_name` of the row (§4.3.1 item 9).
+
+**Decisions of the build.** The owner has not ruled on these. Each one is
+PROPOSED.
+- **A.** The handler reads the repo row at send time, and fails closed. The
+  payload opt-in no longer decides alone.
+- **B.** An agent claim posts In progress too, through the same path.
+- **C.** A person's duplicate ruling (`duplicate_intake`) posts Triaged with
+  the duplicate words. The words name the issue of the original only when it
+  is in the same repo.
+- **D.** One release record queues 100 Live jobs at most. A cut writes the
+  log line `github_writeback.live_capped` with the counts only.
+
+**Not as the audit said.** The accept posts "planned" and does not read the
+verdict row. The words of a related and a new verdict are the same. A person
+who accepts the item puts it on the board, so the duplicate words do not
+apply. The duplicate ruling posts those words (decision C).
+
+**Verify with.**
+
+```
+eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -p no:cacheprovider tests/unit/test_github_writeback_hooks.py \
+  tests/unit/test_github_writeback_hooks_r8.py tests/unit/test_github_writeback.py \
+  tests/unit/test_github_writeback_r8.py tests/unit/test_release_events_r8.py \
+  tests/unit/test_job_effects_fence.py tests/unit/test_tenancy_boundary.py
+uv run ruff check apps/services/gateway
+```
 
 ## 5. Rung F3: the whole factory line on the map
 
@@ -2367,7 +2422,7 @@ the gaps as "not found", not "does not exist".
 | SF-7a | F2 | A project links to its GitHub repository (§4.2.1) | HIGH | 4380 |
 | SF-7b | F2 | The verdict of a GitHub item: the admin of the repo pays, and a sub-cap of 100 inside the 300 (§3.3c, BUILT, dark) | HIGH | 4585 |
 | SF-8a | F2 | Write-back: the renderer, the ledger and the sender, dark (§4.3.3) | HIGH, AGENT-SAFE | 4315 |
-| SF-8b | F2 | Write-back: the three hooks, dark (§4.3.4). The flag flip is OWNER-GATE | HIGH, AGENT-SAFE | 4391 |
+| SF-8b | F2 | Write-back: the three hooks, dark (§4.3.4). BUILT, dark (2026-12-02). The flag flip is OWNER-GATE | HIGH, AGENT-SAFE | 4391 |
 | SF-8c | F2 | Write-back: a customer org's own release signal, so its issues get Live (§4.3.1 item 5, follow-up) | HIGH | 4392 |
 | SF-9 | F3 | Stage entry times, derived at read time (BUILT) | AGENT-SAFE · STANDARD | 4317 |
 | SF-10 | F3 | The review-round record: the write half | HIGH | 4318 |
@@ -2415,6 +2470,7 @@ Each slice names its fence when it builds (R7). The fences that bind now:
 | The similar list of the email capture reads the member's own lens, has no flag, makes no embed call and keeps its rows, order, reasons, scores and caps. `similar.py` is its one owner | `tests/unit/test_capture_email_similar_parity.py`, `test_the_similar_list_has_one_owner_and_the_model_keys` in `tests/unit/test_my_tasks.py` | Binds now |
 | Tenancy of every new table | `tests/unit/test_tenancy_boundary.py` | Binds at SF-1, SF-8a, SF-15 to SF-19, SF-21 |
 | The write-back sends only fixed words, through `installation_call` only, and one comment per step | `tests/unit/test_github_writeback.py`, `tests/unit/test_github_writeback_r8.py` | Binds at SF-8a |
+| Each hook enqueues one job in the tenant transaction, for an opted-in repo of an allowed org only. The gate comes first, and a second claim enqueues nothing | `tests/unit/test_github_writeback_hooks.py`, `tests/unit/test_github_writeback_hooks_r8.py` | Binds at SF-8b |
 | The capacity advisor is pure: no I/O, no clock, no model, no gateway import, no name of the machine table. Its box states equal the `acb_auth` sets | `tests/unit/test_capacity_advice.py` | Binds now |
 | A D-number is unique | `tests/unit/test_decision_ids.py` | Binds now |
 | A report link points from the intake item to the known bug. Search, the relations read and the attach give one count, of the reports that the reader can open (SF-4b) | `tests/unit/test_projects_intake_attach.py`, `tests/unit/test_projects_intake_attach_r8.py` | Binds now |

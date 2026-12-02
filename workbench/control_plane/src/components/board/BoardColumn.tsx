@@ -68,6 +68,13 @@ export interface BoardColumnProps extends FrameProps {
   hidden?: boolean;
   /** An absolute layer over the whole lane, for a refused drop. */
   overlay?: React.ReactNode;
+  /**
+   * The lane is folded to a narrow strip (CRM-X8b). The strip draws the
+   * header actions, which hold the way to open it, and the chip with its name
+   * and its count, turned. It draws no card, no total and no add. The drag
+   * handlers stay on the frame, so a folded lane still takes a drop.
+   */
+  folded?: boolean;
   /** The body element. A board that draws `<li>` cards asks for `ul`. */
   as?: "div" | "ul";
   /**
@@ -93,6 +100,7 @@ export function BoardColumn({
   overlay,
   as = "div",
   guideAnchor = false,
+  folded = false,
   children,
   ...frame
 }: BoardColumnProps) {
@@ -112,18 +120,40 @@ export function BoardColumn({
         <Icon name="Plus" size={14} />
       </button>
     ) : null;
+  // A swimlane cell has no header, so it has nothing to name when folded.
+  const strip = folded && header !== null;
   const frameProps = {
     role: "group",
-    "aria-label": header?.title,
+    "aria-label": strip ? `${header.title}, folded` : header?.title,
     ...frame,
     className: [
-      "tech-transition relative flex w-72 shrink-0 flex-col rounded-lg border border-border bg-muted/30 p-2",
+      "tech-transition relative flex shrink-0 flex-col rounded-lg border border-border bg-muted/30",
+      strip ? "w-12 items-center gap-2 px-1 py-2" : "w-72 p-2",
       dropTarget ? "ring-2 ring-primary/40" : "",
     ].join(" "),
   };
   // A group, not a `<section>` landmark: twelve CRM lanes made twelve
   // landmarks, and a landmark list of lanes helps nobody find the page.
-  const lane = (
+  const lane = strip ? (
+    <>
+      {overlay}
+      {headerActions}
+      <div
+        className="flex min-h-0 flex-1 flex-col items-center gap-2"
+        data-lane-folded=""
+      >
+        {/* The words turn, so a long name fits a narrow lane. */}
+        <div className="flex min-h-0" style={{ writingMode: "vertical-rl" }}>
+          <StageChip {...header} className="max-h-full" />
+        </div>
+        {hidden ? (
+          <span className="text-[10px] text-muted-foreground" style={{ writingMode: "vertical-rl" }}>
+            Hidden
+          </span>
+        ) : null}
+      </div>
+    </>
+  ) : (
     <>
       {overlay}
       {header ? (

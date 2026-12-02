@@ -42,10 +42,13 @@ The rules of the rebuilt request:
   A thought signature travels inside the tool call id, as litellm writes it.
 * A schema is built again by :func:`_schema`, from a CLOSED list of
   keywords. Each value is a schema, a map of names to schemas, a scalar or a
-  list of scalars. Every other keyword goes. ``$ref`` must hold ``#...``, a
-  pointer inside the schema. Any other ``$ref`` is refused, because no test
-  shows what Vertex does with it.
+  list of scalars. Every other keyword goes. ``$ref`` must hold ``#``, a
+  plain anchor after ``#``, or a JSON pointer of plain segments after ``#``
+  (:data:`_LOCAL_REF`). Any other ``$ref`` is refused, because no test shows
+  what Vertex does with it.
 * ``response_format`` keeps the keys litellm reads for Vertex, and no more.
+* ``stop`` is text or a list of text. ``tool_choice`` is a mode word or one
+  named function, built again (AROH-4b, task 4376).
 
 A field that is not on the list is dropped. A part, role or tool that is not
 on the list refuses the request with 400.
@@ -61,6 +64,14 @@ raises or hangs on a second loop. So the Router refreshes the token with the
 SYNC call first, which holds a thread lock. litellm then finds a fresh token
 and does not take its async lock.
 
+**The token step has a deadline** (AROH-4b, task 4376). One gate lets one
+thread into the refresh. The caller waits :data:`TOKEN_DEADLINE_S` at most,
+and then the chain goes to its next step. A thread that cannot pass the gate
+in :data:`TOKEN_DEADLINE_S` gives up by itself. Its wait starts when the
+thread starts, so a thread can outlive its caller by one more deadline. The
+pool has 4 threads, so a slow or failing token source holds at most 4
+threads, never one thread for each call.
+
 **The process too.** litellm reads a key file and a base URL from the process
 environment. Vertex is not served while one is set (``_FORBIDDEN_ENV``).
 """
@@ -70,18 +81,23 @@ import asyncio
 import logging
 import os
 import re
+import threading
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 __all__ = [
     "DEFAULT_LOCATION",
     "LOCATION_ENV",
     "PROJECT_ENV",
+    "TOKEN_DEADLINE_S",
     "VertexRefused",
     "VertexUnserved",
     "fresh_token",
     "is_vertex",
     "machine_identity_vendors",
+    "no_credential_detail",
+    "public_refusal",
     "signed_call",
 ]
 
@@ -90,6 +106,20 @@ _log = logging.getLogger(__name__)
 PROJECT_ENV = "CUSTOMER_CONSOLE_VERTEX_PROJECT"
 LOCATION_ENV = "CUSTOMER_CONSOLE_VERTEX_LOCATION"
 DEFAULT_LOCATION = "global"
+
+#: The longest time that one call waits for the machine's token, in seconds.
+#: The wait at the gate and the refresh both count. A metadata server answers
+#: in milliseconds, so this only ends a token source that hangs.
+TOKEN_DEADLINE_S = 10.0
+
+#: One refresh at a time. litellm holds its own ``RLock`` for the refresh, but
+#: a thread waits on it with no limit. This gate has a limit.
+_TOKEN_GATE = threading.Lock()
+
+#: The threads of the token step. NOT the loop's default executor:
+#: ``asyncio.run`` joins that one when it ends, so a hung refresh would hold
+#: the caller past the deadline. A queued refresh is cancelled with its call.
+_TOKEN_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="vertex-token")
 
 #: The one provider prefix that signs with the machine's identity.
 _VENDOR = "vertex_ai"
@@ -153,6 +183,15 @@ _SCHEMA_NUMBERS = frozenset({
 _SCHEMA_TEXT_LISTS = frozenset({"required", "propertyOrdering"})
 #: A plain anchor name. It cannot hold a ``:`` or a ``/``, so it names no location.
 _ANCHOR = re.compile(r"[A-Za-z_][A-Za-z0-9._-]*")
+#: A ``$ref`` inside the schema: ``#``, ``#<anchor>`` or ``#/<segment>/...``.
+#: A segment is plain text with the JSON pointer escapes ``~0`` and ``~1``. No
+#: ``:``, ``%``, ``#``, space or second ``/`` run, so the value names no other
+#: document and no location.
+_LOCAL_REF = re.compile(
+    rf"#(?:{_ANCHOR.pattern}|(?:/(?:[A-Za-z0-9._$-]|~[01])+)*)"
+)
+#: The ``tool_choice`` words that litellm 1.103.0 maps for Vertex.
+_TOOL_CHOICE_MODES = frozenset({"auto", "none", "required"})
 #: A deeper schema is refused, so the rebuild never meets the recursion limit.
 _SCHEMA_DEPTH = 64
 #: The mark of a value that the rebuild drops.
@@ -181,6 +220,44 @@ class VertexRefused(Exception):
 
     status_code = 400
     skip_vendor = True
+
+    def __init__(self, rule: str) -> None:
+        super().__init__(f"Vertex does not take this request: {rule}")
+        #: OUR words, from a literal in this module. Never request text.
+        self.rule = rule
+
+
+def public_refusal(error: BaseException | None) -> str | None:
+    """The sentence a caller may read for *error*, or None.
+
+    Only a :class:`VertexRefused` has one. Its text is built from a rule of
+    this module and quotes nothing from the request, so the door can show it
+    where every other refusal says "upstream provider error" (AROH-4b).
+    """
+    if isinstance(error, VertexRefused):
+        return str(error)
+    return None
+
+
+def no_credential_detail(provider: str) -> str:
+    """The 503 sentence for a chain whose first step has no credential.
+
+    The sentence is unchanged for every vendor but one. While the setting is
+    on, a Vertex step has no credential only when the organization holds a
+    ``vertex_ai`` row of its own (``router.provider_credential``). So the
+    sentence says that, and not "configure a key", which cannot help.
+
+    ⚠️ The sentence keeps its first words. The gateway reads
+    ``no provider credential`` as a setup fault (``chat_transcribe.py``).
+    """
+    detail = f"no provider credential configured for {provider!r}"
+    if provider in machine_identity_vendors():
+        return (
+            f"{detail}: this organization holds its own {provider!r} key. "
+            "Vertex signs only with the platform's Google identity, so the "
+            "step is skipped. Revoke that key to use this tier."
+        )
+    return detail
 
 
 def _project() -> str:
@@ -229,7 +306,7 @@ def is_vertex(model: str) -> bool:
 
 def _refuse(rule: str) -> VertexRefused:
     _log.warning("router.vertex_refused", extra={"vx_rule": rule})
-    return VertexRefused(f"Vertex does not take this request: {rule}")
+    return VertexRefused(rule)
 
 
 def _text(value: Any, rule: str) -> str:
@@ -343,7 +420,7 @@ def _subschemas(values: Any, depth: int) -> Any:
 def _keyword(key: Any, value: Any, depth: int) -> Any:
     """The rebuilt value of one schema keyword, or :data:`_DROP`."""
     if key == "$ref":
-        if not (isinstance(value, str) and value.startswith("#")):
+        if not (isinstance(value, str) and _LOCAL_REF.fullmatch(value)):
             raise _refuse("a schema may not point outside itself")
         return value
     if key in _SCHEMA_MAPS:
@@ -411,6 +488,26 @@ def _response_format(value: Any) -> dict[str, Any]:
                 raise _refuse("a response schema must be an object")
             out["json_schema"]["schema"] = _schema(wrapper["schema"])
     return out
+
+
+def _stop(value: Any) -> Any:
+    """``stop``: text or a list of text, as a NEW value."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (list, tuple)) and all(isinstance(v, str) for v in value):
+        return list(value)
+    raise _refuse("stop must be text or a list of text")
+
+
+def _tool_choice(value: Any) -> Any:
+    """``tool_choice``: a mode word, or one function by name, built again."""
+    if isinstance(value, str) and value in _TOOL_CHOICE_MODES:
+        return value
+    if isinstance(value, Mapping) and value.get("type", "function") == "function":
+        function = value.get("function")
+        if isinstance(function, Mapping) and isinstance(function.get("name"), str):
+            return {"type": "function", "function": {"name": function["name"]}}
+    raise _refuse("tool_choice must be auto, none, required or one function")
 
 
 def _content(content: Any) -> Any:
@@ -496,6 +593,10 @@ def signed_call(kwargs: dict[str, Any], invocation: str = _SERVED_VERB) -> dict[
     out = {k: kwargs[k] for k in _ARGUMENTS if k in kwargs}
     if out.get("response_format") is not None:
         out["response_format"] = _response_format(out["response_format"])
+    if out.get("stop") is not None:
+        out["stop"] = _stop(out["stop"])
+    if out.get("tool_choice") is not None:
+        out["tool_choice"] = _tool_choice(out["tool_choice"])
     out["messages"] = [_message(m) for m in messages]
     if kwargs.get("tools"):
         out["tools"] = [_tool(t) for t in kwargs["tools"]]
@@ -526,17 +627,34 @@ async def fresh_token(kwargs: Mapping[str, Any]) -> None:
     ⚠️ **A failure is retryable.** :class:`VertexUnserved` has no status, so
     ``walk_chain`` tries the next step. The log names the type of the error,
     and never its text.
+
+    ⚠️ **The deadline (AROH-4b).** The call waits :data:`TOKEN_DEADLINE_S` at
+    most. A thread cannot be stopped, so the thread also gives up at the
+    gate by itself, one deadline after it starts. A thread that gets the gate
+    after its caller gave up still refreshes, and that only warms litellm's
+    cache. The threads come from :data:`_TOKEN_POOL` (4 threads), so
+    ``asyncio.run`` does not wait for them, and no more than 4 are held.
     """
     if not is_vertex(str(kwargs.get("model") or "")):
         return
-    from litellm.main import vertex_chat_completion
-
+    loop = asyncio.get_running_loop()
     try:
-        await asyncio.to_thread(
-            vertex_chat_completion.get_access_token,
-            credentials=None,
-            project_id=kwargs.get("vertex_project"),
+        await asyncio.wait_for(
+            loop.run_in_executor(_TOKEN_POOL, _refresh_token, kwargs.get("vertex_project")),
+            TOKEN_DEADLINE_S,
         )
     except Exception as exc:
         _log.warning("router.vertex_token_failed", extra={"vx_error": type(exc).__name__})
         raise VertexUnserved("Vertex got no token for the machine identity") from exc
+
+
+def _refresh_token(project: Any) -> None:
+    """The sync refresh, behind the gate. Runs on a worker thread."""
+    from litellm.main import vertex_chat_completion
+
+    if not _TOKEN_GATE.acquire(timeout=TOKEN_DEADLINE_S):
+        raise TimeoutError("another refresh holds the token gate")
+    try:
+        vertex_chat_completion.get_access_token(credentials=None, project_id=project)
+    finally:
+        _TOKEN_GATE.release()

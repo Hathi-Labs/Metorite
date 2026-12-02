@@ -8,9 +8,12 @@ ONE ``objects_store.apply_writes`` call, so the batch is all or none.
 and comes BEFORE any write statement. Only :func:`apply_proposed_writes` reads
 the object rows, and only after the shape checks.
 
-* A proposal that is not a list, or an item that is not a
-  :class:`~gateway.studio.logic.ProposedWrite` of the right shape:
-  ``logic_bad_output``.
+* A proposal that is not a list or a :class:`~gateway.studio.logic.ModuleResult`,
+  or an item that is not a :class:`~gateway.studio.logic.ProposedWrite` of the
+  right shape: ``logic_bad_output``.
+* A reply of a result (OPM-1e-1) with a key outside ``reply_keys`` of the
+  module, or a value that is not a bool or a str of at most ``MAX_REPLY_TEXT``
+  characters: ``logic_bad_output``. :func:`unwrap` checks it.
 * A proposal past ``MAX_WRITES_PER_BATCH`` (the cap of the store): ``too_many_writes``.
 * An ``(object, op)`` outside the ``writes`` of the module:
   ``logic_undeclared_write``. A read outside ``reads`` is ``logic_undeclared_read``.
@@ -54,13 +57,20 @@ from pydantic import BaseModel, ValidationError
 
 from gateway.studio import logic as _logic
 from gateway.studio import objects_store
-from gateway.studio.logic import LogicModule, ModuleRefused, ProposedWrite, Reader
+from gateway.studio.logic import (
+    LogicModule,
+    ModuleRefused,
+    ModuleResult,
+    ProposedWrite,
+    Reader,
+)
 
 __all__ = [
     "AppliedWrite",
     "LogicRefused",
     "apply_proposed_writes",
     "run_module",
+    "unwrap",
 ]
 
 _log = get_logger("gateway.studio.logic")
@@ -285,9 +295,37 @@ async def run_module(db: Any, *, module: LogicModule, body: Mapping[str, Any],
         raise LogicRefused(LOGIC_FAILED) from None
 
 
+def _reply_value(value: Any) -> bool:
+    """True for a value that a reply may hold: a bool, or a short str."""
+    return type(value) is bool or (type(value) is str and len(value) <= _logic.MAX_REPLY_TEXT)
+
+
+def unwrap(module: LogicModule, result: Any) -> tuple[Any, dict[str, str | bool]]:
+    """Split what *module* returned into its proposed writes and its reply
+    (OPM-1e-1). A list has no reply. A :class:`~gateway.studio.logic.ModuleResult`
+    gives its writes, unchecked, and its reply, checked: each key must be in
+    ``module.reply_keys``, and each value a bool or a str of at most
+    ``MAX_REPLY_TEXT`` characters. Each other reply raises ``logic_bad_output``.
+    :func:`apply_proposed_writes` checks the writes."""
+    if type(result) is not ModuleResult:
+        return result, {}
+    reply = result.reply
+    if not isinstance(reply, Mapping):
+        raise LogicRefused(BAD_OUTPUT)
+    checked: dict[str, str | bool] = {}
+    for key, value in reply.items():
+        if type(key) is not str or key not in module.reply_keys or not _reply_value(value):
+            raise LogicRefused(BAD_OUTPUT)
+        checked[key] = value
+    return result.writes, checked
+
+
 def _shape(module: LogicModule, proposed: Any) -> list[ProposedWrite]:
     """The proposal as a list of checked writes, with no statement. Raises
-    :class:`LogicRefused` for each fault of the shape."""
+    :class:`LogicRefused` for each fault of the shape. A
+    :class:`~gateway.studio.logic.ModuleResult` gives its writes, after
+    :func:`unwrap` checks its reply."""
+    proposed, _ = unwrap(module, proposed)
     if not isinstance(proposed, list):
         raise LogicRefused(BAD_OUTPUT)
     if len(proposed) > MAX_WRITES_PER_BATCH:

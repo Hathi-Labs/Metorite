@@ -4,16 +4,19 @@ AROH-3 (Metorite task 4240, epic 4236). One setting, ``BRAND``, picks the
 brand. The values are ``metorite`` (the default) and ``aroh``. An empty or
 unknown value reads as ``metorite``, so a typo never rebrands Metorite.
 
-This table is the MASTER. Two copies exist, because Next.js here imports
-nothing outside its app folder:
+This table is the MASTER. Three copies exist. Next.js here imports nothing
+outside its app folder, and the Tally bridge ships alone:
 
 - ``workbench/control_plane/src/lib/brand.ts``
 - ``workbench/operator_console/src/lib/brand.ts``
+- ``apps/connectors/tally_bridge/tally_bridge/brand.py`` (the product names
+  only)
 
-Each copy holds the table between the markers ``BRANDS-TABLE-START`` and
-``BRANDS-TABLE-END`` as plain JSON. Fence: ``tests/unit/test_brand_layer.py``
-fails when a copy differs from this table, and when the default is not
-Metorite.
+Each ``brand.ts`` copy holds the table between the markers
+``BRANDS-TABLE-START`` and ``BRANDS-TABLE-END`` as plain JSON. Fence:
+``tests/unit/test_brand_layer.py`` fails when a ``brand.ts`` copy differs from
+this table, and when the default is not Metorite.
+``tests/unit/test_brand_backend.py`` fails when the bridge copy differs.
 
 ⚠️ Brand layer only. Do not rename a code identifier, a package, an env name
 or a table because of a brand (decision of 2026-11-28, epic 4236).
@@ -48,6 +51,10 @@ class Brand:
     #: The host where members sign in, or "" while the brand has no domain.
     #: A screen names the host only when it is set.
     app_host: str
+    #: The host of the MCP server, or "" while the brand has no server. An
+    #: agent connects to ``https://<mcp_host>/mcp``. Read it through
+    #: :func:`mcp_url`.
+    mcp_host: str
 
 
 #: The master table. Keep the copies in the two ``brand.ts`` files equal.
@@ -60,6 +67,7 @@ BRANDS: dict[BrandKey, Brand] = {
         console_name="Metorite Operator Console",
         mail_from_name="Metorite",
         app_host="app.metorite.com",
+        mcp_host="mcp.metorite.com",
     ),
     "aroh": Brand(
         key="aroh",
@@ -68,7 +76,8 @@ BRANDS: dict[BrandKey, Brand] = {
         description="Aroh, the AI company operating system.",
         console_name="Aroh Operator Console",
         mail_from_name="Aroh",
-        app_host="",
+        app_host="app.aroh.si",
+        mcp_host="mcp.aroh.si",
     ),
 }
 
@@ -96,6 +105,20 @@ def current_brand() -> Brand:
 def product_name() -> str:
     """The product name of this process: "Metorite" by default."""
     return current_brand().product_name
+
+
+def mcp_url(b: Brand | None = None) -> str:
+    """The MCP address of brand *b* (default: this process), or "" with no host.
+
+    AROH-3e (task 4808). Metorite gives ``https://mcp.metorite.com/mcp``.
+    """
+    host = (b or current_brand()).mcp_host
+    return f"https://{host}/mcp" if host else ""
+
+
+def mcp_server_name(b: Brand | None = None) -> str:
+    """The server name in the MCP config of a client: the brand key."""
+    return (b or current_brand()).key
 
 
 #: The word that :func:`branded` replaces. A ``[Metorite`` platform tag is a

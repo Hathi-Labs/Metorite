@@ -80,7 +80,10 @@ import {
   waitsForRules,
   type AccessItem,
 } from "../lib/whoCanUse";
-import { ApiConnectReturn } from "./ApiConnect";
+import type { ResultCard } from "../lib/apiConnect";
+import { connectResultCard, mcpCardProvider, resultCardEnabled } from "../lib/connectResult";
+import { mcpCatalog } from "@/lib/connectors";
+import { ApiConnectReturn, ConnectResultCardView } from "./ApiConnect";
 import { McpOwnAppFields } from "./McpOwnApp";
 import ApiKeysView from "./ApiKeysView";
 import CalendarConnectionsGroup from "./CalendarConnectionsGroup";
@@ -134,6 +137,7 @@ export default function ConnectionsView({
   const { access } = useAccess();
   const searchParams = useSearchParams();
   const returned = useRef(false);
+  const [returnCard, setReturnCard] = useState<ResultCard | null>(null);
 
   // The browser comes back from the consent with one of two params. Show
   // the outcome once, then clear the address so a reload shows nothing.
@@ -151,6 +155,12 @@ export default function ConnectionsView({
       variant: outcome.ok ? "success" : "error",
       title: outcome.title,
     });
+    // IN-9b: a sign-in that worked also shows the one result card, dark.
+    const server = searchParams.get("mcp_connected");
+    if (outcome.ok && server && resultCardEnabled()) {
+      const entry = mcpCatalog().find((e) => e.id === server);
+      setReturnCard(connectResultCard(mcpCardProvider(server), { label: entry?.label }));
+    }
     invalidateConnections();
     router.replace(viewHref("connections", {}, catalog), { scroll: false });
   }, [searchParams, router, toast, loadedRows, catalog]);
@@ -431,6 +441,14 @@ export default function ConnectionsView({
       <GitHubAppReturn onConnected={invalidateConnections} />
       {/* API-5: Zoho sends the browser back here after the Books consent. */}
       <ApiConnectReturn onConnected={invalidateConnections} />
+      {/* IN-9b: the card of an MCP sign-in. It is never a modal. */}
+      {returnCard ? (
+        <ConnectResultCardView
+          card={returnCard}
+          onNext={(href) => router.push(href)}
+          onDismiss={() => setReturnCard(null)}
+        />
+      ) : null}
       {/* CE-10c (D96.1): the calendar connections, read-only, with a link to Calendar settings. */}
       <CalendarConnectionsGroup />
       {res.error && res.data === undefined ? (

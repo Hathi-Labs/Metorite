@@ -41,6 +41,7 @@ from dataclasses import dataclass as _dataclass
 from typing import TYPE_CHECKING, Any
 from typing import NamedTuple as _NamedTuple
 
+from acb_common.brand import branded, product_name
 from acb_common.no_person import no_person_present as _no_person_present
 
 from acb_skills.memory_tools import run_member_address
@@ -383,7 +384,7 @@ def declined_text(questions: Any = None, *, what: str = "question") -> str:
     for qid in _crm_questions_with_default(qs):
         lines.append(
             f'Send the default for the member: crm_answer_question(question_id="{qid}", '
-            f'choice="{CRM_DEFAULT_KEY}"). Then Metorite does not ask it again for 24 hours.'
+            f'choice="{CRM_DEFAULT_KEY}"). Then {product_name()} does not ask it again for 24 hours.'
         )
     if found:
         lines.append("Tell the member in one line what you assumed.")
@@ -1689,8 +1690,8 @@ CARD_OUTCOMES: dict[str, CardOutcome] = {
     CARD_NOT_SHOWN: CardOutcome(
         "Not shown",
         "a card cannot show here, so nothing was done.",
-        "Tell the member that this needs their approval on a card. Ask them "
-        "to ask for it again in the Metorite web app, where a card can show."),
+        branded("Tell the member that this needs their approval on a card. Ask them "
+        "to ask for it again in the Metorite web app, where a card can show.")),
     CARD_OTHER_MEMBER: CardOutcome(
         "Answered by another member",
         "someone other than the member who asked answered the card, so "

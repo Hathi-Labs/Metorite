@@ -332,8 +332,8 @@ async def test_notes_hold_no_ask_again(seamless) -> None:
     or put "new message" back in ``WROTE_HANDOFF_REFUSED`` -> red."""
     names = [name for name in dir(tp) if _NOTE_NAME.fullmatch(name)
              and isinstance(getattr(tp, name), str)]
-    assert {"LOAD_NO_PATH", "LOAD_PAST_CAP", "PACKS_LEFT_OFF", "WROTE_HANDOFF_REFUSED",
-            "HANDED_WRITE_REFUSED"} <= set(names)
+    assert {"LOAD_NO_PATH", "LOAD_PAST_CAP", "LOAD_PAST_BUDGET", "PACKS_LEFT_OFF",
+            "WROTE_HANDOFF_REFUSED", "HANDED_WRITE_REFUSED"} <= set(names)
     for name in names:
         assert not _asks_again(getattr(tp, name)), name
     legacy = {name for name in dir(tp) if name.startswith("LEGACY_")}

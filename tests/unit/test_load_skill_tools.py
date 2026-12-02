@@ -80,6 +80,15 @@ WORDS = "Tell Anil that we pay on Friday"
 _READ_ONLY = {"read_only": True, "destructive": False, "idempotent": True, "open_world": False}
 
 
+@pytest.fixture(autouse=True)
+def _fresh_pack_costs():
+    """Drop the pack costs that a test measured (STL-2b, task 4906). The fake
+    packs of :func:`_x_packs` reuse slugs with other tools from test to test,
+    so a kept row would give the next test a wrong cost."""
+    yield
+    tp.PACK_TOKENS.clear()
+
+
 @pytest.fixture
 def store(monkeypatch) -> Any:
     """A fresh in-memory tenant Redis for the marks and the sticky packs."""

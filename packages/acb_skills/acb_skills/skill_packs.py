@@ -74,22 +74,32 @@ keys. The strip, the refusal of a prompt variable and the caps bind that text
 too. :func:`pack_needs` gives the code pack :data:`RECORD_PACK`
 (``studio-more``) for a record tool of such a pack, and for a ``studio_skills``
 skill it gives no ``studio_`` pack.
+
+**The skill of an install viewer (WS-STU F10b-3).** A member who does not own
+an app gets its skill through an approved org install, with reads only. The
+caller cuts the actions with :func:`viewer_skill` to the ``list`` verb of a
+declared object, and refuses a bad name with :func:`check_viewer_name`. Then
+:func:`build_app` with ``viewer`` adds :data:`VIEWER_RULES_LINE`.
+:data:`VIEWER_TOOLS` is the allow-list of the Studio tools of a turn whose apps
+are all viewer apps.
 """
 from __future__ import annotations
 
 import functools
 import re
+import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-from acb_skills.hidden_text import strip_hidden
+from acb_skills.hidden_text import find_hidden, strip_hidden
 
 __all__ = [
     "APP_INFIX",
     "AppFacts",
+    "AppNameRefused",
     "CHAT_TOOL_LEFT_OUT",
     "CHAT_TOOL_OWNERS",
     "CHAT_TOOL_PREFIX",
@@ -104,6 +114,11 @@ __all__ = [
     "RECORD_PACK",
     "SKILL_PREFIX",
     "SkillPack",
+    "VIEWER_NAME_MAX",
+    "VIEWER_RULES_LINE",
+    "VIEWER_TOOLS",
+    "VIEWER_TURN_KEY",
+    "VIEWER_VERB",
     "action_tool",
     "app_skill_id",
     "app_slug",
@@ -111,6 +126,7 @@ __all__ = [
     "build_app",
     "button_tools",
     "chat_tools",
+    "check_viewer_name",
     "estimate_tokens",
     "family_tool_names",
     "is_app_slug",
@@ -122,6 +138,7 @@ __all__ = [
     "reserved_names",
     "rules_text",
     "skill_slug",
+    "viewer_skill",
 ]
 
 #: The prefix of the slug of a skill pack. The id of the skill follows,
@@ -201,6 +218,9 @@ class AppFacts:
 
     package_id: str
     objects: tuple[tuple[str, tuple[str, ...]], ...]
+    #: F10b-3. True for the pack of an install viewer. :func:`app_lines` then
+    #: adds :data:`VIEWER_RULES_LINE`.
+    viewer: bool = False
 
 
 def estimate_tokens(text: str) -> int:
@@ -222,6 +242,31 @@ OBJECT_VERB_TOOLS: Mapping[str, str] = {
 #: brings it (:func:`pack_needs`), and the core ``studio`` pack never comes with
 #: it. The fence ``test_skill_packs.py`` holds that it holds each record tool.
 RECORD_PACK = "studio-more"
+
+#: F10b-3. The ALLOW-LIST of the Studio tools in a turn whose apps are all
+#: install viewer apps and that holds no ``studio`` core
+#: (``_tool_injection._keep_viewer_reads``). It is an allow-list, so a new
+#: tool, such as each tool of F10b-2, stays out by default.
+VIEWER_TOOLS: frozenset[str] = frozenset({OBJECT_VERB_TOOLS["list"]})
+#: F10b-3. The one verb that the skill of an install viewer keeps.
+VIEWER_VERB = "list"
+#: F10b-3. The fixed rules line of each pack of an install viewer.
+VIEWER_RULES_LINE = "This app is shared with you to read, so you cannot change its records."
+#: F10b-3. The longest name of an install viewer app, in characters.
+VIEWER_NAME_MAX = 120
+#: F10b-3. The Unicode classes that a viewer app name may not hold: a control
+#: character (Cc), a line separator (Zl) and a paragraph separator (Zp). Each
+#: one can break the name into a second prompt line (review finding 2).
+_VIEWER_NAME_BREAKS = frozenset({"Cc", "Zl", "Zp"})
+#: F10b-3. The key of the run binding that marks a viewer turn. It is the
+#: value of ``_tool_injection._APP_VIEWER_KEY``. ``tool_packs.note_used``
+#: reads it, so a viewer turn makes no Studio pack sticky.
+VIEWER_TURN_KEY = "f10b_app_viewer"
+
+
+class AppNameRefused(ValueError):
+    """F10b-3. The name of an install viewer app is too long, or holds a
+    control character or a hidden character (:func:`check_viewer_name`)."""
 
 
 #: TOF-1a. The prefix of a chat tool action of the catalog: ``tool:<name>``.
@@ -569,11 +614,14 @@ def app_lines(name: str, app: AppFacts) -> list[str]:
     package id and its objects with their field keys."""
     objects = "; ".join(
         f"{obj} ({', '.join(keys) or 'no fields'})" for obj, keys in app.objects) or "none"
-    return [
+    lines = [
         f"APP: {name}. Package id: {app.package_id}. Send this package id to each "
         "record tool of this app.",
         f"Objects and their field keys: {objects}.",
     ]
+    if app.viewer:  # F10b-3
+        lines.append(VIEWER_RULES_LINE)
+    return lines
 
 
 def build(skill_id: str, name: str, description: str, version: int,
@@ -699,7 +747,7 @@ def _app_objects(objects: object) -> tuple[tuple[str, tuple[str, ...]], ...]:
 
 def build_app(package_id: str, name: str, version: int, content_hash: str,
               skill: Mapping[str, Any], objects: object, *,
-              max_tools: int) -> SkillPack | str:
+              max_tools: int, viewer: bool = False) -> SkillPack | str:
     """F10b-1. The pack of the skill of the live version of one app, or the
     reason it fails to load (the reasons of :func:`build`).
 
@@ -709,7 +757,9 @@ def build_app(package_id: str, name: str, version: int, content_hash: str,
     a declared object serves. A manifest that is not in the shape of the
     grammar raises ``ValueError``: a skill that is no object, a text that is
     no string, a list of actions that is no list, or a name outside the name
-    grammar. The caller then gives no pack for that package."""
+    grammar. The caller then gives no pack for that package. F10b-3: with
+    *viewer*, the rules hold :data:`VIEWER_RULES_LINE`. The caller cuts the
+    actions first (:func:`viewer_skill`)."""
     if not isinstance(skill, Mapping):
         raise ValueError("skill")
     description = skill.get("description", "")
@@ -720,10 +770,64 @@ def build_app(package_id: str, name: str, version: int, content_hash: str,
     if not isinstance(actions, list) or not all(isinstance(a, str) for a in actions):
         raise ValueError("skill actions")
     facts = AppFacts(package_id=str(uuid.UUID(str(package_id).strip())),
-                     objects=_app_objects(objects))
+                     objects=_app_objects(objects), viewer=viewer)
     body = {"description": description, "instructions": instructions, "actions": actions}
     return build(app_skill_id(facts.package_id), name, description, int(version),
                  str(content_hash), body, max_tools=max_tools, app=facts)
+
+
+def viewer_skill(skill: object, objects: object) -> object | None:
+    """F10b-3. *skill* with its actions cut to ``object:<declared object>.list``,
+    for the pack of an install viewer. Pure.
+
+    None when the skill named actions and none of them is left. A skill with
+    no actions comes back as it was, and it loads. A skill or a list of
+    objects outside the grammar also comes back as it was, so
+    :func:`build_app` raises for it and the caller gives no pack."""
+    if not isinstance(skill, Mapping):
+        return skill
+    actions = skill.get("actions", [])
+    if not isinstance(actions, list) or not all(isinstance(a, str) for a in actions):
+        return skill
+    if not actions:
+        return skill
+    try:
+        declared = {obj for obj, _keys in _app_objects(objects)}
+    except ValueError:
+        return skill
+    kept = [a for a in actions if _viewer_read(strip_hidden(a).strip(), declared)]
+    if not kept:
+        return None
+    return {**skill, "actions": kept}
+
+
+def _viewer_read(action: str, declared: Iterable[str]) -> bool:
+    """F10b-3. True when *action* is ``object:<name>.list`` of an object in
+    *declared* (:data:`VIEWER_VERB`)."""
+    from acb_common.studio_manifest import parse_uses
+
+    if not _app_action(action, declared):
+        return False
+    ref = parse_uses(action)
+    return ref is not None and str(ref.op or "") == VIEWER_VERB
+
+
+def check_viewer_name(name: object) -> None:
+    """F10b-3. Raise :class:`AppNameRefused` when *name*, the manifest name of
+    an install that another member wrote, is no text, is longer than
+    :data:`VIEWER_NAME_MAX` characters, or holds a control character (Unicode
+    class Cc: a new line, U+0085 and a NUL too), a line or paragraph separator
+    (class Zl or Zp: U+2028 and U+2029), or a hidden character
+    (``hidden_text.find_hidden``). It refuses and never strips. The owner path
+    does not call it, because there the name is the member's own text."""
+    if not isinstance(name, str):
+        raise AppNameRefused("type")
+    if len(name) > VIEWER_NAME_MAX:
+        raise AppNameRefused("length")
+    if any(unicodedata.category(ch) in _VIEWER_NAME_BREAKS for ch in name):
+        raise AppNameRefused("control")
+    if find_hidden(name):
+        raise AppNameRefused("hidden")
 
 
 def _mcp_reason(action: str, chat_tools: bool, served: Mapping[str, str] | None,

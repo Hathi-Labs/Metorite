@@ -74,6 +74,8 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 
+from acb_common.brand import branded
+
 #: The most files one zip holds.
 MAX_FILES = 200
 #: The most bytes of input one zip reads. The same 50 MB as the download cap
@@ -112,8 +114,8 @@ _NAME_UNSAFE = re.compile(r"[^\w .()-]+")
 
 #: The answer in a WhatsApp run (rule 4 of the request: say so plainly).
 WHATSAPP_ANSWER = (
-    "I cannot send a zip file on WhatsApp. Open this chat in the Metorite app "
-    "and ask there, and the download appears in the chat."
+    branded("I cannot send a zip file on WhatsApp. Open this chat in the Metorite app "
+    "and ask there, and the download appears in the chat.")
 )
 
 

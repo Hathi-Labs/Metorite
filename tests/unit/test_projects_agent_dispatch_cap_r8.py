@@ -103,6 +103,20 @@ class _Log:
         self.infos.append((event, fields))
 
 
+@pytest.fixture(autouse=True)
+def may_run(monkeypatch) -> None:
+    """H-444 gap 4: the sink checks ``agents:run:<name>`` before the cap. The
+    members here are not app users, and this suite holds the cap, so the
+    check passes. ``test_projects_agent_dispatch_reach_r8.py`` holds the real
+    check."""
+    from gateway.routes.projects import agent_dispatch
+
+    async def ok(*_a: Any) -> str:
+        return agent_dispatch.RUN_CHECK_OK
+
+    monkeypatch.setattr(agent_dispatch, "run_check", ok)
+
+
 @pytest.fixture
 def runs(monkeypatch) -> _Runs:
     """The flag ON, a stand-in executor, and the sink's state clean after."""

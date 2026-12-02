@@ -453,9 +453,13 @@ def test_the_right_is_the_one_of_the_four_routes() -> None:
     """A package cannot import the gateway, so the tool keeps a copy. Mutation:
     the routes take another right -> red."""
     assert st.WORKFLOW_PUBLISH_RIGHT == publish.PUBLISH_PERMISSION == "workflows:publish"
-    for fn in (publish.publish_workflow, publish.rollback_workflow, publish.disable_workflow,
-               publish.enable_workflow):
+    for fn in (publish.publish_workflow, publish.rollback_workflow):
         assert "require_permission(PUBLISH_PERMISSION)" in inspect.getsource(fn), fn.__name__
+    # STU-J3c-2: the stop routes check the right in the body. With the org off
+    # WORKFLOW_STOP_ORGS the check is the same right.
+    for fn in (publish.disable_workflow, publish.enable_workflow):
+        assert "_stop_gate(user)" in inspect.getsource(fn), fn.__name__
+    assert "PUBLISH_PERMISSION" in inspect.getsource(publish._stop_gate)
 
 
 # -- 3. The card -----------------------------------------------------------------

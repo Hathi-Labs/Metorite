@@ -1686,6 +1686,20 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_projects_status_chat.py.
     status_set_guard_orgs: str = ""
 
+    # WS-STU F10b-3: STUDIO_APP_SKILL_VIEWER_ORGS lists the org ids where the
+    # skill of an installed Studio app loads in the chat of a member who does
+    # not own the app. The member must see an approved org install of the
+    # app. The pack then reads only: the chat holds studio_record_list and no
+    # write tool of the app. `*` opens every org. Empty opens none, and no
+    # turn reads the skill of an install. Reader:
+    # `gateway.routes.studio.flags.app_skill_viewer_allowed`. The read also
+    # needs STUDIO_APP_SKILLS_ORGS, PACKAGE_HOST_ORGS, STUDIO_ORGS and the
+    # tool pack switches. A member of another team writes the skill text, so
+    # this flag stays apart from STUDIO_APP_SKILLS_ORGS. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the
+    # gate `enforcement-flip`. Spec: ai_studio_rows/F10.md, F10b-3.
+    studio_app_skill_viewer_orgs: str = ""
+
     # WS-STU F10b-1: STUDIO_APP_SKILLS_ORGS lists the org ids where the skill
     # of a live Studio app loads in the chat of the member who owns the app.
     # A turn that names the app gets the pack of its skill and the record

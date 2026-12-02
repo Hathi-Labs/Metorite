@@ -354,8 +354,17 @@ def test_a_ref_that_resolves_to_nothing_fails_the_node_rather_than_patching_noth
 @pytest.fixture(autouse=True)
 def _dispatch_on(monkeypatch):
     """The run is dark by default (`PROJECTS_AGENT_DISPATCH`). The tests of
-    the run need it ON. The OFF tests below take it away again."""
+    the run need it ON. The OFF tests below take it away again.
+
+    H-444 gap 4: the sink checks the member's ``agents:run:<name>`` before
+    the cap. The hermetic fake has no access tables, so the check passes
+    here. ``test_projects_agent_dispatch_reach_r8.py`` runs the real check."""
     monkeypatch.setenv(agent_dispatch.DISPATCH_FLAG, "1")
+
+    async def may_run(*_a: object) -> str:
+        return agent_dispatch.RUN_CHECK_OK
+
+    monkeypatch.setattr(agent_dispatch, "run_check", may_run)
 
 
 #: The member the emitter names on the event (H-240). The cap of H-444 gap 1
@@ -668,6 +677,7 @@ def test_the_events_member_is_the_runs_session_user(monkeypatch, db, project):
     member from ``run_payload``, and this fails."""
     bind_db(monkeypatch, db, (agent_dispatch,))
     calls = _record_runs(monkeypatch)
+
     payload = _assigned(project.task.id, ["agent:researcher"])
     payload[agent_dispatch.MEMBER_KEY] = "priya@fracktal.in"
     run(_dispatch(payload))

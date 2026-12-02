@@ -41,15 +41,17 @@ afterEach(() => {
 });
 
 describe("Map | List on the desktop (AMR-21)", () => {
-  it("sits beside Active and All, under All only, and starts on Map", () => {
+  it("sits beside Active and All, under Active and under All, and starts on Map (AMR-23)", () => {
     const all = toolbar(lenses({ initialMode: "all" }));
     expect(all).toContain(`aria-label="${LAYOUT_SWITCH_LABEL}"`);
     expect(all).toContain('data-agent-layout-switch="map"');
     expect(all.indexOf(LAYOUT_SWITCH_LABEL)).toBeGreaterThan(all.indexOf('aria-label="Agents shown"'));
     expect(all.indexOf(LAYOUT_SWITCH_LABEL)).toBeLessThan(all.indexOf('aria-label="Collapse all"'));
-    // Under Active the map is the summary, and no outline of it exists.
-    expect(toolbar(lenses())).not.toContain(LAYOUT_SWITCH_LABEL);
-    expect(toolbar(lenses({ initialLayout: "list" }))).not.toContain(LAYOUT_SWITCH_LABEL);
+    // AMR-23: Active draws the same map of the live agents, so it holds the same switch.
+    const active = toolbar(lenses());
+    expect(active).toContain(`aria-label="${LAYOUT_SWITCH_LABEL}"`);
+    expect(active).toContain('data-agent-layout-switch="map"');
+    expect(toolbar(lenses({ initialLayout: "list" }))).toContain('data-agent-layout-switch="list"');
   });
 
   it("uses the shared ModeSwitch, so it is the control of Active and All", () => {
@@ -84,7 +86,7 @@ describe("Map | List on the desktop (AMR-21)", () => {
     expect(all).toMatch(/<label[^>]*title="Group by machine"[^>]*data-agent-group-machine=""/);
     // The pager draws only when a question waits, so the source holds its tip.
     const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
-    expect(source).toContain('<Button variant="ghost" size="sm" title={NEEDS_YOU_TIP} onClick={() => goQuestion(0)}>');
+    expect(source).toContain('<Button variant="ghost" size="sm" className={TIGHT_PAD} title={NEEDS_YOU_TIP} onClick={() => goQuestion(0)}>');
   });
 
   it("draws the canvas under Map, and no outline", () => {
@@ -111,8 +113,10 @@ describe("Map | List on the desktop (AMR-21)", () => {
     expect(out).not.toContain("data-agent-outline-group-machine");
     // The program strip, the scale group and the ended pill stay: they filter the list too.
     expect(out).toContain('data-agent-program="map"');
-    // Under Active, List changes nothing: the summary map draws.
-    expect(lenses({ initialLayout: "list" })).toContain('data-agent-graph=""');
+    // AMR-23: Active draws the same outline, over the live agents only.
+    const active = lenses({ initialLayout: "list" });
+    expect(active).toContain('data-agent-outline=""');
+    expect(active).not.toContain('data-agent-graph=""');
   });
 
   it("gives the list the folds, Find, Group by machine and details of the canvas", () => {
@@ -353,8 +357,9 @@ describe("the List scrolls a jump and a Find into view (AMR-21)", () => {
     const list = source.slice(source.indexOf(") : listOn && shape ? ("), source.indexOf("<AgentGraphLens"));
     expect(list).toContain("focus={focus}");
     const outlineSource = readFileSync(new URL("./AgentsOutline.tsx", import.meta.url), "utf-8");
-    expect(outlineSource).toContain("scrollTarget(rows, focus, find, scrolled.read())");
-    expect(outlineSource).toContain('scrollIntoView({ block: "center" })');
+    expect(outlineSource).toContain("scrollTarget(");
+    expect(outlineSource).toContain("scrolled.read(),");
+    expect(outlineSource).toContain('{ block: "center" }');
     // A row click only selects: it sets no focus, so it scrolls nothing.
     const open = source.slice(source.indexOf("const openSession = useCallback"), source.indexOf("const openSession = useCallback") + 200);
     expect(open).not.toContain("setFocus");

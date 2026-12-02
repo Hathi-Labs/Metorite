@@ -66,16 +66,18 @@ const toolbar = (out: string) => {
 const words = (html: string) => html.replace(/<[^>]*>/g, "|").split("|").map((w) => w.trim()).filter(Boolean);
 
 describe("the toolbar (AMR-5)", () => {
-  it("holds People, Active or All, and Find, and no other control", () => {
+  it("holds People, Active or All, the whole-map controls, and Find, and no other control", () => {
+    // AMR-23: Active draws the whole map too, so it holds the same controls as All.
     const out = toolbar(lenses());
-    expect(words(out)).toEqual(["Everyone", "Active", "All"]);
+    expect(words(out)).toEqual(["Everyone", "Active", "All", "Map", "List", "Collapse all", "Expand all", "Group by machine"]);
+    expect(words(toolbar(lenses({ initialMode: "all" })))).toEqual(words(out));
     // In a narrow column the words of the switch hide, and stay its names.
-    expect(out).toContain('<span class="@max-[40rem]:sr-only">Active</span>');
+    expect(out).toContain('<span class="@max-[46rem]:sr-only">Active</span>');
     expect(out).toContain('aria-label="Agents shown"');
     expect(out).toContain('aria-label="Find a session, task or subagent"');
     expect(out).toContain("People");
-    // The People button, the two sides of the switch, and the find box.
-    expect(out.split("<button").length - 1).toBe(3);
+    // The People button, the two sides of the switch, Map and List, the two folds, the machine switch, the View options menu button (AMR-21b), and the find box.
+    expect(out.split("<button").length - 1).toBe(9);
     expect(out.split("<input").length - 1).toBe(1);
   });
   it("starts on Active", () => {
@@ -83,7 +85,8 @@ describe("the toolbar (AMR-5)", () => {
   });
   it("draws no lens switch, no state chip, no breadcrumb and no Waits-on toggle", () => {
     const out = lenses();
-    for (const gone of [">Board<", ">Graph<", ">List<", "data-agent-chip", "data-agent-crumbs", "Waits on<", "Fold all", "All agents", "data-agent-overview"]) {
+    // AMR-21 added Map | List, so ">List<" is no longer a retired lens switch.
+    for (const gone of [">Board<", ">Graph<", "data-agent-chip", "data-agent-crumbs", "Waits on<", "Fold all", "All agents", "data-agent-overview"]) {
       expect(out).not.toContain(gone);
     }
   });
@@ -92,7 +95,7 @@ describe("the toolbar (AMR-5)", () => {
     expect(lenses()).not.toContain("data-agent-question-pager");
     const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
     expect(source).toContain("{stops.length > 0 ? (");
-    expect(source).toContain("<span className={MODE_WORD}>{NEEDS_YOU}</span> {stops.length}");
+    expect(source).toContain("<span className={LAYOUT_WORD}>{NEEDS_YOU}</span> {stops.length}");
     for (const way of ["goQuestion(-1)", "goQuestion(1)"]) expect(source).toContain(way);
   });
   it("opens the legend from one button, and keeps it shut at the start", () => {
@@ -374,16 +377,16 @@ describe("the program strip and the ended fold (AMR-10)", () => {
 });
 
 describe("the whole map (AMR-7)", () => {
-  it("puts Collapse all and Expand all beside the switch under All only", () => {
+  it("puts Collapse all and Expand all beside the switch under Active and All (AMR-23)", () => {
     const all = toolbar(lenses({ initialMode: "all" }));
     expect(all).toContain(`aria-label="${COLLAPSE_ALL}"`);
     expect(all).toContain(`aria-label="${EXPAND_ALL}"`);
     expect(all.indexOf(COLLAPSE_ALL)).toBeGreaterThan(all.indexOf('aria-label="Agents shown"'));
     const active = toolbar(lenses());
-    expect(active).not.toContain(COLLAPSE_ALL);
-    expect(active).not.toContain(EXPAND_ALL);
+    expect(active).toContain(`aria-label="${COLLAPSE_ALL}"`);
+    expect(active).toContain(`aria-label="${EXPAND_ALL}"`);
   });
-  it("adds the scale group to the one strip under All, first in the line", () => {
+  it("adds the scale group to the one strip under Active and All, first in the line (AMR-23)", () => {
     const out = lenses({ initialMode: "all" });
     const line = out.slice(out.indexOf('data-agent-program="map"'), out.indexOf('data-agent-graph=""'));
     expect(line).toContain('data-agent-program-scale=""');
@@ -404,12 +407,16 @@ describe("the whole map (AMR-7)", () => {
     expect(line).toMatch(/<button[^>]*data-agent-scale-fact="machines"/);
     // One strip: no second strip of the map.
     expect(out.split('data-agent-program="map"').length - 1).toBe(1);
-    expect(lenses()).not.toContain("data-agent-program-scale");
+    // AMR-23: Active draws the whole map, so it holds the scale group too, in the one strip.
+    const active = lenses();
+    expect(active).toContain("data-agent-program-scale");
+    expect(active.split('data-agent-program="map"').length - 1).toBe(1);
   });
-  it("offers Group by machine under All only, ON by default, and draws the machine level (AMR-20d)", () => {
+  it("offers Group by machine under Active and All, ON by default, and draws the machine level (AMR-20d, AMR-23)", () => {
     const all = toolbar(lenses({ initialMode: "all" }));
     expect(all).toMatch(/data-agent-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="true"[^>]*aria-label="Group by machine"/);
-    expect(toolbar(lenses())).not.toContain("Group by machine");
+    expect(toolbar(lenses())).toMatch(/data-agent-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="true"[^>]*aria-label="Group by machine"/);
+    expect(lenses({ initialMode: "active", initialLayout: "list" })).toContain('data-agent-outline-row="machine"');
     // A static render draws no node of the canvas, so List shows the tree of the canvas (`shape`).
     expect(lenses({ initialMode: "all", initialLayout: "list" })).toContain('data-agent-outline-row="machine"');
     // A choice of OFF draws no machine level.
@@ -441,16 +448,17 @@ describe("the whole map (AMR-7)", () => {
     expect(pick).toContain("setSelection");
     expect(pick).not.toMatch(/setPerson|keep\(|setMode|setFind/);
   });
-  it("makes exactly one read for each refresh: the tree under All, the summary under Active", async () => {
+  it("makes exactly one read for each refresh: the tree under Active and under All (AMR-23)", async () => {
     const read = vi.fn(async (q: AgentMapQuery) => (agentMapQuery(q) ? fleet() : null));
     const pid = "0b1c2d3e-0000-4000-8000-000000000001";
-    await refreshMap(mapDetail(true, "all"), { projectId: pid }, read);
+    await refreshMap(mapDetail(true), { projectId: pid }, read);
     expect(read).toHaveBeenCalledTimes(1);
     expect(agentMapQuery(read.mock.calls[0][0])).toBe(`shape=map&project_id=${pid}&detail=tree`);
-    await refreshMap(mapDetail(true, "active"), { projectId: pid }, read);
+    // Active draws the whole map of the live agents, so it reads the tree too, and never the summary.
+    await refreshMap(mapDetail(true), { projectId: pid }, read);
     expect(read).toHaveBeenCalledTimes(2);
-    expect(agentMapQuery(read.mock.calls[1][0])).toBe(`shape=map&project_id=${pid}&detail=summary`);
-    await refreshMap(mapDetail(false, "all"), { showQuiet: true }, read);
+    expect(agentMapQuery(read.mock.calls[1][0])).toBe(`shape=map&project_id=${pid}&detail=tree`);
+    await refreshMap(mapDetail(false), { showQuiet: true }, read);
     expect(agentMapQuery(read.mock.calls[2][0])).toBe("shape=map&show_quiet=true");
     expect(read).toHaveBeenCalledTimes(3);
   });
@@ -639,7 +647,6 @@ describe("AMR-20c: 'N machines' agrees with the Health line of the drawn view (t
   });
   it("keeps the Health line of Active to the machines with a live session", () => {
     const { line, health } = draw(spread(), "active");
-    expect(line).not.toContain("data-agent-scale-fact");
     expect(health).toHaveLength(3);
     expect(line).not.toContain("aroh-dev-1");
   });

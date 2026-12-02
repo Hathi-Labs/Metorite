@@ -38,6 +38,8 @@ from types import MappingProxyType
 from typing import Any
 from urllib.parse import quote
 
+from acb_common.brand import branded
+
 # ── The run's artifact context (H-201, projects_ai_chat.md §21.16) ──────────
 #
 # The workspace, the tenant partition, the session and the gateway of the run
@@ -1624,7 +1626,7 @@ Write ordinary modern React and DEFAULT-EXPORT the component
 
 If it compiles but the build fails, the tool result carries the compiler
 errors — fix them and emit again.""",
-    "html": """CUSTOM HTML — the escape hatch for bespoke animation/layout or genuinely
+    "html": branded("""CUSTOM HTML — the escape hatch for bespoke animation/layout or genuinely
 interactive controls no template, tree, or React component covers. Shape:
 {"type":"html","props":{"code":"<div>…</div>"}}. Your HTML/CSS/JS runs in an
 ISOLATED sandbox (its own opaque origin): it cannot reach the app, cookies,
@@ -1655,7 +1657,7 @@ INTERACTIVITY — two channels back to the agent:
   their VALUES back as the user's next message. Or call
   ccSubmit("Temperature", 22) / ccSubmit({temp:22,unit:"C"}) directly. Use
   this whenever the user SETS a value, so the agent receives what they
-  chose.""",
+  chose."""),
 })
 
 

@@ -27,6 +27,20 @@ f. A module past its 2 s deadline refuses with ``store_busy``.
 g. An unknown item id refuses, and a location that is not own refuses.
 h. An org off the flag gets ``source_not_open``, also on a copy of the listing
    under another id.
+
+**Acceptance (the §13 row OPM-1e-1, task 4846).**
+
+i. One key twice gives one posting. The second answer is a replay: 200
+   ``{"writes": [], "posting_id": <key>, "replayed": true}``, zero record writes,
+   zero record events, and one call-level ``app_audit`` row with ``writes: 0``
+   and ``replayed: true``.
+j. Two posts with one key at once give exactly one posting.
+k. A post with no key behaves as before, and answers its ``posting_id`` with
+   ``replayed: false``.
+l. A key with other lines, another ``source``, a reversal with a key and a key
+   in the ``<id>:rev`` form refuse 422 ``bad_input``.
+m. A key that org A used gives org B a fresh posting, and org A's ledger
+   does not change. The ledger read runs under the bound tenant.
 """
 
 from __future__ import annotations
@@ -48,6 +62,7 @@ from acb_common.db import bind_tenant, release_tenant, tenant_session
 from fastapi import HTTPException
 from gateway.routes.studio import invoke
 from gateway.studio import logic, objects_store, packages_store
+from ingestion import event_hooks
 from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
@@ -387,7 +402,7 @@ def test_r8_an_org_off_the_flag_gets_source_not_open_also_on_a_copy(ops, monkeyp
 
     async def draft() -> str:
         async with tenant_session(w.b) as db:
-            made = await packages_store.create_package(db, ZED, copy)
+            made = await packages_store.create_package(db, ZED, copy, author=packages_store.NO_HISTORY)
         return made.id
 
     pid = _run(w, draft)
@@ -403,6 +418,176 @@ def test_r8_an_org_off_the_flag_gets_source_not_open_also_on_a_copy(ops, monkeyp
     status, got = _post(w, body)
     assert status == 403 and "source_not_open" in json.dumps(got), got
     assert _rows(w, "stock_ledger") == []
+
+
+# ── i to l. The key (OPM-1e-1) ────────────────────────────────────────────
+
+
+def _audits(w: Any) -> list[dict[str, Any]]:
+    with w.p.admin_engine.connect() as c:
+        rows = c.execute(text(
+            "SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) ORDER BY id"),
+            {"p": w.pid}).all()
+    return [r[0] if isinstance(r[0], dict) else json.loads(r[0]) for r in rows]
+
+
+def _counts(w: Any) -> tuple[int, int, int]:
+    return (len(_rows(w, "stock_ledger")), len(_rows(w, "stock_balance")),
+            len(_rows(w, "item_valuation")))
+
+
+def _two_lines(w: Any) -> list[dict[str, Any]]:
+    return [{"item": w.items[0], "location": w.loc[0], "qty": "2.5", "rate": _rate(1000)},
+            {"item": w.items[1], "location": w.loc[1], "qty": 3, "rate": _rate(70)}]
+
+
+@pytest.fixture
+def sink():
+    got: list[tuple[str, dict[str, Any]]] = []
+
+    async def record(source: str, event_type: str, payload: dict[str, Any]) -> None:
+        got.append((event_type, payload))
+
+    event_hooks.clear_event_sinks()
+    event_hooks.register_event_sink(record)
+    try:
+        yield got
+    finally:
+        event_hooks.clear_event_sinks()
+
+
+def test_r8_one_key_twice_gives_one_posting_and_the_second_is_a_replay(ops, sink) -> None:
+    w = ops
+    key = str(uuid.uuid4())
+    body = {"kind": "receipt", "source": "grn:9", "key": key, "lines": _two_lines(w)}
+    status, got = _post(w, body)
+    assert status == 200, got
+    assert (got["posting_id"], got["replayed"]) == (key, False) and len(got["writes"]) == 6
+    assert {e["posting_id"] for e in _rows(w, "stock_ledger")} == {key}
+    assert len(sink) == 6
+    before, audits, sink[:] = _counts(w), len(_audits(w)), []
+    # The replay: another spelling of the key, and the lines in another order.
+    again = {**body, "key": key.upper(), "lines": list(reversed(body["lines"]))}
+    status, got = _post(w, again)
+    assert status == 200, got
+    assert got == {"writes": [], "posting_id": key, "replayed": True}
+    assert _counts(w) == before and sink == []
+    (row,) = _audits(w)[audits:]
+    assert (row["writes"], row["replayed"], row["outcome"]) == (0, True, "ran"), row
+    assert "object" not in row
+    # The first post wrote one audit row for each write, and none says replayed.
+    assert not any(r.get("replayed") for r in _audits(w)[:audits])
+    _assert_cache_equals_ledger(w)
+
+
+def test_r8_two_posts_with_one_key_at_once_give_exactly_one_posting(ops, monkeypatch) -> None:
+    """The two calls overlap: the second asks for the org lock while the first
+    holds it. So the second reads the ledger after the first commits."""
+    w = ops
+    key = str(uuid.uuid4())
+    body = {"kind": "receipt", "key": key, "lines": _two_lines(w)}
+    seen: list[tuple[str, int]] = []
+    real_lock, real_run = objects_store.lock_org, invoke._run_logic
+
+    async def lock(db: Any) -> None:
+        seen.append(("ask", id(asyncio.current_task())))
+        await real_lock(db)
+        seen.append(("got", id(asyncio.current_task())))
+
+    async def run_logic(*a: Any, **kw: Any) -> None:
+        await real_run(*a, **kw)
+        seen.append(("ran", id(asyncio.current_task())))
+
+    monkeypatch.setattr(objects_store, "lock_org", lock)
+    monkeypatch.setattr(invoke, "_run_logic", run_logic)
+
+    async def both() -> list[tuple[int, Any]]:
+        return await asyncio.gather(*[_door(w.a, w.pid, "post_stock", body) for _ in range(2)])
+
+    answers = _run(w, both)
+    for status, got in answers:
+        assert status == 200, got
+    first = next(t for e, t in seen if e == "got")
+    (second,) = {t for _, t in seen} - {first}
+    ran_first = seen.index(("ran", first))
+    assert seen.index(("ask", second)) < ran_first < seen.index(("got", second)), seen
+    assert sorted(got["replayed"] for _, got in answers) == [False, True]
+    assert {got["posting_id"] for _, got in answers} == {key}
+    ledger = _rows(w, "stock_ledger")
+    assert len(ledger) == len(body["lines"]) and {e["posting_id"] for e in ledger} == {key}
+    (bal_a,) = [b for b in _rows(w, "stock_balance") if b["item_key"] == w.items[0]]
+    assert _q(bal_a["qty"]) == Decimal("2.5") and bal_a["value"] == _rate(2500)
+    _assert_cache_equals_ledger(w)
+
+
+def test_r8_a_post_with_no_key_behaves_as_before(ops) -> None:
+    w = ops
+    body = {"kind": "receipt", "lines": _two_lines(w)}
+    ids = []
+    for _ in range(2):
+        status, got = _post(w, body)
+        assert status == 200, got
+        assert got["replayed"] is False and len(got["writes"]) == 6
+        ids.append(got["posting_id"])
+    assert ids[0] != ids[1] and all(str(uuid.UUID(i)) == i for i in ids)
+    assert sorted(e["posting_id"] for e in _rows(w, "stock_ledger")) == sorted(ids * 2)
+    _assert_cache_equals_ledger(w)
+
+
+def test_r8_a_key_with_other_lines_or_a_bad_key_refuses_bad_input(ops) -> None:
+    w = ops
+    key = str(uuid.uuid4())
+    body = {"kind": "receipt", "source": "grn:9", "key": key, "lines": _two_lines(w)}
+    status, got = _post(w, body)
+    assert status == 200, got
+    before = _counts(w)
+    one, two = body["lines"]
+    for other in ({**body, "lines": [one]},
+                  {**body, "lines": [{**one, "qty": 3}, two]},
+                  {**body, "source": "grn:10"},
+                  {**body, "key": f"{key}:rev"},
+                  {"kind": "reversal", "reverses": key, "key": str(uuid.uuid4())}):
+        status, got = _post(w, other)
+        assert status == 422 and got["code"] == "bad_input", (other, got)
+    assert _counts(w) == before
+    # A reversal with no key still reverses the keyed posting, once.
+    status, got = _post(w, {"kind": "reversal", "reverses": key})
+    assert status == 200 and got["posting_id"] == key + ":rev", got
+    _assert_cache_equals_ledger(w)
+
+
+def test_r8_a_key_of_org_a_gives_org_b_a_fresh_posting(ops, monkeypatch) -> None:
+    w = ops
+    key = str(uuid.uuid4())
+    status, got = _post(w, {"kind": "receipt", "key": key, "lines": _two_lines(w)})
+    assert status == 200 and got["replayed"] is False, got
+    ledger_a = _rows(w, "stock_ledger")
+    # Org B installs the listing, as Zed, with its own location and item.
+    monkeypatch.setattr(get_settings(), "ops_apps_orgs", f"{w.a},{w.b}")
+    status, got = _run(w, lambda: _route("create_from_template", w.b, ZED, {"template": TID}))
+    assert status == 200, got
+    pid_b = str(got["package"]["id"])
+
+    def make(action: str, data: dict[str, Any]) -> str:
+        status, got = _run(w, lambda: _door(w.b, pid_b, action, {"data": data}, email=ZED))
+        assert status == 200, got
+        return str(got["record"]["id"])
+
+    loc_b = make("location_create", {"name": "Main", "kind": "own"})
+    item_b = make("item_stock_create", {"name": "Part B", "product": {"id": str(uuid.uuid4())},
+                                        "kind": "raw"})
+    body_b = {"kind": "receipt", "key": key, "lines": [
+        {"item": item_b, "location": loc_b, "qty": 4, "rate": _rate(50)}]}
+    status, got = _post(w, body_b, org=w.b, pid=pid_b, email=ZED)
+    assert status == 200, got
+    assert (got["posting_id"], got["replayed"]) == (key, False) and len(got["writes"]) == 3
+    assert _rows(w, "stock_ledger") == ledger_a
+    a_pid, w.pid = w.pid, pid_b
+    try:
+        (entry,) = _rows(w, "stock_ledger")
+    finally:
+        w.pid = a_pid
+    assert (entry["posting_id"], entry["item_key"]) == (key, item_b)
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:

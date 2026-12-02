@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from tally_bridge import __version__
+from tally_bridge.brand import product_name
 from tally_bridge.calllog import open_call_log
 from tally_bridge.localcopy import CopyStore, DevFileKeyProvider
 from tally_bridge.reader import TallyClient
@@ -122,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "new-token":
         token = new_token()
-        print("Read token (shown once; give it to the Metorite admin):")
+        print(f"Read token (shown once; give it to the {product_name()} admin):")
         print(token)
         print("Its SHA-256 (set TALLY_BRIDGE_READ_TOKEN_SHA256 to this):")
         print(token_sha256(token))

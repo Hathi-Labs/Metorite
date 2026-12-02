@@ -12,6 +12,7 @@
  * The words and the form body are pure functions in `lib/catalog.ts`.
  */
 
+import { useRouter } from "next/navigation";
 import { useEffect, useId, useState } from "react";
 
 import Button from "@/components/ui/Button";
@@ -37,7 +38,10 @@ import {
 } from "../lib/catalog";
 import { mcpBody, mcpName, tickFormSwitch, type Connection } from "../lib/connections";
 import { NAMES_UNKNOWN, addServerBlocked, replacedServer } from "../lib/honest";
+import type { ResultCard } from "../lib/apiConnect";
+import { connectResultCard, mcpCardProvider, resultCardEnabled } from "../lib/connectResult";
 import { AlwaysConfirmField, Field, ReplaceServerNotice } from "./AddMcpModal";
+import { ConnectResultCardView } from "./ApiConnect";
 
 export interface PanelResult {
   ok: boolean;
@@ -214,7 +218,12 @@ export function McpConnectResult({
   onBack,
   onRetest = null,
   onRemove,
+  card = null,
+  onStudio,
 }: {
+  /** IN-9b: the one result card of a connect that worked. Null while the flag is off. */
+  card?: ResultCard | null;
+  onStudio?: (href: string) => void;
   result: PanelResult;
   busy: boolean;
   onDone: () => void;
@@ -232,6 +241,9 @@ export function McpConnectResult({
       >
         {result.text}
       </p>
+      {result.ok && card ? (
+        <ConnectResultCardView card={card} onNext={(href) => onStudio?.(href)} className="mt-0 mx-0" />
+      ) : null}
       <div className="flex flex-wrap justify-end gap-2">
         {!result.ok && result.rowId ? (
           <Button variant="ghost" size="sm" disabled={busy} onClick={onRemove}>
@@ -275,6 +287,7 @@ export default function McpConnectPanel({
   onTested: (name: string, passed: boolean) => void;
 }) {
   const { isMobile } = useViewMode();
+  const router = useRouter();
   // "Add another" opens on a name that the org does not use yet.
   const [variantId, setVariantId] = useState(() => freeVariant(entry, existingNames ?? []).id);
   const [name, setName] = useState(() => serverName(entry, freeVariant(entry, existingNames ?? [])));
@@ -370,6 +383,12 @@ export default function McpConnectPanel({
     });
   }
 
+  // IN-9b: the card reads the connector list. Dark until the flag is on.
+  const card =
+    result?.ok && mine && resultCardEnabled()
+      ? connectResultCard(mcpCardProvider(mine), { label: entry.label })
+      : null;
+
   async function retest() {
     if (!mine) return;
     setBusy(true);
@@ -416,6 +435,8 @@ export default function McpConnectPanel({
             onBack={entry.signin === "key" ? () => setResult(null) : null}
             onRetest={entry.signin === "key" ? () => void retest() : null}
             onRemove={() => setConfirmRemove(true)}
+            card={card}
+            onStudio={(href) => router.push(href)}
           />
         ) : (
           <McpConnectForm

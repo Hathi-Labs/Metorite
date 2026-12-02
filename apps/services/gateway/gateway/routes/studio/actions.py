@@ -82,6 +82,7 @@ from typing import Annotated, Any
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
 from acb_common.app_manifests import door_ops, every_app
+from acb_common.brand import branded
 from acb_common.db import current_tenant
 from acb_common.studio_fields import NAME_PATTERN
 from acb_common.studio_manifest import OBJECT_OP_CLASSES, OBJECT_OPS, RENDER_OP, parse_uses
@@ -131,7 +132,7 @@ def _manifest_rows() -> list[dict[str, Any]]:
             action_id = f"{app.id}.{name}"
             rows.append({
                 "id": action_id,
-                "title": op.route.title,
+                "title": branded(op.route.title),
                 "source": "manifest",
                 "class": op.route.cls,
                 "input_schema": args_schema(app.id, name),

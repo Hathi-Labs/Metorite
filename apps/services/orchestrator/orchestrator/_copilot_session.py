@@ -18,6 +18,7 @@ import os
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import branded
 from acb_llm.attribution import attributed_copilot_provider
 
 _log = get_logger("orchestrator.copilot_session")
@@ -34,8 +35,8 @@ def _refuse_every_request(request: Any, invocation: Any) -> Any:
     from copilot.generated.rpc import PermissionDecisionReject
     return PermissionDecisionReject(
         feedback=(
-            "Blocked by Metorite: the permission policy did not load, so this "
-            "run may do nothing that needs a permission."
+            branded("Blocked by Metorite: the permission policy did not load, so this "
+            "run may do nothing that needs a permission.")
         ),
     )
 

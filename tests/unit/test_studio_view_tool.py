@@ -317,17 +317,23 @@ def test_the_parity_reader_sees_all_four_verbs() -> None:
     assert r.reaches("studio_view_manage", "DELETE", tail + "/{}")
 
 
-def test_no_parity_row_names_the_tool_yet() -> None:
-    """The four rows land with AF-10b-2, in the PR of its first UI call. A
-    COVERED row that no UI file sends is red (``test_chat_parity.py``
-    ``test_no_row_names_an_action_the_ui_does_not_send``). The view routes are
-    no UI action now, so they are no debt either, and the studio ceiling does
-    not move."""
+def test_the_four_parity_rows_name_the_tool() -> None:
+    """The four rows landed with AF-10b-2 (task 3291), in the PR of its first
+    UI call: the saved-view strip sends each route (``savedViewsDoor.ts``).
+    ``test_chat_parity.py`` checks that the tool sends each gateway route. The
+    view routes are no debt and no exemption, so the studio ceiling does not
+    move. Mutation: drop a row -> the set differs -> red."""
     from acb_skills import chat_parity as cp
 
-    assert not [k for k, v in cp.COVERED.items()
-                if (v if isinstance(v, str) else v[0]) == "studio_view_manage"]
-    for table in (cp.COVERED, cp.DEBT, cp.EXEMPT):
+    rows = {k for k, v in cp.COVERED.items()
+            if (v if isinstance(v, str) else v[0]) == "studio_view_manage"}
+    assert rows == {
+        "GET /api/studio/packages/{}/views",
+        "POST /api/studio/packages/{}/views",
+        "PATCH /api/studio/packages/{}/views/{}",
+        "DELETE /api/studio/packages/{}/views/{}",
+    }
+    for table in (cp.DEBT, cp.EXEMPT):
         assert not [k for k in table if "/api/studio/packages/{}/views" in k]
 
 

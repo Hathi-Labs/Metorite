@@ -2,10 +2,10 @@
 
 ## Fresh box
 
-**BUILT 2026-12-01 (BOX-ON-0, task 4779).** A fresh box needs no checkout of this repo. The **Connect a box** dialog shows five steps, and each command has a copy button.
+**BUILT 2026-12-01 (BOX-ON-0 and BOX-ON-1, task 4779).** A fresh box needs no checkout of this repo. The **Connect a box** dialog shows five steps, and each command has a copy button. Below the steps, the dialog says when the box connects.
 
 1. Sign in to the box as the user who runs the agents: `ssh you@your-box`.
-2. If Claude Code is missing, install it: `curl -fsSL https://claude.ai/install.sh | bash`. Check Python 3: `python3 --version`.
+2. If Claude Code is missing, install it: `curl -fsSL https://claude.ai/install.sh | bash`. The script also offers to do this (see below). Check Python 3: `python3 --version`.
 3. Run the connect command:
 
    ```
@@ -14,7 +14,7 @@
 
    Add `--replace` if this box signed in before.
 4. Paste the token at the hidden prompt. Nothing shows while you paste.
-5. The script ends with `Connected`. The box shows on the Agents map under its name when its first agent starts work.
+5. The script ends with `Connected`. The dialog shows **Connected, seen just now**. The box shows on the Agents map under its name when its first agent starts work.
 
 Keep these facts:
 
@@ -30,9 +30,24 @@ Keep these facts:
   - A build of another brand serves 404 at this path, and its dialog shows no command.
   - When a brand gets an MCP host, `boxMcpUrl()` in `integrations/lib/box.ts` must learn it.
   - The script of that brand then uses the brand key in three places. These are the MCP entry, the folder `~/.config/<key>/` and the line `<KEY>_BOX_TOKEN`.
-- **Not built (BOX-ON-1).** The dialog does not show a live "Connected" state. The script does not offer to install Claude Code. It does not print your name or the box name.
+- **The dialog says when the box connects (BOX-ON-1).** After the token is made, the panel shows **Waiting for the box...**. It turns into **Connected, seen just now** at the first call with the token.
+  - **What the server records.** The edge stamps `last_used_at` of the connection at each call with a live box token (`agent_edge/bearer.py`, `touch_box_use`). A new connection has no stamp, so the first call sets it at once. After that the stamp moves at most once a minute. A call with the token is not an agent run.
+  - **What the dialog reads.** It reads your own list, `GET /api/agent-access/connections`, and finds the row of the new token by its `connection_id`. It adds no route and no field. The script ends with `claude mcp list`, which calls the server with the token, so the stamp usually moves when the script succeeds. With `--no-verify` it moves at the first agent call.
+  - **The poll.** One request every 5 seconds, one at a time. It makes no request while the tab is hidden. It stops at the first connected answer, when you close the dialog, and after 10 minutes. Then it says **Still waiting. You can close this dialog. The box shows in the list when it connects.** A 401, a 403 or a 404 stops it with a plain line. A network fault or a 5xx only waits for the next try.
+  - **A rotation.** The row has a stamp already. The dialog takes the stamp of its first read as the reference, and it reacts when the stamp moves past it.
+    - **Rotate now:** the server revokes the old token at once. A call is then a call with the new token, so the panel says **Connected, seen just now**.
+    - **Rotate (keep):** the old token works for up to 24 hours, and a call with it also moves the stamp. The panel says only **The box called the server**, in the quiet style. It adds that the call can come from the old token, and that the new token is in use after you run the connect command again.
+  - **The token.** The poll gets the `connection_id` and never the token. The token stays in the state of the panel.
+- **The script offers to install Claude Code (BOX-ON-1).** When `claude` is missing and a terminal exists, the script asks once at the terminal: `Claude Code is not installed. Install it now with the official installer (https://claude.ai/install.sh)? [y/N]`.
+  - **Only `y` or `yes` installs.** An empty answer, `n` and any other text stop the script with the old message. The text of an answer is never run and never printed. With no terminal, the script does not ask.
+  - **The answer is hidden.** It is read like the token, with nothing shown. On a box with no Claude Code this question comes first, so a member can paste the token at it. The script then prints "That looked like a token. It was not used. Run the command again after Claude Code is installed." and stops with exit code 4. Step 4 of the dialog says where to paste.
+  - **A checkout asks on stdin only.** `box_connect.sh` in a checkout asks only when stdin is a terminal, because a pipe may hold the token there.
+  - **The order.** The question comes before the token prompt. No secret exists yet. The installer gets no token variable. Its input, and the input of `curl`, is `/dev/null`.
+  - **The download.** The script downloads the installer to a temp file with `curl -fsSL` and a limit of 20 MB (`--max-filesize`), then runs it with `bash`. A cut, empty or bigger download runs nothing, and the temp file goes. The dialog shows the one-line pipe `curl ... | bash`, which has the same address.
+  - **After the install.** The script looks for `claude` in `~/.local/bin`. When it is still missing, the script stops with a plain message. The script installs no other tool. `python3` stays a message.
+- **Not built.** The script does not print your name or the box name ("Connected as <member> on <box name>").
 
-Fences: `tests/unit/test_box_connect_served.py` runs the command on a terminal. `workbench/control_plane/src/lib/connectBoxScripts.test.ts` fences the route and the build. `src/proxy.test.ts` fences the open path.
+Fences: `tests/unit/test_box_connect_served.py` runs the command on a terminal, and it runs the install offer with a fake `curl` and a fake installer. `workbench/control_plane/src/app/integrations/lib/boxSeen.test.ts` fences the poll. `workbench/control_plane/src/lib/connectBoxScripts.test.ts` fences the route and the build. `src/proxy.test.ts` fences the open path.
 
 **Status: BUILT 2026-11-07, dark. Fix round 1 on 2026-11-07. The header helper (EA-19g, task 1819) BUILT 2026-11-26.** The routes ship behind the flag `agent_box_tokens_enabled`, which is off. Until an owner turns it on, a box token gets 401. The design is `project-docs/specs/external_agent_access.md` §10.9 (D-EA-5, EA-19).
 

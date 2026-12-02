@@ -475,6 +475,23 @@ async def test_the_note_is_framed_marks_the_chat_and_drops_the_json(gw, marks) -
     assert "NOTEJSON" not in json.dumps(out) and out["has_note"] is True and marks == [1]
 
 
+async def test_a_held_action_says_it_is_held_not_failed(gw, marks) -> None:
+    """Task 4829: a held email item is not a failed dispatch. The tool says
+    that it is held, and that a retry does nothing."""
+    gw.forced[f"{M}/actions"] = (200, [
+        {"id": "a-1", "description": "Send Dev the list", "kind": "email",
+         "status": "draft", "confidence": 0.9, "held": True,
+         "dispatch_error": "This meeting already has a sent email."},
+        {"id": "a-2", "description": "Send Priya the list", "kind": "email",
+         "status": "draft", "confidence": 0.9, "held": False,
+         "dispatch_error": "provider said no"},
+    ])
+    out = await nt.notes_meeting_actions(MID)
+    text = json.dumps(out)
+    assert nt._DISPATCH_HELD in text and nt._DISPATCH_FAILED in text
+    assert "provider said no" not in text
+
+
 async def test_an_empty_note_says_so_and_marks_nothing(gw, marks) -> None:
     gw.forced[f"{M}/note"] = (200, {"meeting_id": MID})
     out = await nt.notes_meeting_note(MID)

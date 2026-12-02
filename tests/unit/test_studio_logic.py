@@ -21,6 +21,10 @@ This file proves:
 - a good batch is ONE ``apply_writes`` call and one audit row for each write,
   and a preview rolls the batch back and says ``simulated``;
 - the grammar ``logic:<name>`` and the forms that did not change;
+- a ``ModuleResult`` (OPM-1e-1): its writes apply as a list does, and a reply
+  key outside ``reply_keys``, or a value that is not a bool or a short str, is
+  ``logic_bad_output`` before a write. A module cannot declare a key of the
+  door's answer;
 - the door switch: a dark org gets ``source_not_open``, a call that is not
   direct gets ``approval_required``, a viewer gets ``read_only``;
 - the catalog row shows only for an org on the flag.
@@ -322,7 +326,8 @@ def test_the_module_gets_two_arguments_and_no_session() -> None:
     assert isinstance(got[0], EchoInput) and callable(got[1])
     assert not isinstance(got[1], FakeDb) and not hasattr(got[1], "execute")
     assert list(inspect.signature(logic.LogicModule).parameters) == [
-        "name", "input_model", "reads", "writes", "run", "title", "lock", "flag"]
+        "name", "input_model", "reads", "writes", "run", "title", "lock", "flag",
+        "reply_keys"]
 
 
 # ── the batch ──────────────────────────────────────────────────────────────
@@ -373,6 +378,65 @@ def test_a_batch_that_the_store_refuses_is_one_refusal_with_its_cause() -> None:
         _apply([_w("create"), _w("create")], store=Refusing())
     assert err.value.code == logic_apply.RECORD_REFUSED
     assert isinstance(err.value.cause, objects_store.RecordNotFound)
+
+
+# ── the reply of a ModuleResult (OPM-1e-1) ────────────────────────────────
+
+
+def _replying(*keys: str) -> logic.LogicModule:
+    return dataclasses.replace(_module(), reply_keys=frozenset(keys))
+
+
+def test_a_module_result_applies_its_writes_and_unwrap_gives_its_reply() -> None:
+    module = _replying("posting_id", "replayed")
+    result = logic.ModuleResult([_w("create")], {"posting_id": "p-1", "replayed": False})
+    assert logic_apply.unwrap(module, result) == (result.writes, {
+        "posting_id": "p-1", "replayed": False})
+    assert logic_apply.unwrap(module, [_w()]) == ([_w()], {})
+    done, store, rows = _apply(result, module=module)
+    assert [(d.op, d.object_name) for d in done] == [("create", "visit")] and len(rows) == 1
+    # An empty result applies nothing and calls no store.
+    done, store, rows = _apply(logic.ModuleResult([], {"replayed": True}), module=module)
+    assert done == [] and rows == [] and store.calls == []
+
+
+@pytest.mark.parametrize("reply", [
+    {"undeclared": "x"},
+    {"posting_id": 7},
+    {"posting_id": None},
+    {"posting_id": {"minor": 100}},
+    {"posting_id": "x" * (logic.MAX_REPLY_TEXT + 1)},
+    {"replayed": 1},
+    ["posting_id"],
+], ids=["undeclared-key", "int", "none", "dict", "long-str", "int-for-bool", "not-a-map"])
+def test_a_bad_reply_is_logic_bad_output_before_a_write(reply: Any) -> None:
+    module = _replying("posting_id", "replayed")
+    store = FakeStore()
+    with pytest.raises(logic_apply.LogicRefused) as err:
+        _apply(logic.ModuleResult([_w()], reply), store=store, module=module)
+    assert err.value.code == logic_apply.BAD_OUTPUT and store.calls == []
+    with pytest.raises(logic_apply.LogicRefused) as err:
+        logic_apply.unwrap(module, logic.ModuleResult([], reply))
+    assert err.value.code == logic_apply.BAD_OUTPUT
+
+
+def test_a_module_with_no_reply_keys_takes_no_reply() -> None:
+    with pytest.raises(logic_apply.LogicRefused) as err:
+        logic_apply.unwrap(_module(), logic.ModuleResult([], {"replayed": True}))
+    assert err.value.code == logic_apply.BAD_OUTPUT
+    assert _module().reply_keys == frozenset()
+    # A str of the full length passes.
+    longest = "x" * logic.MAX_REPLY_TEXT
+    assert logic_apply.unwrap(_replying("posting_id"), logic.ModuleResult(
+        [], {"posting_id": longest}))[1] == {"posting_id": longest}
+
+
+@pytest.mark.parametrize("keys", [
+    frozenset({"writes"}), frozenset({"preview"}), frozenset({"simulated"}),
+    {"posting_id"}, frozenset({7})])
+def test_a_module_cannot_declare_a_key_of_the_door(keys: Any) -> None:
+    with pytest.raises(ValueError):
+        dataclasses.replace(_module(), reply_keys=keys)
 
 
 # ── the grammar ────────────────────────────────────────────────────────────

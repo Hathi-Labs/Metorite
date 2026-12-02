@@ -58,6 +58,13 @@ and M3 is the one that stays green:
   Hermetic: the same test as M1.
 * M7 (I1a). ``files._read``: drop the ``_needs_connection`` call. R8:
   ``test_r8_the_connection_gate_hides_the_file_and_gate_off_serves``.
+
+**D13c-3, slice 4771b.** A viewer reads a file only when its row holds the
+live version (``app_version``), so ``_make`` puts each file at the live
+version, as a render does. The migration that adds the column runs a second
+time with no change, and the INSERT of the store before the slice, with no
+``app_version``, still works and writes NULL (R6):
+``test_r8_the_version_migration_runs_twice_and_an_old_insert_still_works``.
 """
 
 from __future__ import annotations
@@ -66,6 +73,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -78,12 +86,13 @@ from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_common.studio_access import Viewer
 from fastapi import HTTPException, Response
+from gateway.package_host import resolve
 from gateway.routes.studio import files, invoke, packages
 from gateway.studio import files_store, objects_store
 from sqlalchemy import text
 
 from tests.unit._install_consent import with_consent
-from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit._tenant_ladder import _exec_file, tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -91,6 +100,13 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 )
 
 pytestmark = _DB_GATE
+
+_ROOT = Path(__file__).resolve().parents[2]
+#: D13c-3, slice 4771b: the file that adds ``app_version``, found by content (R1).
+_VERSION_MIGRATION = next(
+    p for p in sorted((_ROOT / "infra" / "postgres").glob("*.sql"))
+    if "ALTER TABLE studio_record_files ADD COLUMN IF NOT EXISTS app_version"
+    in p.read_text(encoding="utf-8"))
 
 TAG = uuid.uuid4().hex[:8]
 OWEN = f"owen.{TAG}@d13b.test"
@@ -195,16 +211,19 @@ async def _make(org: str, pid: str, obj_name: str, data: dict[str, Any],
                 key: str, content: bytes = PDF, mime: str = "application/pdf",
                 name: str = "Invoice 1.pdf") -> tuple[str, str]:
     """One record of *obj_name* with a file in the field *key*. Answers the
-    record id and the file id. The record is written by Owen."""
+    record id and the file id. The record is written by Owen. The file row
+    holds the live version, as a render writes it (D13c-3)."""
     async with tenant_session(org) as db:
         obj = await objects_store.get_object_by_name(db, obj_name, package_id=pid)
         assert obj is not None
         rec = await objects_store.create_record(db, OWEN, obj.id, data, package_id=pid,
                                                 viewer=Viewer(OWEN))
         assert rec is not None
+        live = await resolve.live_version(db, app_id=pid)
+        assert live is not None
         fid = await files_store.put_file(
             db, OWEN, package_id=pid, object_id=obj.id, record_id=rec.id, field_key=key,
-            name=name, mime=mime, content=content)
+            name=name, mime=mime, content=content, app_version=live.version)
         done = await objects_store.update_record(
             db, OWEN, obj.id, rec.id, {key: {"id": fid}}, package_id=pid, viewer=Viewer(OWEN))
         assert done is not None
@@ -357,6 +376,61 @@ def test_r8_the_checks_of_the_table_refuse_a_bad_row(world) -> None:
             world.p.admin_engine.begin() as c:
         c.execute(text(sql), {**good, "r": str(uuid.uuid4())})
     assert _count_files(world) == 5
+
+
+def test_r8_the_version_migration_runs_twice_and_an_old_insert_still_works(world) -> None:
+    """D13c-3, slice 4771b (R6). ``app_version`` is a nullable integer with no
+    default and one CHECK. A second run of the file changes nothing and
+    raises nothing. The INSERT of the code before the slice, which names no
+    ``app_version``, still works as the app role and writes NULL. The CHECK
+    refuses 0."""
+    eng = world.p.admin_engine
+
+    def shape() -> Any:
+        with eng.connect() as c:
+            col = tuple(c.execute(text(
+                "SELECT data_type, is_nullable, column_default FROM information_schema.columns "
+                "WHERE table_name = 'studio_record_files' AND column_name = 'app_version'"
+            )).one())
+            checks = c.execute(text(
+                "SELECT count(*) FROM pg_constraint "
+                "WHERE conrelid = 'studio_record_files'::regclass "
+                "AND conname = 'studio_record_files_app_version'")).scalar()
+            rls = tuple(c.execute(text(
+                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+                "WHERE oid = 'studio_record_files'::regclass")).one())
+        return col, checks, rls
+
+    before = shape()
+    assert before == (("integer", "YES", None), 1, (True, True))
+    with eng.begin() as c:
+        _exec_file(c, str(_VERSION_MIGRATION))
+    assert shape() == before
+    obj = _admin(world, "SELECT object_id::text FROM studio_records WHERE id = CAST(:r AS uuid)",
+                 r=world.inv_rid)[0][0]
+    # The INSERT of the store before 4771b, word for word.
+    old_insert = (
+        "INSERT INTO studio_record_files "
+        "(package_id, object_id, record_id, field_key, name, mime, size_bytes, content, "
+        "created_by) "
+        "VALUES (CAST(:pid AS uuid), CAST(:oid AS uuid), CAST(:rid AS uuid), :key, :name, "
+        ":mime, :size, :content, :me) "
+        "RETURNING id::text")
+
+    async def insert() -> str:
+        async with tenant_session(world.a) as db:
+            return str((await db.execute(text(old_insert), {
+                "pid": world.pid, "oid": obj, "rid": world.inv_rid, "key": "pdf",
+                "name": "old.pdf", "mime": "application/pdf", "size": 1, "content": b"x",
+                "me": OWEN.lower()})).scalar_one())
+
+    fid = _run(world, insert)
+    rows = _admin(world, "SELECT app_version FROM studio_record_files "
+                         "WHERE id = CAST(:f AS uuid)", f=fid)
+    assert rows == [(None,)]
+    with pytest.raises(Exception, match="studio_record_files_app_version"), eng.begin() as c:
+        c.execute(text("UPDATE studio_record_files SET app_version = 0 "
+                       "WHERE id = CAST(:f AS uuid)"), {"f": fid})
 
 
 # ── The owner and the viewer read the bytes ────────────────────────────────

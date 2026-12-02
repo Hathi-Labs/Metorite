@@ -60,6 +60,7 @@ from gateway.rooms import (
     SESSION_VISIBLE_SQL,
     RoomAccess,
     SessionOfAnotherTenant,
+    refuse_run_of_another_org,
     resolve_room_access,
     session_exists_elsewhere,
 )
@@ -2005,6 +2006,9 @@ async def supersede_message(
     )
     if not room.can_send:
         raise HTTPException(status_code=room.refusal_status, detail=room.denied("edit messages"))
+    # Task 4831: an edit stops the run that it replaces. A thread with no row
+    # whose live run is of another org answers 404, before that stop.
+    await refuse_run_of_another_org(room, session_id, user.organization_id)
     try:
         plan = await supersede_turn(
             session_id, req.superseded_id,

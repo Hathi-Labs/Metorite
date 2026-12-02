@@ -28,13 +28,14 @@ import type { Density, ThemeMode } from "./types";
 import {
   ACCENT_FILL_PROPERTY,
   ACCENT_INK_PROPERTIES,
+  ACCENT_TEXT_PROPERTIES,
   ACCENT_PROPERTIES,
   DENSITY_PROPERTY,
   densityScale,
   themeStorage,
 } from "./storage";
 import { isSafeColor } from "./css";
-import { accentFill } from "./contrast";
+import { accentFill, accentText } from "./contrast";
 
 type AppearanceState = {
   /** Member's density override; `null` inherits the org default. */
@@ -119,6 +120,15 @@ function applyToDocument(state: AppearanceState): void {
   for (const prop of ACCENT_INK_PROPERTIES) {
     if (ink) root.style.setProperty(prop, ink);
     else root.style.removeProperty(prop);
+  }
+  // The accent as text, one value per colour mode (UI-INK-2).
+  const text = accent ? accentText(accent) : null;
+  if (text) {
+    root.style.setProperty(ACCENT_TEXT_PROPERTIES.dark, text.onDark);
+    root.style.setProperty(ACCENT_TEXT_PROPERTIES.light, text.onLight);
+  } else {
+    root.style.removeProperty(ACCENT_TEXT_PROPERTIES.dark);
+    root.style.removeProperty(ACCENT_TEXT_PROPERTIES.light);
   }
 }
 

@@ -36,6 +36,7 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 - `studio_request_approval` asks for the approval of one version of an app for the organization.
 - `studio_list_approvals` lists the versions that wait for an approval. Only a holder of `studio:publish` reads it.
 - `studio_approve` and `studio_reject` approve or reject one pending version. The server checks each right.
+- `studio_install_package` installs the live version of an app of the member for the organization or for one group, after one card with the install terms.
 - `studio_view_manage` lists, saves, changes, shares and deletes the saved views of an object of an app, as the member. It is in the pack `studio-views`, which is off until the owner turns it on.
 
 ## Rules
@@ -137,7 +138,7 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 
 ## The approval for the organization
 
-- The four approval tools are their own tool pack, `studio-approvals`. A turn that names an approval loads it, where the pack is on.
+- The four approval tools and the install tool are their own tool pack, `studio-approvals`. A turn that names an approval or an install for the organization loads it, where the pack is on.
 
 - Each approval tool takes the package id and the version number only. No tool takes a member or an org.
 - The owner asks with `studio_request_approval`. The version then waits as pending.
@@ -148,6 +149,8 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 - `studio_approve` refuses a version whose row has a `hidden` key. That row holds characters that no person sees. The list leaves them out. Say so, and approve nothing.
 - Call `studio_reject` only when the member asks, in this chat, to reject that version. A rejected version stays rejected. It always shows one card, in every chat.
 - A refusal gives the text of the server. Tell the member that text, and do not try again with another member.
+- Call `studio_install_package` only when the member asks, in this chat, to install an app for the organization or a group. Send the package id and the scope: `org` or `group:<slug>`. It always shows one card with the install terms, in every chat.
+- When `studio_install_package` says that the version waits for an approval, the tool installed nothing. After the approval, the owner must install the app again.
 
 ## The saved views of an app
 
