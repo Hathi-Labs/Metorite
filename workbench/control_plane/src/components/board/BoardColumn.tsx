@@ -75,6 +75,11 @@ export interface BoardColumnProps extends FrameProps {
    * handlers stay on the frame, so a folded lane still takes a drop.
    */
   folded?: boolean;
+  /**
+   * The lane fills the width of the board, for a phone that shows one lane
+   * (CRM-X10b). Off, the lane is the standard `w-72`.
+   */
+  fullWidth?: boolean;
   /** The body element. A board that draws `<li>` cards asks for `ul`. */
   as?: "div" | "ul";
   /**
@@ -101,6 +106,7 @@ export function BoardColumn({
   as = "div",
   guideAnchor = false,
   folded = false,
+  fullWidth = false,
   children,
   ...frame
 }: BoardColumnProps) {
@@ -128,7 +134,7 @@ export function BoardColumn({
     ...frame,
     className: [
       "tech-transition relative flex shrink-0 flex-col rounded-lg border border-border bg-muted/30",
-      strip ? "w-12 items-center gap-2 px-1 py-2" : "w-72 p-2",
+      strip ? "w-12 items-center gap-2 px-1 py-2" : `${fullWidth ? "w-full" : "w-72"} p-2`,
       dropTarget ? "ring-2 ring-primary/40" : "",
     ].join(" "),
   };
