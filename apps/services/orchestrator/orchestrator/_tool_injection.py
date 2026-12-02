@@ -7294,11 +7294,19 @@ async def _inject_api_connections(
     ``orchestrator.api_tools.attach`` then reads the connections, applies the
     grant of the routes, adds the tools, installs the gate and writes the
     brief lines. A fault never blocks the run.
-    Fence: ``tests/unit/test_api_chat_tools.py``."""
+
+    MIR-4 (``crm_connectors.md`` §7.4): ``orchestrator.mirror_tools.attach``
+    runs after it, as a step of its own. So a fault or a refusal of the API
+    step, such as a changed Salesforce template, never blocks the mirror
+    tools. That step also needs ``SALESFORCE_MIRROR_ORGS``, and refuses a run
+    that refuses cards (a WhatsApp run).
+    Fences: ``tests/unit/test_api_chat_tools.py``,
+    ``tests/unit/test_mirror_chat_tools.py``."""
     try:
         from acb_skills import server_brief
 
         server_brief.set_api_attached([], [])  # no API line of an older run stays
+        server_brief.set_mirror_attached([])  # and no mirror line (MIR-4)
     except Exception as exc:  # the class only
         _log.warning("api.briefs_unavailable", error=type(exc).__name__)
     if no_egress or batch_thread or is_authorized is None:
@@ -7315,6 +7323,7 @@ async def _inject_api_connections(
     org = organization_id or _run_org_or_none()
     if not org:
         return
+    member = ""
     try:
         from orchestrator import _maf_mcp, api_tools
 
@@ -7337,6 +7346,14 @@ async def _inject_api_connections(
         await api_tools.attach(agent, org=str(org), member=member, has=has)
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("api.attach_failed", error=type(exc).__name__)
+        if not member:
+            return
+    try:
+        from orchestrator import mirror_tools
+
+        await mirror_tools.attach(agent, org=str(org), member=member, has=has)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("mirror.attach_failed", error=type(exc).__name__)
 
 
 async def _note_withheld_servers(
