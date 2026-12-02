@@ -1367,8 +1367,8 @@ async def agent_registry_set_skills(agent: str, turn_off: list[str] | None = Non
         projects-reminders, projects-reports, projects-authority, projects-waiting,
         calendar-day, mail-tasks, calendar-day-state, projects-cycles, settings, studio,
         studio-more, studio-approvals, studio-workflows, studio-repair, studio-apps,
-        studio-views, studio-share, org-admin, people, calendar-connections, notes,
-        chat-threads, chat-files, agent-registry.
+        studio-views, studio-code, studio-share, org-admin, people, calendar-connections,
+        notes, chat-threads, chat-files, agent-registry.
 
     Args:
         agent: the name or the display name of the agent, as the member gave it.
