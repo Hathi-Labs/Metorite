@@ -25,6 +25,11 @@ Fences (R7):
   real ``generate_notes``, a task item makes one pm_task in org B, a document
   item makes one document in org B, and an email item makes ONE provider
   draft and NO send. Org A does not move.
+* ``notes-auto-settings-fail-closed``: a member turned every kind off, and
+  the read of the settings fails (a bad row, a failed statement). The run
+  acts on nothing. A missing row still gives the defaults, and a meeting
+  with no owner reads the settings of ``triggered_by``. RED when
+  ``auto_dispatch`` reads through ``settings.load``.
 * ``notes-auto-flag-other-org``: the flag lists org A only. A meeting of org
   B acts on nothing.
 * ``notes-auto-ambient-mismatch`` and ``notes-auto-unresolved``: nothing is
@@ -233,7 +238,7 @@ def rig(promoted, monkeypatch):  # noqa: F811
         return {"path": a[1]}
 
     real_session = dispatch._tenant_session
-    real_load = notes_settings.load
+    real_load = notes_settings.load_strict
 
     @asynccontextmanager
     async def _counted_session(*a, **kw):
@@ -254,7 +259,7 @@ def rig(promoted, monkeypatch):  # noqa: F811
     monkeypatch.setattr(dispatch, "record", lambda _ev: None, raising=False)
     monkeypatch.setattr(dispatch, "_tenant_session", _counted_session)
     monkeypatch.setattr(dispatch, "_get_db", _no_unbound)
-    monkeypatch.setattr(notes_settings, "load", _counted_load)
+    monkeypatch.setattr(notes_settings, "load_strict", _counted_load)
     monkeypatch.setattr(summaries, "_single_pass", _single_pass)
     monkeypatch.setattr(summaries, "_llm_json", _doc_llm)
     monkeypatch.setattr(blob_store, "put_file", _put_file)
@@ -437,6 +442,82 @@ async def test_flag_on_follows_the_members_settings(rig) -> None:
     _flag("*")
     got = await _auto(rig)
     assert got == {"dispatched": 1, "failed": 0, "skipped": 2}
+    assert _acts(rig) == (0, 1, 0, 0)
+
+
+# ── notes-auto-settings-fail-closed ──────────────────────────────────────────
+
+
+def _kinds_off(rig: Any) -> None:
+    with rig.p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE copilot_config SET auto_dispatch_tasks = false, "
+            "auto_dispatch_emails = false, auto_dispatch_docs = false "
+            "WHERE owner_email = :e"), {"e": rig.owner})
+
+
+@pytest.mark.parametrize("how", ["bad-row", "bad-statement"])
+async def test_a_failed_settings_read_dispatches_nothing(
+    rig, monkeypatch, how,
+) -> None:
+    """The member turned every kind off. The read of that row fails. The
+    defaults say every kind is on, so a read that falls back to them would
+    act against the member's choice. The run must act on nothing."""
+    from gateway.routes.notes import settings as notes_settings
+
+    _kinds_off(rig)
+    if how == "bad-row":
+        # A value that is not an object: the mapping of the row raises.
+        with rig.p.admin_engine.begin() as c:
+            c.execute(text(
+                "UPDATE copilot_config SET template_instructions = "
+                "CAST('[1]' AS jsonb) WHERE owner_email = :e"), {"e": rig.owner})
+    else:
+        # A statement that fails in the bound session.
+        monkeypatch.setattr(notes_settings, "_SETTINGS_SQL",
+                            "SELECT * FROM copilot_config_b2_missing "
+                            "WHERE owner_email = :e")
+    _seed_b(rig, TASK, EMAIL, DOC)
+    _flag("*")
+    got = await _auto(rig)
+    assert got == _NOTHING, got
+    assert _acts(rig) == (0, 0, 0, 0), (
+        "a failed settings read turned the kinds on")
+    assert rig.calls["doc_llm"] == []
+    assert all(r.status == "draft" and r.dispatch_ref is None for r in _rows(rig))
+
+
+async def test_a_working_read_with_every_kind_off_dispatches_nothing(rig) -> None:
+    _kinds_off(rig)
+    _seed_b(rig, TASK, EMAIL, DOC)
+    _flag("*")
+    assert await _auto(rig) == {"dispatched": 0, "failed": 0, "skipped": 3}
+    assert _acts(rig) == (0, 0, 0, 0)
+
+
+async def test_a_missing_settings_row_gives_the_defaults(rig) -> None:
+    """No row is the shipped choice: every kind is on."""
+    with rig.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM copilot_config WHERE owner_email = :e"),
+                  {"e": rig.owner})
+    _seed_b(rig, TASK, EMAIL, DOC)
+    _flag("*")
+    assert await _auto(rig) == {"dispatched": 3, "failed": 0, "skipped": 0}
+    assert _acts(rig) == (0, 1, 1, 1)
+
+
+async def test_a_meeting_with_no_owner_reads_the_settings_of_the_trigger(
+    rig,
+) -> None:
+    with rig.p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE copilot_config SET auto_dispatch_tasks = false, "
+            "auto_dispatch_docs = false WHERE owner_email = :e"), {"e": rig.owner})
+        c.execute(text("UPDATE meeting SET owner_email = NULL "
+                       "WHERE id = CAST(:m AS uuid)"), {"m": rig.meeting})
+    _seed_b(rig, TASK, EMAIL, DOC)
+    _flag("*")
+    assert await _auto(rig) == {"dispatched": 1, "failed": 0, "skipped": 2}
     assert _acts(rig) == (0, 1, 0, 0)
 
 

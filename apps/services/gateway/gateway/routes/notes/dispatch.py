@@ -1252,7 +1252,18 @@ async def auto_dispatch(meeting_id: str, triggered_by: str) -> dict:
             ).fetchall()
             # The settings of the owner, read in the same bound session. An
             # unbound read sees no row under RLS and gives the defaults.
-            cfg = await notes_settings.load(meeting.owner_email or "", db)
+            # The strict read raises on an error, because the defaults turn
+            # every kind on. A failed read dispatches nothing. An old
+            # meeting can have no owner, so the trigger is the fallback.
+            try:
+                cfg = await notes_settings.load_strict(
+                    meeting.owner_email or triggered_by, db)
+            except Exception as exc:
+                _log.warning(
+                    "notes.auto_dispatch_settings_failed",
+                    meeting_id=str(meeting_id)[:64],
+                    error=f"{type(exc).__name__}: {str(exc)}"[:200])
+                return {"dispatched": 0, "failed": 0, "skipped": 0}
         allowed = {
             "task": cfg.auto_dispatch_tasks,
             "email": cfg.auto_dispatch_emails,

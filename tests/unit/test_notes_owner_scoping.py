@@ -485,6 +485,8 @@ def auto_dispatch_rig(monkeypatch):
         )
 
     monkeypatch.setattr(notes_settings, "load", _load)
+    # Task 4778 B2: auto_dispatch reads through the strict read.
+    monkeypatch.setattr(notes_settings, "load_strict", _load)
 
     sent: list[tuple] = []
 

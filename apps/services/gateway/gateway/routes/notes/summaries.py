@@ -465,9 +465,11 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
             )
         _log.info("notes.summary_done", meeting_id=meeting_id, run_id=run_id)
 
-        # Auto-dispatch: confident action items become real work (a task,
-        # a sent email, a draft document) without another click, per the
-        # user's per-kind settings. After the summary commit, and never able
+        # Auto-dispatch: confident action items become real work (a task, a
+        # mailbox draft, a draft document) without another click, per the
+        # user's per-kind settings. A background run never sends an email.
+        # It only makes a draft (task 4728). It is dark behind
+        # NOTES_AUTO_DISPATCH_ORGS. After the summary commit, and never able
         # to fail it — notes exist even if dispatch has a bad day.
         try:
             from gateway.routes.notes import dispatch as notes_dispatch

@@ -238,3 +238,60 @@ def test_the_auto_dispatch_flag_is_empty_by_default() -> None:
     from acb_common.flag_registry import FlagRegistry
 
     assert FlagRegistry.model_fields["notes_auto_dispatch_orgs"].default == ""
+
+
+# ── settings.load_strict: a failed read never gives the defaults (B2) ────────
+
+
+class _Result:
+    def __init__(self, row):
+        self._row = row
+
+    def fetchone(self):
+        return self._row
+
+
+class _Db:
+    def __init__(self, row=None, error: Exception | None = None):
+        self.row, self.error = row, error
+
+    async def execute(self, *_a, **_kw):
+        if self.error is not None:
+            raise self.error
+        return _Result(self.row)
+
+
+async def test_load_strict_gives_the_defaults_only_for_a_missing_row() -> None:
+    from gateway.routes.notes import settings as notes_settings
+
+    got = await notes_settings.load_strict("me@x.com", _Db(row=None))
+    assert (got.auto_dispatch_tasks, got.auto_dispatch_emails,
+            got.auto_dispatch_docs) == (True, True, True)
+
+
+async def test_load_strict_raises_on_a_read_error() -> None:
+    from gateway.routes.notes import settings as notes_settings
+
+    with pytest.raises(RuntimeError):
+        await notes_settings.load_strict(
+            "me@x.com", _Db(error=RuntimeError("statement timeout")))
+    # `load` keeps its contract: it never raises.
+    got = await notes_settings.load(
+        "me@x.com", _Db(error=RuntimeError("statement timeout")))
+    assert got.auto_dispatch_tasks is True
+
+
+async def test_load_strict_raises_on_a_bad_row_and_an_empty_owner() -> None:
+    from types import SimpleNamespace
+
+    from gateway.routes.notes import settings as notes_settings
+
+    bad = SimpleNamespace(
+        template_instructions=[1], instructions="", copilot_default_on=False,
+        copilot_sensitivity="normal", default_template=None, bot_name=None,
+        live_transcription="auto", auto_dispatch_tasks=False,
+        auto_dispatch_emails=False, auto_dispatch_docs=False)
+    with pytest.raises(AttributeError):
+        await notes_settings.load_strict("me@x.com", _Db(row=bad))
+    with pytest.raises(ValueError):
+        await notes_settings.load_strict("  ", _Db(row=None))
