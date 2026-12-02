@@ -164,7 +164,7 @@ def _go(world: Any, fn: Any) -> Any:
 async def _tool(org: str, files: dict[str, str] = FILES_ONE) -> str:
     """A package of OWEN, with version 1 published and its files."""
     async with tenant_session(org) as db:
-        pkg = await store.create_package(db, OWEN, _manifest())
+        pkg = await store.create_package(db, OWEN, _manifest(), author=store.NO_HISTORY)
     async with tenant_session(org) as db:
         assert await store.publish_version(db, OWEN, pkg.id, "v1", catalog=CATALOG,
                                            files=files)
@@ -177,7 +177,7 @@ async def _second(org: str, pid: str) -> None:
         found = await store.get_package(db, OWEN, pid)
         assert found is not None
         doc = {**found.manifest, "purpose": "Two."}
-        assert await store.update_manifest(db, OWEN, pid, doc) is not None
+        assert await store.update_manifest(db, OWEN, pid, doc, author=store.NO_HISTORY) is not None
     async with tenant_session(org) as db:
         assert await store.publish_version(db, OWEN, pid, "v2", catalog=CATALOG,
                                            files=FILES_TWO)
