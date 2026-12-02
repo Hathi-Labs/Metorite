@@ -199,10 +199,12 @@ export function MirrorPanel({ state, busy, message, now, include, onSync, onAskD
                         onChange={() => include.onToggle(name)}
                         aria-label={`Include ${shown}`}
                       />
-                      <span className="min-w-0 break-words text-foreground [overflow-wrap:anywhere]">{shown}</span>
-                      {shown !== name ? (
-                        <span className="min-w-0 break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{name}</span>
-                      ) : null}
+                      <span className="min-w-0 break-words text-foreground [overflow-wrap:anywhere]">
+                        {shown}
+                        {shown !== name ? (
+                          <span className="ml-2 text-xs text-muted-foreground">{name}</span>
+                        ) : null}
+                      </span>
                     </label>
                   </li>
                   );
