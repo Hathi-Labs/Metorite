@@ -3793,8 +3793,17 @@ When a needed pack does not fit, held packs leave in this order until it fits:
   This order keeps D169 item 8: a new need never loses to an old sticky pack. It agrees with steps 2 and 3 of the list above. Among the new packs, STL-1 keeps the rule of task 1573. A pack of the surface only leaves before a pack of the words.
 
   Named packs can remain over the guard. Then the pack that came in last by the words of this turn stays out of the request. Its load fails closed, and the model-only note says: finish this part first, then load it. This is a real limit (L6), and no text names a tool or a later message.
-- **The history.** A pack that leaves keeps its results in the history. When a later step needs it, it loads again in silence. A pack leaves and comes back at most twice in a run. The log counts each swap.
-- **A stored call to a tool that left.** Since task 1747, a turn can start with a pack gone while the history of earlier turns names its tool. The model then got "Function not found" and no error from the provider (`tool_packs.py:4553-4555`). That evidence is from a later turn, not from the same run. So STL-4 probes a swap inside one run on each vendor of the chains before it merges.
+- **The terms in code (the STL-4 audit).**
+  - A call "returned" when the pack is in `ran` and its count of calls in flight (`PackRun.flight`) is 0. `ran` alone is a call that started, and `noted` is set at the first return only.
+  - A pack "of the surface" came in at the layer `surface`. The words of this turn "name" a pack when `matched_layer` of the words finds it (`PackRun.named`).
+  - Order 4 and order 5 sort by the key `(order, last_call, first load)`. A pack of the surface that was never called leaves first.
+  - Orders 4 and 5 act in the middle of a turn only. `_leave_order` and the cap of `choose` do not change, because no call has run at the start of a turn.
+- **The history and the return.** A pack that leaves keeps its results in the history. Before STL-4, a pack that left could not come back in the same run. STL-4 adds the return: a load of a pack that left is legal, and it loads again in silence. A pack leaves at most twice in a run (`PackRun.leaves_n`). After that it is not spare, and the log counts each swap.
+- **A stored call to a tool that left.** Since task 1747, a turn can start with a pack gone while the history of earlier turns names its tool. The model then got "Function not found" and no error from the provider (`tool_packs.py:4553-4555`). That evidence is from a later turn, not from the same run, and its vendor is not recorded.
+- **The vendor probe (before the flag flip, not before the merge).** One request for each of five models: `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `deepseek-v4-pro` and `deepseek-flash` (the models of `rate_card.json`). The history holds a user turn, a call of a tool, its result and a new user turn. The `tools` list of the request leaves out that tool and keeps the base tools. The probe passes when the provider answers and gives no error.
+  - The repo binds the chat tiers to DeepSeek only (`infra/customer_console/002_seed_catalog.sql`). The Anthropic chains of §11.4 come from an operator note and are not verified.
+  - A hermetic test proves our side only: the next request keeps the history call and drops the tool. It does not prove that a vendor accepts.
+  - The cost is about USD 0.05 for the five requests (an estimate from the rate card). It runs under the pilot rule of §11.7 (`--budget-usd 0.50`). A run over USD 0.50 needs the OK of the owner on task 4685.
 
 #### 11.5.5 Invisible: each text that names a tool, a pack, an assistant or a load
 
@@ -3865,7 +3874,7 @@ Each rung ends in a demo on production in the own org of the owner, after the ow
 | STL-2b | 4906 | Measure each pack at run time, and drop the literal and the golden | STD, shared seam | AGENT-SAFE, dark | 1 |
 | STL-3 | 4683 | The stable index in the load description, and the check of an integration | STD | AGENT-SAFE, dark | 1 |
 | STL-5 | 4684 | Several packs in one load | STD | AGENT-SAFE, dark | 1 |
-| STL-4 | 4685 | Leave orders 4 and 5, the swap limit, and the probe of a swap in one run | STD, shared seam, Opus builder | AGENT-SAFE, dark | 2 |
+| STL-4 | 4685 | Leave orders 4 and 5, the return path, the swap limit, the final room texts, and the vendor probe | STD, shared seam, Opus builder | AGENT-SAFE, dark. The probe is OWNER-GATE over USD 0.50 | 2 |
 | STL-6 | 4686 | The unknown-name path, built in the middleware of HRD-1 (`unknown_tool.py`). BUILT 2026-12-01 | STD, shared seam, Opus builder | AGENT-SAFE, dark | 2 |
 | STL-7 | 4687 | The later texts of §11.5.5, no WT-4 line and no loader rows | LOW | AGENT-SAFE, dark | 2 |
 | STL-8L | 4688 | The live run of the `stl` arm | LOW | OWNER-GATE over USD 0.50 | before each flip |
@@ -3949,7 +3958,22 @@ A pending chat runs and is reported, and stop result 13 skips it. `::test_pendin
 - **Fences.** In `test_load_skill_tools.py`: `::test_two_packs_one_add`, `::test_old_pack_argument_still_loads_one`, `::test_partial_fit_loads_the_subset`, `::test_set_never_moves_its_own_pack`, `::test_one_make_room_for_the_set`, `::test_mcp_rule_binds_each_pack_of_the_set`, `::test_add_tools_error_loads_none_and_undoes_the_record`, `::test_set_capped_at_six`, `::test_flag_off_schema_and_description_unchanged` and `::test_texts_hold_no_tool_talk_for_the_member`.
 - **Verify.** `timeout 900 uv run pytest tests/unit/test_load_skill_tools.py tests/unit/test_seamless_tools.py tests/unit/test_seamless_index.py tests/unit/test_pack_room.py tests/unit/test_exact_tool_count.py -q`, then `uv run python scripts/affected_tests.py --run`.
 
-**STL-4.** Files: `tool_packs.py` (`spare`, `_room_for`, `_make_room`). Done when: orders 4 and 5 hold, a pack with a call in flight never leaves, and the live arm shows that each vendor of the chains accepts a run that swapped a pack out after its call. Fences: `test_pack_room.py::test_returned_surface_pack_leaves`, `::test_in_flight_pack_stays` and `::test_swap_limit`.
+**STL-4 (task 4685).** STD, shared seam, Opus builder. It stacks on STL-7 (PR 3314). It merges dark, and the vendor probe gates the flag flip.
+- **Files.**
+  - `packages/acb_skills/acb_skills/tool_packs.py`, the record: `PackRun` (`flight`, `last_call`, `named`, `surface`, `leaves_n`, `add`, `leaves`, `spare(incoming)`, `can_leave`).
+  - `tool_packs.py`, the calls: `pack_tool_runs`, `pack_tool_done` (new), `_admit_pack`, `_cap_refused`, `_gate` (a pack in `left` may load) and `_load_set` (it asks `spare` for each pack).
+  - `tool_packs.py`, the texts: `made_room_line`, `_past_cap`, `_no_path` and three new texts.
+  - `apps/services/orchestrator/orchestrator/_tool_injection.py`: `_pack_call` calls `pack_tool_done` in a `finally`, so an error and a card that waits are both counted.
+  - `evals/one_assistant_measure/scenarios_stl.py`: `stl_swap` leaves `PENDING`.
+  - Tests: `tests/unit/test_pack_room.py`, `tests/unit/test_seamless_tools.py` and `tests/unit/test_one_assistant_measure_stl.py`.
+- **The texts (flag on only).** Each old constant keeps its bytes.
+  - `LOAD_MADE_ROOM_PLAIN`: "To make room, the {labels} tools left this request. Their results stay in this chat. To use them again, call load_skill_tools with their pack."
+  - `LOAD_PAST_CAP_WAIT`, for a call in flight only: "Not loaded. A call of another pack is still running, and the {label} tools do not fit beside it. Finish that call, then call load_skill_tools with "{slug}" again."
+  - `LOAD_PAST_CAP_PLAIN`, for no call in flight: "Not loaded. The {label} tools do not fit in this request now. " followed by `PLAIN_END`.
+- **Not in STL-4.** `_leave_order` and the cap of `choose`. The unknown-name path (STL-6). The texts of STL-7.
+- **Done when.** Orders 4 and 5 hold. A pack with a call in flight or a card that waits never leaves. A pack that left loads again in the run, at most twice. The texts above hold no tool talk for the member. With the flag off, `spare` and each text are the same bytes as today. The scripted `stl_swap` chat passes.
+- **Fences.** In `test_pack_room.py`: `::test_returned_surface_pack_leaves`, `::test_in_flight_pack_stays`, `::test_swap_limit`, `::test_order5_needs_named_incoming`, `::test_key_least_recently_called_first`, `::test_waiting_card_pack_stays`, `::test_needs_never_leaves`, `::test_second_call_in_flight_blocks_leave`, `::test_left_pack_returns_in_the_run` and `::test_flag_off_spare_unchanged`. In `test_seamless_tools.py`: `::test_made_room_line_plain_no_hand_off`, `::test_in_flight_text_one_line`, `::test_past_limit_text_model_only` and `::test_flag_off_texts_byte_identical`. The fence of §11.5.5 covers the three new texts. `test_one_assistant_measure_stl.py::test_stl_swap_chat_passes_scripted`.
+- **Verify.** `timeout 900 uv run pytest tests/unit/test_pack_room.py tests/unit/test_seamless_tools.py tests/unit/test_load_skill_tools.py tests/unit/test_pack_tokens.py tests/unit/test_seamless_index.py tests/unit/test_exact_tool_count.py tests/unit/test_one_assistant_measure_stl.py -q`, then the scripted run `--scripted --arms pack,stl`, then `uv run python scripts/affected_tests.py --run`. The live probe is not part of this verify.
 
 **STL-6 (task 4686). BUILT 2026-12-01, dark behind `SEAMLESS_TOOLS_ORGS`.**
 - **Files.** `packages/acb_skills/acb_skills/unknown_tool.py` (the load condition of `UnknownToolAnswer._rewrite`). `evals/one_assistant_measure/scenarios_stl.py` (`stl_sticky_gone` is live) and `run.py` (stop result 5 counts each load of the unknown-name path). `tool_packs.py` and `tool_guard.py` do not change.
