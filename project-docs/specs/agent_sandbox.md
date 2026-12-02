@@ -5511,8 +5511,10 @@ npx tsc --noEmit && npx vitest run src/app/studio/approvals src/lib/studio
 #### Fences
 
 SBX-F24 is complete after 6a: the parser, the list, the wildcard and the
-caller half. SBX-F13 binds after 6b and 6c. SBX-F14 binds after 6d. The two
-new R8 files join the `--must-run` lists of `tests/fences.json`.
+caller half. SBX-F13 binds after 6b and 6c. SBX-F14 binds after 6d. The new R8
+files join the `--must-run` lists of `tests/fences.json`. A hermetic file stays out
+of them: `test_deploy_pipeline.py` fails when a guard names a file that no R8
+shard runs.
 
 **Tenancy (R5, R6, R8).** Each read runs in `tenant_session(org)` with the org
 and the member of the run binding, never a tool argument. The read across
