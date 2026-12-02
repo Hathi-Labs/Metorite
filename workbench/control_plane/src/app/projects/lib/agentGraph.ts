@@ -84,7 +84,6 @@ import {
   type Side,
   bearingOf,
   closeRuns,
-  curvePoints,
   endsFit,
   headBox,
   nearBoxes,
@@ -329,8 +328,10 @@ export const GRAPH_X = { root: 0, person: 166, orch: 388, session: 626, rail: 12
  * The rail stands clear of the sub-agent column (1216 + 230), with room for the trunk nodes.
  * AMR-8: the gap between the orchestrator (612 + 214) and the agents is 94, so the
  * label of a line ("hands off to") fits in it, clear of both cards.
+ * AMR-23: the gap after the person is 48 (it was 16), so the lines that leave
+ * the person card have room for their own turns, and no line bundles in it.
  */
-export const TREE_X_BY_MACHINE = { root: 0, person: 166, machine: 388, orch: 612, session: 920, sub: 1216, rail: 1568 } as const;
+export const TREE_X_BY_MACHINE = { root: 0, person: 166, machine: 420, orch: 644, session: 952, sub: 1248, rail: 1600 } as const;
 /** How far the card columns move left when the machine column is gone. */
 const MACHINE_STEP = TREE_X_BY_MACHINE.orch - TREE_X_BY_MACHINE.machine;
 /**
@@ -1335,34 +1336,14 @@ function routeCards(graph: Graph, u: number): void {
     const y0 = Math.min(...ys);
     return nearBlocks(a, { x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0 });
   };
-  const tops = (graph.frames ?? []).filter((f) => !f.nested);
-  const within = (n: Box, f: Box) => n.x >= f.x && n.y >= f.y && n.x + n.w <= f.x + f.w && n.y + n.h <= f.y + f.h;
-  const frameAt = (n: Box) => tops.find((f) => within(n, f));
   type Line = { edge: GraphEdge; s: GraphNode; t: GraphNode; from: Side; to: Side; start: Pt; end: Pt; joined: boolean; looped: boolean };
   const lines: Line[] = [];
   for (const edge of graph.edges) {
     const s = byId.get(edge.from);
     const t = byId.get(edge.to);
-    // AMR-20: a tree line into a context card routes by the same rule as a line into an agent card.
-    if (!s || !t || !(t.kind === "session" || t.kind === "orch" || (t.kind === "context" && edge.kind === "tree"))) continue;
-    // AMR-20 review: a dispatch line from a context card always routes, clear of every card.
-    const fromContext = s.kind === "context" && edge.kind === "dispatch" && isCard(t);
-    if (s.kind !== "session" && s.kind !== "orch" && !fromContext) {
-      if (edge.kind !== "tree" || edge.side || edge.down) continue;
-      const curve = curvePoints({ x: s.x + s.w, y: s.y + s.h / 2 }, { x: t.x, y: t.y + t.h / 2 });
-      // AMR-20: a tree line whose curve crosses a node that it does not join gets a route,
-      // for example the line from the root to a context card past the person cards.
-      const crossed = graph.nodes
-        .filter((n) => n.id !== s.id && n.id !== t.id)
-        .map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h }));
-      const crosses = nearBoxes(curve, crossed, 0.01).length > 0;
-      // A tree line into a card of a team: route it also when its curve runs too close to another card of that team.
-      const frame = frameAt(t);
-      const others = frame
-        ? graph.nodes.filter((n) => isCard(n) && n.id !== t.id && frameAt(n) === frame).map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h }))
-        : [];
-      if (!crosses && nearBoxes(curve, others, CLEAR * u).length === 0) continue;
-    }
+    // AMR-23: ONE routing for every line of the map. A tree line, a dispatch
+    // line, a baton and a trunk line all route, whatever node stands at each end.
+    if (!s || !t) continue;
     const zero = { x: 0, y: 0 };
     lines.push({ edge, s, t, from: "right", to: "left", start: zero, end: zero, joined: false, looped: false });
   }
@@ -1450,7 +1431,11 @@ function routeCards(graph: Graph, u: number): void {
     for (const l of lines) l.looped = best!.looped.has(l);
     return changed;
   };
-  const groupOf = (l: Line) => (l.joined ? `join:${l.end.x},${l.end.y}` : l.edge.id);
+  /**
+   * AMR-23: the tree lines that leave one node are ONE bus. They may share the
+   * run beside the node, so a person with many lanes never bundles its lines.
+   */
+  const groupOf = (l: Line) => (l.joined ? `join:${l.end.x},${l.end.y}` : l.edge.kind === "tree" ? `tree:${l.edge.from}` : l.edge.id);
   /** The faults of one line: a card it crosses, a run beside another line, a card closer than CLEAR. */
   /** The runs that stand near the two cards of a line. A run far away cannot lie beside it. */
   const runsNear = (l: Line, runs: readonly Run[]) => {
@@ -1484,9 +1469,12 @@ function routeCards(graph: Graph, u: number): void {
           : routeLine({ at: l.start, side: l.from }, { at: e, side: l.to }, ends, blocksNear, opts);
       let points = route(near);
       // AMR-20d: a route that runs out of the box of its two cards routes again, with the cards it passes.
-      const wide = routeBlocks(l.s, l.t, points);
-      if (wide.length > near.length) {
-        near = [...new Set([...near, ...wide])];
+      // AMR-23: the new route can run out again, beyond the cards it saw. It routes once more with every box of the map, unless it crosses none.
+      for (let pass = 0; pass < 2; pass++) {
+        const seen = pass === 0 ? [...new Set([...near, ...routeBlocks(l.s, l.t, points)])] : blocks;
+        if (seen.length === near.length) break;
+        if (pass === 1 && routeHits(points, blocks.filter((k) => k.weight >= 10)) === 0) break;
+        near = seen;
         points = route(near);
       }
       l.edge.route = { from: l.from, to: l.to, points };

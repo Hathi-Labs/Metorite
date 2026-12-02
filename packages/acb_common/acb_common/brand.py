@@ -4,16 +4,19 @@ AROH-3 (Metorite task 4240, epic 4236). One setting, ``BRAND``, picks the
 brand. The values are ``metorite`` (the default) and ``aroh``. An empty or
 unknown value reads as ``metorite``, so a typo never rebrands Metorite.
 
-This table is the MASTER. Two copies exist, because Next.js here imports
-nothing outside its app folder:
+This table is the MASTER. Three copies exist. Next.js here imports nothing
+outside its app folder, and the Tally bridge ships alone:
 
 - ``workbench/control_plane/src/lib/brand.ts``
 - ``workbench/operator_console/src/lib/brand.ts``
+- ``apps/connectors/tally_bridge/tally_bridge/brand.py`` (the product names
+  only)
 
-Each copy holds the table between the markers ``BRANDS-TABLE-START`` and
-``BRANDS-TABLE-END`` as plain JSON. Fence: ``tests/unit/test_brand_layer.py``
-fails when a copy differs from this table, and when the default is not
-Metorite.
+Each ``brand.ts`` copy holds the table between the markers
+``BRANDS-TABLE-START`` and ``BRANDS-TABLE-END`` as plain JSON. Fence:
+``tests/unit/test_brand_layer.py`` fails when a ``brand.ts`` copy differs from
+this table, and when the default is not Metorite.
+``tests/unit/test_brand_backend.py`` fails when the bridge copy differs.
 
 ⚠️ Brand layer only. Do not rename a code identifier, a package, an env name
 or a table because of a brand (decision of 2026-11-28, epic 4236).

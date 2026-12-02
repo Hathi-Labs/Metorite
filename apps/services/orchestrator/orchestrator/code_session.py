@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from acb_common import get_logger, get_settings
+from acb_common.brand import branded
 
 _log = get_logger("orchestrator.code_session")
 
@@ -44,7 +45,7 @@ _log = get_logger("orchestrator.code_session")
 # surfaces to the calling agent as a tool error, not a hung turn.
 CODE_SESSION_TIMEOUT_SECONDS = 600.0
 
-_HARNESS_INSTRUCTIONS = """You are Metorite's coding engine, invoked as a \
+_HARNESS_INSTRUCTIONS = branded("""You are Metorite's coding engine, invoked as a \
 bounded tool by another agent. You write, edit, run, and test scripts inside \
 THIS agent's workspace. You have NO memory of previous sessions — the \
 workspace is the memory. Follow this contract exactly:
@@ -79,7 +80,7 @@ hard-code, print, log, or write a credential value into any file — scripts \
 must degrade with a clear message when a var is unset.
 8. End with a concise report: what you created/changed, how to run it, and \
 the final run's key output.
-"""
+""")
 
 
 async def run_copilot_code_session(
@@ -220,7 +221,7 @@ EMPTY_ANSWER_NUDGE = (
     "the report: what you created or changed, how to run it, and the key output."
 )
 
-_MAF_HARNESS_INSTRUCTIONS = """You are Metorite's coding engine, invoked as a \
+_MAF_HARNESS_INSTRUCTIONS = branded("""You are Metorite's coding engine, invoked as a \
 bounded tool by another agent. You write, edit, run and test scripts in THIS \
 agent's workspace. You have NO memory of previous sessions. The workspace is \
 the memory. Follow this contract exactly.
@@ -257,7 +258,7 @@ the package in this chat's own `.local` folder.
 hard-code, print, log or write a credential value into any file.
 9. End with a concise report: what you created or changed, how to run it, \
 and the key output of the final run.
-"""
+""")
 
 
 class CodeSessionError(RuntimeError):

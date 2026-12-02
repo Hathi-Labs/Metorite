@@ -141,6 +141,16 @@ change.
 Production holds `*` (owner, 2026-12-01). So the chat tools of API-4 need
 `API_CHAT_ORGS` too. A flip stays OWNER-GATE (`enforcement-flip`).
 
+`API_DISCOVERY_ORGS` lets the admins of an org connect an API template of
+their own (`api_connections.md` §2.14, API-8a). The connect route
+`POST /integrations/api/org/connect` also needs `API_CONNECTIONS_ORGS`. `*`
+lists every org, and the default is empty. Empty is the kill switch: the
+route answers 404, and the loader and `closed_list` read no org row. Its one
+reader is `acb_common.api_connections_flag.api_discovery_allowed`.
+
+A reload applies a change to `API_DISCOVERY_ORGS`. The flip is owner-only
+until the owner approves the walk of S6 (D218).
+
 `APP_LEAD_RUNS_ORGS` lets the lead of a project, or of a project above it,
 Release and Resume an agent run on that project (`agent_coordination.md`
 §3.10.2, SW-48). Its one reader is
@@ -1046,6 +1056,17 @@ An `org` need fails in an org with no approved org install. It fails in a privat
 Since I9b-1, a need that names `scopes` also fails closed when the connected row holds fewer scopes, or none. The GitHub App row writes empty scopes, and Zoho records the requested set. An unapproved `org` need always reads "an admin must approve this app", whatever the rows say.
 
 Before a flip, count five things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows. Count the connected rows of each provider whose `scopes` is empty. Count the versions whose `connections` name `scopes`, with the scope names of each.
+
+`STUDIO_CORE_NAMES_ORGS` lets the Studio action door name a relation to a CRM
+record (`ai_studio_rows/REL-R4a.md`). For each listed org, a get or a list
+answers the title of each `crm.lead`, `crm.contact`, `crm.company` and
+`crm.deal` id in `names`. The door reads it through the open reader of the
+CRM, as the caller, after its own session closes. `*` lists every org, and the
+default is empty. Empty means the door answer stays the same as before REL-R4a.
+
+Its one reader is `gateway.routes.studio.flags.core_names_allowed`, and each
+request asks it. The door also needs `STUDIO_ORGS`. A reload applies a change,
+and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
 (`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`

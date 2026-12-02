@@ -1,0 +1,358 @@
+"""Task 4831 — the org of a live run decides who may control it (hermetic).
+
+``run_liveness.run_control_verdict`` reads the org of a live run from its run
+record, or from the caller's own live-run index. ``stream_relay.cancel_run``
+refuses a run of another org when the caller names its org. The ONE gateway
+guard, ``gateway.rooms.refuse_run_of_another_org``, answers 404 for a thread
+with no row whose live run is not the caller's org's. The R8 half is
+``test_run_control_tenant_r8.py``.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+
+stream_relay = pytest.importorskip("orchestrator.stream_relay")
+run_liveness = pytest.importorskip("orchestrator.run_liveness")
+
+from fastapi import HTTPException  # noqa: E402
+
+# A fixture, resolved by name (F401 and F811 otherwise).
+from tests.unit.test_chat_deploy_recovery import fake_redis  # noqa: E402, F401
+
+_ORG_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+_ORG_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+_TID = "t-4831"
+
+
+async def _live(r, *, record: dict | None, owner: str | None = None) -> None:
+    """A live run on ``_TID``: the flag, the owner and the run record."""
+    owner = owner or run_liveness.INSTANCE_ID
+    await r.set(stream_relay._active_key(_TID), "1")
+    await r.set(run_liveness.run_owner_key(_TID), owner)
+    if record is not None:
+        await r.hset(run_liveness.instance_runs_key(owner), _TID, json.dumps(record))
+
+
+def _verdict(org):
+    return asyncio.run(run_liveness.run_control_verdict(_TID, org))
+
+
+# ---------------------------------------------------------------------------
+# run_control_verdict
+# ---------------------------------------------------------------------------
+
+def test_no_live_run_is_idle(fake_redis):  # noqa: F811
+    assert _verdict(_ORG_A) == run_liveness.RUN_IDLE
+    assert _verdict(None) == run_liveness.RUN_IDLE
+
+
+def test_a_run_of_the_callers_org_is_own(fake_redis):  # noqa: F811
+    asyncio.run(_live(fake_redis, record={"org": _ORG_A, "runId": "r1"}))
+    assert _verdict(_ORG_A) == run_liveness.RUN_OWN
+
+
+def test_a_run_of_another_org_is_foreign(fake_redis):  # noqa: F811
+    asyncio.run(_live(fake_redis, record={"org": _ORG_A, "runId": "r1"}))
+    assert _verdict(_ORG_B) == run_liveness.RUN_FOREIGN
+
+
+def test_a_record_with_no_org_is_foreign_for_a_caller_with_an_org(fake_redis):  # noqa: F811
+    asyncio.run(_live(fake_redis, record={"org": None, "runId": "r1"}))
+    assert _verdict(_ORG_A) == run_liveness.RUN_FOREIGN
+
+
+def test_no_record_and_no_index_entry_is_foreign(fake_redis):  # noqa: F811
+    asyncio.run(_live(fake_redis, record=None))
+    assert _verdict(_ORG_A) == run_liveness.RUN_FOREIGN
+
+
+def test_a_caller_with_no_org_never_controls_a_live_run(fake_redis):  # noqa: F811
+    asyncio.run(_live(fake_redis, record={"org": _ORG_A}))
+    assert _verdict(None) == run_liveness.RUN_FOREIGN
+    assert _verdict("") == run_liveness.RUN_FOREIGN
+
+
+def test_a_long_run_that_lost_its_owner_key_stays_its_orgs(fake_redis):  # noqa: F811
+    """``cc:runowner`` is not refreshed. The org's live-run index is, so it
+    places the run in its org, and only in its org."""
+
+    async def _go():
+        await fake_redis.set(stream_relay._active_key(_TID), "1")
+        await stream_relay.register_live_run(
+            _TID, organization_id=_ORG_A, actor="alice@a.test", token="tok",
+        )
+
+    asyncio.run(_go())
+    assert _verdict(_ORG_A) == run_liveness.RUN_OWN
+    assert _verdict(_ORG_B) == run_liveness.RUN_FOREIGN
+
+
+def test_an_unreadable_redis_is_unknown(monkeypatch):
+    async def _boom():
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(stream_relay, "_get_client", _boom)
+    assert _verdict(_ORG_A) == run_liveness.RUN_UNKNOWN
+
+
+# ---------------------------------------------------------------------------
+# stream_relay.cancel_run(organization_id=...)
+# ---------------------------------------------------------------------------
+
+def _local_task(loop_holder: list) -> asyncio.Task:
+    async def _forever():
+        await asyncio.Event().wait()
+
+    task = asyncio.get_running_loop().create_task(_forever())
+    stream_relay._DETACHED_TASKS[_TID] = task
+    loop_holder.append(task)
+    return task
+
+
+def test_cancel_run_refuses_a_run_of_another_org(fake_redis):  # noqa: F811
+    held: list = []
+
+    async def _go():
+        await _live(fake_redis, record={"org": _ORG_A})
+        task = _local_task(held)
+        stopped = await stream_relay.cancel_run(_TID, organization_id=_ORG_B)
+        await asyncio.sleep(0)
+        out = (stopped, task.done(), await stream_relay.is_active(_TID),
+               fake_redis.store.get(stream_relay._stream_key(_TID)))
+        task.cancel()
+        return out
+
+    stopped, done, active, stream = asyncio.run(_go())
+    assert stopped is False
+    assert done is False
+    assert active is True
+    assert not stream, "a refused cancel pushed a terminal event"
+    assert not any(k.startswith("cc:steer") for k in fake_redis.store), \
+        "a refused cancel marked the thread stopped"
+
+
+def test_cancel_run_stops_a_run_of_the_callers_org(fake_redis):  # noqa: F811
+    held: list = []
+
+    async def _go():
+        await _live(fake_redis, record={"org": _ORG_A})
+        task = _local_task(held)
+        stopped = await stream_relay.cancel_run(_TID, organization_id=_ORG_A)
+        return stopped, task.done(), await stream_relay.is_active(_TID)
+
+    assert asyncio.run(_go()) == (True, True, False)
+
+
+def test_cancel_run_with_no_org_given_acts_as_before(fake_redis):  # noqa: F811
+    held: list = []
+
+    async def _go():
+        await _live(fake_redis, record={"org": _ORG_A})
+        task = _local_task(held)
+        stopped = await stream_relay.cancel_run(_TID)
+        return stopped, task.done()
+
+    assert asyncio.run(_go()) == (True, True)
+
+
+# ---------------------------------------------------------------------------
+# The gateway guard
+# ---------------------------------------------------------------------------
+
+def _room(**kw):
+    base = {"unknown_session": False, "resolve_failed": False, "can_cancel": True}
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+def _guard(room, org, monkeypatch, verdict):
+    from gateway.rooms import refuse_run_of_another_org
+
+    async def _v(_tid, _org):
+        return verdict
+
+    monkeypatch.setattr(run_liveness, "run_control_verdict", _v)
+    return asyncio.run(refuse_run_of_another_org(room, _TID, org))
+
+
+@pytest.mark.parametrize("verdict", ["idle", "own"])
+def test_the_guard_passes_an_idle_or_own_run(monkeypatch, verdict):
+    assert _guard(_room(unknown_session=True), _ORG_B, monkeypatch, verdict) is None
+
+
+def test_the_guard_refuses_a_foreign_run_as_not_found(monkeypatch):
+    with pytest.raises(HTTPException) as refused:
+        _guard(_room(unknown_session=True), _ORG_B, monkeypatch, "foreign")
+    assert refused.value.status_code == 404
+    assert refused.value.detail == "Session not found"
+
+
+def test_the_guard_fails_closed_on_an_unknown_run(monkeypatch):
+    with pytest.raises(HTTPException) as refused:
+        _guard(_room(unknown_session=True), _ORG_B, monkeypatch, "unknown")
+    assert refused.value.status_code == 503
+
+
+def test_one_guard_serves_every_door():
+    """The agent routes and the chat routes import the ONE copy."""
+    import inspect
+
+    from gateway import rooms
+    from gateway.routes import agent, chat
+
+    assert not hasattr(agent, "_refuse_run_of_another_org")
+    assert chat.refuse_run_of_another_org is rooms.refuse_run_of_another_org
+    src = inspect.getsource(agent)
+    assert src.count("await refuse_run_of_another_org(") == 4
+    assert "async def refuse_run_of_another_org" not in src
+
+
+def test_cancel_run_with_no_redis_still_stops_a_local_task(monkeypatch):
+    """P2a: an unreadable Redis is ``unknown``, not ``foreign``. A Stop on a
+    saved room passes the room check, and its local task still ends."""
+    async def _boom():
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(stream_relay, "_get_client", _boom)
+    monkeypatch.setattr(stream_relay, "_DETACHED_TASKS", {})
+    monkeypatch.setattr(stream_relay, "_BACKGROUND_CHILDREN", {})
+    held: list = []
+
+    async def _go():
+        task = _local_task(held)
+        stopped = await stream_relay.cancel_run(_TID, organization_id=_ORG_A)
+        return stopped, task.done()
+
+    assert asyncio.run(_go()) == (True, True)
+
+
+def test_the_stop_route_on_a_saved_room_with_no_redis_stops_its_run(monkeypatch):
+    """P2a, through the route: a member's own saved chat, Redis down."""
+    from acb_auth import UserContext
+    from acb_auth.roles import UserRole
+    from gateway.routes import agent
+
+    async def _boom():
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(stream_relay, "_get_client", _boom)
+    monkeypatch.setattr(stream_relay, "_DETACHED_TASKS", {})
+    monkeypatch.setattr(stream_relay, "_BACKGROUND_CHILDREN", {})
+    monkeypatch.setattr(agent, "_thread_room", lambda *_a: _room(can_cancel=True))
+    user = UserContext(email="alice@a.test", role=UserRole.EMPLOYEE, organization_id=_ORG_A)
+    held: list = []
+
+    async def _go():
+        task = _local_task(held)
+        answer = await agent.cancel_agent_run(_TID, user=user)
+        return answer, task.done()
+
+    answer, done = asyncio.run(_go())
+    assert answer == {"ok": True, "cancelled": True, "threadId": _TID}
+    assert done is True
+
+
+@pytest.mark.parametrize("room", [
+    None,
+    _room(unknown_session=False),
+    _room(unknown_session=True, resolve_failed=True),
+])
+def test_the_guard_leaves_a_saved_room_to_the_room_check(monkeypatch, room):
+    """A saved room, a failed lookup and no rooms layer: the room decides."""
+    assert _guard(room, _ORG_B, monkeypatch, "foreign") is None
+
+
+def test_thread_control_ok_keeps_its_answer(monkeypatch):
+    from gateway.routes import agent
+
+    monkeypatch.setattr(agent, "_thread_room", lambda *_a: _room(can_cancel=False))
+    assert agent._thread_control_ok(_TID, "x@a.test", _ORG_A) is False
+    monkeypatch.setattr(agent, "_thread_room", lambda *_a: _room(can_cancel=True))
+    assert agent._thread_control_ok(_TID, "x@a.test", _ORG_A) is True
+    monkeypatch.setattr(agent, "_thread_room", lambda *_a: None)
+    assert agent._thread_control_ok(_TID, "x@a.test", _ORG_A) is True
+
+
+def test_the_stream_door_refuses_before_it_routes_or_mints(monkeypatch):
+    """``POST /agent/run/stream``: a steer, a bare stop and an ENGAGE all
+    start at the turn route. A foreign run answers 404 before it, and before
+    the mint makes a row of org B under org A's thread id."""
+    from acb_auth import UserContext, get_current_user
+    from acb_auth.roles import UserRole
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from gateway.routes import agent
+
+    reached: list[str] = []
+
+    async def _verdict(_tid, org):
+        reached.append(f"verdict:{org}")
+        return run_liveness.RUN_FOREIGN
+
+    async def _mark(*_a, **_k):
+        reached.append("acted")
+
+    monkeypatch.setattr(agent, "_resolve_room", lambda *_a, **_k: _room(
+        unknown_session=True, can_send=True, is_shared=False))
+    monkeypatch.setattr(agent, "_refuse_forward_thread", _mark)
+    monkeypatch.setattr(agent, "_address_agent", lambda *_a, **_k: "orchestrator")
+    monkeypatch.setattr(run_liveness, "run_control_verdict", _verdict)
+    monkeypatch.setattr(agent, "_prepare_if_new_thread", _mark)
+    monkeypatch.setattr(agent, "_route_incoming_turn", _mark)
+    monkeypatch.setattr(agent, "assert_can_run_agent_in_session", _mark)
+
+    user = UserContext(email="carol@b.test", role=UserRole.EMPLOYEE,
+                       organization_id=_ORG_B)
+    app = FastAPI()
+    app.post("/agent/run/stream")(agent.run_agent_stream_endpoint)
+    app.dependency_overrides[get_current_user] = lambda: user
+    r = TestClient(app).post("/agent/run/stream", json={
+        "agent": "orchestrator", "thread_id": _TID,
+        "payload": {"mode": "chat", "message": "stop", "messages": []},
+    })
+    assert r.status_code == 404, r.text
+    assert reached == [f"verdict:{_ORG_B}"]
+
+
+def test_an_edit_on_a_foreign_run_refuses_at_once_and_names_nobody(
+    fake_redis, monkeypatch,  # noqa: F811
+):
+    """``settle_active_run``: no cancel, no 6 s wait, no "cancelled" line,
+    and a 409 that names no member of the other org."""
+    from gateway import chat_supersede
+
+    calls: list[str] = []
+
+    async def _spy(thread_id, **_kw):
+        calls.append(thread_id)
+        return False
+
+    monkeypatch.setattr(stream_relay, "cancel_run", _spy)
+    # This process holds the run, so the liveness check reads it as live.
+    monkeypatch.setattr(run_liveness, "_LOCAL_RUNS", {_TID})
+    monkeypatch.setattr(chat_supersede, "_SETTLE_TIMEOUT_S", 3.0)
+    logged: list[str] = []
+    monkeypatch.setattr(chat_supersede._log, "info",
+                        lambda event, **_k: logged.append(event))
+
+    async def _go():
+        await _live(fake_redis, record={"org": _ORG_A})
+        await fake_redis.set(stream_relay._run_actor_key(_TID), "alice@a.test")
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        with pytest.raises(chat_supersede.SupersedeRefused) as refused:
+            await chat_supersede.settle_active_run(
+                _TID, "carol@b.test", organization_id=_ORG_B,
+            )
+        return refused.value, loop.time() - started
+
+    refused, took = asyncio.run(_go())
+    assert (refused.code, refused.status) == ("run_in_progress", 409)
+    assert "alice" not in refused.message
+    assert calls == []
+    assert "chat.supersede_run_cancelled" not in logged
+    assert took < 1.0

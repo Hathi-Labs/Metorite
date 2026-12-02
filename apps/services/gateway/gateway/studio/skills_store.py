@@ -152,6 +152,14 @@ _LIST_SQL = (
     "ORDER BY updated_at DESC, id"
 )
 
+#: The row of a holder who is not the owner, locked, with no member filter
+#: (STU-J3c-2). RLS and the bound org scope it. :func:`get_skill_to_stop`
+#: keeps only an ``org`` skill.
+_GET_ANY_SQL = (
+    f"SELECT {_SKILL_COLUMNS} FROM studio_skills "
+    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:id AS uuid) FOR UPDATE"
+)
+
 _SET_STATE_SQL = (
     "UPDATE studio_skills SET state = :st, updated_at = now() "
     f"WHERE organization_id = {_BOUND_ORG} AND owner_email = :m "
@@ -441,6 +449,31 @@ async def set_state(db: Any, member: str, skill_id: str, state: str) -> bool:
     result: Any = await db.execute(text(_SET_STATE_SQL), {
         "st": state, "m": _member(member), "id": _skill_id(skill_id)})
     return bool(getattr(result, "rowcount", 0))
+
+
+async def get_skill_to_stop(db: Any, actor: str, skill_id: str, *,
+                            can_publish: bool) -> Skill | None:
+    """The skill *skill_id* for a pause or a resume by *actor*, locked
+    ``FOR UPDATE`` until the commit (STU-J3c-2, the pattern of :func:`unshare`).
+
+    The owner always reads the own skill. Another member needs *can_publish*,
+    the check of ``studio:publish`` that the route made. Anything but ``True``
+    answers None before the read of a skill of another member. A holder reads
+    only a skill of ``org`` visibility in the bound org. A ``private`` or a
+    ``group`` skill of another member, and a skill of another org, answer
+    None. The caller compares ``owner_email`` with *actor* to know the path.
+    The store does not decide which move a holder may make. The route does.
+    """
+    own = await get_skill(db, actor, skill_id, for_update=True)
+    if own is not None:
+        return own
+    if can_publish is not True:
+        return None
+    row = (await db.execute(text(_GET_ANY_SQL), {"id": _skill_id(skill_id)})).first()
+    if row is None:
+        return None
+    found = _skill(row)
+    return found if found.visibility == "org" else None
 
 
 async def carry_tests(db: Any, member: str, skill_id: str,
