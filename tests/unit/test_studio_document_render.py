@@ -33,6 +33,13 @@ g. D13c-3 (``ai_studio_rows/D13c-3.md``). The sweep of the older rows of the
    the render. A refusal after the render runs no sweep. No live version, and
    a live version without the object, are 409 ``not_published`` with no
    render. Slice 4771b: the file row holds the live version of the render.
+h. D13c-2 (``ai_studio_rows/D13c-2.md``). The lines table: the column rule
+   (the order, the back relation, a ``file`` field, a lines field, a hidden
+   key and the cut at 12), each cell from ``value_text``, 500 lines render,
+   501 lines are 413 with no child, a line object with ``access`` is 422
+   ``lines_restricted``, a hidden lines key and a manifest with no read of
+   the line object give no table, and session B reads the lines again with a
+   budget of 1 s before the SAVEPOINT (409 on a new stamp, 503 on a timeout).
 
 **The mutations (R7, run by the builder on 2026-12-01, each restored after).**
 
@@ -67,6 +74,13 @@ g. D13c-3 (``ai_studio_rows/D13c-3.md``). The sweep of the older rows of the
   without the object: red the one ``not_published`` test of each. Drop the
   ``except HTTPException`` of ``_run_render``: red
   ``test_a_package_that_went_before_session_b_logs_404``.
+* D13c-2, run 2026-12-02. Ml1: ``_lines_unchanged`` returns True at once.
+  Red: four tests, ``test_a_line_that_changed_between_the_sessions_is_409_and_puts_no_file``
+  first. Ml2: drop the ``access`` check of ``_line_target``. Red: both cases
+  of ``test_a_line_object_with_access_is_lines_restricted``. Ml3: read with a
+  limit of 500. Red: ``test_the_lines_read_is_the_narrowest_reader_with_the_limit_of_501``.
+  Ml4: drop ``f.key not in hidden`` from ``line_columns``. Red:
+  ``test_a_parent_with_three_lines_prints_one_table_of_three_rows``.
 * The compare of ``updated_at`` (M3) and the lock order (M6) live in
   ``objects_store.lock_record``, which this file fakes. The R8 twin fences
   them.

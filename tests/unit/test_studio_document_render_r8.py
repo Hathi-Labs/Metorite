@@ -46,6 +46,11 @@ f. D13c-3, slice 4771b. The file row holds the live version of the render.
    A file of version N stays 404 for a viewer when N+1 is live, also when
    its ``created_at`` is later than the publish of N+1 (the race of a late
    commit). A row with no version is 404 for a viewer and 200 for the owner.
+g. D13c-2 (``ai_studio_rows/D13c-2.md``). The PDF prints the lines of its
+   parent only, and no line of org B. 500 lines render, and 501 give 413 with
+   no child process and no file row. A line that changes between the two
+   sessions gives 409, and a line object with ``access`` gives 422
+   ``lines_restricted``. The cases and their mutations are at the end.
 
 Run (a PRIVATE ladder database, one R8 suite at a time)::
 
@@ -929,9 +934,12 @@ def test_r8_a_file_with_no_version_is_closed_to_a_viewer(world, hr, as_employee)
 # * Ml2. ``invoke._line_target``: drop the check of ``access``. Red:
 #   ``test_r8_a_line_object_with_access_is_refused`` (a PDF with no rows, 200)
 #   and the hermetic ``lines_restricted`` tests.
-# * Ml3. ``invoke._render_lines``: drop the check of 500 rows. Red:
-#   ``test_r8_501_lines_give_413_and_no_file_row`` (the renderer refuses, after
-#   its child) and the hermetic 501 test.
+# * Ml3. ``invoke``: read the lines with a limit of 500, not 501. Red:
+#   ``test_r8_501_lines_give_413_and_no_file_row`` (a PDF of 500 rows, 200) and
+#   the hermetic ``test_the_lines_read_is_the_narrowest_reader_with_the_limit_of_501``.
+# * The line of org B (``test_r8_a_line_of_org_b_never_prints_for_org_a``)
+#   has no mutation here: RLS and ``_IN_PACKAGE`` hold it, and neither is
+#   code of this slice.
 
 
 def _lines_manifest(mid: str, *, access: bool = False) -> dict[str, Any]:
