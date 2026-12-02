@@ -1,0 +1,141 @@
+"use client";
+
+/**
+ * `SaveMark`: the result of a save, next to its field (`DESIGN_SYSTEM.md`
+ * §12 and M7, CRM-U17b-1).
+ *
+ *     const save = useAction();
+ *     <Checkbox … onChange={() => void save.run({ … })} />
+ *     <SaveMark action={save} />
+ *
+ * The states, from `saveMarkView`:
+ *
+ * - **Nothing** while the mark is idle, and for the first 300 ms of a write
+ *   (M2). `useAction` holds that delay.
+ * - **"Saving…"** with the spinner, after 300 ms.
+ * - **"Saved ✓"**, with **Undo** when the write is reversible. Then the mark
+ *   fades out with `--motion-duration` (§4b Confirm). Under reduced motion
+ *   the words go at once.
+ * - **The reason of a failure**, with **Try again**. It stays until the next
+ *   act.
+ *
+ * The words sit in one `role="status"` region (`aria-live="polite"`), so a
+ * screen reader hears each change and the focus stays where it was. The mark
+ * keeps one width in every state, so the row beside it never moves (M1).
+ * A long reason wraps inside that width.
+ *
+ * ⚠️ One action has one label (§10). A failed act offers **"Try again"**,
+ * the words that end each failure sentence ("That did not work. Try again.").
+ *
+ * Fence: `src/components/ui/SaveMark.test.ts`.
+ */
+
+import Icon from "@/components/Icon";
+import Button from "@/components/ui/Button";
+import type { ActionResult, ActionState } from "@/lib/useAction";
+
+/** The label of the button on a failure. One label for one act (§10). */
+export const TRY_AGAIN_LABEL = "Try again";
+export const SAVING_WORDS = "Saving…";
+export const SAVED_WORDS = "Saved ✓";
+export const UNDO_LABEL = "Undo";
+
+/** One width for every state (M1). The caller may pass another width class. */
+export const SAVE_MARK_WIDTH = "w-48";
+
+export type SaveMarkKind = "none" | "saving" | "saved" | "failed";
+
+export interface SaveMarkView {
+  kind: SaveMarkKind;
+  text: string;
+  /** False while the mark fades out, or before 300 ms. */
+  visible: boolean;
+  /** The one button the mark offers now. */
+  button: "undo" | "retry" | null;
+  tone: "muted" | "success" | "danger";
+}
+
+export type SaveMarkInput = Pick<ActionState, "phase" | "pending" | "error" | "saved" | "canUndo">;
+
+/** The state of the mark. Pure, so a test reaches every rule with no DOM. */
+export function saveMarkView(s: SaveMarkInput): SaveMarkView {
+  if (s.phase === "failed") {
+    return { kind: "failed", text: s.error ?? "", visible: true, button: "retry", tone: "danger" };
+  }
+  if (s.phase === "running") {
+    return s.pending
+      ? { kind: "saving", text: SAVING_WORDS, visible: true, button: null, tone: "muted" }
+      : { kind: "none", text: "", visible: false, button: null, tone: "muted" };
+  }
+  if (s.phase === "done") {
+    return { kind: "saved", text: SAVED_WORDS, visible: true, button: s.canUndo ? "undo" : null, tone: "success" };
+  }
+  // Idle after a save: the words stay in place at no opacity, so they fade.
+  if (s.saved) return { kind: "saved", text: SAVED_WORDS, visible: false, button: null, tone: "success" };
+  return { kind: "none", text: "", visible: false, button: null, tone: "muted" };
+}
+
+const TONE: Record<SaveMarkView["tone"], string> = {
+  muted: "text-muted-foreground",
+  success: "text-success",
+  danger: "text-destructive",
+};
+
+/** The fade reads the §4 motion tokens, and only under no reduced motion. */
+const FADE =
+  "motion-safe:transition-opacity motion-safe:duration-[var(--motion-duration)] motion-safe:ease-[var(--motion-easing)]";
+
+export interface SaveMarkProps {
+  action: SaveMarkInput & {
+    undoLabel?: string | null;
+    undo?: () => Promise<ActionResult<unknown>> | void;
+    retry?: () => Promise<ActionResult<unknown>> | void;
+  };
+  /** Layout only. A width class here replaces `SAVE_MARK_WIDTH`. */
+  className?: string;
+}
+
+export default function SaveMark({ action, className }: SaveMarkProps) {
+  const view = saveMarkView(action);
+  const width = className && /(?:^|\s)w-/.test(className) ? "" : SAVE_MARK_WIDTH;
+  return (
+    <span
+      data-save-mark={view.kind}
+      className={`inline-flex max-w-full shrink-0 flex-wrap items-center gap-x-1.5 text-[11px] ${width} ${className ?? ""}`}
+    >
+      <span
+        role="status"
+        aria-live="polite"
+        className={`inline-flex min-w-0 items-center gap-1 break-words ${TONE[view.tone]} ${FADE} ${view.visible ? "opacity-100" : "opacity-0"}`}
+      >
+        {view.visible && view.kind === "saving" ? <Icon name="Loader2" size={12} className="animate-spin" /> : null}
+        <span aria-hidden={view.visible ? undefined : true}>{view.text}</span>
+      </span>
+      {view.button === "undo" ? (
+        <Button
+          type="button"
+          variant="text"
+          size="none"
+          layout="inline-flex items-center"
+          className="shrink-0 text-[11px] underline"
+          title={action.undoLabel ? `Undo ${action.undoLabel}` : undefined}
+          onClick={() => void action.undo?.()}
+        >
+          {UNDO_LABEL}
+        </Button>
+      ) : null}
+      {view.button === "retry" ? (
+        <Button
+          type="button"
+          variant="text"
+          size="none"
+          layout="inline-flex items-center"
+          className="shrink-0 text-[11px] underline"
+          onClick={() => void action.retry?.()}
+        >
+          {TRY_AGAIN_LABEL}
+        </Button>
+      ) : null}
+    </span>
+  );
+}
