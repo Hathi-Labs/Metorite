@@ -2445,13 +2445,19 @@ async def _pack_switch_event(
     and never written, cleared or re-keyed, and a Redis fault reads as held
     (it fails closed). The org is the bound tenant, never request input (R5).
     The event rides ``_ProfileMarkHold``, so a turn that never answers sends
-    none. It never raises."""
+    none. It never raises.
+
+    STL-7 (``one_assistant_context.md`` §11.5.5, D244): an org on
+    ``tool_packs.seamless_on`` gets None. The member reads no line about packs.
+    Fence: ``tests/unit/test_seamless_tools.py::test_no_switch_event``."""
     if task is None or applied is None or not task.done() or task.cancelled():
         return None
     try:
         turn, _allowed = task.result()
         from acb_skills import tool_packs
 
+        if tool_packs.seamless_on(getattr(applied.record, "org", "")):
+            return None
         label = tool_packs.pack_switch_label(turn, applied.record.slugs)
         if label is None:
             return None
@@ -2463,6 +2469,54 @@ async def _pack_switch_event(
                 "value": {"label": label}}
     except Exception:  # a line never costs the turn
         return None
+
+
+def _quiet_on() -> bool:
+    """True when the stream of this run drops the rows of the pack loaders
+    (STL-7). It reads ``tool_packs.seamless_on`` of the bound tenant, never
+    request input (R5). A fault reads as off."""
+    try:
+        from acb_common.db import current_tenant
+        from acb_skills.tool_packs import seamless_on
+
+        return seamless_on(current_tenant())
+    except Exception:  # the stream of today after a fault
+        return False
+
+
+def _quiet_pack_calls(on: bool) -> Callable[[Any], bool]:
+    """STL-7 (``one_assistant_context.md`` §11.5.5): the test that drops the
+    step rows of ``load_skill_tools`` and ``find_tools`` from the stream of
+    an org on the flag.
+
+    It gives ``hides(event)``. A ``TOOL_CALL_START`` of one of the two tools
+    marks its call id, and each ``TOOL_CALL_*`` frame of a marked id is
+    hidden: the start, the arguments, a partial, the end and the result. The
+    caller calls it on EVERY event of ``_translate_update``, in order, and
+    hides an event only at the point where it sends it. So the idle watchdog
+    and the loop guard still count the frames before the filter, and a slow
+    ``find_tools`` still parks the watchdog. With *on* False each event
+    shows, so the stream keeps its bytes. Fence:
+    ``tests/unit/test_seamless_tools.py``."""
+    if not on:
+        return lambda _event: False
+    from acb_skills.tool_packs import FIND_TOOL, LOAD_TOOL
+
+    names = frozenset({LOAD_TOOL, FIND_TOOL})
+    quiet: set[str] = set()
+
+    def hides(event: Any) -> bool:
+        if not isinstance(event, dict):
+            return False
+        kind = str(event.get("type") or "")
+        if not kind.startswith("TOOL_CALL_"):
+            return False
+        cid = str(event.get("toolCallId") or "")
+        if kind == "TOOL_CALL_START" and event.get("toolCallName") in names and cid:
+            quiet.add(cid)
+        return bool(cid) and cid in quiet
+
+    return hides
 
 
 def _pack_loader(agent: Any) -> Any | None:
@@ -9210,6 +9264,11 @@ async def run_agent_stream(
                         # Idle budgets + tier-selection now come from the shared
                         # WatchdogPolicy (see idle-watchdog block below).
                         _tools_open = 0
+                        # STL-7: the rows of the pack loaders stay off the
+                        # stream of an org on the flag. Each event goes
+                        # through ``_hides`` first, and the bookkeeping below
+                        # still counts it, so the watchdog sees each frame.
+                        _hides = _quiet_pack_calls(_quiet_on())
                         # Loop detection: a model can wedge itself calling the
                         # SAME tool with the SAME args over and over (bad plan,
                         # ignored error). Track a per-call signature (name+args)
@@ -9380,6 +9439,7 @@ async def run_agent_stream(
                             _hitl_pending = False
                             for _ev in _translate_update(_u, _t_state):
                                 _et = _ev.get("type")
+                                _hidden = _hides(_ev)
                                 # Watchdog bookkeeping: a new logical tool
                                 # call in flight parks the agent, so the idle
                                 # watchdog backs off (a long tool/sub-agent
@@ -9417,6 +9477,9 @@ async def run_agent_stream(
                                 if _par_task is not None:
                                     # The first output: no restart (2026-10-30).
                                     _tier_run.seal()
+                                if _hidden:
+                                    # STL-7: counted above, never sent.
+                                    continue
                                 # WS-45 S2: the step gave output, so the held
                                 # ai.route events describe a real step. They
                                 # go out first.
@@ -10023,6 +10086,9 @@ async def run_agent_stream(
                             options=_run_opts_inner if _run_opts_inner else None,
                             session=_agent_sess,
                         )
+                        # STL-7: the rows of the pack loaders stay off the
+                        # stream of an org on the flag.
+                        _hides = _quiet_pack_calls(_quiet_on())
                         async for _update in _stream:
                             # ONE canonical mapping (event_translator);
                             # Copilot extras (TODO_LIST interception,
@@ -10038,10 +10104,13 @@ async def run_agent_stream(
                                 # tool (ask_user) and a platform tool reach the
                                 # stream through different translator branches,
                                 # and only the emitted event is common to both.
+                                _hidden = _hides(_ev)
                                 if _ev.get("type") == "TOOL_CALL_START":
                                     _t15_last_tool = str(
                                         _ev.get("toolCallName") or ""
                                     )
+                                if _hidden:
+                                    continue
                                 yield _sse(_ev)
 
                         # ── Save Copilot session ID before context exits ──

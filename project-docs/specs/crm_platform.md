@@ -13194,7 +13194,7 @@ review. A fence file below is new unless the row says so.
 | **CRM-UI-5** Timeline and related filters ✅ built 2026-12-02 on `crm-ui5-mt-56431465`, not merged | 3709 | STANDARD | The builder first names the missing filter on the task. The type filter of the timeline is built (CRM-X4). Built: the task state filter (§21.3a) | `crmUI5.test.ts` |
 | **CRM-U17b** One save mark | 1318 | STANDARD | §20.21 states it | §20.21 |
 | **CRM-X8b** Shape the board (built, §21.6) | 4602 | STANDARD | A member chooses card fields, folds a lane and sees one won and lost lane | `crmX8b.test.ts` |
-| **CRM-X10** Phone | 4603 (phone part X10a built 2026-12-02, not merged, §21.7) | STANDARD | One lane with a picker, a stage move from the lane card with no drag, and "Log this call" with its composer in view | `crmX10.test.ts` |
+| **CRM-X10** Phone | 4603 (X10a merged, §21.7. X10b built 2026-12-02, not merged, §21.8) | STANDARD | One lane with a picker, a stage move from the lane card with no drag, and "Log this call" with its composer in view | `crmX10.test.ts` |
 
 **Order inside a step.** Build UX-1, UX-2 and UI-1a first, because they change
 no gateway code. Then build UI-3 and X9.
@@ -13413,6 +13413,43 @@ move from the lane card wait for CRM-X8b (PR 3374), which changes the board.
   holds it, and it ends when the page closes.
 - A list cell has no record page around it, so its link only dials.
 - No gateway change and no migration.
+
+Fence: `src/app/crm/components/crmX10.test.ts`.
+
+### 21.8 CRM-X10b built note (2026-12-02, task 4603)
+
+**Built, not merged.** The board part of CRM-X10. It is frontend only. It has
+no gateway change, no migration and no flag.
+
+**The interaction.** On a phone, a member picks a lane from a list, and the
+board shows that lane alone. The member opens "Move to…" on a card, picks a
+stage, and the card moves at once.
+
+- **Phone width** is `isMobile` of `ViewModeProvider` (under 768 px). The board
+  draws the picker and one lane only then. The tablet and the desktop board
+  draw as before, and a capture at 1440 px shows the same lanes.
+- **The lane picker** is the shared `SelectButton`, as in the Projects filter
+  row. It lists each lane with its name and its count. With "Won and lost in
+  one lane" on, the last choice is that lane, with the sum of its counts.
+- **The pick** lives in the state of the board. No browser store holds it. A
+  lane that leaves the board (a filter, a hidden empty stage) gives the first
+  lane.
+- **A lane on a phone** fills the width (`fullWidth` of `BoardColumn`). It does
+  not fold, and it has no fold button.
+- **"Move to…"** is a `SelectButton` at the foot of each card. It lists every
+  stage on the board except the current one and a hidden one. A won stage and a
+  lost stage are in the list, with their type.
+- **Same path as a drop.** A pick calls `onMove`, as a drop does. So the page
+  runs `moveCard`: the lost-reason dialog and the required-field gate still
+  run. A cancelled dialog moves nothing. A refusal by the gateway puts the card
+  back and shows the error of the board, as a refused drop does.
+- **Mirror mode and a record that Zoho owns** show no "Move to…". The rule is
+  the one that sets `draggable` on the card.
+- A tap on the list does not open the record.
+- The rules are in `app/crm/lib/phoneLane.ts`.
+
+**Open.** A stage that the board hides while it is empty is not in the list.
+The desktop drop has the same limit. Nobody tested touch drag.
 
 Fence: `src/app/crm/components/crmX10.test.ts`.
 

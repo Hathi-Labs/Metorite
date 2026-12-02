@@ -2725,34 +2725,24 @@ def seamless_on(org: object) -> bool:
     *org*, an org that the list does not name and a fault in the settings
     read each give False. The caller passes the bound tenant of the run,
     never a value from request input (R5). Any value other than empty on a
-    box is OWNER-ONLY (``work_plan.md`` §6 D4). Fence:
+    box is OWNER-ONLY (``work_plan.md`` §6 D4). STL-7: it calls
+    ``acb_common.seamless_tools_flag.seamless_tools_on``, THE one parse of the
+    list, which ``skill_projects.writes.card_note`` calls too. Fence:
     ``tests/unit/test_seamless_tools.py``.
     """
-    org_id = str(org or "").strip().lower()
-    if not org_id:
-        return False
-    orgs = _seamless_orgs()
-    return ALL in orgs or org_id in orgs
+    from acb_common.seamless_tools_flag import seamless_tools_on
+
+    return seamless_tools_on(org)
 
 
 def seamless_any() -> bool:
     """True when ``SEAMLESS_TOOLS_ORGS`` names any org (STL-2b). The gateway
-    reads it at start to measure the pack costs on a thread
-    (:func:`warm_pack_costs`). It grants no org anything: each turn still asks
-    :func:`seamless_on` for its own bound tenant."""
-    return bool(_seamless_orgs())
+    thread reads it on each round to measure the pack costs
+    (:func:`warm_pack_costs_when_on`). It grants no org anything: each turn
+    still asks :func:`seamless_on` for its own bound tenant."""
+    from acb_common.seamless_tools_flag import seamless_tools_any
 
-
-def _seamless_orgs() -> frozenset[str]:
-    """The entries of ``SEAMLESS_TOOLS_ORGS``. The one read of the setting,
-    for :func:`seamless_on` and :func:`seamless_any`. Empty after a fault."""
-    try:
-        from acb_common import get_settings
-
-        return frozenset(_entries(getattr(get_settings(), "seamless_tools_orgs", "")))
-    except Exception:  # never widen the tools after a fault
-        _log.warning("tool_packs.seamless_flag_read_failed")
-        return frozenset()
+    return seamless_tools_any()
 
 
 # ── RSA-2: retire the specialist assistants (one_assistant_context.md §10.7) ─
@@ -5322,6 +5312,25 @@ LOAD_UNAVAILABLE = (
     "Not loaded. The {label} tools are not available now. Answer with the "
     "tools that you hold."
 )
+#: STL-7 (§11.5.5): the end of each later text with seamless tools on. It
+#: gives step 5 of the order of the reach (§11.5.6): one plain sentence in
+#: the words of the work. It never names a tool, an owner or a later message.
+PLAIN_END = (
+    "If no tool does that work, do the rest, and say in one plain sentence "
+    "which part is not done. Name the work only."
+)
+#: STL-7: :data:`LOAD_BESIDE_MCP` with seamless tools on. A real limit (L4),
+#: with no hand-off to an owner.
+LOAD_BESIDE_MCP_PLAIN = (
+    "Not loaded. The {label} tools read mail from outside senders, and this "
+    "run holds tools of a connected server, so they cannot join it. " + PLAIN_END
+)
+#: STL-7: :data:`LOAD_UNAVAILABLE` with seamless tools on. The next step is
+#: search (step 3 of §11.5.6), then the plain sentence.
+LOAD_UNAVAILABLE_PLAIN = (
+    "Not loaded. The {label} tools are not available now. If find_tools is in "
+    "your tools, call it with the words of the work. " + PLAIN_END
+)
 LOAD_REFUSED = "Not loaded. load_skill_tools acts only in the run that offered it."
 #: The line before the old lines of :attr:`Pack.handoff_swap`, when a load
 #: completes the packs of an owner.
@@ -6173,7 +6182,8 @@ class LoadSkillTools(FunctionMiddleware):
         if _beside_mcp(found.owner, [*live, *extra_live]):
             # RSA-2, B3: a retired owner takes no hand-off.
             return _refused(slug, "beside_mcp", LOAD_RETIRED_PLAIN
-                            if found.owner in run.retired else LOAD_BESIDE_MCP.format(
+                            if found.owner in run.retired else later_text(
+                                run.org, LOAD_BESIDE_MCP, LOAD_BESIDE_MCP_PLAIN).format(
                                 label=_label(slug), owner=found.owner))
         from acb_skills.tool_guard import tool_name
 
@@ -6181,7 +6191,7 @@ class LoadSkillTools(FunctionMiddleware):
             slug, ctx, frozenset(tool_name(t) for t in live) | frozenset(names))
         tools = tuple(getattr(build, "tools", None) or ())
         if build is None or not tools:
-            return _refused(slug, "unavailable", LOAD_UNAVAILABLE.format(label=_label(slug)))
+            return _refused(slug, "unavailable", _unavailable(run, slug))
         # RX-1: the build awaited, so a tool of a spare pack may have started.
         # Task 1747: a build can finish with no suspension (a held pack returns
         # at once), and MAF starts each call of a step as its own task. So this
@@ -6202,7 +6212,7 @@ class LoadSkillTools(FunctionMiddleware):
         except Exception as exc:  # RuntimeError: nothing loads
             _log.warning("tool_packs.load_refused", pack=slug, reason="rules",
                          error=type(exc).__name__)
-            return LOAD_UNAVAILABLE.format(label=_label(slug))
+            return _unavailable(run, slug)
         return tools, held, rules, _completed_lines(found, before, run.retired), leaving
 
     async def _make_room(
@@ -6315,7 +6325,7 @@ class LoadSkillTools(FunctionMiddleware):
                 slug=slug[:60], offered=", ".join(rest) or "none"))
         live = getattr(context, "tools", None)
         if not isinstance(live, list):
-            return _refused(slug, "no_live_list", LOAD_UNAVAILABLE.format(label=_label(slug)))
+            return _refused(slug, "no_live_list", _unavailable(run, slug))
         admitted = await self._admit(found, dict(ctx), live, run, spare=run.spare())
         if isinstance(admitted, str):
             return admitted
@@ -6328,7 +6338,7 @@ class LoadSkillTools(FunctionMiddleware):
             if found.owner in run.via_loader:
                 run.via_failed.add(found.owner)
                 return _no_path(found, run)
-            return LOAD_UNAVAILABLE.format(label=_label(slug))
+            return _unavailable(run, slug)
         run.add(slug, held)
         answer = LOADED.format(label=_label(slug), count=len(tools), rules=rules)
         if closing:
@@ -6448,7 +6458,7 @@ class LoadSkillTools(FunctionMiddleware):
             return _refused(slug, "unknown", LOAD_UNKNOWN.format(
                 slug=slug[:60], offered=", ".join(rest) or "none"))
         if not isinstance(live, list):
-            return _refused(slug, "no_live_list", LOAD_UNAVAILABLE.format(label=_label(slug)))
+            return _refused(slug, "no_live_list", _unavailable(run, slug))
         return found
 
 
@@ -6469,7 +6479,7 @@ def _undo_set(
             run.via_failed.add(found.owner)
             failed.append(_no_path(found, run))
         else:
-            failed.append(LOAD_UNAVAILABLE.format(label=_label(found.slug)))
+            failed.append(_unavailable(run, found.slug))
     return failed
 
 
@@ -6574,6 +6584,43 @@ FIND_UNAVAILABLE = (
     "Not added. The tools that you found are not available now. Answer with "
     "the tools that you hold."
 )
+#: STL-7 (§11.5.5): the search texts with seamless tools on. Each gives the
+#: next step of §11.5.6, and ends in :data:`PLAIN_END`. The no-match path
+#: (step 4, the gap hook) still adds its sentence after :data:`FIND_NONE_PLAIN`.
+FIND_NONE_PLAIN = "Found no tool for that query. Try other words once. " + PLAIN_END
+#: The step after a search limit: a load of the pack (step 2 of §11.5.6).
+_LOAD_NEXT = "If load_skill_tools is in your tools, load the pack that does the work. "
+FIND_PAST_SEARCHES_PLAIN = (
+    "Not searched. This turn made {searches} searches, the limit. " + _LOAD_NEXT + PLAIN_END
+)
+FIND_PAST_FOUND_PLAIN = (
+    "Not added. This turn holds {found} found tools, the limit. " + _LOAD_NEXT + PLAIN_END
+)
+FIND_PAST_CAP_PLAIN = (
+    "Not added. The tools do not fit in this request: a request holds at most "
+    "{tools} tools. " + _LOAD_NEXT + PLAIN_END
+)
+FIND_PAST_BUDGET_PLAIN = (
+    "Not added. The tools do not fit in this request: the tool schemas of a "
+    "request hold at most {budget} tokens. " + _LOAD_NEXT + PLAIN_END
+)
+FIND_BESIDE_MCP_PLAIN = (
+    "Not added. The {label} tools read mail from outside senders, and this run "
+    "holds tools of a connected server, so they cannot join it. " + PLAIN_END
+)
+
+
+def later_text(org: object, old: str, plain: str) -> str:
+    """STL-7: *plain* for an org on :func:`seamless_on`, else *old* with its
+    bytes of today. *org* is the bound tenant of the run (R5). Fence:
+    ``tests/unit/test_seamless_tools.py::test_later_texts_hold_no_tool_talk``."""
+    return plain if seamless_on(org) else old
+
+
+def _unavailable(run: PackRun, slug: str) -> str:
+    """The refusal of a pack that did not build: :data:`LOAD_UNAVAILABLE`, or
+    :data:`LOAD_UNAVAILABLE_PLAIN` for an org on the flag (STL-7)."""
+    return later_text(run.org, LOAD_UNAVAILABLE, LOAD_UNAVAILABLE_PLAIN).format(label=_label(slug))
 
 #: Measures what the schemas of some tools cost the model, in tokens. The
 #: caller passes ``orchestrator._maf_mcp.schema_tokens``, the one measure of
@@ -6745,7 +6792,9 @@ def _text_tokens(text: str) -> int:
     return int(count_message_tokens([{"role": "system", "content": text}]))
 
 
-def _admit_found(found: Pack, live: Sequence[Any], retired: Iterable[str] = ()) -> str | None:
+def _admit_found(
+    found: Pack, live: Sequence[Any], org: object = "", retired: Iterable[str] = (),
+) -> str | None:
     """The checks of :meth:`LoadSkillTools._admit_pack` for a found tool of
     *found*: the size of the pack and the MCP rule (:func:`_beside_mcp`).
     Gives a refusal text, or None. A found tool takes no place of
@@ -6758,7 +6807,8 @@ def _admit_found(found: Pack, live: Sequence[Any], retired: Iterable[str] = ()) 
             label=_label(slug), tools=MAX_PACK_TOOLS))
     if _beside_mcp(found.owner, live):
         return _refused(slug, "find_beside_mcp", LOAD_RETIRED_PLAIN
-                        if found.owner in set(retired) else FIND_BESIDE_MCP.format(
+                        if found.owner in set(retired) else later_text(
+                            org, FIND_BESIDE_MCP, FIND_BESIDE_MCP_PLAIN).format(
                             label=_label(slug), owner=found.owner))
     return None
 
@@ -6897,10 +6947,12 @@ class FindTools(FunctionMiddleware):
         if not isinstance(live, list):
             return _refused(FIND_TOOL, "no_live_list", FIND_UNAVAILABLE)
         if self.searches >= FIND_SEARCHES:
-            return _refused(FIND_TOOL, "searches", FIND_PAST_SEARCHES.format(
+            return _refused(FIND_TOOL, "searches", later_text(
+                run.org, FIND_PAST_SEARCHES, FIND_PAST_SEARCHES_PLAIN).format(
                 searches=FIND_SEARCHES))
         if len(self.found) >= FIND_TOOLS_MAX:
-            return _refused(FIND_TOOL, "found", FIND_PAST_FOUND.format(found=FIND_TOOLS_MAX))
+            return _refused(FIND_TOOL, "found", later_text(
+                run.org, FIND_PAST_FOUND, FIND_PAST_FOUND_PLAIN).format(found=FIND_TOOLS_MAX))
         return ctx, run, live
 
     async def _gather(
@@ -6917,7 +6969,7 @@ class FindTools(FunctionMiddleware):
             found = pack(slug)
             if found is None:
                 continue
-            refused = _admit_found(found, live, run.retired)
+            refused = _admit_found(found, live, run.org, run.retired)
             if refused is not None:
                 out.refusals.append(refused)
                 continue
@@ -6983,10 +7035,11 @@ class FindTools(FunctionMiddleware):
             adding = (sum(cost[name] for name in picked)
                       + sum(_text_tokens(got.texts[slug]) for slug in slugs))
             if len(live) + len(picked) > cap:
-                why = FIND_PAST_CAP.format(tools=cap)
+                why = later_text(run.org, FIND_PAST_CAP, FIND_PAST_CAP_PLAIN).format(tools=cap)
             elif not room_ok(run.holds(), run.found_tokens, adding, seamless=True,
                              tools=len(live) + len(picked)):
-                why = FIND_PAST_BUDGET.format(budget=PACK_TOKEN_BUDGET)
+                why = later_text(run.org, FIND_PAST_BUDGET, FIND_PAST_BUDGET_PLAIN).format(
+                    budget=PACK_TOKEN_BUDGET)
             else:
                 break
             picked.pop()
@@ -7030,19 +7083,21 @@ class FindTools(FunctionMiddleware):
         """SBX-1a: the answer when the rank gave no tool. :data:`FIND_NONE`,
         then the sentence of the gap hook when it gives one. A cancel of the
         run passes through. Each other fault gives :data:`FIND_NONE`."""
+        # STL-7: the text of the bound tenant of the run (R5).
+        none = later_text(getattr(self.record, "org", ""), FIND_NONE, FIND_NONE_PLAIN)
         hook = self._on_gap
         if hook is None:
-            return FIND_NONE
+            return none
         try:
             told = await asyncio.wait_for(hook(query, live), FIND_GAP_TIMEOUT_S)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # TimeoutError too: the search answers as before
             _log.warning("tool_packs.find_gap_failed", error=type(exc).__name__)
-            return FIND_NONE
+            return none
         if not isinstance(told, str) or not told.strip():
-            return FIND_NONE
-        return f"{FIND_NONE}\n\n{told}"
+            return none
+        return f"{none}\n\n{told}"
 
     def _answer(self, picked: Sequence[str], got: _Gathered, why: str, live: int) -> str:
         """Step 7 of the class text, after the add: the record of this run
