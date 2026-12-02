@@ -368,13 +368,14 @@ def test_a_full_budget_is_409_with_the_cap_and_never_a_retry() -> None:
     from gateway.routes.crm import products as routes
     from gateway.studio import objects_store
 
-    cap = "An organization holds at most 24 hot fields, so turn a hot field cold first."
+    cap = (f"An organization holds at most {objects_store.MAX_HOT_PER_ORG} hot fields, "
+           "so turn a hot field cold first.")
     full = objects_store.ObjectsOutOfSync([objects_store.SyncProblem(
         objects_store.STORE_REFUSED, "product", message=cap, budget=True)])
     answer = routes._store_error(full)
     assert answer.status_code == 409
     assert answer.detail["code"] == "catalog_no_room"
-    assert "at most 24 hot fields" in answer.detail["message"]
+    assert f"at most {objects_store.MAX_HOT_PER_ORG} hot fields" in answer.detail["message"]
     other = objects_store.ObjectsOutOfSync([objects_store.SyncProblem(
         objects_store.FIELD_CHANGED, "product", field="unit", message="changed")])
     assert routes._store_error(other).status_code == 503

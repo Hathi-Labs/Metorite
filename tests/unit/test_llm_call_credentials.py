@@ -1123,6 +1123,10 @@ _NOT_A_VERB = frozenset({
     "validate_and_fix_openai_tools", "validate_and_fix_thinking_param",
     "validate_chat_completion_tool_choice", "normalize_drop_params",
     "drop_params_env_flag", "flatten_form_field_values", "safe_deep_copy",
+    # Compute a price from the local model map. No request. litellm loads
+    # these on first use, so ``dir(litellm)`` shows them only after an earlier
+    # test in the same process asked for one.
+    "completion_cost", "cost_per_token",
     # Map a model or a provider, or read the local model map. No request.
     "get_llm_provider", "declared_authenticating_provider", "get_vertex_ai_model_route",
     "responses_api_bridge_check", "supports_httpx_timeout", "is_bedrock_pricing_only_model",
@@ -1141,6 +1145,10 @@ _NOT_A_VERB = frozenset({
     "get_completion_messages", "get_content_from_model_response",
     "update_messages_with_model_file_ids", "convert_file_document_to_url_document",
     "get_mime_type", "calculate_request_duration", "get_audio_file_for_health_check",
+    # Price a response from the local cost map. They send no request. litellm
+    # loads them lazily, so the scan sees them only after another test used them
+    # (task 4376, shard 5 of PR 3350). The other lazy names: task 4830.
+    "completion_cost", "response_cost_calculator",
     # Build or convert a response object, or join stream chunks.
     "convert_to_model_response_object", "convert_model_response_to_streaming",
     "stream_chunk_builder", "stream_chunk_builder_text_completion", "exception_type",

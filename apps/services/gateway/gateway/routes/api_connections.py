@@ -87,7 +87,7 @@ from acb_auth.permissions import integration_use_permission
 from acb_common import get_logger, tenant_redis
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from gateway.connections import api as api_templates
-from gateway.connections import api_egress, mcp_tools, store
+from gateway.connections import api_egress, api_org_templates, mcp_tools, store
 from gateway.connections.api import call, connect
 from gateway.connections.api.template import (
     MAX_TOTAL_PAGES,
@@ -262,15 +262,20 @@ async def _resolve(user: Caller, name: str) -> _Found:
     reads the row in the caller's tenant session, also when the template is
     unknown or the grant is missing. So the time and the text do not tell a
     member which connections exist.
+
+    API-8a (§2.14): the template comes from ``api_org_templates.load`` in
+    the same tenant session. A T1 id answers the T1 object, and an org id
+    loads only while ``API_DISCOVERY_ORGS`` holds the org.
     """
     org = str(user.organization_id or "")
     member = (user.email or "").strip().lower()
     shaped = bool(org and member and isinstance(name, str) and _TEMPLATE_ID.fullmatch(name))
     row: store.Connection | None = None
+    template: Template | None = None
     if shaped:
         async with tenant_session(org) as db:
             row = await read_row(db, org, name)
-    template = api_templates.template(name)
+            template = await api_org_templates.load(db, org, name)
     if template is None or row is None or not served(row) or not _granted(user, name, row):
         raise _not_found()
     if row.provider_meta.get(connect.META_OPS_HASH) != connect.ops_hash(template):
@@ -588,19 +593,26 @@ async def chat_connections(user: Caller) -> list[ChatConnection]:
 
     It reads the row of each template id in ONE tenant session of the
     caller's org. A row that is not served, and a name that the grant
-    refuses, give nothing, so a member never learns of them."""
+    refuses, give nothing, so a member never learns of them.
+
+    API-8a (§2.14): the names are the T1 ids and the ids of the org
+    templates (``api_org_templates.org_ids``), and each template comes from
+    ``api_org_templates.load``, in the same session. An org template is
+    never first party, so its text is framed."""
     org = str(user.organization_id or "")
     member = (user.email or "").strip().lower()
     if not org or not member:
         return []
-    names = sorted(api_templates.TEMPLATES)
     rows: dict[str, store.Connection | None] = {}
+    templates: dict[str, Template | None] = {}
     async with tenant_session(org) as db:
+        names = sorted(set(api_templates.TEMPLATES) | set(await api_org_templates.org_ids(db, org)))
         for name in names:
             rows[name] = await read_row(db, org, name)
+            templates[name] = await api_org_templates.load(db, org, name)
     out: list[ChatConnection] = []
     for name in names:
-        template = api_templates.template(name)
+        template = templates[name]
         row = rows[name]
         if template is None or row is None or not served(row) or not _granted(user, name, row):
             continue

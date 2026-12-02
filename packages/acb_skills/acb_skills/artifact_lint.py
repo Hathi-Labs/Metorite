@@ -25,6 +25,8 @@ import re
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
+from acb_common.brand import branded, product_name
+
 # ── The cc-* class registry ────────────────────────────────────────────────
 # Every class the sandbox stylesheet actually defines, grouped as an agent
 # thinks about them. Kept in sync with lib/theme/sandbox-frame.ts by a drift test.
@@ -308,9 +310,9 @@ def _check_slop(tree: _Tree) -> list[Finding]:
     if _SLOP_PURPLE.search(blob):
         out.append(Finding(
             "warning",
-            "purple/violet gradient detected — a hallmark of generic AI-generated "
+            branded("purple/violet gradient detected — a hallmark of generic AI-generated "
             "design. Metorite is blue (--cc-primary) with one warm-orange "
-            "accent (--cc-accent); drop the gradient",
+            "accent (--cc-accent); drop the gradient"),
         ))
     if _SLOP_INTER.search(blob):
         out.append(Finding(
@@ -324,7 +326,7 @@ def _check_slop(tree: _Tree) -> list[Finding]:
     if centered >= 4:
         out.append(Finding(
             "warning",
-            f"{centered} centered blocks — Metorite reports are left-aligned; "
+            f"{centered} centered blocks — {product_name()} reports are left-aligned; "
             "reserve centering for stat tiles and gauges",
         ))
     return out

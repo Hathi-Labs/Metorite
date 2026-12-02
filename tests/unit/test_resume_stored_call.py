@@ -777,11 +777,13 @@ def _all_functions() -> dict[str, ast.AsyncFunctionDef]:
     from tests.unit.test_held_card_writes import (
         CRM_AGENT,
         MY_TASKS_CORE,
+        NOTES_AI,
         _functions,
         _skill_functions,
     )
 
-    return {**_skill_functions(), **_functions(CRM_AGENT), **_functions(MY_TASKS_CORE)}
+    return {**_skill_functions(), **_functions(CRM_AGENT), **_functions(MY_TASKS_CORE),
+            **_functions(NOTES_AI)}
 
 
 def _calls(fn: ast.AsyncFunctionDef, names: set[str]) -> list[int]:
