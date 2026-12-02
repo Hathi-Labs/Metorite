@@ -27,6 +27,7 @@ from tally_bridge.localcopy.store import CopyStore
 from tally_bridge.reader import TallyReader, envelope, records
 from tally_bridge.reader.values import Amount
 from tally_bridge.settings import Settings
+from tally_bridge.tools.books import Books, Window
 from tally_bridge.tools.common import (
     READ_ONLY,
     Refusal,
@@ -67,15 +68,27 @@ def _rows(items: list[Any], cap: int) -> tuple[list[Any], bool]:
 
 
 def register_report_tools(
-    mcp: FastMCP, reader: TallyReader, settings: Settings, copy: CopyStore | None = None
+    mcp: FastMCP,
+    reader: TallyReader,
+    settings: Settings,
+    copy: CopyStore | None = None,
+    books: Books | None = None,
 ) -> None:
-    _balances(mcp, reader, settings)
-    _ledgers(mcp, reader, settings)
-    _vouchers(mcp, reader, settings, copy)
-    _stock(mcp, reader, settings)
+    books = books or Books(reader, settings)
+    _balances(mcp, reader, settings, books)
+    _ledgers(mcp, reader, settings, books)
+    _vouchers(mcp, reader, settings, books, copy)
+    _stock(mcp, reader, settings, books)
 
 
-def _balances(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
+def _noted(body: dict[str, Any], w: Window) -> dict[str, Any]:
+    """Adds the note of a range that was clamped to the start of the books."""
+    if w.note:
+        body["range_note"] = w.note
+    return body
+
+
+def _balances(mcp: FastMCP, reader: TallyReader, settings: Settings, books: Books) -> None:
     cap = settings.max_rows
 
     @mcp.tool(
@@ -87,19 +100,24 @@ def _balances(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
         async def work() -> dict[str, Any]:
             on = day(as_of, "as_of")
             name = pick_company(settings, company)
+            w = await books.window(name, fy_start(on), on)
             root = await reader.post(
-                envelope.report("Trial Balance", company=name, from_date=fy_start(on), to_date=on)
+                envelope.report("Trial Balance", company=name, from_date=w.first, to_date=w.last)
             )
             groups, cut = _rows(records.trial_balance(root), cap)
-            return {
-                "company": name,
-                "as_of": on.isoformat(),
-                "row_count": len(groups),
-                "truncated": cut,
-                "groups": [
-                    {"name": g.name, "debit": g.debit.text, "credit": g.credit.text} for g in groups
-                ],
-            }
+            return _noted(
+                {
+                    "company": name,
+                    "as_of": on.isoformat(),
+                    "row_count": len(groups),
+                    "truncated": cut,
+                    "groups": [
+                        {"name": g.name, "debit": g.debit.text, "credit": g.credit.text}
+                        for g in groups
+                    ],
+                },
+                w,
+            )
 
         return await guarded(settings, "trial_balance", work, company=company)
 
@@ -114,30 +132,35 @@ def _balances(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
         async def work() -> dict[str, Any]:
             first, last = day_range(from_date, to_date, PL_DAYS)
             name = pick_company(settings, company)
+            w = await books.window(name, first, last)
+            first, last = w.first, w.last
             root = await reader.post(
                 envelope.report("Profit and Loss", company=name, from_date=first, to_date=last)
             )
             lines = records.profit_and_loss(root)
             net = _from_signed(sum((_signed(x.amount) for x in lines), Decimal(0)))
             shown, cut = _rows(lines, cap)
-            return {
-                "company": name,
-                "from": first.isoformat(),
-                "to": last.isoformat(),
-                "row_count": len(shown),
-                "truncated": cut,
-                "groups": [{"name": x.name, **amount(x.amount)} for x in shown],
-                # Credit over debit is a profit. The sign rule is not proven yet.
-                "net": {
-                    **amount(net),
-                    "result": {"Cr": "profit", "Dr": "loss"}.get(net.side or ""),
+            return _noted(
+                {
+                    "company": name,
+                    "from": first.isoformat(),
+                    "to": last.isoformat(),
+                    "row_count": len(shown),
+                    "truncated": cut,
+                    "groups": [{"name": x.name, **amount(x.amount)} for x in shown],
+                    # Credit over debit is a profit. The sign rule is not proven yet.
+                    "net": {
+                        **amount(net),
+                        "result": {"Cr": "profit", "Dr": "loss"}.get(net.side or ""),
+                    },
                 },
-            }
+                w,
+            )
 
         return await guarded(settings, "profit_and_loss", work, company=company)
 
 
-def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
+def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings, books: Books) -> None:
     cap = settings.max_rows
 
     @mcp.tool(
@@ -155,6 +178,8 @@ def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
             short(ledger)
             first, last = day_range(from_date, to_date, settings.max_range_days)
             name = pick_company(settings, company)
+            w = await books.window(name, first, last)
+            first, last = w.first, w.last
             # R06, the Ledger Vouchers report, answered <ENVELOPE></ENVELOPE>
             # (2026-12-02). That answer is the same for an empty month and
             # for a ledger name that Tally did not match, so the report
@@ -202,18 +227,21 @@ def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
                 closing_out: Any = amount(closing)
             else:
                 opening = closing_out = None
-            return {
-                "company": name,
-                "ledger": led.name,
-                "from": first.isoformat(),
-                "to": last.isoformat(),
-                "opening": opening,
-                "closing": closing_out,
-                "row_count": len(rows),
-                "truncated": cut,
-                "rows": rows,
-                **({"note": "No entries in this range."} if not lines else {}),
-            }
+            return _noted(
+                {
+                    "company": name,
+                    "ledger": led.name,
+                    "from": first.isoformat(),
+                    "to": last.isoformat(),
+                    "opening": opening,
+                    "closing": closing_out,
+                    "row_count": len(rows),
+                    "truncated": cut,
+                    "rows": rows,
+                    **({"note": "No entries in this range."} if not lines else {}),
+                },
+                w,
+            )
 
         return await guarded(settings, "ledger_statement", work, company=company)
 
@@ -234,6 +262,7 @@ def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
             short(party)
             on = day(as_of, "as_of")
             name = pick_company(settings, company)
+            await books.window(name, on, on)
             report = "Bills Receivable" if side == "receivable" else "Bills Payable"
             root = await reader.post(envelope.report(report, company=name, to_date=on))
             found = [
@@ -267,7 +296,7 @@ def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
 
 
 def _vouchers(
-    mcp: FastMCP, reader: TallyReader, settings: Settings, copy: CopyStore | None
+    mcp: FastMCP, reader: TallyReader, settings: Settings, books: Books, copy: CopyStore | None
 ) -> None:
     @mcp.tool(
         name="list_vouchers",
@@ -287,6 +316,8 @@ def _vouchers(
             start = _cursor(cursor)
             first, last = day_range(from_date, to_date, VOUCHER_DAYS)
             name = pick_company(settings, company)
+            w = await books.window(name, first, last)
+            first, last = w.first, w.last
             root, snap = await tally_or_copy(
                 lambda: reader.post(envelope.vouchers_in_range(first, last, company=name)),
                 copy,
@@ -324,7 +355,7 @@ def _vouchers(
                 body["next_cursor"] = str(start + PAGE)
             if snap is not None:
                 body["source"] = source_of(snap)
-            return body
+            return _noted(body, w)
 
         return await guarded(settings, "list_vouchers", work, company=company)
 
@@ -391,7 +422,7 @@ def _vouchers(
         return await guarded(settings, "get_voucher", work, company=company)
 
 
-def _stock(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
+def _stock(mcp: FastMCP, reader: TallyReader, settings: Settings, books: Books) -> None:
     cap = settings.max_rows
 
     @mcp.tool(
@@ -408,6 +439,7 @@ def _stock(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
             short(item)
             on = day(as_of, "as_of")
             name = pick_company(settings, company)
+            await books.window(name, on, on)
             root = await reader.post(envelope.report("Stock Summary", company=name, to_date=on))
             found = [
                 s
