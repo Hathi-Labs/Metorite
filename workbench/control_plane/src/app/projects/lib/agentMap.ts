@@ -27,7 +27,8 @@ import {
   placeOfRow,
 } from "./agentPlace";
 import { type JobKind, type JobState, JOB_UNNAMED, jobKindOf, jobStateOf, safeLink } from "./agentDownstream";
-import { type AgentWaitingOn, WAITING_ON_LABELS } from "./agentRuns";
+import type { MachineLimit } from "./agentMachines";
+import { type AgentWaitingOn, type PausedLimit, WAITING_ON_LABELS, pausedLimitOf } from "./agentRuns";
 import { outcomeWord } from "./agentsAtWork";
 
 /** `failed` and `done` come from the summary read of AMR-4 only (§3.12.9). */
@@ -87,6 +88,11 @@ export interface MapSession {
   team?: string;
   /** SW-115: the topology record of the team that it leads, one of `TOPOLOGIES`, or `null`. */
   topology?: Topology | null;
+  /**
+   * LIMIT-1b (§3.12.20): the newest open run of the node waits on the Claude
+   * limit of its machine. Absent while the flag is off. Display data only.
+   */
+  paused_limit?: PausedLimit | null;
 }
 
 /**
@@ -690,6 +696,7 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
       ...("role" in row ? { role: roleOf(row.role) } : {}),
       ...(text(row.team) ? { team: text(row.team) } : {}),
       ...("topology" in row ? { topology: wordOf(row.topology, TOPOLOGIES) } : {}),
+      ...("paused_limit" in row ? { paused_limit: pausedLimitOf(row.paused_limit) } : {}),
     });
   }
 
@@ -871,6 +878,10 @@ export interface MapNode {
   model?: string | null;
   /** SW-110. On a child node: the parent run. */
   runId?: string;
+  /** LIMIT-1c. On a session node: it waits on the Claude limit of its machine. */
+  pausedLimit?: PausedLimit;
+  /** LIMIT-1c. On a machine node: the open limits of its machine, at most one of each kind. */
+  limits?: MachineLimit[];
 }
 
 export interface MapEdge {
@@ -890,6 +901,8 @@ export interface MapLayoutOptions {
   groupByMachine?: boolean;
   /** SW-110. The ids of the sessions whose sub-agents show. The default is none. */
   expanded?: ReadonlySet<string>;
+  /** LIMIT-1c. The limits of the machine of these sessions. Absent: no machine shows a badge. */
+  limitsOf?: (sessions: readonly MapSession[]) => MachineLimit[];
 }
 
 export const COLUMN_X = { person: 0, session: 300, task: 640 } as const;
@@ -915,6 +928,18 @@ export const NODE_W = { person: 220, machine: 220, session: 280, task: 300, quie
 export const NODE_H = { person: 48, machine: 48, session: 96, task: 52, quiet: 32, child: 52 } as const;
 /** SW-110. A session with sub-agents is this much taller: the row of its control. */
 export const CHILD_TOGGLE_H = 32;
+/** LIMIT-1c. A machine node grows by this for each limit: the badge line and the account line. */
+export const MACHINE_LIMIT_H = 36;
+/** LIMIT-1c. A badge with a reset time wraps to a second line on the narrow node card. */
+export const MACHINE_RESET_H = 16;
+
+/** LIMIT-1c. The height that the limits of a machine add to its node. */
+export function machineLimitsHeight(limits: readonly MachineLimit[]): number {
+  return limits.reduce(
+    (sum, l) => sum + MACHINE_LIMIT_H + (l.kind === "subscription" && l.resets_at ? MACHINE_RESET_H : 0),
+    0,
+  );
+}
 /** SW-110. The sub-agents sit one column to the right of the tasks of their session. */
 /** The gap between the task column and the first sub-agent column equals the session-to-task gap. */
 export const CHILD_GAP = DEPTH_STEP - NODE_W.session;
@@ -1373,6 +1398,7 @@ export function layoutAgentMap(
       sessionId: session.id,
       place: sessionPlace(session),
       quietWait: waits(session.id),
+      ...(session.paused_limit ? { pausedLimit: session.paused_limit } : {}),
       ...(childCount > 0 ? { childCount, expanded } : {}),
     });
     // A lane that a session dispatched hangs from that session, and not from a person.
@@ -1404,20 +1430,26 @@ export function layoutAgentMap(
   } else {
     for (const group of groupByMachine(map.sessions, dispatch.waiting)) {
       const machineId = `m:${group.key}`;
+      const limits = options.limitsOf?.(group.sessions) ?? [];
+      const top = y;
+      const height = NODE_H.machine + machineLimitsHeight(limits);
       nodes.push({
         id: machineId,
         kind: "machine",
         x: columns.machine,
         y,
         w: NODE_W.machine,
-        h: NODE_H.machine,
+        h: height,
         label: group.place.host ?? NOT_REPORTED,
         detail: group.sessions.length === 1 ? "1 session" : `${group.sessions.length} sessions`,
         state: null,
         ref: group.key,
         place: group.place,
+        ...(limits.length > 0 ? { limits } : {}),
       });
       for (const session of group.sessions) placeSession(session, null, machineId);
+      // LIMIT-1c: a card with limits can be taller than the blocks of its sessions.
+      if (limits.length > 0) y = Math.max(y, top + height + BLOCK_GAP);
     }
   }
 
@@ -1470,6 +1502,8 @@ export interface OutlineSession {
   quietWait: boolean;
   /** SW-109. The last event of a quiet orchestrator, for example "3h ago". */
   lastEvent: string | null;
+  /** LIMIT-1c. It waits on the Claude limit of its machine. */
+  pausedLimit?: PausedLimit;
   tasks: OutlineTask[];
   quiet: string | null;
 }
@@ -1500,6 +1534,7 @@ export function agentMapOutline(map: AgentMap, nowMs: number = Date.now()): Outl
         quietWait: waits,
         dispatchedBy: (dispatch.dispatchers.get(s.id) ?? []).map((id) => nameOf.get(id) ?? ""),
         lastEvent: isQuietWait(s.state, waits) ? relativeTime(s.last_at, nowMs) || null : null,
+        ...(s.paused_limit ? { pausedLimit: s.paused_limit } : {}),
         tasks: runs.map((r) => ({
           runId: r.run_id,
           taskId: r.task_id,
