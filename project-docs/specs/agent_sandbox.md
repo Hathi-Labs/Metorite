@@ -5522,7 +5522,7 @@ index on `user_tool_runs (organization_id, app_id)` waits for a measurement.
 
 ### 12.8 SBX-20 — the build in the same turn, and its liveness
 
-**Status:** 20a is built dark and merged (PR 3381, `ec133f690`, task 3981). 20b is not built. The
+**Status:** 20a is built dark and merged (PR 3381, `ec133f690`, task 3981). 20b is built dark on branch `sbx20b-mt-385116d6` (commit `e9cd59f48`), not merged. Its done-when 20 waits for task 4230. The
 spec audit of 2026-12-01 (Opus, task 3981) wrote this section. Both parts ship
 dark. Tier HIGH.
 
@@ -5549,7 +5549,9 @@ capability change, any migration.
    `session_is_marked()` is false. Inline: no `request_confirmation`. The
    cleaned scopes of the call are the approved set, and `check_package` holds
    the package to them. A marked session, or the flag off: the card of §12.4
-   decision 12, unchanged.
+   decision 12, unchanged. `no_egress` does not cover a marked session, because
+   the gate does not read the mark and a top-level turn binds `no_egress=False`.
+   So `build_tool` reads the mark itself, and SBX-F27 scans that gate.
 4. **Image only.** `start_build(..., image_only=False)` and a field of
    `ToolBuild`. With `image_only`, `_check_files` refuses a lock that is not
    empty, with the fixed code `package_lock_not_empty`. So the PyPI grant never
@@ -5576,8 +5578,10 @@ capability change, any migration.
    say plainly which part you could not do. `NOT_STARTED_INLINE`: the same, for
    a busy box. The member copy and the ban on the word "sandbox" belong to
    SBX-21.
-8. **One inline build for each run.** The key is (org, run) in a process set,
-   as `_OPEN_GAPS`. This bounds the spend that nothing meters until SBX-7.
+8. **One inline build for each run.** The key is (org, run) in a bounded process
+   set (4096 keys, oldest first), as `_OPEN_GAPS`. It holds for the life of the
+   process. A busy box gives the build back, and a second call gets
+   `INLINE_USED`. This bounds the spend that nothing meters until SBX-7.
 9. **The flag.** `USER_TOOL_INLINE_ORGS` (`user_tool_inline_orgs`, default
    empty) has one reader, `user_tool_build.inline_on(org)`. It reads the bound
    tenant only, reloads on SIGHUP and fails closed. It opens nothing alone:
@@ -5631,14 +5635,19 @@ defaults of §0d.
 17. `test_inline_flag_reader`, and the entry in `test_flag_reload.py`.
 18. `test_dev_up.py`: the switch sets the flag for the demo org only.
 19. `test_user_tool_injection.py::test_the_cap_keeps_both_tools_with_seamless_on`.
+    It guards code that already exists, and it fails if the tool cap drops to
+    110.
 20. The demo on the dev stack, with captures on task 3981. It waits for task
     4230 (a model key on a dev stack).
 
 #### Files, order and seams
 
 - 20b edits `user_tool_build.py`, `tool_gap_path.py`, `flag_registry.py`,
-  `env_guard.py`, `docs/flag_reload.md`, `scripts/dev_up.sh` and the tests
-  above. It touches no migration, no broker, no capability and no door.
+  `docs/flag_reload.md`, `scripts/dev_up.sh` and the tests above. It also
+  edits `test_user_tool_build.py`: the engine scan SBX-F12 lets
+  `tool_gap_path.py` import `inline_on` and nothing else. `env_guard.py` needs
+  no edit, because the prefix `USER_TOOL_` covers the flag. The new test file
+  stays out of `tests/fences.json`, which lists R8 suites only. It touches no migration, no broker, no capability and no door.
 - **Order:** SBX-20a, SBX-20b, SBX-21, the owner flip. Then SBX-5c2, after B3
   and rebased on 20b: both edit `build_tool`, `_card` and `check_package`.
   SBX-21 and STL-7 both edit the step rows, so they must not run together.
