@@ -1604,7 +1604,7 @@ async def test_a_declined_record_edit_sends_nothing(monkeypatch) -> None:
     ("leads", _LEAD_ID, "Ravi Menon", {"phone": "99"}),
     ("contacts", _CONTACT_ID, "Ravi", {"title": "CTO"}),
     ("companies", _ORG_ID, "Acme AMC", {"industry": "Pumps"}),
-])
+], ids=["leads", "contacts", "companies"])
 async def test_a_record_edit_reaches_leads_contacts_and_companies(
     entity: str, record: str, title: str, fields: dict, monkeypatch,
 ) -> None:

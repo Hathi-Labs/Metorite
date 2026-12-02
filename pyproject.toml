@@ -74,6 +74,7 @@ dev = [
     # 15-19 Oct, 18 were timing flakes or infrastructure, not the PR's code.
     "pytest-rerunfailures>=15.0",
     "pytest-timeout>=2.3",
+    "pytest-xdist>=3.6",
 ]
 
 [tool.uv.workspace]
