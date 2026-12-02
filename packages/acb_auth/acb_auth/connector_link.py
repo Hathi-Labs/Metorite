@@ -40,6 +40,11 @@ such as one with a lone surrogate, is refused at the producer and at the reply
 check (:class:`BodyNotText`). An item of the stream with such a body never
 leaves the door.
 
+**The gateway side (LNK-3b).** ``gateway/connections/link_transport.py``
+calls :func:`enqueue` and :func:`take_reply`. The run read of
+``gateway/connections/mcp.py`` calls :func:`read_health` for the 60 s filter
+(:data:`HEALTH_FRESH_S`), and ``mcp.remove`` calls :func:`forget` (D12).
+
 **No secret and no body in a log.** No line of this module holds a body, a
 header value or a credential. A line names a connection id or a count only.
 """
@@ -120,6 +125,10 @@ PENDING_TTL_S = DEADLINE_S
 HEALTH_TTL_S = 7 * 24 * 60 * 60
 #: The door writes ``last_used_at`` of a credential once in this time (D10).
 USED_EVERY_S = 60 * 60
+#: A run leaves out a ``link`` row whose program has not polled in this time
+#: (§3.8.3, D9, LNK-3b). The door writes the health key at each poll, and a
+#: poll comes at least every :data:`HOLD_S`.
+HEALTH_FRESH_S = 60
 
 #: The cap of the body of one request and of one reply, after the JSON
 #: decode (D7). The program cuts a body at 1,000,000 bytes (§3.8.14).
@@ -207,6 +216,21 @@ class Claimed:
 
     items: list[Item]
     failed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Health:
+    """The health key of one connection, as the gateway reads it (D9)."""
+
+    at: float
+    tally: str
+    version: str
+    copy_at: str | None
+
+    def fresh(self, now: float) -> bool:
+        """True when the last poll is at most :data:`HEALTH_FRESH_S` old. A
+        time in the future by more than that reads as not fresh too."""
+        return abs(now - self.at) <= HEALTH_FRESH_S
 
 
 class BodyTooLarge(ValueError):
@@ -545,6 +569,58 @@ async def note_health(organization_id: str, connection_id: str, fields: PollFiel
     return str(before) if before in TALLY_STATES else None
 
 
+def decode_health(raw: object) -> Health | None:
+    """The :class:`Health` of a hash value, or ``None`` for a missing or bad
+    value. ``at`` must be a finite number, and ``tally`` up or down."""
+    if not isinstance(raw, Mapping) or not raw:
+        return None
+    try:
+        at = float(raw.get("at"))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    tally = raw.get("tally")
+    if not math.isfinite(at) or tally not in TALLY_STATES:
+        return None
+    copy_at = raw.get("copy_at")
+    return Health(at=at, tally=str(tally), version=str(raw.get("version") or ""),
+                  copy_at=str(copy_at) if copy_at else None)
+
+
+async def read_health(organization_id: str, connection_id: str) -> Health | None:
+    """The health key of one connection (D9), or ``None`` when no poll wrote
+    it. The gateway reads it for the 60 s filter and the row write (LNK-3b).
+    A Redis fault raises, so the caller picks its own fail side."""
+    client = _client()
+    with tenant_redis.organization_scope(str(organization_id)):
+        raw = await client.hgetall(health_key(connection_id))
+    return decode_health(raw)
+
+
+async def forget(organization_id: str, connection_id: str) -> int:
+    """Delete the link keys of one connection (D12): the queue, the health,
+    each pending marker and each reply. ``mcp.remove`` of a ``link`` row
+    calls it after the delete commits. It gives the count of keys it named.
+
+    The markers and the replies need a scan, under the tenant prefix and the
+    connection only (``tenant_redis.match``). Each raw name gives its request
+    id, and the act builds the key again with the builder of this module, so
+    a name of another org or connection can never reach the delete.
+    """
+    conn = str(connection_id)
+    client = _client()
+    names: list[tenant_redis.TenantKey] = []
+    with tenant_redis.organization_scope(str(organization_id)):
+        names.extend((queue_key(conn), health_key(conn)))
+        for part, build in ((_PENDING, pending_key), (_REPLY, reply_key)):
+            prefix = f"{NAMESPACE}:{part}:{conn}:"
+            async for raw in client.scan_iter(tenant_redis.match(NAMESPACE, part, conn)):
+                rid = str(raw).rsplit(prefix, 1)[-1]
+                if well_formed_id(rid):
+                    names.append(build(conn, rid))
+        await client.delete(*names)
+    return len(names)
+
+
 async def first_use_this_hour(organization_id: str, credential_id: str) -> bool:
     """True once in each :data:`USED_EVERY_S` for one credential (D10). One
     ``SET NX EX``, so two pollers in two processes write the column once."""
@@ -557,6 +633,7 @@ __all__ = [
     "BODY_READ_TIMEOUT_S",
     "DEADLINE_S",
     "HEADER_VALUE_MAX",
+    "HEALTH_FRESH_S",
     "HEALTH_TTL_S",
     "HOLD_S",
     "LARGE_REPLIES_AT_ONCE",
@@ -579,6 +656,7 @@ __all__ = [
     "BodyNotText",
     "BodyTooLarge",
     "Claimed",
+    "Health",
     "Item",
     "PollFields",
     "Reply",
@@ -588,12 +666,14 @@ __all__ = [
     "check_reply",
     "claim",
     "clean_headers",
+    "decode_health",
     "decode_item",
     "decode_reply",
     "encode_item",
     "encode_reply",
     "enqueue",
     "first_use_this_hour",
+    "forget",
     "handout",
     "health_key",
     "is_text",
@@ -602,6 +682,7 @@ __all__ = [
     "note_health",
     "pending_key",
     "queue_key",
+    "read_health",
     "reply_key",
     "take_reply",
     "used_key",

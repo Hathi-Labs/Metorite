@@ -13,10 +13,13 @@ The rules:
 1. **The flag.** ``MAF_MCP_ORGS`` allows an org (:func:`maf_mcp_org_allowed`).
    Empty, the default, allows none. ``*`` allows each org. The org is the run
    binding, never request input.
-2. **The pinned client.** Each tool gets ``gateway.outbound_guard.mcp_client``:
-   ``https`` on port 443 only, one DNS answer for the whole run, no redirect,
-   no proxy from the environment. MAF's own default client follows redirects,
-   so a tool never runs without this client.
+2. **The pinned client.** Each tool gets its client from
+   ``gateway.outbound_guard.client_for`` (LNK-3b). A URL row gets
+   ``mcp_client``: ``https`` on port 443 only, one DNS answer for the whole
+   run, no redirect, no proxy from the environment. A ``link`` row gets the
+   link transport, with the fixed URL ``https://link.invalid/mcp`` and no
+   socket of its own (``integrations_console.md`` §3.8.3). MAF's own default
+   client follows redirects, so a tool never runs without one of these.
 3. **A server that fails is left out.** A refused URL, a refused redirect, a
    timeout or any connect fault leaves that one server out, and the run goes
    on. The log names the host and a short reason, never a header or a path.
@@ -270,6 +273,12 @@ class McpServer:
     #: the server (``acb_skills.server_brief``). Data, never an instruction.
     label: str = ""
     description: str = ""
+    #: LNK-3b (§3.8.3): the transport of the row, and the id and the org of
+    #: the registry row. ``outbound_guard.client_for`` sends a ``link`` row
+    #: down the link of that connection, and gives it no URL client.
+    transport: str = ""
+    connection_id: str = ""
+    organization_id: str = ""
 
 
 #: An open server: the tool and the client that the run must close.
@@ -1263,9 +1272,12 @@ async def attach_mcp_tools(
             _log.warning("mcp.server_cap", cap=MAX_SERVERS,
                          left_out=[s.name for s in servers[index:]])
             break
-        host = _host(server.url)
+        # LNK-3b: the one branch. A URL row gets the pinned URL client, and a
+        # ``link`` row the link transport with the fixed link URL (§3.8.3).
+        url = outbound_guard.url_for(server)
+        host = _host(url)
         try:
-            client = await outbound_guard.mcp_client(server.url)
+            client = await outbound_guard.client_for(server)
         except outbound_guard.OutboundRefused as exc:
             _log.warning("mcp.refused", name=server.name, host=exc.host, reason=exc.reason)
             if failures is not None:
@@ -1291,7 +1303,7 @@ async def attach_mcp_tools(
                 warnings.simplefilter("ignore", ExperimentalWarning)
                 tool = tool_cls(
                     name=server.name,
-                    url=server.url,
+                    url=url,
                     tool_name_prefix=server.name,
                     http_client=client,
                     static_headers=dict(server.headers) or None,
@@ -1326,6 +1338,7 @@ async def attach_mcp_tools(
             _record_mcp_failure(exc, server.name)  # TOF-2d, C6
             await _close_one(tool, client, client_first=True)
             if (on_needs_signin is not None and not server.oauth and not server.headers
+                    and not outbound_guard.is_link_server(server)
                     and getattr(codes, "challenged", False)
                     and _refused_status(codes) in (401, 403)):
                 await _report_unauthorized(on_needs_signin, server)

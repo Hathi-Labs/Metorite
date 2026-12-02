@@ -1020,11 +1020,14 @@ def test_one_function_of_the_door_reaches_the_live_read() -> None:
 
 
 def test_the_pinned_client_is_built_in_one_place() -> None:
-    """``outbound_guard.mcp_client`` is called once in ``mcp_tools``, in
-    ``_pinned``, and ``_pinned`` serves ``_sdk_list`` and ``_sdk_call`` only."""
+    """``outbound_guard.client_for`` is called once in ``mcp_tools``, in
+    ``_pinned``, and ``_pinned`` serves ``_sdk_list`` and ``_sdk_call`` only.
+    LNK-3b: ``client_for`` is the one branch, and it gives a URL row
+    ``mcp_client``. No call of ``mcp_client`` itself stays here."""
     source = Path(mcp_tools.__file__).read_text(encoding="utf-8")
-    assert source.count("outbound_guard.mcp_client(") == 1
-    assert "mcp_client" in _calls_in(mcp_tools._pinned)
+    assert source.count("outbound_guard.client_for(") == 1
+    assert source.count("outbound_guard.mcp_client(") == 0
+    assert "client_for" in _calls_in(mcp_tools._pinned)
     tree = ast.parse(source)
     users = sorted(f.name for f in ast.walk(tree)
                    if isinstance(f, ast.AsyncFunctionDef | ast.FunctionDef)

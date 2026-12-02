@@ -1133,14 +1133,15 @@ def _imports(path: Path) -> set[str]:
 
 def test_the_module_imports_no_orchestrator_and_no_own_client() -> None:
     """A service never imports another service. The one client is
-    ``outbound_guard.mcp_client``: no ``httpx`` client and no raw Redis."""
+    ``outbound_guard.client_for`` (LNK-3b, the one branch, which gives a URL
+    row ``mcp_client``): no ``httpx`` client and no raw Redis."""
     path = Path(mcp_tools.__file__)
     names = _imports(path)
     assert not any(n.startswith("orchestrator") for n in names), names
     assert not any(n.split(".")[0] in ("httpx", "redis", "requests", "aiohttp", "socket")
                    for n in names), names
     source = path.read_text(encoding="utf-8")
-    assert "outbound_guard.mcp_client(" in source
+    assert "outbound_guard.client_for(" in source
     assert "AsyncClient(" not in source and "create_mcp_http_client" not in source
 
 
