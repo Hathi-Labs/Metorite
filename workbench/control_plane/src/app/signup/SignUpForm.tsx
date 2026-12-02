@@ -338,11 +338,15 @@ export default function SignUpForm({
       {/* D51 / WS-35 — the fork made explicit at the door. This page CREATES
           an organization; a person whose company already uses Metorite must
           not end up here thinking it is how you join one. */}
-      <div className="mt-4 rounded-md border border-border bg-secondary px-4 py-3 text-sm text-muted-foreground">
-        Does your company already use {productName()}? Don&apos;t create a
-        duplicate — ask your organization&apos;s admin to invite your email
-        address, then simply sign in.
-      </div>
+      {/* AROH-8 (task 4947): the refresh keeps this warning one step back,
+          on the no-organization page, so the form stays short. */}
+      {!DESIGN_REFRESH && (
+        <div className="mt-4 rounded-md border border-border bg-secondary px-4 py-3 text-sm text-muted-foreground">
+          Does your company already use {productName()}? Don&apos;t create a
+          duplicate — ask your organization&apos;s admin to invite your email
+          address, then simply sign in.
+        </div>
+      )}
 
       {error && (
         <div className="mt-4 rounded-md border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive">
@@ -547,10 +551,9 @@ export default function SignUpForm({
       <OnboardingFrame
         full
         heading="Create your organization"
-        lead={`A new workspace on ${productName()}, with you as its owner.`}
+        lead="You will be its owner."
       >
-        <Stepper email={session?.user?.email ?? null} />
-        <div className="rf-card p-6 sm:p-8 [&>*:first-child]:mt-0">{body}</div>
+        <div className="[&>*:first-child]:mt-0">{body}</div>
       </OnboardingFrame>
     );
   }

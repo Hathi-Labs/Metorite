@@ -175,7 +175,7 @@ function Form() {
             : `Enter your address and the ${OTP_CODE_LENGTH}-digit code we sent you.`
         }
       >
-        <div className="rf-card p-6 sm:p-8 [&>*:first-child]:mt-0">{body}</div>
+        <div className="[&>*:first-child]:mt-0">{body}</div>
       </OnboardingFrame>
     );
   }

@@ -41,12 +41,7 @@ function SignupOff() {
   // AROH-8 (task 4947): the design refresh, stage 8a. Off, the card below.
   if (DESIGN_REFRESH) {
     return (
-      <OnboardingFrame full heading="Self-serve signup is turned off here" lead={signInErrorMessage("SignupDisabled")}>
-        <p className="rf-note">
-          If your company already uses {productName()}, ask your organization&apos;s admin to invite your email
-          address. Then sign in as usual.
-        </p>
-      </OnboardingFrame>
+      <OnboardingFrame full heading="Signup is off here" lead="Ask your admin to invite you, then sign in." />
     );
   }
   return (

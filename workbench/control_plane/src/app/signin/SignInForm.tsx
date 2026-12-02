@@ -148,21 +148,13 @@ function Form({ providers }: { providers: ConfiguredProvider[] }) {
     return (
       <OnboardingFrame
         full
-        heading={adding ? "Add another account" : `Sign in to ${productName()}`}
-        lead={
-          adding
-            ? "Sign in with another work account. Your other accounts stay signed in."
-            : "Use your work account. You go straight to your company’s workspace."
-        }
+        heading={adding ? "Add an account" : `Welcome to ${productName()}`}
+        lead={adding ? "Your other accounts stay signed in." : "Sign in with your work account."}
       >
-        <div className="rf-card p-6 sm:p-8 [&>*:first-child]:mt-0">
+        <div className="[&>*:first-child]:mt-0">
           {body}
           {cancel}
         </div>
-        <p className="rf-note mt-6">
-          New to {productName()}? If your company already uses it, ask your admin to invite
-          your email, then sign in. If not, you set up your company after you sign in.
-        </p>
       </OnboardingFrame>
     );
   }

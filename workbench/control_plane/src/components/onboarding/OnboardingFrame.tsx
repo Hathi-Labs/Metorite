@@ -7,24 +7,33 @@
  * `NEXT_PUBLIC_DESIGN_REFRESH=1`.
  *
  * The same layout serves both brands. Only the mark (`ProductMark`), the
- * name (`productName()`) and the colours (`globals.css`, the `.rf-` rules and
- * the brand layer) differ.
+ * name (`productName()`), the picture and the colours differ.
  *
- * Layout: the name at the top left, one bold headline in the left columns,
- * and the work below it. On a wide screen the brand mark floats large on the
- * right. It appears once per view, so the header shows it only on a narrow
- * screen, where the large one is hidden.
+ * Layout (Ishaan, 2026-12-02: clean, minimal, little text): a white page, the
+ * brand tile and name at the top left, one short headline, at most one line
+ * under it, and one act. On a wide screen the brand picture fills a rounded
+ * panel on the right. On a phone it is a short band at the top.
+ *
+ * The mark is never black. It is white on a tile of the accent.
+ *
+ * The pictures were made with Gemini 2.5 Flash Image on Vertex AI
+ * (metorite-513907), for this frame. They are decoration, so `alt` is empty.
  *
  * The frame is a `div`: the app shell already gives the page its `main`.
- *
  * The frame is light (`useForceLight`), and the member's own mode is kept for
  * every other screen.
  */
+import Image from "next/image";
 import type { ReactNode } from "react";
 
 import { ProductMark } from "@/components/ProductMark";
 import { useForceLight } from "@/components/onboarding/ForcedLight";
-import { productName } from "@/lib/brand";
+import { brand, productName } from "@/lib/brand";
+
+/** The picture of each brand, under `public/onboarding/`. */
+export function onboardingPicture(key: string): string {
+  return key === "aroh" ? "/onboarding/aroh.webp" : "/onboarding/metorite.webp";
+}
 
 export function OnboardingFrame({
   heading,
@@ -34,34 +43,39 @@ export function OnboardingFrame({
 }: {
   heading: ReactNode;
   lead?: ReactNode;
-  children: ReactNode;
+  children?: ReactNode;
   /** Fill the viewport. False inside the app shell, which sizes the page. */
   full?: boolean;
 }) {
   useForceLight();
   const name = productName();
+  const picture = onboardingPicture(brand().key);
   return (
     <div
       data-design-refresh=""
-      className={`rf-frame relative isolate flex flex-col overflow-hidden ${full ? "min-h-dvh" : "min-h-full"}`}
+      className={`rf-frame flex ${full ? "min-h-dvh" : "min-h-full"} lg:gap-4 lg:p-4`}
     >
-      <header className="relative z-10 flex items-center gap-2.5 px-[max(5vw,16px)] pt-7">
-        <span className="lg:hidden">
-          <ProductMark size={28} />
-        </span>
-        <span className="rf-wordmark">{name}</span>
-      </header>
-      <div className="relative z-10 mx-auto grid w-full max-w-[1320px] flex-1 grid-cols-1 items-center gap-10 px-[max(5vw,16px)] py-10 lg:grid-cols-12">
-        <div className="w-full max-w-[560px] lg:col-span-6">
-          <h1 className="rf-display">{heading}</h1>
-          {lead && <p className="rf-lead">{lead}</p>}
-          <div className="mt-8">{children}</div>
+      <div className="flex w-full flex-col lg:w-1/2">
+        <div className="relative h-36 overflow-hidden lg:hidden" aria-hidden="true">
+          <Image src={picture} alt="" fill priority sizes="100vw" className="object-cover" />
+          <div className="rf-band-fade absolute inset-0" />
         </div>
-        <div aria-hidden="true" className="hidden justify-center lg:col-span-5 lg:col-start-8 lg:flex">
-          <div className="rf-drift">
-            <ProductMark size={360} />
+        <div className="flex items-center gap-2.5 px-6 pt-6 sm:px-10">
+          <span className="rf-tile" aria-hidden="true">
+            <ProductMark size={18} mode="dark" />
+          </span>
+          <span className="rf-wordmark">{name}</span>
+        </div>
+        <div className="flex flex-1 items-center px-6 pb-12 pt-10 sm:px-10">
+          <div className="mx-auto w-full max-w-[380px]">
+            <h1 className="rf-display">{heading}</h1>
+            {lead && <p className="rf-lead">{lead}</p>}
+            {children && <div className="mt-8">{children}</div>}
           </div>
         </div>
+      </div>
+      <div className="rf-panel relative hidden overflow-hidden lg:block lg:w-1/2" aria-hidden="true">
+        <Image src={picture} alt="" fill priority sizes="50vw" className="object-cover" />
       </div>
     </div>
   );
