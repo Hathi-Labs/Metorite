@@ -63,8 +63,10 @@ import { useCachedResource } from "@/lib/useCachedResource";
 import type { ActivityRow } from "@/lib/runActivity";
 
 import {
+  FEED_APP_NAMES,
   FEED_SHOWN,
   GROUP_LABELS,
+  type FeedApp,
   PENDING,
   type ActOverlay,
   type FeedAct,
@@ -136,6 +138,7 @@ import {
   subscribeActs,
 } from "./needsActs";
 import { joinNeedsPoll } from "./ShellBell";
+import { OVERDUE_GROUP, REFRESH_TOP, topGroups, withOverdueGroup } from "./refreshHome";
 
 /** EA-18e. The question list loads when a card opens it, not with My Day. */
 const QuestionsInCard = dynamic(() => import("./QuestionsInCard"), {
@@ -604,9 +607,16 @@ export function FeedColumn({
   now,
   ai = [],
   onTakeNew,
+  refresh = false,
   className = "",
 }: {
   feed: Feed;
+  /**
+   * The design refresh (AROH-8 stage 8b, `designRefresh.ts`). On, overdue
+   * cards form one "Overdue" group first, and the list shows five rows and
+   * "See all". Off, the column is as before.
+   */
+  refresh?: boolean;
   /** The member took in the new cards. The Do first band starts a new hold on it (PKG-Q15). */
   onTakeNew?: () => void;
   /** The page's clock, by the minute. A render reads no clock itself. */
@@ -619,6 +629,8 @@ export function FeedColumn({
   const reveal = useCallback(() => setShown((n) => n + FEED_SHOWN), []);
   const [laterOpen, setLaterOpen] = useState(false);
   const [handledOpen, setHandledOpen] = useState(false);
+  // The refresh's "See all": the list shows REFRESH_TOP rows until then.
+  const [allOpen, setAllOpen] = useState(false);
 
   // The visit (§7 rule 4): it starts with the first answer this column draws,
   // and it holds each card's place until the member takes the new cards in.
@@ -667,6 +679,12 @@ export function FeedColumn({
         : groups
       : fullGroups.map((g) => ({ ...g, cards: g.cards.filter((c) => c.app === activeApp) })).filter((g) => g.cards.length > 0);
   const seeAll = seeAllHref(active);
+  // The refresh (AROH-8 stage 8b): one Overdue group, then the top rows.
+  // Off, `drawn` is `shownGroups` and `cutTop` is 0, so nothing changes.
+  const regrouped = refresh ? withOverdueGroup(shownGroups) : shownGroups;
+  const top = refresh && !filtered && !allOpen ? topGroups(regrouped, REFRESH_TOP) : { groups: regrouped, hidden: 0 };
+  const drawn = top.groups;
+  const cutTop = top.hidden;
   const tabBar =
     tabs.length > 0 ? (
       // One line on a phone (task 1898): the tabs scroll sideways inside the
@@ -684,17 +702,18 @@ export function FeedColumn({
         }))}
       />
     ) : null;
-  const sentinel = useRevealOnScroll(reveal, hidden > 0);
+  const sentinel = useRevealOnScroll(reveal, hidden > 0 && cutTop === 0);
   const nowMs = now?.getTime() ?? null;
   const failed = feed.answer ? feedFailedLines(feed.answer.sources, feed.answer.source_apps) : [];
   const capped = feed.answer?.capped ?? [];
   const handled = feed.answer?.handled ?? [];
   const columnRef = useSeenObserver(feed, feed.answer !== undefined);
 
-  const drawCard = (card: Card) => (
+  const drawCard = (card: Card, inOverdue = false) => (
     <div key={card.signal_id} data-feed-seen={sendable(card) ? card.signal_id : undefined}>
       <FeedCard
         card={card}
+        groupedState={inOverdue}
         nowMs={nowMs}
         marked={feed.marked}
         error={feed.menuErrors[card.signal_id] ?? card.acts.flatMap(actRows).map((r) => feed.errors[r]).find(Boolean)}
@@ -740,9 +759,9 @@ export function FeedColumn({
             <span className="text-sm text-muted-foreground">{emptyNeedsLine(failed.length > 0 || bandWaits)}</span>
           </div>
         ) : null}
-        {shownGroups.map((group) => (
+        {drawn.map((group) => (
           <div key={group.id} role="group" aria-labelledby={`feed-group-${group.id}`} data-feed-group={group.id}>
-            <div className="flex items-center gap-1.5 px-1 pb-2 text-xs font-medium text-muted-foreground">
+            <div className={`flex items-center gap-1.5 px-1 pb-2 text-xs font-medium ${group.id === OVERDUE_GROUP ? DANGER.text : "text-muted-foreground"}`}>
               <span id={`feed-group-${group.id}`}>{group.label}</span>
               <span className="tabular-nums opacity-70" data-feed-group-count="">
                 {group.cards.length}
@@ -750,7 +769,7 @@ export function FeedColumn({
             </div>
             {/* One surface per group, a row per card (owner, 2026-11-01:
                 optimise My Day). The rows part with a hairline. */}
-            <div className="flex flex-col divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card glass:rounded-[16px] glass:border-transparent glass:glass-raised">{group.cards.map(drawCard)}</div>
+            <div className="flex flex-col divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card glass:rounded-[16px] glass:border-transparent glass:glass-raised">{group.cards.map((c) => drawCard(c, group.id === OVERDUE_GROUP))}</div>
             {cappedLinks(group, capped, feed.answer?.source_apps).map((link) => (
               <div key={link.app} className="flex justify-center pt-1">
                 <Button
@@ -767,7 +786,14 @@ export function FeedColumn({
             ))}
           </div>
         ))}
-        {!filtered && hidden > 0 ? (
+        {cutTop > 0 ? (
+          <div className="flex justify-center" data-feed-see-all-rows="">
+            <Button variant="secondary" size="sm" icon="ChevronDown" onClick={() => setAllOpen(true)}>
+              See all {cutTop + drawn.reduce((n, g) => n + g.cards.length, 0)}
+            </Button>
+          </div>
+        ) : null}
+        {!filtered && hidden > 0 && cutTop === 0 ? (
           <div ref={sentinel} className="flex justify-center">
             <Button variant="ghost" size="sm" icon="ChevronDown" onClick={reveal}>
               Show {Math.min(hidden, FEED_SHOWN)} more
@@ -794,7 +820,7 @@ export function FeedColumn({
             </Button>
             {laterOpen ? (
               <div id="feed-later-cards" className="mt-2 flex flex-col divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card glass:rounded-[16px] glass:border-transparent glass:glass-raised">
-                {later.cards.map(drawCard)}
+                {later.cards.map((c) => drawCard(c))}
               </div>
             ) : null}
           </div>
@@ -826,7 +852,7 @@ export function FeedColumn({
             ) : null}
           </div>
         ) : null}
-        {!filtered && hidden === 0 && groups.length > 0 ? (
+        {!filtered && hidden === 0 && cutTop === 0 && groups.length > 0 ? (
           <p className="px-1 text-center text-xs text-muted-foreground">You are caught up.</p>
         ) : null}
       </div>
@@ -1067,8 +1093,15 @@ export function FeedCard({
   onMenu,
   layout = "card",
   renderExpand,
+  groupedState = false,
 }: {
   card: Card;
+  /**
+   * The row sits under a group header that names its state, such as the
+   * refresh's "Overdue" (AROH-8 stage 8b). The meta line then names only the
+   * app, so the state is said once. Off, the line is `sourceLine`.
+   */
+  groupedState?: boolean;
   /** `null` before the client clock exists: the card then prints no time. */
   nowMs: number | null;
   /** The needs rows an act took off. A spent act draws nothing. */
@@ -1229,7 +1262,7 @@ export function FeedCard({
             ) : null}
           </h2>
           <p className="truncate text-xs text-muted-foreground" data-feed-source="">
-            {sourceLine(card)}
+            {groupedState ? (FEED_APP_NAMES[card.app as FeedApp] ?? card.app) : sourceLine(card)}
             {mark ? (
               <>
                 {" · "}

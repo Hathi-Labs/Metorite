@@ -3457,3 +3457,220 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
   line-height: 1.55;
   color: var(--rf-ink-2);
 }
+
+/* ── DESIGN REFRESH, stage 8b: the shell and My Day (AROH-8, task 4947) ──
+   `MyDayPage.tsx` sets `data-design-refresh` on its page root and `rf-home`
+   on its column, and `Sidebar.tsx` sets `data-design-refresh` on its aside.
+   Both only when NEXT_PUBLIC_DESIGN_REFRESH=1. With the flag off no element
+   carries the mark, so these rules match nothing.
+
+   The complaint (Ishaan, 2026-12-02): cramped, text too small and too
+   light, no pictures. So the body is 16 px, the second ink is darker
+   (about 7:1 on the card in light mode), and the head has the brand picture
+   and three tiles. Every colour is a token, so a member's accent and shade
+   still recolour it. */
+div[data-design-refresh] {
+  --rf-ink: var(--foreground);
+  --rf-ink-2: color-mix(in oklab, var(--foreground) 74%, var(--card));
+}
+aside[data-design-refresh] {
+  --rf-ink-2: color-mix(in oklab, var(--sidebar-foreground) 74%, var(--sidebar));
+}
+div[data-design-refresh] .text-muted-foreground,
+aside[data-design-refresh] .text-muted-foreground {
+  color: var(--rf-ink-2);
+}
+
+/* The type of the column: 16 px body, 14 px meta. */
+.rf-home .text-sm {
+  font-size: 1rem;
+  line-height: 1.5;
+}
+.rf-home .text-xs {
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+.rf-home .text-\[11px\] {
+  font-size: 0.8125rem;
+}
+
+/* The head: a rounded band, the text on the card and the picture beside it.
+   On a phone the picture is a short strip above the text. */
+.rf-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) * 2);
+  background: var(--card);
+}
+.rf-hero-text {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 1.5rem 1.5rem 1.375rem;
+}
+.rf-hero-picture {
+  position: relative;
+  order: -1;
+  min-height: 6.5rem;
+}
+@media (min-width: 768px) {
+  .rf-hero {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    min-height: 11rem;
+  }
+  .rf-hero-text {
+    padding: 2rem 2.25rem;
+  }
+  .rf-hero-picture {
+    order: 0;
+    min-height: 0;
+  }
+}
+.rf-hero-head {
+  margin-bottom: 0;
+}
+.rf-hero-head h2 {
+  font-size: 1.875rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: var(--rf-ink);
+}
+.rf-hero-head p {
+  margin-top: 0.375rem;
+  font-size: 1rem;
+  color: var(--rf-ink-2);
+}
+.rf-hero-summary {
+  margin-top: 0.75rem;
+  font-size: 1rem;
+  line-height: 1.5;
+  color: var(--rf-ink);
+}
+
+/* The three tiles: an icon, one number, one act. */
+.rf-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+.rf-tile-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "icon label" "count count" "act act";
+  align-items: center;
+  gap: 0.625rem 0.75rem;
+  padding: 1.125rem 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) * 1.75);
+  background: var(--card);
+}
+.rf-tile-icon {
+  grid-area: icon;
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: calc(var(--radius) * 1.25);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--primary);
+}
+.rf-tile-label {
+  grid-area: label;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--rf-ink);
+}
+.rf-tile-count {
+  grid-area: count;
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--rf-ink);
+}
+.rf-tile-act {
+  grid-area: act;
+  justify-self: start;
+  gap: 0.25rem;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--primary);
+}
+
+/* The capture box keeps its field and buttons. Its key hint leaves the
+   page, and stays the field's description for a screen reader. */
+div[data-design-refresh] #my-day-capture-hint {
+  display: none;
+}
+.rf-home [data-testid="my-day-capture"] {
+  margin-top: 1.5rem;
+}
+
+/* The list: taller rows, and a group label that reads. */
+.rf-home [data-feed-row] {
+  gap: 0.875rem;
+  padding: 0.875rem 1rem;
+}
+.rf-home [data-feed-group] > div:first-child {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+/* A row's acts show on hover and on keyboard focus, so a list of rows is not
+   a wall of buttons. A touch screen and a phone always show them: the media
+   query needs a mouse, and the phone acts are a separate set. */
+@media (hover: hover) and (min-width: 640px) {
+  .rf-home [data-feed-row] > div:has(> [data-feed-act]),
+  .rf-home [data-feed-row] > span:has(> [data-feed-menu]) {
+    opacity: 0;
+    transition: opacity var(--motion-duration) var(--motion-easing);
+  }
+  .rf-home [data-feed-row]:is(:hover, :focus-within, :has([aria-expanded="true"])) > div:has(> [data-feed-act]),
+  .rf-home [data-feed-row]:is(:hover, :focus-within, :has([aria-expanded="true"])) > span:has(> [data-feed-menu]) {
+    opacity: 1;
+  }
+}
+.rf-anchor {
+  display: block;
+  scroll-margin-top: 1rem;
+}
+
+/* An empty card: an icon in a soft circle, and one short line. */
+.rf-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1.5rem 0.5rem;
+  text-align: center;
+}
+.rf-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 3rem;
+  height: 3rem;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--primary);
+}
+
+/* The sidebar: 15 px labels, rows about 40 px, more room between sections,
+   and section labels that read. Every entry stays. */
+aside[data-design-refresh][data-collapsed="false"] [data-nav-section] {
+  padding-top: 0.625rem;
+  padding-bottom: 0.625rem;
+}
+aside[data-design-refresh] [data-nav-heading] {
+  padding-block: 0.375rem;
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  color: var(--rf-ink-2);
+}
+aside[data-design-refresh][data-collapsed="false"] nav a:not([data-rail-row]) {
+  padding-block: 0.5625rem;
+}
+aside[data-design-refresh][data-collapsed="false"] nav .text-\[13px\] {
+  font-size: 0.9375rem;
+}

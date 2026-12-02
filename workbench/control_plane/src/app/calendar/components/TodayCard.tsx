@@ -19,7 +19,9 @@ import { useStartFocus } from "@/app/tasks/lib/focusStart";
 import { lensFetchScheduled } from "@/app/tasks/lib/lens";
 import type { MyTask } from "@/app/tasks/lib/types";
 import { fmtClock } from "@/app/tasks/lib/utils";
+import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { CardError, HomeCard } from "@/lib/shell/HomeCard";
 import { blockState, todayWindow } from "@/lib/shell/myDay";
@@ -69,7 +71,17 @@ export default function TodayCard({
     );
   } else if (today.data.length === 0) {
     body = (
+      DESIGN_REFRESH ? (
+        // The design refresh (AROH-8 stage 8b): an icon and one short line.
+        <div className="rf-empty" data-today-empty="">
+          <span className="rf-empty-icon" aria-hidden="true">
+            <Icon name="CalendarCheck" size={22} />
+          </span>
+          <p className="text-sm text-muted-foreground">Your calendar is clear today.</p>
+        </div>
+      ) : (
       <p className="px-2 py-4 text-sm text-muted-foreground">Nothing on your calendar today.</p>
+      )
     );
   } else {
     const shown = today.data.slice(0, TODAY_SHOWN);
