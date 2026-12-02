@@ -167,7 +167,7 @@ describe("a state reads without colour (verifier P1-1)", () => {
 
   it("keeps the foot as main draws it: the fact, the whole role chip, no state pill for working", () => {
     states.slice(1).forEach(([, word], i) => expect(footOf(cardOf(i + 1)), word).toContain(word));
-    for (const i of [0, 1, 2, 3]) expect(cardOf(i), `${i}`).toContain('<span class="inline-flex shrink-0" data-agent-role="builder">');
+    for (const i of [0, 1, 2, 3]) expect(cardOf(i), `${i}`).toContain('<span class="flex h-5 min-w-0 flex-1 basis-14 items-center" data-agent-role="builder">');
     expect(cardOf(0)).not.toContain('data-agent-lens-state="working"');
     expect(card(byId(draw(fleetOf(lanes(2))), "s:l00"))).not.toContain("data-agent-lens-state");
   });
