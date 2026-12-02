@@ -43,7 +43,9 @@ branch. §26 (a plan row with no owner is an unassigned task, and one card
 approves many tasks) was built 2026-10-17, on a branch. §20.9 (a reply
 never draws above its prompt, task 4146) was built 2026-11-28, on a
 branch. §21.19 (a member of one org cannot control a live run of another
-org, task 4831) was built 2026-12-01, on a branch.** §10 says which
+org, task 4831) was built 2026-12-01, on a branch. §21.19 "The read door"
+(a member of one org cannot replay the stream of a run of another org, task
+4838) was built 2026-12-01, on a branch.** §10 says which
 slice each part belongs to. §4.4 lists what the chat reuses, file by file.
 
 The design was verified against the tree on 2026-09-22. Every "already
@@ -5167,8 +5169,22 @@ live run, or the run record of the live run names the caller's org.
    not refuse `unknown`. The guard refuses `unknown` first for a thread
    with no row. The database names the members of a saved room. So when
    Redis is down, a Stop there still cancels the local task. A call that gives
-   no org acts as before.
+   no org runs no check, as before. This holds only for the default
+   `_ORG_UNCHECKED`, and since task 4348 that call writes no Stop mark. An
+   explicit `None` runs the check, and a live run then reads `foreign`. Item 7
+   holds the full rule.
 6. The org always comes from `UserContext.organization_id` (R5).
+7. The Stop mark uses the same org (task 4348 slice 2a,
+   `saas_multitenancy.md` MT-1e). `cancel_run` writes the mark as
+   `cc:<org>:steer-stopped:<thread>`. One argument has two jobs. Every value
+   except the default `_ORG_UNCHECKED` runs the check of item 5, and `None`
+   runs it too. The mark and the terminal give-back take the org only
+   when it is a string. The default and `None` write no mark, and `steer`
+   logs `steer.no_org`. A `foreign` run gets no mark, no cancel and no
+   terminal event. Each gateway caller gives the session's org. The callers
+   are the cancel route, the edit (`settle_active_run`) and a bare "stop"
+   (`_apply_turn_decision`, ABORT). Fence:
+   `tests/unit/test_run_control_tenant.py` (`test_cancel_run_union_*`).
 
 **Fence (R7).** The R8 fence is `tests/unit/test_run_control_tenant_r8.py`.
 It runs the real room check as the app role. The hermetic fence is
@@ -5179,13 +5195,109 @@ Before fix round 1, the R8 case of the edit route failed. With no `cc:runactor`,
 edit stopped the run of org A. With a `cc:runactor`, the 409 named the
 member of org A.
 
+**The read door (task 4838).**
+
+The reconnect route is `GET /agent/run/{thread_id}/reconnect`. It
+replayed the stream of a thread with no row to any caller. So a member of
+org B with the thread id read the transcript of an org A run. That was true
+during the run and for one hour after it. After the run, no run record and no
+live-run entry is left. So `run_control_verdict` answers `idle`.
+
+1. The drain task of `start_detached` marks the stream with its org. It
+   writes the mark while the run streams, and again as it ends. The key is
+   `cc:<org>:runstream:<thread>`, through the tenant-prefix wrapper. The
+   org is the server-side org of the run. The value is the id (ms) of the
+   head entry of the stream. The mark lives 60 seconds longer than the
+   stream, and a parked stream lives 24 hours. The end write comes before
+   `mark_inactive`.
+2. A drain marks only the head that it marked first. It marks only while
+   it still holds the thread (`stream_relay._StreamOrgMark`). A start puts
+   a new token in `_RUN_TOKENS` before it cancels the last run. So a
+   drain that outlives a reset never marks the stream of the next run. This
+   is true also while the start waits for the last run to stop.
+   The cost: a trim of `STREAM_MAXLEN` (50000 events) also moves the head.
+   A run that long keeps its first mark. After it ends, its stream fails
+   closed on a thread with no row.
+3. `run_liveness.stream_read_check` asks `run_control_verdict` first. A
+   live run decides as it does for a control. With no live run, the mark
+   decides. The caller's org must have marked the stream. The mark must
+   name the head entry that the stream holds now. So a mark never covers a
+   newer run that reset the stream. No stream answers `idle`. The check
+   also gives the head that its verdict covers. For a live run, it runs
+   the verdict again after it reads the head. A run of another org that
+   took the thread in between gives `foreign`. A run that ended in between
+   leaves the mark to decide.
+4. `gateway/rooms.py` `refuse_stream_of_another_org` is the read door's
+   form of the ONE guard. It shares the room test and the answer of
+   `refuse_run_of_another_org`: 404 "Session not found" for `foreign`, 503
+   for `unknown`. The reconnect route calls it after its room check. The
+   call comes before the response starts, so no event leaves.
+5. The replay holds to the verdict of the check (`_StreamBinding` in
+   `routes/agent.py`). For `idle` it reads no stream and sends only the end
+   frame. A run that starts after the check is not covered by it. For
+   `own`, the replay reads the stream head again after each read. When the
+   head is another run's, it stops with the end frame and sends no event
+   of that run. The check can give no head, for a live run with no entry
+   yet. Then the replay takes the first head that it reads. It takes it
+   only when the check gives `own` with that head again.
+6. The replay accepts a moved head only when it moved to an entry that
+   this reader has read. That is a trim behind the reader. The `since` of
+   the request never counts. A reset inside the same millisecond as the
+   last entry read is not seen. Task 4348 slice 2b closes it.
+   The cost: a trim before the first read moves the head past the head
+   that the check saw. On a live run of more than 50000 events, an own
+   reconnect can then get the end frame early. This fails closed.
+7. A stream with no mark of the caller's org fails closed (404), for a
+   member of every org. The cost at the deploy: a stream of a run that
+   ended before the deploy has no mark. A reconnect to such a stream on a
+   thread with no row answers 404. This lasts up to one hour after the
+   deploy, or 24 hours after a park. A thread with a row is not touched.
+   The fold of a chat run writes the row, so most chats keep their replay.
+8. `run_liveness.interrupt_run` marks the stream of a dead run. It uses
+   the org of the run record, while the run is still marked active. A dead
+   run with no record that names an org leaves an unmarked stream. Its
+   reconnect on a thread with no row answers 404.
+
+A thread whose row is in another org gets the room answer of §21.11 before
+the guard runs. That answer is 403 "Not your conversation". The race of item
+5 is real for a thread with no row at the check. An automation run, and a
+run before its first fold, are such threads.
+
+**Fence (R7), the read door.** The R8 cases are in
+`tests/unit/test_run_control_tenant_r8.py`. Org B gets 404 and no event,
+during the run and after it. Org A still replays. A thread with no stream
+answers as before. A stream with no mark fails closed.
+
+The R8 cases of item 5 are there too. A reconnect that passed on `idle`
+reads no later run. An own reconnect stops when a run of another org
+resets the stream, before it and during the live tail.
+
+Before the fix, the R8 cases of org B failed in both windows. The three
+cases of item 5 failed on the code of the first round. With the guard
+made a no-op, six cases fail.
+
+The hermetic cases of `tests/unit/test_run_control_tenant.py` fence the
+verdict: own, foreign, no mark, a mark of an older head, and unknown. They
+also fence the binding of items 5 and 6, the second verdict of item 3, and
+the marks of items 2 and 8.
+
+**The other read doors (task 4838).** These read the stream or the run
+state of a thread, and none leaks another org's run:
+
+- The repeat of a send (`_send_once_answer`) replays only when the
+  send-once key of the caller's org and member names the run that the
+  stream holds.
+- `GET /chat/active-sessions` and its step read the caller's own
+  `cc:<org>:liveruns`.
+- The room stream (`routes/rooms.py`) reads `cc:<org>:room:<thread>` of the
+  session's org.
+- `GET /agent/run/{run_id}/status` reads `audit_event` under RLS.
+
 **Not in this slice.**
 
-- The reconnect route (`GET /agent/run/{thread_id}/reconnect`) replays the
-  stream of a thread with no row to any caller. That is a read. The stream
-  stays for one hour after the run ends, when no run record is left. The
-  fix needs the org on the stream itself (the relay prefix of §21.11,
-  H-201).
+- Task 4348 slice 2b moves the relay keys (`cc:stream`, `cc:active`,
+  `cc:runactor` and the rest) under the tenant prefix. Then the org mark of
+  task 4838 can go.
 - `/copilot/chat` (`gateway/main.py`) has no room check, so the guard has
   no room to read. It starts `run_detached` on a thread id from the
   request. With no Redis, the start-time guard of `start_detached` fails

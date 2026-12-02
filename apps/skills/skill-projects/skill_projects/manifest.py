@@ -1000,7 +1000,8 @@ READ_ONLY_POSTS: frozenset[tuple[str, str]] = frozenset(
 #: (R11, user_management_contract.md). The fence ignores these four and
 #: fails on any other header a dependency adds.
 IDENTITY_HEADERS: frozenset[str] = frozenset(
-    {"x-user-email", "x-user-role", "authorization", "x-actor-via", "x-run-agent"}
+    {"x-user-email", "x-user-role", "authorization", "x-actor-via", "x-run-agent",
+     "x-run-task"}
 )
 
 #: For each mapped route: request field -> the tool that sends it. The value is

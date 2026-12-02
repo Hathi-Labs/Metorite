@@ -1103,24 +1103,29 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # approval tools live in their own pack. It is NOT in tool_packs.FOLLOWS, so it is off
     # until the owner names it in the pack list of the box. It loads by its own words only, never by the
     # Studio surface, so a Studio turn that also loads the email pack keeps its room.
+    # PAR-9b (task 4816): the install for the org or a group joins this dark pack. In studio-more it
+    # would go live at the next release, and studio with studio-more is at its room limit.
     "studio-approvals": {
         "label": "AI Studio approvals",
         "summary": (
             "Ask for the approval of an app version for the organization, list the versions "
-            "that wait, and approve or reject one."
+            "that wait, approve or reject one, and install an app for the organization or a group."
         ),
         "description": (
-            "A tool pack: the approval tools of AI Studio, for the main assistant to load "
-            "when a turn names an approval for the organization. The owner of an app asks for "
-            "the approval of one version. A holder of studio:publish lists the versions that "
-            "wait, and approves or rejects one after one card. A run loads a pack only where "
-            "tool packs are on, so until then this switch has no effect."
+            "A tool pack: the approval and install tools of AI Studio, for the main assistant "
+            "to load when a turn names an approval or an install for the organization. The "
+            "owner of an app asks for the approval of one version. A holder of studio:publish "
+            "lists the versions that wait, and approves or rejects one after one card. The "
+            "owner installs the app for the organization or a group after one card with its "
+            "terms. A run loads a pack only where tool packs are on, so until then this switch "
+            "has no effect."
         ),
         "tools": (
             "studio_request_approval",
             "studio_list_approvals",
             "studio_approve",
             "studio_reject",
+            "studio_install_package",
         ),
         "owner": "studio-builder",
         "core": False,
@@ -1240,6 +1245,33 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         ),
         "tools": (
             "studio_view_manage",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # WS-STU G16a (ai_studio_rows/G16.md, task 4787): the two tools that read and
+    # change the code files of the draft of an app. A pack of the same owner, before
+    # studio-share. It has no surface, and it is NOT in tool_packs.FOLLOWS: it ships
+    # dark, and only the owner's pack list turns it on. The orchestrator also drops
+    # both tools for a member without the code right (J7). Fence:
+    # test_studio_code_tools.py.
+    "studio-code": {
+        "label": "AI Studio code files",
+        "summary": (
+            "Read and change the TS and TSX code files of the draft of a Studio app."
+        ),
+        "description": (
+            "A tool pack: the two tools that read and change the code files of the draft "
+            "of an app, for the main assistant to load when a turn asks to write or fix "
+            "a custom screen. Only a member with the code right gets them. A save in a "
+            "chat that read outside mail shows one card first. A run loads a pack only "
+            "where tool packs are on, so until then this switch has no effect."
+        ),
+        "tools": (
+            "studio_files",
+            "studio_file_save",
         ),
         "owner": "studio-builder",
         "core": False,

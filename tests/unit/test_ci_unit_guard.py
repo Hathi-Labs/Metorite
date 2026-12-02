@@ -1671,3 +1671,74 @@ def test_check_names_the_file_of_a_skip_on_a_workspace_package(tmp_path: Path) -
     assert any(
         "a workspace package is not installed" in p and "test_pkg.py" in p for p in problems
     ), problems
+
+
+# ── CIV-4e-4 (task 4500): a FULL shard collects only its own files ──────────
+
+
+def test_full_file_groups_cover_every_file_once_and_balance() -> None:
+    files = [f"tests/unit/test_{i:02d}.py" for i in range(40)]
+    secs = {f: float(i % 7 + 1) for i, f in enumerate(files)}
+    groups = guard.full_file_groups(files, secs, count=8)
+    assert groups is not None and len(groups) == 8
+    flat = [f for g in groups for f in g]
+    assert sorted(flat) == sorted(files), "each file in exactly one group"
+    loads = [sum(secs[f] for f in g) for g in groups]
+    assert max(loads) - min(loads) <= max(secs.values())
+    assert guard.full_file_groups(files, secs, count=8) == groups, "the same input gives the same groups"
+
+
+def test_full_file_groups_fall_back_together() -> None:
+    files = [f"tests/unit/test_{i}.py" for i in range(5)]
+    assert guard.full_file_groups(files, None) is None, "no timings: the old split"
+    assert guard.full_file_groups(files, {files[0]: 1.0}, count=8) is None, "an empty group: the old split"
+    # A file with no timing counts DEFAULT_FILE_S and still gets a group.
+    many = [f"tests/unit/test_{i:02d}.py" for i in range(16)]
+    groups = guard.full_file_groups(many, {many[0]: 1.0}, count=8)
+    assert groups is not None and sorted(f for g in groups for f in g) == many
+
+
+def test_unit_test_files_lists_what_pytest_collects(tmp_path: Path) -> None:
+    unit = tmp_path / "tests" / "unit"
+    (unit / "sub").mkdir(parents=True)
+    (unit / "__pycache__").mkdir()
+    for name in ("test_a.py", "b_test.py", "_helper.py", "conftest.py", "sub/test_c.py", "test_fence.py"):
+        (unit / name).write_text("", encoding="utf-8")
+    (unit / "__pycache__" / "test_x.py").write_text("", encoding="utf-8")
+    got = guard.unit_test_files(tmp_path, ignored="--ignore=tests/unit/test_fence.py")
+    assert got == ["tests/unit/b_test.py", "tests/unit/sub/test_c.py", "tests/unit/test_a.py"]
+
+
+def test_select_gives_a_full_shard_its_own_files(tmp_path: Path, monkeypatch, capsys) -> None:
+    unit = tmp_path / "tests" / "unit"
+    unit.mkdir(parents=True)
+    names = [f"tests/unit/test_{i:02d}.py" for i in range(16)]
+    for n in names:
+        (tmp_path / n).write_text("", encoding="utf-8")
+    (tmp_path / ".test_durations").write_text(
+        json.dumps({f"{n}::test_x": float(i + 1) for i, n in enumerate(names)}), encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    seen: list[str] = []
+    for shard in range(1, guard.ALL_SHARDS + 1):
+        assert guard.main(["select", "--full", "true", "--group", str(shard)]) == 0
+        out = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+        assert out["mode"] == "full"
+        assert out["splits"] == str(guard.ALL_SHARDS)
+        assert out["paths"], shard
+        seen += out["paths"].split()
+    assert sorted(seen) == names, "the shards together run each file once"
+    # No --group (the PC lane): paths stay empty, so the old split runs.
+    assert guard.main(["select", "--full", "true"]) == 0
+    out = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    assert out["paths"] == ""
+
+
+def test_the_shard_step_drops_the_split_only_for_a_full_file_list() -> None:
+    test = _jobs()["test"]
+    pick = next(s for s in test["steps"] if s.get("id") == "pick")["run"]
+    assert '--group "${{ matrix.shard }}"' in pick
+    run = next(s for s in test["steps"] if s.get("name") == "Run unit tests (this shard)")["run"]
+    assert 'if [ "$SHARD_MODE" = "full" ] && [ -n "$SHARD_TARGETS" ]; then' in run
+    assert "$PRESPLIT && SPLIT=\"\"" in run
+    assert "$SPLIT \\" in run

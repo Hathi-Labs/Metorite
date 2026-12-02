@@ -49,6 +49,18 @@ only. `studio_list_actions` with `gaps` reads the tool gaps. The route gates it
 on `studio:publish`, and each need sits in the untrusted frame. Fence:
 `tests/unit/test_studio_package_tools.py`.
 
+**PAR-9b (task 4816, the install POST of P-9) is BUILT, 2026-12-01, dark,
+with no flag and no migration.** `studio_install_package` joins the dark pack
+`studio-approvals`. It pays the install row, so the AI Studio ceiling goes from
+1 to 0. §6.4 holds the row.
+
+The tool reads the install terms of the consent screen first. It always shows
+them on one card, in every chat. Then it sends the POST with the
+`consent_hash` and the `version` of that read. An org install of a version
+with no approval gets 202 pending. That case installs nothing, and the owner
+must install again after the approval. Fences:
+`tests/unit/test_studio_install_tool.py` and its R8 twin.
+
 **PAR-0 (task 3098, 2026-11-22): §6 holds the ladder of the epic, and §7 its
 decisions.** §6 sets the order of the work now.
 
@@ -1414,11 +1426,13 @@ took it to 3. SBX-1b took
 studio to 4, AP-2a took shell to 9, and ACC-2 took admin to 12 (the next
 paragraph). PAR-12 took studio to 0.
 
+J6b-2 took studio to 1, and PAR-9b took it back to 0.
+
 Task 3970 took agents to 10. MCAP-3 (task 4490) then raised agents from 10 to
 11, because it added the machine list read. PAR-10b-1 (task 4018) took agents
-from 11 to 9. The total of `DEBT_CEILING` is 99, the sum of its rows on
-2026-12-01 after task 4727 and task 4018. Task 4727 left it at 101, and the
-two rows of PAR-10b-1 take 2 more. The "Today" column above does not show all of these changes.
+from 11 to 9. The total of `DEBT_CEILING` is 98, the sum of its rows on
+2026-12-02 after task 4727, task 4018 and task 4816 (PAR-9b). Main held 99
+after PAR-10b-1, and PAR-9b takes 1 more. The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
 3994, 3952, 3956, 3957, 3958 and 3959.
 
@@ -1434,7 +1448,8 @@ AP-2a raised shell from 7 to 9, and SBX-1b raised studio from 3 to 4. PAR-11c
 
 J6b-2 (task 1426) raised studio from 0 to 1. The Install button of the consent screen is a
 click of the member, and no kind of exemption fits it. The consent read is a `stream`
-exemption. Task 3115 pays the install row with a chat card that shows the same terms.
+exemption. PAR-9b (task 4816) paid the install row with `studio_install_package`.
+Its card shows the same terms, and the ceiling went from 1 to 0.
 
 ### 6.3 Rungs 0 to 3, slice by slice
 
@@ -1919,6 +1934,8 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
   took the 9 writes and the diff read, and the block "PAR-10b" below splits
   them. The demo needs the owner to add `agent-registry` to
   `TOOL_PACKS` (§7, item 1).
+- **Rung 8, PAR-9b (task 4816).** It pays the install row of AI Studio with
+  the dark pack `studio-approvals`. The block below holds it.
 - **Rung 6.** The two actions are a WhatsApp message and the meeting notes.
   WhatsApp goes first, because Notes has no live page (`APP_PAGE`).
 - **The P-4g slice (rung 6, task 4727).** The demo is task 3906. The owner
@@ -2325,6 +2342,56 @@ timeout 580 uv run pytest -q -rs -p no:cacheprovider -p no:randomly tests/unit/t
 | OD6 A | Build now. The board order wins | The rung note above |
 | OD7 A | "Send my brief now" shows one card each time | P-5b-5 |
 
+**PAR-9b: the install for the org or a group (task 4816, rung 8, HIGH).**
+
+- **Gate.** AGENT-SAFE build, dark. The owner approves the card preview and
+  the merge (D145, D-PAR-4). The owner turns the pack on with a `TOOL_PACKS`
+  line that names `studio-approvals` (§7, item 1).
+- **State.** BUILT, 2026-12-01, dark. No flag and no migration.
+- **Scope.** One tool, `studio_install_package(package_id, scope)`, in the
+  pack `studio-approvals`. The tool is not in `studio-more`. That pack
+  follows `studio`, so the write goes live at the next release, and
+  `studio` with `studio-more` is at its room limit of 23 tools.
+- **The card.** The tool reads `GET /studio/packages/{id}` first, for the
+  name of the app. Then it reads `GET /studio/packages/{id}/install/consent`.
+  Both reads must name the same package and the same live version, or no card
+  shows. The card shows the name of the app, the package id, the scope and
+  the version move. It also shows what the live version adds, and each
+  section of the terms.
+  Each section has its label from `installConsent.ts`. The card also shows
+  the whole hash.
+- **More card rules.** A section of rules and shapes shows a count for each
+  part, as the screen shows it. A name with a character that no person sees
+  gets no card. The card always shows, in every chat. Only Approve installs.
+- **The POST.** It sends `scope`, `version` and `consent_hash`, all from that
+  read. The route takes `org` and `group:<slug>` only. The tool checks that
+  grammar before the read, so it sends nothing for a personal scope.
+- **The answers.** A 202 means pending: nothing installs, and the owner must
+  install again after the approval, because the approve does not install. A
+  409 `consent_changed` gives the `widens` lines and no second card. A 409
+  `version_changed` gives no second card. A scope that holds the live
+  version shows no card.
+
+| Item | Acceptance | Test |
+|---|---|---|
+| a | `DEBT_CEILING["studio"]` is 0, and `COVERED` names a tool for the POST row whose source sends it | `test_chat_parity.py::test_par9b_the_install_post_is_covered_by_its_chat_tool` |
+| b | The card rows come only from the two reads of this call. The POST carries the hash and the version of the consent read. The audit hash, and the scope and the version of the install row, equal the card's. The name row equals the name of the package in the database | `test_studio_install_tool_r8.py::test_r8_a_group_install_carries_the_hash_and_the_version_of_the_card` |
+| c | A version published while the card is open gives 409, writes nothing, and shows no second card | `test_studio_install_tool_r8.py::test_r8_a_version_published_while_the_card_is_open_writes_nothing` |
+| d | An org scope with an unapproved version gives 202 pending and no install row | `test_studio_install_tool_r8.py::test_r8_an_org_install_with_no_approval_is_pending_and_installs_nothing` |
+| e | No `studio:publish`, a scope that is not org or a group, an unknown group, another owner and org B each get the route's refusal, no card, and no write | `test_studio_install_tool_r8.py::test_r8_a_refused_install_shows_no_card_and_writes_nothing` |
+| f | Terms that do not fit, or that hold hidden characters, get no card | `test_studio_install_tool.py`, section 6 |
+| g | Each key of `studio_consent.consent()` has a card label, and a new key fails a test | `test_studio_install_tool.py::test_each_key_of_the_consent_has_a_label_of_the_install_screen` |
+
+`installConsent.ts` `PENDING_LINE` says that the app installs after a
+reviewer approves it. That is not true, because no approve handler installs.
+The tool does not copy that line.
+
+```bash
+timeout 1500 uv run pytest tests/unit/test_chat_parity.py tests/unit/test_tool_packs_registry.py tests/unit/test_studio_package_approval_tools.py tests/unit/test_studio_package_tools.py tests/unit/test_held_card_writes.py tests/unit/test_studio_split_matrix.py tests/unit/test_tool_packs_off.py tests/unit/test_studio_install_tool.py -q -p no:cacheprovider --timeout=120
+uv run pytest tests/unit/test_studio_install_tool_r8.py tests/unit/test_studio_package_install_r8.py -q -rs
+timeout 2400 uv run python scripts/affected_tests.py --run
+```
+
 ### 6.5 The standing sweep (PAR-7, task 3116, LOW)
 
 PAR-7 is not a rung. Each week it reads the "I can't" answers of the
@@ -2585,6 +2652,8 @@ he approves the merge.
     part b.
     Add `agent-registry` before the demo of rung 8 (task 3908). It holds the
     seven tools of PAR-10 part a and the two writes of PAR-10b-1.
+    Add `studio-approvals` before the demo of rung 8 (task 3908). It holds the
+    four approval tools of J2b-3a and the install tool of PAR-9b (task 4816).
 2. **The previews.** Approve the preview of each new card: the invite, the
    Knowledge writes, and the Admin, Settings and Integrations writes. Approve
    the card of the send of my brief (P-5b-5) too. Approve

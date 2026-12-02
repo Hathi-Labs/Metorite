@@ -319,10 +319,18 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "studio_list_approvals": ("list the pending approvals of studio apps",),
     "studio_approve": ("approve version 2 of the studio app for the org",),
     "studio_reject": ("reject version 2 of the studio app",),
+    # PAR-9b (task 4816): the install for the org or a group, in the same pack.
+    "studio_install_package": ("install the app for the organization",
+                               "install the app for the group ops"),
     # -- studio-views, the dark pack of the saved views of an app (STU-AF10b-3) --
     "studio_view_manage": ("save this view of my studio app",
                            "share the studio view with my team",
                            "delete the view of my studio app"),
+    # -- studio-code, the dark pack of the code files of a draft (WS-STU G16a) --
+    "studio_files": ("read the code of the custom screen",
+                     "show me the screen files of my studio app"),
+    "studio_file_save": ("fix the screen code of my studio app",
+                         "write a custom screen for the scanner"),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),

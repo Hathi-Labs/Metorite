@@ -122,10 +122,22 @@ export default function Timeline({
   // waits for it. Its own record sheet is a dialog too, and does not count.
   useEffect(() => {
     if (!callRequest) return;
-    return afterDialogsClose(
-      () => composer.current?.focus(),
-      browserHost(composer.current),
-    );
+    const field = () => composer.current;
+    const keep = () => {
+      // The composer stays in view (CRM-X10a). A phone's keyboard cuts the
+      // visible height, so the field scrolls to its place after the resize.
+      if (document.activeElement === field()) field()?.scrollIntoView?.({ block: "nearest" });
+    };
+    const viewport = window.visualViewport;
+    viewport?.addEventListener("resize", keep);
+    const cancel = afterDialogsClose(() => {
+      field()?.focus();
+      keep();
+    }, browserHost(composer.current));
+    return () => {
+      cancel();
+      viewport?.removeEventListener("resize", keep);
+    };
   }, [callRequest]);
   const [draft, setDraft] = useState("");
   const [due, setDue] = useState("");

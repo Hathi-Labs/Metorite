@@ -1,7 +1,8 @@
 """Flag an agent run that waits on the owner with no open question (CIV-14e).
 
 The owner cannot answer a thought. A run whose newest line says it waits on
-the owner, with no open question for 30 minutes, is stuck. This script reads
+the owner, with no open question and no ``waiting`` for 30 minutes, is
+stuck. A run that set ``waiting`` is never stuck (SW-124). This script reads
 the JSON that `list_agent_runs` returns, and prints each stuck run. The caller
 holds the Metorite credential and posts the flag comment. This script holds no
 credential.
@@ -62,6 +63,10 @@ def find_stuck(runs: list[dict], now: datetime, minutes: int = DEFAULT_MINUTES) 
         if status not in OPEN_STATUSES:
             continue
         if run.get("open_question"):
+            continue
+        # SW-124 (FM 13): a run that set ``waiting`` waits correctly. Read
+        # the structure, never the thought line.
+        if run.get("waiting"):
             continue
         line = run.get("latest_line") or {}
         body = _text(line.get("body"))

@@ -62,6 +62,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit._tenant_ladder import triggers_off
 
 _ROOT = Path(__file__).resolve().parents[2]
 _GATEWAY = _ROOT / "apps" / "services" / "gateway" / "gateway"
@@ -518,7 +519,7 @@ async def _make_package(org: str, member: str) -> tuple[str, str]:
     from gateway.studio import objects_store, packages_store
 
     async with tenant_session(org) as db:
-        made = await packages_store.create_package(db, member, _manifest())
+        made = await packages_store.create_package(db, member, _manifest(), author=packages_store.NO_HISTORY)
         obj = await objects_store.define_object(db, member, package_id=made.id,
                                                 name="visit", fields=_FIELDS)
         assert obj is not None
@@ -692,8 +693,7 @@ def _scan(w: Any) -> int:
 
 
 def _expire(w: Any, decision_id: str) -> None:
-    with w.admin_engine.begin() as c:
-        c.execute(text("SET LOCAL session_replication_role = replica"))
+    with w.admin_engine.begin() as c, triggers_off(c, "pm_decisions"):
         c.execute(text(
             "UPDATE pm_decisions SET created_at = now() - interval '2 hours', "
             "expires_at = now() - interval '1 minute' WHERE id = CAST(:d AS uuid)"),

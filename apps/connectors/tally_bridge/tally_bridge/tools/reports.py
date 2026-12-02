@@ -118,7 +118,10 @@ def _balances(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
                 envelope.report("Profit and Loss", company=name, from_date=first, to_date=last)
             )
             lines = records.profit_and_loss(root)
-            net = _from_signed(sum((_signed(x.amount) for x in lines), Decimal(0)))
+            # Group rows only: a detail row is already inside its group row.
+            net = _from_signed(
+                sum((_signed(x.amount) for x in lines if not x.detail), Decimal(0))
+            )
             shown, cut = _rows(lines, cap)
             return {
                 "company": name,
@@ -126,7 +129,10 @@ def _balances(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
                 "to": last.isoformat(),
                 "row_count": len(shown),
                 "truncated": cut,
-                "groups": [{"name": x.name, **amount(x.amount)} for x in shown],
+                "groups": [
+                    {"name": x.name, "level": "detail" if x.detail else "group", **amount(x.amount)}
+                    for x in shown
+                ],
                 # Credit over debit is a profit. The sign rule is not proven yet.
                 "net": {
                     **amount(net),
@@ -225,6 +231,7 @@ def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
                         "party": b.party,
                         "due": iso(b.due),
                         "age_days": _age(b.due or b.on, on),
+                        "overdue_days": b.overdue_days,
                         **amount(b.amount),
                     }
                     for b in bills
@@ -420,7 +427,12 @@ def _found(
 ) -> list[Any]:
     """The vouchers that match, from TallyPrime or from the local copy."""
     if root is not None:
-        return records.vouchers(root)
+        found = records.vouchers(root)
+        # The filter runs in Tally. If a Tally ever ignores it, the bridge
+        # still answers the one voucher asked for, never the whole book.
+        if guid is not None:
+            return [v for v in found if v.guid.lower() == guid.lower()]
+        return found
     if guid is not None:
         return [snap.vouchers[guid]] if guid in snap.vouchers else []
     return [

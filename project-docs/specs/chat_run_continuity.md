@@ -1480,6 +1480,19 @@ slice, a slow tool ran with no word, or it failed at its cap.
    body, for example a Projects, CRM or email write (`request_confirmation`,
    `ask_questions`). Such a tool stops its timer at the card. Its line goes,
    and the call gets no second line after the answer.
+5. **A quiet step sends no second line** (SBX-21a, task 3982,
+   `agent_sandbox.md` §12.11 decision 4). An inline `build_tool` or `run_tool`
+   call wraps its body in `progress_notice.quiet_step()`. The step puts the
+   closed event `quiet_step` with the value `{"on": true}` or
+   `{"on": false}`, and no other key. Inside the step, the timer of the call
+   stops, as at a card. The step takes the "showing" place of rule 3 and sends
+   no `progress` event. So a parallel slow call gets its line only after
+   "off". The event marks the run. The first overlapping step sends "on",
+   and the last one sends "off". So a client with one boolean stays right.
+   The step sends "off" on each exit path. Only
+   `user_tool_build.inline_on` opens it, so with `USER_TOOL_INLINE_ORGS`
+   empty no run sends it. The fold and `executor._is_answer_event` drop it.
+   Fence: `tests/unit/test_user_tool_progress_line.py`.
 
 **The event.** The line is one `CUSTOM` event on the run's own queue, the
 channel of `navigate`:

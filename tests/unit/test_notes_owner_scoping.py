@@ -59,7 +59,9 @@ def _action(kind: str = "email", meeting_id: str = "m-alice") -> SimpleNamespace
         id="a1", meeting_id=meeting_id, description="send the quote",
         confidence=0.95, status="draft", due_hint=None, segment_ids=[],
         resulting_task_id=None, kind=kind,
-        payload={"email_to": "customer@acme.com"},
+        # Task 4829: the fake DB cannot serve the recheck, so this row carries regen False.
+        # Do not remove the flag as noise. The R8 tests cover the recheck.
+        payload={"email_to": "customer@acme.com", "regen": False},
         dispatch_ref=None, dispatch_error=None, created_at=None,
     )
 
@@ -206,6 +208,11 @@ class _FakeDb:
             return _FakeResult(self._meeting_rows(sql, params))
         if "FROM action_item" in sql:
             return _FakeResult(self._scope(self.actions, sql, params))
+        # Task 4778: the dispatch claim and the conditional marks are
+        # UPDATE ... RETURNING. A free row answers with its id.
+        if (sql.lstrip().upper().startswith("UPDATE ACTION_ITEM")
+                and "RETURNING" in sql):
+            return _FakeResult([SimpleNamespace(id=params.get("id"))])
         if "FROM meeting_recording" in sql:
             return _FakeResult(self._scope(self.recordings, sql, params))
         if "FROM transcript_segment" in sql:
@@ -470,8 +477,11 @@ def auto_dispatch_rig(monkeypatch):
 
     sent: list[tuple] = []
 
-    async def _send(action, meeting, owner_email, actor, *, background=False):
-        # EM-G11c2 (G1): auto_dispatch passes background=True.
+    async def _send(action, meeting, owner_email, actor, *, background=False,
+                    bound=False, done=None):
+        # EM-G11c2 (G1): auto_dispatch passes background=True. Task 4778:
+        # `_dispatch` passes its `bound` on, and auto_dispatch keeps False.
+        assert bound is False
         sent.append((owner_email, actor))
         return "sent:msg-1"
 

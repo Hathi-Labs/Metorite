@@ -244,4 +244,45 @@ describe("/studio/build", () => {
   it("blocks the delete of a field that a rule names (fix 2)", () => {
     expect(read("components/DataTab.tsx")).toContain("rulesNaming(m, object, ask.key)");
   });
+
+  // ── G8c: the Files branch and tab ──
+  it("draws the Files branch only from the hook, and the tab only with the branch (G8c)", () => {
+    expect(page).toContain("useDraftFiles(pkg, FILES_ON)");
+    // Dark: the flag is the build-time public rule, and the hook gets it. Off, no GET and no branch.
+    expect(page).toContain('const FILES_ON = process.env.NEXT_PUBLIC_STUDIO_FILES === "1";');
+    const hook = read("../../../lib/studio/useDraftFiles.ts");
+    expect(hook).toContain("if (enabled) void read(null)");
+    expect(hook).toContain("branch: enabled && filesBranchShown(state.loaded)");
+    expect(page).toContain("files: files.branch ?");
+    expect(page).toContain("files.branch ? [...TABS.slice(0, -1), FILES_TAB");
+    expect(page).toContain('tab === "files" && files.branch');
+    // The Files tab is no part of the base TABS, so a member with no files and no right never sees it.
+    expect(page).not.toMatch(/const TABS = \[[^\]]*files/);
+  });
+  it("makes the Files tab edit TS in the one editor, with a path, and asks before a loss (G8c)", () => {
+    const tab = read("components/FilesTab.tsx");
+    expect(tab).toContain("<CodeEditor");
+    expect(tab).toContain('language="typescript"');
+    expect(tab).toContain("path={selected}");
+    expect(tab).toContain("readOnly={locked}");
+    expect(tab).toContain("<ConfirmDialog");
+    expect(tab).toContain('setAsk("delete")');
+    expect(tab).toContain('setAsk("clear")');
+    expect(tab).not.toContain("onClick={draft.revert}");
+    expect(tab).not.toContain("@monaco-editor/react");
+    // Clear all is not locked by the code right (G8 decision D4).
+    expect(tab).toMatch(/icon="Eraser" disabled=\{saving \|\|/);
+    expect(tab).not.toMatch(/icon="Eraser" disabled=\{locked/);
+  });
+  it("sends a file path or text nowhere but the one PUT of draftFiles.ts (G8c)", () => {
+    const lib = (f: string) => readFileSync(new URL(`../../../lib/studio/${f}`, here), "utf8");
+    const calls = lib("draftFiles.ts");
+    expect(calls.match(/method:\s*["'](?:POST|PUT|PATCH|DELETE)["']/g)).toEqual(['method: "PUT"']);
+    expect(calls).toContain("?based_on=");
+    for (const f of ["useDraftFiles.ts", "draftFilesState.ts", "filePaths.ts"]) expect(lib(f)).not.toMatch(/\bfetch\(|XMLHttpRequest|sendBeacon|localStorage|sessionStorage/);
+    expect(lib("useDraftFiles.ts")).toContain("useLeaveGuard(dirty");
+    // No token and no secret in the client state.
+    for (const f of ["draftFiles.ts", "draftFilesState.ts", "useDraftFiles.ts"]) expect(lib(f)).not.toMatch(/Authorization|Bearer|\btoken\b/i);
+    expect(all).not.toMatch(/console\.(?:log|info|debug)\(/);
+  });
 });

@@ -111,6 +111,9 @@ def _member(p: Any, org: str, email: str, slug: str) -> None:
                 "VALUES (CAST(:o AS uuid), :s, :s) RETURNING id", o=org, s=slug)
     _one(p, org, "INSERT INTO org_role_permission (role_id, permission) VALUES "
          "(CAST(:r AS uuid), 'feature:projects') RETURNING role_id", r=str(role))
+    # H-444 gap 4: the sink checks `agents:run:<name>` before a run starts.
+    _one(p, org, "INSERT INTO org_role_permission (role_id, permission) VALUES "
+         "(CAST(:r AS uuid), 'agents:run:*') RETURNING role_id", r=str(role))
     _one(p, org, "INSERT INTO user_role (user_id, role_id) VALUES (CAST(:u AS uuid), "
          "CAST(:r AS uuid)) RETURNING user_id", u=str(app_user), r=str(role))
 
@@ -147,8 +150,11 @@ def _gateway_app() -> Any:
     from acb_auth import require_authenticated
     from fastapi import FastAPI
     from gateway.routes.projects import router
+    from gateway.routes.projects.run_gate import RUN_ALLOWED_ROUTES
 
-    app = FastAPI(dependencies=[require_authenticated(public=frozenset())])
+    # H-444 gap 4: the gate of the real app, with its allowlist.
+    app = FastAPI(dependencies=[require_authenticated(
+        public=frozenset(), run_allowed=RUN_ALLOWED_ROUTES)])
     app.include_router(router)
     return app
 
@@ -223,7 +229,13 @@ def _dispatch(wb: Any, agent: str) -> None:
 def _call(wb: Any, app: Any, method: str, path: str, headers: Any,
           body: Any = None) -> httpx.Response:
     """One request of the real gateway, with *headers* only. *headers* may be
-    a list of pairs, to send one header twice."""
+    a list of pairs, to send one header twice.
+
+    H-444 gap 4: a run sends its task beside its agent. A dict with
+    ``X-Run-Agent`` and no ``X-Run-Task`` gets the board's task, as the sink
+    binds it. A list of pairs is sent as it is."""
+    if isinstance(headers, dict) and "X-Run-Agent" in headers:
+        headers = {"X-Run-Task": wb.task, **headers}
 
     async def go() -> httpx.Response:
         async with httpx.AsyncClient(
@@ -503,8 +515,9 @@ def test_a_registry_name_of_64_characters_is_attributed(
 def test_a_dispatched_link_and_reminder_keep_the_chat_source(
     armed, monkeypatch, app_engine,  # noqa: F811
 ) -> None:
-    """4. A link and a reminder of a dispatched run say ``chat``, as they did
-    before the dispatch via, and not ``ui`` or ``app``."""
+    """4. A link of a dispatched run says ``chat``, as it did before the
+    dispatch via, and not ``ui`` or ``app``. H-444 gap 4: the run gate
+    refuses the reminder route to a run, so no reminder is written."""
     from acb_common import get_settings
 
     wb, app = armed.wb, armed.app
@@ -519,13 +532,15 @@ def test_a_dispatched_link_and_reminder_keep_the_chat_source(
 
     monkeypatch.setattr(get_settings(), "calendar_reminders", True)
     title = f"Call the supplier {uuid.uuid4()}"
+    # H-444 gap 4: a reminder is not on the run gate's allowlist
+    # (`run_gate.RUN_ALLOWED_ROUTES`), so a run gets 404 and writes nothing.
     r = _call(wb, app, "POST", "/projects/my/reminders", _as(EDITOR, AGENT),
               {"title": title, "fire_at": "2031-01-06T09:00:00+00:00"})
-    assert r.status_code == 201, r.text
+    assert r.status_code == 404, r.text
     with wb.promoted.admin_engine.connect() as c:
         sources = [x.source for x in c.execute(text(
             "SELECT source FROM reminders WHERE title = :t"), {"t": title})]
-    assert sources == ["chat"], sources
+    assert sources == [], sources
 
 
 def test_a_dispatched_field_change_never_folds_into_the_editors_row(

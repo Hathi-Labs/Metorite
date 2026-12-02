@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 
 import { firstOpen, type ConnectionInfo } from "./connect";
-import { connectionLabel, countLines, hubNote, hubState, modeLabel } from "./setup";
+import { connectionLabel, countLines, countRows, hubNote, hubState, modeLabel } from "./setup";
 
 const conn = (status: string): ConnectionInfo =>
   ({ connected: status === "connected", status, mode: "mirror" }) as ConnectionInfo;
@@ -46,5 +46,37 @@ describe("the setup hub's words", () => {
     expect(firstOpen({ ...base, connection: { ...conn("disconnected"), mode: null } })).toBe(
       "choose",
     );
+  });
+});
+
+describe("the Salesforce line of the start-over dialog (MIR-1b)", () => {
+  it("adds no line for an org with no copy", () => {
+    expect(countLines({ deals: 3 }, 0)).toEqual(countLines({ deals: 3 }));
+    expect(countLines({ deals: 3 }).map((l) => l.key)).not.toContain("salesforce_records");
+  });
+
+  it("adds one labelled line at the end for a copy", () => {
+    const lines = countLines({ deals: 3 }, 12);
+    expect(lines).toHaveLength(7);
+    expect(lines[6]).toEqual({
+      key: "salesforce_records",
+      label: "Salesforce records (the copy)",
+      count: 12,
+    });
+  });
+});
+
+describe("countRows puts the copy below In all (MIR-1b)", () => {
+  it("has no copy row with no copy", () => {
+    const r = countRows({ deals: 3 }, 0);
+    expect(r.copy).toBeNull();
+    expect(r.own).toEqual(countLines({ deals: 3 }));
+  });
+
+  it("keeps the copy out of the lines that sum to In all", () => {
+    const r = countRows({ deals: 3 }, 12);
+    expect(r.own.map((l) => l.key)).not.toContain("salesforce_records");
+    expect(r.own).toHaveLength(6);
+    expect(r.copy?.count).toBe(12);
   });
 });

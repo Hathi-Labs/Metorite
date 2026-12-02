@@ -307,7 +307,10 @@ describe("the page wires the toggle through the shared Button", () => {
 
   it("hands the Deals board the visible lanes, and the Leads board its own", () => {
     // D137: the board passes the places of the pipeline on screen.
-    expect(page).toContain("const dealLanes = visibleLanes(orderLanes(store.lanes, ctx.mode, places), showEmpty)");
+    // CRM-X8b: `shownLanes` is `visibleLanes` plus the won and lost lane rule.
+    expect(page).toMatch(
+      /const dealLanes = shownLanes\(\s*orderLanes\(store\.lanes, ctx\.mode, places\),\s*showEmpty,/,
+    );
     expect(page).toContain("const places = useMemo(() => placesOf(pipelines, pipelineId), [pipelines, pipelineId]);");
     expect(page).toContain('lanes={view.tab === "leads" ? store.leadLanes : dealLanes}');
   });

@@ -44,7 +44,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from acb_common.paging import paged
-from acb_common.settings import RUN_AGENT, run_agent_scope
+from acb_common.settings import RUN_AGENT, run_agent_name, run_agent_scope
 
 from acb_skills.handoff import head_task
 
@@ -84,6 +84,15 @@ def _child_run_agent(agent_name: str) -> contextlib.AbstractContextManager[None]
 
 def _delegation_refusal(agent_name: str) -> str | None:
     """Reason this delegation must be refused, or None if allowed."""
+    # H-444 gap 4: inside a dispatched run, a child whose name fails the rule
+    # of the signal would bind no `RUN_AGENT`. Its calls would then reach the
+    # gateway as the member, with the member's full reach. So the child does
+    # not start. All three delegation tools ask this first.
+    if RUN_AGENT.get() and not run_agent_name(str(agent_name or "").strip().lower()):
+        return (
+            f"Delegation refused: {str(agent_name)[:80]!r} is not a valid agent "
+            "name for a dispatched run. Use the name of a registered agent."
+        )
     chain = _delegation_chain.get()
     if agent_name in chain:
         loop = " → ".join((*chain, agent_name))
