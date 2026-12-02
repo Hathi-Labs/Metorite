@@ -10,12 +10,12 @@
  * STU-AF7f (task 4865): `maxChars` is a cap in code points, as the model counts. The field then
  * takes `fieldMaxLength(maxChars)` UTF-16 units, so it is never stricter than the model, and the
  * model refuses a longer text with its sentence. `invalid` is the id of that sentence. The field
- * then sets `aria-invalid` and `aria-describedby`, and `globals.css` gives it the danger border.
+ * then sets `aria-invalid`, `aria-describedby` and `data-refused`, and `globals.css` gives a field with `data-refused` the danger border. The text is clipped at `maxChars` code points while the member types, so a typed text is never refused for its length.
  */
 import { useEffect, useState } from "react";
 
 import { Input } from "@/components/ui/Input";
-import { fieldMaxLength } from "@/lib/studio/codePoints";
+import { clipCodePoints, fieldMaxLength } from "@/lib/studio/codePoints";
 import { commitText } from "@/lib/studio/draftEdit";
 import { usePendingText } from "@/lib/studio/pendingText";
 
@@ -47,8 +47,14 @@ export default function CommitInput({ label, value, placeholder, className, disa
     <form onSubmit={(e) => { e.preventDefault(); commit(); }} className="contents">
       <Input inputSize="sm" className={className} aria-label={label} value={text ?? value} placeholder={placeholder}
         maxLength={maxChars === undefined ? maxLength : fieldMaxLength(maxChars)} disabled={disabled}
-        aria-invalid={invalid ? true : undefined} aria-describedby={invalid}
-        onChange={(e) => { setText(e.target.value); onEdit?.(); }} onBlur={commit}
+        aria-invalid={invalid ? true : undefined} aria-describedby={invalid} data-refused={invalid ? "true" : undefined}
+        onChange={(e) => {
+          // Clip at the cap in code points, as the model counts, but never in the middle of an IME
+          // composition. The browser cap above is only the net, and it is twice the cap.
+          const composing = (e.nativeEvent as InputEvent).isComposing === true;
+          setText(maxChars !== undefined && !composing ? clipCodePoints(e.target.value, maxChars) : e.target.value);
+          onEdit?.();
+        }} onBlur={commit}
         onKeyDown={(e) => { if (e.key === "Escape") setText(null); }} />
     </form>
   );

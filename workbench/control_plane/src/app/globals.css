@@ -1306,15 +1306,17 @@ html[data-look="glass"] .cc-control:is(input, textarea) {
 }
 
 /* A field that the model refused (STU-AF7f, task 4865). The field carries
-   `aria-invalid="true"`, so it takes the danger border, and its focus ring
+   `data-refused="true"`, so it takes the danger border, and its focus ring
    turns to the danger colour too. A blue ring on a refused field told the
-   member that nothing was wrong. One rule for every field that sets the
-   attribute, so no app writes its own colour. Fence:
+   member that nothing was wrong. One rule for the field of an editor that sets the
+   attribute (CommitInput), so no app writes its own colour. It is not keyed
+   on `aria-invalid`: other screens set that, and nobody has looked at them
+   with a red border. Fence:
    src/lib/theme/fieldFocus.test.ts. */
-.cc-control:is(input, textarea)[aria-invalid="true"] {
+.cc-control:is(input, textarea)[data-refused="true"] {
   border-color: var(--destructive);
 }
-.cc-control:is(input, textarea)[aria-invalid="true"]:focus-visible {
+.cc-control:is(input, textarea)[data-refused="true"]:focus-visible {
   outline-color: var(--destructive);
 }
 

@@ -69,7 +69,7 @@ describe("PagesTab header editor", () => {
     expect(src.split("onEdit={clear}")).toHaveLength(3); // the header text and the count label
     expect(src.indexOf('{refusal("text")}')).toBeLessThan(src.indexOf("Count of the ${pageId} page"));
     const input = readFileSync(fileURLToPath(new URL("./CommitInput.tsx", import.meta.url)), "utf8");
-    expect(input).toContain("setText(e.target.value); onEdit?.();");
+    expect(input).toContain("onEdit?.();");
   });
 
   it("takes a full header of emoji in the field, and the model refuses one more", () => {

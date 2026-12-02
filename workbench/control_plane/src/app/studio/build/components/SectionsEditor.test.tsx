@@ -112,6 +112,8 @@ describe("PagesTab sections editor", () => {
     const field = (invalid?: string) => renderToStaticMarkup(createElement(CommitInput, { label: "T", value: "", invalid, onCommit: () => undefined }));
     expect(field("why-1")).toMatch(/aria-invalid="true"/);
     expect(field("why-1")).toContain('aria-describedby="why-1"');
+    expect(field("why-1")).toContain('data-refused="true"'); // the danger border keys on this, not on aria-invalid
+    expect(field()).not.toContain("data-refused");
     expect(field()).not.toContain("aria-invalid");
     expect(field()).not.toContain("aria-describedby");
     const src = readFileSync(fileURLToPath(new URL("./SectionsEditor.tsx", import.meta.url)), "utf8");

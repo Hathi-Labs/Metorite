@@ -19,3 +19,9 @@ export function codePointLength(text: string): number {
 export function fieldMaxLength(cap: number): number {
   return cap * 2;
 }
+
+/** The first `cap` code points of a text. A text within the cap comes back as it is. */
+export function clipCodePoints(text: string, cap: number): string {
+  const points = [...text];
+  return points.length <= cap ? text : points.slice(0, cap).join("");
+}
