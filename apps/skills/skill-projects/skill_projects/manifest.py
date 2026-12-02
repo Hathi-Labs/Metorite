@@ -2195,7 +2195,8 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
         # each task itself.
         "with_task": "G23",
     },
-    ("GET", "/projects/agent-runs/{run_id}"): {"after": "G23", "wait_s": "G23"},
+    # SW-125 (task 4828) added the query field `order` (oldest or newest).
+    ("GET", "/projects/agent-runs/{run_id}"): {"after": "G23", "wait_s": "G23", "order": "G23"},
     ("POST", "/projects/tasks/{task_id}/agent-runs"): {
         "external_link": "G23", "idempotency_key": "G23",
         "connection_id": "G23", "body": "G23",
