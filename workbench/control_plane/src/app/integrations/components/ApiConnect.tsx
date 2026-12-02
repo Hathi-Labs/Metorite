@@ -524,17 +524,21 @@ export function ConnectResultCardView({
   card,
   onNext,
   onDismiss,
+  className = "mx-4 mt-3",
 }: {
   card: ResultCard;
   onNext: (href: string) => void;
-  onDismiss: () => void;
+  /** Absent in a panel that closes by itself: then no close button draws. */
+  onDismiss?: () => void;
+  /** The outer spacing. The console view uses the default. */
+  className?: string;
 }) {
   const view = resultCardView(card);
   return (
     <section
       role="status"
       aria-label={view.title}
-      className="mx-4 mt-3 flex items-start gap-3 rounded-lg border border-border bg-card p-3"
+      className={`${className} flex items-start gap-3 rounded-lg border border-border bg-card p-3`}
       data-result-card={card.provider}
     >
       <Icon name="CircleCheck" className="mt-0.5 h-4 w-4 shrink-0 text-success" />
@@ -553,7 +557,9 @@ export function ConnectResultCardView({
           </div>
         ) : null}
       </div>
-      <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close the result" onClick={onDismiss} />
+      {onDismiss ? (
+        <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close the result" onClick={onDismiss} />
+      ) : null}
     </section>
   );
 }

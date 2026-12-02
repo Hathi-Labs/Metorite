@@ -19,6 +19,8 @@ import {
 } from "../lib/box";
 import { AgentRow } from "./AgentsView";
 import { BoxSteps, BoxTokenPanel, ConnectBoxButton, ConnectForm, RevokeAllBoxes } from "./BoxConnect";
+import { BoxSeenStatus } from "./BoxSeen";
+import type { BoxSeenState } from "../lib/boxSeen";
 
 const noop = () => undefined;
 const NOW = Date.now();
@@ -119,10 +121,86 @@ describe("the dialog", () => {
     expect(renderToStaticMarkup(createElement(ConnectBoxButton, { onMade: noop, initialEnabled: false }))).toBe("");
   });
 
-  it("probes once on mount, with no polling", () => {
+  // BOX-ON-1 changed this fence. It was "probes once on mount, with no polling".
+  // The aim stays: the FLAG PROBE runs once, and this file holds no timer. The
+  // panel now polls for "Connected", and that poll has ONE named place,
+  // `../lib/boxSeen.ts`. `../lib/boxSeen.test.ts` fences the poll and its place.
+  it("probes the flag once on mount, and the poll of the panel is in one named place", () => {
     const src = readFileSync(new URL("./BoxConnect.tsx", import.meta.url), "utf8");
-    expect(src).toContain("probeBoxTokens()");
+    expect(src.match(/probeBoxTokens\(\)/g)).toHaveLength(1);
+    expect(src).toContain("}, [initialEnabled]);");
     expect(src).not.toMatch(/setInterval|setTimeout/);
+    expect(src).toContain('import { BoxSeenStatus, useBoxSeen } from "./BoxSeen";');
+    const seen = readFileSync(new URL("./BoxSeen.tsx", import.meta.url), "utf8");
+    // The effect RETURNS the stop function, so an unmount or a close ends the poll.
+    // Mutation: call watchBoxSeen in a block with no return.
+    expect(seen).toMatch(/\(\) => watchBoxSeen\(\{ connectionId, rotate, onState: /);
+    expect(seen).toContain("[connectionId, rotate],");
+    expect(seen).not.toMatch(/setInterval|setTimeout/);
+  });
+
+  it("shows Waiting for the box under the steps, for a new box and for a rotation", () => {
+    for (const rotate of [false, true]) {
+      const html = renderToStaticMarkup(
+        createElement(BoxTokenPanel, { issued: ISSUED, onDone: noop, rotate }),
+      );
+      expect(html).toContain('data-testid="box-seen"');
+      expect(html).toContain('data-state="waiting"');
+      expect(html).toContain("Waiting for the box...");
+      expect(html).toContain('role="status"');
+      expect(html.indexOf("box-steps")).toBeLessThan(html.indexOf("box-seen"));
+      expect(html).not.toContain("Connected, seen just now");
+    }
+  });
+
+  it("draws each state of the status line in words that promise no agent run", () => {
+    const draw = (state: BoxSeenState, rotate = false, now = false) =>
+      renderToStaticMarkup(createElement(BoxSeenStatus, { state, rotate, now }));
+    const connected = draw("connected");
+    expect(connected).toContain("Connected, seen just now");
+    expect(connected).toContain("The box called the server with its token.");
+    expect(connected).not.toContain("Agents map");
+    expect(connected).not.toContain("old token");
+    expect(draw("timeout")).toContain("Still waiting. You can close this dialog.");
+    expect(draw("stopped")).toContain("The check stopped.");
+    for (const s of ["waiting", "connected", "timeout", "stopped"] as const) {
+      expect(draw(s)).toContain(`data-state="${s}"`);
+      expect(draw(s)).not.toContain(ISSUED.token);
+    }
+  });
+
+  it("claims Connected for a new box and for Rotate now, and only a call for a plain Rotate", () => {
+    // Mutation: draw "Connected" for a plain Rotate, or show the 24-hour note after Rotate now.
+    const draw = (rotate: boolean, now: boolean) =>
+      renderToStaticMarkup(createElement(BoxSeenStatus, { state: "connected", rotate, now }));
+    const fresh = draw(false, false);
+    expect(fresh).toContain('data-kind="new"');
+    expect(fresh).toContain("Connected, seen just now");
+    expect(fresh).not.toContain("24 hours");
+
+    const now = draw(true, true);
+    expect(now).toContain('data-kind="rotate-now"');
+    expect(now).toContain("Connected, seen just now");
+    expect(now).toContain("The old token stopped at once, so this call used the new token.");
+    expect(now).not.toContain("24 hours");
+    expect(now).not.toContain("can come from the old token");
+
+    const keep = draw(true, false);
+    expect(keep).toContain('data-kind="rotate-keep"');
+    expect(keep).toContain("The box called the server");
+    expect(keep).not.toContain("Connected, seen just now");
+    expect(keep).toContain("This call can come from the old token, which works for up to 24 hours.");
+    expect(keep).toContain("The new token is in use after you run the connect command again.");
+    expect(keep).not.toContain("text-success");
+    expect(fresh).toContain("text-success");
+  });
+
+  it("passes the rotate-now flag from the row to the panel", () => {
+    const view = readFileSync(new URL("./AgentsView.tsx", import.meta.url), "utf8");
+    expect(view).toContain("setIssuedNow(now);");
+    expect(view).toContain("<BoxTokenModal issued={issued} onClose={() => setIssued(null)} now={issuedNow} />");
+    const connect = readFileSync(new URL("./BoxConnect.tsx", import.meta.url), "utf8");
+    expect(connect).toContain("<BoxSeenStatus state={seen} rotate={rotate} now={rotateNow} />");
   });
 
   it("renders the scope problem under the form, tied by aria", () => {
@@ -166,6 +244,7 @@ describe("the dialog", () => {
 });
 
 const TOKEN = "mbt_" + "B".repeat(43);
+const ISSUED = { token: TOKEN, connection_id: "c1", name: "home", scopes: [], expires_at: iso(DAY_MS) };
 
 const panel = (name: string, rotate?: boolean) =>
   renderToStaticMarkup(
@@ -205,6 +284,9 @@ describe("the five steps for a box", () => {
     expect([...at].sort((a, b) => a - b)).toEqual(at);
     expect(html).toContain("Add --replace if this box signed in before.");
     expect(html).toContain("Nothing shows while you paste.");
+    // The script asks about Claude Code FIRST on a box with none. Step 4 says where to paste.
+    expect(html).toContain("On a box with no Claude Code, the script first asks to install it.");
+    expect(html).toContain("Type y there. Paste the token only at the second prompt.");
     expect(html).toContain("The script ends with Connected.");
     expect(html).toContain("on the Agents map under its name when its first agent starts work.");
   });
@@ -241,7 +323,7 @@ describe("the five steps for a box", () => {
     expect(html).toContain("--replace puts the new token in place of the old one.");
     expect(html).not.toContain("Add --replace if");
     const src = readFileSync(new URL("./BoxConnect.tsx", import.meta.url), "utf8");
-    expect(src).toMatch(/<BoxTokenPanel issued=\{issued\} onDone=\{guard\.request\} holdRef=\{guard\.holdRef\} rotate \/>/);
+    expect(src).toMatch(/<BoxTokenPanel\s+issued=\{issued\}\s+onDone=\{guard\.request\}\s+holdRef=\{guard\.holdRef\}\s+rotate\s+rotateNow=\{now\}\s*\/>|<BoxTokenPanel issued=\{issued\} onDone=\{guard\.request\} holdRef=\{guard\.holdRef\} rotate rotateNow=\{now\} \/>/);
   });
 });
 

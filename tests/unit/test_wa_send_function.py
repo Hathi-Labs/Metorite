@@ -271,6 +271,11 @@ async def test_a_text_may_hold_a_new_line(world):
     # F6: forms that `uuid.UUID` takes and Postgres may refuse.
     f"urn:uuid:{_CHAT}", "{" + _CHAT + "}", _CHAT.replace("-", ""),
     f" {_CHAT}", f"{_CHAT}\x00", _CHAT[:-1] + "\ud800",
+], ids=[
+    # CIV-4e-2: fixed ids. _CHAT is a uuid4 made at import, and each xdist
+    # worker must collect the same ids. Fence: test_collection_ids_are_stable.py.
+    "sql", "empty", "none", "int", "urn", "braces", "no-dashes",
+    "leading-space", "trailing-nul", "lone-surrogate",
 ])
 async def test_a_chat_id_not_in_its_one_form_reads_nothing(world, chat_id):
     result = await org_send.send_from_org_number(chat_id=chat_id, text="hi")
