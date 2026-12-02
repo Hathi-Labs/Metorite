@@ -276,16 +276,15 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
     # STL-2b (task 4906): measure the cost of each tool pack once, on a thread,
     # so the first seamless turn reads kept rows and never builds an owner on
-    # the event loop. Only when SEAMLESS_TOOLS_ORGS names an org. A later flip
-    # by SIGHUP measures on the first turn instead, once for the process.
+    # the event loop. The thread reads SEAMLESS_TOOLS_ORGS on each round, so
+    # the start reads no flag and a SIGHUP flip is followed within a minute.
     try:
+        import threading as _threading
+
         from acb_skills import tool_packs as _tool_packs
 
-        if _tool_packs.seamless_any():
-            import threading as _threading
-
-            _threading.Thread(target=_tool_packs.warm_pack_costs,
-                              name="pack-costs-warm", daemon=True).start()
+        _threading.Thread(target=_tool_packs.warm_pack_costs_when_on,
+                          name="pack-costs-warm", daemon=True).start()
     except Exception as exc:
         _log.warning("gateway.pack_costs_warm_skipped", error=str(exc)[:200])
 

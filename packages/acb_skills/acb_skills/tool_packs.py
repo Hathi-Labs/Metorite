@@ -149,6 +149,7 @@ __all__ = [
     "swap_retired_text",
     "tool_cap",
     "warm_pack_costs",
+    "warm_pack_costs_when_on",
     "with_resume_pack",
 ]
 
@@ -3179,6 +3180,34 @@ def warm_pack_costs() -> int:
             _log.warning("tool_packs.pack_cost_warm_failed", pack=slug[:40],
                          error=type(exc).__name__)
     return done
+
+
+#: STL-2b. How often the gateway thread asks :func:`seamless_any`, in seconds.
+PACK_COSTS_POLL_S = 60.0
+
+
+def warm_pack_costs_when_on(
+    *, poll_s: float = PACK_COSTS_POLL_S, sleep: Any = None, rounds: int | None = None,
+) -> int:
+    """The body of the gateway thread ``pack-costs-warm`` (STL-2b). It reads
+    :func:`seamless_any` on each round, as a spawned loop does, so a SIGHUP
+    flip is followed within *poll_s*. When an org is named, it measures each
+    pack once (:func:`warm_pack_costs`) and returns the count. With the flag
+    empty it only sleeps. *sleep* and *rounds* are for tests. It never
+    raises."""
+    import time
+
+    pause = sleep or time.sleep
+    done = 0
+    while rounds is None or done < rounds:
+        try:
+            if seamless_any():
+                return warm_pack_costs()
+        except Exception as exc:  # the thread outlives a fault
+            _log.warning("tool_packs.pack_cost_poll_failed", error=type(exc).__name__)
+        done += 1
+        pause(poll_s)
+    return 0
 
 
 def room_ok(

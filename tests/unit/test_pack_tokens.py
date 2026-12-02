@@ -234,6 +234,26 @@ def test_warm_measures_each_pack_once(monkeypatch) -> None:
     assert tp.seamless_on(ORG) is True and tp.seamless_on("another-org") is False
 
 
+def test_warm_thread_follows_the_flag(monkeypatch) -> None:
+    """The gateway thread reads ``seamless_any`` on each round: with the flag
+    empty it measures nothing, and once a reload names an org it measures each
+    pack and stops. Mutation: read the flag once before the loop, or warm with
+    the flag empty -> red."""
+    monkeypatch.setattr(tp, "PACK_TOKENS", {})
+    settings = get_settings()
+    monkeypatch.setattr(settings, "seamless_tools_orgs", "", raising=False)
+    naps: list[float] = []
+    assert tp.warm_pack_costs_when_on(sleep=naps.append, rounds=3) == 0
+    assert naps == [tp.PACK_COSTS_POLL_S] * 3 and tp.PACK_TOKENS == {}
+
+    def flip(_s: float) -> None:
+        monkeypatch.setattr(settings, "seamless_tools_orgs", ORG, raising=False)
+
+    packs = [s for s in tp.PACKS if tp.is_pack(s)]
+    assert tp.warm_pack_costs_when_on(sleep=flip, rounds=5) == len(packs)
+    assert set(tp.PACK_TOKENS) == set(packs)
+
+
 def test_every_pack_measures(monkeypatch) -> None:
     """Each pack of the registry measures above 0 in this process, so no pack
     falls back to the ceiling in production. Mutation: an owner that builds
