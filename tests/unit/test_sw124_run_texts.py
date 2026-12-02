@@ -7,7 +7,7 @@ slice SW-124. Metorite task 4827, FMEA task 4823.
   after five quiet minutes (``filters.AGENT_RUN_STATE_SQL``: the stale arm
   comes before the answered arm). The text says so.
 * ``my_work``: ``run_answered`` is ``filters.AGENT_RUN_ANSWER_WAITS_SQL``.
-  Any activity that is not the agent's own sets it: a member's answer, a chat
+  Any activity that no agent wrote, after the newest agent activity, sets it: a member's answer, a chat
   line, a review wake or a line of the server. The text says so, and no
   longer says only "a member answered a question".
 
@@ -20,7 +20,7 @@ import pytest
 
 pytest.importorskip("agent_edge")
 
-from agent_edge import tools  # noqa: E402
+from agent_edge import tools
 
 
 def _text(name: str) -> str:
@@ -33,10 +33,10 @@ def test_get_agent_run_says_an_answered_run_reads_stale_after_five_minutes() -> 
     assert "the answer still waits for you" in text
 
 
-def test_my_work_says_any_activity_that_is_not_yours_sets_run_answered() -> None:
+def test_my_work_says_any_activity_that_no_agent_wrote_sets_run_answered() -> None:
     text = _text("my_work")
     assert "a member answered a question, and the answer is" not in text
-    assert "run_answered (an activity that is not yours came after your newest activity" in text
+    assert "run_answered (an activity that no agent wrote came after the newest agent activity" in text
     for kind in ("a member's answer", "a chat line", "a review wake", "a line of the server"):
         assert kind in text, kind
 
