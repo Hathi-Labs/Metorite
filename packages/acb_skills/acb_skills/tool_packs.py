@@ -2189,7 +2189,10 @@ PACKS: dict[str, Pack] = {
     # are whole words. A bare "app" or "build an app" is out: the surface loads it in Studio.
     "studio": Pack(
         slug="studio",
-        when="Load for AI Studio: build an app from a brief (manifest, actions), check it, show the plan card, save and publish it.",
+        # STU-NAT (task 4786, STU-Q9 = yes): the line names the member's own need
+        # ("a tracker, a register, a log, an approval flow"), because no member says
+        # "AI Studio" first. It says offer first, so a plain need never builds unasked.
+        when="Load for AI Studio, or a new tracker, register, log or approval flow: offer a small app first, then build and publish it.",
         rules=_STUDIO_RULES,
         words=_STUDIO_WORDS,
         delegation_refusal=_STUDIO_DELEGATION_REFUSED,
