@@ -133,6 +133,9 @@ export default function CrmViewBar({
             // Eight rows and a heading. The default of 256 px cut the sort
             // choices off (CRM-X8b). The panel still stops at the window edge.
             maxHeight={360}
+            // The panel portals to the end of the page, so Tab skipped it
+            // (task 4909). It now takes the focus, and gives it back here.
+            containFocus
             panelProps={{ role: "dialog", "aria-label": "Board options" }}
           >
             <div className="flex flex-col p-1">

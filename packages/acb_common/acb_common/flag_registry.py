@@ -1584,7 +1584,12 @@ class FlagRegistry(BaseSettings):
     # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`).
     # The flip is owner-only: a run reads a third party's records into
     # Metorite and spends the org's Salesforce API calls (`work_plan.md` §6
-    # D4). Fence: tests/unit/test_salesforce_mirror_r8.py.
+    # D4). MIR-4 (task 4709): the chat read tools of the copy need it too,
+    # beside `api_connections_orgs`, `api_chat_orgs` and
+    # `connected_systems_orgs`. So a flip on an org with those three opens
+    # the chat read to admins at once (`crm_connectors.md` §8, MIR-Q9).
+    # Fences: tests/unit/test_salesforce_mirror_r8.py,
+    # tests/unit/test_mirror_chat_tools.py.
     salesforce_mirror_orgs: str = ""
 
     # SBX-2 (agent_sandbox.md 12.2 decision 4): the hot kill switch of the
@@ -1601,8 +1606,10 @@ class FlagRegistry(BaseSettings):
     # loads tool packs with no count of packs and a guard of 128 tools
     # (`one_assistant_context.md` §11), or `*` for each one. Empty means off,
     # and each run counts as before: at most 3 packs and 110 tools. The one
-    # reader is `acb_skills.tool_packs.seamless_on`, and it fails closed. It
-    # acts only where the tool pack flags give a pack. A SIGHUP reload
+    # reader is `acb_common.seamless_tools_flag.seamless_tools_on`, and it
+    # fails closed. Its callers: `acb_skills.tool_packs.seamless_on` (the
+    # packs, the loader texts and the stream, where the tool pack flags give a
+    # pack) and `skill_projects.writes.card_note` (STL-7). A SIGHUP reload
     # applies a change (docs/flag_reload.md).
     #
     # 🔴 OWNER-ONLY on a box: any value other than empty (`work_plan.md` §6
@@ -1970,6 +1977,21 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     user_tool_inline_orgs: str = ""
 
+    # ── The share switch of the user tools (SBX-6b, agent_sandbox.md §12.7) ──
+    #
+    # An ALLOW list: the organization ids whose members may run a stored tool
+    # of another member, or `*` for each one. Empty, the default, opens no
+    # org, and then only the owner runs a tool. While
+    # SELF_SERVE_SIGNUP_ENABLED is true, a `*` entry reads as off, and only
+    # an explicit org entry opens an org. On, a member runs the version that
+    # their own private install (the repair pin) or the widest install that
+    # reaches them gives, when that version is approved. The one reader is
+    # `gateway.studio.packages_store.tool_share_open`. A SIGHUP reload
+    # applies a change (`docs/flag_reload.md`). 🔴 A flip is OWNER-ONLY,
+    # gate SBX-G7. Fences: tests/unit/test_user_tool_review_r8.py and
+    # tests/unit/test_flag_reload.py.
+    user_tool_share_orgs: str = ""
+
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -2115,6 +2137,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     today_rule_orgs
     tool_search_orgs
     triage_verdict_orgs
+    user_tool_share_orgs
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs
     whatsapp_bots_orgs

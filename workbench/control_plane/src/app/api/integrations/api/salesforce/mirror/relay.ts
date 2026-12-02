@@ -1,6 +1,6 @@
 /**
- * The one relay of the Salesforce mirror routes (MIR-2a). `route.ts` and
- * `sync/route.ts` call it, so the redirect rule and the refusal codes live in
+ * The one relay of the Salesforce mirror routes (MIR-2a). `route.ts`,
+ * `sync/route.ts` and `include/route.ts` (MIR-2c) call it, so the redirect rule and the refusal codes live in
  * one place. The cases are in `route.test.ts`.
  */
 import { NextResponse } from "next/server";
@@ -22,12 +22,17 @@ export function refusalCode(body: unknown, status: number): string {
 }
 
 /** Relay one call of the mirror routes. A redirect is a 502. */
-export async function relay(url: string, method: "GET" | "POST" | "DELETE"): Promise<NextResponse> {
+export async function relay(
+  url: string,
+  method: "GET" | "POST" | "DELETE" | "PUT",
+  json?: unknown,
+): Promise<NextResponse> {
   let res: Response;
   try {
     res = await gatewayFetch(url, {
       method,
-      headers: await gatewayHeaders(),
+      headers: json === undefined ? await gatewayHeaders() : { ...(await gatewayHeaders()), "Content-Type": "application/json" },
+      ...(json === undefined ? {} : { body: JSON.stringify(json) }),
       redirect: "manual",
       cache: "no-store",
       signal: AbortSignal.timeout(15_000),

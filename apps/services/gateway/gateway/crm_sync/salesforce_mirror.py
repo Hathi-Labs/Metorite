@@ -14,6 +14,8 @@ The routes (``routes/integrations_salesforce_mirror.py``) call :func:`start`,
   ``salesforce:lock`` is the run lock, ``salesforce:run`` is the summary of
   the last run, ``salesforce:budget`` is the 24-hour spend, and
   ``salesforce:obj:<Object>`` is the keyset cursor of one object.
+  ``salesforce:include`` is the list of objects that an admin chose
+  (MIR-2b). No row, or an empty list, means every object.
 * The runner writes NO row of ``crm_sync_runs``. The Zoho cutover reads the
   newest row there.
 
@@ -49,6 +51,17 @@ brings another host raises :class:`SourceChanged` in the refresh itself
 (:func:`_same_host`), so no request goes with that credential. Each write
 after a Salesforce call checks the host again (:func:`_check_source`).
 
+**The Salesforce org of the copy (MIR-4, §7.4 MR5).** A sandbox refresh keeps
+the host and makes a new org. So each run also writes the sealed org id of
+the token answer (``connect.META_SOURCE_ORG_ID``) into ``salesforce:run`` and
+into each object cursor, as ``source_org_id``, and every check above compares
+it beside the host. A credential with no org id asks for a new token once
+(:func:`_needs_refresh`), and a run whose credential still has none stops
+with :data:`ORG_ID_UNKNOWN`, which a later sync repairs. Only a real change
+of the host or the org gives :data:`SOURCE_CHANGED`, the one code whose next
+step deletes the copy. The chat reader
+(``crm_sync/salesforce_mirror_read.py``) compares both too.
+
 **Logs.** A log line holds an object name, a count and a code. It holds no
 record value, no field value, no host, no token and no secret.
 
@@ -59,6 +72,16 @@ walk once in 24 hours. The walk stamps ``ext_seen_at``, and after a complete
 walk a row goes only when two walks missed it, by the rule of
 ``engine._drop_stale``. ``salesforce_scheduler.py`` starts a run on a
 schedule, through :func:`start`.
+
+**The include list (MIR-2b).** :func:`set_include` writes the object names
+that an admin chose into ``salesforce:include``. Each name must be in the
+``discovered`` list of the last run, so the route makes no Salesforce call.
+With a list, a run reads only the included objects that discovery returned.
+An object left out keeps its rows, its fields and its cursor, and its delete
+feed and its id walk do not run. When an admin puts it back,
+:func:`set_include` clears its walk keys. Then two new complete walks must
+miss a row before the row goes. The delete of the copy and the CRM start
+over remove the list. A setup change keeps it.
 
 One limit of this slice. Each JSON answer is parsed on the event loop by the
 adapter.
@@ -113,6 +136,12 @@ LOCK_KEY = f"{KEY_PREFIX}lock"
 RUN_KEY = f"{KEY_PREFIX}run"
 BUDGET_KEY = f"{KEY_PREFIX}budget"
 OBJECT_KEY_PREFIX = f"{KEY_PREFIX}obj:"
+#: The objects that an admin chose (MIR-2b). State ``{"objects": [names]}``.
+INCLUDE_KEY = f"{KEY_PREFIX}include"
+#: The most names in the include list.
+INCLUDE_MAX = 500
+#: The skip code of an included name that the last discovery did not return.
+NOT_DISCOVERED = "not_discovered"
 
 #: The connection of API-11 (``api_connections.md`` §2.13).
 PROVIDER = "api:salesforce"
@@ -135,6 +164,22 @@ STATUS_FAILED = "failed"
 #: The code of a run whose connection names another Salesforce org than the
 #: copy (MIR-12a, MS2).
 SOURCE_CHANGED = "source_changed"
+#: The code of a credential that Metorite cannot open or use (MR5). A new
+#: connect repairs it, and the copy stays.
+CREDENTIAL_UNREADABLE = "credential_unreadable"
+#: The code of a credential that names no Salesforce org id (MR5). The next
+#: sync asks for a new token, which names it, and the copy stays.
+ORG_ID_UNKNOWN = "org_id_unknown"
+#: The stop code of a connection that only a new connect repairs.
+NEEDS_RECONNECT = "needs_reconnect"
+#: The code of a copy on the same host that names no org id, because a build
+#: before MIR-4 made it (MR5). A sandbox refresh keeps the host and makes a
+#: new org, so the runner cannot adopt the org id of the credential: it might
+#: be another org. Only a delete of the copy repairs it.
+COPY_ORG_UNKNOWN = "copy_org_unknown"
+_RECONNECT_STEP = (
+    "The stored Salesforce credential does not work. An admin connects "
+    "Salesforce again. Do not delete the copy.")
 
 #: The next step of a stop code that only an admin can clear. The state
 #: route shows it beside the code. It names no host and no record.
@@ -142,6 +187,15 @@ NEXT_STEPS: dict[str, str] = {
     SOURCE_CHANGED: (
         "The Salesforce connection now names another Salesforce org than the "
         "copy. Delete the copy, then sync again."),
+    CREDENTIAL_UNREADABLE: _RECONNECT_STEP,
+    NEEDS_RECONNECT: _RECONNECT_STEP,
+    COPY_ORG_UNKNOWN: (
+        "A sync is not enough to repair this. The copy names no Salesforce "
+        "org, because an older build made it. To read the copy again, an "
+        "admin deletes the copy, then syncs again."),
+    ORG_ID_UNKNOWN: (
+        "The Salesforce connection does not name its Salesforce org yet. Sync "
+        "once more to read the org id. Do not delete the copy."),
 }
 
 #: The codes of a stop of the adapter that end the whole run. Any other code
@@ -204,7 +258,57 @@ class TooManyRuns(Exception):
 
 
 class SourceChanged(Exception):
-    """The credential of the run names another host than the copy (MS2)."""
+    """The credential of the run names another source than the copy (MS2,
+    MR5). *code* says why: :data:`SOURCE_CHANGED`,
+    :data:`CREDENTIAL_UNREADABLE` or :data:`ORG_ID_UNKNOWN`."""
+
+    def __init__(self, code: str = SOURCE_CHANGED) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def source_problem(host: str | None, org_id: str | None) -> str | None:
+    """The code of a sealed source that no compare can prove, or None: a
+    credential with no host is :data:`CREDENTIAL_UNREADABLE`, and one with no
+    org id is :data:`ORG_ID_UNKNOWN`. The runner and the chat reader share it."""
+    if host is None:
+        return CREDENTIAL_UNREADABLE
+    if org_id is None:
+        return ORG_ID_UNKNOWN
+    return None
+
+
+def copy_problem(sealed: tuple[str | None, str | None],
+                 stored: list[tuple[str | None, str | None]]) -> str | None:
+    """The code of a copy whose stored ``(source_host, source_org_id)`` pairs
+    do not prove the *sealed* source, or None (MR5). The runner and the chat
+    reader share it.
+
+    Another host, a missing host or another org id is :data:`SOURCE_CHANGED`.
+    The same host with no stored org id is :data:`COPY_ORG_UNKNOWN`: a copy
+    of a build before MIR-4. No code adopts the sealed org id for it, because
+    a sandbox refresh keeps the host and makes a new org."""
+    host, org_id = sealed
+    if any(found != host for found, _org in stored):
+        return SOURCE_CHANGED
+    if any(found is not None and found != org_id for _host, found in stored):
+        return SOURCE_CHANGED
+    if any(found is None for _host, found in stored):
+        return COPY_ORG_UNKNOWN
+    return None
+
+
+class BadInclude(Exception):
+    """The include list is refused. :attr:`code` is ``bad_name``,
+    ``too_many`` or ``unknown_object``. The code names no value."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class RunFirst(Exception):
+    """No run discovered the objects yet, so no name can be checked."""
 
 
 # ── The lock row ────────────────────────────────────────────────────────────
@@ -477,6 +581,14 @@ class _Run:
     #: The sealed host of the copy (MS1). Before the check of MS2 it is the
     #: host of the last run, so a stop keeps it.
     source_host: str | None = None
+    #: The sealed Salesforce org id of the copy (MR5), kept as the host is.
+    source_org_id: str | None = None
+    #: MIR-2b: the include list that the run read at its start, or ``None``
+    #: for every object.
+    include: frozenset[str] | None = None
+    #: MIR-2b: the sorted object names of the discovery. Before the
+    #: discovery it is the list of the last run, so a stop keeps it.
+    discovered: list[str] | None = None
 
     @contextlib.asynccontextmanager
     async def tx(self) -> AsyncIterator[tuple[Any, datetime]]:
@@ -512,6 +624,8 @@ class _Run:
             "calls": int(getattr(src, "credits_used", 0) or 0),
             "skipped": dict(sorted(self.skipped.items())),
             "source_host": self.source_host,
+            "source_org_id": self.source_org_id,
+            "discovered": self.discovered,
         }
 
 
@@ -526,11 +640,22 @@ def _refresh_for(org: str, row_id: str) -> Any:
         return await shared_token.fresh_credential(
             org, provider=PROVIDER, owning_app=OWNING_APP,
             refresh=api_egress.refresher(SALESFORCE),
-            needs_refresh=auth.needs_refresh, now=auth.utcnow,
+            needs_refresh=_needs_refresh, now=auth.utcnow,
             accept=lambda found: found.id == row_id,
         )
 
     return _refresh
+
+
+def _needs_refresh(credential: SourceCredential, now: datetime) -> bool:
+    """``auth.needs_refresh``, and also True for a credential with no sealed
+    Salesforce org id (MR5). A token from before MIR-4 holds none, and one
+    new token seals it."""
+    from gateway.connections.api import connect
+    from gateway.crm_sources.zoho import auth
+
+    return auth.needs_refresh(credential, now) or not credential.provider_meta.get(
+        connect.META_SOURCE_ORG_ID)
 
 
 async def _source_for(org: str, budget: int) -> Any:
@@ -564,20 +689,23 @@ async def _source_for(org: str, budget: int) -> Any:
         call.check_host(SALESFORCE, domain, api_templates.CLIENT_HOSTS)
     except UntrustedHost:
         return "untrusted_host"
-    return SalesforceSource(credential, refresh=_same_host(refresh, domain), budget=budget)
+    _host, org_id = sealed_source(credential)
+    return SalesforceSource(credential, refresh=_same_host(refresh, domain, org_id=org_id),
+                            budget=budget)
 
 
-def _same_host(refresh: Any, host: str) -> Any:
-    """*refresh*, guarded (MS2): a fresh credential whose sealed host is not
-    *host* raises :class:`SourceChanged` in the refresh itself. So the
-    adapter sends no request with it, and no answer of the other org comes
-    back to a write, a skip or the summary."""
-    from gateway.crm_sources.zoho import auth
+def _same_host(refresh: Any, host: str, *, org_id: str | None = None) -> Any:
+    """*refresh*, guarded (MS2, MR5): a fresh credential whose sealed host is
+    not *host*, or whose sealed org id is not *org_id*, raises
+    :class:`SourceChanged` in the refresh itself. So the adapter sends no
+    request with it, and no answer of the other org comes back to a write, a
+    skip or the summary."""
 
     async def _guarded() -> SourceCredential | None:
         fresh = await refresh()
-        if fresh is not None and fresh.provider_meta.get(auth.META_API_DOMAIN) != host:
-            raise SourceChanged()
+        found = sealed_source(fresh) if fresh is not None else None
+        if found is not None and found != (host, org_id):
+            raise SourceChanged(source_problem(*found) or SOURCE_CHANGED)
         return fresh
 
     return _guarded
@@ -593,45 +721,78 @@ _COPY_SQL = (
 )
 
 
+def _text_of(state: Mapping[str, Any] | None, key: str) -> str | None:
+    found = state.get(key) if isinstance(state, Mapping) else None
+    return found if isinstance(found, str) and found else None
+
+
 def _host_of(state: Mapping[str, Any] | None) -> str | None:
     """The ``source_host`` of a stored state, or ``None``."""
-    found = state.get("source_host") if isinstance(state, Mapping) else None
-    return found if isinstance(found, str) and found else None
+    return _text_of(state, "source_host")
+
+
+def _org_of(state: Mapping[str, Any] | None) -> str | None:
+    """The ``source_org_id`` of a stored state, or ``None`` (MR5)."""
+    return _text_of(state, "source_org_id")
+
+
+def stored_source(state: Mapping[str, Any] | None) -> tuple[str | None, str | None]:
+    """The ``(source_host, source_org_id)`` of a stored state. The chat
+    reader compares it with :func:`sealed_source`."""
+    return _host_of(state), _org_of(state)
+
+
+def sealed_source(credential: Any) -> tuple[str | None, str | None]:
+    """The sealed ``api_domain`` and the sealed Salesforce org id of
+    *credential*, each ``None`` when absent (MS1, MR5)."""
+    from gateway.connections.api import connect
+    from gateway.crm_sources.zoho import auth
+
+    meta = getattr(credential, "provider_meta", None)
+    return (_text_of(meta, auth.META_API_DOMAIN) if isinstance(meta, Mapping) else None,
+            _text_of(meta, connect.META_SOURCE_ORG_ID) if isinstance(meta, Mapping) else None)
 
 
 def _sealed_host(src: Any) -> str | None:
     """The sealed ``api_domain`` of the credential that *src* holds now. A
     refresh replaces the credential, so each call reads it again."""
-    from gateway.crm_sources.zoho import auth
-
-    credential = getattr(src, "credential", None)
-    meta = getattr(credential, "provider_meta", None)
-    found = meta.get(auth.META_API_DOMAIN) if isinstance(meta, Mapping) else None
-    return found if isinstance(found, str) and found else None
+    return sealed_source(getattr(src, "credential", None))[0]
 
 
-async def _source_changed(run: _Run, host: str | None) -> bool:
-    """True when the copy of *run.org* names another source than *host*.
+def _sealed_org(src: Any) -> str | None:
+    """The sealed Salesforce org id of the credential that *src* holds now."""
+    return sealed_source(getattr(src, "credential", None))[1]
 
-    The stored hosts are the host of the last run and the host of each
+
+async def _source_changed(run: _Run, host: str | None,
+                          org_id: str | None = None) -> str | None:
+    """The code of a copy of *run.org* that does not prove *host* and
+    *org_id* (:func:`source_problem`, :func:`copy_problem`), or None.
+
+    The stored sources are the host and org id of the last run and of each
     object cursor. A cursor with no host counts as another source. A record
-    or a field of the copy with no stored host counts as another source too.
-    The read runs in a transaction that holds the lock of the run."""
+    or a field of the copy with no stored source counts as another source
+    too. The read runs in a transaction that holds the lock of the run."""
+    problem = source_problem(host, org_id)
+    if problem is not None:
+        return problem
     async with run.tx() as (db, _):
         cursors = await runs.read_cursors(db, run.org, OBJECT_KEY_PREFIX)
         copy = bool((await db.execute(text(_COPY_SQL), {"org": run.org})).scalar())
-    stored: list[str | None] = [run.source_host] if run.source_host is not None else []
-    stored.extend(_host_of(row.state) for row in cursors.values())
+    stored = [(run.source_host, run.source_org_id)] if run.source_host is not None else []
+    stored.extend(stored_source(row.state) for row in cursors.values())
     if copy and not stored:
-        stored.append(None)
-    return host is None or any(found != host for found in stored)
+        stored.append((None, None))
+    return copy_problem((host, org_id), stored)
 
 
 def _check_source(run: _Run) -> None:
     """:class:`SourceChanged` when the credential of *run* names another host
-    than the copy. A refresh during the run can change the credential."""
-    if _sealed_host(run.source) != run.source_host:
-        raise SourceChanged()
+    or another Salesforce org than the copy. A refresh during the run can
+    change the credential."""
+    found = (_sealed_host(run.source), _sealed_org(run.source))
+    if found != (run.source_host, run.source_org_id):
+        raise SourceChanged(source_problem(*found) or SOURCE_CHANGED)
 
 
 async def _write_run(run: _Run, status: str, code: str | None, *, final: bool) -> None:
@@ -743,6 +904,7 @@ async def _read_object(run: _Run, sobject: str) -> None:
                 "done": bool(state.get("done")) or done,
                 "keyset": described.keyset,
                 "source_host": run.source_host,
+                "source_org_id": run.source_org_id,
                 "secret_fields": int(described.secret_fields),
                 "secret_field_names": list(described.secret_field_names),
             }
@@ -766,7 +928,7 @@ async def _skip(run: _Run, sobject: str, code: str) -> None:
         found = await runs.read_cursors(db, run.org, key)
         row = found.get(key)
         state = {**(dict(row.state or {}) if row is not None else {}), "skipped": code,
-                 "source_host": run.source_host}
+                 "source_host": run.source_host, "source_org_id": run.source_org_id}
         await runs.write_cursor(db, run.org, CursorRow(
             key, row.last_pulled_at if row else None, state,
             row.initial_done_at if row else None, None), "skipped")
@@ -826,6 +988,10 @@ WALK_COUNT = "walk_count"
 WALK_KNOWN = "walk_known"
 WALK_DONE = "walk_done_at"
 WALK_REFUSED = "walk_refused"
+#: Each key of the id walk. :func:`set_include` clears them all when an
+#: admin puts an object back in the list.
+WALK_KEYS = (WALK_PREV, WALK_START, WALK_AFTER, WALK_COUNT, WALK_KNOWN, WALK_DONE,
+             WALK_REFUSED)
 
 #: A walk starts at most once in this time for each object, and two walks
 #: closer than this are one strike (the rule of the Zoho walk, task 3870).
@@ -1069,7 +1235,14 @@ async def _read_objects(run: _Run) -> None:
     _check_source(run)
     names = sorted(str(o["name"]) for o in discovered.get("objects") or [])
     run.objects = len(names)
+    run.discovered = names
     run.skipped.update({str(s["name"]): str(s["code"]) for s in discovered.get("skipped") or []})
+    if run.include:
+        # MIR-2b: only the included objects that discovery returned. An
+        # object left out keeps its rows, its fields and its cursor.
+        for sobject in sorted(run.include.difference(names)):
+            run.skipped.setdefault(sobject, NOT_DISCOVERED)
+        names = [n for n in names if n in run.include]
     await _write_run(run, STATUS_RUNNING, None, final=False)
     await _owners(run)
     _check_source(run)
@@ -1105,9 +1278,15 @@ async def execute(org: str, run_id: str) -> str:
         async with tenant_session(org) as db:
             budget_state, db_now = await _lock_row(db, org, BUDGET_KEY)
             last = (await runs.read_cursors(db, org, RUN_KEY)).get(RUN_KEY)
+            chosen = (await runs.read_cursors(db, org, INCLUDE_KEY)).get(INCLUDE_KEY)
         # The host of the last run goes into each summary of this run, so the
         # first write below keeps it for the check of MS2.
         run.source_host = _host_of(last.state if last is not None else None)
+        run.source_org_id = _org_of(last.state if last is not None else None)
+        # MIR-2b: the list of the last discovery stays until this run finds
+        # a new one. The include list holds for the whole run.
+        run.discovered = _names_of(last.state.get("discovered") if last is not None else None)
+        run.include = frozenset(_include_of(chosen.state if chosen is not None else None)) or None
         left = int(budget_view(budget_state, db_now)["left"] or 0)
         await _write_run(run, STATUS_RUNNING, None, final=False)
         if left <= 0:
@@ -1116,20 +1295,26 @@ async def execute(org: str, run_id: str) -> str:
         if isinstance(made, str):
             status = STATUS_FAILED if made == "untrusted_host" else STATUS_STOPPED
             code = made
-        elif await _source_changed(run, _sealed_host(made)):
+        elif (problem := source_problem(_sealed_host(made), _sealed_org(made))) is not None:
+            # MR5: a credential that cannot prove its org changes nothing of
+            # the copy. A later sync or connect repairs it.
+            raise SourceChanged(problem)
+        elif (changed := await _source_changed(
+                run, _sealed_host(made), _sealed_org(made))) is not None:
             # MS2: before any read of an object, and before any write of a
             # record, a field or an object cursor.
-            raise SourceChanged()
+            raise SourceChanged(changed)
         else:
             run.source_host = _sealed_host(made)
+            run.source_org_id = _sealed_org(made)
             run.source = made
             await _read_objects(run)
     except RunLost:
         _log.info("crm.salesforce_mirror.run_lost")
         return "lost"
-    except SourceChanged:
-        _log.warning("crm.salesforce_mirror.source_changed")
-        status, code = STATUS_STOPPED, SOURCE_CHANGED
+    except SourceChanged as exc:
+        _log.warning("crm.salesforce_mirror.source_changed code=%s", exc.code)
+        status, code = STATUS_STOPPED, exc.code
     except BudgetExhausted:
         status, code = STATUS_STOPPED, "budget"
     except SalesforceStop as exc:
@@ -1223,6 +1408,8 @@ async def state(org: str) -> dict[str, Any]:
         return dict(row.state or {}) if row is not None else {}
 
     lock, last, budget = _of(LOCK_KEY), _of(RUN_KEY), _of(BUDGET_KEY)
+    include = _include_of(_of(INCLUDE_KEY))
+    chosen = frozenset(include)
     objects: dict[str, dict[str, Any]] = {}
     for key, row in rows.items():
         if not key.startswith(OBJECT_KEY_PREFIX):
@@ -1240,13 +1427,14 @@ async def state(org: str) -> dict[str, Any]:
             # The names of the fields that the secret rule left out (§4.2).
             "secret_field_names": [n for n in names if isinstance(n, str)]
             if isinstance(names, list) else [],
+            "included": not chosen or sobject in chosen,
         }
     for module, n in counts.items():
         sobject = module.removeprefix(MODULE_PREFIX)
         entry = objects.setdefault(sobject, {
             "name": sobject, "module": module, "count": 0, "done": False, "since": None,
             "read_at": None, "skipped": None, "secret_fields": 0,
-            "secret_field_names": []})
+            "secret_field_names": [], "included": not chosen or sobject in chosen})
         entry["count"] = n
     found = last.get("skipped")
     skipped: dict[str, Any] = found if isinstance(found, dict) else {}
@@ -1262,7 +1450,90 @@ async def state(org: str) -> dict[str, Any]:
         "objects": [objects[k] for k in sorted(objects)],
         "skipped": [{"name": k, "code": v} for k, v in sorted(skipped.items())],
         "budget": budget_view(budget, db_now),
+        # MIR-2b: the chosen objects (empty for every object), and the object
+        # names of the last discovery (``None`` before the first one).
+        "include": include,
+        "discovered": _names_of(last.get("discovered")),
     }
+
+
+# ── The include list (the route, MIR-2b) ────────────────────────────────────
+
+_DELETE_INCLUDE_SQL = (
+    "DELETE FROM crm_sync_cursors WHERE organization_id = CAST(:org AS uuid) "
+    "AND module = :key"
+)
+
+
+def _names_of(value: Any) -> list[str] | None:
+    """The sorted object names of a stored list, or ``None`` when *value* is
+    no list. A name off the shape of ``objects.NAME`` is dropped."""
+    from gateway.crm_sources.salesforce.objects import NAME
+
+    if not isinstance(value, list):
+        return None
+    return sorted({n for n in value if isinstance(n, str) and NAME.fullmatch(n)})
+
+
+def _include_of(state: Mapping[str, Any] | None) -> list[str]:
+    """The names of a stored ``salesforce:include`` state. Empty for no list."""
+    found = state.get("objects") if isinstance(state, Mapping) else None
+    return _names_of(found) or []
+
+
+def clean_include(names: Any) -> list[str]:
+    """*names*, with no duplicate, sorted. :class:`BadInclude` when *names*
+    is no list of names of the shape ``objects.NAME``, or holds more than
+    :data:`INCLUDE_MAX` names."""
+    from gateway.crm_sources.salesforce.objects import NAME
+
+    if not isinstance(names, list) or not all(
+            isinstance(n, str) and NAME.fullmatch(n) for n in names):
+        raise BadInclude("bad_name")
+    kept = sorted(set(names))
+    if len(kept) > INCLUDE_MAX:
+        raise BadInclude("too_many")
+    return kept
+
+
+async def set_include(org: str, names: Any) -> dict[str, list[str]]:
+    """Write the include list of *org*, in one transaction. An empty list
+    removes the key, so the next run reads every object. It makes no
+    Salesforce call.
+
+    Raises :class:`BadInclude`, or :class:`RunFirst` when no run discovered
+    the objects yet. Each object that the old list left out and the new list
+    puts back loses its walk keys, so the stale stamps of the time it was out
+    delete no row. Returns the list and the objects put back."""
+    kept = clean_include(names)
+    async with tenant_session(org) as db:
+        # The lock row first, as each page write of a run takes it. So a run
+        # and this write do not write the same object cursor at once.
+        await _lock_row(db, org, LOCK_KEY)
+        rows = await runs.read_cursors(db, org, KEY_PREFIX)
+        last = rows.get(RUN_KEY)
+        discovered = _names_of(last.state.get("discovered") if last is not None else None)
+        if kept and discovered is None:
+            raise RunFirst()
+        if kept and not set(kept) <= set(discovered or []):
+            raise BadInclude("unknown_object")
+        old = frozenset(_include_of(rows[INCLUDE_KEY].state if INCLUDE_KEY in rows else None))
+        new = frozenset(kept)
+        restored = sorted(
+            key[len(OBJECT_KEY_PREFIX):] for key in rows
+            if key.startswith(OBJECT_KEY_PREFIX) and old
+            and key[len(OBJECT_KEY_PREFIX):] not in old
+            and (not new or key[len(OBJECT_KEY_PREFIX):] in new))
+        for sobject in restored:
+            # No credential here, so the write keeps the stored source_host.
+            await _merge_state(db, org, _object_key(sobject), dict.fromkeys(WALK_KEYS),
+                               source_host=None)
+        if kept:
+            await _set_state(db, org, INCLUDE_KEY, {"objects": kept})
+        else:
+            await db.execute(text(_DELETE_INCLUDE_SQL), {"org": org, "key": INCLUDE_KEY})
+    _log.info("crm.salesforce_mirror.include_set objects=%s restored=%s", len(kept), len(restored))
+    return {"include": kept, "restored": restored}
 
 
 # ── The delete of the copy (the route) ──────────────────────────────────────
@@ -1307,25 +1578,38 @@ async def delete_copy(org: str) -> dict[str, int]:
 
 __all__ = [
     "BUDGET_FLOOR",
+    "COPY_ORG_UNKNOWN",
+    "CREDENTIAL_UNREADABLE",
     "EXT_SOURCE",
+    "INCLUDE_MAX",
     "KEY_PREFIX",
     "MAX_RUNS",
     "MODULE_PREFIX",
+    "NEEDS_RECONNECT",
     "NEXT_STEPS",
+    "ORG_ID_UNKNOWN",
     "SOURCE_CHANGED",
+    "BadInclude",
     "NoConnection",
     "RunActive",
+    "RunFirst",
     "SourceChanged",
     "TooManyRuns",
     "allowance",
     "claim",
+    "clean_include",
+    "copy_problem",
     "delete_copy",
     "execute",
     "listed_orgs",
     "mirror_allowed",
     "module_of",
     "run_active",
+    "sealed_source",
+    "set_include",
+    "source_problem",
     "start",
     "state",
+    "stored_source",
     "walk_refusal",
 ]

@@ -96,6 +96,11 @@ META_CLIENT_ID = "client_id"
 META_TEMPLATE_VERSION = "template_version"
 META_OPS_HASH = "ops_hash"
 META_GRANT = "grant"
+#: The Salesforce org id of the token answer (MIR-4, ``crm_connectors.md``
+#: §7.4 MR5): the ``00D`` part of the ``id`` URL. A sandbox refresh keeps the
+#: host and makes a new org, so the mirror compares this id beside the host.
+#: It is public, as the org id of Setup is. It names no member and no secret.
+META_SOURCE_ORG_ID = "source_org_id"
 
 #: The public facts of the row (§2.2). No other key reaches ``provider_meta``.
 PUBLIC_META_KEYS: tuple[str, ...] = (
@@ -107,6 +112,7 @@ PUBLIC_META_KEYS: tuple[str, ...] = (
     META_TEMPLATE_VERSION,
     META_OPS_HASH,
     META_GRANT,
+    META_SOURCE_ORG_ID,
 )
 
 # ── Client credentials (API-11, §2.13) ──────────────────────────────────────
@@ -127,6 +133,12 @@ CLIENT_STOP_CODES: frozenset[str] = frozenset(
 
 #: The shape of a provider error code that the gateway passes on.
 _ERROR_CODE = re.compile(r"[a-z_]{1,40}")
+
+#: The ``id`` URL of a Salesforce token answer ends in ``/id/<org>/<user>``.
+#: An org id starts with ``00D`` and a user id with ``005``, each 15 or 18
+#: characters long (MIR-4, MR5).
+_SALESFORCE_ID_URL = re.compile(
+    r"/id/(00D[A-Za-z0-9]{12}(?:[A-Za-z0-9]{3})?)/005[A-Za-z0-9]{12}(?:[A-Za-z0-9]{3})?")
 
 
 class ContextUnreadable(ValueError):
@@ -244,9 +256,25 @@ def client_token(origin: str, status: int, body: bytes, *, now: datetime,
         raise failed
     if data.get("instance_url") != origin:
         raise UntrustedHost("The token answer names another host")
+    meta = {k: v for k, v in provider_meta.items() if k != META_SOURCE_ORG_ID}
+    org_id = source_org_id(data.get("id"))
+    if org_id is not None:
+        meta[META_SOURCE_ORG_ID] = org_id
     return SourceCredential(
         access_token=token, refresh_token="", expires_at=now + CLIENT_TOKEN_LIFE,
-        provider_meta=dict(provider_meta), client_secret=client_secret)
+        provider_meta=meta, client_secret=client_secret)
+
+
+def source_org_id(id_url: Any) -> str | None:
+    """The Salesforce org id of the ``id`` URL of a token answer, in its 15
+    character form, or ``None`` (MIR-4, MR5).
+
+    A token answer is the one source of the id. A refresh takes it again, so
+    an older id never stays: :func:`client_token` drops the old key first."""
+    if not isinstance(id_url, str) or len(id_url) > 400:
+        return None
+    found = _SALESFORCE_ID_URL.search(id_url)
+    return found.group(1)[:15] if found and id_url.endswith(found.group(0)) else None
 
 
 def organizations_url(host: str) -> str:
@@ -488,6 +516,7 @@ __all__ = [
     "META_GRANT",
     "META_OPS_HASH",
     "META_ORGANIZATION_ID",
+    "META_SOURCE_ORG_ID",
     "META_TEMPLATE_VERSION",
     "ORGANIZATIONS_PATH",
     "PUBLIC_META_KEYS",
@@ -516,6 +545,7 @@ __all__ = [
     "pending_record",
     "provider_meta",
     "read_answer_ok",
+    "source_org_id",
     "template_host",
     "token_body",
     "token_url",

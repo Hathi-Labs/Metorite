@@ -1,0 +1,38 @@
+<!-- ste-tier: strict -->
+
+# Requests to record again on a real TallyPrime
+
+This box has no TallyPrime, so it cannot prove a new request shape. This list
+holds each new or changed request, with the reason and the check. Run them
+all in one session on the Tally PC, then bring the answers back, scrubbed as
+on 2026-12-02.
+
+**How to run them.** The request files are in `fixtures/requests/`. Replace
+`COMPANY NAME`, `LEDGER NAME` and the zero GUID as the table says. The dates
+in the files are those of 2026-12-02: the books from 2026-04-01, as of
+2026-11-30, and the month of November 2026. Send each
+file to `http://127.0.0.1:9000` with POST, and keep the answer and the headers
+(the header `RESPSTATUS` matters). TLR-9 adds a PowerShell recorder that does
+these steps.
+
+**The scrub.** Keep each date text as it is. The scrub of 2026-12-02 replaced
+the text of `BILLDATE` and `BILLDUE` in R07 and R08 with a pseudonym. So the
+real date form of the bills report is still not proven.
+
+## The list
+
+| File | Repair | Why | What to check in the answer |
+|---|---|---|---|
+| `R09b_vouchers_in_range.xml` | TLR-2 (task 4911) | R09, the Day Book report, ignored the month and answered 19 vouchers of one day, each a whole object of about 54 KB. This is a voucher collection whose period is SVFROMDATE and SVTODATE, with a fetch of named fields and the two sub-fields `AllLedgerEntries.LedgerName` and `AllLedgerEntries.Amount` | Vouchers from more than one day of November, all inside 1 to 30 November. Each `VOUCHER` holds a few hundred bytes, with `ALLLEDGERENTRIES.LIST` rows of a ledger name and an amount. If the sub-fields come back empty, say so: the fallback is the whole `AllLedgerEntries` |
+| `R13b_vouchers_since.xml` | TLR-4 (task 4913) | R13 came back empty, with TDL Date variables in its filter. This sets the period with SVFROMDATE and SVTODATE, and its filter is `$AlterID > 0` only | Every voucher of November, each with an `ALTERID`. Then change the 0 to the `ALTERID` of a voucher in the middle of the answer, and expect only the vouchers above it |
+| `R11b_voucher_by_guid.xml` | TLR-3 (task 4912) | R11, the object export by GUID, answered "Could not find Voucher" (RESPSTATUS 0). This is a collection with a filter on `$Guid`, the shape of R12, which worked | Use the GUID of the first voucher of R09 (the one that R11 failed on). Expect exactly one `VOUCHER` with that `GUID`. Then run it again with the GUID of a voucher from April, to prove that an old voucher is found too |
+
+## Shapes that later pull requests add
+
+The pull requests of TLR-5 and TLR-6 add these rows. They are named here so
+that one session can take them all.
+
+| File | Repair | Why |
+|---|---|---|
+| `R06b_ledger_vouchers.xml` | TLR-5 (task 4914) | R06 came back empty. The same report for the busiest ledger of the month tells an empty month from a wrong request |
+| `R03b_ledgers_to_date.xml` | TLR-5, TLR-6 (tasks 4914, 4915) | R03 sent no period, and 3,390 of 4,012 ledgers had an empty `CLOSINGBALANCE`. This sends SVFROMDATE and SVTODATE |

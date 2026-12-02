@@ -3503,7 +3503,9 @@ _RUN_SCHEMA = _object({
     # false, because it holds nothing. Read this, never state, for the lease.
     "holder_free": {"type": ["boolean", "null"]},
 })
-#: SW-43. The answer of the member that may still change. It is OPTIONAL: the
+#: SW-43. The live answer: of the member, or SW-120 of the person the question
+#: named in ``for``. ``changeable`` is true only for the member's own answer
+#: that may still change. It is OPTIONAL: the
 #: key is there only while ``agent_answer_change_enabled`` is on, so it is not
 #: in ``required`` and not in ``RUN_KEYS``.
 _RUN_SCHEMA["properties"]["answer"] = {"anyOf": [_object({
@@ -6870,8 +6872,11 @@ MY_WORK = Tool(
         "Find your next work, in one call. Call it at the start of each"
         " session. The rows come in this order. First, the agent runs of this"
         " connection that wait: reason run_queued (a member queued work for"
-        " you), run_answered (a member answered a question, and the answer is"
-        " yours only when yours is true) or run_stopping"
+        " you), run_answered (an activity that no agent wrote came after the"
+        " newest agent activity: a member's answer, a chat line, a review wake"
+        " or a line of the server. Read the run with get_agent_run to see which. If"
+        " it is an answer, the answer is yours only when yours is true) or"
+        " run_stopping"
         " (a member asked you to stop). Then, when the organization turned on"
         " the land rule, your open pull requests older than 24 hours"
         " (land_your_pr), with pr_number, pr_url and age_hours: land each one"
@@ -11847,6 +11852,19 @@ TEXT_ATTACHMENTS_NOT_ON_TYPE = (
 #: AP-16 (``waiting_on_me.md`` §4.5, D239). The input of ``ask_on_task``
 #: that names the person that a question is for.
 ASK_FOR_INPUT = "for"
+#: SW-126 (``agent_coordination.md`` §5.13, FM 6). Who gets the notification
+#: of a question, in the words of ``agent_runs.question_audience`` and
+#: ``agent_runs._comment``. It names the flag, because the audience depends on
+#: it. Fence: ``tests/unit/test_question_bell_audience_r8.py``.
+ASK_AUDIENCE_TEXT = (
+    "With the AGENT_QUESTIONS_ORGS flag on for the organization, the"
+    " notification goes to each person in For me: the member, the"
+    " creator, the assignees and the person in for. The person in for also"
+    " sees the question under For me. An owner, admin or manager may answer"
+    " too, and gets the notification only when named in for. With the flag"
+    " off, For me is off. The notification then goes to the member, the"
+    " assignees and the watchers of the task and of its projects."
+)
 #: AP-16. The fixed text of the 422 ``agent_oauth.RUN_ASK_FOR_REFUSED``. The
 #: gateway wrote no question, so the call released a run that it started.
 TEXT_ASK_FOR_REFUSED = (
@@ -12112,9 +12130,9 @@ ASK_ON_TASK = Tool(
         " When the member answers in another place, such as your chat, call"
         " record_outside_decision at once. When the decision belongs to another"
         " person, such as the owner for a merge approval, a flip or money, or a"
-        " reviewer for a review, set for to that person's email. That person"
-        " then sees the question under For me, gets the notification and may"
-        " answer. The answer still comes to your session.[[ASK_IMAGES]]"
+        " reviewer for a review, set for to that person's email. "
+        + ASK_AUDIENCE_TEXT
+        + " The answer still comes to your session.[[ASK_IMAGES]]"
         + prompts.LANE_ASK_RULE + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
@@ -12576,7 +12594,8 @@ GET_AGENT_RUN = Tool(
         " the task. Read it for the lease, and never read state for it. A run"
         " that has ended holds nothing, and its holder_free is false. The state is"
         " answered until your next activity, which tells the member that you"
-        " have the answer. Before you act on the answer, post a thought that"
+        " have the answer. With no activity for five minutes, an answered run"
+        " reads stale, and the answer still waits for you. Before you act on the answer, post a thought that"
         " names its id. If the state is stopping, a person asked you to"
         " stop. Stop the work at once. Call finish_agent_run with a summary of"
         " what you did and what is left, and post no activity before it. An"

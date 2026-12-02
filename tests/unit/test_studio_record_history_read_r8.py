@@ -394,7 +394,7 @@ def door(promoted, monkeypatch):  # noqa: F811
     async def setup() -> None:
         for key, org in (("pkg", w.a), ("pkg_b", w.b)):
             async with tenant_session(org) as db:
-                made = await packages_store.create_package(db, OWNER, _door_manifest(mid))
+                made = await packages_store.create_package(db, OWNER, _door_manifest(mid), author=packages_store.NO_HISTORY)
             setattr(w, key, made.id)
         async with tenant_session(w.a) as db:
             obj = await store.define_object(db, OWNER, package_id=w.pkg, name="visit",

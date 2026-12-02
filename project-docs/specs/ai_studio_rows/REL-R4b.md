@@ -2,24 +2,26 @@
 
 Tier: STD
 
-Gate: AGENT-SAFE, with the UI gate. After REL-R2 (PR 3279), REL-R3 (PR 3321) and REL-R4a
+Gate: AGENT-SAFE, with the UI gate. After REL-R2 (PR 3279), REL-R3 (PR 3321) and REL-R4a. **Status: Built dark 2026-12-02 (task 4776), behind the REL-R4a flag `STUDIO_CORE_NAMES_ORGS`. The captures wait.** No flag of its own and no migration
 
 ## What
 
-**The render of a CRM name** (task 4776). Part of the split of [REL-R4](REL-R4.md).
+🔨 **BUILT, dark (2026-12-02, task 4776).** **The render of a CRM name** (task 4776). Part of the split of [REL-R4](REL-R4.md).
 
-A relation cell of StudioTable, the record title and the form show the CRM name from `names`. This binds a relation to `crm.lead`, `crm.contact`, `crm.company` or `crm.deal`. They show the same title for `crm.account`. A `null` shows "Restricted", as REL-R2 shows it for a target of the same app. The raw id shows nowhere.
+A relation cell, the record title and the form show the CRM name from `names`. This binds `crm.lead`, `crm.contact`, `crm.company`, `crm.deal` and the alias `crm.account`. A `null` shows "Restricted". A CRM id with no key shows "Linked record". Each other dotted target keeps "Linked record".
 
-**Scope.** The client reads `names` of REL-R4a as REL-R2 reads it. It adds no second render path. The picker of REL-R3 stays for a target of the same app. A core target keeps a plain id input in the form until a later row adds a CRM picker.
+**Scope.** `blocks.relationText` stays the one rule. A new module `lib/studio/coreTargets.ts` holds the closed lists, and `draftProblems.ts` re-exports them. The form control of a CRM target does not change in this row. REL-R4b-2 adds the picker.
 
-**Non-goals.** No backend change. No CRM picker. No name of a task, a project or a person (REL-R4c). No change of colour, typeface or control style.
+**Non-goals.** No backend change. No picker. No name of a task, a project or a person (REL-R4c). No change of colour, typeface or control style.
 
-**Files.** The client files of REL-R2 and REL-R3, read on the day of the build: `workbench/control_plane/src/components/studio/` (`StudioTable.tsx`, `StudioDetail.tsx`, `StudioForm.tsx`) and `workbench/control_plane/src/lib/studio/`.
+**Known gaps.** A chart or a stat that groups by a relation shows the raw id (the known gap of REL-R2.md). The workflow write form shows typed ids.
 
-**Rung and demo.** One rung, with REL-R4a. The demo: with `STUDIO_CORE_NAMES_ORGS` on for one pilot org, a member with the CRM opens a Studio app with a relation to a company. The table, the record and the form show the company name. A member without the CRM sees "Restricted" in the same places.
+**Files.** `workbench/control_plane/src/lib/studio/coreTargets.ts` (new), `blocks.ts` and `draftProblems.ts`, with `src/components/studio/relationNames.test.ts`.
+
+**Rung and demo.** One rung with REL-R4a and REL-R4b-2.
 
 ## Done when
 
-A table, a Detail and a Form show the CRM name for each core id that the door names. A `null` shows "Restricted". The raw id of a core target shows nowhere. Four captures pass the UI gate (light, dark, compact, and beside the CRM).
+With `STUDIO_CORE_NAMES_ORGS` on, a Table, a Detail, a record title and a Form show the CRM name for each CRM id that the door names. A `null` shows "Restricted". With the flag off, each CRM id shows "Linked record". In these four places no raw id of a CRM target shows in any state.
 
-Verify: `cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/studio src/components/studio`.
+Verify: `cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/studio src/components/studio`. Fence: `src/components/studio/relationNames.test.ts`.

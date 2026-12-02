@@ -229,7 +229,7 @@ def world():
                                       ("pkg_paused", org_a, OWNER),
                                       ("pkg_b", org_b, STRANGER)):
                 async with tenant_session(org) as db:
-                    made = await packages_store.create_package(db, member, MANIFEST)
+                    made = await packages_store.create_package(db, member, MANIFEST, author=packages_store.NO_HISTORY)
                 setattr(w, name, made.id)
             async with tenant_session(org_a) as db:
                 assert await packages_store.pause_package(db, OWNER, w.pkg_paused) is not None
