@@ -272,6 +272,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # "known bug", a word of the authority pack.
     "triage_verdict": ("show the triage verdict: is this report a known bug?",),
     "check_known_bug": ("I captured the report. Is it a known bug? Act on its verdict.",),
+    # WS-AGA AGA-11: the agents at work, and the recent runs of one agent.
+    "agents_list": ("which agents are at work?", "what are my agents doing?"),
+    "agent_recent_runs": ("show the recent runs of the triage agent",),
     # -- projects-waiting (WS-AP AP-10a) --
     "ask_person": ("ask her about this task",),
     "withdraw_ask": ("withdraw my ask on this task",),
