@@ -1360,10 +1360,15 @@ _OPEN_LIST = ", ".join(f"'{s}'" for s in AGENT_RUN_OPEN_STATUSES)
 #: the first line of the body of the newest `thought`, `response` or
 #: `elicitation`. A leading blank line is skipped. Python cuts it to
 #: :data:`AGENT_NOTE_MAX` characters.
+#:
+#: SW-123 (``agent_coordination.md`` §5.13, FM 9): a line that the server
+#: wrote (``content.system``, ``agent_runs._system_activity``) is never the
+#: note, so the pill never shows server text as the agent's own line.
 _AGENT_NOTE_SQL = (
     "(SELECT split_part(btrim(a.content->>'body', E' \t\r\n'), E'\n', 1)"
     "   FROM pm_agent_run_activities a"
     "  WHERE a.run_id = r.id AND a.type IN ('thought', 'response', 'elicitation')"
+    "    AND COALESCE(a.content->>'system', '') <> 'true'"
     "  ORDER BY a.seq DESC LIMIT 1)"
 )
 
