@@ -431,12 +431,17 @@ async def test_the_largest_version_reaches_the_route(world: _World) -> None:
 
 
 def test_no_approval_tool_takes_an_identity_or_confirm_argument() -> None:
-    """R5. The tools take a package id and a version, or nothing."""
+    """R5. The tools take a package id and a version, or nothing. The install
+    of PAR-9b (task 4816) is the fifth tool of the pack, and
+    ``test_studio_install_tool.py`` holds its own arguments."""
     banned = {"approve", "approved", "approval", "confirm", "confirmed", "email", "member",
               "org", "organization_id", "owner", "owner_email", "user", "user_email",
               "can_publish", "right", "force", "tenant", "actor"}
-    assert tuple(fn.__name__ for fn in st.STUDIO_APPROVAL_TOOLS) == TOOLS
+    assert tuple(fn.__name__ for fn in st.STUDIO_APPROVAL_TOOLS) == (
+        *TOOLS, "studio_install_package")
     for fn in st.STUDIO_APPROVAL_TOOLS:
+        if fn is st.studio_install_package:
+            continue
         params = list(inspect.signature(fn).parameters)
         assert not set(params) & banned, (fn.__name__, params)
         expected = [] if fn is st.studio_list_approvals else ["package_id", "version"]

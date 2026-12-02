@@ -87,7 +87,12 @@ from typing import Annotated
 from acb_common import app_manifests, bind_run_context, db_busy, get_logger, tenant_redis
 from acb_common.brand import branded
 from acb_common.db import bind_tenant, clear_tenant
-from acb_common.settings import RUN_AGENT_HEADER, run_agent_name
+from acb_common.settings import (
+    RUN_AGENT_HEADER,
+    RUN_TASK_HEADER,
+    run_agent_name,
+    run_task_id,
+)
 from fastapi import Depends, Header, HTTPException, Request
 
 from acb_auth import (
@@ -1615,7 +1620,10 @@ async def _sandbox_user(request: Request) -> UserContext:
     )
 
 
-def _with_run_agent(user: UserContext, values: list[str] | None) -> UserContext:
+def _with_run_agent(
+    user: UserContext, values: list[str] | None,
+    task_values: list[str] | None = None,
+) -> UserContext:
     """*user* with ``run_agent`` set from ``X-Run-Agent`` (H-444 gap 5, D-PM-9).
 
     Only branch 1a calls this, after the internal bearer checked. Only the
@@ -1625,19 +1633,36 @@ def _with_run_agent(user: UserContext, values: list[str] | None) -> UserContext:
     exactly, with no change of case. Any other input leaves *user* unchanged.
     The header names the agent that acts and grants nothing.
 
-    Branch 1a reads *values* from the request with ``request.headers.getlist``.
-    It is not a ``Header`` parameter of ``get_current_user``: FastAPI analyses
-    each such parameter again in every route's dependency tree, and that made
-    each build of an app slower (task 4842). The branch-0 scan of
-    ``test_tenant_request_binding.py`` allows this one read, by the named
-    constant, only in a branch that the internal bearer opened.
+    Branch 1a reads *values* and *task_values* from the request with
+    ``request.headers.getlist``. Neither is a ``Header`` parameter of
+    ``get_current_user``: FastAPI analyses each such parameter again in every
+    route's dependency tree, and that made each build of an app slower (task
+    4842). The branch-0 scan of ``test_tenant_request_binding.py`` allows
+    these reads, by the named constants, only in a branch that the internal
+    bearer opened.
+
+    H-444 gap 4: *task_values* are each value of ``X-Run-Task``. With a valid
+    agent, the header sets ``run_task`` by the same checks: exactly once, and
+    a valid UUID (``run_task_id``). Without a valid agent it sets nothing. A
+    run with no valid task keeps ``run_task`` unset, and the Projects reads
+    of the run then show nothing.
     """
     agent = run_agent_name(values[0]) if values and len(values) == 1 else ""
     if values and not agent:
         # Only the bearer holder reaches this, so a WARNING is no flood risk.
         _log.warning("auth.run_agent_refused", count=len(values),
                      value=str(values[0])[:80])
-    return dataclasses.replace(user, run_agent=agent) if agent else user
+    if not agent:
+        return user
+    task = (
+        run_task_id(task_values[0]) if task_values and len(task_values) == 1
+        else ""
+    )
+    if not task:
+        _log.warning("auth.run_task_refused", agent=agent,
+                     count=len(task_values or []),
+                     value=str((task_values or [""])[0])[:80])
+    return dataclasses.replace(user, run_agent=agent, run_task=task or None)
 
 
 async def get_current_user(
@@ -1715,20 +1740,24 @@ async def get_current_user(
             email = None
         _bind_session_member(email or x_user_email)
         # H-444 gap 5: the agent of a dispatched run, from `X-Run-Agent`. Only
-        # this branch reads it, because only here did the bearer check. It is
-        # a read of the request, not a parameter (task 4842). ⚠️ A WebSocket
-        # dependency gets `request=None`, so it would see no run header, and
-        # a run would lose its narrowing. So no WebSocket route may depend on
-        # this function. The app-wide gate is the one exemption, because it
-        # refuses every WebSocket. Fence: test_websocket_routes_skip_get_current_user.
+        # this branch reads it, because only here did the bearer check. Gap 4
+        # adds the run's task, from `X-Run-Task`, by the same rule. Each is a
+        # read of the request, not a parameter (task 4842). ⚠️ A WebSocket
+        # dependency gets `request=None`, so it would see no run header. A run
+        # would lose its narrowing here, and branch 1b would not refuse it. So
+        # no WebSocket route may depend on this function. The app-wide gate is
+        # the one exemption, because it refuses every WebSocket. Fence:
+        # test_websocket_routes_skip_get_current_user.
         run_agents = (request.headers.getlist(RUN_AGENT_HEADER)
                       if request is not None else None)
+        run_tasks = (request.headers.getlist(RUN_TASK_HEADER)
+                     if request is not None else None)
         return _with_run_agent(await _with_resolved_access(
             UserContext(
                 email=email or x_user_email,  # still trust Next.js but flag domain mismatch
                 role=_coerce_role(x_user_role),
             )
-        ), run_agents)
+        ), run_agents, run_tasks)
 
     # 1b. Bearer-matched call WITHOUT user headers → internal service call.
     #     Used by cron jobs, CI pipelines, and legacy LangGraph batch mode
@@ -1736,7 +1765,19 @@ async def get_current_user(
     #
     #     Granted everything: whoever holds the internal token can already
     #     assert any X-User-Email, so a narrower set would be theatre.
+    #
+    #     H-444 gap 4: NOT for a call of a dispatched run. Such a call carries
+    #     `X-Run-Agent` (or `X-Run-Task`) and names no member. As the service
+    #     principal it would hold every grant, and the run gate would not see
+    #     it. So it resolves to nobody, and `require_authenticated` answers 401.
+    #     The run headers are reads of the request, not parameters (task 4842).
     if bearer_ok:
+        run_headers = ([*request.headers.getlist(RUN_AGENT_HEADER),
+                        *request.headers.getlist(RUN_TASK_HEADER)]
+                       if request is not None else [])
+        if run_headers:
+            _log.warning("auth.run_without_member_refused", count=len(run_headers))
+            return UserContext(email=None, role=UserRole.EMPLOYEE)
         return UserContext(
             email="system:internal",
             role=UserRole.AGENT,
@@ -1994,7 +2035,10 @@ def _effective_template(request: Request, route: object) -> str | None:
     return None
 
 
-def require_authenticated(public: Collection[str] = ()) -> Depends:
+def require_authenticated(
+    public: Collection[str] = (),
+    run_allowed: Collection[tuple[str, str]] = (),
+) -> Depends:
     """App-wide default-deny: 401 unless the caller proved who they are.
 
     BO-2 residual #1. ``get_current_user`` never rejects — it *labels*, which
@@ -2015,14 +2059,30 @@ def require_authenticated(public: Collection[str] = ()) -> Depends:
     Each one authenticates itself by another means (provider signature, HMAC
     state, shared secret) or is a liveness probe. Gating them would not
     restrict access, it would break ingestion and sign-in.
+
+    H-444 gap 4 (``project_management_app.md`` §6.4). ``run_allowed`` is the
+    ONE gate of a dispatched run (``UserContext.run_agent``, set by branch 1a
+    only). Each pair is ``(METHOD, route template)``. A run reaches only a
+    route on that list. Every other route answers 404, with no detail, and
+    never falls back to the member's reach. The default is empty, so an app
+    that names no list serves a run nothing. The template is the full one of
+    :func:`_route_template`, so a path parameter cannot spell an allowed route.
     """
     public_paths = frozenset(public)
+    run_routes = frozenset((m.upper(), t) for m, t in run_allowed)
 
     async def _check(
         request: Request,
         user: Annotated[UserContext, Depends(get_current_user)],
     ) -> UserContext:
-        if _route_template(request) in public_paths:
+        template = _route_template(request)
+        if user.run_agent:
+            if (request.method.upper(), template) not in run_routes:
+                _log.warning("auth.run_route_refused", agent=user.run_agent,
+                             method=request.method, route=template)
+                raise HTTPException(status_code=404, detail="Not Found")
+            return user
+        if template in public_paths:
             return user
         if not user.email:
             raise HTTPException(status_code=401, detail="Authentication required")

@@ -282,6 +282,11 @@ class TestTheLearnerLowers:
         assert "provider_alert" in NEEDS_KINDS
         assert classes.reach_class({"kind": "provider_alert"},
                                    frozenset({"provider_alert"})) == "none"
+        # The kind of WS-STU I8b-1b is a needs kind at none too (§8.2).
+        assert classes.REACH_CLASS["connection_ask"] == "none"
+        assert "connection_ask" in NEEDS_KINDS
+        assert classes.reach_class({"kind": "connection_ask"},
+                                   frozenset({"connection_ask"})) == "none"
 
     def test_the_kinds_of_l3_never_move_and_a_needs_kind_stops_at_brief(self):
         want = {"notify_me", "reminder_due", "reminder_check", "reminder_unconfirmed"}
