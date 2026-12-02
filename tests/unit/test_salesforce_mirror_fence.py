@@ -58,13 +58,15 @@ CALLER_WHERE: dict[tuple[str, str], str] = {
     ("aggregate.py", "FROM {MODULE_TABLE}{source}{where.sql}{group_clause}"):
         "where is overlay_where, which starts from module_where (NOT_SALESFORCE)",
     ("field_sql.py", "_ELSEWHERE_SQL = ("):
-        "the entities come from mirrored_modules, which leaves Salesforce out",
+        "the entities come from mirrored_modules, which leaves Salesforce out. A Zoho "
+        "module named SF_<Object> can still share the entity key: task 4881 (MIR-1c)",
     ("fields.py", "_FIELDS_SQL = ("):
         "the entity is a value of FIELD_ENTITY_BY_SLUG (lead, contact, company, deal)",
     ("fields.py", "_LAYOUT_FIELDS_SQL = ("):
         "the entity is a value of FIELD_ENTITY_BY_SLUG (lead, contact, company, deal)",
     ("questions.py", "_OPTIONS_SQL = ("):
-        "the entities come from module_entity of the approved Zoho plan items",
+        "the entities come from module_entity of the approved Zoho plan items. No "
+        "source filter: a Zoho module named SF_<Object> collides, task 4881 (MIR-1c)",
     ("questions.py", "_IDENTIFIER_FIELDS_SQL = ("):
         "the entity is FIELD_ENTITY_BY_SLUG of the company slug",
     ("export.py", "_CUSTOM_COLUMNS_SQL = ("):
