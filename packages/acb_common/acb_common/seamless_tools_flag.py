@@ -37,11 +37,25 @@ def seamless_tools_on(organization_id: object) -> bool:
     org = str(organization_id or "").strip().lower()
     if not org:
         return False
+    orgs = _orgs()
+    return ALL in orgs or org in orgs
+
+
+def seamless_tools_any() -> bool:
+    """True when ``SEAMLESS_TOOLS_ORGS`` names any org (STL-2b). Only the warm-up
+    of the pack costs reads it (``tool_packs.warm_pack_costs_when_on``). It
+    grants no org anything: each turn asks :func:`seamless_tools_on` for its
+    own bound tenant. A fault reads as off."""
+    return bool(_orgs())
+
+
+def _orgs() -> frozenset[str]:
+    """The entries of ``SEAMLESS_TOOLS_ORGS``: the one read of the setting.
+    Empty after a fault."""
     try:
         from acb_common import get_settings
 
-        orgs = _entries(getattr(get_settings(), "seamless_tools_orgs", ""))
+        return _entries(getattr(get_settings(), "seamless_tools_orgs", ""))
     except Exception:  # never widen the tools after a fault
         _log.warning("seamless_tools.flag_read_failed")
-        return False
-    return ALL in orgs or org in orgs
+        return frozenset()

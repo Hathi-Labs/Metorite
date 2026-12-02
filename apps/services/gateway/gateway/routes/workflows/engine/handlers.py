@@ -98,6 +98,14 @@ class NodeServices:
     #: refuses an org off ``MODULE_RUN_ORGS``. ``None`` (a run with no org, or
     #: a stub) is always refused (STU-Q15a).
     organization_id: str | None = None
+    #: ``is_stopped()`` → True when the workflow of the run is disabled
+    #: (STU-J3c-1). The runner calls it before each node that it does not
+    #: replay, and before the gate check. The wiring
+    #: (``service._workflow_stop_reader``) reads ``workflows.status`` in the
+    #: org of the run and writes nothing. ``None`` (an org off
+    #: ``WORKFLOW_STOP_ORGS``, a run with no org, or a stub) checks nothing,
+    #: so a disable leaves the run alone, as before J3c.
+    is_stopped: Callable[[], Awaitable[bool]] | None = None
 
 
 # ── Condition evaluation (no eval(), a closed operator set) ─────────────────

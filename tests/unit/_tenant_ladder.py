@@ -59,6 +59,7 @@ the image the ``migrations`` job already names for exactly this file.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import os
 import re
 
@@ -231,6 +232,41 @@ async def tenant_engine_scope(url: str):
     """
     from acb_common import db as shared
 
+    # ⚠️ **Two scopes of the SAME url at once share one scope** *(CIV-4e-2,
+    # task 4499)*. ``asyncio.gather`` of two requests, each in its own scope,
+    # interleaves: the first scope to end disposed the engine and took
+    # DATABASE_URL away while the other request still ran. That request then
+    # built a new engine from the default DSN and met "Connect call failed
+    # ('127.0.0.1', 5432)" (pr-check run 46780912865, shard 1,
+    # test_agent_limit_alerts_r8.py). Now a scope of the url of the newest
+    # open scope joins it.
+    #
+    # Each scope keeps its own record (a frame), and its exit ends exactly that
+    # record. Only the newest frame may change the engine and DATABASE_URL. A
+    # frame that ends below an open one waits, and the newer frame keeps its
+    # own url and engine; the waiting frame closes when the frames above it do.
+    # So no exit order can point an open scope at another database.
+    # Fence: test_tenant_engine_scope_joins.py.
+    #
+    # A join is for a CONCURRENT scope only: the newest frame is open in
+    # another task, which this task did not open it in and does not run under.
+    # A scope nested in the same task, or in a task that the frame's scope
+    # started, pushes its own frame and disposes the engine it finds, as before
+    # (test_deployment_resolve_cache.py::test_the_scope_disposes_the_engine_it_
+    # finds_ALREADY_built). _LINEAGE holds the frames of this task's own line.
+    top = _FRAMES[-1] if _FRAMES else None
+    mine = _LINEAGE.get()
+    if (top is not None and top["url"] == url and top["shares"] > 0
+            and os.environ.get("DATABASE_URL") == url and id(top) not in mine):
+        top["shares"] += 1
+        token = _LINEAGE.set((*mine, id(top)))
+        try:
+            yield
+        finally:
+            _reset_lineage(token)
+            await _leave(shared, top)
+        return
+
     prior = os.environ.get("DATABASE_URL")
     stranded = shared._ENGINE
     shared._ENGINE = None
@@ -238,15 +274,133 @@ async def tenant_engine_scope(url: str):
     if stranded is not None:
         await stranded.dispose()
     os.environ["DATABASE_URL"] = url
+    frame = {"url": url, "prior": prior, "shares": 1}
+    _FRAMES.append(frame)
+    token = _LINEAGE.set((*mine, id(frame)))
     try:
         yield
     finally:
+        _reset_lineage(token)
+        await _leave(shared, frame)
+
+
+#: The open scopes, oldest first. Each frame holds its url, the DATABASE_URL
+#: before it, and how many scopes share it.
+_FRAMES: list[dict] = []
+
+#: The ids of the frames that this task, or a task that started it, opened or
+#: joined. A task copies it from the task that creates it.
+_LINEAGE: contextvars.ContextVar[tuple[int, ...]] = contextvars.ContextVar(
+    "tenant_engine_scope_lineage", default=())
+
+
+def _reset_lineage(token) -> None:
+    """Give back this task's line. An exit in another context cannot, and the
+    frame still closes."""
+    with contextlib.suppress(ValueError):
+        _LINEAGE.reset(token)
+
+
+async def _leave(shared, frame: dict) -> None:
+    """End one share of *frame*. When the newest frames have no share left,
+    close them: dispose the engine and give back the DATABASE_URL before each."""
+    frame["shares"] -= 1
+    while _FRAMES and _FRAMES[-1]["shares"] <= 0:
+        done = _FRAMES.pop()
         engine = shared._ENGINE
         shared._ENGINE = None
         shared._SESSION_FACTORY = None
         if engine is not None:
             await engine.dispose()
-        if prior is None:
+        if done["prior"] is None:
             os.environ.pop("DATABASE_URL", None)
         else:
-            os.environ["DATABASE_URL"] = prior
+            os.environ["DATABASE_URL"] = done["prior"]
+
+
+#: The wait for the table lock of ALTER TABLE in :func:`triggers_off`. A seed
+#: whose table another open transaction has written then fails with a lock
+#: timeout, and it does not hang the run.
+_TRIGGERS_OFF_LOCK_TIMEOUT = "15s"
+
+
+@contextlib.contextmanager
+def triggers_off(conn, *tables: str):
+    """Turn the user triggers off for the writes inside the block (task 4421).
+
+    A seed uses it to plant a row that a guard trigger refuses. *conn* is a
+    SQLAlchemy connection in an open transaction. *tables* names each table
+    whose triggers the writes in the block must skip.
+
+    Two paths, chosen by the exact right of the role:
+
+    * When the role may set ``session_replication_role`` (a superuser, as in
+      CI), the block runs in ``replica`` mode. At the end the helper sets the
+      earlier value again. Replica mode skips each trigger on each table, the
+      foreign key checks too.
+    * Else (a ``cloudsqlsuperuser`` on Cloud SQL), the helper disables by name
+      each user trigger of *tables* that fires in ``origin`` mode. At the end it
+      enables exactly those again. The role must own the tables. This path
+      keeps the foreign key checks, and it skips no trigger of a table that
+      *tables* does not name.
+
+    Both paths stay inside the transaction of the caller. A rollback undoes
+    each change. When the block raises, the helper tries the restore, and a
+    failure of the restore never hides the first error.
+    """
+    from sqlalchemy import text
+
+    if not tables:
+        raise ValueError("triggers_off needs at least one table")
+    # Resolve each name in both paths, so a wrong name fails in CI too.
+    rels = [
+        conn.execute(text("SELECT CAST(CAST(:t AS regclass) AS oid)::bigint"), {"t": t}).scalar_one()
+        for t in tables
+    ]
+    may_set = conn.execute(text(
+        "SELECT has_parameter_privilege(current_user, 'session_replication_role', 'SET')"
+    )).scalar_one()
+
+    if may_set:
+        prior = conn.execute(text("SELECT current_setting('session_replication_role')")).scalar_one()
+        conn.execute(text("SELECT set_config('session_replication_role', 'replica', true)"))
+
+        def restore() -> None:
+            conn.execute(text("SELECT set_config('session_replication_role', :v, true)"),
+                         {"v": prior})
+    else:
+        # Only the triggers that fire in origin mode and not in replica mode.
+        # A trigger that is off already ('D'), or ENABLE ALWAYS or ENABLE
+        # REPLICA, stays as it is.
+        names = [
+            tuple(row) for rel in dict.fromkeys(rels) for row in conn.execute(text(
+                "SELECT CAST(tgrelid AS regclass)::text, quote_ident(tgname) FROM pg_trigger "
+                "WHERE tgrelid = CAST(:r AS oid) AND NOT tgisinternal AND tgenabled = 'O' "
+                "ORDER BY tgname"), {"r": rel}).all()
+        ]
+
+        def alter(verb: str) -> None:
+            if not names:
+                return
+            wait = conn.execute(text("SELECT current_setting('lock_timeout')")).scalar_one()
+            conn.execute(text("SELECT set_config('lock_timeout', :v, true)"),
+                         {"v": _TRIGGERS_OFF_LOCK_TIMEOUT})
+            for rel, name in names:
+                conn.execute(text(f"ALTER TABLE {rel} {verb} TRIGGER {name}"))
+            conn.execute(text("SELECT set_config('lock_timeout', :v, true)"), {"v": wait})
+
+        alter("DISABLE")
+
+        def restore() -> None:
+            alter("ENABLE")
+
+    try:
+        yield
+    except BaseException:
+        # A failed statement aborts the transaction, and the rollback of the
+        # caller undoes the change. So an error here must not replace the
+        # real one.
+        with contextlib.suppress(Exception):
+            restore()
+        raise
+    restore()

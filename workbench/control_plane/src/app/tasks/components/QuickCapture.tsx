@@ -339,7 +339,7 @@ function QuickCapturePanel() {
                 className={[
                   "tech-transition inline-flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium",
                   value.trim() && !verifying
-                    ? "bg-primary text-primary-foreground hover:opacity-90"
+                    ? "bg-primary text-primary-foreground hover:bg-primary-hover"
                     : "cursor-not-allowed bg-secondary text-muted-foreground",
                 ].join(" ")}
               >
@@ -425,7 +425,7 @@ function QuickCapturePanel() {
                 className={[
                   "tech-transition inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium",
                   lineCount
-                    ? "bg-primary text-primary-foreground hover:opacity-90"
+                    ? "bg-primary text-primary-foreground hover:bg-primary-hover"
                     : "cursor-not-allowed bg-secondary text-muted-foreground",
                 ].join(" ")}
               >
@@ -543,7 +543,7 @@ function QuickCapturePanel() {
                 className={[
                   "tech-transition inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium",
                   reviewCount
-                    ? "bg-primary text-primary-foreground hover:opacity-90"
+                    ? "bg-primary text-primary-foreground hover:bg-primary-hover"
                     : "cursor-not-allowed bg-secondary text-muted-foreground",
                 ].join(" ")}
               >

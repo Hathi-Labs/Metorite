@@ -16,6 +16,14 @@ the watcher starts no session. It writes one ``answered`` event to
 (``lanes/lane-orch.md``). The label is text that a client sent, so only a
 plain lane name on the list routes. Every other run gets a fresh session.
 
+**An unread answer of a gone session goes to a NOTE (task 4411).** A run
+whose strand reads ``answer_unread`` and whose last activity is over
+:data:`UNREAD_AFTER_S` old has no live session, because a live session posts
+activity. The watcher appends ONE ``NOTE`` line for it to
+``~/lanes/merge-queue.log``, for metorite-78. It keeps the answer ids that it
+wrote in ``notified-answers.txt`` in the state directory, so each answer gives
+one NOTE. It posts on no run, so the dispatcher still reads and acts.
+
 **What it never does.**
 - It never reads an answer and never acts on one. The session that it starts
   reads the run itself.
@@ -673,6 +681,133 @@ def token_from_helper(helper: str | None = None, box_env: str | None = None) -> 
     return "" if not tok or tok == REFUSED_BEARER or any(c.isspace() for c in tok) else tok
 
 
+# ── Task 4411: an unread answer of a gone session ───────────────────────────
+
+#: A run in ``answer_unread`` is gone when it was quiet this long.
+UNREAD_AFTER_S = 2 * 3600
+#: The most characters of an answer that a NOTE carries.
+NOTE_TEXT_MAX = 200
+#: The state file of the answer ids that a NOTE was written for.
+NOTIFIED_FILE = "notified-answers.txt"
+
+
+def _clean(text: str) -> str:
+    """Answer text is untrusted. No tab or line break leaves, and 200 characters at most."""
+    return " ".join(text.split())[:NOTE_TEXT_MAX]
+
+
+def unread_runs(runs: Iterable[dict[str, Any]], now: float) -> list[dict[str, Any]]:
+    """Runs in ``answer_unread`` with no activity for :data:`UNREAD_AFTER_S`."""
+    out = []
+    for run in runs:
+        rid = _safe_id(run.get("id", ""))
+        strand = run.get("stranded")
+        if rid is None or not isinstance(strand, dict) or strand.get("reason") != "answer_unread":
+            continue
+        if run.get("status") == "stopping" or run.get("state") == "stopping":
+            continue
+        if _age_s(run, now) < UNREAD_AFTER_S:
+            continue
+        out.append({**run, "id": rid})
+    return out
+
+
+def newest_answer(read: Callable[[int | None], Any]) -> dict[str, str] | None:
+    """The newest person prompt of a run over all pages: id, date, text."""
+    found: dict[str, str] | None = None
+    cursor: int | None = None
+    for _ in range(VET_MAX_PAGES):
+        msg = read(cursor)
+        body = _payload(msg)
+        acts = body.get("activities")
+        if not isinstance(acts, list):
+            return found
+        for act in acts:
+            if not (isinstance(act, dict) and act.get("type") == "prompt" and act.get("author") == "person"):
+                continue
+            labels = [t for t in (_plain(x) for x in act.get("labels") or []) if t]
+            text = ", ".join(labels) or _plain(act.get("body")) or ""
+            found = {
+                "id": str(act.get("id") or ""),
+                "date": str(act.get("created_at") or "")[:10],
+                "text": text,
+            }
+        nxt = body.get("cursor")
+        if not acts or not isinstance(nxt, int) or nxt == cursor:
+            return found
+        cursor = nxt
+    raise RuntimeError("the run has too many pages to read")
+
+
+def notified_ids(state_dir: pathlib.Path) -> set[str]:
+    try:
+        return set((state_dir / NOTIFIED_FILE).read_text(encoding="utf-8").split())
+    except OSError:
+        return set()
+
+
+def note_line(run: dict[str, Any], answer: dict[str, str]) -> str:
+    task = _safe_id(run.get("task_id", "")) or "-"
+    text = _clean(answer["text"])
+    aid = _clean(answer["id"])
+    return (f"NOTE\tanswer-watcher\tFOR metorite-78: task {task} has an unread answer {aid} "
+            f"from {_clean(answer['date'])}: {text}\n")
+
+
+def notify_unread(
+    runs: list[dict[str, Any]],
+    *,
+    state_dir: pathlib.Path,
+    now: float,
+    read_answer: Callable[[dict[str, Any]], dict[str, str] | None],
+    log_path: pathlib.Path,
+) -> int:
+    """Write one NOTE for each new unread answer. Posts on no run. Returns the count."""
+    done = notified_ids(state_dir)
+    wrote = 0
+    for run in unread_runs(runs, now):
+        try:
+            answer = read_answer(run)
+        except Exception as exc:
+            log(f"read failed for {run['id']} ({type(exc).__name__}). Skipped.")
+            continue
+        if not answer or not answer["id"] or answer["id"] in done:
+            continue
+        data = note_line(run, answer).encode("utf-8")
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            try:
+                ok = os.write(fd, data) == len(data)
+            finally:
+                os.close(fd)
+            if not ok:
+                continue
+            state_dir.mkdir(parents=True, exist_ok=True)
+            with open(state_dir / NOTIFIED_FILE, "a", encoding="utf-8") as fh:
+                fh.write(answer["id"] + "\n")
+        except OSError as exc:
+            log(f"note failed for {run['id']} ({type(exc).__name__})")
+            continue
+        done.add(answer["id"])
+        wrote += 1
+        log(f"wrote a NOTE for the unread answer of run {run['id']}")
+    return wrote
+
+
+def make_read_answer(token: str, sid: str | None) -> Callable[[dict[str, Any]], dict[str, str] | None]:
+    def read_answer(run: dict[str, Any]) -> dict[str, str] | None:
+        def read(after: int | None) -> Any:
+            args: dict[str, Any] = {"run_id": run["id"]}
+            if after is not None:
+                args["after"] = after
+            return _rpc(token, sid, 4, "get_agent_run", args)
+
+        return newest_answer(read)
+
+    return read_answer
+
+
 def main() -> int:
     token = os.environ.get("METORITE_WATCHER_TOKEN", "").strip()
     source = "watcher.env"
@@ -697,6 +832,13 @@ def main() -> int:
         runs, state_dir=STATE_DIR, start=start_session, now=now, vet=vet,
         route=make_route(keeper_lanes()), emit=make_emit(LANES_DIR / "orch-events.log", now),
     )
+    try:
+        notify_unread(
+            runs, state_dir=STATE_DIR, now=now, read_answer=make_read_answer(token, sid),
+            log_path=LANES_DIR / "merge-queue.log",
+        )
+    except Exception as exc:
+        log(f"the unread-answer pass failed ({type(exc).__name__}).")
     sweep_worktrees(
         REPO.parent.glob("wt-answer-*"), now=now, live_count=live_sessions(),
         is_clean=_is_clean, remove=_remove,

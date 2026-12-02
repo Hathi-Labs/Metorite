@@ -184,10 +184,6 @@ def test_r8_the_check_reads_the_table(world, monkeypatch) -> None:
         _check_run(world, ana, world.p.org_a)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "FINDING (BR-4e): a shown card with no in-app href makes no claim row, but the "
-    "template lead still counts it ('N things need you', plan.brief_parts over all "
-    "cards). So the lead states a count that has one item with no claim row behind it."))
 def test_r8_a_card_with_no_in_app_href_does_not_inflate_the_lead(world, monkeypatch) -> None:
     monkeypatch.setattr(flags, "get_settings", lambda: SimpleNamespace(
         brief_enabled=True, brief_orgs=world.p.org_a, brief_in_app=True))

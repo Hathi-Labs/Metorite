@@ -140,7 +140,9 @@ describe("the brand layer holds the brand colours", () => {
   it("sets only the accent tokens", () => {
     const cpTokens = new Set([...CP.layer.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
     expect([...cpTokens].sort()).toEqual(
-      ["--primary", "--primary-foreground", "--ring", "--sidebar-primary", "--sidebar-primary-foreground"].sort(),
+      [
+        "--primary", "--primary-fill", "--primary-foreground", "--primary-text", "--ring", "--sidebar-primary", "--sidebar-primary-foreground",
+      ].sort(),
     );
     const ocTokens = new Set([...OC.layer.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
     expect([...ocTokens].sort()).toEqual(["--accent", "--accent-2", "--accent-line", "--accent-soft"].sort());
@@ -199,6 +201,8 @@ describe("4. each brand accent passes AA", () => {
         expect(ratio(accent, look[bg]), `${accent} on ${bg}`).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
       }
       expect(ratio(brand["--primary-foreground"], accent)).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+      // UI-INK: the brand's own pair already reads, so its fill is the accent.
+      expect(brand["--primary-fill"]).toBe("var(--primary)");
       expect(brand["--sidebar-primary"]).toBe(accent);
       expect(brand["--ring"]).toBe(accent);
       expect(brand["--sidebar-primary-foreground"]).toBe(brand["--primary-foreground"]);

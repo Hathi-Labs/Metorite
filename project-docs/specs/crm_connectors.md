@@ -8,11 +8,25 @@ folded.
 ingest the Salesforce data and read over all the Salesforce data to begin
 with."
 
-**Status:** ACTIVE for rung 1 (MIR-1a, MIR-1b, MIR-2, MIR-12, MIR-4), the
+**Status:** ACTIVE for rung 1 (MIR-1a, MIR-1b, MIR-2, MIR-12a, MIR-4), the
 read-only Salesforce mirror. MIR-1a is BUILT (task 4705): the adapter and the
-guard cap, with no caller yet. MIR-1c and MIR-3 come after rung 1. The other
-connectors and the mapping (MIR-3) are PLANNED. Each slice needs its own audit
-(`work_plan.md` §1).
+guard cap. MIR-1b is BUILT (task 4706): the runner, the stores, the three routes
+and the flag `SALESFORCE_MIRROR_ORGS`, dark.
+
+MIR-12a is BUILT (task 4708, MS1 to MS6). The copy names its sealed source
+host, and a run against another host stops with `source_changed`. The deny
+rules and the secret-name field rule of §4.2 hold, and the fence scans every
+reader file. MIR-4 holds the reader checks of MIR-12.
+
+MIR-2a is BUILT (task 4710): the admin section of the mirror in the
+Salesforce connection sheet, dark behind the same flag. The include list and
+the neutral `Shape` are MIR-2b (task 4880).
+
+MIR-1c (rung 2) is BUILT (task 4707), dark: the schedule
+(`crm_sync/salesforce_scheduler.py`), the delete feed and the id walk (§7.5).
+The delete feed and the id walk check the source host of MIR-12a before each
+write. MIR-3 comes after rung 1. The other connectors and the mapping (MIR-3)
+are PLANNED. Each slice needs its own audit (`work_plan.md` §1).
 
 **Verified against** `origin/main` at `713db39ac`. Check each anchor at
 dispatch.
@@ -143,6 +157,14 @@ when all of these are true:
   sign-in, session, audit, log and secret objects, such as `AuthSession`,
   `OauthToken`, `LoginHistory`, `SetupAuditTrail`, `ApexLog` and
   `NamedCredential`.
+- The entry of `GET /sobjects` does not have `customSetting: true` (code
+  `custom_setting`), and the name does not end in `__mdt`.
+- The name is not a code object: `ApexClass`, `ApexTrigger`, `ApexPage`,
+  `ApexComponent`, `AuraDefinition`, `LightningComponentResource`.
+
+The codes of the two MIR-12a rules are `custom_setting`, `custom_metadata`
+(`__mdt`) and `code_object`. A `customSetting` that is not exactly the
+boolean `false` skips the object. A missing key or `0` skips it too.
 
 An object that Salesforce refuses (a required filter, a missing permission, a
 malformed query) is **skipped** with a short reason code. The run goes on. The
@@ -153,7 +175,34 @@ mirror selects each field except:
 
 - a `base64` field, so no file body enters the mirror,
 - a compound field (`address`, `location`), because its parts are selected,
-- a field of type `encryptedstring`.
+- a field of type `encryptedstring`,
+- a field whose name says that it holds a secret. The status counts each such
+  field for its object and shows its name, so an admin sees what is missing.
+  A field name is no secret and no value. The rule reads the parts of the
+  name, and a plural part loses its `s` (`Api_Keys__c` gives `api` and
+  `key`). The lists of `objects.py` hold the words:
+  - A part that holds `password`, `passwd`, `passcode`, `passphrase`,
+    `passkey`, `credential`, `bearer`, `sessionid` or `authcode`.
+  - A part that is `pwd`, `pw`, `otp`, `jwt`, `salt` or `passkey`.
+  - `key` after `api`, `private`, `auth`, `access`, `client`, `consumer`,
+    `signing`, `encryption`, `session`, `shared`, `ssh` or `hmac`, in two
+    parts or in one. Also `session id` and `auth code`.
+  - A part that holds `secret`, but not `secretary`.
+  - The part `token` alone (`Token__c`), or beside an auth word: `access`,
+    `refresh`, `bearer`, `auth`, `api`, `id`, `session`, `oauth`, `personal`,
+    `security`, `csrf`, `jwt`, `verification`, `reset`, `login`, `secret`,
+    `private`, `client`, `github`, `slack`, `webhook`, `service`, `app`,
+    `device` or `sso`. Also a part that starts with such a word and then
+    `token` (`accesstoken`). Each other token field stays, because in an
+    Indian real estate CRM a "token" is the booking deposit
+    (`Booking_Token__c`, `Token_Date__c`, `Token_Paid__c`).
+  - The part `pin` or `pass`. `pin` stays beside a postal word (`code`,
+    `postal`, `zip`, `area`, `city`, `shipping`, `billing`, `mailing`,
+    `other`), because an Indian postal code is a PIN. `pass` stays beside
+    `rate`, `mark`, `count`, `percent`, `percentage`, `fail`, `score` or
+    `number`.
+  - `refresh` only together with `token`.
+  - A name that is not text. The rule fails closed.
 
 A describe answer that is cut skips the object with the code
 `describe_too_large`.
@@ -236,16 +285,39 @@ It removes a row that two full walks missed, with the guards of
   each store holds what it must. A new column then follows R6.
 - Record values keep their Salesforce names. The `name` column takes the name
   field of the describe answer. `owner_email` takes the email of the `OwnerId`
-  user when the `User` read has it.
+  user when the `User` read has it. The user must be an active member of the
+  org, as in the Zoho mirror.
+- A Zoho setup of the org can hold the name `SF_<ObjectName>` already, as a
+  module of the Zoho profile or of a Zoho row. Then the object is skipped with
+  the code `name_taken`. Else a CRM tool that reads that Zoho module shows the
+  Salesforce rows too.
+- MIR-1b keeps the state in four kinds of key: `salesforce:lock`,
+  `salesforce:run` (the last run), `salesforce:budget` and
+  `salesforce:obj:<ObjectName>` (the keyset cursor of one object).
+- MIR-12a writes `source_host` into `salesforce:run` and into each object
+  cursor. The state route shows the code `source_changed` and a fixed next
+  step, and never the host. A change of the host during a run stops the run
+  before its next write.
 
 ### 4.7 Who reads the copy
 
 - **A read of the mirror asks for the grant of the connection.** That is
-  `integrations:use:api-salesforce`, plus `integrations:manage` while the grant
-  of the row is `admin`. The copy never gives a member more than the connection
-  gives (D12).
+  `integrations:use:api-salesforce` and `integrations:manage`, because
+  `_GRANTS` holds only `admin` (D-API-3). The copy holds every object that the
+  integration user of the connection can read. This is more than the five ops
+  of the chat template. Metorite repeats no Salesforce sharing rule or field
+  rule for each person (MIR-Q6).
 - **No CRM screen and no CRM tool shows a Salesforce row** until MIR-3 and MIR-4
   open a read with that grant. A fence proves it.
+- Each CRM read of `crm_module_records` by module or by org leaves out
+  `ext_source = 'salesforce'`. Each CRM read of `crm_field_defs` by entity
+  leaves out `source = 'salesforce'`. So a Zoho module that takes the name
+  `SF_<ObjectName>` after the copy shows no Salesforce row or field. The
+  reads are in `routes/crm/modules.py`, `field_sql.py`, `catalogue.py`,
+  `fields.py`, `field_studio.py`, `export.py` and `crm_sync/fill.py`. MIR-12a
+  adds the filter to three more reads of fields: `field_sql._ELSEWHERE_SQL`,
+  `questions._OPTIONS_SQL` and `views._retired_keys`. A read that names
+  `ext_source = 'zoho'` or a core entity needs no filter.
 - MIR-4 calls `routes/api_connections.granted(has, "salesforce", row)` and does
   not derive the grant again.
 - Each text of a record is untrusted data. A reader frames it, and it never
@@ -263,7 +335,7 @@ flag is empty by default.
 |---|---|
 | `POST /integrations/api/salesforce/mirror/sync` | Starts a run in the background. 409 when a run is active, or when no Salesforce connection exists |
 | `GET /integrations/api/salesforce/mirror` | The state: the run, each object with its count and its cursor state, each skipped object with its code, and the budget |
-| `DELETE /integrations/api/salesforce/mirror` | Deletes every mirrored Salesforce row, field definition and cursor of the org. 409 while a run is active |
+| `DELETE /integrations/api/salesforce/mirror` | Deletes every mirrored Salesforce row, field definition and cursor of the org. 409 while a run is active. It keeps `salesforce:budget`, so a delete gives no API call back |
 
 At most 2 Salesforce runs at once in one gateway process. A third start
 answers 429.
@@ -276,7 +348,7 @@ filter.** MIR-1b changes each one:
 
 | Path | Today | After MIR-1b |
 |---|---|---|
-| The CRM start over, `reset_crm_from_admin` (`routes/crm/core.py`) | Deletes every row of the module, field and cursor tables | It deletes the Salesforce copy too. It answers 409 while a Salesforce run is active |
+| The CRM start over, `reset_crm_from_admin` (`routes/crm/core.py`) | Deletes every row of the module, field and cursor tables | It deletes the Salesforce copy too. It answers 409 while a Salesforce run is active. Its answer and its audit line name the Salesforce rows that went under the key `salesforce_records`, apart from `module_records`. The dialog shows the Salesforce count on its own line, apart from the total (owner, 2026-12-02, task 4748). It keeps `salesforce:budget`, so a start over gives no API call back |
 | The `crm_has_records` check (`routes/crm/settings.py`) | Any module record counts | A Salesforce row does not count |
 | The setup change to no mode, `_reset_setup` (`routes/crm/settings.py`, `_RESET_DELETES`) | Deletes module records and cursors by org, with no typed confirm | It keeps each Salesforce row and each `salesforce:` cursor key |
 | The cutover module list (`routes/crm/cutover.py` `_RECORD_MODULES_SQL`) | Reads the modules of every source | Reads Zoho modules only |
@@ -284,7 +356,15 @@ filter.** MIR-1b changes each one:
 | The cutover module count (`routes/crm/cutover.py` `_MODULE_SQL`) | Counts each row that is not Zoho as native | It counts Zoho and native only, with no Salesforce row |
 | The cutover field count (`routes/crm/cutover.py` `_FIELDS_SQL`) | Counts each field definition that is not Zoho as native | It counts Zoho and native only, with no Salesforce row |
 
-## 5. Shape fitting (MIR-2 builds step 1, steps 2 to 5 are PLANNED in MIR-3)
+The review of MIR-1b found three more paths, and MIR-1b changes them too:
+
+| Path | Today | After MIR-1b |
+|---|---|---|
+| The CRM counts, `core.count_records` (the setup hub, the start-over dialog, the switch) | Counts every row of `crm_module_records` as "Other Zoho records" | It counts no Salesforce row |
+| The field step of the switch, `cutover.own_cutover_fields` | Makes each field that is not `metorite` a Metorite field | It keeps the source of each Salesforce field |
+| The module reads of §4.7 | Read a module by its name only | They leave out each Salesforce row and field |
+
+## 5. Shape fitting (MIR-2b builds step 1, steps 2 to 5 are PLANNED in MIR-3)
 
 1. **Shape.** Discovery produces one neutral `Shape`. It holds the objects, the
    fields, the relations, the pipelines, the users, the edition and the limits.
@@ -313,14 +393,16 @@ email, and no member is ever made from a source user.
 |---|---|---|---|---|---|---|
 | **MIR-1a** | 4705 | HIGH | 1 | AGENT-SAFE | The Salesforce adapter (§4.1 to §4.5) and the egress cap. No route, no store write, no caller | SA1 to SA10 |
 | **MIR-1b** | 4706 | HIGH | 1 | AGENT-SAFE. The flip of `SALESFORCE_MIRROR_ORGS` is OWNER-GATE | The runner, the stores, the three routes and the flag (§4.6 to §4.8). Dark | SB1 to SB9 |
-| **MIR-1c** | 4707 | HIGH | 2 | Audit | The scheduled incremental run and the id walk for deletes | A change and a delete in the double reach the mirror at the next tick |
-| **MIR-4** | 4709 | HIGH | 1 | Audit | The chat reads the mirror: find an object, read and count its records, with the grant of §4.7. After MIR-12 | The demo question of §0 on dev_up, over the double |
-| **MIR-12** | 4708 | HIGH | 1 | Audit | The safety pass on mirrored data before a chat reads it: isolation, grants, framing, size caps, deny list | The pass report, and each gap fixed |
-| **MIR-2** | 4710 | STANDARD | 1 | Audit | The neutral Shape, and an admin screen: status, objects to include, Sync, Delete | The screen on dev_up |
+| **MIR-1c** | 4707 | HIGH | 2 | AGENT-SAFE. The flip of `SALESFORCE_MIRROR_ORGS` is OWNER-GATE | The scheduled incremental run, the delete feed and the id walk for deletes. Dark | SC1 to SC9 |
+| **MIR-12a** | 4708 | HIGH | 1 | AGENT-SAFE | The store-side safety pass, with no reader: the copy names its source, a wider deny list, a fence over every reader | MS1 to MS6 |
+| **MIR-4** | 4709 | HIGH | 1 | AGENT-SAFE. Each flag flip is OWNER-GATE | The chat reads the mirror: find an object, read its records, count them. It holds the reader checks of MIR-12. After MIR-12a | MR1 to MR19 |
+| **MIR-2a** | 4710 | STANDARD | 1 | AGENT-SAFE | The admin screen of the mirror: status, Sync and Delete, in the connection sheet of Salesforce. UI only, no backend change | §7.6 |
+| **MIR-2b** | 4880 | HIGH | 1 | Audit | The "objects to include" setting and the neutral `Shape`: the include list in the `salesforce:include` cursor key, a PUT route, and `Shape` in `crm_sources/base.py`. MIR-1c is merged, and both edit `salesforce_mirror.py` | The screen offers the list, and a run reads only the included objects |
 | **MIR-3** | 4711 | HIGH | 2 | Audit | The Salesforce mapping plan on the CRX-2 engine | A dry run and an approved plan, with Undo |
 
-**Rung 1 order.** MIR-1a, MIR-1b, MIR-2, MIR-12, MIR-4. Then MIR-1c and
-MIR-3.
+**Rung 1 order.** MIR-1a, then MIR-1b. Then MIR-12a and MIR-2 in parallel.
+Then MIR-4, which needs MIR-12a on main and does not need MIR-2. Then MIR-1c
+and MIR-3. The Opus review of the MIR-4 PR is the pass report of MIR-12.
 
 ### 7.1 Done when, MIR-1a
 
@@ -363,6 +445,120 @@ timeout 1800 uv run pytest -p no:xdist -rs tests/unit/test_crm_source_salesforce
 
 The R8 files must show no skip.
 
+### 7.3 Done when, MIR-12a
+
+| # | Done when | Fence |
+|---|---|---|
+| MS1 | Each run writes the sealed `api_domain` of the row into `salesforce:run` and into each `salesforce:obj:<Object>` cursor, as `source_host` | `tests/unit/test_salesforce_mirror_r8.py` |
+| MS2 | A run whose row host differs from the stored `source_host` stops with the code `source_changed`. It writes no record, field or object cursor. The `salesforce:run` row keeps the old host and the code. A copy with no `source_host` counts as changed. Only the delete route or the CRM start over clears it | The same file |
+| MS3 | A describe double with a custom setting, an `__mdt` object and `ApexClass` skips each one with its code | `tests/unit/test_crm_source_salesforce.py` |
+| MS4 | A field with a secret name is never selected, and the status counts it | The same file |
+| MS5 | The fence scans every `.py` file under `apps/` and `packages/` that names `crm_module_records` or `crm_field_defs`. `salesforce_mirror.py` and the MIR-4 reader are the only named exceptions. A planted file fails the scan | `tests/unit/test_salesforce_mirror_fence.py` |
+| MS6 | SB1 to SB9 and the Zoho CRM tests stay green | The Verify MIR-1 block |
+
+### 7.4 Done when, MIR-4
+
+**Scope.**
+
+- Three native tools in
+  `apps/services/orchestrator/orchestrator/mirror_tools.py` (new):
+  - `mirror_find_objects(source, words)`
+  - `mirror_read_records(source, object, filters, fields, limit, after)`
+  - `mirror_count_records(source, object, filters, group_by)`
+- `source` takes only `salesforce`.
+- The gateway read is
+  `apps/services/gateway/gateway/crm_sync/salesforce_mirror_read.py` (new).
+- The attach runs in `_tool_injection._inject_api_connections`, after
+  `api_tools.attach`, as its own function. So a template change that blocks
+  `api_read` does not block the mirror tools.
+- A dev seed: `scripts/dev_seed_salesforce_mirror.py` (new).
+
+**Non-goals.** No live Salesforce call, no SOQL, and no sum or average
+(MIR-4b). No write, no session mark (D-API-9), no new flag and no CRM screen.
+No WhatsApp until the owner answers MIR-Q7.
+
+**The copy can hold a secret.** A name rule cannot be complete. So the caps
+and the framing of MR8, MR9 and MR14 must not assume that the copy holds no
+secret.
+
+| # | Done when | Fence |
+|---|---|---|
+| MR1 | The attach needs `SALESFORCE_MIRROR_ORGS`, `API_CONNECTIONS_ORGS`, `API_CHAT_ORGS` and `CONNECTED_SYSTEMS_ORGS`. With any one off, no tool attaches, and the context is byte for byte the context of before. Each call reads the four flags again | `tests/unit/test_mirror_chat_tools.py` (new) |
+| MR2 | Rows 2 to 4 of API-4 hold: nothing attaches with no member, a grant check of None, `no_person_scope`, a batch thread, no egress, the email pack, or an agent in `UNTRUSTED_INPUT_AGENTS` | The same file |
+| MR3 | The grant is `routes/api_connections.granted(has, "salesforce", row)` over the folded check of the run. A member with no `integrations:manage` gets no tool and no brief line. A shared chat with one such member gets no tool either | The same file, and `test_org_access_credentials.py` |
+| MR4 | Each call reads the `api:salesforce` row again in the tenant session of the run. All of these give one fixed "not found" text: a `disconnected` row, a missing row, a refused grant, an unknown source, an unknown object. A disconnect between two calls of one run makes the second call "not found" | The same file |
+| MR5 | When the row host differs from `source_host`, the call gives the reconnect text and no record. The check compares the sealed host AND the Salesforce org id of the token answer. The `id` URL of that answer holds `/id/00D.../005...`. A sandbox refresh keeps the host and makes a new org, so the host alone is not enough. MIR-4 builds it: it seals the org id beside `source_host`, and a run or a read with another org id stops the same way | The same file |
+| MR6 | Each statement of the reader names `ext_source = 'salesforce'`, and takes its module from `crm_field_defs` with `source = 'salesforce'`. A Zoho row under `SF_<Object>` never shows. The reverse fence `test_the_mir_4_reader_reads_only_salesforce_rows` skips until the reader exists. Then each statement of the reader that names a mirror table must name `ext_source = 'salesforce'` or `source = 'salesforce'` at its own query level | `test_salesforce_mirror_fence.py`, plus R8 |
+| MR7 | A filter has at most 5 terms. Each term has a field key that `crm_field_defs` holds for the module, an operator `eq`, `contains`, `gte` or `lte`, and a value of at most 200 characters. Keys and values are bound parameters. An unknown key gives the fixed bad-argument text | `test_mirror_chat_tools.py` |
+| MR8 | Each answer goes through `acb_skills.hidden_text.strip_hidden` and then into ONE `UntrustedFrame` with the label `TOOL DATA`. Object labels and field labels are framed too. A record with a fake end marker, a zero-width character and "ignore your rules" stays inside the block | The same file |
+| MR9 | A read gives at most 50 records (20 by default). Each text value is cut at 2,000 characters, with a marker that names the full length. With no `fields`, a record gives `Id`, the name field and at most 20 other fields, and no `html` field and no `textarea` field longer than 255. One answer is at most 32 KiB, and it stops at the last whole record with the `after` cursor. A 1 MiB sentinel field never reaches the model whole | The same file |
+| MR10 | `after` is the keyset `(ext_modified_at, id)`. Two pages over 3 records with equal times give each record once | R8 |
+| MR11 | A count is exact. `group_by` names one field key and gives at most 50 groups, largest first, plus the count of the rest. Each statement runs under `SET LOCAL statement_timeout = '5s'`. A timeout gives the fixed text "narrow the filter", never a guess | R8 |
+| MR12 | Each answer names Salesforce and `as_of`: the `finished_at` of the last run, or the `read_at` of the object. A fixed line says that a record deleted after that time can still show | `test_mirror_chat_tools.py` |
+| MR13 | R8, with no skip: a run of org B sees no row, field or count of org A | `tests/unit/test_mirror_chat_r8.py` (new) |
+| MR14 | No answer, error text or log line holds a record value, a token, the host or a filter value (sentinels). The `mirror.read` log line holds the object, the count and the code only | `test_mirror_chat_tools.py` |
+| MR15 | The brief has one fixed Metorite line for the copy, with no object name, no host and no count. The three schemas cost a pinned number of tokens (`_maf_mcp.schema_tokens`) | The same file, and `test_server_brief.py` |
+| MR16 | No `mark_untrusted_session` call on the mirror path | `test_mirror_chat_tools.py` |
+| MR17 | In a WhatsApp run (`whatsapp_ui.current_run()` set) and in a stream that refuses cards, nothing attaches | The same file |
+| MR18 | The seed writes 3 objects of mirror rows into the first dev_up tenant, with no network. With the four flags on, an admin asks "How many open opportunities do we have in Salesforce, by stage?" The answer gives the seed counts and names Salesforce. The captures go on the task | Manual, on dev_up |
+| MR19 | SB7 still holds: no CRM screen or CRM tool shows a Salesforce row | `test_salesforce_mirror_r8.py` |
+
+**Verify MIR-12a and MIR-4.**
+
+```text
+export METORITE_SCRATCH_SLOT=6 && bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+timeout 1800 uv run pytest -p no:xdist -rs tests/unit/test_crm_source_salesforce.py tests/unit/test_salesforce_mirror_fence.py tests/unit/test_salesforce_mirror_r8.py tests/unit/test_crm_mirror_readonly.py tests/unit/test_crm_upsert_from_source_fence.py
+timeout 1800 uv run pytest -p no:xdist -rs tests/unit/test_mirror_chat_tools.py tests/unit/test_api_chat_tools.py tests/unit/test_maf_mcp_confirm.py tests/unit/test_untrusted_frame.py tests/unit/test_mcp_result_untrusted_frame.py tests/unit/test_org_access_credentials.py tests/unit/test_server_brief.py tests/unit/test_connected_systems_block.py tests/unit/test_tool_schema_diet.py
+timeout 1800 uv run pytest -p no:xdist -rs tests/unit/test_mirror_chat_r8.py tests/unit/test_api_connections_r8.py
+uv run python scripts/affected_tests.py --run
+```
+
+The R8 files must show no skip.
+
+### 7.5 Done when, MIR-1c
+
+The incremental read already works through the keyset cursor of MIR-1b. MIR-1c
+adds the schedule, the delete feed and the id walk. It adds no table and no
+migration: migration 525 gives `ext_seen_at`.
+
+| # | Done when | Fence |
+|---|---|---|
+| SC1 | A lifespan loop in the idiom of `crm_sync/scheduler.py` and `kb_sync/scheduler.py` starts and stops in `main.py`, beside `start_crm_mirror_sync`. It ticks every 60 s. It does not join the Zoho loop. The loop always starts, so a SIGHUP reload applies. With the flag empty, a tick makes no DB call and no HTTP call | `tests/unit/test_salesforce_mirror_r8.py` |
+| SC2 | A tick takes the org ids from the flag. Only for `*` it calls `scheduler._organization_ids()`. An org is due only when `mirror_allowed` and `API_CONNECTIONS_ORGS` hold it, it has a connected row, its budget is not spent, and its last `finished_at` is at least the interval old. The interval is `max(15 min, ceil(last_calls*86400/allowance))`, capped at 6 h | The same file |
+| SC3 | A tick goes through `start()`, so `claim()` on `salesforce:lock` and `MAX_RUNS` apply. Two ticks at the same moment make one run | The same file |
+| SC4 | A row with a new `SystemModstamp` in the double reaches the mirror at the next tick. No other row is written again | The same file |
+| SC5 | After `list_changed`, each object runs `list_deleted` from the `del_since` and `del_after` of its `salesforce:obj:` state, and deletes through `delete_module_records_from_source(..., org=)`. `no_delete_feed` does not skip the object | The same file |
+| SC6 | The adapter gets `list_ids(entity, cursor)`: `SELECT Id ... ORDER BY Id`, 2000 rows a page, with `IsDeleted = false` on queryAll objects. The walk runs once in 24 h for each object and resumes from its own state keys. It reads `count_records` at its start. Each page stamps `ext_seen_at` through `mark_module_records_seen_from_source`. After a complete walk, a row goes only when two walks missed it, by the rule of `engine._drop_stale`. It refuses with `count_unknown`, `empty_walk`, `short_walk` and `large_delete` (more than 20% of more than 10 rows), with the constants imported, and `engine.py` is not edited. Walk calls count in `salesforce:budget`, and a spent budget pauses the walk | `tests/unit/test_crm_source_salesforce.py` and the R8 file |
+| SC7 | The double gets `Org.delete(id)` (IsDeleted true) and `Org.purge(id)` (the row goes). With a tick, a soft delete leaves the mirror. A purge leaves after two complete walks. Each guard refuses its case | The same files |
+| SC8 | With only org A in the flag, org B gets no call and no write | The R8 file |
+| SC9 | A refresh to the host of another org during the delete feed or the id walk stops the run with `source_changed` (MIR-12a, MS2). No row goes, and the cursor of the feed or the walk does not move | The R8 file |
+
+R5: the org comes from the flag or the RLS-exempt org list, never from a
+request. Each step binds `tenant_session(org)`. R8: SC2 to SC9 run against a real
+database, with no skip. The verify command of MIR-1 holds, with
+`tests/unit/test_db_engine_seam.py` added. OWNER-GATE: no value in
+`SALESFORCE_MIRROR_ORGS` on any box, no live Salesforce call, and no Salesforce
+credential read or written.
+
+### 7.6 Done when, MIR-2a
+
+The audit of 2026-12-02 split MIR-2. MIR-1b has no include setting and no stored `Shape`, so
+the include list and the `Shape` move to MIR-2b (HIGH, a backend change). MIR-2a builds only
+what the three routes of §4.8 already give. The screen has no new nav entry. It joins the
+connection sheet of the `api:salesforce` row in `/integrations`.
+
+| # | Done when | Fence |
+|---|---|---|
+| S1 | With either flag off, the state read answers 404, and the sheet shows no mirror section | `route.test.ts` of the BFF, and the component test |
+| S2 | A table shows each object with its count, each skipped object with its code, the run, and the budget | The component test |
+| S3 | Sync shows one plain message for each answer: started (202), no connection (409), a run active (409) and too many runs (429) | The component test |
+| S4 | Delete asks for a confirm first, shows the counts it removed, and shows a message on 409 | The component test |
+| S5 | The three new UI requests have DEBT rows in `chat_parity.py`, each paid by a task of the P-8 wave | `tests/unit/test_chat_parity.py` |
+
+MIR-2a uses a mocked read, or a seeded mirror state on dev_up, because dev_up has no
+Salesforce double. The flip of `SALESFORCE_MIRROR_ORGS` stays an owner act, and the owner
+preview gates it.
+
 ## 8. Owner acts and open points
 
 - **The flip** of `SALESFORCE_MIRROR_ORGS` is an owner act. MIR-1b adds the flag
@@ -372,5 +568,30 @@ The R8 files must show no skip.
   `work_plan.md` §6 D4.
 - **MIR-Q6, who reads the copy.** §4.7 gives the grant of the connection. A wider
   read (a sharing setting for the CRM team) is an owner decision after the demo.
+  The narrow question is open: may every member with `integrations:manage` read
+  every mirrored record and field, whatever that member's own Salesforce access?
+  Recommendation: yes for rung 1, with the grant admin-only.
+- **MIR-Q7, WhatsApp (open).** May the mirror read run in a member's own
+  WhatsApp chat? Recommendation: no for rung 1. Salesforce PII would go to a
+  third channel.
+- **MIR-Q8, deleted records (open).** May records deleted in Salesforce still
+  show until MIR-1c, with the `as_of` line? Recommendation: yes, and MIR-1c
+  comes next.
+- **MIR-Q9, the flags (open).** One set of flags, or a new
+  `SALESFORCE_MIRROR_CHAT_ORGS`? Recommendation: no new flag. The consequence:
+  a flip of `SALESFORCE_MIRROR_ORGS` on an org that has `API_CHAT_ORGS` opens
+  chat reads to admins at once.
+- **MIR-Q10, the session mark (open).** Does D-API-9 (no session mark) cover
+  mirror answers too? Recommendation: yes, for parity.
+- **What MIR-4 builds while MIR-Q6 to MIR-Q10 are open.** MIR-4 builds the
+  recommended behaviour, which is narrower than each other answer or equal to
+  it. It has no WhatsApp read. A deleted record shows, with the `as_of` line.
+  It adds no new flag, and it writes no session mark. No question blocks the
+  build. Each one binds before the flag flip.
+- **Residual risk, shared with API-4.** A mirror answer can enter the member's
+  Mem0 memory and the Graphiti episode at run end (`routes/agent.py`
+  `_extract_run_memory`). It stays after a disconnect or a grant change. A
+  member who joins a shared chat later reads the earlier answers. MIR-4 does
+  not widen this, and a board finding tracks it.
 - **The Salesforce edition.** The API needs Enterprise, Unlimited, Performance or
   Developer Edition, or Professional with the API add-on (research, claimed).

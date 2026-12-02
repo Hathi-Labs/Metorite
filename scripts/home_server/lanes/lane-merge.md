@@ -51,9 +51,12 @@ that line, it can write `RESOLVED <pull request> <rules>` (CIV-34a), or
 the bot writes this log.** Do not append to it, and no lane appends to it. A
 manual merge does not go in it.
 
-The old `~/lanes/merge-queue.tsv` and `~/lanes/merge-queue.log` stay as
-history. They hold HOLD, RED and NOTE lines that people wrote. The bot never
-reads them. Do not add lines to them.
+`~/lanes/merge-queue.log` stays as history. It holds HOLD, RED and NOTE lines
+that people wrote. The bot never reads it or `~/lanes/merge-queue.tsv`.
+`~/lanes/merge-queue.tsv` is the HIGH queue, and the merger lane reads it
+(owner decision 2026-11-30, `engineering_practice.md` §7b.5). A lane or the
+landing sweeper appends a `REQUEUE<TAB>pr<TAB>task<TAB>lane<TAB>note` line
+there. Read each new `REQUEUE` line in each loop, and do steps a to f for it.
 
 ## The bot and your part
 

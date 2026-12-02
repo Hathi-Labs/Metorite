@@ -269,10 +269,22 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # opens an egress path for the chat of the org, so only the operator
     # writes it.
     "API_CHAT_ORGS",
+    # api_connections.md API-8a S3b: the orgs whose admins may connect an API
+    # template of their own. It opens an egress path to a host that an admin
+    # gives, so only the operator writes it.
+    "API_DISCOVERY_ORGS",
+    # crm_connectors.md MIR-1b: the orgs whose admins may run the Salesforce
+    # mirror. It reads a third party's records into Metorite and spends the
+    # org's Salesforce API calls, so only the operator writes it.
+    "SALESFORCE_MIRROR_ORGS",
     # integrations_console.md §3.9 ACC-1: the orgs whose admins may set who
     # can use each integration. It opens an access-control route for the org,
     # so only the operator writes it.
     "INTEGRATION_ACCESS_ORGS",
+    # integrations_console.md §3.8.4 LNK-2: the orgs whose admins may approve
+    # the pairing of a program on a customer's machine. It opens a credential
+    # path for the org, so only the owner writes it.
+    "LINK_CONNECTOR_ORGS",
     # Task 4701: the orgs whose console draws the new integrations catalog.
     # It changes what each member of the org sees, so only the operator writes
     # it.
@@ -474,6 +486,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # On, a box token with box:runner writes the health of its box, so only
     # the owner writes it.
     "AGENT_BOX_HEALTH_ORGS",
+    # WS-MCP LIMIT-1b: AGENT_LIMIT_ALERTS_ORGS keeps the Claude limit of a
+    # machine and sends a bell to the members and the admins of an org, so
+    # only the owner writes it.
+    "AGENT_LIMIT_ALERTS_ORGS",
     # WS-MCP SW-108b-1: AGENT_DISPATCH_RECORD_ORGS lets an orchestrator write a
     # dispatch record for an org. A tenant must not open it for another org,
     # so only the owner writes it.
@@ -532,9 +548,15 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # capture run sets them. They choose the look and the size of a capture.
     "HELLO_ACCENT", "HELLO_DENSITY", "HELLO_HEIGHT", "HELLO_NAME",
     "HELLO_SHOTS", "HELLO_THEME", "HELLO_WIDTH",
+    # STU-L1a (task 4785): the capture rig of e2e/studio-custom-screen.spec.ts.
+    # Only a local capture run sets it. It names the folder for the captures.
+    "CUSTOM_SCREEN_SHOTS",
     # WS-MDC CC-11: the visual capture of e2e/visual/cc11.visual.ts. Only a
     # local capture run sets it. It adds the long card lots to the feed.
     "CC11_LOTS",
+    # STU-L4a (task 4784): the capture rig of e2e/studio-kit-frame.spec.ts.
+    # Only a local capture run sets it. It names the folder for the captures.
+    "KIT_FRAME_SHOTS",
     # Server: uvicorn reads these from the env of acb-gateway.service.
     "FORWARDED_ALLOW_IPS", "WEB_CONCURRENCY",
     # CIV-14f: the answer watcher of the home box (scripts/home_server). The
@@ -560,6 +582,16 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "METORITE_ALARM_STATE",
     # BOX-RES (task 4235): the slice that the lane keeper starts lanes in.
     "KEEPER_LANE_SLICE",
+    # LBB-3 (tasks 4043, 4410): the landing sweeper of the home box
+    # (scripts/home_server/landing_sweeper.py) and its test seams. `on` writes
+    # to GitHub and to the merge queue. A tenant must never save these.
+    "LANDING_SWEEPER_MODE", "LANDING_SWEEPER_GH", "LANDING_SWEEPER_FREEZE_CMD",
+    "LANDING_SWEEPER_LANES", "LANDING_SWEEPER_SRC", "LANDING_SWEEPER_REPO_URL",
+    "LANDING_SWEEPER_MCP_DISABLE", "LANDING_SWEEPER_QUESTIONS",
+    "LANDING_SWEEPER_UNKNOWN_WAIT_S", "LANDING_SWEEPER_HANDOVER_CMD",
+    # IDLE-6b (task 4496): the record sender of box_health.sh and its test
+    # seams (the idle report, the header helper, the curl). A tenant must never save these.
+    "BOX_HEALTH_IDLE_REPORT", "BOX_HEALTH_HELPER", "BOX_HEALTH_CURL",
     # task 4578: the name prefixes that make a session a lane. A tenant must
     # never save it.
     "KEEPER_LANE_PREFIXES",
@@ -569,6 +601,18 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # LANE-LIFE-1 (task 4629): the lane keeper's life mode (off, dry or on).
     # It moves only by an enforcement-flip. A tenant must never save it.
     "KEEPER_LIFE_MODE",
+    # LANE-LIFE-3 (task 4631): the most live lanes on one machine for the take
+    # of a queue row (decision 5). A tenant must never save it.
+    "KEEPER_LANE_CAP",
+    # LANE-LIFE-2 (task 4630): the worktree root of scripts/worktree.sh, which
+    # lane_release.py reads to find the slug of a worktree. A tenant must
+    # never save it.
+    "METORITE_WT_ROOT",
+    # LANE-LIFE-2: the session id of the caller, which exempts only that one
+    # session in a self-release of its lane. A tenant must never save it.
+    "CLAUDE_CODE_SESSION_ID",
+    # LANE-LIFE-2: the folder of the slot leases of dev_db.sh.
+    "METORITE_SCRATCH_LEASE_DIR",
     # CIV-LIVE (task 4060): the stop log that the weekly review reads, and a
     # fixed time for its test (delivery_review.sh). A tenant must never save these.
     "LANE_STOPS", "LANE_STOPS_NOW",
@@ -613,6 +657,12 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # member's machine, never on a box. The match upper-cases a name, so the
     # reporter's SystemDrive is listed as SYSTEMDRIVE.
     "APPDATA", "LOCALAPPDATA", "SYSTEMDRIVE",
+    # LIMIT-1b (task 4703): the same reporter finds machine.env on Windows
+    # from the profile folder.
+    "USERPROFILE",
+    # STU-C10c (task 3094): the settings of scripts/measure_studio_hot.py, a
+    # measure for a scratch database. No tenant or tool may write them.
+    "MEASURE_HOTS", "MEASURE_MODE", "MEASURE_ORGS", "MEASURE_OUT", "MEASURE_SAMPLES",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",

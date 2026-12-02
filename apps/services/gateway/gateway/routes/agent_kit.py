@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import Any
 
 from acb_auth import UserContext, agent_oauth, get_current_user
+from acb_common.brand import current_brand
 from acb_common.db import current_tenant
 from acb_playbook import CLIENTS, build_kit_zip, kit_version
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -55,7 +56,8 @@ async def kit_download(client: str) -> Response:
         content=body,
         media_type="application/zip",
         headers={
-            "Content-Disposition": f'attachment; filename="metorite-agent-kit-{client}-v{kit_version()}.zip"',
+            # AROH-3e: the name starts with the brand key, "metorite" by default.
+            "Content-Disposition": f'attachment; filename="{current_brand().key}-agent-kit-{client}-v{kit_version()}.zip"',
             "Cache-Control": "no-store",
         },
     )
