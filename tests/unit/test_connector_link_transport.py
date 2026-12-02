@@ -672,6 +672,55 @@ async def test_the_link_takes_at_most_its_slots_of_the_main_pool(lnk, monkeypatc
     assert 1 <= most[0] <= link_transport.LINK_REDIS_SLOTS
 
 
+async def _waits_for_a_slot(monkeypatch, name: str, start: Callable[[], Any]) -> None:
+    """Hold every link slot, start *start*, and prove that it does not call
+    ``connector_link.<name>`` until one slot is free."""
+    from gateway.connections import link_transport
+
+    called: list[str] = []
+    real = getattr(link, name)
+
+    async def _seen(*a: Any, **k: Any) -> Any:
+        called.append(name)
+        return await real(*a, **k)
+
+    monkeypatch.setattr(link, name, _seen)
+    slots = link_transport.redis_slots()
+    for _ in range(link_transport.LINK_REDIS_SLOTS):
+        await slots.acquire()
+    task = asyncio.create_task(start())
+    try:
+        for _ in range(20):  # many turns of the loop: the act must still wait
+            await asyncio.sleep(0)
+        assert called == [] and not task.done()
+        slots.release()
+        async with asyncio.timeout(30):  # a hang guard only
+            await task
+        assert called == [name]
+    finally:
+        task.cancel()
+        for _ in range(link_transport.LINK_REDIS_SLOTS - 1):
+            slots.release()
+
+
+async def test_the_health_read_of_the_run_waits_for_a_link_slot(lnk, monkeypatch) -> None:
+    """R7: ``mcp._link_pass`` reads the health under ``redis_slots``."""
+    from gateway.connections import mcp
+
+    await _health(ORG, CONN)
+    await _waits_for_a_slot(monkeypatch, "read_health",
+                            lambda: mcp._link_pass(ORG, [_conn()]))
+
+
+async def test_the_delete_of_the_link_keys_waits_for_a_link_slot(lnk, monkeypatch) -> None:
+    """R7: ``mcp._forget_link`` deletes the keys under ``redis_slots``."""
+    from gateway.connections import mcp
+
+    await _health(ORG, CONN)
+    await _waits_for_a_slot(monkeypatch, "forget",
+                            lambda: mcp._forget_link(ORG, "tally", CONN))
+
+
 # ── Rule b on the gateway side ──────────────────────────────────────────────
 
 

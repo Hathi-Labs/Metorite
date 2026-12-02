@@ -154,9 +154,12 @@ class LinkTransport(httpx.AsyncBaseTransport):
         came BEFORE the ``xadd`` (:class:`connector_link.NotQueued`). Then no
         item went to the queue. The retry makes a new request id, and the
         marker of the first try ends at its TTL. So no reply reaches the wrong
-        call, and the program never runs one call twice. A fault of the
+        call, and this transport never sends one call twice. A fault of the
         ``xadd`` itself is not tried again, because Redis may hold the item.
-        The call then fails with ``httpx.ConnectError``."""
+        The call then fails with ``httpx.ConnectError``. The program can still
+        run that item, or an item whose reply came after the deadline, while
+        the caller sees a failure. A model that calls the tool again then
+        makes a second run."""
         for last in (False, True):
             try:
                 async with redis_slots():

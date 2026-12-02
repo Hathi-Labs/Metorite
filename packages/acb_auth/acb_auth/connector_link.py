@@ -442,7 +442,8 @@ async def enqueue(organization_id: str, connection_id: str, *, method: str,
     ``xadd`` raises the Redis error itself, because Redis may have taken
     the item (a timeout after the send). A fault of the ``expire`` only
     logs, because the item is in the queue and ``maxlen`` bounds the stream.
-    The next add sets the TTL again.
+    A new stream then has no TTL until the next add or a Disconnect
+    (:func:`forget`). The next add sets the TTL again.
     """
     if method not in LINK_METHODS:
         raise ValueError("the link carries POST only")
