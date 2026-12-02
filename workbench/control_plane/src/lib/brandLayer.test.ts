@@ -9,7 +9,8 @@
  *    markup. Both layouts spread `brandAttributes()`.
  * 4. Each brand accent passes 4.5 : 1 as text on the page and on a card, in
  *    each mode, and its ink passes 4.5 : 1 on it.
- * 5. Only `ProductMark` imports `MetoriteMark`, so it stays the one logo slot.
+ * 5. Only `ProductMark` imports `MetoriteMark` or `ArohMark`, so it stays the
+ *    one logo slot.
  *
  * The test reads the brand values from the blocks. It holds no brand colour
  * itself, so it does not need an exemption from rule 1.
@@ -113,9 +114,17 @@ describe("the brand layer holds the brand colours", () => {
   });
 
   it("1. no brand colour appears outside the two brand blocks", () => {
+    // The one exception: the Aroh mark draws in Evergreen in light mode. A
+    // logo keeps its colour under every accent, so it cannot read a token.
+    // Only this value, and only in the mark and its test, is exempt.
+    const MARK = { files: ["components/ArohMark.tsx", "components/arohMark.test.ts"], hex: "#1f6e4b" };
     const hits: string[] = [];
     for (const { path, text } of scanned()) {
-      for (const p of PATTERNS) if (p.test(text)) hits.push(`${path}: ${p.source}`);
+      const isMark = MARK.files.some((f) => path.replaceAll("\\", "/").endsWith(f));
+      for (const p of PATTERNS) {
+        if (isMark && p.test(MARK.hex) && !p.test(text.replaceAll(MARK.hex, ""))) continue;
+        if (p.test(text)) hits.push(`${path}: ${p.source}`);
+      }
     }
     expect(hits).toEqual([]);
   });
@@ -153,7 +162,7 @@ describe("the logo slot", () => {
   it("draws the mark only through ProductMark", () => {
     const hits = sourceFiles(CP_SRC)
       .filter((path) => !/\.test\.tsx?$/.test(path) && !path.endsWith("ProductMark.tsx"))
-      .filter((path) => /from "@\/components\/MetoriteMark"|from "\.\/MetoriteMark"/.test(read(path)));
+      .filter((path) => /from "(@\/components|\.)\/(MetoriteMark|ArohMark)"/.test(read(path)));
     expect(hits).toEqual([]);
   });
 });
