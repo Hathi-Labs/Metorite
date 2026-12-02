@@ -11,7 +11,9 @@ with."
 **Status:** ACTIVE for rung 1 (MIR-1a, MIR-1b, MIR-2, MIR-12, MIR-4), the
 read-only Salesforce mirror. MIR-1a is BUILT (task 4705): the adapter and the
 guard cap. MIR-1b is BUILT (task 4706): the runner, the stores, the three routes
-and the flag `SALESFORCE_MIRROR_ORGS`, dark. MIR-1c and MIR-3 come after rung 1. The other
+and the flag `SALESFORCE_MIRROR_ORGS`, dark. MIR-2a is BUILT (task 4710): the
+admin section of the mirror in the Salesforce connection sheet, dark behind the
+same flag. MIR-1c and MIR-3 come after rung 1. The other
 connectors and the mapping (MIR-3) are PLANNED. Each slice needs its own audit
 (`work_plan.md` §1).
 
