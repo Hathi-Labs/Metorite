@@ -1,8 +1,6 @@
 """Shared unit-test fixtures."""
 from __future__ import annotations
 
-import sys
-
 import pytest
 
 
@@ -69,17 +67,3 @@ def no_granted_live_apps(monkeypatch):
     from orchestrator import app_tools
 
     monkeypatch.setattr(app_tools, "_granted_live_apps", lambda agent_name: [])
-
-
-@pytest.fixture(autouse=True)
-def _fresh_pack_costs():
-    """Drop the pack costs that a test measured (STL-2b, task 4906).
-
-    ``tool_packs.PACK_TOKENS`` keeps a measured row for the process. A test
-    that registers a fake pack would leave its row for the next test, which
-    could register the same slug with other tools. Only a test that loaded
-    ``tool_packs`` pays the clear."""
-    yield
-    tool_packs = sys.modules.get("acb_skills.tool_packs")
-    if tool_packs is not None:
-        tool_packs.PACK_TOKENS.clear()

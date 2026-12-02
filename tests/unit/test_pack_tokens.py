@@ -53,6 +53,15 @@ HELD = ("email", "email-setup", "studio-more", "crm-records", "studio", "studio-
 OVER = "studio-workflows"
 
 
+@pytest.fixture(autouse=True)
+def _fresh_pack_costs():
+    """Drop the pack costs that a test measured (STL-2b, task 4906). A fake
+    pack row would leak into the next test, which can register the same slug
+    with other tools."""
+    yield
+    tp.PACK_TOKENS.clear()
+
+
 def _size(slug: str) -> int:
     return len(sf.SKILL_FAMILIES[slug]["tools"])
 
