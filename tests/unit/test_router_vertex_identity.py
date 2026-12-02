@@ -1545,3 +1545,52 @@ class TestTheLastFreeValues:
     def test_any_other_tool_choice_is_refused(self, vertex_on: None, choice: Any) -> None:
         with pytest.raises(vertex_identity.VertexRefused):
             vertex_identity.signed_call(_chat(tool_choice=choice))
+
+
+class TestTheConsoleSeesVertex:
+    """AROH-4c (task 4812). The operator console reads the same rule."""
+
+    def test_a_failed_token_step_is_counted_on_the_provider_health(
+        self, vertex_on: None, vendor: list, hung_token: None
+    ) -> None:
+        from customer_console import provider_balance
+
+        provider_balance.drain_refusals()
+        with pytest.raises(vertex_identity.VertexUnserved):
+            asyncio.run(router_mod._litellm_call(**_chat()))
+        rows = provider_balance.drain_refusals()
+        assert [(r["provider"], r["status"], r["refusals"]) for r in rows] == [
+            ("vertex_ai", vertex_identity.TOKEN_FAILED_STATUS, 1)
+        ]
+        assert vendor == []
+
+    def test_a_good_token_step_counts_nothing(self, vertex_on: None, vendor: list) -> None:
+        from customer_console import provider_balance
+
+        provider_balance.drain_refusals()
+        asyncio.run(router_mod._litellm_call(**_chat()))
+        assert provider_balance.drain_refusals() == []
+
+    @pytest.mark.parametrize(
+        ("model", "verb", "served"),
+        [
+            (MODEL, "acompletion", True),
+            ("vertex_ai/gemini-2.0-flash", "acompletion", True),
+            (MODEL, "aspeech", False),
+            ("vertex_ai/claude-sonnet-4", "acompletion", False),
+            ("vertex_ai-language-models/gemini-2.5-flash", "acompletion", False),
+            ("gemini/gemini-2.5-flash", "acompletion", False),
+        ],
+    )
+    def test_serves_is_the_rule_signed_call_applies(
+        self, vertex_on: None, model: str, verb: str, served: bool
+    ) -> None:
+        assert vertex_identity.serves(model, verb) is served
+        if not vertex_identity.is_vertex(model):
+            return
+        kwargs = {"model": model, "messages": [{"role": "user", "content": "x"}]}
+        if served:
+            vertex_identity.signed_call(kwargs, verb)
+        else:
+            with pytest.raises(vertex_identity.VertexUnserved):
+                vertex_identity.signed_call(kwargs, verb)

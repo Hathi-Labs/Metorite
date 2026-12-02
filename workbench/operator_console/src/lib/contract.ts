@@ -408,6 +408,10 @@ export type AiCatalog = {
   tierMargins: TierMargin[];
   /** The credit's own rupee price — null until the owner sets it (H-42). */
   creditPrice: CreditPrice | null;
+  /** Vendors that sign with the platform's own identity and hold no key row
+   *  (AROH-4c, task 4812). Vertex on aroh. Absent while the Console setting
+   *  is off, and absent from a Console that predates the field. */
+  machineIdentityVendors?: string[];
 };
 
 export const EMPTY_CATALOG: AiCatalog = {

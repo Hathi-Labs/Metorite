@@ -52,6 +52,28 @@ export function armedProviders(creds: ProviderAccount[]): string[] {
   ].sort();
 }
 
+/** The vendors a chain step can be tried on, for the Tiers and Models pages.
+ *
+ * The live platform rows, in the order the credential list gives them, then
+ * each vendor that signs with the platform's own identity (AROH-4c, task
+ * 4812). Vertex on aroh holds no key row, and the Router still serves it, so
+ * a Vertex step is not "no key installed".
+ *
+ * ⚠️ **Not sorted, on purpose.** The two pages built this list inline in this
+ * order before. With no identity vendor, the list is the same as before.
+ */
+export function servingProviders(
+  creds: ProviderAccount[],
+  machineIdentityVendors: string[] = [],
+): string[] {
+  return [
+    ...new Set([
+      ...creds.filter((c) => isLive(c) && isPlatform(c)).map((c) => c.provider),
+      ...machineIdentityVendors,
+    ]),
+  ];
+}
+
 /** Organizations that insist on their own vendor account (§3.4 BYOK). */
 export function byokOrgs(creds: ProviderAccount[]): string[] {
   return [

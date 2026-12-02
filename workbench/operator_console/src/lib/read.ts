@@ -137,6 +137,9 @@ type WireCatalog = {
     rows?: WireFeedModel[];
     available?: WireFeedModel[];
   };
+  // AROH-4c — the vendors that sign with the platform's identity. The
+  // Console sends the key only while its setting is on.
+  machine_identity_vendors?: string[];
 };
 
 type WireFeedModel = {
@@ -421,6 +424,11 @@ export function catalogFromWire(w: WireCatalog): AiCatalog {
           effectiveFrom: w.credit_price.effective_from,
         }
       : null,
+    // ⚠️ Only when the Console sent it, so the off state builds the same
+    // object as before.
+    ...(w.machine_identity_vendors
+      ? { machineIdentityVendors: [...w.machine_identity_vendors] }
+      : {}),
   };
 }
 

@@ -98,6 +98,7 @@ __all__ = [
     "machine_identity_vendors",
     "no_credential_detail",
     "public_refusal",
+    "serves",
     "signed_call",
 ]
 
@@ -281,6 +282,17 @@ def _unsafe_process_setting() -> str | None:
 def machine_identity_vendors() -> frozenset[str]:
     """The vendors that need no stored key. Empty while the setting is off."""
     return frozenset({_VENDOR}) if _project() else frozenset()
+
+
+def serves(model: str, invocation: str = _SERVED_VERB) -> bool:
+    """True when the machine's identity serves *model* with *invocation*.
+
+    The one rule of what Vertex serves here: chat on ``vertex_ai/gemini-*``.
+    :func:`signed_call` refuses every other step by it, and the catalog read
+    offers only the feed rows that it passes (AROH-4c, task 4812). The
+    setting is not read here. :func:`machine_identity_vendors` answers that.
+    """
+    return invocation == _SERVED_VERB and _SERVED_MODEL.fullmatch(model) is not None
 
 
 def is_vertex(model: str) -> bool:
@@ -581,7 +593,7 @@ def signed_call(kwargs: dict[str, Any], invocation: str = _SERVED_VERB) -> dict[
     project = _project()
     if not project:
         raise VertexUnserved(f"Vertex is off: {PROJECT_ENV} is not set")
-    if invocation != _SERVED_VERB or not _SERVED_MODEL.fullmatch(model):
+    if not serves(model, invocation):
         raise VertexUnserved("Vertex serves chat on vertex_ai/gemini-* only")
     setting = _unsafe_process_setting()
     if setting is not None:
@@ -645,7 +657,31 @@ async def fresh_token(kwargs: Mapping[str, Any]) -> None:
         )
     except Exception as exc:
         _log.warning("router.vertex_token_failed", extra={"vx_error": type(exc).__name__})
+        _note_token_failure()
         raise VertexUnserved("Vertex got no token for the machine identity") from exc
+
+
+#: The status that the provider health counts for a failed token step.
+#: Google answers 401 to a call with no valid token, so the step failed as
+#: that call would. ONE 401 is decisive in ``provider_balance.assess``, and a
+#: served call after it clears it, because Vertex has no balance probe.
+TOKEN_FAILED_STATUS = 401
+
+
+def _note_token_failure() -> None:
+    """Count a failed token step on the provider health (AROH-4c, task 4812).
+
+    ``walk_chain`` reports the step with no status, because
+    :class:`VertexUnserved` must stay retryable. The health counts only a
+    status, so a Vertex outage at the token step was invisible. This counts
+    it under :data:`TOKEN_FAILED_STATUS`, through the one buffer that the
+    serving path already fills. The machine's identity is always a PLATFORM
+    account: an organization with a key of its own never reaches this step.
+    ``note_refusal`` never raises and never touches the database.
+    """
+    from customer_console import provider_balance
+
+    provider_balance.note_refusal(_VENDOR, TOKEN_FAILED_STATUS)
 
 
 def _refresh_token(project: Any) -> None:

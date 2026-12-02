@@ -645,6 +645,68 @@ def test_catalog_splits_declared_drift_from_connected_available(
     assert undeclared["invocation"] == "acompletion"
 
 
+# ── AROH-4c (task 4812): the machine's identity offers Vertex chat ─────────
+
+
+@pytest.fixture
+def vertex_rows(db):
+    """Three Vertex feed rows OWNED by this test: one that the machine's
+    identity serves, a partner model and a speech model that it does not."""
+    run = uuid.uuid4().hex[:8]
+    names = {
+        "served": f"vertex_ai/gemini-vf{run}",
+        "partner": f"vertex_ai/claude-vf{run}",
+        "speech": f"vertex_ai/gemini-vf{run}-tts",
+    }
+    with db.begin() as conn:
+        feed.sync(conn, [
+            _row("vertex_ai", names["served"].split("/", 1)[1]),
+            _row("vertex_ai", names["partner"].split("/", 1)[1]),
+            _row("vertex_ai", names["speech"].split("/", 1)[1], mode="audio_speech",
+                 task="speak", invocation="aspeech"),
+        ], "github", datetime.now(UTC))
+    yield names
+    with db.begin() as conn:
+        conn.execute(text("DELETE FROM vendor_price_feed WHERE model = ANY(:m)"),
+                     {"m": list(names.values())})
+
+
+@pytestmark_db
+def test_with_the_setting_off_the_catalog_offers_no_vertex_and_adds_no_key(
+        client, vertex_rows, monkeypatch):
+    """Metorite sets nothing. The read runs no new query and sends no new key."""
+    from customer_console import main as console_main
+    from customer_console import vertex_identity
+
+    monkeypatch.delenv(vertex_identity.PROJECT_ENV, raising=False)
+
+    def _never(*a, **k):
+        raise AssertionError("the off state ran the machine-identity read")
+
+    monkeypatch.setattr(console_main, "_with_signed_offers", _never)
+    body = client.get("/catalog/models", headers=OP).json()
+    assert "machine_identity_vendors" not in body
+    offered = {r["model"] for r in body["feed"]["available"]}
+    assert not offered & set(vertex_rows.values())
+
+
+@pytestmark_db
+def test_with_the_setting_on_the_catalog_offers_vertex_gemini_chat_only(
+        client, vertex_rows, monkeypatch):
+    from customer_console import vertex_identity
+
+    monkeypatch.setenv(vertex_identity.PROJECT_ENV, "aroh-test-project")
+    body = client.get("/catalog/models", headers=OP).json()
+    assert body["machine_identity_vendors"] == ["vertex_ai"]
+    offered = {r["model"] for r in body["feed"]["available"]}
+    assert vertex_rows["served"] in offered
+    assert vertex_rows["partner"] not in offered
+    assert vertex_rows["speech"] not in offered
+    for r in body["feed"]["available"]:
+        if r["provider"] == "vertex_ai":
+            assert vertex_identity.serves(r["model"], r["invocation"]), r["model"]
+
+
 def test_a_poisoned_entry_is_skipped_never_fatal():
     """json.loads admits bare Infinity/NaN; a Decimal NaN COMPARISON raises
     and int(inf) overflows — one poisoned entry among 3,000 used to 500

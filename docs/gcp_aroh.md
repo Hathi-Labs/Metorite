@@ -548,6 +548,21 @@ tries the next one.
 - The catalog health view counts `vertex_ai` as a vendor that can serve.
 - The usage of a Vertex call bills as a platform key does.
 
+**What the operator console shows** (AROH-4c, task 4812, built). While the
+setting is off, the console and the Console API send the same bytes as before.
+
+- `GET /catalog/models` adds `machine_identity_vendors`. The console counts
+  each vendor in it as armed. So a Vertex step on `/tiers` is not "no key
+  installed", and the declare form does not warn.
+- The offer list on `/models` adds the Vertex feed rows that
+  `vertex_identity.serves` passes. That is chat on `vertex_ai/gemini-*` only.
+- `GET /providers/health` adds a `vertex_ai` row. When the token step fails, it counts
+  as a 401 refusal (`vertex_identity.TOKEN_FAILED_STATUS`). The row then reads
+  `refusing`, and the console banner names Vertex. A served call clears it.
+- Fences: `test_customer_console_vendor_feed.py`,
+  `test_customer_console_provider_health.py`, `test_provider_balance.py`,
+  `test_router_vertex_identity.py` and `src/lib/machineIdentity.test.ts`.
+
 **What a Vertex request holds.** All tenants share one machine identity. So
 the Router builds each request again from a short list of fields. It drops
 every other field, for example `cache_control` and `thinking_blocks`. A

@@ -2876,6 +2876,13 @@ def catalog_models(staff: Operator) -> dict[str, Any]:
                 )
             )
         ]
+        # AROH-4c (task 4812): a vendor that signs with the machine's identity
+        # holds no key row, and it can serve. Empty while the setting is off,
+        # and then nothing below runs, so the read is the same as before.
+        signed = vertex_identity.machine_identity_vendors()
+        if signed:
+            feed_available = _with_signed_offers(conn, feed_available, signed, _FEED_COLS,
+                                                 _PROFILED, _feed_wire)
 
     cap_pairs = [(c["model"], c["task"]) for c in caps]
     bind_pairs = [(b["model"], b["task"]) for b in bindings]
@@ -2935,7 +2942,45 @@ def catalog_models(staff: Operator) -> dict[str, Any]:
             "rows": feed_rows,
             "available": feed_available,
         },
+        # AROH-4c: the key is absent while the setting is off, so Metorite
+        # reads the same bytes as before.
+        **({"machine_identity_vendors": sorted(signed)} if signed else {}),
     }
+
+
+def _with_signed_offers(
+    conn: Any,
+    available: list[dict[str, Any]],
+    signed: frozenset[str],
+    cols: str,
+    profiled: str,
+    wire: Callable[[Any], dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The offer list, with the models that the machine's identity serves.
+
+    AROH-4c (task 4812). A vendor in *signed* holds no key row, so the offer
+    query above skips it. Its feed rows are read here, and only a row that
+    ``vertex_identity.serves`` passes is offered: chat on ``vertex_ai/gemini-*``.
+    A partner model or a speech model on Vertex is not offered, because the
+    Router refuses it. A row of the same vendor that a stale platform key let
+    in is held to the same rule.
+    """
+    rows = [
+        wire(r)
+        for r in conn.execute(
+            text(
+                f"SELECT {cols}{profiled} FROM vendor_price_feed "
+                "WHERE provider = ANY(:signed) "
+                "  AND model NOT IN (SELECT model FROM model_capability) "
+                "ORDER BY provider, mode, model LIMIT 1000"
+            ),
+            {"signed": sorted(signed)},
+        )
+    ]
+    served = [r for r in rows if vertex_identity.serves(r["model"], r["invocation"] or "")]
+    # The other rows keep the order of the database. The served rows go last,
+    # and the console groups the list by vendor.
+    return [r for r in available if r["provider"] not in signed] + served
 
 
 @app.post("/catalog/feed/sync")
