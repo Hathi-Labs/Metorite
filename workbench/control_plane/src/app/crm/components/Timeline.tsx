@@ -135,7 +135,11 @@ export default function Timeline({
   const { shown, hidden } = narrowTimeline(entries, filter, taskState);
   const hiddenText = hiddenLine(hidden, entries.length);
   const filtered = filter !== "all";
+  // "Clear filter" leaves the screen when it works, so focus moves to the "All"
+  // pill first: the first button of the type row. The pill is on screen already.
+  const typeRow = useRef<HTMLDivElement>(null);
   const clearFilters = () => {
+    typeRow.current?.querySelector("button")?.focus();
     setFilter("all");
     setTaskState("any");
   };
@@ -214,15 +218,17 @@ export default function Timeline({
       )}
 
       {/* The filter of the stream (CRM-X4 item 3). Each kind shows its count. */}
-      <FilterPills
-        items={TIMELINE_FILTERS.map((f) => ({
-          id: f.id,
-          label: f.label,
-          count: f.id === "all" ? entries.length : entries.filter((e) => entryKind(e) === f.id).length,
-        }))}
-        activeId={filter}
-        onChange={(id) => setFilter(id as TimelineFilter)}
-      />
+      <div ref={typeRow} className="shrink-0">
+        <FilterPills
+          items={TIMELINE_FILTERS.map((f) => ({
+            id: f.id,
+            label: f.label,
+            count: f.id === "all" ? entries.length : entries.filter((e) => entryKind(e) === f.id).length,
+          }))}
+          activeId={filter}
+          onChange={(id) => setFilter(id as TimelineFilter)}
+        />
+      </div>
       {filter === "task" ? (
         <FilterPills
           items={TASK_STATES.map((s) => ({ id: s.id, label: s.label, count: stateCounts[s.id] }))}

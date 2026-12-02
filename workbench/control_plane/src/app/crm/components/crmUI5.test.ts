@@ -90,4 +90,13 @@ describe("the Timeline component", () => {
     expect(src).toContain("Clear filter");
     expect(src).toContain("filteredEmptyLine(filter, taskState)");
   });
+  it("moves focus to the All pill before the clear button leaves the screen", () => {
+    const src = readFileSync(new URL("./Timeline.tsx", import.meta.url), "utf-8");
+    const start = src.indexOf("const clearFilters = () => {");
+    expect(start).toBeGreaterThan(-1);
+    const body = src.slice(start, src.indexOf("};", start));
+    expect(body).toContain('typeRow.current?.querySelector("button")?.focus()');
+    expect(body.indexOf(".focus()")).toBeLessThan(body.indexOf('setFilter("all")'));
+    expect(src).toContain("ref={typeRow}");
+  });
 });
