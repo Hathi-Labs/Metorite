@@ -230,14 +230,18 @@ infra() {
 
 vm() {
   say "4. The VM $AROH_VM ($AROH_MACHINE, ${AROH_DISK_GB} GB) in $AROH_SUBNET"
-  local sql_ip="" pub=""
+  local sql_ip="" pub="" ref
   if [ "$mode" = apply ]; then
+    # Production never gets a branch name as aroh-ref (pin_ref).
+    ref="$(ref_for_conf "$AROH_REF")"
     sql_ip="$(sql_private_ip)"
     pub="$(sql_has_public_ip)"
     [ -n "$sql_ip" ] || fail "$AROH_SQL_INSTANCE has no private address yet. AROH-1 (task 4238) makes it first."
     [ "$pub" != "True" ] || fail "$AROH_SQL_INSTANCE has a public IP. The epic forbids it. Stop, and tell AROH-1."
   else
     sql_ip='<the private IP of aroh-sql-test>'
+    ref="$AROH_REF"
+    [ "$conf" != gcp.prod.conf ] || ref="<the commit SHA of $AROH_REF>"
   fi
   if [ "$mode" = apply ] && exists gcloud compute instances describe "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}"; then
     note "exists, kept. To deploy another commit: bash deploy/gcp/infra.sh redeploy <ref>"
@@ -253,7 +257,7 @@ vm() {
       --boot-disk-size="${AROH_DISK_GB}GB" --boot-disk-type=pd-balanced \
       --shielded-secure-boot --shielded-vtpm --shielded-integrity-monitoring \
       --service-account="$SA_EMAIL" --scopes=cloud-platform \
-      --metadata="$(vm_metadata "$sql_ip")" \
+      --metadata="$(vm_metadata "$sql_ip" "$ref")" \
       --metadata-from-file=startup-script="$here/startup.sh"
     # --labels labels the instance only. The boot disk takes the same name.
     run gcloud compute disks add-labels "$AROH_VM" "${P[@]}" --zone="$AROH_ZONE" --labels="$AROH_LABELS"

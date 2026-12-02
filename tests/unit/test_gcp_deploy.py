@@ -783,6 +783,7 @@ def test_prod_plan_calls_no_gcloud_and_targets_aroh_prod(tmp_path: Path):
     assert "--project=aroh-prod" in out and "metorite-513907" not in out
     assert "aroh-seed=none" in out and "aroh-base-host=aroh.si" in out
     assert "aroh-deployment-label=aroh-prod" in out and "aroh-demo-email" not in out
+    assert "aroh-ref=main" not in out, "production never gets a branch name as aroh-ref"
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
@@ -820,8 +821,9 @@ def test_prod_vm_finds_only_its_own_psc_address(tmp_path: Path, fr: str, found: 
 def test_the_seed_fails_closed_outside_the_test_project():
     lib = _read(GCP / "lib.sh")
     body = lib[lib.index("seed_mode() {"):lib.index("deployment_label() {")]
-    assert 'm="$(md_key instance/attributes/aroh-seed)"' in body
-    assert 'project="$(md_key project/project-id)"' in body
+    assert 'm="$(md_key instance/attributes/aroh-seed)" || exit 1' in body
+    assert 'project="$(md_key project/project-id)" || exit 1' in body
+    assert 'l="$(md_key instance/attributes/aroh-deployment-label)" || exit 1' in lib
     assert "AROH_DEMO_PROJECT=metorite-513907" in lib
     assert _gcp_env()["AROH_PROJECT"] == "metorite-513907", "the demo project is the test project"
     md_key = lib[lib.index("md_key() {"):lib.index("AROH_DEMO_PROJECT=")]

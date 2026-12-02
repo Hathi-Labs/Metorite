@@ -97,11 +97,13 @@ AROH_DEMO_PROJECT=metorite-513907
 # whose key cannot be read stops, and never seeds.
 seed_mode() {
   local m project
-  m="$(md_key instance/attributes/aroh-seed)"
+  # `|| exit 1`: errexit is off inside a command substitution, so a failed
+  # inner read must end this function by hand.
+  m="$(md_key instance/attributes/aroh-seed)" || exit 1
   m="${m:-demo}"
   case "$m" in demo|none) ;; *) fail "aroh-seed must be demo or none" ;; esac
   if [ "$m" = demo ]; then
-    project="$(md_key project/project-id)"
+    project="$(md_key project/project-id)" || exit 1
     [ "$project" = "$AROH_DEMO_PROJECT" ] \
       || fail "the demo seed runs only in $AROH_DEMO_PROJECT, and this VM is in '${project:-none}'. Set aroh-seed=none."
   fi
@@ -111,7 +113,7 @@ seed_mode() {
 # The deployment label that the operator console offers by default.
 deployment_label() {
   local l
-  l="$(md_key instance/attributes/aroh-deployment-label)"
+  l="$(md_key instance/attributes/aroh-deployment-label)" || exit 1
   l="${l:-aroh-test}"
   [[ "$l" =~ ^aroh-[a-z0-9-]+$ ]] || fail "aroh-deployment-label '$l' must start with aroh-"
   printf '%s' "$l"
