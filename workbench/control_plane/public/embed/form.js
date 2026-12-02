@@ -4,24 +4,33 @@
   if (!s) {
     var all = d.getElementsByTagName("script");
     for (var i = all.length - 1; i >= 0; i--) {
-      if (all[i].getAttribute("data-form")) { s = all[i]; break; }
+      if (all[i].getAttribute("data-form") && !all[i].getAttribute("data-form-frame")) { s = all[i]; break; }
     }
   }
   if (!s) return;
   var token = s.getAttribute("data-form");
   if (!token || !T.test(token)) return;
+  s.setAttribute("data-form-frame", "1");
   var all2 = d.getElementsByTagName("iframe");
   for (var j = 0; j < all2.length; j++) {
     if (all2[j].getAttribute("data-form-frame") === token) return;
   }
   var a = d.createElement("a");
-  a.href = s.src;
+  var u = s.src;
+  if (typeof u !== "string" || !/^https?:\/\/[^\/?#]/i.test(u)) return;
+  a.href = u;
+  if (!a.host || !/^https?:$/.test(a.protocol)) return;
   var origin = a.protocol + "//" + a.host;
   var pp = s.getAttribute("data-page-path");
   if (!pp || !/^\/[A-Za-z0-9_\/-]{0,40}$/.test(pp)) pp = "/f";
   var q = [];
   function add(k, v) {
-    if (v) q.push(k + "=" + encodeURIComponent(String(v).slice(0, 500)));
+    if (!v) return;
+    try {
+      v = String(v).slice(0, 500);
+      if (/[\uD800-\uDBFF]$/.test(v)) v = v.slice(0, -1);
+      q.push(k + "=" + encodeURIComponent(v));
+    } catch (err) { return err; }
   }
   add("page", w.location.href);
   add("ref", d.referrer);

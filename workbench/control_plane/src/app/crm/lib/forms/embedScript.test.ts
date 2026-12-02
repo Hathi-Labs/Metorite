@@ -114,7 +114,8 @@ function makePage(search = "", referrer = "") {
   function post(data: unknown, origin: string, source: unknown) {
     (listeners.message || []).forEach((l) => l({ data, origin, source }));
   }
-  return { addScript, run, frames, post, fired, listeners };
+  const setHref = (h: string) => { win.location.href = h; };
+  return { addScript, run, frames, post, fired, listeners, setHref };
 }
 
 function query(src: string): Record<string, string> {
@@ -129,7 +130,7 @@ describe("form.js source", () => {
   it("is small", () => {
     expect(Buffer.byteLength(SRC, "utf-8")).toBeLessThan(3072);
   });
-  it.each([/cookie/i, /localStorage/, /sessionStorage/, /eval/, /innerHTML/, /document\.write/, /metorite/i, /fetch/, /XMLHttpRequest/, /sendBeacon/, /WebSocket/])(
+  it.each([/cookie/i, /localStorage/, /sessionStorage/, /eval/, /innerHTML/, /document\.write/, /metorite/i, /aroh/i, /fetch/, /XMLHttpRequest/, /sendBeacon/, /WebSocket/])(
     "does not contain %s",
     (re) => {
       expect(SRC).not.toMatch(re);
@@ -295,5 +296,77 @@ describe("form.js several forms", () => {
     p.run(p.addScript(TOKEN));
     p.run(p.addScript(TOKEN));
     expect(p.frames()).toHaveLength(1);
+  });
+});
+
+describe("form.js never throws on a bad value", () => {
+  const src = (p: ReturnType<typeof makePage>) => (p.frames()[0] as unknown as { src: string }).src;
+  it("cuts on a code point boundary (the crafted utm link)", () => {
+    const p = makePage("?utm_source=" + "a".repeat(499) + "%F0%9F%98%80");
+    p.run(p.addScript(TOKEN));
+    expect(p.frames()).toHaveLength(1);
+    expect(query(src(p)).utm_source).toBe("a".repeat(499));
+  });
+  it("skips a lone surrogate in page and ref and still builds the iframe", () => {
+    const p = makePage("?utm_medium=m", "https://ref.example/\uD83D");
+    p.run(p.addScript(TOKEN));
+    expect(p.frames()).toHaveLength(1);
+    const q = query(src(p));
+    expect(q.ref).toBe("https://ref.example/");
+    expect(q.utm_medium).toBe("m");
+    const p2 = makePage("?utm_medium=m");
+    p2.setHref("https://c.example/\uD83D\uD83D");
+    p2.run(p2.addScript(TOKEN));
+    expect(p2.frames()).toHaveLength(1);
+    expect(query(src(p2)).utm_medium).toBe("m");
+  });
+});
+
+describe("form.js stays inert without a usable origin", () => {
+  it.each([
+    ["inline", ""],
+    ["data", "data:text/javascript,1"],
+    ["blob", "blob:https://x.example/abc"],
+    ["ftp", "ftp://x.example/a.js"],
+    ["no host", "https:///a.js"],
+    ["page url (empty src resolved)", "javascript:void(0)"],
+  ])("%s", (_n, srcUrl) => {
+    const p = makePage();
+    const s = p.addScript(TOKEN, {}, srcUrl);
+    p.run(s);
+    expect(p.frames()).toHaveLength(0);
+    expect(p.listeners.message).toBeUndefined();
+  });
+  it("inert when src is missing", () => {
+    const p = makePage();
+    const s = p.addScript(TOKEN);
+    delete (s as { src?: string }).src;
+    p.run(s);
+    expect(p.frames()).toHaveLength(0);
+  });
+});
+
+describe("form.js fallback script choice", () => {
+  it("each async run picks its own unmarked script", () => {
+    const p = makePage();
+    const s1 = p.addScript(TOKEN);
+    p.run(s1, false);
+    const s2 = p.addScript("tok_secondXYZ");
+    p.run(s2, false);
+    expect(p.frames().map((f) => f.attrs["data-form-frame"])).toEqual([TOKEN, "tok_secondXYZ"]);
+  });
+  it("two scripts in the page, two async runs: each picks its own", () => {
+    const p = makePage();
+    p.addScript(TOKEN);
+    const s2 = p.addScript("tok_secondXYZ");
+    p.run(s2, false);
+    p.run(s2, false);
+    expect(p.frames().map((f) => f.attrs["data-form-frame"]).sort()).toEqual(["tok_secondXYZ", TOKEN].sort());
+  });
+  it("marks the script processed", () => {
+    const p = makePage();
+    const s = p.addScript(TOKEN);
+    p.run(s, false);
+    expect(s.attrs["data-form-frame"]).toBeTruthy();
   });
 });

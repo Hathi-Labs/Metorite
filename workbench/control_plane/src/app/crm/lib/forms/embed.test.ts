@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { create } from "qrcode";
 import { brandFor } from "@/lib/brand";
@@ -60,6 +62,40 @@ describe("formUrl", () => {
   });
 });
 
+describe("local origin lookalikes", () => {
+  const evil = ["http://localhost.evil.com", "http://127.0.0.1.evil.com", "http://localhost:3000.evil.com", "http://evil.com/localhost"];
+  it.each(evil)("refuses %s everywhere", (origin) => {
+    const h = { ...host, origin };
+    expect(() => formUrl(form, h)).toThrow(/host origin/);
+    expect(() => scriptSnippet(form, h)).toThrow(/host origin/);
+    expect(() => iframeSnippet(form, h)).toThrow(/host origin/);
+  });
+  it("a lookalike domain is a plain host, and localhost with a bad tail is not a host", () => {
+    expect(isAllowedDomain("localhost.evil.com")).toBe(true);
+    expect(isAllowedDomain("localhost:3000.evil.com")).toBe(false);
+    expect(isAllowedDomain("localhost:")).toBe(false);
+  });
+});
+
+describe("host paths", () => {
+  it("refuses a hostile page_path", () => {
+    for (const page_path of ['/f"><x', "/f?x", "f", "/" + "a".repeat(41)]) {
+      expect(() => formUrl(form, { ...host, page_path })).toThrow(/page path/);
+      expect(() => iframeSnippet(form, { ...host, page_path })).toThrow(/page path/);
+    }
+  });
+  it("refuses a hostile script_path", () => {
+    for (const script_path of ['/x"><script>', "x.js", "/", "/a b.js", "/" + "a".repeat(101)]) {
+      expect(() => scriptSnippet(form, { ...host, script_path })).toThrow(/script path/);
+    }
+  });
+  it("keeps the src free of raw quote, angle bracket and ampersand", () => {
+    // The path patterns and the URL parser leave no way to reach the escape. It stays as defence in depth.
+    const s = iframeSnippet(form, host, "a-b");
+    expect(s).not.toMatch(/src="[^"]*[<>&'][^"]*"/);
+  });
+});
+
 describe("scriptSnippet", () => {
   it("is one line with the token", () => {
     const s = scriptSnippet(form, host);
@@ -108,6 +144,7 @@ describe("brands", () => {
     expect(b).toBeTruthy();
     expect(out).not.toMatch(/metorite/i);
     expect(out).not.toMatch(/aroh/i);
+    expect(readFileSync(resolve(__dirname, 'embed.ts'), 'utf-8')).not.toMatch(/metorite|aroh/i);
     expect(scriptSnippet(form, h)).not.toMatch(/data-(?!form=)/);
   });
 });
@@ -124,6 +161,8 @@ describe("isAllowedDomain", () => {
     "123.example.com",
     "localhost",
     "localhost:3000",
+    "example.com:65535",
+    "example.com:1",
     "x1.in",
   ])("accepts %s", (v) => {
     expect(isAllowedDomain(v)).toBe(true);
@@ -149,6 +188,12 @@ describe("isAllowedDomain", () => {
     "example.com.",
     "example.com:",
     "example.com:123456",
+    "example.com:65536",
+    "example.com:0",
+    "example.com:00080",
+    "example.com:080",
+    "localhost:0",
+    "localhost:70000",
     "example.com:abc",
     "*example.com",
     "exämple.com",

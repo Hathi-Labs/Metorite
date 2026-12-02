@@ -8,7 +8,7 @@
 // cookie-free host (`FormsHost`).
 //
 // Brand rule: no text made here names a product brand. Every string comes from
-// the form and the host, so the Aroh build shows Aroh. `embed.test.ts` fences it.
+// the form and the host, so each build shows its own brand. `embed.test.ts` fences it.
 //
 // The embed script (`public/embed/form.js`) runs on the customer's page. Its
 // rules, fenced by `embedScript.test.ts`:
@@ -45,6 +45,9 @@ function checkedOrigin(origin: string): string {
   return url.origin;
 }
 
+const SCRIPT_PATH_PATTERN = /^\/[A-Za-z0-9._\/-]{1,100}$/;
+const PAGE_PATH_PATTERN = /^\/[A-Za-z0-9_\/-]{0,40}$/;
+
 function checkedToken(token: string): string {
   if (!isFormToken(token)) throw new Error("The form token is not valid.");
   return token;
@@ -53,6 +56,7 @@ function checkedToken(token: string): string {
 export function formUrl(form: Pick<FormDef, "token">, host: FormsHost, source?: string): string {
   const origin = checkedOrigin(host.origin);
   const token = checkedToken(form.token);
+  if (!PAGE_PATH_PATTERN.test(host.page_path)) throw new Error("The form page path is not valid.");
   let url = `${origin}${host.page_path}/${token}`;
   if (source !== undefined) {
     if (!EMBED_SOURCE_PATTERN.test(source)) {
@@ -75,7 +79,9 @@ function escapeHtml(text: string): string {
 export function scriptSnippet(form: Pick<FormDef, "token">, host: FormsHost): string {
   const origin = checkedOrigin(host.origin);
   const token = checkedToken(form.token);
-  return `<script async src="${origin}${host.script_path}" data-form="${token}"></script>`;
+  if (!SCRIPT_PATH_PATTERN.test(host.script_path)) throw new Error("The form script path is not valid.");
+  const src = escapeHtml(`${origin}${host.script_path}`);
+  return `<script async src="${src}" data-form="${token}"></script>`;
 }
 
 export function iframeSnippet(form: Pick<FormDef, "token" | "name">, host: FormsHost, source?: string): string {
@@ -109,11 +115,12 @@ export async function qrDataUrl(text: string): Promise<string> {
 // A host name only: lower case letters, digits, `.` and `-`. An optional port.
 // One leading `*.` wildcard. At least two labels, so a bare TLD ("com") fails.
 // `localhost` stays legal for local development.
+const PORT = "(?:[1-9]\\d{0,3}|[1-5]\\d{4}|6[0-4]\\d{3}|65[0-4]\\d{2}|655[0-2]\\d|6553[0-5])";
 const LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
-const DOMAIN_PATTERN = new RegExp(`^(?:\\*\\.)?${LABEL}(?:\\.${LABEL})+(?::\\d{1,5})?$`);
+const DOMAIN_PATTERN = new RegExp(`^(?:\\*\\.)?${LABEL}(?:\\.${LABEL})+(?::${PORT})?$`);
 
 export function isAllowedDomain(value: string): boolean {
-  if (value === "localhost" || /^localhost:\d{1,5}$/.test(value)) return true;
+  if (value === "localhost" || new RegExp(`^localhost:${PORT}$`).test(value)) return true;
   if (value.length === 0 || value.length > 260) return false;
   return DOMAIN_PATTERN.test(value);
 }
