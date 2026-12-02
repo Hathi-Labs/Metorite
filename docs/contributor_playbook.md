@@ -186,6 +186,12 @@ page, screen or flow. D243 replaces the three owner waits of 2026-11-21
   CI/CD (`agent_coordination.md` §3.10.1).
 - **A new screen.** Post its captures on the task when you merge, so the
   owner can look later (D200).
+- **You approve the owner's HIGH and seam PRs too (D243.5, 2026-12-01).**
+  When a lane of the owner asks for an Approve on a HIGH slice or a
+  shared-seam change, your answer counts as the owner's. The lane adds you
+  as an assignee first, so the question reaches you. Before you answer, read
+  the evidence on the task: the Opus review, the verify line and a green
+  `pr-check`. A flag flip and the Approve of a new screen stay the owner's.
 
 **A flag flip is the owner's (D218).** A merge is not a flip. Post the
 captures on the task, and ask "Approve the flag flip" or "Change it". Your

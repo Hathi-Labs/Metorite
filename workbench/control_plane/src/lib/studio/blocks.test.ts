@@ -398,7 +398,7 @@ describe("Table: the D1 bind path with field types", () => {
     const f = (type: FieldSpec["type"]): FieldSpec => ({ key: "k", type });
     expect(displayValue(f("checkbox"), true)).toBe("Yes");
     expect(displayValue(f("multiSelect"), ["A", "B"])).toBe("A, B");
-    expect(displayValue(f("relation"), { id: "c-1" })).toBe("c-1");
+    expect(displayValue(f("relation"), { id: "c-1" })).toBe("Linked record");
     expect(displayValue(f("text"), null)).toBe("");
   });
   it("a grid with no filterable flag draws no filter box", () => {

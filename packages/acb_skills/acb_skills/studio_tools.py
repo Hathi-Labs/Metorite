@@ -102,11 +102,16 @@ from acb_common.studio_manifest import (
     BLOCKS,
     LAYOUTS,
     MAX_CELLS_PER_PAGE,
+    MAX_CELLS_PER_SECTION,
     MAX_COLS,
+    MAX_COUNT_LABEL,
+    MAX_HEADER_TEXT,
     MAX_NAV_COUNTS,
     MAX_NAV_ROWS,
     MAX_NAV_SECTIONS,
     MAX_PAGES,
+    MAX_SECTION_TITLE,
+    MAX_SECTIONS_PER_PAGE,
     MAX_TABS_PER_PAGE,
     NAV_ICONS,
     OBJECT_OPS,
@@ -983,9 +988,110 @@ def runtime_line(manifest: Any) -> str:
     return f"Runtime: {kind}, {cost}."
 
 
+#: STU-CE-1: the most pieces that one plan holds, the most characters of one
+#: piece text, and the most piece lines that the card shows.
+MAX_PIECES = 30
+MAX_PIECE_TEXT_CHARS = 300
+MAX_PIECE_CARD_LINES = 10
+MAX_PIECE_LINE_CHARS = 100
+MAX_PIECE_CARD_CHARS = 800
+PIECE_SOURCES = ("prebuilt", "custom")
+PIECE_KINDS = ("screen", "module", "app")
+
+
+def _piece_errors(item: Any, i: int) -> list[dict[str, str]]:
+    """The errors of one piece, at index *i*."""
+    if not isinstance(item, dict):
+        return [{"path": f"$.pieces[{i}]", "message": "A piece must be an object."}]
+    errors: list[dict[str, str]] = []
+
+    def bad(key: str, message: str) -> None:
+        errors.append({"path": f"$.pieces[{i}].{key}", "message": message})
+
+    def text(key: str) -> str:
+        value = item.get(key)
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            bad(key, f"The {key} must be text.")
+            return ""
+        if len(value) > MAX_PIECE_TEXT_CHARS:
+            bad(key, f"The {key} holds at most {MAX_PIECE_TEXT_CHARS} characters.")
+        return value.strip()
+
+    need, pid, gap, kind = text("need"), text("id"), text("gap"), text("kind")
+    if not need:
+        bad("need", "A piece needs a need: the part of the app that it serves.")
+    source = item.get("source")
+    if source not in PIECE_SOURCES:
+        bad("source", "The source must be prebuilt or custom.")
+    elif source == "prebuilt" and not pid:
+        bad("id", "A prebuilt piece needs the id that studio_describe gave.")
+    if kind and kind not in PIECE_KINDS:
+        bad("kind", "The kind must be screen, module or app.")
+    if source == "custom":
+        if not kind:
+            bad("kind", "A custom piece needs a kind: screen, module or app.")
+        if not gap:
+            bad("gap", "A custom piece needs one sentence that says what no "
+                       "ready-made piece does.")
+    return errors
+
+
+def check_pieces(pieces: Any) -> list[dict[str, str]]:
+    """The errors of a *pieces* list, each with its JSON path. Empty when it is valid.
+
+    ``None`` is valid: a plan with no pieces is the plan of before. A prebuilt
+    piece needs an ``id``. A custom piece needs a ``kind`` and one ``gap``
+    sentence, so a custom piece always says why no ready-made piece fits."""
+    if pieces is None:
+        return []
+    if not isinstance(pieces, list):
+        return _sentence("The pieces must be a list.", "$.pieces")
+    if len(pieces) > MAX_PIECES:
+        return _sentence(f"The plan holds at most {MAX_PIECES} pieces.", "$.pieces")
+    return [e for i, item in enumerate(pieces) for e in _piece_errors(item, i)]
+
+
+def pieces_card_lines(pieces: Any) -> list[str]:
+    """The plain lines of the Pieces section, or [] for no pieces.
+
+    Each piece text is member data, so it shows inside « » with no « or » of
+    its own (:func:`_name`, the one seam of the outline). The section holds at
+    most :data:`MAX_PIECE_CARD_LINES` lines and :data:`MAX_PIECE_CARD_CHARS`
+    characters. It ends with "And N more pieces." when it cuts, so the card
+    keeps its approve line inside the context limit."""
+    if not isinstance(pieces, list) or not pieces:
+        return []
+    def fenced(value: Any, room: int) -> str:
+        # Cut the text first, then fence it, so a cut never leaves an open «.
+        text = _line_of(str(value or "").replace("«", "").replace("»", ""), room)
+        return "«" + text + "»"
+
+    lines: list[str] = []
+    for item in pieces:
+        need = item.get("need", "")
+        if item.get("source") == "prebuilt":
+            line = f"Ready-made: {fenced(need, 40)} ({fenced(item.get('id', ''), 30)})"
+        else:
+            line = f"Custom {item.get('kind')}: {fenced(need, 30)}. Gap: {fenced(item.get('gap', ''), 40)}"
+        lines.append(line)
+    shown: list[str] = []
+    used = 0
+    for line in lines[:MAX_PIECE_CARD_LINES]:
+        if used + len(line) + 1 > MAX_PIECE_CARD_CHARS:
+            break
+        shown.append(line)
+        used += len(line) + 1
+    if len(lines) > len(shown):
+        shown.append(f"And {len(lines) - len(shown)} more pieces.")
+    return ["Pieces:", *shown]
+
+
 def plan_card_text(manifest: Any, held: bool = False,
                    added: list[dict[str, str]] | None = None,
-                   skipped: list[str] | None = None) -> str:
+                   skipped: list[str] | None = None,
+                   pieces: list[dict[str, Any]] | None = None) -> str:
     """The text of the plan card: the outline, the count of parts, the line of
     the tables, the cost line, and what approval does.
 
@@ -1001,6 +1107,7 @@ def plan_card_text(manifest: Any, held: bool = False,
         f"Parts: {parts_count(manifest)}",
         structure_line(manifest),
         runtime_line(manifest),
+        *pieces_card_lines(pieces),
         *([note] if note else []),
         COST_LINE,
         PLAN_APPROVE_HELD if held else PLAN_APPROVE_CLEAR,
@@ -1008,7 +1115,8 @@ def plan_card_text(manifest: Any, held: bool = False,
 
 
 @annotate(read_only=True, idempotent=True, open_world=False)
-async def studio_plan(manifest: dict[str, Any]) -> dict[str, Any]:
+async def studio_plan(manifest: dict[str, Any],
+                      pieces: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Check an app manifest, then show the member ONE plan card and wait.
 
     The card lists the objects, views, workflows, skill, connections and
@@ -1019,10 +1127,20 @@ async def studio_plan(manifest: dict[str, Any]) -> dict[str, Any]:
     and studio_publish can publish this exact manifest. When the check added
     record actions, the result holds the completed manifest. Save that
     manifest with studio_save before you publish.
+
+    Before you plan, call studio_describe with part pieces for each need, to
+    find a ready-made piece. Send pieces as a list of {need, source, id} for a
+    prebuilt piece, or {need, source, kind, gap} for a custom piece. Send a
+    custom piece only with its gap: one sentence on what no ready-made piece
+    does. A custom piece with no gap shows no card. Pieces never change what
+    publishes.
     """
     doc, bad = _as_doc(manifest)
     if bad is not None:
         return bad
+    piece_errors = check_pieces(pieces)
+    if piece_errors:
+        return _result(False, piece_errors, [])  # no card for a bad pieces list
     checked = await _checked(doc, [])
     if not checked["ok"]:
         return _result(False, checked["errors"], [])  # no card for an invalid manifest
@@ -1031,7 +1149,8 @@ async def studio_plan(manifest: dict[str, Any]) -> dict[str, Any]:
     skipped = checked.get("record_actions_skipped", [])
     title = f"Build {_name(doc.get('name', '?'), True)}?"
     detail = f"{parts_count(doc)} parts. {COST_LINE}"
-    context = plan_card_text(doc, held=await _must_ask(), added=added, skipped=skipped)
+    context = plan_card_text(doc, held=await _must_ask(), added=added, skipped=skipped,
+                             pieces=pieces)
     from acb_skills import ask_tools
 
     # The run's own member may answer, and no other (PZ-32). The member is the
@@ -1200,7 +1319,7 @@ async def studio_list_actions(
 
 
 #: The parts that :func:`studio_describe` serves, in the order it names them.
-DESCRIBE_PARTS = ("manifest", "fields", "blocks", "runtime", "frame")
+DESCRIBE_PARTS = ("manifest", "fields", "blocks", "runtime", "frame", "pieces")
 
 
 def _describe_fields() -> dict[str, Any]:
@@ -1339,6 +1458,15 @@ FRAME_EXAMPLE: dict[str, Any] = {
 _C0 = {"view": "all-tasks", "span": 2}
 _C1 = {"view": "by-status"}
 
+#: One page with a `header` and `sections` for the `frame` part (STU-AF7). The test adds the
+#: object `visit` and the two views of `FRAME_EXAMPLE`, and validates the result.
+SECTIONS_EXAMPLE: dict[str, Any] = {
+    "id": "today", "title": "Today",
+    "header": {"text": "The visits of your team.", "count": {"object": "visit", "label": "visits"}},
+    "sections": [{"id": "open", "title": "Open", "cells": [_C0]},
+                 {"id": "stats", "title": "Stats", "cells": [_C1]}],
+}
+
 #: The tab and cell acts for the `frame` part (AF-8e). `studio_patch` has no `move`, so each act
 #: is more than one op. A cell or a tab is copied BY VALUE. Each `ops` list is an example that
 #: runs on `FRAME_EXAMPLE`, and the test applies it and validates the result.
@@ -1449,7 +1577,7 @@ def _describe_design() -> dict[str, Any]:
 def _describe_layouts() -> dict[str, Any]:
     """The page presets and their regions, from the model (STU-LY-8)."""
     return {
-        "note": "A page with a `layout` has `regions` and no tabs, cells or side. "
+        "note": "A page with a `layout` has `regions` and no tabs, cells, sections or side. "
                 "One primary layout for each page. When two fit, give the second its own page. "
                 "Tell the member your choice in one sentence. They may change it.",
         "presets": {
@@ -1478,18 +1606,29 @@ def _describe_frame() -> dict[str, Any]:
             "nav_sections": MAX_NAV_SECTIONS,
             "nav_rows_per_section": MAX_NAV_ROWS,
             "nav_counts": MAX_NAV_COUNTS,
+            "sections_per_page": MAX_SECTIONS_PER_PAGE,
+            "cells_per_section": MAX_CELLS_PER_SECTION,
+            "header_text_chars": MAX_HEADER_TEXT,
+            "section_title_chars": MAX_SECTION_TITLE,
+            "count_label_chars": MAX_COUNT_LABEL,
         },
         "rules": [
-            "A page has tabs or cells, not both. A page with a `layout` has `regions` instead of both.",
+            "A page has `tabs`, `cells` or `sections`, only one of them. A page with a `layout` has `regions` instead.",
             "A cell names a view id that the manifest declares.",
             "A span is at most the columns of the page.",
             "A nav needs pages, so write `pages` before `nav`.",
             "Each rail row names a page id that the manifest declares.",
             "The cell cap is for each list: the flat `cells` of a page, or the `cells` of each tab.",
             "A tab id is unique in its page. A tab has a title and a `cells` list.",
-            "A page that loses its last cell or its last tab needs the other list, so it is never empty.",
+            "A page that loses its last cell, tab or section needs one of the other two lists, so it is never empty.",
+            "A section folds. It has a dashed `id` that is unique in its page, a `title` and `cells`.",
+            "A section has 1 to `cells_per_section` cells. All sections of a page together hold at most `cells_per_list`.",
+            "A page may have a `header`, a page with a `layout` too: a `text` of one sentence and an optional `count`.",
+            "A header `count` names an `object` that `objects` declares, with an optional `label`.",
+            "The count shows only with an `object:<name>.list` action that has no `set`. The tools add that action.",
+            "The header `text`, the count `label` and a section `title` are not blank and hold no control character.",
             "Two nav sections do not share a title.",
-            "A rail row may have `count: true`. Its page needs a table or board view in a cell, a tab or the side.",
+            "A rail row may have `count: true`. Its page needs a table or board view in a cell, a tab, a section or the side.",
             "The whole `nav` has at most `nav_counts` rows with a count. The filter and the sort stay on the view.",
             "A rename of a page id needs a second op that fixes each nav row that named it.",
             "Use no colour and no pixel size. Use only the icon names of the list.",
@@ -1505,14 +1644,80 @@ def _describe_frame() -> dict[str, Any]:
         "steps": FRAME_STEPS,
         "icons": list(NAV_ICONS),
         "example": FRAME_EXAMPLE,
+        "sections_example": SECTIONS_EXAMPLE,
     }
 
 
+#: STU-CE-1: what each block does, in words that a need can match.
+_BLOCK_WHY: dict[str, str] = {
+    "table": "rows of records, with sort and filter",
+    "form": "a form to add or edit one record",
+    "detail": "all fields of one record",
+    "board": "records in columns by status, like a kanban",
+    "chart": "a chart of counts or totals",
+    "stat": "one big number, such as a total",
+    "calendar": "records on a calendar by date",
+    "timeline": "records on a time line",
+    "mindMap": "a map of linked ideas",
+    "processFlow": "steps of a process as a flow",
+    "checklist": "a list of items to tick off",
+    "map": "records on a map by place",
+    "markdown": "free text with headings and lists",
+    "tree": "records in a parent and child tree",
+}
+MAX_PIECE_CANDIDATES = 10
+_PIECES_NO_NEED = ("Give the need in words, such as a table of parts, "
+                   "so that the search has something to match.")
+
+
+async def _describe_pieces(need: str) -> dict[str, Any]:
+    """The candidates for *need*: blocks, layouts and catalog actions, best match first.
+
+    A simple word match, with no model call. Live tool packages are not here:
+    no Studio tool reads them today. A catalog that cannot be read leaves the
+    actions out, and the answer still holds the blocks and the layouts."""
+    words = [w for w in re.findall(r"[a-z0-9]+", need.lower()) if len(w) >= 3]
+    rows: list[tuple[int, int, dict[str, str]]] = []
+
+    def add(kind: str, pid: str, title: str, why: str, *extra: str) -> None:
+        hay = " ".join((pid, title, why, *extra)).lower()
+        score = sum(1 for w in words if w in hay)
+        if score:
+            rows.append((score, len(rows), {"kind": kind, "id": pid, "title": title,
+                                            "why": _clip(why, 120)}))
+
+    for token in BLOCKS:
+        why = _BLOCK_WHY.get(token, "a block of the manifest")
+        add("block", token, token, f"Block that gives {why}.")
+    layout_words = dict(LAYOUT_WORDS)
+    for name in PRESET_REGIONS:
+        add("layout", name, name.replace("_", " "),
+            f"Page layout {name.replace('_', ' ')}.", *layout_words.get(name, ()))
+    try:
+        catalog_rows = await _read_catalog()
+    except _Refused:
+        catalog_rows = []
+    for r in catalog_rows:
+        if r.get("source") == "tool":
+            continue  # a chat tool: an app cannot use it
+        title = str(r.get("title") or r["id"])
+        add("action", str(r["id"]), _clip(title, MAX_ACTION_TITLE_CHARS),
+            f"Action that an app may use: {_clip(title, 60)}.")
+    rows.sort(key=lambda t: (-t[0], t[1]))
+    return {"need": _clip(need, MAX_PIECE_TEXT_CHARS),
+            "candidates": [r for _s, _i, r in rows[:MAX_PIECE_CANDIDATES]]}
+
+
 @annotate(read_only=True, idempotent=True, open_world=False)
-async def studio_describe(part: str = "manifest") -> dict[str, Any]:
-    """Read the live manifest schema (manifest), the field types (fields), the block tokens (blocks), the runtime kinds (runtime) or the page and rail rules and caps (frame)."""
-    if part == "manifest":
-        body: dict[str, Any] = {"schema": Manifest.model_json_schema()}
+async def studio_describe(part: str = "manifest", need: str = "") -> dict[str, Any]:
+    """Read the live manifest schema (manifest), the field types (fields), the block tokens (blocks), the runtime kinds (runtime), the page, header, section and rail rules and caps (frame), or the ready-made pieces for one need (pieces, with need)."""
+    body: dict[str, Any]
+    if part == "pieces":
+        if not isinstance(need, str) or not need.strip():
+            return _result(False, _sentence(_PIECES_NO_NEED), [])
+        body = {"pieces": await _describe_pieces(need)}
+    elif part == "manifest":
+        body = {"schema": Manifest.model_json_schema()}
     elif part == "fields":
         body = {"fields": _describe_fields()}
     elif part == "blocks":

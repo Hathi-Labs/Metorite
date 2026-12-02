@@ -179,6 +179,10 @@ behaviour.
   "Approve the flag flip" and "Change it". Flip the flag only after Approve.
   A new page, screen, navigation entry or flow with no flag still waits for
   **Approve** before the merge. A HIGH slice keeps its full loop.
+- **Who may Approve a HIGH slice or a shared-seam change (D243.5).** The
+  owner or Ishaan. Add `ishaanpilar@hathilabs.com` as an assignee before you
+  call `ask_on_task`, so that he can answer. The first answer binds. A flag
+  flip and the Approve of a new screen stay the owner's.
 - `engineering_practice.md` §1.3 owns this step.
 
 **5 — Verify.** Dispatch `ws-verifier`. It checks each behaviour criterion on
@@ -355,7 +359,7 @@ PREVIEW:  APPROVED | AWAITING-OWNER | skipped (nothing to see) — <the URL>
 VERIFY:   PASS | FAIL — <the decisive evidence>
 TIER:     HIGH | STANDARD | LOW — <one line why>
 REVIEW:   APPROVE | n findings | skipped (LOW)
-GATE:     pr-check PASS + premerge PASS | bot DONE at <sha> (handed over) | local-staging PASS (migration or build path) | FAIL at <step>
+GATE:     pr-check PASS + premerge PASS | bot DONE at <sha> (handed over) | local-staging PASS (migration or build path, from LD-9) | FAIL at <step>
 PR:       <url, or why none>
 BOARD:    <the task's status and run state (finished | awaiting | released), and the WS row>
 OWNER NEEDS TO: <gated actions, or "nothing">
