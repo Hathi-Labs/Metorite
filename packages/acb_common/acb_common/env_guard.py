@@ -643,6 +643,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # LIMIT-1b (task 4703): the same reporter finds machine.env on Windows
     # from the profile folder.
     "USERPROFILE",
+    # STU-C10c (task 3094): the settings of scripts/measure_studio_hot.py, a
+    # measure for a scratch database. No tenant or tool may write them.
+    "MEASURE_HOTS", "MEASURE_MODE", "MEASURE_ORGS", "MEASURE_OUT", "MEASURE_SAMPLES",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",

@@ -76,8 +76,12 @@ The script prints one JSON object. Its keys:
 - `pr_check`: `runs`, `median_min`, `p90_min`, `red_rate`, `top_failing_jobs`
   (name and count over the red runs).
 - `queue_wait`: `jobs`, `median_min`, `p90_min`, `max_min`.
-- `batch_main`: `runs`, `median_min`, `p90_min`, `red_rate`. It counts the
-  `deploy.yml` runs with event push on `main`.
+- `batch_main`: `runs`, `median_min`, `p90_min`, `red_rate`, `no_verdict`. It
+  counts the `deploy.yml` runs with event push on `main`. Red and green come
+  from the unit batch job of each run, not from the run (CIV-30b). So a run
+  that is red only because `mark-green` failed is a green batch. `no_verdict`
+  counts the runs with no unit batch verdict. `red_rate`, `selection_misses`
+  and `red_main_minutes_per_day` do not count them as green.
 - `selection_misses`: `batch_red_after_pr_green`, `red_batches`, `matched`.
 - `quality`: `merged_prs`, `reverts`, `revert_share`, `red_main_minutes_per_day`,
   `hotfix_releases`, `hotfix_run_ids`. `selection_misses` in this block only

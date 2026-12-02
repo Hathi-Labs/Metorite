@@ -1909,6 +1909,26 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_sandbox_broker_tools.py and tests/unit/test_flag_reload.py.
     user_tool_disabled_orgs: str = ""
 
+    # ── The inline build of a user tool (SBX-20b, agent_sandbox.md §12.8) ──
+    #
+    # USER_TOOL_INLINE_ORGS: a comma list of organization ids, or `*` for
+    # each one. Empty, the default, is off. On for an org, a `no_match`
+    # answer of `find_tools` tells the chat to call `build_tool` now. The
+    # build then shows no card in a session with no mark, takes the image
+    # packages only, and writes a failure row when it fails. It opens
+    # nothing alone: `build_tool_open` and `sandbox_broker.tools_enabled`
+    # still decide. The one reader is `acb_skills.user_tool_build.inline_on`,
+    # and it reads the bound tenant only. A SIGHUP reload applies a change
+    # (`docs/flag_reload.md`). 🔴 A change on a box is gate
+    # `enforcement-flip`, and it must not turn on before SBX-21 merges.
+    # 🔴 It also must not turn on before the owner decides call O4 (task 3981):
+    # the card is skipped when the session has no mark, but a web page or an MCP
+    # result frames its text and does not mark the session. So an injected
+    # page can steer an inline build with no card.
+    # Fences: tests/unit/test_user_tool_inline_build.py and
+    # tests/unit/test_flag_reload.py.
+    user_tool_inline_orgs: str = ""
+
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -1962,6 +1982,15 @@ class FlagRegistry(BaseSettings):
     # a forwarded message (`work_plan.md` §6 D4). Fence:
     # tests/unit/test_wa_forward_path.py.
     whatsapp_forward_guard_orgs: str = ""
+
+    # STU-J3c-1 (ai_studio_rows/J3c.md): the orgs where a disable stops a
+    # workflow run that is running. The engine starts no new node, and a
+    # resume of a paused run of a disabled workflow starts nothing. Empty, the
+    # default, keeps the rule before J3c, and there is no `*`. The one reader
+    # is `gateway.routes.workflows.stop_flag.stop_on`. A flip is gate
+    # `enforcement-flip`, and a SIGHUP reload applies it. Fences:
+    # tests/unit/test_workflows_engine.py, test_workflow_stop_r8.py.
+    workflow_stop_orgs: str = ""
 
     # STU-J1-3 (ai_studio.md section 14 J1-3): the orgs where a workflow write
     # needs `feature:studio` on top of `feature:workflows`. A write is a
