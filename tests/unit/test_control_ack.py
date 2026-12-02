@@ -96,7 +96,7 @@ def test_cancel_run_remote_unconfirmed_reports_false(monkeypatch):
     async def _mark_inactive(_tid: str) -> None:
         cleanup.append("mark_inactive")
 
-    async def _push(_tid: str, _evt: dict[str, Any]) -> str:
+    async def _push(_tid: str, _evt: dict[str, Any], **_kw: Any) -> str:
         cleanup.append(str(_evt.get("type")))
         return "1-0"
 
@@ -121,7 +121,7 @@ def test_cancel_run_remote_confirmed_reports_true(monkeypatch):
     async def _mark_inactive(_tid: str) -> None:
         pass
 
-    async def _push(_tid: str, _evt: dict[str, Any]) -> str:
+    async def _push(_tid: str, _evt: dict[str, Any], **_kw: Any) -> str:
         return "1-0"
 
     monkeypatch.setattr(stream_relay, "dispatch_control", _dispatch)
