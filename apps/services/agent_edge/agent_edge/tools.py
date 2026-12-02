@@ -3503,7 +3503,9 @@ _RUN_SCHEMA = _object({
     # false, because it holds nothing. Read this, never state, for the lease.
     "holder_free": {"type": ["boolean", "null"]},
 })
-#: SW-43. The answer of the member that may still change. It is OPTIONAL: the
+#: SW-43. The live answer: of the member, or SW-120 of the person the question
+#: named in ``for``. ``changeable`` is true only for the member's own answer
+#: that may still change. It is OPTIONAL: the
 #: key is there only while ``agent_answer_change_enabled`` is on, so it is not
 #: in ``required`` and not in ``RUN_KEYS``.
 _RUN_SCHEMA["properties"]["answer"] = {"anyOf": [_object({

@@ -563,6 +563,10 @@ async def interrupt_run(
                     record = parsed
     with contextlib.suppress(Exception):
         actor = await stream_relay.get_run_actor(thread_id)
+    # The org of the dead run, from its own process record (written by
+    # ``start_detached`` from its server argument). The terminal event gives
+    # back the run's unread steers under it (task 4348).
+    run_org = str(record.get("org") or "") or None
     with contextlib.suppress(Exception):
         await stream_relay.push_event(thread_id, {
             "type": "CUSTOM",
@@ -573,7 +577,7 @@ async def interrupt_run(
             "type": "RUN_FINISHED",
             "threadId": thread_id,
             "interrupted": True,
-        })
+        }, organization_id=run_org)
     rec = {"threadId": thread_id, "owner": owner, **record, "actor": actor}
     if persist is not None:
         try:
