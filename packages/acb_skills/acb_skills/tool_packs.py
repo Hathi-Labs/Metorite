@@ -2191,7 +2191,9 @@ PACKS: dict[str, Pack] = {
         slug="studio",
         # STU-NAT (task 4786, STU-Q9 = yes): the line names the member's own need
         # ("a tracker, a register, a log, an approval flow"), because no member says
-        # "AI Studio" first. It says offer first, so a plain need never builds unasked.
+        # "AI Studio" first. ADVISORY (R7): the model reads the line in the index, before
+        # the pack loads. No test makes the model offer first. The live run of task 4786
+        # measures it, and tests/unit/test_pack_cues.py pins only the text and its length.
         when="Load for AI Studio, or a new tracker, register, log or approval flow: offer a small app first, then build and publish it.",
         rules=_STUDIO_RULES,
         words=_STUDIO_WORDS,
