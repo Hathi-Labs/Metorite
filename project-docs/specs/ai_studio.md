@@ -1178,7 +1178,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **REL-R4a** | 🔨 BUILT, dark (2026-12-01, task 3385) | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R4a.md) |
 | **REL-R4b** | 🔨 BUILT, dark (2026-12-02, task 4776) | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R4b.md) |
 | **REL-R4b-2** | 🔨 BUILT (2026-12-02, task 4871) | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R4b-2.md) |
-| **REL-R4c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R4c.md) |
+| **REL-R4c** | R4c-3 (task 4875) 🔨 BUILT (2026-12-02). R4c-1 and R4c-2 (tasks 4777, 4874) built dark | HIGH, R4c-3 STD | AGENT-SAFE | [row](ai_studio_rows/REL-R4c.md) |
 
 ### Group D — Blocks and the renderer
 
@@ -1622,6 +1622,15 @@ Each path was read on `82157e5fd`. A3 and C1 added their paths after that commit
 - `workbench/control_plane/src/lib/studio/relationPick.ts` — `pickTarget` and `pickerOf`, the one choice of a picker
 - `workbench/control_plane/src/components/ui/SearchPicker.tsx` — the one search picker of a record, and `src/components/studio/StudioForm.tsx` (`PickedControl`)
 - `workbench/control_plane/src/components/studio/relationNames.test.ts`, `relationPick.test.ts` and `src/lib/studio/corePick.test.ts` — the fences
+
+**REL-R4c-3, the picker of a task, a person and a project (read on `e17832aad`)**
+
+- `workbench/control_plane/src/lib/studio/coreTargets.ts` — `CORE_BARE_TARGETS` and `coreKindOf`, the twin of `studio_fields.core_kind_of`
+- `workbench/control_plane/src/lib/studio/relatedPick.ts` — the search of a task (`projectsApi.search`), a person (`peopleApi.directory`) and a project (`projectsApi.tree`). R4c-3 added it
+- `workbench/control_plane/src/lib/studio/realDoor.ts` — `getPackage` gives `objectNames`, the names of all the objects of the manifest
+- `workbench/control_plane/src/lib/studio/relationPick.ts` (`pickTarget` with `declared`) and `src/components/studio/StudioForm.tsx` (`PickedControl`)
+- `workbench/control_plane/src/app/studio/package-preview/page.tsx`, `AppFrame.tsx`, `src/components/studio/StudioRecord.tsx` and `StudioNewButton.tsx` — the surfaces that pass `declared`
+- `workbench/control_plane/src/lib/studio/relatedPick.test.ts`, `src/components/studio/relationPick.test.ts`, and the `core_kind_cases` of `tests/fixtures/studio_relation_target_cases.json` — the fences
 
 **J2, the share (read on `7eade1dd0`)**
 

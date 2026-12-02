@@ -24,6 +24,7 @@ Gate: AGENT-SAFE, with the UI gate. The owner preview gates the merge (D145). Af
 
 - The workflow write form and the step player pass no `targets`, so they keep the REL-R2 control and its id box.
 - `crm.product` and a held target, such as `crm.organization`, keep the REL-R2 control and its id box.
+- A bare `task`, `person` and `project` kept the id box here. Since REL-R4c-3 (task 4875) they use the same control ([REL-R4c](REL-R4c.md)).
 - A member without the CRM sees the refusal words and cannot pick a CRM record.
 - The lead list of the CRM leaves out a converted lead by default, so the picker does not offer one.
 

@@ -12,7 +12,8 @@
  * M2. `searchPeople` keeps the email as the id: "picks the people id".
  * M3. `searchTasks` sends a query of 1 or 2 characters: "sends no short query".
  * M4. `hitNameOf` gives the id for an empty name: the "(untitled)" tests.
- * M5. `treeProjects` keeps a folder: "skips a folder".
+ * M5. `treeProjects` keeps a folder: "skips a folder" and "asks GET /projects/tree once".
+ * M6. `projectSearch` reads the tree on each key: "asks GET /projects/tree once".
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

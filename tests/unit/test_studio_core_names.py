@@ -36,6 +36,11 @@ Repair round 2 (each run on 2026-12-01, each red, with no database):
 * M20. ``studio_tools._stored_held``: answer the targets of the manifest. Four chat tests go red.
 * M21. ``studio_tools._package_held``: skip the live version. Two tests go red.
 * M22. ``studio_tools.studio_outline``: pass no held target. One chat test goes red.
+
+REL-R4c-3 (run on 2026-12-02, red with no database):
+
+* M23. ``core_kind_of``: drop the check of a declared object. Three cases of
+  ``test_core_kind_of_gives_the_answer_of_the_shared_table`` go red.
 """
 
 from __future__ import annotations
