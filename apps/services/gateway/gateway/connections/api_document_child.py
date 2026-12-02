@@ -15,7 +15,9 @@ an input that nobody has thought of. The earlier guards stay: this process is
 the last line of defence, not a replacement.
 
 **What it imports.** The standard library, PyYAML and the pure module
-``gateway.connections.api_document`` with its two pure imports. ``-I``
+``gateway.connections.api_document``. That module loads ``api/template.py``
+and ``api_org_rules``, and ``api_org_rules`` loads ``acb_skills.hidden_text``
+and, through it, ``reply_card``. ``-I``
 ignores ``PYTHONPATH`` and the user site. The package ``__init__`` files of
 ``gateway``, ``acb_common`` and ``acb_skills`` would load the settings, the
 database driver and the whole tool set, so :func:`_stub_packages` puts empty
@@ -31,27 +33,45 @@ one JSON object to stdout and exits 0:
 * ``{"draft": {...}}``: the fields of ``api_document.Draft``.
 * ``{"refused": {"status": int, "code": str, "extra": {...}}}``: a refusal of
   the parse or the converter.
-* ``{"fault": "memory"}`` at the memory cap, ``{"fault": "failed"}`` for each
-  other fault.
+* ``{"fault": "memory"}`` at the memory cap of the work,
+  ``{"fault": "unavailable", "step": ...}`` for each fault before the first
+  byte of stdin, with the closed name of the step (:data:`STEPS`), ``{"fault": "failed"}`` for each other fault of the work.
 
 ``acb_skills.hidden_text`` loads ``reply_card`` for its table of hidden
 characters, and that module asks ``acb_common`` for a logger. The empty
 ``acb_common`` of the child gives :class:`_QuietLogger`, so no log module and
 no settings load. :func:`_warm` runs each import before the closing limits.
 
-**The limits**, in the order of :func:`run`: close each inherited descriptor,
+**The limits**, in the order of :func:`_prepare`: close each inherited descriptor,
 then cap the address space (:data:`MEMORY_BYTES`), the CPU time
-(:data:`CPU_SECONDS`) and the core file. After the imports: no fork, no new
-thread, no file growth and at most :data:`OPEN_FILES` descriptors. Only then
-does it read stdin. The parent also kills it at its wall-clock limit.
+(:data:`CPU_SECONDS`) and the core file, and lower the priority
+(``os.nice(10)``). Then the imports and :func:`_warm`. Then, on
+Linux only, ``confine.confine(1)``: Landlock (read of the Python and library dirs only,
+no write) and the seccomp filter (no socket, no signal to another process).
+The child has one thread here, and :func:`_warm` has run each import, so no
+later step reads a file of the repo. After that: no fork, no new thread, no
+file growth and at most :data:`OPEN_FILES` descriptors. Only then does it
+read stdin. The parent also kills it at its wall-clock limit.
 
-Fence: ``tests/unit/test_api_discovery_draft.py`` (the ``r3_4`` tests).
+**Fail closed** (task 4900). A system that is not Linux, a kernel with no
+Landlock, or a filter that does not install gives no confinement. So does
+each other fault before the first byte of stdin: a missing
+``child_confine.py``, an import, the warm-up (PyYAML with no libyaml fails
+here) or a limit. The child then
+reads no byte of the document and answers ``{"fault": "unavailable"}``
+with the closed ``step`` of :data:`STEPS`, and
+the parent answers 503 ``draft_unavailable``. No test hook turns this off.
+
+Fences: ``tests/unit/test_api_discovery_draft.py`` (the ``r3_4`` and
+``s4af`` tests).
 """
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
+import os
 import sys
 import types
 from collections.abc import Callable
@@ -106,6 +126,14 @@ def _limit_self() -> None:
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY_BYTES, MEMORY_BYTES))
     resource.setrlimit(resource.RLIMIT_CPU, (CPU_SECONDS, CPU_SECONDS))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def _lower_priority() -> None:
+    """A lower priority, as each confined child of the platform sets it. It
+    runs before :func:`run` confines the child, because the filter refuses
+    ``setpriority``."""
+    with contextlib.suppress(OSError, AttributeError):  # AttributeError: no ``nice``
+        os.nice(10)
 
 
 def _close_files() -> None:
@@ -186,25 +214,75 @@ def _answer(work: Callable[[Any, dict[str, Any], bytes], dict[str, Any]], doc: A
         return {"fault": "failed"}
 
 
-def run(work: Callable[[Any, dict[str, Any], bytes], dict[str, Any]]) -> None:
-    """The order of the child: the descriptors, the limits, the imports, the
-    closing limits, then stdin, *work* and ONE line of JSON on stdout."""
-    confine = _load_confine()
-    confine.close_inherited_fds()
-    _limit_self()
+#: The closed names of the step that failed before stdin. The answer
+#: ``{"fault": "unavailable", "step": ...}`` holds one of them and no other
+#: text, so an operator can tell a box with no Landlock from a moved file.
+STEPS: tuple[str, ...] = (
+    "load_confine", "close_fds", "limits", "priority", "stubs", "imports", "warm",
+    "no_libyaml", "not_linux", "no_landlock", "confine", "close_limits")
+
+
+def _confined(confine: Any) -> str:
+    """``confine.confine(1)``: ``""`` when it applied, else the name of the
+    cause in :data:`STEPS`. The child then FAILS CLOSED. ``confine`` does
+    nothing off Linux, so a system that is not Linux, or a kernel that
+    reports no Landlock, is refused here before ``confine`` runs (task 4900)."""
+    if confine.sys.platform != "linux":
+        return "not_linux"
+    if confine.landlock_abi() < 1:
+        return "no_landlock"
     try:
+        confine.confine(1)
+    except Exception:  # confine.Refused, or a fault of a step: the box
+        return "confine"
+    return ""
+
+
+def _prepare() -> tuple[Any, str]:
+    """Each step before the first byte of stdin: the confinement module, the
+    descriptors, the limits, the priority, the imports, the warm-up, the
+    confinement and the closing limits. It gives the module ``api_document``
+    and ``""``, or ``None`` and the name of the failed step (:data:`STEPS`).
+    No document reaches the child before this point, so a fault here is a
+    fault of the box (task 4900)."""
+    step = "load_confine"
+    try:
+        confine = _load_confine()
+        step = "close_fds"
+        confine.close_inherited_fds()
+        step = "limits"
+        _limit_self()
+        step = "priority"
+        _lower_priority()
+        step = "stubs"
         _stub_packages()
+        step = "imports"
         from gateway.connections import api_document as doc
 
-        _warm(doc)
-    except MemoryError:
-        out: dict[str, Any] = {"fault": "memory"}
-    except Exception:  # the class only
-        out = {"fault": "failed"}
-    else:
+        step = "warm"
+        try:
+            _warm(doc)
+        except doc.Refused as exc:  # PyYAML with no libyaml refuses each YAML text
+            step = "no_libyaml" if exc.code == "bad_document_type" else "warm"
+            raise
+        cause = _confined(confine)
+        if cause:
+            return None, cause
+        step = "close_limits"
         confine.close_limits()
         _close_files()
-        out = _answer(work, doc)
+    except Exception:  # an ImportError, a MemoryError, confine.Refused: the box
+        return None, step
+    return doc, ""
+
+
+def run(work: Callable[[Any, dict[str, Any], bytes], dict[str, Any]]) -> None:
+    """The order of the child: :func:`_prepare`, then stdin, *work* and ONE
+    line of JSON on stdout. Each fault of :func:`_prepare` answers
+    ``{"fault": "unavailable", "step": <a name of STEPS>}``, because it comes
+    before the document."""
+    doc, step = _prepare()
+    out = {"fault": "unavailable", "step": step} if doc is None else _answer(work, doc)
     sys.stdout.write(json.dumps(out, separators=(",", ":")))
     sys.stdout.flush()
 
