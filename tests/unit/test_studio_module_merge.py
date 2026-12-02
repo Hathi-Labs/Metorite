@@ -147,6 +147,18 @@ def test_the_module_files_are_the_package_files() -> None:
     assert store.MODULE_FILES == PACKAGE_FILES
 
 
+def test_a_member_save_of_a_ts_file_under_modules_is_refused(gate: dict[str, Any]) -> None:
+    """Only module files live under ``modules/``: a TS file there is refused,
+    with the module sentence, beside a module or alone."""
+    for files in ({**WITH_MODULE, "modules/count/helper.ts": "export const a = 1\n"},
+                  {**WITH_MODULE, "modules/util.ts": "export const a = 1\n"}):
+        db = FakeDB(files=WITH_MODULE)
+        with pytest.raises(store.PackageStoreError) as exc:
+            _save(db, files, expected=_sha(WITH_MODULE))
+        assert exc.value.errors[0].message == store.MODULE_PATH_TEXT
+        assert db.writes == []
+
+
 def test_is_module_path() -> None:
     for good in ("modules/count/main.py", "modules/a/SKILL.md", "modules/a_1/smoke.json",
                  "modules/" + "a" * 40 + "/tool.json"):
@@ -154,7 +166,9 @@ def test_is_module_path() -> None:
     for bad in ("tool.json", "modules/main.py", "modules/count/src/main.py",
                 "modules/Count/main.py", "modules/1a/main.py", "modules/count/extra.py",
                 "modules/count/skill.md", "Modules/count/main.py",
-                "modules/" + "a" * 41 + "/tool.json", "modules/count/App.tsx", None, 5):
+                "modules/" + "a" * 41 + "/tool.json", "modules/count/App.tsx",
+                "modules/con/main.py", "modules/com1/main.py", "modules/nul/smoke.json",
+                None, 5):
         assert not store.is_module_path(bad), bad
 
 
@@ -164,11 +178,10 @@ def test_is_module_path() -> None:
 def test_a_merge_writes_the_module_and_keeps_every_other_file(gate: dict[str, Any]) -> None:
     other = _under("other", {**MODULE, "main.py": "print(2)\n"})
     old = _under("count", {**MODULE, "main.py": "print(0)\n"})
-    stored = {**UI, **other, **old, "modules/count/App.tsx": "export const a = 1\n"}
+    stored = {**UI, **other, **old}
     db = FakeDB(files=stored)
     got = _merge(db, based_on=_sha(stored))
-    want = {**UI, **other, **_under("count", MODULE),
-            "modules/count/App.tsx": "export const a = 1\n"}
+    want = {**UI, **other, **_under("count", MODULE)}
     assert got.files == want and db.files == want
     assert got.sha256 == _sha(want)
     assert db.log == ["package", "read", "lock", "gate", "write", "revision"]
@@ -191,7 +204,7 @@ def test_a_stale_based_on_writes_nothing(gate: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize("name", ["Count", "1count", "count-x", "a" * 41, "", None, 5,
-                                  "count/x", "con.x"])
+                                  "count/x", "con.x", "con", "nul", "com1", "lpt9", "aux"])
 def test_a_bad_module_name_is_refused_before_any_statement(gate: dict[str, Any],
                                                            name: Any) -> None:
     db = FakeDB(files=UI)
@@ -284,7 +297,7 @@ def test_a_member_cannot_add_a_module_to_a_draft_with_none(gate: dict[str, Any])
 def test_a_member_save_that_keeps_each_module_passes(gate: dict[str, Any]) -> None:
     db = FakeDB(files=WITH_MODULE)
     after = {**WITH_MODULE, "screens/App.tsx": "export default function App() { return 1 }\n",
-             "modules/count/App.tsx": "export const a = 1\n"}
+             "lib/more.ts": "export const a = 1\n"}
     got = _save(db, after, expected=_sha(WITH_MODULE))
     assert got.files == after and db.files == after
 

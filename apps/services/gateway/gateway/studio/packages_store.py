@@ -321,10 +321,11 @@ MODULES_DIR = "modules"
 MODULE_FILES = ("SKILL.md", "tool.json", "main.py", "requirements.lock", "smoke.json")
 #: CE-3a. The name of one module: the second part of a module path.
 MODULE_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}", re.ASCII)
-#: CE-3a. The refusal of a path under ``modules/`` that is not a TS file and
-#: not a module file. ``filePaths.ts`` gives the same sentence.
-MODULE_PATH_TEXT = ("A module file is modules/<name>/<file>. The name starts with a to z, "
-                    "and has only a to z, 0 to 9 and _, up to 40 characters. The file is "
+#: CE-3a. The refusal of a path under ``modules/`` that is not a module file,
+#: and of a bad module name. ``filePaths.ts`` gives the same sentence.
+MODULE_PATH_TEXT = ("Each path under modules/ is a module file, modules/<name>/<file>. The name "
+                    "starts with a to z, and has only a to z, 0 to 9 and _, up to 40 "
+                    "characters. The name is not a Windows name, such as con. The file is "
                     "SKILL.md, tool.json, main.py, requirements.lock or smoke.json.")
 #: G8a. The reserved names of a Windows disk. A path segment whose stem (the
 #: text before its first ``.``) is one of these, in any case, is refused.
@@ -1677,13 +1678,22 @@ def _check_path_segment(segment: str) -> None:
 def is_module_path(path: object) -> bool:
     """True when *path* is ``modules/<name>/<file>`` at depth 3 exactly (CE-3a).
     ``<name>`` matches :data:`MODULE_NAME`, and ``<file>`` is one of
-    :data:`MODULE_FILES`. The ONE predicate of a module file: the path rule,
+    :data:`MODULE_FILES`. ``<name>`` is no Windows name either. The ONE
+    predicate of a module file: the path rule,
     the member save and the merge all read it."""
     if not isinstance(path, str):
         return False
     parts = path.split("/")
-    return (len(parts) == 3 and parts[0] == MODULES_DIR
-            and MODULE_NAME.fullmatch(parts[1]) is not None and parts[2] in MODULE_FILES)
+    return (len(parts) == 3 and parts[0] == MODULES_DIR and _good_module_name(parts[1])
+            and parts[2] in MODULE_FILES)
+
+
+def _good_module_name(name: object) -> bool:
+    """True when *name* matches :data:`MODULE_NAME` and is not a reserved
+    Windows name (:data:`WINDOWS_RESERVED`). The name holds no ``.``, so the
+    whole name is its stem."""
+    return (isinstance(name, str) and MODULE_NAME.fullmatch(name) is not None
+            and name.upper() not in WINDOWS_RESERVED)
 
 
 def module_entries(files: Mapping[Any, Any]) -> dict[Any, Any]:
@@ -1710,9 +1720,10 @@ def check_file_paths(files: object) -> None:
     folders whose names differ only in case.
 
     CE-3a adds one shape: a module file (:func:`is_module_path`) needs no
-    extension. A path under ``modules/`` that is neither a TS file nor a
-    module file gets :data:`MODULE_PATH_TEXT`. So a ``tool.json`` at the top
-    level stays refused, with the G8a sentence."""
+    extension. Each other path under ``modules/``, a TS file too, gets
+    :data:`MODULE_PATH_TEXT`, after the depth rule and before the segment
+    rules. So only module files live under ``modules/``. A ``tool.json`` at
+    the top level stays refused, with the G8a sentence."""
     if not isinstance(files, Mapping):
         raise _bad_path("The files are a JSON object of path to text.")
     folded_files: set[str] = set()
@@ -1729,13 +1740,13 @@ def check_file_paths(files: object) -> None:
         segments = path.split("/")
         if len(segments) > MAX_FILE_PATH_DEPTH:
             raise _bad_path(f"A path has more than {MAX_FILE_PATH_DEPTH} folders and files.")
+        if segments[0] == MODULES_DIR and not is_module_path(path):
+            raise _bad_path(MODULE_PATH_TEXT)
         for segment in segments:
             _check_path_segment(segment)
         name = segments[-1]
         ext = next((e for e in FILE_EXTENSIONS if name.endswith(e)), None)
         if (ext is None or len(name) == len(ext)) and not is_module_path(path):
-            if segments[0] == MODULES_DIR:
-                raise _bad_path(MODULE_PATH_TEXT)
             raise _bad_path("Each file is a .ts or a .tsx file with a name.")
         key = path.lower()  # ASCII only after the segment rule
         if key in folded_files:
@@ -1905,7 +1916,7 @@ TOOL_MODULE_REFUSED_TEXT = (
 
 def _module_name(module: object) -> str:
     """The name of a module, or :class:`PackageStoreError` (CE-3a)."""
-    if not isinstance(module, str) or MODULE_NAME.fullmatch(module) is None:
+    if not isinstance(module, str) or not _good_module_name(module):
         raise _bad_path(MODULE_PATH_TEXT)
     return module
 
@@ -1939,8 +1950,9 @@ async def merge_module_files(db: Any, member: str, package_id: str, module: str,
     Under the package row lock, a package whose live version is a tool version
     raises :class:`ToolPublishRefused` with :data:`TOOL_MODULE_REFUSED_TEXT`.
     Then the call reads the draft files and merges. Each entry stays
-    byte-equal, except the module files of a module of the same name, which
-    the new five replace. Then :func:`_write_draft_files` writes the merged
+    byte-equal, except the files of a module of the same name, which the new
+    five replace. The path rule lets only module files live under
+    ``modules/``, so that prefix holds those five files only. Then :func:`_write_draft_files` writes the merged
     map, with ``author`` :data:`MIRA_AUTHOR`, so a G17b revision holds it.
     *based_on* is ``draft_files_sha256`` of the read, and None stands for a
     draft with no files. A stale value raises :class:`DraftChanged`. The
@@ -1962,8 +1974,7 @@ async def merge_module_files(db: Any, member: str, package_id: str, module: str,
             raise ToolPublishRefused(TOOL_MODULE_REFUSED_TEXT)
     prefix = f"{MODULES_DIR}/{name}/"
     draft = await _draft_files_now(db, m, pid)
-    merged = {k: v for k, v in draft.doc.items()
-              if not (k.startswith(prefix) and is_module_path(k))}
+    merged = {k: v for k, v in draft.doc.items() if not k.startswith(prefix)}
     merged.update({prefix + f: body for f, body in built.items()})
     return await _write_draft_files(db, m, pid, merged, author=MIRA_AUTHOR,
                                     expected_hash=based_on, studio_held=studio_held,

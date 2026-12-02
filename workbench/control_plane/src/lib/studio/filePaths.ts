@@ -16,10 +16,11 @@ export const MODULES_DIR = "modules";
 /** CE-3a. The five files of one module, as `MODULE_FILES` of the store holds them. */
 export const MODULE_FILES = ["SKILL.md", "tool.json", "main.py", "requirements.lock", "smoke.json"] as const;
 const MODULE_NAME = /^[a-z][a-z0-9_]{0,39}$/;
-/** CE-3a. The sentence for a path under `modules/` that is not a TS file and not a module file. */
+/** CE-3a. The sentence for a path under `modules/` that is not a module file. */
 export const MODULE_PATH_TEXT =
-  "A module file is modules/<name>/<file>. The name starts with a to z, " +
-  "and has only a to z, 0 to 9 and _, up to 40 characters. The file is " +
+  "Each path under modules/ is a module file, modules/<name>/<file>. The name " +
+  "starts with a to z, and has only a to z, 0 to 9 and _, up to 40 " +
+  "characters. The name is not a Windows name, such as con. The file is " +
   "SKILL.md, tool.json, main.py, requirements.lock or smoke.json.";
 const WINDOWS_RESERVED = new Set([
   "CON", "PRN", "AUX", "NUL",
@@ -42,8 +43,8 @@ function segmentRefusal(segment: string): string | null {
 }
 
 /**
- * True when `path` is `modules/<name>/<file>` at depth 3 exactly (CE-3a). The twin of
- * `is_module_path` in the store.
+ * True when `path` is `modules/<name>/<file>` at depth 3 exactly (CE-3a), and the name is no
+ * Windows name. The twin of `is_module_path` in the store.
  */
 export function isModulePath(path: string): boolean {
   const parts = path.split("/");
@@ -51,6 +52,7 @@ export function isModulePath(path: string): boolean {
     parts.length === 3 &&
     parts[0] === MODULES_DIR &&
     MODULE_NAME.test(parts[1]) &&
+    !WINDOWS_RESERVED.has(parts[1].toUpperCase()) &&
     (MODULE_FILES as readonly string[]).includes(parts[2])
   );
 }
@@ -71,16 +73,14 @@ export function checkFilePaths(paths: readonly string[]): string | null {
     }
     const segments = path.split("/");
     if (segments.length > MAX_FILE_PATH_DEPTH) return `A path has more than ${MAX_FILE_PATH_DEPTH} folders and files.`;
+    if (segments[0] === MODULES_DIR && !isModulePath(path)) return MODULE_PATH_TEXT;
     for (const segment of segments) {
       const refused = segmentRefusal(segment);
       if (refused) return refused;
     }
     const name = segments[segments.length - 1];
     const ext = FILE_EXTENSIONS.find((e) => name.endsWith(e));
-    if ((!ext || name.length === ext.length) && !isModulePath(path)) {
-      if (segments[0] === MODULES_DIR) return MODULE_PATH_TEXT;
-      return "Each file is a .ts or a .tsx file with a name.";
-    }
+    if ((!ext || name.length === ext.length) && !isModulePath(path)) return "Each file is a .ts or a .tsx file with a name.";
     const key = path.toLowerCase();
     if (foldedFiles.has(key)) return "Two paths differ only in case. Rename one of them.";
     foldedFiles.add(key);
