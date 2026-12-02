@@ -140,6 +140,11 @@ CREDENTIAL_UNREADABLE = "credential_unreadable"
 ORG_ID_UNKNOWN = "org_id_unknown"
 #: The stop code of a connection that only a new connect repairs.
 NEEDS_RECONNECT = "needs_reconnect"
+#: The code of a copy on the same host that names no org id, because a build
+#: before MIR-4 made it (MR5). A sandbox refresh keeps the host and makes a
+#: new org, so the runner cannot adopt the org id of the credential: it might
+#: be another org. Only a delete of the copy repairs it.
+COPY_ORG_UNKNOWN = "copy_org_unknown"
 _RECONNECT_STEP = (
     "The stored Salesforce credential does not work. An admin connects "
     "Salesforce again. Do not delete the copy.")
@@ -152,6 +157,10 @@ NEXT_STEPS: dict[str, str] = {
         "copy. Delete the copy, then sync again."),
     CREDENTIAL_UNREADABLE: _RECONNECT_STEP,
     NEEDS_RECONNECT: _RECONNECT_STEP,
+    COPY_ORG_UNKNOWN: (
+        "A sync is not enough to repair this. The copy names no Salesforce "
+        "org, because an older build made it. To read the copy again, an "
+        "admin deletes the copy, then syncs again."),
     ORG_ID_UNKNOWN: (
         "The Salesforce connection does not name its Salesforce org yet. Sync "
         "once more to read the org id. Do not delete the copy."),
@@ -225,6 +234,26 @@ def source_problem(host: str | None, org_id: str | None) -> str | None:
         return CREDENTIAL_UNREADABLE
     if org_id is None:
         return ORG_ID_UNKNOWN
+    return None
+
+
+def copy_problem(sealed: tuple[str | None, str | None],
+                 stored: list[tuple[str | None, str | None]]) -> str | None:
+    """The code of a copy whose stored ``(source_host, source_org_id)`` pairs
+    do not prove the *sealed* source, or None (MR5). The runner and the chat
+    reader share it.
+
+    Another host, a missing host or another org id is :data:`SOURCE_CHANGED`.
+    The same host with no stored org id is :data:`COPY_ORG_UNKNOWN`: a copy
+    of a build before MIR-4. No code adopts the sealed org id for it, because
+    a sandbox refresh keeps the host and makes a new org."""
+    host, org_id = sealed
+    if any(found != host for found, _org in stored):
+        return SOURCE_CHANGED
+    if any(found is not None and found != org_id for _host, found in stored):
+        return SOURCE_CHANGED
+    if any(found is None for _host, found in stored):
+        return COPY_ORG_UNKNOWN
     return None
 
 
@@ -671,28 +700,26 @@ def _sealed_org(src: Any) -> str | None:
     return sealed_source(getattr(src, "credential", None))[1]
 
 
-async def _source_changed(run: _Run, host: str | None, org_id: str | None = None) -> bool:
-    """True when the copy of *run.org* names another source than *host* and
-    *org_id*.
+async def _source_changed(run: _Run, host: str | None,
+                          org_id: str | None = None) -> str | None:
+    """The code of a copy of *run.org* that does not prove *host* and
+    *org_id* (:func:`source_problem`, :func:`copy_problem`), or None.
 
     The stored sources are the host and org id of the last run and of each
-    object cursor. A cursor with no host or no org id counts as another
-    source. A record or a field of the copy with no stored source counts as
-    another source too. The read runs in a transaction that holds the lock of
-    the run."""
+    object cursor. A cursor with no host counts as another source. A record
+    or a field of the copy with no stored source counts as another source
+    too. The read runs in a transaction that holds the lock of the run."""
+    problem = source_problem(host, org_id)
+    if problem is not None:
+        return problem
     async with run.tx() as (db, _):
         cursors = await runs.read_cursors(db, run.org, OBJECT_KEY_PREFIX)
         copy = bool((await db.execute(text(_COPY_SQL), {"org": run.org})).scalar())
-    hosts: list[str | None] = [run.source_host] if run.source_host is not None else []
-    orgs: list[str | None] = [run.source_org_id] if run.source_org_id is not None else []
-    hosts.extend(_host_of(row.state) for row in cursors.values())
-    orgs.extend(_org_of(row.state) for row in cursors.values())
-    if copy and not hosts:
-        hosts.append(None)
-    if copy and not orgs:
-        orgs.append(None)
-    return (host is None or org_id is None or any(found != host for found in hosts)
-            or any(found != org_id for found in orgs))
+    stored = [(run.source_host, run.source_org_id)] if run.source_host is not None else []
+    stored.extend(stored_source(row.state) for row in cursors.values())
+    if copy and not stored:
+        stored.append((None, None))
+    return copy_problem((host, org_id), stored)
 
 
 def _check_source(run: _Run) -> None:
@@ -926,10 +953,11 @@ async def execute(org: str, run_id: str) -> str:
             # MR5: a credential that cannot prove its org changes nothing of
             # the copy. A later sync or connect repairs it.
             raise SourceChanged(problem)
-        elif await _source_changed(run, _sealed_host(made), _sealed_org(made)):
+        elif (changed := await _source_changed(
+                run, _sealed_host(made), _sealed_org(made))) is not None:
             # MS2: before any read of an object, and before any write of a
             # record, a field or an object cursor.
-            raise SourceChanged()
+            raise SourceChanged(changed)
         else:
             run.source_host = _sealed_host(made)
             run.source_org_id = _sealed_org(made)
@@ -1118,11 +1146,12 @@ async def delete_copy(org: str) -> dict[str, int]:
 
 __all__ = [
     "BUDGET_FLOOR",
+    "COPY_ORG_UNKNOWN",
+    "CREDENTIAL_UNREADABLE",
     "EXT_SOURCE",
     "KEY_PREFIX",
     "MAX_RUNS",
     "MODULE_PREFIX",
-    "CREDENTIAL_UNREADABLE",
     "NEEDS_RECONNECT",
     "NEXT_STEPS",
     "ORG_ID_UNKNOWN",
@@ -1133,6 +1162,7 @@ __all__ = [
     "TooManyRuns",
     "allowance",
     "claim",
+    "copy_problem",
     "delete_copy",
     "execute",
     "mirror_allowed",

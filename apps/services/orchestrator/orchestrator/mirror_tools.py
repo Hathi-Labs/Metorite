@@ -136,8 +136,8 @@ def refusal_text(code: str) -> str:
         reader.EMPTY: EMPTY_TEXT,
         reader.NEEDS_RECONNECT: RECONNECT_TEXT,
     }.get(code) or (next_step_text(code) if code in (
-        reader.SOURCE_CHANGED, reader.CREDENTIAL_UNREADABLE, reader.ORG_ID_UNKNOWN)
-        else FAILED_TEXT)
+        reader.SOURCE_CHANGED, reader.CREDENTIAL_UNREADABLE, reader.ORG_ID_UNKNOWN,
+        reader.COPY_ORG_UNKNOWN) else FAILED_TEXT)
 
 
 # ── The binding of one run ──────────────────────────────────────────────────
@@ -223,18 +223,66 @@ def _note(as_of: str | None, *, cut: bool = False) -> str:
             "Metorite did not write them." + (f" {CUT_NOTE}" if cut else ""))
 
 
-def framed(body: Mapping[str, Any], as_of: str | None, *, cut: bool = False) -> str:
-    """The note and ONE ``TOOL DATA`` frame around the cleaned JSON of *body*."""
+def _frame_text(text: str, as_of: str | None, *, cut: bool = False) -> str:
+    """The note and ONE ``TOOL DATA`` frame around *text*, JSON that the
+    caller cleaned and wrote already."""
     from acb_skills.untrusted import UntrustedFrame
 
     frame = UntrustedFrame.new()
-    text = json.dumps(_clean(dict(body)), ensure_ascii=True, default=str)
     # The label is a literal, so the frame label fence can read it.
     return f"{frame.note(_note(as_of, cut=cut))}\n{frame.wrap('TOOL DATA', text)}"
 
 
+def framed(body: Mapping[str, Any], as_of: str | None, *, cut: bool = False) -> str:
+    """The note and ONE ``TOOL DATA`` frame around the cleaned JSON of *body*."""
+    return _frame_text(_dumps(_clean(dict(body))), as_of, cut=cut)
+
+
+def _dumps(value: Any) -> str:
+    """ASCII JSON, so its length in characters is its length in bytes."""
+    return json.dumps(value, ensure_ascii=True, default=str)
+
+
+def _object_json(parts: list[tuple[str, str]]) -> str:
+    """One JSON object from ``(key, value JSON)`` pairs, in order."""
+    return "{" + ", ".join(f"{_dumps(k)}: {v}" for k, v in parts) + "}"
+
+
 def _over(text: str) -> bool:
     return len(text.encode("utf-8")) > MAX_ANSWER_BYTES
+
+
+def _fit(sizes: list[int], render: Callable[[int], str]) -> tuple[int, str | None]:
+    """The most items, at least one, whose answer fits :data:`MAX_ANSWER_BYTES`,
+    and that answer. ``(0, None)`` when one item alone does not fit.
+
+    O(n): *sizes* holds the JSON length of each item, measured once. The
+    sum of the sizes picks the count, and one render checks it. Only when
+    the frame grew the text does a binary search run, with log2(n) renders
+    more. No render cleans or writes the items again."""
+    if not sizes:
+        return 0, None
+    used = len(render(0))
+    k = 0
+    for size in sizes:
+        if used + size + 2 > MAX_ANSWER_BYTES:
+            break
+        used += size + 2
+        k += 1
+    k = max(k, 1)
+    text = render(k)
+    if not _over(text):
+        return k, text
+    best: tuple[int, str | None] = (0, None)
+    lo, hi = 1, k - 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        text = render(mid)
+        if _over(text):
+            hi = mid - 1
+        else:
+            best, lo = (mid, text), mid + 1
+    return best
 
 
 def recut(value: Any, limit: int) -> Any:
@@ -270,108 +318,134 @@ def _record_cut(record: dict[str, Any], limit: int | None) -> dict[str, Any]:
 
 
 def _field_rows(fields: Any) -> list[dict[str, str]]:
-    return [{"key": f.key, "label": f.label, "type": f.type} for f in fields]
+    """The cleaned rows of *fields*. A key and a type are cut at
+    :data:`KEY_CHARS`, as the keys of a record are."""
+    from acb_skills.hidden_text import strip_hidden
+
+    return [{"key": strip_hidden(str(f.key))[:KEY_CHARS], "label": _clean(f.label),
+             "type": strip_hidden(str(f.type))[:KEY_CHARS]} for f in fields]
 
 
 def find_answer(found: Any) -> str:
-    """The answer of a find. It drops whole objects from the end until it
-    fits. ONE object that does not fit gets its labels cut, and then loses
-    its field list. An answer never holds no object when the copy has one,
-    and ``more`` says that more objects exist (MR9)."""
-    objects = _clean([{"object": o.name, "records": o.records, "read_at": o.read_at,
-                       **({"fields": _field_rows(o.fields)} if o.fields else {})}
-                      for o in found.objects])
+    """The answer of a find (MR9). It keeps the most whole objects that fit.
+    ONE object that does not fit gets its labels cut, and then loses its
+    field list. An answer never holds no object when the copy has one, and
+    ``more`` says that more objects exist. It cleans and writes each object
+    once (O(n))."""
+    objects = [_clean({"object": o.name, "records": o.records, "read_at": o.read_at})
+               | ({"fields": _field_rows(o.fields)} if o.fields else {})
+               for o in found.objects]
+    written = [_dumps(o) for o in objects]
 
-    def _render(k: int, limit: int | None = None, fields: bool = True) -> str:
-        shown = []
-        for o in objects[:k]:
-            o = dict(o)
-            if "fields" in o and not fields:
-                o["fields_left_out"] = len(o.pop("fields"))
-            elif "fields" in o:
-                o["fields"] = _labels_cut(o["fields"], limit)
-            shown.append(o)
+    def _render(k: int, items: list[str] | None = None, cut: bool = False) -> str:
         more = found.more + len(objects) - k
-        body = {"source": "Salesforce", "as_of": found.as_of, "objects": shown,
-                "more_objects": more, "more": more > 0}
-        return framed(body, found.as_of, cut=limit is not None or not fields)
+        return _frame_text(_object_json([
+            ("source", _dumps("Salesforce")), ("as_of", _dumps(found.as_of)),
+            ("objects", "[" + ", ".join(written[:k] if items is None else items) + "]"),
+            ("more_objects", str(more)), ("more", "true" if more > 0 else "false"),
+        ]), found.as_of, cut=cut)
 
-    k = len(objects)
-    text = _render(k)
-    while _over(text) and k > 1:
-        k -= 1
-        text = _render(k)
-    if _over(text) and k == 1:
-        for limit in SHRINK_STEPS:
-            text = _render(1, limit)
-            if not _over(text):
-                return text
-        text = _render(1, fields=False)
-    return text
+    _k, text = _fit([len(w) for w in written], _render)
+    if text is not None or not objects:
+        return text if text is not None else _render(0)
+    first = objects[0]
+    for limit in SHRINK_STEPS:
+        cut = {**first, **({"fields": _labels_cut(first["fields"], limit)}
+                           if "fields" in first else {})}
+        text = _render(1, [_dumps(cut)], cut=True)
+        if not _over(text):
+            return text
+    bare = {k: v for k, v in first.items() if k != "fields"}
+    bare["fields_left_out"] = len(first.get("fields") or [])
+    return _render(1, [_dumps(bare)], cut=True)
 
 
 def page_answer(page: Any) -> tuple[str, int]:
     """The answer of one page, and the records that it holds (MR9).
 
-    It drops whole records from the end until the answer fits
-    :data:`MAX_ANSWER_BYTES`, and gives the ``after`` cursor of the last
-    record it holds, with ``more``. It never drops the first record: ONE
-    record that does not fit gets its values cut harder by
-    :data:`SHRINK_STEPS`, and the note says so. A record that still does not
-    fit gives :data:`TOO_LARGE_TEXT` with the cursor after it. So a page with
-    records never answers "no records"."""
-    records = _clean(list(page.records))
-    fields = _clean(_field_rows(page.fields))
+    It keeps the most whole records that fit :data:`MAX_ANSWER_BYTES`, and
+    gives the ``after`` cursor of the last record it holds, with ``more``.
+    It cleans and writes each record once, and renders the page a constant
+    number of times (O(n), :func:`_fit`). It never drops the first record:
+    ONE record that does not fit gets its values cut harder by
+    :data:`SHRINK_STEPS`, and the note says so. Then the field list goes. A
+    record that still does not fit gives :data:`TOO_LARGE_TEXT` with the
+    cursor after it. An empty page gets the same cuts of its field list. So
+    no answer passes the cap, and a page with records never answers "no
+    records"."""
+    records = [_clean(dict(r)) for r in page.records]
+    fields = _field_rows(page.fields)
+    written = [_dumps(r) for r in records]
+    fields_json = _dumps(fields)
+    sobject = _dumps(_clean(page.object))
 
-    def _render(n: int, limit: int | None = None) -> str:
+    def _render(n: int, items: list[str] | None = None, rows: str | None = None,
+                cut: bool = False, left_out: int | None = None) -> str:
         more = bool(page.more or n < len(records))
-        body = {"source": "Salesforce", "as_of": page.as_of, "object": page.object,
-                "fields": _labels_cut(fields, limit),
-                "records": [_record_cut(r, limit) for r in records[:n]],
-                "more": more, "after": page.afters[n - 1] if more and n > 0 else None}
-        return framed(body, page.as_of, cut=limit is not None)
+        parts = [("source", _dumps("Salesforce")), ("as_of", _dumps(page.as_of)),
+                 ("object", sobject),
+                 ("fields", fields_json if rows is None else rows)]
+        if left_out is not None:
+            parts.append(("fields_left_out", str(left_out)))
+        parts += [("records", "[" + ", ".join(written[:n] if items is None else items) + "]"),
+                  ("more", "true" if more else "false"),
+                  ("after", _dumps(page.afters[n - 1] if more and n > 0 else None))]
+        return _frame_text(_object_json(parts), page.as_of, cut=cut)
 
-    n = len(records)
-    text = _render(n)
-    while _over(text) and n > 1:
-        n -= 1
-        text = _render(n)
-    if _over(text) and n == 1:
+    if not records:
+        text = _render(0)
         for limit in SHRINK_STEPS:
-            text = _render(1, limit)
             if not _over(text):
-                return text, 1
-        return TOO_LARGE_TEXT.format(after=page.afters[0]), 0
-    return text, n
+                return text, 0
+            text = _render(0, rows=_dumps(_labels_cut(fields, limit)), cut=True)
+        return (text if not _over(text) else _render(0, rows="[]", cut=True,
+                                                     left_out=len(fields))), 0
+    n, text = _fit([len(w) for w in written], _render)
+    if text is not None:
+        return text, n
+    for limit in SHRINK_STEPS:
+        one = [_dumps(_record_cut(records[0], limit))]
+        text = _render(1, one, _dumps(_labels_cut(fields, limit)), cut=True)
+        if not _over(text):
+            return text, 1
+    text = _render(1, one, "[]", cut=True, left_out=len(fields))
+    if not _over(text):
+        return text, 1
+    return TOO_LARGE_TEXT.format(after=page.afters[0]), 0
 
 
 def count_answer(counted: Any) -> str:
-    """The answer of a count. It drops the smallest groups until it fits, and
-    adds them to ``rest``. ONE group that does not fit gets its value cut.
-    ``more`` says that more groups exist (MR9)."""
-    groups = _clean([{"value": v, "count": n} for v, n in counted.groups])
+    """The answer of a count (MR9). It keeps the most groups that fit, and
+    adds the others to ``rest``. ONE group that does not fit gets its value
+    cut. ``more`` says that more groups exist, and it is false with no
+    ``group_by``. It cleans and writes each group once (O(n))."""
+    groups = [_clean({"value": v, "count": n}) for v, n in counted.groups]
+    written = [_dumps(g) for g in groups]
 
-    def _render(k: int, limit: int | None = None) -> str:
-        body: dict[str, Any] = {"source": "Salesforce", "as_of": counted.as_of,
-                                "object": counted.object, "count": counted.total}
+    def _render(k: int, items: list[str] | None = None, cut: bool = False) -> str:
+        parts = [("source", _dumps("Salesforce")), ("as_of", _dumps(counted.as_of)),
+                 ("object", _dumps(_clean(counted.object))), ("count", str(counted.total))]
         if counted.group_by:
-            shown = [{**g, "value": recut(g["value"], limit)} if limit else g
-                     for g in groups[:k]]
-            rest = counted.total - sum(g["count"] for g in shown)
-            body.update(group_by=counted.group_by, groups=shown, rest=rest,
-                        more=k < len(groups) or counted.rest > 0)
-        return framed(body, counted.as_of, cut=limit is not None)
+            shown = sum(g["count"] for g in groups[:k])
+            more = k < len(groups) or counted.rest > 0
+            parts += [("group_by", _dumps(_clean(counted.group_by))),
+                      ("groups", "[" + ", ".join(written[:k] if items is None else items) + "]"),
+                      ("rest", str(counted.total - shown)),
+                      ("more", "true" if more else "false")]
+        else:
+            parts.append(("more", "false"))
+        return _frame_text(_object_json(parts), counted.as_of, cut=cut)
 
-    k = len(groups)
-    text = _render(k)
-    while _over(text) and k > 1:
-        k -= 1
-        text = _render(k)
-    if _over(text) and k == 1:
-        for limit in SHRINK_STEPS:
-            text = _render(1, limit)
-            if not _over(text):
-                break
+    if not counted.group_by or not groups:
+        return _render(len(groups))
+    _k, text = _fit([len(w) for w in written], _render)
+    if text is not None:
+        return text
+    for limit in SHRINK_STEPS:
+        text = _render(1, [_dumps({**groups[0], "value": recut(groups[0]["value"], limit)})],
+                       cut=True)
+        if not _over(text):
+            break
     return text
 
 

@@ -29,6 +29,11 @@ Mutation table. Each mutation was made by hand, and the named test failed.
 | M15 | ``find_answer`` drops objects down to none | ``test_mr9_find_and_count_never_answer_empty`` |
 | M16 | ``count_answer`` drops groups down to none | ``test_mr9_find_and_count_never_answer_empty`` |
 | M17 | one text for the three causes of MR5 | ``test_mr5_each_cause_has_its_own_code_and_text`` |
+| M18 | ``page_answer`` renders again for each record it drops (round 2) | ``test_mr9_a_page_renders_a_constant_number_of_times`` |
+| M19 | an empty page skips the cuts | ``test_mr9_an_empty_page_with_huge_fields_stays_under_the_cap`` |
+| M20 | ``KEY_CHARS`` cuts nothing | ``test_mr9_keys_and_types_are_cut_at_key_chars`` |
+| M21 | a count with no ``group_by`` has no ``more`` | ``test_mr9_a_count_with_no_group_by_says_more_false`` |
+| M22 | ``copy_problem`` gives ``source_changed`` for a copy on the same host with no org id | ``test_mr5_a_copy_with_no_org_id_has_the_cause_of_its_host`` |
 """
 from __future__ import annotations
 
@@ -473,6 +478,22 @@ def test_mr5_each_cause_has_its_own_code_and_text() -> None:
         reader.CREDENTIAL_UNREADABLE]
 
 
+def test_mr5_a_copy_with_no_org_id_has_the_cause_of_its_host() -> None:
+    """Round 3, item 6: the same host with no stored org id is
+    ``copy_org_unknown``. Another host, no host or another org id is
+    ``source_changed``. Its text never says that a sync repairs it."""
+    sealed = ("https://h", SF_ORG)
+    assert salesforce_mirror.copy_problem(sealed, [("https://h", SF_ORG)]) is None
+    assert salesforce_mirror.copy_problem(sealed, [("https://h", SF_ORG), ("https://h", None)]) \
+        == reader.COPY_ORG_UNKNOWN
+    for stored in ([("https://other", None)], [(None, None)], [("https://h", "00D5g00000OTHER")],
+                   [("https://h", None), ("https://h", "00D5g00000OTHER")]):
+        assert salesforce_mirror.copy_problem(sealed, stored) == reader.SOURCE_CHANGED, stored
+    text = mirror_tools.refusal_text(reader.COPY_ORG_UNKNOWN)
+    assert text == mirror_tools.next_step_text(reader.COPY_ORG_UNKNOWN)
+    assert "A sync is not enough" in text and "deletes the copy, then syncs again" in text
+
+
 def test_mr5_the_token_answer_seals_the_salesforce_org_id() -> None:
     """The ``id`` URL of the token answer gives the org id, in 15 characters.
     An answer with no ``id`` drops an older one, so a new org never keeps
@@ -730,6 +751,123 @@ def test_mr9_find_and_count_never_answer_empty(monkeypatch) -> None:
     body = _body(text)
     assert len(body["groups"]) == 1 and body["groups"][0]["count"] == 10
     assert body["groups"][0]["value"].endswith(f"[cut: {_FULL} characters in all]")
+
+
+def _hindi_page(n: int = 50, fields: int = 20) -> Any:
+    records = [{"Id": f"001A{i:014d}", "Name": f"Account {i}",
+                **{f"F{k:02d}": _wide(SCRIPTS["hindi"]) for k in range(fields)}}
+               for i in range(n)]
+    return reader.Page(object="Account", as_of=None, fields=tuple(
+        reader.Field(f"F{k:02d}", f"Field {k}", "string") for k in range(fields)),
+        records=tuple(records), afters=tuple(f"after-{i}" for i in range(n)), more=False)
+
+
+def test_mr9_a_page_renders_a_constant_number_of_times(monkeypatch) -> None:
+    """Round 3, item 1: 50 records of 20 Hindi fields. The page renders a
+    constant number of times, cleans each text at most once, and takes far
+    less than a second (round 2 took 97 s). Mutation: render the whole page
+    again for each record it drops."""
+    import time
+
+    from acb_skills import hidden_text
+    from acb_skills.untrusted import UntrustedFrame
+
+    counts = {"wrap": 0, "strip": 0}
+    real_wrap, real_strip = UntrustedFrame.wrap, hidden_text.strip_hidden
+
+    def _wrap(self: Any, label: str, text: str) -> str:
+        counts["wrap"] += 1
+        return real_wrap(self, label, text)
+
+    def _strip(text: Any) -> Any:
+        counts["strip"] += 1
+        return real_strip(text)
+
+    monkeypatch.setattr(UntrustedFrame, "wrap", _wrap)
+    monkeypatch.setattr(hidden_text, "strip_hidden", _strip)
+    page = _hindi_page()
+    started = time.perf_counter()
+    text, held = mirror_tools.page_answer(page)
+    took = time.perf_counter() - started
+    assert held == 1 and len(text.encode("utf-8")) <= mirror_tools.MAX_ANSWER_BYTES
+    assert counts["wrap"] <= 3 + len(mirror_tools.SHRINK_STEPS), counts
+    strings = 50 * 22 * 2 + 20 * 3 + 1  # each value and key once, the field rows, the object
+    assert counts["strip"] <= strings, counts
+    assert took < 1.5, took
+    # Many small records: one render to measure, one to check.
+    counts["wrap"] = 0
+    small = reader.Page(object="Account", as_of=None, fields=(), records=tuple(
+        {"Id": f"001A{i:014d}", "Name": "x" * 1000} for i in range(50)),
+        afters=tuple(f"after-{i}" for i in range(50)), more=False)
+    text, held = mirror_tools.page_answer(small)
+    assert 0 < held < 50 and counts["wrap"] <= 3 + 6, counts
+
+
+def test_mr9_find_and_count_render_a_constant_number_of_times(monkeypatch) -> None:
+    from acb_skills.untrusted import UntrustedFrame
+
+    counts = {"wrap": 0}
+    real_wrap = UntrustedFrame.wrap
+
+    def _wrap(self: Any, label: str, text: str) -> str:
+        counts["wrap"] += 1
+        return real_wrap(self, label, text)
+
+    monkeypatch.setattr(UntrustedFrame, "wrap", _wrap)
+    fields = tuple(reader.Field(f"F{k:02d}", _wide(SCRIPTS["hindi"])[:900], "string")
+                   for k in range(60))
+    found = reader.Found(as_of=None, objects=tuple(
+        reader.ObjectInfo(f"O{i}", 1, None, fields) for i in range(10)), more=0)
+    body = _body(mirror_tools.find_answer(found))
+    assert body["objects"] and counts["wrap"] <= 3 + 6 + len(mirror_tools.SHRINK_STEPS) + 1
+    counts["wrap"] = 0
+    counted = reader.Counted(object="Account", as_of=None, total=500, group_by="F00",
+                             groups=tuple((_wide(SCRIPTS["hindi"]) + str(i), 10)
+                                          for i in range(50)), rest=0)
+    body = _body(mirror_tools.count_answer(counted))
+    assert body["groups"] and body["more"] is True and counts["wrap"] <= 3 + 6
+
+
+@pytest.mark.parametrize("shape", ["labels", "keys_and_types"])
+def test_mr9_an_empty_page_with_huge_fields_stays_under_the_cap(shape) -> None:
+    """Round 3, item 2: no record matches, and the field list alone is huge.
+    The answer stays under the cap, and says ``more`` false."""
+    wide = SCRIPTS["emoji"] * 3000
+    defs = tuple(reader.Field(wide + str(k) if shape == "keys_and_types" else f"F{k:02d}",
+                              wide, wide if shape == "keys_and_types" else "string")
+                 for k in range(20))
+    page = reader.Page(object="Account", as_of=None, fields=defs, records=(), afters=(),
+                       more=False)
+    text, held = mirror_tools.page_answer(page)
+    assert held == 0 and len(text.encode("utf-8")) <= mirror_tools.MAX_ANSWER_BYTES
+    body = _body(text)
+    assert body["records"] == [] and body["more"] is False and body["after"] is None
+    if shape == "labels":
+        assert [f["key"] for f in body["fields"]] == [f"F{k:02d}" for k in range(20)]
+    else:
+        assert body["fields"] == [] and body["fields_left_out"] == 20
+    assert mirror_tools.CUT_NOTE in text
+
+
+def test_mr9_keys_and_types_are_cut_at_key_chars() -> None:
+    """Round 3, item 3: a record key, a field key and a field type are cut
+    at ``KEY_CHARS``. Mutation: a ``KEY_CHARS`` that cuts nothing."""
+    assert mirror_tools.KEY_CHARS == 100
+    long_key, long_type = "K" * 300, "T" * 300
+    page = reader.Page(object="Account", as_of=None,
+                       fields=(reader.Field(long_key, "Label", long_type),),
+                       records=({"Id": "001A00000000000000", long_key: "v"},),
+                       afters=("after-0",), more=False)
+    body = _body(mirror_tools.page_answer(page)[0])
+    assert body["fields"] == [{"key": "K" * 100, "label": "Label", "type": "T" * 100}]
+    assert body["records"] == [{"Id": "001A00000000000000", "K" * 100: "v"}]
+
+
+def test_mr9_a_count_with_no_group_by_says_more_false() -> None:
+    """Round 3, item 4: each body has ``more``."""
+    body = _body(mirror_tools.count_answer(reader.Counted(object="Account", as_of=None,
+                                                          total=7)))
+    assert body["count"] == 7 and body["more"] is False
 
 
 # ── MR12: the time of the copy ──────────────────────────────────────────────

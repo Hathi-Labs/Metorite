@@ -29,7 +29,7 @@ lookup is replaced. No test reaches a network or holds a live credential.
 | MS1 | ``test_each_run_writes_the_sealed_host_as_source_host`` |
 | MS2 | ``test_a_run_against_another_host_stops_and_writes_nothing``, ``test_the_start_over_clears_the_source_and_a_new_run_starts``, ``test_a_copy_with_no_source_host_counts_as_changed``, ``test_a_refresh_to_another_host_during_a_run_writes_nothing_more``, ``test_a_host_change_at_a_describe_writes_no_cursor_and_sends_no_more`` |
 | MS4 | ``test_the_status_counts_each_secret_field`` |
-| MR5 (MIR-4) | ``test_a_token_with_no_org_id_stops_with_its_own_code_and_keeps_the_copy``, ``test_an_unreadable_blob_stops_with_the_reconnect_step_and_keeps_the_copy``, ``test_each_run_writes_the_sealed_org_id_beside_the_host``, ``test_a_run_against_another_org_on_the_same_host_stops``, ``test_a_copy_with_no_org_id_counts_as_changed``, ``test_a_refresh_to_another_org_during_a_run_writes_nothing_more``, ``test_a_credential_with_no_org_id_asks_one_new_token`` |
+| MR5 (MIR-4) | ``test_a_token_with_no_org_id_stops_with_its_own_code_and_keeps_the_copy``, ``test_an_unreadable_blob_stops_with_the_reconnect_step_and_keeps_the_copy``, ``test_each_run_writes_the_sealed_org_id_beside_the_host``, ``test_a_run_against_another_org_on_the_same_host_stops``, ``test_a_copy_with_no_org_id_stops_with_the_cause_of_its_host``, ``test_a_refresh_to_another_org_during_a_run_writes_nothing_more``, ``test_a_credential_with_no_org_id_asks_one_new_token`` |
 | Review C | ``test_the_second_layer_stops_the_run_without_the_guarded_refresh`` |
 | Review D | ``test_the_retired_keys_of_a_view_leave_out_salesforce_fields``, ``test_the_field_probe_of_other_modules_leaves_out_salesforce_fields``, ``test_the_stage_options_leave_out_salesforce_fields`` |
 
@@ -574,10 +574,17 @@ async def test_a_run_against_another_org_on_the_same_host_stops(sf, app_engine) 
     assert sf.sf.requests == [] and _copy_snapshot(sf, sf.org_a) == before
 
 
-async def test_a_copy_with_no_org_id_counts_as_changed(sf, app_engine) -> None:
-    """MR5 (MIR-4): a copy of MIR-12a names a host and no org id. A run
-    cannot prove the org, so it stops and writes nothing. Mutation: let a
-    missing stored org id pass."""
+@pytest.mark.parametrize("host", ["same", "other"])
+async def test_a_copy_with_no_org_id_stops_with_the_cause_of_its_host(
+        sf, app_engine, host) -> None:
+    """MR5, round 3: a copy of MIR-1b or MIR-12a names a host and no org id.
+    On the same host the run stops with ``copy_org_unknown``. It does NOT
+    adopt the org id of the credential, because a sandbox refresh keeps the
+    host and makes a new org. On another host it stops with
+    ``source_changed``. Each writes nothing. Mutations: let a missing stored
+    org id pass, or give one code for both hosts."""
+    from gateway.crm_sync import salesforce_mirror
+
     _assert_non_priv(app_engine)
     await _connect(sf, sf.org_a)
     assert await _run(sf, sf.org_a) == "ok"
@@ -586,11 +593,21 @@ async def test_a_copy_with_no_org_id_counts_as_changed(sf, app_engine) -> None:
             "UPDATE crm_sync_cursors SET cursor_state = cursor_state - 'source_org_id' "
             "WHERE organization_id = CAST(:o AS uuid) AND module LIKE 'salesforce:%'"),
             {"o": sf.org_a})
+    if host == "other":
+        await _connect(sf, sf.org_a, origin=OTHER_ORIGIN)
+        _answer_on_the_other_host(sf.sf)
     before = _copy_snapshot(sf, sf.org_a)
     sf.sf.requests.clear()
     assert await _run(sf, sf.org_a) == "stopped"
-    assert _cursor(sf, sf.org_a, "salesforce:run")["code"] == "source_changed"
+    code = salesforce_mirror.COPY_ORG_UNKNOWN if host == "same" else "source_changed"
+    last = _cursor(sf, sf.org_a, "salesforce:run")
+    assert last["code"] == code
+    assert last.get("source_org_id") is None, "no org id is adopted"
     assert sf.sf.requests == [] and _copy_snapshot(sf, sf.org_a) == before
+    cursors = _object_cursors(sf, sf.org_a)
+    assert all("source_org_id" not in c for c in cursors.values())
+    state = await _call(sf, _admin(sf.org_a), "GET", "/integrations/api/salesforce/mirror")
+    assert state.json()["run"]["next_step"] == salesforce_mirror.NEXT_STEPS[code]
 
 
 async def test_a_refresh_to_another_org_during_a_run_writes_nothing_more(

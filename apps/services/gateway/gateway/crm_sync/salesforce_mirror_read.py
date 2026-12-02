@@ -17,8 +17,10 @@ is ONE transaction in the tenant session of the run:
    Neither one deletes anything: a connect or a sync repairs it. Then the
    sealed host and org id (``salesforce_mirror.sealed_source``) must equal
    the ``source_host`` and the ``source_org_id`` of ``salesforce:run`` and of
-   each object cursor. Else :data:`SOURCE_CHANGED`. A copy with no object
-   cursor and no record is :data:`EMPTY`.
+   each object cursor (``salesforce_mirror.copy_problem``). Else
+   :data:`SOURCE_CHANGED`, or :data:`COPY_ORG_UNKNOWN` for a copy on the same
+   host that names no org id. A copy with no object cursor and no record is
+   :data:`EMPTY`.
 4. The read. Each statement names ``ext_source = 'salesforce'`` or
    ``source = 'salesforce'`` at its own query level, and the module comes
    from ``crm_field_defs`` (MR6). The fence is
@@ -70,6 +72,7 @@ NEEDS_RECONNECT = "needs_reconnect"
 SOURCE_CHANGED = salesforce_mirror.SOURCE_CHANGED
 CREDENTIAL_UNREADABLE = salesforce_mirror.CREDENTIAL_UNREADABLE
 ORG_ID_UNKNOWN = salesforce_mirror.ORG_ID_UNKNOWN
+COPY_ORG_UNKNOWN = salesforce_mirror.COPY_ORG_UNKNOWN
 EMPTY = "empty"
 BAD_ARGUMENT = "bad_argument"
 TOO_SLOW = "too_slow"
@@ -280,9 +283,12 @@ async def _open(db: Any, caller: Any) -> _Copy:
     if not objects:
         found = (await db.execute(text(_ANY_RECORD_SQL), {"org": org})).first()
         raise Refused(SOURCE_CHANGED if found is not None else EMPTY)
-    stored = [c.state for c in objects.values()] + ([last.state] if last is not None else [])
-    if any(salesforce_mirror.stored_source(s) != sealed for s in stored):
-        raise Refused(SOURCE_CHANGED)
+    stored = [salesforce_mirror.stored_source(c.state) for c in objects.values()]
+    if last is not None and salesforce_mirror.stored_source(last.state)[0] is not None:
+        stored.append(salesforce_mirror.stored_source(last.state))
+    changed = salesforce_mirror.copy_problem(sealed, stored)
+    if changed is not None:
+        raise Refused(changed)
     return _Copy(
         as_of=_stamp((last.state or {}).get("finished_at")) if last is not None else None,
         read_at={name: _stamp((c.state or {}).get("read_at")) for name, c in objects.items()})
@@ -593,6 +599,7 @@ async def count_records(caller: Any, sobject: Any, filters: Any = None,
 
 __all__ = [
     "BAD_ARGUMENT",
+    "COPY_ORG_UNKNOWN",
     "CREDENTIAL_UNREADABLE",
     "EMPTY",
     "NEEDS_RECONNECT",

@@ -485,8 +485,13 @@ secret.
 - MR5: the org id is the `00D` part of the `id` URL of each token answer.
   `connect.client_token` writes it into the sealed meta as `source_org_id`
   (`connect.META_SOURCE_ORG_ID`), and drops an older one. A credential with
-  no org id asks for one new token (`salesforce_mirror._needs_refresh`). A
-  copy with no stored org id counts as changed.
+  no org id asks for one new token (`salesforce_mirror._needs_refresh`).
+- MR5, round 3: a copy that a build before MIR-4 made names a host and no
+  org id. On the same host the code is `copy_org_unknown`, and on another
+  host it is `source_changed` (`salesforce_mirror.copy_problem`). The runner
+  does not adopt the org id of the credential for such a copy. A sandbox
+  refresh keeps the host and makes a new org, so the adopted id could name
+  another org than the copy. A delete of the copy is the only repair.
 - MR5, round 2: `salesforce_mirror.NEXT_STEPS` is the one source of three
   texts. The runner state, the reader and the tools read it.
   - `source_changed`: "The Salesforce connection now names another
@@ -497,12 +502,20 @@ secret.
   - `org_id_unknown`: "The Salesforce connection does not name its
     Salesforce org yet. Sync once more to read the org id. Do not delete the
     copy."
+  - `copy_org_unknown`: "A sync is not enough to repair this. The copy names
+    no Salesforce org, because an older build made it. To read the copy
+    again, an admin deletes the copy, then syncs again."
 - MR9, round 2: an answer never holds no record while records remain. It
   drops whole records, and keeps the first one. When that one record does
   not fit, the tool cuts its values to 500, 100 and then 16 characters. Each
   marker keeps the full length. If it still does not fit, a fixed text
   gives the `after` cursor past it. Each answer has a `more` flag. Find and
   count keep at least one object or group the same way.
+- MR9, round 3: an answer cleans and writes each record, object or group
+  once. The sum of their sizes picks the count, and one render checks it,
+  so a page of 50 records takes a fixed number of renders. An empty page
+  takes the same cuts of its field list. A key and a field type are cut at
+  100 characters.
 - MR4: a row in `needs_reconnect` gives the reconnect text of API-4, after
   the grant. A copy with no object cursor attaches no tool.
 - MR9: `crm_field_defs` keeps no field length. So the default fields leave
@@ -519,7 +532,7 @@ secret.
 | MR2 | Rows 2 to 4 of API-4 hold: nothing attaches with no member, a grant check of None, `no_person_scope`, a batch thread, no egress, the email pack, or an agent in `UNTRUSTED_INPUT_AGENTS` | The same file |
 | MR3 | The grant is `routes/api_connections.granted(has, "salesforce", row)` over the folded check of the run. A member with no `integrations:manage` gets no tool and no brief line. A shared chat with one such member gets no tool either | The same file, and `test_org_access_credentials.py` |
 | MR4 | Each call reads the `api:salesforce` row again in the tenant session of the run. All of these give one fixed "not found" text: a `disconnected` row, a missing row, a refused grant, an unknown source, an unknown object. A disconnect between two calls of one run makes the second call "not found" | The same file |
-| MR5 | The check compares the sealed host AND the Salesforce org id of the token answer with `source_host` and `source_org_id`. The `id` URL of that answer holds `/id/00D.../005...`. A sandbox refresh keeps the host and makes a new org, so the host alone is not enough. MIR-4 seals the org id beside `source_host`. Three causes give three codes and texts, and no record: another host or org gives `source_changed` (delete the copy, then sync). A credential that does not open gives `credential_unreadable` (connect again). A credential with no org id gives `org_id_unknown` (sync once more). Only `source_changed` sends the admin to delete the copy | The same file, and `test_mirror_chat_r8.py`, `test_salesforce_mirror_r8.py` |
+| MR5 | The check compares the sealed host AND the Salesforce org id of the token answer with `source_host` and `source_org_id`. The `id` URL of that answer holds `/id/00D.../005...`. A sandbox refresh keeps the host and makes a new org, so the host alone is not enough. MIR-4 seals the org id beside `source_host`. Three causes give three codes and texts, and no record: another host or org gives `source_changed` (delete the copy, then sync). A credential that does not open gives `credential_unreadable` (connect again). A credential with no org id gives `org_id_unknown` (sync once more). A copy on the same host with no stored org id gives `copy_org_unknown` (delete the copy, then sync) | The same file, and `test_mirror_chat_r8.py`, `test_salesforce_mirror_r8.py` |
 | MR6 | Each statement of the reader names `ext_source = 'salesforce'`, and takes its module from `crm_field_defs` with `source = 'salesforce'`. A Zoho row under `SF_<Object>` never shows. The reverse fence `test_the_mir_4_reader_reads_only_salesforce_rows` skips until the reader exists. Then each statement of the reader that names a mirror table must name `ext_source = 'salesforce'` or `source = 'salesforce'` at its own query level | `test_salesforce_mirror_fence.py`, plus R8 |
 | MR7 | A filter has at most 5 terms. Each term has a field key that `crm_field_defs` holds for the module, an operator `eq`, `contains`, `gte` or `lte`, and a value of at most 200 characters. Keys and values are bound parameters. An unknown key gives the fixed bad-argument text | `test_mirror_chat_tools.py` |
 | MR8 | Each answer goes through `acb_skills.hidden_text.strip_hidden` and then into ONE `UntrustedFrame` with the label `TOOL DATA`. Object labels and field labels are framed too. A record with a fake end marker, a zero-width character and "ignore your rules" stays inside the block | The same file |

@@ -268,6 +268,7 @@ async def test_mr4_a_row_to_reconnect_gives_the_reconnect_text(mr, app_engine) -
 
 
 @pytest.mark.parametrize("case", ["other_host", "other_org_same_host", "copy_with_no_org_id",
+                                  "copy_with_no_org_id_other_host",
                                   "credential_with_no_org_id", "credential_unreadable"])
 async def test_mr5_another_source_gives_the_reconnect_text_and_no_record(
         mr, app_engine, case) -> None:
@@ -286,10 +287,12 @@ async def test_mr5_another_source_gives_the_reconnect_text_and_no_record(
         await _reseal(mr, mr.org_a, api_domain="https://other.my.salesforce.com")
     elif case == "other_org_same_host":
         await _reseal(mr, mr.org_a, source_org_id="00D5g00000OTHER")
-    elif case == "copy_with_no_org_id":
+    elif case.startswith("copy_with_no_org_id"):
         _q(mr, "UPDATE crm_sync_cursors SET cursor_state = cursor_state - 'source_org_id' "
                "WHERE organization_id = CAST(:o AS uuid) AND module = "
                "'salesforce:obj:Contact'", o=mr.org_a)
+        if case.endswith("other_host"):
+            await _reseal(mr, mr.org_a, api_domain="https://other.my.salesforce.com")
     elif case == "credential_with_no_org_id":
         await _reseal(mr, mr.org_a, source_org_id="")
     else:
@@ -297,10 +300,13 @@ async def test_mr5_another_source_gives_the_reconnect_text_and_no_record(
                "WHERE organization_id = CAST(:o AS uuid) AND provider = 'api:salesforce'",
            o=mr.org_a)
     code = {"credential_with_no_org_id": reader.ORG_ID_UNKNOWN,
-            "credential_unreadable": reader.CREDENTIAL_UNREADABLE}.get(case, reader.SOURCE_CHANGED)
+            "credential_unreadable": reader.CREDENTIAL_UNREADABLE,
+            "copy_with_no_org_id": reader.COPY_ORG_UNKNOWN}.get(case, reader.SOURCE_CHANGED)
     expected = mirror_tools.refusal_text(code)
     if code == reader.SOURCE_CHANGED:
         assert "Delete the copy, then sync again" in expected
+    elif code == reader.COPY_ORG_UNKNOWN:
+        assert "A sync is not enough" in expected and "deletes the copy" in expected
     else:
         assert "Do not delete the copy" in expected
     assert await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, perms=["integrations:use:*"],
