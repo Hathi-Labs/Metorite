@@ -1016,6 +1016,10 @@ contract migration (R6).
 - `template_id`, which fits `TEMPLATE_ID_PATTERN`. The primary key is the
   tenant column and `template_id`.
 - `version`, `body` (JSON of the approved template only) and `ops_hash`.
+- `body_hash`: the hash of the template id, the host and the body. It covers
+  the sign-in, the label and the host, and `ops_hash` does not. So a body
+  that another writer changed does not load. The connect route is the only
+  writer of `body`.
 - `source` (`openapi` or `ai`), `source_url`, `host` (the confirmed bare host),
   `approved_by`, `approved_at`, `created_at` and `updated_at`.
 
@@ -1039,7 +1043,9 @@ does no I/O (the purity fence of `test_api_templates.py`).
    the org rules below. A row that fails answers None, and the log line
    `api.template_invalid` names the id only.
 4. The loader answers None when `ops_hash` of the body differs from the
-   `ops_hash` column.
+   `ops_hash` column. It also answers None when the hash of the id, the host
+   and the body differs from `body_hash`. `ops_hash` stays as it is for a T1
+   template. Never use it to find a change of the host or the sign-in.
 5. A loaded org template is never `is_first_party`. So the chat frames its
    text (§2.4), and API-4 needs no change for it.
 
@@ -1055,7 +1061,10 @@ version, no id and no hosts. The loader builds them:
   `call.DEFAULT_DAILY_BUDGET` (500, `call.py` line 57).
 - `label` and `summary` come from the draft.
 
-A body that holds `limits`, `version`, `id` or `hosts` fails the load.
+A body that holds `limits`, `version`, `id` or `hosts` fails the load. So
+does a body with any other key outside the draft shape, such as a pattern,
+`answer_cap`, `paging` or `secret_fields`. The loader builds each op only
+through `template.preset_operation`, from the preset names.
 
 | Call site | Today | S3 |
 |---|---|---|
@@ -1070,8 +1079,11 @@ A body that holds `limits`, `version`, `id` or `hosts` fails the load.
 | `routes/admin/my_integrations.py` `_api_rows` (line 163) | Reads the row of each `api` service of the list that it gets | It follows `closed_list` |
 | `routes/integrations_connections.py` `_registry_label` (line 227) | The label of the connector-list row | No change. An org row reads "Api:<Id>" until S5 |
 
-The disconnect needs no change. `_disconnect_registry` sends an `api:` row
-that it does not name to `store.disconnect`, which drops the blob.
+**The disconnect.** `_disconnect_registry` sends an `api:<id>` row whose id
+is not a T1 id to `integrations_api_connect.disconnect_org_template`. Under
+the connect lock `api.connect:<org>:api:<id>`, in one tenant transaction, it
+deletes the template row and runs `store.disconnect`, which drops the sealed
+key. A T1 row keeps its own path.
 
 #### The org rules
 
@@ -1218,6 +1230,12 @@ OWNER-GATE (`enforcement-flip`).
 6. Under the advisory lock `api.connect:<org>:api:<id>`, in one tenant
    transaction, write the template row and the connection row. The connection
    row is provider `api:<id>`, scope `org`, `grant = admin`.
+   `store.save_credential` seals `provider_meta.api_domain`, and it is equal
+   to the plain column.
+
+The route spends one call of the limiter before the test read. A failed test
+read answers `test_read_failed` and the upstream status only, and the log
+line names no reason of the refusal.
 
 The draft comes in the body, so S3 works with no discovery. S4 makes the
 draft, and S6 sends a pinned draft.
@@ -1305,6 +1323,7 @@ a console model call. The audit of S4 names that path.
 | OT26 | Sign-in `none` sends no sign-in header and never refreshes. A sealed `key_header` key shorter than 8 characters gets 503 `credential_unusable` | S3a | `test_api_call_egress.py` (extended) |
 | OT27 | The flag fences pass: the registry order, the reload, the sorted doc, and `env_guard` operator-only | S3b | `test_flag_registry.py`, `test_flag_reload.py`, `test_flag_doc_sorted.py` |
 | OT28 | `api_egress.test_read` sends one request through `fetch`, answers a bool, and gives the upstream status but never the body. It sends nothing for a host off the template, a short key, or a key for `none` | S3a | `test_api_call_egress.py` (extended) |
+| OT29 | A connect of kind `none` with a `key` gets 400 and sends nothing. A stored body with a changed `sign_in.header` does not load until an admin connects again | S3b | `test_api_org_templates.py`, `test_api_org_templates_r8.py` |
 
 #### Verify
 
