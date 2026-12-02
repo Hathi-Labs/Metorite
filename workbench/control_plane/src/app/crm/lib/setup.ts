@@ -250,6 +250,20 @@ export function countLines(
     : lines;
 }
 
+/**
+ * The lines of the dialog table. `own` goes above "In all" and sums to it.
+ * `copy` is the Salesforce line, or null. It goes BELOW "In all", because the
+ * total leaves the copy out.
+ */
+export function countRows(
+  counts: Record<string, number> | null | undefined,
+  salesforce = 0,
+): { own: ReturnType<typeof countLines>; copy: ReturnType<typeof countLines>[number] | null } {
+  const lines = countLines(counts, salesforce);
+  const copy = lines.find((l) => l.key === SALESFORCE_KEY) ?? null;
+  return { own: lines.filter((l) => l.key !== SALESFORCE_KEY), copy };
+}
+
 /** "1,234", with the grouping that the import progress uses. */
 export function formatCount(n: number): string {
   return n.toLocaleString("en-US");
