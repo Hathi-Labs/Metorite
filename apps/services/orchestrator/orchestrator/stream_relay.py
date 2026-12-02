@@ -1742,7 +1742,12 @@ _DETACHED_ORGS: dict[str, str] = {}
 #: thread id -> (org, the keys of those starts). The check sets an entry with
 #: no await after its last read, and :func:`_release_start` removes it in the
 #: ``finally`` of :func:`start_detached`. So two starts of two orgs in ONE
-#: process can never both pass, and a start that fails strands nothing.
+#: process can never both pass, and a start that fails strands no
+#: reservation. A start cancelled after ``mark_active`` still leaves
+#: ``cc:active``, ``cc:runactor`` and the holder, as main does: the thread
+#: stays stuck for up to ``STREAM_TTL_SECONDS``, because
+#: ``_route_incoming_turn`` sends each new message to steer while
+#: ``cc:active`` holds.
 _STARTING_ORGS: dict[str, tuple[str, set[object]]] = {}
 
 

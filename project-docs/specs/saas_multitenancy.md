@@ -2348,14 +2348,32 @@ constructed without one **refuses to run** rather than defaulting.
 >
 > - In ONE process the race is closed. The design G check reserves the thread for its org
 >   in `_STARTING_ORGS`, with no await between its last read and that write. The `finally`
->   of `start_detached` removes the reservation, so a start that fails strands nothing.
+>   of `start_detached` removes the reservation, so a start that fails strands no
+>   reservation.
+> - A start that is cancelled after `mark_active` still leaves `cc:active`, `cc:runactor`
+>   and the holder, as main does. The thread then stays stuck for up to
+>   `STREAM_TTL_SECONDS`, on main too. The reason: `_route_incoming_turn` sends each new
+>   message to steer while `cc:active` holds.
 > - Across processes, the check and the write are two steps, not one atomic step. The
 >   check reads the holder `cc:runowner`, and `mark_active` writes it later. So two starts
 >   of two orgs in two processes in the same few milliseconds can both pass.
-> - A holder of ANOTHER process with no org in its record refuses every org, the same org
->   too. That shape lasts from `claim_run` to `record_instance_run`, or longer when both
->   writes fail. It fails closed on purpose, because no record names the org. A holder of
->   THIS process counts as the caller's org when the local task or start has that org.
+> - A holder with no org in its record counts as the caller's org in two cases. The
+>   caller's live-run index lists the thread, or the holder is THIS process and its local
+>   task or start has the caller's org. In each other case it refuses every org, the same
+>   org too. That shape lasts from `claim_run` to `record_instance_run`, or longer when both
+>   writes fail. It fails closed on purpose, because no record names the org.
+> - The N1 shape: a holder of THIS process with no record and no local task refuses every
+>   org, until the holder lapses.
+> - A holder can lose its record when `mark_inactive` deletes `cc:active` and the holder
+>   DELETE fails. That holder refuses every org, the same org too, for up to one hour. Main
+>   reads that thread as idle.
+> - A Redis fault on the holder read fails OPEN in slice 2b-1. The raw `cc:runactor` check
+>   of an actor still refuses. Slice 2b-2 MUST make this read fail closed, as
+>   `run_control_verdict` does (`RUN_UNKNOWN`).
+> - `push_event` makes two Redis calls for each event, a SET and an EXPIRE. Main made one.
+>   Slice 2b-2 should send them in one pipeline.
+> - `/copilot/chat` with NO thread id still runs `event_generator()` directly, with no org
+>   guard. That is the old behaviour.
 > - A relayed command from a process of the build before slice 2b-1 carries no org. The new
 >   owner refuses it, so a Stop or an answer across the release is not confirmed once.
 >
@@ -2414,6 +2432,10 @@ constructed without one **refuses to run** rather than defaulting.
 >    (`cc:recover`, 15 s) and a control ack in flight are lost once.
 > 4. Then the verdicts of task 4831 and task 4838 read the keys of the caller's org. The inner checks of slice 2b-1 then carry the cross-org refusal.
 >    `_ORG_UNCHECKED` goes in the same release.
+> 5. Task 4923 makes the holder read of design G fail closed on a Redis fault. It does as
+>    `run_control_verdict` does (`RUN_UNKNOWN`). In slice 2b-1 it fails open.
+> 6. Task 4923 sends the SET and the EXPIRE of `_keep_run_alive` in one pipeline. Then each
+>    event costs one round trip again.
 >
 > **NOT converted:** the other key sites, across 9 clients. Deliberately separate — the docstring
 > carries the migration path, including *not* writing a dual-read shim (every key is cache,
