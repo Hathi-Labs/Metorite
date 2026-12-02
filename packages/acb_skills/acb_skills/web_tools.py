@@ -158,6 +158,7 @@ from typing import Any
 import httpx
 from acb_common import get_logger
 from acb_common import public_address as _pa
+from acb_common.brand import branded
 from acb_common.child_env import child_env
 
 from acb_skills.attachment_ocr import _kill_group, _reap, _talk
@@ -424,7 +425,7 @@ _TITLE_IN_HEADER = 300
 _DATE_IN_HEADER = 40
 #: WEB-3: the longest URL that the log line of a file read keeps, and the readers it names.
 _READER_NAMES = frozenset({"markitdown", "pdfplumber"})
-_NOTE = "The text below is a web page from outside Metorite."
+_NOTE = branded("The text below is a web page from outside Metorite.")
 #: The line before the note when the local reader has no reader for the type
 #: (WEB-2). It names no value of the page, so it can sit outside the block.
 _OTHER_TYPE_LINE = ("fetch_page reads this file type as plain text only. "

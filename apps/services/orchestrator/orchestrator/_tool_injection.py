@@ -30,6 +30,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import branded, product_name
 
 from orchestrator._copilot_session import _apply_copilot_infinite_sessions
 
@@ -954,9 +955,9 @@ def _with_voice(
     block. A sub-agent never reads a role, because it answers its parent.
     """
     from acb_llm.voice import (  # noqa: PLC0415
-        AGENT, VOICE_HEADING, core_prompt, voice_prompt,
+        AGENT, VOICE_HEADINGS, core_prompt, voice_prompt,
     )
-    if VOICE_HEADING in text:
+    if any(heading in text for heading in VOICE_HEADINGS):
         return text
     block = core_prompt() if sub_agent else voice_prompt(AGENT, role=role)
     return f"{text}\n\n{block}" if text else block
@@ -1516,7 +1517,7 @@ async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any]) ->
                       outcome="view_too_long")
             return False
         answer = await request_confirmation(
-            f"Run {tool_name}? It reaches outside Metorite",
+            f"Run {tool_name}? It reaches outside {product_name()}",
             "This chat read an answer from the email assistant, which reads "
             "outside email. A mail could ask for this call.",
             view,
@@ -3149,7 +3150,7 @@ def _inject_agent_tools(
     # idempotency guard holds whichever one a given agent/sub-agent receives.
     _UI_DIRECTIVE_MARKER = "Rich UI by default"
     # Heads both the full and compact Copilot addendum → guards re-injection.
-    _ADDENDUM_MARKER = "## Metorite Platform Tools"
+    _ADDENDUM_MARKER = branded("## Metorite Platform Tools")
     # The output-discipline block opens with one of these (the full and the
     # compact variant) → the idempotency marker for the native-MAF append
     # below. It is no longer the load_design_system pointer, because an agent

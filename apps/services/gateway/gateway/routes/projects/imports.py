@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user, require_permission
+from acb_common.brand import product_name
 from fastapi import Depends, File, Form, HTTPException, UploadFile
 from gateway.routes.projects import import_discard
 from gateway.routes.projects.core import (
@@ -759,6 +760,8 @@ async def _facts(
         "reserved_statuses": reserved,
         # A lane a member renamed since the earlier run, old name → name now.
         "renamed_statuses": renamed,
+        # AROH-3d (task 4272): the product name in the text of each loss.
+        "product": product_name(),
     }
 
 

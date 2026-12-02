@@ -1005,7 +1005,8 @@ export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> 
     const dashed = edge.kind === "baton" || edge.waits === true;
     const stroke = toned ? agentLineStroke(toneKey(edge.tone ?? "ok")) : LINE[edge.kind];
     // A baton into a trunk node has no arrow: the trunk carries it on.
-    const arrow = edge.kind !== "tree" && !edge.to.startsWith("tk:");
+    // AMR-23: every other line, a tree line too, ends in the one head.
+    const arrow = !edge.to.startsWith("tk:");
     // AMR-8: a line between two cards says its SW-115 kind, in the free spot of its label.
     const route = edge.route;
     const custom = Boolean(edge.label || edge.loop || route);
