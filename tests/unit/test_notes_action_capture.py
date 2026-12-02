@@ -69,7 +69,9 @@ class _Db:
     async def execute(self, stmt, params=None):
         sql, params = str(stmt), dict(params or {})
         self.statements.append((sql, params))
-        rows = [self.action] if "FROM action_item" in sql else []
+        # Task 4778: the approve write is conditional, with RETURNING.
+        rows = ([self.action] if "FROM action_item" in sql or "RETURNING" in sql
+                else [])
         return SimpleNamespace(fetchone=lambda: rows[0] if rows else None,
                                fetchall=lambda: list(rows))
 
@@ -240,3 +242,36 @@ def test_the_action_list_reads_the_task_ref() -> None:
     from gateway.routes.notes import summaries
 
     assert "task_ref(r)" in inspect.getsource(summaries)
+
+
+# ── Task 4778: a dispatch claim is never a result ──────────────────────────────
+
+
+def test_a_claim_is_not_a_task_ref() -> None:
+    claim = f"{actions.CLAIM_PREFIX}0f0e"
+    assert actions.is_claim(claim) and not actions.is_claim("task-3")
+    assert not actions.is_claim(None)
+    assert actions.task_ref(_action(dispatch_ref=claim)) is None
+
+
+async def test_approve_refuses_an_item_that_a_dispatch_holds(
+    monkeypatch, source,
+) -> None:
+    from fastapi import HTTPException
+
+    db = _Db(_action(dispatch_ref=f"{actions.CLAIM_PREFIX}0f0e"))
+    _install(monkeypatch, actions, db)
+    with pytest.raises(HTTPException) as exc:
+        await actions.approve_action("a-1", user=_user())
+    assert exc.value.status_code == 409
+    assert not source.captures and not db.updates()
+
+
+async def test_reject_closes_an_item_that_a_dispatch_holds(
+    monkeypatch, source,
+) -> None:
+    """The way out of ``UNSURE_EMAIL``: the member closes the item."""
+    db = _Db(_action(kind="email", dispatch_ref=f"{actions.CLAIM_PREFIX}0f0e"))
+    _install(monkeypatch, actions, db)
+    out = await actions.reject_action("a-1", user=_user())
+    assert out.status == "rejected"
