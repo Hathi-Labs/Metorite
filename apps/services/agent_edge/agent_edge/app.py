@@ -11,6 +11,9 @@ Routes, all under the issuer ``https://mcp.metorite.com``:
 * ``POST /oauth/token`` and ``POST /oauth/revoke`` — :mod:`agent_edge.token_endpoint`.
 * ``POST /mcp`` — the MCP endpoint (EA-3b-1), :mod:`agent_edge.mcp`.
 * ``POST /mcp/readonly`` — the same endpoint with the read scopes only (SW-34b).
+* ``POST /connectors/pair/start`` and ``POST /connectors/pair/poll`` — the
+  pairing of a local connector (WS-LNK LNK-2), :mod:`agent_edge.connector_pairing`.
+  Each answers 404 while ``LINK_CONNECTOR_ORGS`` is empty, behind the gate below.
 
 ⚠️ **The flag.** While ``agent_access_enabled`` is false, EVERY request
 answers 404 and does nothing else: every path, every method, ``OPTIONS`` and
@@ -38,7 +41,7 @@ from acb_auth.secret_check import check_startup_secrets
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from agent_edge import mcp, metadata, token_endpoint
+from agent_edge import connector_pairing, mcp, metadata, token_endpoint
 
 #: The discovery documents may be cached for a short time.
 _METADATA_HEADERS = {"Cache-Control": "public, max-age=300"}
@@ -130,6 +133,11 @@ def create_app() -> FastAPI:
     # the read scopes. Fence: tests/unit/test_mcp_edge_readonly.py.
     app.add_api_route(mcp.readonly_path(), mcp.readonly_endpoint,
                       methods=mcp.ROUTE_METHODS)
+    # WS-LNK LNK-2: the pairing of a local connector (integrations_console.md
+    # §3.8.4). No bearer: the program has no credential yet. Fence:
+    # tests/unit/test_connector_pairing.py.
+    app.add_api_route(connector_pairing.START_PATH, connector_pairing.start, methods=["POST"])
+    app.add_api_route(connector_pairing.POLL_PATH, connector_pairing.poll, methods=["POST"])
     return app
 
 

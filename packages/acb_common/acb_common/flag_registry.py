@@ -132,6 +132,20 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_auth_me_shell_r8.py.
     agent_lenses_orgs: str = ""
 
+    # ── Agents: the Claude limit of a machine (LIMIT-1b, agent_coordination.md §3.12.20) ──
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, the machine record keeps the limit that a box reports,
+    # `GET /agent-machines` returns it as `limits`, a run that matches it reads
+    # `paused_limit`, the sweep of SW-10a sends no `agent_quiet` nudge for that
+    # run, and one bell goes out for each incident. Off, each write sets the
+    # three limit columns to NULL, and each field is absent or null. The route
+    # still needs AGENT_BOX_HEALTH_ORGS. The one reader is
+    # `acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads
+    # it. A SIGHUP reload applies a change. A flip is OWNER-GATE
+    # (`enforcement-flip`). Fence: tests/unit/test_agent_limit_alerts_r8.py.
+    agent_limit_alerts_orgs: str = ""
+
     # ── Agents: the map read (WS-MCP SW-102, agent_coordination.md §5.12) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -255,6 +269,21 @@ class FlagRegistry(BaseSettings):
     # waits for the rung 1 demo, and it is gate `enforcement-flip`. Fence:
     # tests/unit/test_api_templates.py.
     api_connections_orgs: str = ""
+
+    # `api_discovery_orgs` (WS-API API-8a S3b, task 4833, 2026-12-02) lists
+    # the organization ids whose admins may connect an API template of their
+    # own (`api_connections.md` §2.14), in the grammar of `crm_orgs`, or `*`.
+    # Default empty means NO organization: `POST
+    # /integrations/api/org/connect` answers 404, and the loader and
+    # `closed_list` read no org row, so a stored template loads as nothing.
+    # The connect route also needs `api_connections_orgs`. The one reader is
+    # `acb_common.api_connections_flag.api_discovery_allowed`. A `*_ORGS`
+    # key, so a SIGHUP reload applies it (`docs/flag_reload.md`). It opens an
+    # egress path to a host that an admin gives, so the flip is owner-only
+    # until the owner approves the walk of S6 (D218, `work_plan.md` §6.0 D4).
+    # Fences: tests/unit/test_api_org_templates.py,
+    # tests/unit/test_flag_reload.py, tests/unit/test_flag_flip.py.
+    api_discovery_orgs: str = ""
 
     # ── The app lead acts on a teammate's run (WS-MCP SW-48) ────────────────
     #
@@ -1261,6 +1290,23 @@ class FlagRegistry(BaseSettings):
 
     knowledge_orgs: str = ""
 
+    # ── Local connectors: the pairing (WS-LNK LNK-2, integrations_console.md §3.8.4) ──
+    #
+    # LINK_CONNECTOR_ORGS: a comma list of organization ids, or `*` for each
+    # one. Empty means off, the default. Off for an org, the approve and
+    # lookup routes of `routes/integrations_connectors.py` answer 404 for its
+    # admins. With the list empty, the two public routes of the agent edge
+    # (`/connectors/pair/start` and `/connectors/pair/poll`) answer 404 too.
+    # `acb_auth.connector_pairing.link_connector_allowed` and
+    # `link_connector_any` are the one readers. The gateway and the edge both
+    # read it, so both units need the same value. It is in `EDGE_FLAGS` of
+    # `scripts/flag_flip.py`: a flip writes both env files, sends SIGHUP to
+    # the gateway and restarts the edge (`docs/flag_reload.md`). A pairing gives a program
+    # on a customer's machine read access to the books, and its answers go to
+    # the model vendors, so only the owner flips it (LNK-Q2). Fences:
+    # tests/unit/test_connector_pairing.py, tests/unit/test_flag_flip.py.
+    link_connector_orgs: str = ""
+
     # ── MCP servers on native MAF agents (WS-8c, agent_architecture.md §12.2) ─
     #
     # `MAF_MCP_ORGS` lists the organization ids whose native MAF agents get
@@ -1529,6 +1575,18 @@ class FlagRegistry(BaseSettings):
 
     reach_orgs: str = ""
 
+    # `salesforce_mirror_orgs` (WS-MIR MIR-1b, task 4706, 2026-12-01) lists
+    # the organization ids whose admins may start, read and delete the
+    # Salesforce mirror (`crm_connectors.md` §4.8), in the grammar of
+    # `crm_orgs`. Default empty means NO organization: each route of the
+    # mirror answers 404. A route also needs `api_connections_orgs`. The one
+    # reader is `gateway.crm_sync.salesforce_mirror.mirror_allowed`. A
+    # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`).
+    # The flip is owner-only: a run reads a third party's records into
+    # Metorite and spends the org's Salesforce API calls (`work_plan.md` §6
+    # D4). Fence: tests/unit/test_salesforce_mirror_r8.py.
+    salesforce_mirror_orgs: str = ""
+
     # SBX-2 (agent_sandbox.md 12.2 decision 4): the hot kill switch of the
     # sandbox door. A `*_orgs` list ("" off, "*" all, else org ids), so SIGHUP
     # reloads it (docs/flag_reload.md). Empty, each request with a capability
@@ -1600,6 +1658,21 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_spawn_subagents.py.
     spawn_subagents_orgs: str = ""
 
+    # ── Retire the specialist assistants (RSA-2, one_assistant_context.md §10.8) ──
+    #
+    # `specialists_retired_orgs` lists the organization ids, or `*` for each
+    # one, whose chat runs with no specialist of `tool_packs.RETIRED_OWNERS`
+    # (Email and Projects) in a pack-turn run. Empty means off, the default,
+    # and each tool list and persona is then byte for byte as before. The one
+    # reader is `acb_skills.tool_packs.specialists_retired_on`, and it fails
+    # closed. It reads the setting on each call, so a SIGHUP reload applies a
+    # change (docs/flag_reload.md).
+    #
+    # 🔴 OWNER-ONLY on a box: any value other than empty (`work_plan.md` §6
+    # D4). The owner reads the evals of §10.6 for each org before a flip.
+    # Fence: tests/unit/test_specialists_retired.py.
+    specialists_retired_orgs: str = ""
+
     # ── The status-set guard in chat (WS-42 PST-4, projects_settings.md §7.1) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -1648,6 +1721,27 @@ class FlagRegistry(BaseSettings):
     # change (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`, after the pre-check of ai_studio.md section 14 I1a.
     studio_connection_gate_orgs: str = ""
+
+    # STU-REL-R4a (task 3385): STUDIO_CORE_NAMES_ORGS lists the org ids where
+    # the Studio action door names a relation to a CRM record (`crm.lead`,
+    # `crm.contact`, `crm.company`, `crm.deal`, and the alias `crm.account`).
+    # The door reads the title through the open reader of the CRM, as the
+    # caller, after its own session closes. `*` opens every org. Empty opens
+    # none, and the answer of the door is the same as before REL-R4a. Reader:
+    # `gateway.routes.studio.flags.core_names_allowed`, which also needs
+    # STUDIO_ORGS. A SIGHUP reload applies a change (docs/flag_reload.md). A
+    # flip in production is the gate `enforcement-flip`. Spec:
+    # ai_studio_rows/REL-R4a.md.
+    studio_core_names_orgs: str = ""
+
+    # STU-D13c: STUDIO_DOCUMENTS_ORGS lists the org ids where the Studio action
+    # door runs the render of one record into a PDF in its `file` field
+    # (`object:<name>.render`). `*` opens every org. Empty opens none, and the
+    # door answers `source_not_open` for each render. Reader:
+    # `gateway.routes.studio.flags.documents_allowed`. A SIGHUP reload applies
+    # a change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/D13c.md.
+    studio_documents_orgs: str = ""
 
     # STU-B2b-2b: STUDIO_DOOR_OPS_ORGS lists the org ids where the Studio
     # action door runs a class A door op (`<app>.<op>`) of another app, as the
@@ -1828,6 +1922,40 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_alignment_findings_r8.py.
     triage_verdict_orgs: str = ""
 
+    # ── The off switch of the user tools (SBX-6a, agent_sandbox.md §12.7) ──
+    #
+    # A DENY list: the organization ids whose `tools` target is off, or `*`
+    # for each one. Empty, the default, disables nothing. It opens nothing:
+    # the tools target still needs `tools:<org>` in MAF_CODING_SCOPE. Both
+    # sides compare in lower case. Listed, `build_tool` and `run_tool` refuse
+    # each new step, and the reaper stops an idle tools container. A running
+    # step finishes. The one reader is
+    # `orchestrator.sandbox_broker.tools_enabled`. A SIGHUP reload applies a
+    # change (`docs/flag_reload.md`). 🔴 A change on a box is gate
+    # `enforcement-flip`. Fences: tests/unit/test_sandbox_scope_all_orgs.py,
+    # tests/unit/test_sandbox_broker_tools.py and tests/unit/test_flag_reload.py.
+    user_tool_disabled_orgs: str = ""
+
+    # ── The inline build of a user tool (SBX-20b, agent_sandbox.md §12.8) ──
+    #
+    # USER_TOOL_INLINE_ORGS: a comma list of organization ids, or `*` for
+    # each one. Empty, the default, is off. On for an org, a `no_match`
+    # answer of `find_tools` tells the chat to call `build_tool` now. The
+    # build then shows no card in a session with no mark, takes the image
+    # packages only, and writes a failure row when it fails. It opens
+    # nothing alone: `build_tool_open` and `sandbox_broker.tools_enabled`
+    # still decide. The one reader is `acb_skills.user_tool_build.inline_on`,
+    # and it reads the bound tenant only. A SIGHUP reload applies a change
+    # (`docs/flag_reload.md`). 🔴 A change on a box is gate
+    # `enforcement-flip`, and it must not turn on before SBX-21 merges.
+    # 🔴 It also must not turn on before the owner decides call O4 (task 3981):
+    # the card is skipped when the session has no mark, but a web page or an MCP
+    # result frames its text and does not mark the session. So an injected
+    # page can steer an inline build with no card.
+    # Fences: tests/unit/test_user_tool_inline_build.py and
+    # tests/unit/test_flag_reload.py.
+    user_tool_inline_orgs: str = ""
+
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -1882,6 +2010,15 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_wa_forward_path.py.
     whatsapp_forward_guard_orgs: str = ""
 
+    # STU-J3c-1 (ai_studio_rows/J3c.md): the orgs where a disable stops a
+    # workflow run that is running. The engine starts no new node, and a
+    # resume of a paused run of a disabled workflow starts nothing. Empty, the
+    # default, keeps the rule before J3c, and there is no `*`. The one reader
+    # is `gateway.routes.workflows.stop_flag.stop_on`. A flip is gate
+    # `enforcement-flip`, and a SIGHUP reload applies it. Fences:
+    # tests/unit/test_workflows_engine.py, test_workflow_stop_r8.py.
+    workflow_stop_orgs: str = ""
+
     # STU-J1-3 (ai_studio.md section 14 J1-3): the orgs where a workflow write
     # needs `feature:studio` on top of `feature:workflows`. A write is a
     # create, a duplicate, an edit, a delete, a Copilot turn or a test run of
@@ -1917,6 +2054,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     agent_access_orgs
     agent_change_access_orgs
     ai_turn_kind_nowait_orgs
+    api_discovery_orgs
     app_owner_root_orgs
     app_requests_orgs
     assistant_chat_summary_orgs
@@ -1939,6 +2077,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     home_tools_orgs
     image_analysis_orgs
     integration_access_orgs
+    link_connector_orgs
     integrations_catalog_orgs
     mcp_mail_precedence_orgs
     mcp_oauth_own_client_orgs
@@ -1951,8 +2090,10 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     projects_sprints_orgs
     projects_templates_orgs
     provider_alert_orgs
+    salesforce_mirror_orgs
     seamless_tools_orgs
     spawn_subagents_orgs
+    specialists_retired_orgs
     studio_residency_orgs
     studio_skill_repair_orgs
     studio_skill_tests_orgs

@@ -15,6 +15,15 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 - `POST /oauth/token` serves `authorization_code` with PKCE S256 and `refresh_token`.
 - `POST /oauth/revoke` answers 200 for an unknown token (RFC 7009).
 
+## The pairing of a local connector (WS-LNK LNK-2)
+
+- `connector_pairing.py` holds `POST /connectors/pair/start` and `POST /connectors/pair/poll` (`integrations_console.md` §3.8.4 and §3.8.14). They take no bearer. The program on the customer's machine has no credential yet. `EdgeGate` answers first, so both need `agent_access_enabled`. Each answers 404 while `LINK_CONNECTOR_ORGS` is empty (`connector_pairing.link_connector_any`).
+- The checks run in this order. A query string gets 400, and a type other than `application/json` gets 400. A body over 4096 bytes gets 413, from a capped read. A body that is not a JSON object gets 400. Every answer says `Cache-Control: no-store`.
+- The source address is `request.client.host` only. The module names no forwarded header.
+- The rules, the SQL and the limits live in `acb_auth.connector_pairing`. The start limit counts rows in Postgres there, so the edge adds no limiter (rule 8 stays).
+- A poll answers 200 or 400 only, and 503 for an outage of the database. The program stops at any other status.
+- No log line holds a code or a credential (rule 7). Fences: `tests/unit/test_connector_pairing.py` and `tests/unit/test_connector_pairing_r8.py`.
+
 ## The MCP endpoint (EA-3b-1 and EA-3b-2)
 
 - `POST /mcp` is the stateless MCP endpoint. `mcp.py` holds the transport and the order of the checks of spec §9.6.
@@ -125,6 +134,7 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
   - Fence: `tests/unit/test_agent_box_token_store.py`.
 - SW-77a (`agent_coordination.md` SW-77a, task 1923) adds `report_box_health` over `POST /agent-box-health`, dark behind `AGENT_BOX_HEALTH_ORGS` (`agent_oauth.box_health_allowed`, read in `tools.offered`). Its scope is the box scope `box:runner`. `bearer.authenticate` passes the credential of the row to `agent_oauth.effective_scopes`, which counts the scope only for a box token. The tool is `Tool.box`, so check 8 asks for no scope (`tools.scope_of`). A caller that is not a runner box gets `TEXT_BOX_ONLY`, and the edge sends no request. A runner token lists and calls no other tool (`TEXT_BOX_RUNNER_ONLY`). The body holds `tools.BOX_HEALTH_BODY_KEYS` only, and the edge refuses a control character in `account_note`. Fence: `tests/unit/test_agent_box_health_r8.py`.
   - MCAP-1 (`agent_coordination.md` §3.12.19, task 4489) adds the ten capacity fields of `agent_oauth.BOX_CAPACITY_KEYS` to the input of `report_box_health` and to each box of `list_agent_machines`. The input holds each bound. The pattern of `host_label` and `reporter_version` refuses each control and format character of the Basic Multilingual Plane, and `_report_box_health` refuses the rest (`agent_oauth.box_text_refused`). `tools.machine` keeps each number in its bound and the OS as a word of its list, else null. The label and the version leave as untrusted text. `room_for` and `room_limit` are not in the read yet (MCAP-4). Fence: `tests/unit/test_agent_box_health_r8.py`.
+  - LIMIT-1b (`agent_coordination.md` §3.12.20, task 4703) adds `limits` to the input of `report_box_health`, with the bounds of `agent_oauth.BOX_LIMIT_*`. `tools.box_limits_ok` refuses what the schema cannot hold, with `TEXT_BOX_LIMITS_REFUSED`. That is a kind twice, a lane with a format character above U+FFFF, or a time that is not a date. A lane with `@` gets refused too. Each box of `list_agent_machines` gives `limits` only when the gateway sends it, and the masked account and each lane leave as untrusted text. The edge reads no flag of its own for it. Fence: `tests/unit/test_agent_limit_alerts_r8.py`.
 
 - SW-7 (spec §12.5), dark behind `agent_mcp_sessions_enabled` (default off, read through `agent_oauth.mcp_sessions_enabled`). While it is off, the edge mints, reads and signs no session. While it is on, `initialize` answers an `Mcp-Session-Id` that `agent_signing.mint_mcp_session` makes. It binds the connection and carries an HMAC, so the edge keeps no state. `mcp._session_of` reads it back on each later request (check 7b). An id that does not verify gets 404. The session key goes into `tools.Context.session`, and `gateway_client` signs it in as `X-Agent-Session`. `my_work` keeps the runs of this session and the runs with no key.
 

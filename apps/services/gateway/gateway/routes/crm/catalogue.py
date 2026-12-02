@@ -89,14 +89,18 @@ _CORE_COUNTS_SQL = "SELECT " + ", ".join(
 _MODULE_COUNTS_SQL = (
     "SELECT module, count(*) AS n FROM crm_module_records "
     "WHERE organization_id = CAST(:org AS uuid) "
-    "AND module = ANY(CAST(:modules AS text[])) GROUP BY module"
+    "AND module = ANY(CAST(:modules AS text[])) "
+    # MIR-1b: a row of the Salesforce mirror is not counted (§4.7).
+    "AND ext_source IS DISTINCT FROM 'salesforce' GROUP BY module"
 )
 
 #: The field definitions of the module entities, metadata only.
 _DEFS_SQL = (
     "SELECT entity, key, label, type, options FROM crm_field_defs "
     "WHERE organization_id = CAST(:org AS uuid) "
-    "AND entity = ANY(CAST(:entities AS text[])) ORDER BY entity, position, key"
+    "AND entity = ANY(CAST(:entities AS text[])) "
+    # MIR-1b: no field of the Salesforce mirror (§4.7).
+    "AND source IS DISTINCT FROM 'salesforce' ORDER BY entity, position, key"
 )
 
 

@@ -27,7 +27,8 @@ import {
   placeOfRow,
 } from "./agentPlace";
 import { type JobKind, type JobState, JOB_UNNAMED, jobKindOf, jobStateOf, safeLink } from "./agentDownstream";
-import { type AgentWaitingOn, WAITING_ON_LABELS } from "./agentRuns";
+import type { MachineLimit } from "./agentMachines";
+import { type AgentWaitingOn, type PausedLimit, WAITING_ON_LABELS, pausedLimitOf } from "./agentRuns";
 import { outcomeWord } from "./agentsAtWork";
 
 /** `failed` and `done` come from the summary read of AMR-4 only (§3.12.9). */
@@ -87,6 +88,11 @@ export interface MapSession {
   team?: string;
   /** SW-115: the topology record of the team that it leads, one of `TOPOLOGIES`, or `null`. */
   topology?: Topology | null;
+  /**
+   * LIMIT-1b (§3.12.20): the newest open run of the node waits on the Claude
+   * limit of its machine. Absent while the flag is off. Display data only.
+   */
+  paused_limit?: PausedLimit | null;
 }
 
 /**
@@ -690,6 +696,7 @@ export function parseAgentMap(raw: unknown): AgentMap | null {
       ...("role" in row ? { role: roleOf(row.role) } : {}),
       ...(text(row.team) ? { team: text(row.team) } : {}),
       ...("topology" in row ? { topology: wordOf(row.topology, TOPOLOGIES) } : {}),
+      ...("paused_limit" in row ? { paused_limit: pausedLimitOf(row.paused_limit) } : {}),
     });
   }
 
@@ -871,6 +878,10 @@ export interface MapNode {
   model?: string | null;
   /** SW-110. On a child node: the parent run. */
   runId?: string;
+  /** LIMIT-1c. On a session node: it waits on the Claude limit of its machine. */
+  pausedLimit?: PausedLimit;
+  /** LIMIT-1c. On a machine node: the open limits of its machine, at most one of each kind. */
+  limits?: MachineLimit[];
 }
 
 export interface MapEdge {
@@ -890,6 +901,8 @@ export interface MapLayoutOptions {
   groupByMachine?: boolean;
   /** SW-110. The ids of the sessions whose sub-agents show. The default is none. */
   expanded?: ReadonlySet<string>;
+  /** LIMIT-1c. The limits of the machine of these sessions. Absent: no machine shows a badge. */
+  limitsOf?: (sessions: readonly MapSession[]) => MachineLimit[];
 }
 
 export const COLUMN_X = { person: 0, session: 300, task: 640 } as const;
@@ -915,6 +928,18 @@ export const NODE_W = { person: 220, machine: 220, session: 280, task: 300, quie
 export const NODE_H = { person: 48, machine: 48, session: 96, task: 52, quiet: 32, child: 52 } as const;
 /** SW-110. A session with sub-agents is this much taller: the row of its control. */
 export const CHILD_TOGGLE_H = 32;
+/** LIMIT-1c. A machine node grows by this for each limit: the badge line and the account line. */
+export const MACHINE_LIMIT_H = 36;
+/** LIMIT-1c. A badge with a reset time wraps to a second line on the narrow node card. */
+export const MACHINE_RESET_H = 16;
+
+/** LIMIT-1c. The height that the limits of a machine add to its node. */
+export function machineLimitsHeight(limits: readonly MachineLimit[]): number {
+  return limits.reduce(
+    (sum, l) => sum + MACHINE_LIMIT_H + (l.kind === "subscription" && l.resets_at ? MACHINE_RESET_H : 0),
+    0,
+  );
+}
 /** SW-110. The sub-agents sit one column to the right of the tasks of their session. */
 /** The gap between the task column and the first sub-agent column equals the session-to-task gap. */
 export const CHILD_GAP = DEPTH_STEP - NODE_W.session;
@@ -1153,6 +1178,59 @@ export function machineKey(place: MachinePlace): string {
   return !place.host && !place.kind ? NO_MACHINE_KEY : `${place.kind ?? "-"}|${(place.host ?? "").toLowerCase()}|${place.source ?? "-"}`;
 }
 
+/** How a grouping tells one machine from the next, and what it says about one. */
+export interface MachineRule {
+  key: (place: MachinePlace) => string;
+  /** The place of one machine, from the places of its items in order. */
+  place: (places: readonly MachinePlace[]) => Place;
+}
+
+/** The place of "Group by machine" (SW-106): that of the first item, "checked" only when each is checked. */
+function firstPlace(places: readonly MachinePlace[]): Place {
+  const first = places[0];
+  const allChecked = places.every((place) => place.source === "checked");
+  return {
+    host: first.host,
+    kind: first.kind,
+    source: !first.host && !first.kind ? null : allChecked ? "checked" : "reported",
+    model: null,
+  };
+}
+
+/** The rule of "Group by machine" of SW-106: the kind, the name and the source. */
+const BY_KIND_AND_NAME: MachineRule = { key: machineKey, place: firstPlace };
+
+/**
+ * AMR-20c (task 4418): the key of a host NAME, trimmed and in lower case. A
+ * host with no name is `NO_MACHINE_KEY`. The prefix keeps a host that is
+ * named "none" apart from it.
+ */
+export function hostNameKey(host: string | null): string {
+  const name = (host ?? "").trim().toLowerCase();
+  return name ? `host|${name}` : NO_MACHINE_KEY;
+}
+
+/**
+ * AMR-20c: what the places of one host name say. The name is that of the first
+ * one. The machine reads "checked" only when every place is checked, as
+ * `firstPlace` does, so an agent that only reports a name never stands under a
+ * verified mark. A known kind wins over no kind. A checked kind wins over a
+ * reported one, and then the order of `KIND_RANK` decides, so the order of the
+ * items changes nothing. A machine with no name says no kind and no source.
+ */
+export function namePlace(places: readonly MachinePlace[]): Place {
+  const host = places[0]?.host?.trim() || null;
+  if (!host) return { host: null, kind: null, source: null, model: null };
+  const checked = places.filter((p) => p.source === "checked");
+  const kindOf = (list: readonly MachinePlace[]): HostKind | undefined =>
+    list.flatMap((p) => (p.kind ? [p.kind] : [])).sort((a, b) => KIND_RANK[a] - KIND_RANK[b])[0];
+  const source: HostSource = checked.length === places.length ? "checked" : "reported";
+  return { host, kind: kindOf(checked) ?? kindOf(places) ?? null, source, model: null };
+}
+
+/** AMR-20c: the rule of the lenses (the whole map and its counts): one machine for each host name. */
+export const BY_HOST_NAME: MachineRule = { key: (place) => hostNameKey(place.host), place: namePlace };
+
 /** One machine group of `groupMachines`: its key, its place and its items in order. */
 export interface MachineItems<T> {
   key: string;
@@ -1163,18 +1241,20 @@ export interface MachineItems<T> {
 /**
  * THE machine grouping (SW-106, and AMR-7 for the whole map). The groups of
  * "Group by machine" and the machine level of the whole map both come from
- * here, so the two never disagree. `order` sorts the items of one group. The
- * place of a group is that of its first item, and it reads "checked" only
- * when each item is checked.
+ * here. `order` sorts the items of one group. `rule` says what one machine is.
+ * By default it is SW-106's: a kind, a name and a source, with the place of the
+ * first item, "checked" only when each item is checked. The lenses give
+ * `BY_HOST_NAME` (AMR-20c).
  */
 export function groupMachines<T>(
   items: readonly T[],
   placeOf: (item: T) => MachinePlace,
   order: (items: T[]) => T[] = (list) => list,
+  rule: MachineRule = BY_KIND_AND_NAME,
 ): MachineItems<T>[] {
   const groups = new Map<string, T[]>();
   for (const item of items) {
-    const key = machineKey(placeOf(item));
+    const key = rule.key(placeOf(item));
     const list = groups.get(key) ?? [];
     list.push(item);
     groups.set(key, list);
@@ -1184,18 +1264,7 @@ export function groupMachines<T>(
   return [...groups.entries()]
     .map(([key, list]): MachineItems<T> => {
       const ordered = order(list);
-      const first = placeOf(ordered[0]);
-      const allChecked = ordered.every((item) => placeOf(item).source === "checked");
-      return {
-        key,
-        items: ordered,
-        place: {
-          host: first.host,
-          kind: first.kind,
-          source: !first.host && !first.kind ? null : allChecked ? "checked" : "reported",
-          model: null,
-        },
-      };
+      return { key, items: ordered, place: rule.place(ordered.map(placeOf)) };
     })
     .sort(
       (a, b) =>
@@ -1329,6 +1398,7 @@ export function layoutAgentMap(
       sessionId: session.id,
       place: sessionPlace(session),
       quietWait: waits(session.id),
+      ...(session.paused_limit ? { pausedLimit: session.paused_limit } : {}),
       ...(childCount > 0 ? { childCount, expanded } : {}),
     });
     // A lane that a session dispatched hangs from that session, and not from a person.
@@ -1360,20 +1430,26 @@ export function layoutAgentMap(
   } else {
     for (const group of groupByMachine(map.sessions, dispatch.waiting)) {
       const machineId = `m:${group.key}`;
+      const limits = options.limitsOf?.(group.sessions) ?? [];
+      const top = y;
+      const height = NODE_H.machine + machineLimitsHeight(limits);
       nodes.push({
         id: machineId,
         kind: "machine",
         x: columns.machine,
         y,
         w: NODE_W.machine,
-        h: NODE_H.machine,
+        h: height,
         label: group.place.host ?? NOT_REPORTED,
         detail: group.sessions.length === 1 ? "1 session" : `${group.sessions.length} sessions`,
         state: null,
         ref: group.key,
         place: group.place,
+        ...(limits.length > 0 ? { limits } : {}),
       });
       for (const session of group.sessions) placeSession(session, null, machineId);
+      // LIMIT-1c: a card with limits can be taller than the blocks of its sessions.
+      if (limits.length > 0) y = Math.max(y, top + height + BLOCK_GAP);
     }
   }
 
@@ -1426,6 +1502,8 @@ export interface OutlineSession {
   quietWait: boolean;
   /** SW-109. The last event of a quiet orchestrator, for example "3h ago". */
   lastEvent: string | null;
+  /** LIMIT-1c. It waits on the Claude limit of its machine. */
+  pausedLimit?: PausedLimit;
   tasks: OutlineTask[];
   quiet: string | null;
 }
@@ -1456,6 +1534,7 @@ export function agentMapOutline(map: AgentMap, nowMs: number = Date.now()): Outl
         quietWait: waits,
         dispatchedBy: (dispatch.dispatchers.get(s.id) ?? []).map((id) => nameOf.get(id) ?? ""),
         lastEvent: isQuietWait(s.state, waits) ? relativeTime(s.last_at, nowMs) || null : null,
+        ...(s.paused_limit ? { pausedLimit: s.paused_limit } : {}),
         tasks: runs.map((r) => ({
           runId: r.run_id,
           taskId: r.task_id,

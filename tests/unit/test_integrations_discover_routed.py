@@ -124,6 +124,32 @@ async def test_a_console_failure_hides_the_vendor_text(monkeypatch):
     assert "Reference: " in detail
 
 
+async def test_a_public_api_with_no_key_is_kept(monkeypatch):
+    # Bug 3766 (S1b): an empty list means "no key needed". Discover used to
+    # drop the item, and then answered 502 for a public API.
+    public = {**_SALESFORCE, "service_id": "open-meteo", "label": "Open-Meteo", "env_vars": []}
+    _calls, out = await _discover(monkeypatch, json.dumps([public]))
+    assert [r["service_id"] for r in out["results"]] == ["open-meteo"]
+    assert out["results"][0]["env_vars"] == []
+
+
+@pytest.mark.parametrize("env_vars", [None, "", "SOME_KEY", {}])
+async def test_an_item_whose_env_vars_is_no_list_is_dropped(monkeypatch, env_vars):
+    bad = {**_SALESFORCE, "service_id": "bad", "env_vars": env_vars}
+    _calls, out = await _discover(monkeypatch, json.dumps([bad, _SALESFORCE]))
+    assert [r["service_id"] for r in out["results"]] == ["salesforce"]
+
+
+def test_a_saved_public_api_reads_as_set_up_and_never_as_usable():
+    row = integrations._custom_status_row(
+        {"service_id": "open-meteo", "label": "Open-Meteo", "env_vars": []}, {},
+    )
+    assert row["configured"] is True
+    assert row["missing_keys"] == []
+    assert row["storage"] == "none"
+    assert row["chat_use"]["usable"] is False
+
+
 @pytest.mark.parametrize("text", ["", "I cannot help with that.", "[]", "{}"])
 async def test_an_unreadable_answer_says_so_plainly(monkeypatch, text):
     with pytest.raises(HTTPException) as caught:

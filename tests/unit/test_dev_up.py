@@ -159,7 +159,7 @@ class TestToolBuildSwitch:
     DEMO = "0c0c0c0c-0000-4000-8000-0000000004b2"
     NAMES = ("MAF_CODING_SCOPE", "SANDBOX_DOOR_ORGS", "SANDBOX_EGRESS_ENABLED",
              "SANDBOX_EGRESS_DOOR_UPSTREAM", "USER_TOOL_FIND_ENABLED", "TOOL_SEARCH_ORGS",
-             "SEAMLESS_TOOLS_ORGS")
+             "SEAMLESS_TOOLS_ORGS", "USER_TOOL_INLINE_ORGS")
 
     @needs_bash
     def test_the_tool_build_switch_is_opt_in(self, tmp_path):
@@ -186,6 +186,9 @@ class TestToolBuildSwitch:
         assert gw["SANDBOX_EGRESS_ENABLED"] == "true"
         assert gw["USER_TOOL_FIND_ENABLED"] == "true"
         assert gw["SANDBOX_EGRESS_DOOR_UPSTREAM"] == "172.17.0.1:8400"
+        # SBX-20b (§12.8 decision 9, done-when 18): the inline build, for the
+        # demo org only. Mutation: drop the line or name `*` -> red.
+        assert gw["USER_TOOL_INLINE_ORGS"] == self.DEMO
         assert "*" not in "".join(gw[n] for n in self.NAMES)
         for name in self.NAMES:
             assert name not in on["web"], name
@@ -740,3 +743,70 @@ class TestToolPacks:
     def test_the_web_app_gets_no_pack(self, tmp_path):
         web = _print_env(tmp_path, extra={"DEV_UP_TOOL_PACKS": "studio"})["web"]
         assert "TOOL_PACKS" not in web
+
+
+# -- LANE-LIFE-2 (task 4630): stop_one signals only a process of this worktree --
+
+
+def _stop_one(tmp_path: Path, cwds: dict[int, Path], pid_file: int | None, listeners: list[int]):
+    """Run the real ours_pid and stop_one with a fake /proc and stubs for
+    kill, sleep and listener_pid. Returns (exit code, kill calls, output)."""
+    if os.name == "nt" or shutil.which("bash") is None:
+        pytest.skip("needs a POSIX bash")
+    funcs = BODY[BODY.index("ours_pid() {"):BODY.index("# wait_http <url> <seconds>")]
+    proc = tmp_path / "proc"
+    for pid, cwd in cwds.items():
+        (proc / str(pid)).mkdir(parents=True)
+        (proc / str(pid) / "cwd").symlink_to(cwd)
+    state = tmp_path / "state"
+    state.mkdir()
+    if pid_file is not None:
+        (state / "web.pid").write_text(f"{pid_file} \n", encoding="utf-8")
+    kills = tmp_path / "kills"
+    lst = tmp_path / "listeners"
+    lst.write_text("\n".join(map(str, listeners)), encoding="utf-8")
+    script = f"""
+WIN=0; REPO={tmp_path / 'wt-a'}; STATE_DIR={state}; DEV_UP_PROC={proc}
+say() {{ echo "$*"; }}
+fail() {{ echo "FAIL $*"; exit 9; }}
+sleep() {{ :; }}
+kill() {{
+  if [ "$1" = -0 ]; then return 0; fi
+  echo "$*" >> {kills}
+  local p="${{@: -1}}"; p="${{p#-}}"
+  sed -i "/^$p\\$/d" {lst}
+}}
+listener_pid() {{ head -1 {lst}; }}
+{funcs}
+stop_one web 3401
+"""
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    calls = kills.read_text(encoding="utf-8").splitlines() if kills.exists() else []
+    return r.returncode, calls, r.stdout
+
+
+def test_stop_one_leaves_a_stale_pid_and_a_listener_of_another_tree(tmp_path):
+    mine, other = tmp_path / "wt-a", tmp_path / "wt-b"
+    mine.mkdir(), other.mkdir()
+    rc, calls, out = _stop_one(tmp_path, {500: other, 600: other}, pid_file=500, listeners=[600])
+    assert rc == 0, out
+    assert calls == []
+    assert f"pid 500 is not ours, left (cwd {other})" in out
+    assert f"the listener 600 on port 3401 is not ours, left (cwd {other})" in out
+
+
+def test_stop_one_names_a_pid_whose_cwd_was_deleted(tmp_path):
+    mine = tmp_path / "wt-a"
+    mine.mkdir()
+    gone = Path(f"{mine} (deleted)")  # how /proc shows the cwd of a deleted worktree
+    rc, calls, out = _stop_one(tmp_path, {500: gone}, pid_file=500, listeners=[])
+    assert rc == 0 and calls == []
+    assert f"pid 500 is not ours, left (cwd {gone})" in out
+
+
+def test_stop_one_still_stops_the_stacks_own_pid_and_listener(tmp_path):
+    mine = tmp_path / "wt-a"
+    (mine / "workbench").mkdir(parents=True)
+    rc, calls, out = _stop_one(tmp_path, {500: mine / "workbench", 600: mine}, pid_file=500, listeners=[600])
+    assert rc == 0, out
+    assert calls == ["-TERM -- -500", "-TERM 600"]

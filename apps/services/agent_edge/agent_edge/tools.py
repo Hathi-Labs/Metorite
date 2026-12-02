@@ -12520,6 +12520,10 @@ _GET_RUN_INPUT: dict[str, Any] = {
                          "default": 0,
                          "description": "Wait up to this many seconds for a new"
                                         " activity. Use 20 while you wait for an answer."},
+        "order": {"type": "string", "enum": ["oldest", "newest"], "default": "oldest",
+                  "description": "oldest gives the oldest 200 activities after the"
+                                 " cursor, oldest first. newest gives the newest 200,"
+                                 " newest first. In both, cursor is the highest seq."},
     },
     "required": ["run_id"],
     "additionalProperties": False,
@@ -12536,6 +12540,9 @@ async def _get_agent_run(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     query = [("wait_s", str(wait))]
     if "after" in args:
         query.append(("after", str(int(args["after"]))))
+    if args.get("order") == "newest":
+        # SW-125. The default order sends nothing, so its request is unchanged.
+        query.append(("order", "newest"))
     body = await _get(ctx, RUN_ROUTE, TEXT_RUN_NOT_FOUND,
                       path_params={"run_id": str(args["run_id"])}, query=query,
                       timeout_s=wait + LONG_POLL_REQUEST_MARGIN_S)
@@ -12555,7 +12562,9 @@ GET_AGENT_RUN = Tool(
     description=(
         "Read one agent run: its status, its state, its open question and its"
         " activities after the cursor. Send the cursor of the result as after"
-        " in the next call, to read only newer activities. With wait_seconds,"
+        " in the next call, to read only newer activities. A run with more than"
+        " 200 activities: send order newest to read the newest 200, newest first."
+        " With wait_seconds,"
         " the call waits until a new activity arrives or the time ends. While"
         " you wait for an answer, call it with wait_seconds 20 again and again."
         " A member's answer is an activity of type prompt with the author"
@@ -12578,7 +12587,8 @@ GET_AGENT_RUN = Tool(
     input_schema=_GET_RUN_INPUT,
     output_schema=_GET_RUN_OUTPUT,
     route=RUN_ROUTE,
-    params={"run_id": "run_id", "after": "after", "wait_seconds": "wait_s"},
+    params={"run_id": "run_id", "after": "after", "wait_seconds": "wait_s",
+            "order": "order"},
     not_found=TEXT_RUN_NOT_FOUND,
     run=_get_agent_run,
     routes=(RUN_ROUTE,),
@@ -13467,7 +13477,7 @@ DISPATCH_TASK = Tool(
 BOX_HEALTH_BODY_KEYS: tuple[str, ...] = (
     "mem_free_mb", "disk_free_mb", "load_1m", "sessions", "sign_in_state",
     "account_state", "quota_state", "account_note", "ci_lane_busy", "leases",
-    "idle_counts", *agent_oauth.BOX_CAPACITY_KEYS)
+    "idle_counts", *agent_oauth.BOX_CAPACITY_KEYS, "limits")
 #: The fixed texts of the tool.
 TEXT_BOX_ONLY = (
     "Only an agent box with a runner token (the scope box:runner) can report"
@@ -13486,8 +13496,39 @@ TEXT_BOX_TEXT_REFUSED = "The input {name!r} holds a control character or a forma
 #: Basic Multilingual Plane that ``agent_oauth.BOX_TEXT_REFUSED_BMP`` lists.
 #: :func:`_report_box_health` checks the whole rule, above U+FFFF too.
 _BOX_TEXT_PATTERN = rf"^[^{agent_oauth.BOX_TEXT_REFUSED_BMP}]+$"
+#: LIMIT-1b. The schema pattern of a lane: the pattern of the label, and no
+#: character of ``agent_oauth.BOX_LIMIT_LANE_REFUSED`` (an ``@``).
+_BOX_LANE_PATTERN = (
+    rf"^[^{agent_oauth.BOX_TEXT_REFUSED_BMP}{re.escape(agent_oauth.BOX_LIMIT_LANE_REFUSED)}]+$")
 #: The two inputs of the box that are free text.
 _BOX_TEXT_KEYS: tuple[str, ...] = ("host_label", "reporter_version")
+#: LIMIT-1b (§3.12.20). The fixed text of a limit that the schema cannot
+#: refuse: a kind twice, a lane with a format character above U+FFFF, or a
+#: time that the calendar refuses.
+TEXT_BOX_LIMITS_REFUSED = "The input 'limits' holds a value that is not valid."
+_BOX_LIMIT_TIME = {"type": "string", "pattern": f"^{agent_oauth.BOX_LIMIT_TIME_PATTERN}$"}
+#: LIMIT-1b. One open limit of the box. ``kind``, ``since`` and ``lanes`` are
+#: needed, and null is a value of ``resets_at`` and ``account_masked``.
+_BOX_LIMIT_INPUT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "kind": {"type": "string", "enum": list(agent_oauth.BOX_LIMIT_KINDS),
+                 "description": "subscription: a usage limit of the coding subscription."
+                                " api_credits: the API credits ran out."},
+        "since": {**_BOX_LIMIT_TIME, "description": "When the limit started, an ISO time."},
+        "resets_at": {**_BOX_LIMIT_TIME, "description": "When the limit resets, or null."},
+        "account_masked": {"type": "string",
+                           "pattern": f"^{agent_oauth.BOX_ACCOUNT_MASKED_PATTERN}$",
+                           "description": "The account as a***@domain, or null."},
+        "lanes": {"type": "array", "maxItems": agent_oauth.BOX_LIMIT_LANES_MAX,
+                  "items": {"type": "string", "minLength": 1,
+                            "maxLength": agent_oauth.BOX_LIMIT_LANE_MAX,
+                            "pattern": _BOX_LANE_PATTERN},
+                  "description": "The lanes that stopped on this limit. No @."},
+    },
+    "required": ["kind", "since", "lanes"],
+    "additionalProperties": False,
+}
 
 _BOX_COUNT: dict[str, Any] = {"type": "integer", "minimum": 0,
                               "maximum": agent_oauth.BOX_COUNT_MAX}
@@ -13560,6 +13601,12 @@ _BOX_HEALTH_INPUT: dict[str, Any] = {
                              "maxLength": agent_oauth.BOX_REPORTER_VERSION_MAX,
                              "pattern": _BOX_TEXT_PATTERN,
                              "description": "The version of the reporter script."},
+        # LIMIT-1b (§3.12.20): the Claude capacity that the box ran out of.
+        # Absent means unknown. An empty list means no limit.
+        "limits": {"type": "array", "maxItems": agent_oauth.BOX_LIMITS_MAX,
+                   "items": _BOX_LIMIT_INPUT,
+                   "description": "The open limits of the box, at most one of each kind."
+                                  " No raw address, no token and no error text."},
     },
     "additionalProperties": False,
 }
@@ -13574,6 +13621,33 @@ def is_box_runner(caller: Any) -> bool:
             and agent_oauth.BOX_RUNNER in caller.scopes)
 
 
+def box_limits_ok(limits: Any) -> bool:
+    """LIMIT-1b. The rules of ``limits`` that the schema cannot hold: each
+    kind once, each lane by the whole rule of ``host_label`` (above U+FFFF
+    too) and with no ``@`` (``agent_oauth.box_lane_refused``), and each time
+    a real date with a UTC time (``agent_oauth.box_limit_time``). The
+    gateway checks them again."""
+    if not isinstance(limits, list):
+        return True
+    kinds = [item.get("kind") for item in limits if isinstance(item, dict)]
+    if len(set(kinds)) != len(kinds):
+        return False
+    for item in limits:
+        if not isinstance(item, dict):
+            return False
+        for lane in item.get("lanes") or ():
+            if isinstance(lane, str) and agent_oauth.box_lane_refused(lane):
+                return False
+        for key in ("since", "resets_at"):
+            value = item.get(key)
+            if isinstance(value, str):
+                try:
+                    agent_oauth.box_limit_time(value)
+                except ValueError:
+                    return False
+    return True
+
+
 async def _report_box_health(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     """POST the heartbeat. A caller that is not a box with ``box:runner``
     gets :data:`TEXT_BOX_ONLY` and sends no request."""
@@ -13586,6 +13660,8 @@ async def _report_box_health(ctx: Context, args: dict[str, Any]) -> dict[str, An
         value = args.get(name)
         if isinstance(value, str) and agent_oauth.box_text_refused(value):
             raise ToolError(TEXT_BOX_TEXT_REFUSED.format(name=name))
+    if not box_limits_ok(args.get("limits")):
+        raise ToolError(TEXT_BOX_LIMITS_REFUSED)
     body = {k: args[k] for k in BOX_HEALTH_BODY_KEYS if k in args}
     _, answer = await _write(
         ctx, "POST", agent_oauth.BOX_HEALTH_ROUTE, TEXT_BOX_HEALTH_OFF, json_body=body,
@@ -13670,7 +13746,20 @@ _MACHINE_SCHEMA = _object({
     "os": _NULLABLE_STRING,
     "host_label": _UNTRUSTED_OR_NULL,
     "reporter_version": _UNTRUSTED_OR_NULL,
+    # LIMIT-1b (§3.12.20). The fresh open limits of the box, or null. The
+    # account and the lanes are text of the box, so each leaves as untrusted
+    # text.
+    "limits": {"anyOf": [{"type": "null"}, {"type": "array", "items": _object({
+        "kind": {"type": "string", "enum": list(agent_oauth.BOX_LIMIT_KINDS)},
+        "since": _NULLABLE_STRING,
+        "resets_at": _NULLABLE_STRING,
+        "account_masked": _UNTRUSTED_OR_NULL,
+        "lanes": {"type": "array", "items": _UNTRUSTED_SCHEMA},
+    })}]},
 })
+# LIMIT-1b: the gateway omits ``limits`` while ``AGENT_LIMIT_ALERTS_ORGS``
+# does not hold the org, so the key is not required.
+_MACHINE_SCHEMA["required"] = [k for k in _MACHINE_SCHEMA["required"] if k != "limits"]
 _MACHINES_OUTPUT: dict[str, Any] = _object({
     "machines": {"type": "array", "items": _MACHINE_SCHEMA},
     "offline_after_s": {"type": "integer"},
@@ -13710,6 +13799,31 @@ def _box_pct(value: Any) -> float | None:
 def _box_text(value: Any) -> dict[str, str] | None:
     """MCAP-1. Text of a box (the label, the version) as untrusted text."""
     return untrusted(value) if isinstance(value, str) else None
+
+
+_BOX_LIMIT_KINDS = frozenset(agent_oauth.BOX_LIMIT_KINDS)
+
+
+def _box_limits(value: Any) -> list[dict[str, Any]] | None:
+    """LIMIT-1b. The limits of a box with the pinned keys only, at most
+    ``BOX_LIMITS_MAX``. An item whose kind is not in the closed list drops
+    out. A time out of the ISO shape reads ``None``."""
+    if not isinstance(value, list):
+        return None
+    out = []
+    for item in value:
+        if not isinstance(item, dict) or item.get("kind") not in _BOX_LIMIT_KINDS:
+            continue
+        lanes = item.get("lanes")
+        out.append({
+            "kind": item["kind"],
+            "since": _map_time(item.get("since")),
+            "resets_at": _map_time(item.get("resets_at")),
+            "account_masked": _box_text(item.get("account_masked")),
+            "lanes": [untrusted(lane) for lane in (lanes if isinstance(lanes, list) else ())
+                      if isinstance(lane, str)][:agent_oauth.BOX_LIMIT_LANES_MAX],
+        })
+    return out[:agent_oauth.BOX_LIMITS_MAX]
 
 
 def machine(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -13752,6 +13866,9 @@ def machine(row: Mapping[str, Any]) -> dict[str, Any]:
         "os": _map_word(row.get("os"), _BOX_OS_WORDS),
         "host_label": _box_text(row.get("host_label")),
         "reporter_version": _box_text(row.get("reporter_version")),
+        # LIMIT-1b: the key only when the gateway sends it, that is while
+        # AGENT_LIMIT_ALERTS_ORGS holds the org. Then a list or null.
+        **({"limits": _box_limits(row.get("limits"))} if "limits" in row else {}),
     }
 
 

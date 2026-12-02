@@ -13,7 +13,7 @@ import { orderStageList } from "./board";
 import { pickable } from "./emptyStages";
 import type { CrmMode } from "./connect";
 import type { CardSort } from "./nextActivity";
-import { RANGE_KEYS, type CrmView } from "./urlState";
+import { LINKED_PARAMS, RANGE_KEYS, hasLinked, type CrmView } from "./urlState";
 import type { EntitySlug, Status } from "./types";
 
 /** Entities with a status pipeline. Sending `status_id` for any other is a
@@ -127,7 +127,15 @@ export function listQuery(
   if (view.statusId && hasPipeline(entity)) query.status_id = view.statusId;
   if (view.owner) query.owner = view.owner;
   Object.assign(query, extraQuery(entity, view));
-  if (entity === "deals" && view.pipelineId) query.pipeline_id = view.pipelineId;
+  // CRM-UI-4: the relation filters. A related list covers every pipeline, so
+  // the remembered pipeline does not narrow the list of it.
+  for (const key of LINKED_PARAMS) {
+    const value = view.linked?.[key];
+    if (value) query[key] = value;
+  }
+  if (entity === "deals" && view.pipelineId && !hasLinked(view)) {
+    query.pipeline_id = view.pipelineId;
+  }
   if (entity === "leads" && view.includeConverted) {
     query.include_converted = true;
   }
