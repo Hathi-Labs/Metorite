@@ -348,7 +348,7 @@ filter.** MIR-1b changes each one:
 
 | Path | Today | After MIR-1b |
 |---|---|---|
-| The CRM start over, `reset_crm_from_admin` (`routes/crm/core.py`) | Deletes every row of the module, field and cursor tables | It deletes the Salesforce copy too. It answers 409 while a Salesforce run is active. Its answer and its audit line name the Salesforce rows that went under the key `salesforce_records`, apart from `module_records`. The dialog shows no new line. It keeps `salesforce:budget`, so a start over gives no API call back |
+| The CRM start over, `reset_crm_from_admin` (`routes/crm/core.py`) | Deletes every row of the module, field and cursor tables | It deletes the Salesforce copy too. It answers 409 while a Salesforce run is active. Its answer and its audit line name the Salesforce rows that went under the key `salesforce_records`, apart from `module_records`. The dialog shows the Salesforce count on its own line, apart from the total (owner, 2026-12-02, task 4748). It keeps `salesforce:budget`, so a start over gives no API call back |
 | The `crm_has_records` check (`routes/crm/settings.py`) | Any module record counts | A Salesforce row does not count |
 | The setup change to no mode, `_reset_setup` (`routes/crm/settings.py`, `_RESET_DELETES`) | Deletes module records and cursors by org, with no typed confirm | It keeps each Salesforce row and each `salesforce:` cursor key |
 | The cutover module list (`routes/crm/cutover.py` `_RECORD_MODULES_SQL`) | Reads the modules of every source | Reads Zoho modules only |

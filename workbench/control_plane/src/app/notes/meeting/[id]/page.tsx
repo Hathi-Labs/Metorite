@@ -313,7 +313,7 @@ export default function MeetingPage({
         flashToast(
           res.dispatch_ref?.startsWith("sent:")
             ? "Email sent"
-            : "Email drafted in your mailbox — recipient needs confirming"
+            : "Email drafted in your mailbox, not sent. Check the address, then send it from your mailbox."
         );
       } else if (res.kind === "document") {
         flashToast("Document drafted — view in Artifacts");
@@ -1173,7 +1173,7 @@ export default function MeetingPage({
                                   <Icon name="Mail" className="w-3.5 h-3.5" />
                                   {a.dispatch_ref?.startsWith("sent:")
                                     ? "Email sent"
-                                    : "Drafted in your mailbox"}
+                                    : "Drafted in your mailbox, not sent"}
                                 </span>
                               ) : a.kind === "document" ? (
                                 <Link

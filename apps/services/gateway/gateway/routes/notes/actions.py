@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import branded
 from fastapi import Depends, HTTPException
 from gateway.routes.notes.core import (
     OWNED_MEETING_PREDICATE,
@@ -30,11 +31,38 @@ from gateway.routes.notes.core import (
 from pydantic import BaseModel
 from sqlalchemy import text
 
+#: The answer when a dispatch holds the item (task 4778).
+CLAIM_BUSY = branded(
+    "Metorite is working on this item in another tab or run. "
+    "Refresh the page in a minute."
+)
+
 
 class ApproveResponse(BaseModel):
     action_id: str
     status: str
     resulting_task_id: str | None = None
+
+
+#: The prefix of a dispatch claim in ``action_item.dispatch_ref`` (task 4778).
+#: ``dispatch._claim`` writes ``claim:<uuid>`` before any outside act, so a
+#: second tab, a retry or a racing approve-all cannot act on the item again.
+#: A claim is NOT a result. It never means "sent", "drafted" or "task made".
+CLAIM_PREFIX = "claim:"
+
+
+#: A claim older than this is stale (task 4778). ``dispatch`` re-exports it.
+#: A stale claim of a task or a document is taken again on a click. A stale
+#: email claim never acts again, and reject may close it.
+CLAIM_STALE_SECONDS = 600
+
+#: The answer of reject on an email that was sent (task 4778 review round 1).
+REJECT_SENT = "This email was sent already, so it cannot be rejected."
+
+
+def is_claim(ref: str | None) -> bool:
+    """True when ``ref`` is a dispatch claim, not the ref of a result."""
+    return bool(ref) and str(ref).startswith(CLAIM_PREFIX)
 
 
 def task_ref(action) -> str | None:
@@ -43,11 +71,14 @@ def task_ref(action) -> str | None:
     ``dispatch_ref`` for a task captured since WS-39 S8c, and
     ``resulting_task_id`` for one written before it. Only a TASK's ref is a
     task id: an email's ref is ``sent:…`` and a document's is ``artifact:…``.
+    A dispatch claim (``claim:…``, task 4778) is not a task id either.
     """
     if getattr(action, "resulting_task_id", None):
         return str(action.resulting_task_id)
     kind = getattr(action, "kind", None) or "task"
     ref = getattr(action, "dispatch_ref", None)
+    if is_claim(ref):
+        return None
     return str(ref) if kind == "task" and ref else None
 
 
@@ -135,16 +166,29 @@ async def approve_action(
                 action_id=action_id, status=action.status,
                 resulting_task_id=done,
             )
+        if is_claim(action.dispatch_ref):
+            # Task 4778: a dispatch holds the item. Do not write over its
+            # claim, because the dispatch can then not record its result.
+            raise HTTPException(status_code=409, detail=CLAIM_BUSY)
         task_id = await _create_task_from_action(db, user.email or "anonymous", action)
         # `dispatch_ref`, never `resulting_task_id`: that column's foreign key
         # names the legacy `task` table and refuses a `pm_tasks` id.
-        await db.execute(
-            text(
-                "UPDATE action_item SET status='created', dispatch_ref=:tid, "
-                "dispatched_at=now(), dispatch_error=NULL WHERE id=:id"
-            ),
-            {"tid": task_id, "id": action_id},
-        )
+        # Task 4778: the write is conditional. A dispatch that claimed the
+        # item after the read above keeps its claim, and this route answers
+        # 409. The raise rolls back the task of this transaction.
+        marked = (
+            await db.execute(
+                text(
+                    "UPDATE action_item SET status='created', dispatch_ref=:tid, "
+                    "dispatched_at=now(), dispatch_error=NULL WHERE id=:id "
+                    "AND (dispatch_ref IS NULL OR dispatch_ref = :tid) "
+                    "RETURNING id"
+                ),
+                {"tid": task_id, "id": action_id},
+            )
+        ).fetchone()
+        if marked is None:
+            raise HTTPException(status_code=409, detail=CLAIM_BUSY)
         await db.execute(
             text(
                 "INSERT INTO audit_event (actor, action, target, payload) VALUES "
@@ -173,10 +217,31 @@ async def reject_action(
             raise HTTPException(
                 status_code=409, detail="already created as a task; cannot reject"
             )
-        await db.execute(
-            text("UPDATE action_item SET status='rejected' WHERE id=:id"),
-            {"id": action_id},
-        )
+        if str(action.dispatch_ref or "").startswith("sent:"):
+            raise HTTPException(status_code=409, detail=REJECT_SENT)
+        # Task 4778 review round 1: one conditional write. A LIVE claim (a
+        # dispatch in flight) refuses with 409, as approve does. An UNSURE
+        # claim (`dispatch_error` set) or a dead one (older than
+        # CLAIM_STALE_SECONDS) may close: UNSURE_EMAIL tells the member to.
+        # A sent email never turns rejected.
+        done = (
+            await db.execute(
+                text(
+                    "UPDATE action_item SET status='rejected' WHERE id=:id "
+                    "AND (dispatch_ref IS NULL "
+                    "OR (dispatch_ref NOT LIKE :claim_like "
+                    "AND dispatch_ref NOT LIKE 'sent:%') "
+                    "OR (dispatch_ref LIKE :claim_like "
+                    "AND (dispatch_error IS NOT NULL OR dispatched_at < now() "
+                    "- CAST(:stale AS integer) * interval '1 second'))) "
+                    "RETURNING dispatch_ref"
+                ),
+                {"id": action_id, "claim_like": f"{CLAIM_PREFIX}%",
+                 "stale": CLAIM_STALE_SECONDS},
+            )
+        ).fetchone()
+        if done is None:
+            raise HTTPException(status_code=409, detail=CLAIM_BUSY)
     return ApproveResponse(action_id=action_id, status="rejected")
 
 

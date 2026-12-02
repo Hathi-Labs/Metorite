@@ -350,7 +350,8 @@ class TestTheFeatureGate:
         assert answer == {"count": 0, "total": 0, "items": [], "totals": {}, "capped": [],
                           "sources": {"tasks": "absent", "reminders": "absent", "studio": "absent",
                                       "approvals": "absent", "projects": "absent",
-                                      "email": "absent", "providers": "absent"}}
+                                      "email": "absent", "providers": "absent",
+                                      "integrations": "absent"}}
         assert fakes.calls == []
 
     def test_a_member_without_approvals_gets_no_pending_action(self, fakes):
@@ -570,7 +571,8 @@ class TestTheAnswer:
         # RM-2b: `reminders` is a needs source, absent while the flag is off.
         assert answer["sources"] == {"tasks": "ok", "reminders": "absent", "studio": "absent",
                                      "approvals": "absent", "projects": "ok",
-                                     "email": "ok", "providers": "absent"}
+                                     "email": "ok", "providers": "absent",
+                                     "integrations": "absent"}
 
 
 class TestTheClock:
@@ -838,6 +840,8 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("studio") == "absent"
         # AO-2: `providers` is absent for a member without `feature:chat`.
         assert answer["sources"].pop("providers") == "absent"
+        # I8b-1b: `integrations` is absent for a member without the feature.
+        assert answer["sources"].pop("integrations") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
 
     def test_one_deadline_for_all_apps(self, fakes, monkeypatch):
@@ -845,6 +849,7 @@ class TestAFailingAppIsLeftOut:
         answer = run(admin(*ALL, "approvals"))
         assert answer["sources"].pop("studio") == "absent"
         assert answer["sources"].pop("providers") == "absent"
+        assert answer["sources"].pop("integrations") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
         assert fakes.calls == []
 
@@ -1348,3 +1353,144 @@ class TestTheStudioApprovalSource:
         order = [p.source for p in shell.needs_providers()]
         assert order[-1] == "approvals"
         assert order.index("studio") < order.index("reminders")
+
+
+class TestTheConnectionAskSource:
+    """WS-STU I8b-1b (``ai_studio.md`` §8.2): the open asks of the org are ONE
+    needs source for a holder of ``integrations:manage``. It gives one row for
+    each provider with the count of the askers, names no member, and rides
+    ``STUDIO_ORGS`` and ``STUDIO_CONNECTION_GATE_ORGS``. The R8 twin is
+    ``TestTheConnectionAskSource`` in ``test_shell_needs_r8.py``.
+
+    Mutations, each killed here: drop either flag gate (the flag tests), drop
+    ``permission`` (the member test), put an email in the row (the no-name
+    test), one row for each asker (the grouping test)."""
+
+    RIGHT = "integrations:manage"
+
+    @staticmethod
+    def _holder(email: str = ME, org: str = ORG) -> UserContext:
+        return UserContext(
+            email=email, role=UserRole.EMPLOYEE, organization_id=org,
+            access=EffectiveAccess(role_granted=frozenset(
+                {"feature:integrations", "integrations:manage"})))
+
+    @staticmethod
+    def _ask(provider: str, member_email: str, minutes: int) -> object:
+        from gateway.connections.attention import OpenAsk
+
+        return OpenAsk(provider=provider, member_email=member_email, package_id="pkg-1",
+                       asked_at=NOW - timedelta(minutes=minutes))
+
+    def _on(self, monkeypatch, asks: list, *, studio: bool = True, gate: bool = True) -> list:
+        """The one reader as a fake. *calls* records the org of each read."""
+        from acb_common import studio_flags as gate_flags
+        from gateway.connections import attention
+        from gateway.routes.studio import flags as studio_flags
+
+        calls: list = []
+
+        async def open_asks(org, *, limit=attention.OPEN_ASKS_LIMIT):
+            calls.append(org)
+            return list(asks)
+
+        monkeypatch.setattr(studio_flags, "studio_allowed", lambda org: studio)
+        monkeypatch.setattr(gate_flags, "connection_gate_on", lambda org: gate)
+        monkeypatch.setattr(attention, "open_asks", open_asks)
+        return calls
+
+    @staticmethod
+    def _mine(answer: dict) -> list[dict]:
+        return [i for i in answer["items"] if i["app"] == "integrations"]
+
+    def test_a_holder_gets_one_row_for_each_provider_with_a_count(self, fakes, monkeypatch):
+        calls = self._on(monkeypatch, [
+            self._ask("mcp:tally", "ann@customer.example", 5),
+            self._ask("mcp:tally", "bob@customer.example", 30),
+            self._ask("hubspot", "ann@customer.example", 10)])
+        answer = run(self._holder())
+        rows = self._mine(answer)
+        assert answer["sources"]["integrations"] == "ok"
+        assert answer["totals"]["integrations"] == 2
+        # The oldest ask first, and `at` is the oldest ask of the provider.
+        assert [r["id"] for r in rows] == ["integrations:ask:mcp:tally",
+                                           "integrations:ask:hubspot"]
+        tally, hub = rows
+        assert (tally["kind"], tally["act"], tally["act_ref"]) == ("connection_ask", None, None)
+        assert tally["at"] == (NOW - timedelta(minutes=30)).isoformat()
+        assert tally["detail"] == "2 members asked for this connection."
+        assert hub["detail"] == "1 member asked for this connection."
+        assert tally["title"] == "Connect the MCP server tally"
+        assert tally["href"] == "/integrations?add=mcp&name=tally"
+        from gateway.routes.integrations_connections import setup_href_for
+        assert hub["href"] == setup_href_for("hubspot")
+        # The org comes from the session.
+        assert calls == [ORG]
+
+    def test_the_row_names_no_member(self, fakes, monkeypatch):
+        self._on(monkeypatch, [self._ask("mcp:tally", "ann.secret@customer.example", 5)])
+        [row] = self._mine(run(self._holder()))
+        assert "ann" not in repr(row).lower()
+        assert "@" not in repr(row)
+
+    def test_a_member_without_the_right_gets_absent_and_no_read(self, fakes, monkeypatch):
+        calls = self._on(monkeypatch, [self._ask("mcp:tally", OTHER, 5)])
+        user = UserContext(email=ME, role=UserRole.EMPLOYEE, organization_id=ORG,
+                           access=EffectiveAccess(role_granted=frozenset(
+                               {"feature:integrations", "feature:studio"})))
+        answer = run(user)
+        assert answer["sources"]["integrations"] == "absent"
+        assert not self._mine(answer)
+        assert calls == []
+
+    @pytest.mark.parametrize("off", ["studio", "gate"])
+    def test_with_either_flag_off_the_source_is_absent_and_no_read(
+        self, fakes, monkeypatch, off,
+    ):
+        calls = self._on(monkeypatch, [self._ask("mcp:tally", OTHER, 5)],
+                         studio=off != "studio", gate=off != "gate")
+        answer = run(self._holder())
+        assert answer["sources"]["integrations"] == "absent"
+        assert not self._mine(answer)
+        assert calls == []
+
+    def test_no_ask_gives_no_row_and_reads_ok(self, fakes, monkeypatch):
+        self._on(monkeypatch, [])
+        answer = run(self._holder())
+        assert answer["sources"]["integrations"] == "ok"
+        assert not self._mine(answer)
+
+    def test_the_rows_stop_at_per_app_and_the_source_is_capped(self, fakes, monkeypatch):
+        asks = [self._ask(f"mcp:srv{n:02d}", OTHER, n) for n in range(shell.PER_APP + 3)]
+        self._on(monkeypatch, asks)
+        answer = run(self._holder(), limit=shell.MAX_LIMIT)
+        assert len(self._mine(answer)) == shell.PER_APP
+        assert "integrations" in answer["capped"]
+
+    def test_a_full_read_marks_the_source_capped(self, fakes, monkeypatch):
+        from gateway.connections import attention
+
+        asks = [self._ask("mcp:tally", f"m{n}@customer.example", n)
+                for n in range(attention.OPEN_ASKS_LIMIT)]
+        self._on(monkeypatch, asks)
+        answer = run(self._holder())
+        assert [r["detail"] for r in self._mine(answer)] == [
+            f"{attention.OPEN_ASKS_LIMIT} members asked for this connection."]
+        assert "integrations" in answer["capped"]
+
+    def test_an_ask_yields_to_the_members_own_work(self):
+        assert "connection_ask" in shell.YIELDING_KINDS
+        order = [k for k, _ in sorted(shell.KIND_ORDER.items(), key=lambda kv: kv[1])]
+        assert order.index("connection_ask") == order.index("approval") + 1
+        assert shell.NEWEST_FIRST["connection_ask"] is False
+
+    def test_the_source_registers_after_email_and_before_studio(self):
+        provider = shell.REGISTRY["integrations"]
+        assert (provider.needs, provider.gated, provider.admin) == (True, False, False)
+        assert provider.features == ("integrations",)
+        assert provider.permission == self.RIGHT
+        assert provider.kinds == {"connection_ask"}
+        order = [p.source for p in shell.needs_providers()]
+        assert order.index("integrations") == order.index("email") + 1
+        assert order.index("integrations") == order.index("studio") - 1
+        assert order[-1] == "approvals"
