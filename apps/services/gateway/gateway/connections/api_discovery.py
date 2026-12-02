@@ -29,6 +29,20 @@ answer gives 422 ``document_too_costly``. At most :data:`MAX_DRAFT_CHILDREN`
 children live in one gateway process, and a caller that finds no slot in
 :data:`DRAFT_SLOT_WAIT_S` gets 503 ``busy``.
 
+**The child confines itself** (task 4900) with Landlock and the seccomp
+filter of ``acb_skills/child_confine.py``. On a box where that cannot apply,
+it reads no byte and answers the fault ``unavailable``, and the route
+answers 503 ``draft_unavailable``: it FAILS CLOSED.
+
+**The parent trusts no field of the answer** (task 4900). It computes
+``document_host`` from the checked address, and :func:`_check_draft` runs
+the closed draft shape of ``api_org_templates`` and the ONE builder
+``template_from_body`` (so ``validate_org``) again. A field off its rule is
+the fault ``bad_answer``, so 422 ``document_too_costly``. Each fault logs
+``api.draft_child_fault`` with the closed fault class only
+(:data:`CHILD_FAULTS`) and, for ``bad_answer``, the name of the check. No
+log line holds the address, the document or the answer.
+
 The AI draft of S4b is ``api_discovery_ai.py``. This module calls no model.
 
 A refusal raises :class:`Refused`, whose code and extra keys hold no input
@@ -47,14 +61,18 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
+from acb_common import get_logger
 from acb_common.child_env import child_env
 from acb_skills.attachment_ocr import _kill_group, _reap, _talk
 
 from gateway import outbound_guard
 from gateway.connections import api as api_templates
 from gateway.connections import api_document
+from gateway.connections import api_org_templates as org_templates
+from gateway.connections.api.template import TemplateError
 from gateway.connections.api_document import (
     DOCUMENT_MAX_BYTES,
     DRAFT_MAX_BYTES,
@@ -78,7 +96,9 @@ from gateway.connections.api_document import (
     parse_document,
     scan_yaml,
 )
-from gateway.connections.api_org_rules import text_ok
+from gateway.connections.api_org_rules import template_id_of, text_ok
+
+_log = get_logger("gateway.api_discovery")
 
 # ── The constants ───────────────────────────────────────────────────────────
 
@@ -120,7 +140,18 @@ _CHILD_REFUSALS: dict[str, int] = {
     "document_too_large": 413, "document_unsafe": 422, "not_openapi": 422,
     "no_usable_server": 422, "sign_in_unsupported": 422, "no_operations": 422,
     "no_test_op": 422, "id_reserved": 409, "bad_document_url": 400,
+    # PyYAML with no libyaml: the child refuses YAML (task 4900).
+    "bad_document_type": 415,
 }
+
+#: The fault classes of a child, and no other word goes in the log line
+#: ``api.draft_child_fault``. ``unavailable`` (no Landlock or no seccomp)
+#: and ``no_start`` are 503 ``draft_unavailable``. Each other one is 422
+#: ``document_too_costly``.
+CHILD_FAULTS: frozenset[str] = frozenset({
+    "no_start", "timeout", "flooded", "crash", "bad_answer", "memory", "failed",
+    "unavailable"})
+_UNAVAILABLE_FAULTS: frozenset[str] = frozenset({"no_start", "unavailable"})
 
 #: The children that live now in this process (a counter, so it binds to no
 #: event loop).
@@ -311,27 +342,95 @@ async def _take_slot() -> None:
     _in_use[0] += 1
 
 
-def _from_child(result: dict[str, Any] | str) -> Draft:
-    """The draft of a child's answer, or the refusal. A fault, a code off
-    :data:`_CHILD_REFUSALS` or a field off its shape is 422
-    ``document_too_costly``. A child that does not start is 503
-    ``draft_unavailable``."""
-    if result == "no_start":
-        raise Refused(503, "draft_unavailable")
-    too_costly = Refused(422, "document_too_costly")
+def _fault(fault: str, check: str = "") -> Refused:
+    """The refusal of a child fault, after ONE log line with the fault class
+    (and the name of a failed check) only. A word off :data:`CHILD_FAULTS`
+    logs as ``bad_answer``, so a child never writes the log."""
+    fault = fault if fault in CHILD_FAULTS else "bad_answer"
+    _log.warning("api.draft_child_fault", fault=fault, **({"check": check} if check else {}))
+    if fault in _UNAVAILABLE_FAULTS:
+        return Refused(503, "draft_unavailable")
+    return Refused(422, "document_too_costly")
+
+
+def _check_draft(found: Draft, document_url: str) -> str:
+    """The name of the first check that the child's draft fails, or ``""``.
+
+    The parent trusts no field of the child (task 4900). It computes the
+    document host from the checked address. The draft must name the address
+    as ``source_url``, the id as ``service_id`` and the host as ``host``.
+    Then the existing rules run again, never a second validator: the id rule
+    of ``template_id_of`` and the T1 ids, the host rule of
+    ``api_document.public_host``, the closed draft shape and the text rule of
+    ``api_org_templates`` (``DRAFT_KEYS``, ``OP_KEYS``, ``text_ok``), and the
+    ONE builder ``template_from_body``, which runs ``validate_org`` (the key
+    header of ``ORG_KEY_HEADERS``, the presets and the caps). At most 50 ops,
+    so the cost is near zero."""
+    draft = found.draft
+    if found.document_host != (urlsplit(document_url).hostname or "").lower():
+        return "document_host"
+    if draft.get("source_url") != document_url:
+        return "source_url"
+    if draft.get("service_id") != found.template_id:
+        return "service_id"
+    if draft.get("host") != found.host:
+        return "host"
+    if draft.get("source") != "openapi" or draft.get("summary") != DRAFT_SUMMARY:
+        return "source"
+    if (template_id_of(found.template_id) != found.template_id
+            or found.template_id in api_templates.TEMPLATES):
+        return "template_id"
+    if not api_document.public_host(found.host) or found.host != found.host.lower():
+        return "host"
+    try:
+        org_templates._draft(draft)
+        ops = draft["operations"]
+        body = {"label": draft["label"], "summary": draft["summary"],
+                "sign_in": draft["sign_in"],
+                "operations": [{k: op[k] for k in org_templates.OP_KEYS if k in op} for op in ops]}
+        org_templates.template_from_body(found.template_id, 1, found.host, body)
+    except (org_templates.Refused, org_templates.BodyError, TemplateError,
+            KeyError, TypeError, ValueError):
+        return "template"
+    by_name = {op["name"]: op for op in ops}
+    if any(name not in by_name or by_name[name].get("path_keys")
+           for name in found.test_op_candidates):
+        return "test_op"
+    if found.kept != len(ops):
+        return "counts"
+    return ""
+
+
+def _from_child(result: dict[str, Any] | str, document_url: str) -> Draft:
+    """The draft of a child's answer, or the refusal (:func:`_fault`). A
+    child that does not start, or that cannot confine itself, is 503
+    ``draft_unavailable``. Each other fault, a code off
+    :data:`_CHILD_REFUSALS`, a field off its shape, or a draft that fails
+    :func:`_check_draft` is 422 ``document_too_costly``."""
+    if isinstance(result, str):
+        raise _fault(result)
     if not isinstance(result, dict) or len(result) != 1:
-        raise too_costly
+        raise _fault("bad_answer", "shape")
+    if "fault" in result:
+        fault = result["fault"]
+        if isinstance(fault, str) and fault in ("memory", "failed", "unavailable"):
+            raise _fault(fault)
+        raise _fault("bad_answer", "fault")
     if "draft" in result:
         try:
-            return Draft.from_json(result["draft"])
+            found = Draft.from_json(result["draft"])
         except ValueError:
-            raise too_costly from None
+            raise _fault("bad_answer", "shape") from None
+        check = _check_draft(found, document_url)
+        if check:
+            raise _fault("bad_answer", check)
+        return found
     refused = result.get("refused")
     if isinstance(refused, dict) and set(refused) == {"status", "code", "extra"}:
         code, extra = refused["code"], refused["extra"]
         if _CHILD_REFUSALS.get(code) == refused["status"] and _extra_ok(code, extra):
             raise Refused(refused["status"], code, **extra)
-    raise too_costly
+    raise _fault("bad_answer", "refusal")
 
 
 def _extra_ok(code: object, extra: object) -> bool:
@@ -357,11 +456,12 @@ async def draft_in_child(body: bytes, document_url: str) -> Draft:
         result = await run_child(_payload(body, document_url), _child_argv())
     finally:
         _in_use[0] -= 1
-    return _from_child(result)
+    return _from_child(result, document_url)
 
 
 __all__ = [
     "ACCEPT",
+    "CHILD_FAULTS",
     "CHILD_SCRIPT",
     "DISCOVER_DAILY_CAP",
     "DISCOVER_DAILY_CODE",
