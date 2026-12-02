@@ -386,7 +386,7 @@ export default function McpConnectPanel({
   // IN-9b: the card reads the connector list. Dark until the flag is on.
   const card =
     result?.ok && mine && resultCardEnabled()
-      ? connectResultCard(mcpCardProvider(entry.connector, mine))
+      ? connectResultCard(mcpCardProvider(mine), { label: entry.label })
       : null;
 
   async function retest() {

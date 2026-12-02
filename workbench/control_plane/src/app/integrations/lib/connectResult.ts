@@ -24,6 +24,7 @@ import type { ResultCard } from "./apiConnect";
 const MCP_ID = /^mcp:[a-z0-9][a-z0-9_.-]{0,62}$/;
 const MAX_TEMPLATES = 3;
 const MAX_APPS = 5;
+const MAX_NAME = 80;
 
 /**
  * The flag. Only the LITERAL `process.env.NEXT_PUBLIC_INTEGRATIONS_RESULT_CARD`
@@ -40,7 +41,7 @@ export function resultCardEnabled(env?: Record<string, string | undefined>): boo
 function clean(names: readonly string[], cap: number): string[] {
   const out: string[] = [];
   for (const n of names) {
-    const t = typeof n === "string" ? n.trim() : "";
+    const t = typeof n === "string" ? n.trim().slice(0, MAX_NAME) : "";
     if (t && !out.includes(t)) out.push(t);
     if (out.length === cap) break;
   }
@@ -53,17 +54,17 @@ function clean(names: readonly string[], cap: number): string[] {
  */
 export function connectResultCard(
   providerId: string,
-  opts: { apps?: readonly string[]; templates?: readonly string[] } = {},
+  opts: {
+    apps?: readonly string[];
+    templates?: readonly string[];
+    /** An MCP card only: the display name of the catalog entry. It changes no rule. */
+    label?: string;
+  } = {},
 ): ResultCard | null {
-  let apps = clean(opts.apps ?? [], MAX_APPS);
+  const apps = clean(opts.apps ?? [], MAX_APPS);
   const templates = clean(opts.templates ?? [], MAX_TEMPLATES);
   const row = connector(providerId);
   if (row) {
-    // P2 of the review: a row that a built-in app shows is used by that app.
-    // IN-10 will pass the real list, and then this default does not apply.
-    if (apps.length === 0 && row.built_in_app_shows_data && row.owning_app) {
-      apps = [row.owning_app.charAt(0).toUpperCase() + row.owning_app.slice(1)];
-    }
     const reads = chatReads(row);
     return {
       provider: providerId,
@@ -84,7 +85,7 @@ export function connectResultCard(
   if (!MCP_ID.test(providerId)) return null;
   return {
     provider: providerId,
-    label: providerId.slice("mcp:".length),
+    label: (opts.label ?? "").trim().slice(0, MAX_NAME) || providerId.slice("mcp:".length),
     works_now: {
       unlocks: "",
       owning_app: "",
@@ -97,7 +98,13 @@ export function connectResultCard(
   };
 }
 
-/** The id that the card of an MCP connect reads: the row of its provider, else `mcp:<name>`. */
-export function mcpCardProvider(connectorId: string, serverName: string): string {
-  return connectorId && connector(connectorId) ? connectorId : `mcp:${serverName}`;
+/**
+ * The provider id of the card of an MCP connect. It is ALWAYS `mcp:<name>`:
+ * Mira calls the tools of the server, whatever the catalog row of the same
+ * vendor says about an API connection (a Salesforce MCP server is not the
+ * `api:salesforce` row, whose chat reads are off). The catalog entry may
+ * supply the display label only.
+ */
+export function mcpCardProvider(serverName: string): string {
+  return `mcp:${serverName}`;
 }

@@ -159,7 +159,7 @@ export default function ConnectionsView({
     const server = searchParams.get("mcp_connected");
     if (outcome.ok && server && resultCardEnabled()) {
       const entry = mcpCatalog().find((e) => e.id === server);
-      setReturnCard(connectResultCard(mcpCardProvider(entry?.connector ?? "", server)));
+      setReturnCard(connectResultCard(mcpCardProvider(server), { label: entry?.label }));
     }
     invalidateConnections();
     router.replace(viewHref("connections", {}, catalog), { scroll: false });

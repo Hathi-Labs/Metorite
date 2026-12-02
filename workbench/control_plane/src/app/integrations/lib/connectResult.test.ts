@@ -1,7 +1,7 @@
 // IN-9b: the card after a connect, made from the connector list.
 import { describe, expect, it } from "vitest";
 
-import { connector, connectorRows, mcpCatalog } from "@/lib/connectors";
+import { connector, connectorRows } from "@/lib/connectors";
 
 import { resultCardView } from "./apiConnect";
 import { connectResultCard, mcpCardProvider, resultCardEnabled } from "./connectResult";
@@ -11,11 +11,6 @@ describe("the card after a connect", () => {
     const card = connectResultCard("mailbox")!;
     expect(card.build_offer).toBe(false);
     expect(resultCardView(card).next).toBeNull();
-  });
-
-  it("names the built-in app that shows the data as the user", () => {
-    expect(connectResultCard("mailbox")!.works_now.apps).toEqual(["Email"]);
-    expect(resultCardView(connectResultCard("mailbox")!).lines.join(" ")).toContain("These use it now: Email.");
   });
 
   it("shows no build offer for any row whose data a built-in app shows", () => {
@@ -58,10 +53,16 @@ describe("the card after a connect", () => {
     expect(connectResultCard("mcp:Bad Name")).toBeNull();
   });
 
-  it("picks the row of a catalog server, else mcp:<name>", () => {
-    const withRow = mcpCatalog().find((e) => e.connector && connector(e.connector));
-    if (withRow) expect(mcpCardProvider(withRow.connector, "srv")).toBe(withRow.connector);
-    expect(mcpCardProvider("", "srv")).toBe("mcp:srv");
+  it("an MCP connect is always the MCP card, also for a vendor that has an API row", () => {
+    expect(mcpCardProvider("salesforce")).toBe("mcp:salesforce");
+    for (const name of ["salesforce", "salesforce-sandbox"]) {
+      const card = connectResultCard(mcpCardProvider(name), { label: "Salesforce" })!;
+      expect(card.label).toBe("Salesforce");
+      expect(card.chat_reads).toBe(true);
+      expect(card.works_now.mira).toBe("Mira can now call the tools of this server when you ask.");
+      expect(card.build_offer).toBe(true);
+      expect(resultCardView(card).lines.join(" ")).not.toContain("cannot read");
+    }
   });
 });
 
