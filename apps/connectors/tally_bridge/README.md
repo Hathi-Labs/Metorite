@@ -149,8 +149,15 @@ How it copies:
   and the number go in only as the values of two TDL variables, so they never
   become part of the formula. Two vouchers with one number answer a request
   for the GUID. Recording R12 proves the request on a real TallyPrime.
-- `ledger_statement` answers `opening` and `closing` as null. Recording R06
-  shows where Tally puts them, and then the tool reads them.
+- `ledger_statement` reads the ledger with its balance on `to_date`, then
+  the vouchers of the range that touch it. The closing is Tally's balance,
+  and the opening is the closing less the movement of the range. A range
+  with no entries answers the note "No entries in this range." A name that
+  matches no ledger answers one plain sentence. R06c and R06d prove the
+  requests (`RERECORD.md`).
+- `find_ledgers` reads the ledger list with the period of this financial
+  year, and keeps it for 5 minutes. An empty `CLOSINGBALANCE` answers
+  `closing` as null, never as zero.
 - `trial_balance` reads from 1 April of the financial year that holds
   `as_of`.
 - `profit_and_loss` takes 366 days or less.
@@ -365,5 +372,5 @@ cd rec
 for %f in (R*.xml) do curl -s -D %~nf.headers.txt -X POST http://127.0.0.1:9000 --data-binary @%f -o %~nf.answer.xml
 ```
 
-For each answer, note the encoding in the headers. For R06, note if the
+For each answer, note the encoding in the headers. For R06c, note if the
 amounts of the Dr ledger are negative. That proves the sign rule of brief §5.5.
