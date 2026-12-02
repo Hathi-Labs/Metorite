@@ -39,6 +39,8 @@
  * (`AgentsOutline`), with the same folds, Find, selection and details dock.
  * The choice stays for each account (`lib/agentMapLayout.ts`). Map is the
  * default. The phone keeps its outline and shows no switch.
+ * LIMIT-1c (task 4704): the machine record also gives each machine node of
+ * "Group by machine" its Claude limit badge (`limitsOfSessions`).
  *
  * ⚠️ **The view only reads.** Every act on an agent is a control of the run
  * panel, of the question card or of the session details ("Release all runs",
@@ -136,6 +138,8 @@ import {
   bucketView,
   endedIds,
   foldView,
+  idleWorkText,
+  idleWorkTotal,
   isActive,
   personNodeId,
   questionStops,
@@ -152,7 +156,7 @@ import { AgentsOutline, type ListScrolled, type ScrollMemory } from "./AgentsOut
 import { AgentsPhone } from "./AgentsPhone";
 import { AgentProgramStrip } from "./AgentProgramStrip";
 import { MachinesAside, MachinesPanel } from "./MachinesPanel";
-import { type AgentMachine, MACHINES_BUTTON, machinesButtonText } from "../lib/agentMachines";
+import { type AgentMachine, MACHINES_BUTTON, limitsOfSessions, machinesButtonText } from "../lib/agentMachines";
 import { type MachinesRead, useAgentMachines } from "../lib/useAgentMachines";
 
 const MODES: readonly ModeOption<MapMode>[] = [
@@ -403,11 +407,13 @@ export function AgentLenses({
   /** AMR-8: a topology count of the scale group narrows the map to the teams of that topology. */
   const [topologyOnly, setTopologyOnly] = useState<Topology | null>(null);
   /** MCAP-3: the Machines panel, and the machine that its row picked. A 404 of the read hides every part of it. */
-  const ownMachines = useAgentMachines(machinesRead === undefined);
+  const map = read.kind === "ready" ? read.map : null;
+  /** LIMIT-1c: a session with the `paused_limit` key says that the limit flag is on. */
+  const limitsOn = map?.sessions.some((s) => "paused_limit" in s) ?? false;
+  const ownMachines = useAgentMachines(machinesRead === undefined, limitsOn);
   const machines = machinesRead ? { read: machinesRead, reload: ownMachines.reload } : ownMachines;
   const [machinesOpen, setMachinesOpen] = useState(false);
   const [machineId, setMachineId] = useState<string | null>(null);
-  const map = read.kind === "ready" ? read.map : null;
   const questions = useQuestionTexts(map, projectId);
   const { access } = useAccess();
   const signedIn = access.email;
@@ -617,6 +623,12 @@ export function AgentLenses({
     );
     return new Set(kept.map((s) => s.id));
   }, [whole, workingOnly, topologyOnly, model, only, scope, ended, selected, seenStarts, mine]);
+  // LIMIT-1c: the records, for the limit badge of a machine node. None while dark.
+  const records = machines.read.kind === "ready" ? machines.read.data.machines : null;
+  const limitsOf = useMemo(
+    () => (records ? (on: readonly LensSession[]) => limitsOfSessions(records, on) : undefined),
+    [records],
+  );
   const wholeInput = useMemo<WholeInput | null>(
     () => (whole ? { folds: treeFolds, subs: treeSubs, failed: treeFailed, byMachine } : null),
     [whole, treeFolds, treeSubs, treeFailed, byMachine],
@@ -635,8 +647,9 @@ export function AgentLenses({
       ended,
       rail: board ? { board, picked: only ? station : null } : null,
       whole: wholeInput,
+      limitsOf,
     }),
-    [view, mode, scope, find, nameOf, mine, selected, seenStarts, narrowed, only, ended, board, station, wholeInput],
+    [view, mode, scope, find, nameOf, mine, selected, seenStarts, narrowed, only, ended, board, station, wholeInput, limitsOf],
   );
   /** AMR-7: the options of the tree of the whole map as the member scoped it. */
   const shapeOptions = useMemo(
@@ -998,6 +1011,7 @@ export function AgentLenses({
     machines.read.kind === "ready" ? (machines.read.data.machines.find((m) => m.connection_id === machineId) ?? null) : null;
   const machinesShown = machines.read.kind === "ready" || machines.read.kind === "error";
   const machinesCount = machines.read.kind === "ready" ? machines.read.data.machines.length : null;
+  const idleWork = machines.read.kind === "ready" ? idleWorkTotal(machines.read.data.machines) : null;
   const pickMachine = (m: AgentMachine) => {
     setMachineId(m.connection_id);
     const on = sessionsOfMachine(model.sessions, m);
@@ -1209,17 +1223,28 @@ export function AgentLenses({
                 aria-label={FIND_LABEL}
               />
             </div>
-            {endedSet.size > 0 ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={endedOpen ? "ChevronDown" : "ChevronRight"}
-                selected={endedOpen}
-                data-agent-ended-fold={endedOpen ? "open" : "folded"}
-                onClick={toggleEnded}
-              >
-                {endedPillText(endedSet.size)}
-              </Button>
+            {endedSet.size > 0 || idleWork !== null ? (
+              // IDLE-6c: the two halves of the pill stay together, so a wrap moves both.
+              <div className="flex shrink-0 items-center gap-2" data-agent-pill="">
+                {endedSet.size > 0 ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={endedOpen ? "ChevronDown" : "ChevronRight"}
+                    selected={endedOpen}
+                    data-agent-ended-fold={endedOpen ? "open" : "folded"}
+                    onClick={toggleEnded}
+                  >
+                    {endedPillText(endedSet.size)}
+                  </Button>
+                ) : null}
+                {idleWork === null ? null : (
+                  // A count, not a button. Plain text, so it never reads as a field or a control. The item detail stays in the report on the box.
+                  <span className="whitespace-nowrap px-1 text-xs text-muted-foreground" data-agent-idle-work="">
+                    {idleWorkText(idleWork)}
+                  </span>
+                )}
+              </div>
             ) : null}
             {only && station ? (
               <Button

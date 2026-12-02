@@ -70,7 +70,8 @@ import {
   membersOf,
   waitedAgent,
 } from "./agentLenses";
-import { type LineKind } from "./agentMap";
+import type { MachineLimit } from "./agentMachines";
+import { type LineKind, machineLimitsHeight } from "./agentMap";
 import { type Place } from "./agentPlace";
 import {
   type Block,
@@ -104,6 +105,7 @@ import {
   findPath,
   branchesOf,
   foldedOnMap,
+  hostLabelMatches,
   machineCount,
   machineLabel,
   subsNodeId,
@@ -176,6 +178,8 @@ export type GraphNode = {
       sessions: LensSession[];
       folded: boolean;
       canFold: boolean;
+      /** LIMIT-1c: the open limits of the machine, at most one of each kind. */
+      limits?: MachineLimit[];
     }
   /**
    * AMR-5b. An orchestrator outside the project. `person` is the person it
@@ -297,6 +301,8 @@ export interface GraphOptions extends PlanOptions {
   rail?: RailInput | null;
   /** AMR-7: the whole map. Absent: the bounded map of AMR-5. */
   whole?: WholeInput | null;
+  /** LIMIT-1c: the limits of the machine of these sessions, for a machine node. */
+  limitsOf?: (sessions: readonly LensSession[]) => MachineLimit[];
 }
 
 export interface RailInput {
@@ -1135,8 +1141,12 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
           kids.push(...mKids);
           continue;
         }
+        // LIMIT-1c: the node also holds the lanes that run elsewhere under its
+        // orchestrator, so only the sessions on its own host give its limits.
+        const limits = options.limitsOf?.(m.sessions.filter((s) => hostLabelMatches(s.host, m.place.host))) ?? [];
         // AMR-20d: a machine node is tall enough for a name on two lines, so it reads whole at Fit.
-        const mH = GRAPH_H.machine;
+        // LIMIT-1c: a limit adds a badge and an account, so the card grows.
+        const mH = GRAPH_H.machine + machineLimitsHeight(limits);
         const tall = mH * u;
         const top = centred(mKids, mTop, tall);
         const fade = miss(m.id, false);
@@ -1151,6 +1161,7 @@ function placeWhole(model: LensModel, options: GraphOptions, input: WholeInput, 
             sessions: m.sessions,
             folded: mFolded,
             canFold: true,
+            ...(limits.length > 0 ? { limits } : {}),
             ...(fade ? { fade } : {}),
           },
           TREE_X_BY_MACHINE.machine,

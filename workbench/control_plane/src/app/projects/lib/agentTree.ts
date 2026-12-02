@@ -895,7 +895,10 @@ export interface MachineRef {
  * label (`hostLabelMatches`). The match reads the host of the session, so a
  * machine with no `host_label` has none.
  */
-export function sessionsOfMachine(sessions: readonly LensSession[], machine: MachineRef): LensSession[] {
+export function sessionsOfMachine<T extends Pick<LensSession, "person" | "host">>(
+  sessions: readonly T[],
+  machine: MachineRef,
+): T[] {
   const member = machine.member_email.trim().toLowerCase();
   return sessions.filter((s) => s.person.trim().toLowerCase() === member && hostLabelMatches(s.host, machine.host_label));
 }
