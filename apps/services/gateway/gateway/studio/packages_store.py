@@ -586,6 +586,12 @@ ROLLBACK_LIVE = "That version is already the live version."
 #: draft (STU-G1c review round 1).
 DRAFT_CHANGED_TEXT = ("The draft changed after the read that this request names. Nothing was "
                       "written. Read the package again.")
+#: G8b review, P2. The 409 ``draft_changed`` of a publish that names no
+#: ``files_based_on`` while the draft holds files. The publish copies no file
+#: that its caller did not name.
+DRAFT_FILES_UNNAMED_TEXT = ("The draft holds code files, and this publish does not name "
+                            "them. Nothing was published. Clear the draft files, or send "
+                            "files_based_on with the hash of the draft files.")
 
 #: The records that one step of a delete removes (A5c-1). A test makes it
 #: smaller, and :func:`delete_package` reads it at each call.
@@ -1727,7 +1733,11 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
     **The draft files (G8b).** With no *files*, the call reads
     ``draft_files`` under the same row lock. With *files_expected_hash*,
     ``draft_files_sha256`` must equal it, or :class:`DraftChanged` raises.
-    When the draft holds files, the call asks the code-right gate in this
+    The rule is strict, as for the save: when the draft holds files and
+    *files_expected_hash* is None, :class:`DraftChanged` raises with
+    :data:`DRAFT_FILES_UNNAMED_TEXT` and nothing is written. So a publish
+    never copies files that its caller did not name. A draft with no files
+    publishes with no hash. When the draft holds files, the call asks the code-right gate in this
     session before any write (*studio_held* is the answer of
     ``members_holding_studio`` that the caller asked before it opened *db*).
     A refusal raises :class:`CodeRefused`. Then :func:`check_draft_files`
@@ -1750,6 +1760,10 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
         draft_sha = None if draft is None or draft[1] is None else str(draft[1])
         if files_expected_hash is not None and files_expected_hash != draft_sha:
             raise DraftChanged(DRAFT_CHANGED_TEXT)
+        if draft_sha is not None and files_expected_hash is None:
+            # The strict rule of the save: a publish that names no hash of the
+            # draft files never copies them (G8b review, P2).
+            raise DraftChanged(DRAFT_FILES_UNNAMED_TEXT)
         if draft_sha is not None:
             refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
             if refusal is not None:
@@ -1955,7 +1969,8 @@ SCREEN_REVIEW_WAITS = ("This version holds code files, and Metorite cannot show 
 class ApprovalConflict(Exception):
     """The version is not in the state that the move expects. Nothing was
     written. The route answers 409. ``current`` is the state that the store
-    read, or None when the guarded UPDATE changed no row."""
+    read, or None when the guarded UPDATE changed no row or when the refusal
+    does not hang on the state (a request of a version with TS files)."""
 
     def __init__(self, message: str, current: str | None = None) -> None:
         super().__init__(message)
@@ -2024,13 +2039,25 @@ async def request_org_approval(db: Any, member: str, package_id: str,
     as it is, and the call writes nothing. An ``approved`` or a ``rejected``
     version raises :class:`ApprovalConflict`: the owner publishes a new
     version and asks again. The move writes one audit row (``requested_by``
-    is the member)."""
+    is the member).
+
+    G8b decision 5: a version that holds TS files (:func:`holds_screen_files`)
+    raises :class:`ApprovalConflict` with :data:`SCREEN_REVIEW_WAITS` and no
+    state, and nothing is written. The route answers 409 ``review_conflict``.
+    :func:`approve_version` refuses such a version, so a
+    request would only put a row in ``GET /approvals`` that no approver can
+    move (G8b review, P3)."""
     m = _member(member)
     pid = _package_id(package_id)
     v = _version_number(version)
     current = await _review_row(db, pid, v)
     if current is None or not _same(current.owner_email, m):
         return None
+    found = (await db.execute(text(_REVIEW_FILE_PATHS_SQL), {"id": pid, "v": v})).first()
+    if found is not None and holds_screen_files(found[0]):
+        # current None: the refusal does not hang on the state. The route
+        # answers 404 for an ``auto`` state, and the owner must get the 409.
+        raise ApprovalConflict(SCREEN_REVIEW_WAITS, None)
     if current.review_status == "pending":
         return await get_version(db, m, pid, v)
     return await _move_review(db, m, pid, current, "request", m)

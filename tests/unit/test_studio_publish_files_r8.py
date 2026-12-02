@@ -42,7 +42,9 @@ is not a pass. ``tests/fences.json`` names this file in ``must_run``.
 8. Org B never reads or publishes the files of org A.
 9. The version is ``auto``, and ``GET /approvals`` does not list it.
 Decision 4: an empty map clears without the right. Decision 5: an approve of
-a ``pending`` TS version is 409 ``review_conflict``.
+a ``pending`` TS version is 409 ``review_conflict``, and so is a request of a
+TS version (G8b review, P3). G8b review, P2: a publish of a draft with files
+and no ``files_based_on`` is 409 ``draft_changed``, and nothing is written.
 """
 
 from __future__ import annotations
@@ -315,10 +317,10 @@ def test_r8_a_publish_without_the_right_writes_nothing(world) -> None:
 
     async def go() -> Any:
         pid = await _create(ana)
-        await _put(ana, pid, APP)
+        saved = await _put(ana, pid, APP)
         await _writers(world, ["bob"])
         before = _counts(world, pid)
-        refused = await _publish(ana, pid)
+        refused = await _publish(ana, pid, files_based_on=saved["draft_files_sha256"])
         return pid, before, refused
 
     pid, before, refused = _run(world, go)
@@ -333,11 +335,11 @@ def test_r8_a_paused_org_refuses_a_publish_of_draft_files(world) -> None:
     async def go() -> Any:
         pid = await _create(ana)
         first = await _put(ana, pid, APP)
-        one = await _publish(ana, pid)
-        await _put(ana, pid, APP_TWO, based_on=first["draft_files_sha256"])
+        one = await _publish(ana, pid, files_based_on=first["draft_files_sha256"])
+        second = await _put(ana, pid, APP_TWO, based_on=first["draft_files_sha256"])
         await _pause(world)
         before = _counts(world, pid)
-        refused = await _publish(ana, pid)
+        refused = await _publish(ana, pid, files_based_on=second["draft_files_sha256"])
         return pid, one, before, refused
 
     pid, one, before, refused = _run(world, go)
@@ -389,12 +391,12 @@ def test_r8_a_ts_draft_onto_a_stored_tool_is_refused(world) -> None:
         await _store_publish(world.a, ana.email, tool, TOOL)
         saved = await _put(ana, tool, APP)
         before = _counts(world, tool)
-        with_files = await _publish(ana, tool)
+        with_files = await _publish(ana, tool, files_based_on=saved["draft_files_sha256"])
         await _put(ana, tool, {}, based_on=saved["draft_files_sha256"])
         manifest_only = await _publish(ana, tool)
         screen = await _create(ana)
         first = await _put(ana, screen, APP)
-        one = await _publish(ana, screen)
+        one = await _publish(ana, screen, files_based_on=first["draft_files_sha256"])
         await _put(ana, screen, {}, based_on=first["draft_files_sha256"])
         two = await _publish(ana, screen)
         return tool, before, with_files, manifest_only, screen, one, two
@@ -418,9 +420,9 @@ def test_r8_a_rollback_writes_the_files_back_and_the_hash_saves(world) -> None:
         pid = await _create(ana)
         await _publish(ana, pid)  # v1: no files
         first = await _put(ana, pid, APP)
-        await _publish(ana, pid)  # v2: APP
+        await _publish(ana, pid, files_based_on=first["draft_files_sha256"])  # v2: APP
         second = await _put(ana, pid, APP_TWO, based_on=first["draft_files_sha256"])
-        await _publish(ana, pid)  # v3: APP_TWO
+        await _publish(ana, pid, files_based_on=second["draft_files_sha256"])  # v3: APP_TWO
         async with tenant_session(world.a) as db:
             back = await store.rollback(db, ana.email, pid, 2, catalog={}, studio_held=True)
         after_ts = _draft(world, pid)
@@ -497,8 +499,8 @@ def test_r8_org_b_never_reads_or_publishes_the_files_of_org_a(world, app_engine)
 
     async def go() -> Any:
         pid = await _create(ana)
-        await _put(ana, pid, APP)
-        await _publish(ana, pid)
+        saved = await _put(ana, pid, APP)
+        await _publish(ana, pid, files_based_on=saved["draft_files_sha256"])
         out: dict[str, Any] = {"route": await _publish(ana_in_b, pid)}
         async with tenant_session(world.b) as db:
             out["publish"] = await store.publish_version(db, ana.email, pid, "", catalog={},
@@ -527,25 +529,99 @@ def test_r8_org_b_never_reads_or_publishes_the_files_of_org_a(world, app_engine)
 
 
 def test_r8_an_approve_of_a_ts_version_is_409_review_conflict(world) -> None:
+    """The request refuses a TS version (G8b review, P3), so the test makes a
+    ``pending`` TS version by hand, as a row from before this rule would be."""
     ana = _user("ana", world.a)
     admin = _user("admin", world.a, publish_right=True)
 
     async def go() -> Any:
         pid = await _create(ana)
-        await _put(ana, pid, APP)
-        await _publish(ana, pid)
-        asked = await _call(ana, packages.request_approval, package_id=pid, version="1")
+        saved = await _put(ana, pid, APP)
+        await _publish(ana, pid, files_based_on=saved["draft_files_sha256"])
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE app_versions SET review_status = 'pending' "
+                           "WHERE app_id = CAST(:p AS uuid) AND version = 1"), {"p": pid})
         approve = await _call(admin, packages.approve_approval, package_id=pid, version="1")
         plain = await _create(ana)
         await _publish(ana, plain)
         await _call(ana, packages.request_approval, package_id=plain, version="1")
         control = await _call(admin, packages.approve_approval, package_id=plain, version="1")
-        return pid, asked, approve, plain, control
+        return pid, approve, plain, control
 
-    pid, asked, approve, plain, control = _run(world, go)
-    assert not isinstance(asked, HTTPException), asked.detail
+    pid, approve, plain, control = _run(world, go)
     assert _is_http(approve, 409, "review_conflict"), approve
     assert approve.detail["message"] == store.SCREEN_REVIEW_WAITS
     assert _versions(world, pid) == [(1, APP, _sha(APP), "pending")]
     assert not isinstance(control, HTTPException), control.detail
     assert _versions(world, plain) == [(1, None, None, "approved")]
+
+
+# ── G8b review, P3. No request of a TS version ────────────────────────────
+
+
+def test_r8_a_request_of_a_ts_version_is_409_and_writes_nothing(world) -> None:
+    ana = _user("ana", world.a)
+    admin = _user("admin", world.a, publish_right=True)
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        saved = await _put(ana, pid, APP)
+        await _publish(ana, pid, files_based_on=saved["draft_files_sha256"])
+        before = _counts(world, pid)
+        asked = await _call(ana, packages.request_approval, package_id=pid, version="1")
+        after = _counts(world, pid)
+        tool = await _create(ana)
+        await _store_publish(world.a, ana.email, tool, TOOL)
+        tool_asked = await _call(ana, packages.request_approval, package_id=tool, version="1")
+        plain = await _create(ana)
+        await _publish(ana, plain)
+        plain_asked = await _call(ana, packages.request_approval, package_id=plain, version="1")
+        approvals = await _call(admin, packages.list_approvals, state=None)
+        return pid, before, asked, after, tool, tool_asked, plain, plain_asked, approvals
+
+    pid, before, asked, after, tool, tool_asked, plain, plain_asked, approvals = _run(world, go)
+    assert _is_http(asked, 409, "review_conflict"), asked
+    assert asked.detail["message"] == store.SCREEN_REVIEW_WAITS
+    assert after == before, "the refused request wrote no audit row"
+    assert _versions(world, pid) == [(1, APP, _sha(APP), "auto")]
+    for got in (tool_asked, plain_asked):
+        assert not isinstance(got, HTTPException), got.detail
+        assert got["review_status"] == "pending"
+    assert _versions(world, tool)[0][3] == "pending"
+    assert _versions(world, plain)[0][3] == "pending"
+    listed = json.dumps(approvals, default=str)
+    assert pid not in listed and tool in listed and plain in listed
+
+
+# ── G8b review, P2. A publish names the draft files, or copies none ────────
+
+
+def test_r8_a_publish_of_draft_files_needs_their_hash(world) -> None:
+    ana = _user("ana", world.a)
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        saved = await _put(ana, pid, APP)
+        before = _counts(world, pid)
+        unnamed = await _publish(ana, pid)
+        after = _counts(world, pid)
+        named = await _publish(ana, pid, files_based_on=saved["draft_files_sha256"])
+        plain = await _create(ana)
+        plain_one = await _publish(ana, plain)
+        built = await _create(ana)
+        await _put(ana, built, APP)
+        explicit = await _store_publish(world.a, ana.email, built, TOOL)
+        return pid, before, unnamed, after, named, plain, plain_one, built, explicit
+
+    pid, before, unnamed, after, named, plain, plain_one, built, explicit = _run(world, go)
+    assert _is_http(unnamed, 409, "draft_changed"), unnamed
+    assert unnamed.detail["message"] == store.DRAFT_FILES_UNNAMED_TEXT
+    assert after == before == (before[0], 0, []), "no version, no audit row, no install"
+    assert not isinstance(named, HTTPException), named.detail
+    assert _versions(world, pid) == [(1, APP, _sha(APP), "auto")]
+    assert not isinstance(plain_one, HTTPException), plain_one.detail
+    assert _versions(world, plain) == [(1, None, None, "auto")]
+    # An explicit files= (the build of persist_tool) reads no draft.
+    assert explicit is not None and explicit.version == 1
+    assert _versions(world, built) == [(1, TOOL, _sha(TOOL), "auto")]
+    assert _draft(world, built) == (APP, _sha(APP))

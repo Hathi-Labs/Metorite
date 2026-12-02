@@ -1522,8 +1522,8 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
     A paused package is 423 ``package_paused``, the code of the door of J3a,
     even with an approval. A live version that is not ``approved`` makes the
     call ask for the approval (``store.request_org_approval``), and the
-    answer is the 202 body: no install. A rejected live version is 409
-    ``review_conflict``."""
+    answer is the 202 body: no install. A rejected live version, and a live
+    version that holds TS files (G8b decision 5), is 409 ``review_conflict``."""
     if target.paused:
         raise HTTPException(status_code=PAUSED_STATUS, detail={
             "code": PACKAGE_PAUSED, "message": PAUSED_TEXT})
@@ -2092,9 +2092,11 @@ async def request_approval(
 
     ``auto`` moves to ``pending``, with one audit row in the store. A second
     ask of a ``pending`` version writes nothing and answers the same 202. An
-    ``approved`` or a ``rejected`` version is 409 ``review_conflict``. Another
-    member, another org and a version that does not exist get 404. The
-    handler takes no body."""
+    ``approved`` or a ``rejected`` version is 409 ``review_conflict``. G8b
+    decision 5: a version that holds TS files is 409 ``review_conflict`` with
+    ``store.SCREEN_REVIEW_WAITS``, and nothing is written. Another member,
+    another org and a version that does not exist get 404. The handler takes
+    no body."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):

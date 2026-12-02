@@ -17,7 +17,9 @@ real trigger of 534 and two orgs under FORCE RLS, is
 * The one predicate of a tool version (decision 3), and the read of a stored
   tool that ignores a version of TS files.
 * The rollback of the draft files (acceptance 6).
-* The approve of a version with TS files fails closed (decision 5).
+* The approve of a version with TS files fails closed (decision 5), and so
+  does the request of it (G8b review, P3).
+* A publish of draft files that names no hash is refused (G8b review, P2).
 
 **The mutations (R7).** The build report of task 4858 lists each mutation
 and the test that went red.
@@ -184,7 +186,7 @@ def _rollback(db: FakeDB, version: int, held: bool | None = True) -> Any:
 
 def test_a_publish_copies_the_draft_files_into_the_version(gate: dict[str, Any]) -> None:
     db = FakeDB(draft=SCREEN)
-    ver = _publish(db)
+    ver = _publish(db, files_expected_hash=_sha(SCREEN))
     assert ver is not None and ver.review_status == "auto"
     assert db.log == ["lock", "draft", "gate", "insert", "update:apps", "insert:app_audit"]
     sql, params = db.writes[0]
@@ -196,7 +198,7 @@ def test_a_publish_copies_the_draft_files_into_the_version(gate: dict[str, Any])
 
 def test_the_draft_read_and_the_gate_run_under_the_row_lock(gate: dict[str, Any]) -> None:
     db = FakeDB(draft=SCREEN, live=1, versions={1: None})
-    _publish(db)
+    _publish(db, files_expected_hash=_sha(SCREEN))
     assert db.log[:5] == ["lock", "draft", "gate", "paths:1", "insert"]
 
 
@@ -208,7 +210,7 @@ def test_a_gate_refusal_writes_no_version(gate: dict[str, Any], code: str) -> No
     gate["answer"] = code
     db = FakeDB(draft=SCREEN, live=1, versions={1: None})
     with pytest.raises(store.CodeRefused) as exc:
-        _publish(db, studio_held=False)
+        _publish(db, studio_held=False, files_expected_hash=_sha(SCREEN))
     assert exc.value.code == code
     assert db.writes == [] and db.log == ["lock", "draft", "gate"]
     assert gate["held"] == [False]
@@ -238,10 +240,12 @@ def test_a_missing_feature_answer_fails_closed(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(code_right, "read_setting", setting)
     db = GateDB(draft=SCREEN)
     with pytest.raises(store.CodeRefused) as exc:
-        asyncio.run(store.publish_version(db, ANA, PID, "", catalog={}))
+        asyncio.run(store.publish_version(db, ANA, PID, "", catalog={},
+                                          files_expected_hash=_sha(SCREEN)))
     assert exc.value.code == "code_off" and db.writes == []
     ok = GateDB(draft=SCREEN)
     assert asyncio.run(store.publish_version(ok, ANA, PID, "", catalog={},
+                                             files_expected_hash=_sha(SCREEN),
                                              studio_held=True)) is not None
 
 
@@ -273,7 +277,7 @@ def test_an_explicit_files_argument_reads_no_draft_and_no_gate(gate: dict[str, A
 def test_a_draft_with_files_onto_a_stored_tool_is_refused(gate: dict[str, Any]) -> None:
     db = FakeDB(draft=SCREEN, live=1, versions={1: TOOL})
     with pytest.raises(store.ToolPublishRefused):
-        _publish(db)
+        _publish(db, files_expected_hash=_sha(SCREEN))
     assert db.writes == [] and db.log == ["lock", "draft", "gate", "paths:1"]
 
 
@@ -333,7 +337,7 @@ def test_a_stored_draft_that_fails_a_check_is_refused_at_publish(
     meets the path rules, the key shapes and the limits at publish."""
     db = FakeDB(draft=draft)
     with pytest.raises((store.PackageStoreError, store.FilesLimitExceeded)) as exc:
-        _publish(db)
+        _publish(db, files_expected_hash=_sha(draft))
     assert db.writes == []
     assert "A1b2C3" not in str(exc.value)
 
@@ -352,6 +356,29 @@ def test_a_stale_files_based_on_is_refused_before_the_gate(gate: dict[str, Any])
     assert "gate" not in db.log + empty.log and db.writes == empty.writes == []
     assert _publish(db, files_expected_hash=_sha(SCREEN)) is not None
     assert _publish(FakeDB(), files_expected_hash=None) is not None
+
+
+@pytest.mark.parametrize("held", [None, False, True])
+def test_a_publish_of_draft_files_that_names_no_hash_is_refused(
+        gate: dict[str, Any], held: bool | None) -> None:
+    """The strict rule of the save, at the publish (G8b review, P2). A
+    publish with no ``files_based_on`` never copies the draft files: 409
+    ``draft_changed`` with its own sentence, before the gate, and nothing
+    is written. The chat publish sends no hash, so it fails closed."""
+    db = FakeDB(draft=SCREEN, live=1, versions={1: None})
+    with pytest.raises(store.DraftChanged) as exc:
+        _publish(db, studio_held=held)
+    assert str(exc.value) == store.DRAFT_FILES_UNNAMED_TEXT
+    assert db.log == ["lock", "draft"] and db.writes == [] and gate["held"] == []
+    with pytest.raises(HTTPException) as answer, routes._store_errors():
+        raise exc.value
+    assert answer.value.status_code == 409
+    assert answer.value.detail == {"code": "draft_changed",
+                                   "message": store.DRAFT_FILES_UNNAMED_TEXT}
+    # The control: the same draft with its hash publishes the files.
+    ok = FakeDB(draft=SCREEN, live=1, versions={1: None})
+    assert _publish(ok, files_expected_hash=_sha(SCREEN)) is not None
+    assert json.loads(ok.writes[0][1]["files"]) == SCREEN
 
 
 def test_a_draft_changed_and_a_code_refusal_map_to_their_answers() -> None:
@@ -456,6 +483,36 @@ def test_an_approve_of_a_version_that_is_not_pending_keeps_its_answer() -> None:
     with pytest.raises(store.ApprovalConflict) as exc:
         _approve(db)
     assert exc.value.current == "auto" and "review_paths" not in db.log
+
+
+def _request(db: FakeDB) -> Any:
+    return asyncio.run(store.request_org_approval(db, ANA, PID, 1))
+
+
+@pytest.mark.parametrize("review", ["auto", "pending"])
+def test_a_request_of_a_ts_version_is_refused_and_writes_nothing(review: str) -> None:
+    """G8b review, P3. The approve refuses a TS version, so the request does
+    too. Else the row waits in ``GET /approvals`` and buries newer requests.
+    The answer is 409 ``review_conflict``, never the 404 of an ``auto`` state."""
+    db = FakeDB(versions={1: SCREEN}, review=review)
+    with pytest.raises(store.ApprovalConflict) as exc:
+        _request(db)
+    assert str(exc.value) == store.SCREEN_REVIEW_WAITS and exc.value.current is None
+    assert db.writes == [] and db.log == ["review_read", "review_paths"]
+    with pytest.raises(HTTPException) as answer, routes._review_errors():
+        raise exc.value
+    assert answer.value.status_code == 409
+    assert answer.value.detail == {"code": "review_conflict",
+                                   "message": store.SCREEN_REVIEW_WAITS,
+                                   "review_status": None}
+
+
+@pytest.mark.parametrize("files", [None, TOOL])
+def test_a_request_of_a_tool_or_a_manifest_version_moves(files: Any) -> None:
+    db = FakeDB(versions={1: files}, review="auto")
+    moved = _request(db)
+    assert moved is not None and moved.review_status == "pending"
+    assert db.log == ["review_read", "review_paths", "review_move", "insert:app_audit"]
 
 
 def test_the_review_file_read_names_the_bound_org_and_not_the_member() -> None:
