@@ -319,6 +319,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "studio_list_approvals": ("list the pending approvals of studio apps",),
     "studio_approve": ("approve version 2 of the studio app for the org",),
     "studio_reject": ("reject version 2 of the studio app",),
+    # PAR-9b (task 4816): the install for the org or a group, in the same pack.
+    "studio_install_package": ("install the app for the organization",
+                               "install the app for the group ops"),
     # -- studio-views, the dark pack of the saved views of an app (STU-AF10b-3) --
     "studio_view_manage": ("save this view of my studio app",
                            "share the studio view with my team",
@@ -492,6 +495,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "agent_registry_office": ("show the agent roster", "what is the ai cost this week"),
     "agent_registry_runs": ("show the agent run history of the sales agent",),
     "agent_registry_set_avatar": ("change the avatar of the agent sales to exec-f",),
+    "agent_registry_set_skills": ("turn off the memory skill in the agent skill switches of sales",),
+    "agent_registry_rename": ("rename the sales agent in the agent registry",),
     # -- studio-repair: the repair of a skill (TOF-3a F12c) --
     "studio_skill_repair": ("fix my skill, it failed", "the skill was wrong, repair the skill"),
     "studio_skill_undo": ("undo my skill to the version before",),
