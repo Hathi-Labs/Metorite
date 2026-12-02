@@ -267,11 +267,17 @@ def call_url(host: str, template: Template, op: str, args: Mapping[str, Any],
 
 
 def auth_headers(template: Template, access_token: str) -> dict[str, str]:
-    """The headers of one call: the sign-in header and the plain encoding."""
+    """The headers of one call: the sign-in header and the plain encoding.
+
+    Sign-in ``none`` (API-8a, §2.14) adds no sign-in header, and the token
+    never goes. Each other kind sends the header of the template first.
+    """
     sign_in = template.sign_in
+    plain = {"Accept": "application/json", "Accept-Encoding": "identity"}
+    if sign_in.kind == "none":
+        return plain
     value = f"{sign_in.scheme} {access_token}" if sign_in.scheme else access_token
-    return {sign_in.header: value, "Accept": "application/json",
-            "Accept-Encoding": "identity"}
+    return {sign_in.header: value, **plain}
 
 
 def _json(body: bytes) -> dict[str, Any]:
