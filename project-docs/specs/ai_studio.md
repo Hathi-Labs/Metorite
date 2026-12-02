@@ -1366,7 +1366,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **G5** | 🔨 BUILT, dark (2026-11-07, task 1190) | STD | AGENT-SAFE | [row](ai_studio_rows/G5.md) |
 | **G6** | open | STD | OWNER-GATE | [row](ai_studio_rows/G6.md) |
 | **G7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G7.md) |
-| **G8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G8.md) |
+| **G8** | 🔨 G8a BUILT, dark (2026-12-02, task 4857). The rest is open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G8.md) |
 | **G9** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G9.md) |
 | **G10** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G10.md) |
 | **G11** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G11.md) |
@@ -2046,6 +2046,8 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | Queue | 20 door calls a second for each frame | 16 calls for each runtime | None yet |
 | Warm runtimes | None | 1 for each org, and an idle runtime stops after 10 minutes | 1 container of this target for each org (`agent_sandbox.md` §5.6) |
 | Packages | The standard set only (§5.4) | 20 direct and 150 in all | §19.5 |
+
+**The unit of the source limit (G8a, task 4857).** The binding unit is the text of the files as jsonb, because the database CHECK counts that text. JSON escapes make it larger than the raw source. One file has no limit of its own. It stays inside the limit of the version. The same limit holds for the draft files of a package.
 
 **The error codes (proposed).** L6 fixes the set. Each code has one sentence that says what happened and what to do next.
 
