@@ -69,6 +69,10 @@ STU-J2b-3a (task 3090) added the dark pack ``studio-approvals`` of four tools,
 with no surface and the Studio owner. It is not in FOLLOWS, so :func:`_allowed`
 leaves it out for the same reason, and no row of the golden file changed.
 
+WS-STU G16a (task 4787) added the dark pack ``studio-code`` of two tools, with
+no surface and the Studio owner. It is not in FOLLOWS, so :func:`_allowed`
+leaves it out for the same reason, and no row of the golden file changed.
+
 STU-AF10b-3 (task 3292) added the dark pack ``studio-views`` of one tool, with
 no surface and the Studio owner. It is not in FOLLOWS, so :func:`_allowed`
 leaves it out for the same reason, and no row of the golden file changed.
@@ -267,11 +271,14 @@ def _allowed(workflows: bool) -> frozenset[str]:
     no surface, not in FOLLOWS) is out for the same reason. The dark
     ``studio-views`` (STU-AF10b-3, task 3292, one tool, no surface, not in
     FOLLOWS) is out for the same reason. The dark ``settings`` pack (PAR-5, task
-    3108, no surface) is out for the same reason."""
+    3108, no surface) is out for the same reason. The dark ``studio-code`` (WS-STU
+    G16a, task 4787, two tools, no surface, not in FOLLOWS) is out for the same
+    reason."""
     every = frozenset(sf.pack_slugs()) - {"studio-share", "studio-repair", "org-admin",
                                           "people", "studio-apps", "calendar-connections",
                                           "notes", "chat-threads", "chat-files",
-                                          "studio-approvals", "studio-views", "agent-registry",
+                                          "studio-approvals", "studio-views", "studio-code",
+                                          "agent-registry",
                                           "settings"}
     if workflows:
         return every

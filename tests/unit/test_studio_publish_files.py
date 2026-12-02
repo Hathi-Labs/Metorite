@@ -371,14 +371,15 @@ def test_a_publish_of_draft_files_that_names_no_hash_is_refused(
     ``draft_changed`` with its own sentence, before the gate, and nothing
     is written. The chat publish sends no hash, so it fails closed."""
     db = FakeDB(draft=SCREEN, live=1, versions={1: None})
-    with pytest.raises(store.DraftChanged) as exc:
+    with pytest.raises(store.DraftFilesUnnamed) as exc:
         _publish(db, studio_held=held)
     assert str(exc.value) == store.DRAFT_FILES_UNNAMED_TEXT
     assert db.log == ["lock", "draft"] and db.writes == [] and gate["held"] == []
     with pytest.raises(HTTPException) as answer, routes._store_errors():
         raise exc.value
     assert answer.value.status_code == 409
-    assert answer.value.detail == {"code": "draft_changed",
+    # G16a, task 4887: the reason tells this 409 from a race.
+    assert answer.value.detail == {"code": "draft_changed", "reason": "files_unnamed",
                                    "message": store.DRAFT_FILES_UNNAMED_TEXT}
     # The control: the same draft with its hash publishes the files.
     ok = FakeDB(draft=SCREEN, live=1, versions={1: None})
@@ -389,7 +390,8 @@ def test_a_publish_of_draft_files_that_names_no_hash_is_refused(
 def test_a_draft_changed_and_a_code_refusal_map_to_their_answers() -> None:
     with pytest.raises(HTTPException) as exc, routes._store_errors():
         raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
-    assert exc.value.status_code == 409 and exc.value.detail["code"] == "draft_changed"
+    assert exc.value.status_code == 409 and exc.value.detail == {
+        "code": "draft_changed", "message": store.DRAFT_CHANGED_TEXT}, "a race has no reason"
     with pytest.raises(HTTPException) as refused, routes._store_errors():
         raise store.CodeRefused("code_paused")
     assert refused.value.status_code == 403 and refused.value.detail["code"] == "code_paused"
