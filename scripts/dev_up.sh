@@ -205,7 +205,9 @@ tool_packs_env() {
 # DEV_UP_DOOR_UPSTREAM is the <ip>:<port> where the egress proxy reaches the
 # gateway. Its default is the docker bridge address and the gateway port.
 # With --data prod there is no seeded org, so the start refuses
-# (check_tool_build). Fence: tests/unit/test_dev_up.py.
+# (check_tool_build). SBX-20b (agent_sandbox.md §12.8 decision 9) adds
+# USER_TOOL_INLINE_ORGS, the inline build, for the same org only.
+# Fence: tests/unit/test_dev_up.py.
 #   DEV_UP_TOOL_BUILD=1 bash scripts/dev_up.sh
 demo_org_id() {
   local org="${DEV_UP_DEMO_ORG_ID:-}"
@@ -245,7 +247,8 @@ tool_build_env() {
     "SANDBOX_EGRESS_DOOR_UPSTREAM=$up" \
     "USER_TOOL_FIND_ENABLED=true" \
     "TOOL_SEARCH_ORGS=$org" \
-    "SEAMLESS_TOOLS_ORGS=$org"
+    "SEAMLESS_TOOLS_ORGS=$org" \
+    "USER_TOOL_INLINE_ORGS=$org"
   if [ -z "${DEV_UP_TOOL_PACKS:-}" ]; then
     printf '%s\n' "TOOL_PACKS=*" "TOOL_PACKS_ORGS=$org"
   fi

@@ -268,9 +268,8 @@ export const STUDIO_HREF = "/studio";
 export function resultCardView(card: ResultCard): CardView {
   const w = card.works_now;
   const lines = [w.unlocks];
-  lines.push(
-    w.apps.length > 0 ? `These use it now: ${w.apps.join(", ")}.` : "No app or chat tool uses it yet.",
-  );
+  // No "nothing uses it" line: it contradicted the Mira line, and the chat line has none.
+  if (w.apps.length > 0) lines.push(`These use it now: ${w.apps.join(", ")}.`);
   lines.push(w.mira);
   let next: CardView["next"] = null;
   // API-5: while no chat tool reads the connection, an app cannot read it

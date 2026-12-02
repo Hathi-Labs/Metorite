@@ -268,7 +268,7 @@ async def describe_app(
             available, code = False, agent_oauth.REQUESTS_OFF_CODE
         ops.append({
             "op": door.name,
-            "title": door.route.title,
+            "title": branded(door.route.title),
             "class": door.route.cls,
             "kind": door.kind,
             "asks": door.asks,

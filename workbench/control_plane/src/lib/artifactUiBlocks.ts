@@ -1,0 +1,25 @@
+/**
+ * `@cc/ui/blocks` — the second entry of the one kit `@cc/ui` (L4a, task 4784).
+ *
+ * A custom screen (`ai_studio.md` §5.4) imports the blocks of the app from here.
+ * This file ONLY re-exports. It declares no component, so a block in the frame is
+ * the same source file that the app draws. `lib/artifactUi.tsx` stays the first
+ * entry, for chat artifacts, and does not change.
+ *
+ * The frame build (`lib/studio/frameRuntime.ts`) bundles this entry with React
+ * 19.2.4, the React of the app. Fence: `lib/studio/frameRuntime.test.ts`.
+ *
+ * A block takes its data from the screen. The screen reads through a door of the
+ * type `StudioDataDoor` (L4 pin 5), so the type comes from this entry too.
+ * Icons come through `Icon`, never from `lucide-react` (L4 pin 6).
+ */
+export { StudioStat } from "@/components/studio/StudioStat";
+export { default as StudioBlockState } from "@/components/studio/StudioBlockState";
+export type { BlockShape, StudioBlockStateProps } from "@/components/studio/StudioBlockState";
+export { default as Tabs } from "@/components/Tabs";
+export type { TabDef, TabsProps } from "@/components/Tabs";
+export { default as Button } from "@/components/ui/Button";
+export type { ButtonProps, ButtonSize, ButtonVariant } from "@/components/ui/Button";
+export { default as Icon } from "@/components/Icon";
+export type { IconProps } from "@/components/Icon";
+export type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";

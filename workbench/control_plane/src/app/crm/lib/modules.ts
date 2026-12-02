@@ -71,6 +71,8 @@ export type ModuleListResponse = {
   rows: ModuleRecord[];
   total: number;
   field_defs?: ModuleFieldDef[];
+  /** Set when `q` found no record and the rows are near spellings (CRM-Q34-7). */
+  near?: string[] | null;
 };
 
 /** `GET /crm/modules/{module}/records/{id}`. */
