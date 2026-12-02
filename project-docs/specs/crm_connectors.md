@@ -661,7 +661,7 @@ The flip of `SALESFORCE_MIRROR_ORGS` stays an owner act, and the owner preview g
 | # | Done when | Fence |
 |---|---|---|
 | S2d1 | The state returns `labels`, a map of API name to label for the names in `discovered`. The list shows the label, then the API name in muted text | `test_salesforce_mirror_r8.py` and `SalesforceMirror.test.tsx` |
-| S2d2 | With `discovered` null and a finished run, the line says the last sync ran before the list existed. A 409 `run_first` says the list needs a newer sync | `SalesforceMirror.test.tsx` |
+| S2d2 | With `discovered` null and a last run that ended `ok`, the line says the last sync ran before the list existed. A first run that runs, stops or fails keeps the first-sync line. A 409 `run_first` says the list needs a newer sync | `SalesforceMirror.test.tsx` |
 | S2d3 | The help sentence says that a sync also reads each new object when all objects have a check | `SalesforceMirror.test.tsx` |
 
 ## 8. Owner acts and open points

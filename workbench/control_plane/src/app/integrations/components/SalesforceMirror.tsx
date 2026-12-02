@@ -36,6 +36,7 @@ import {
   initialPicked,
   NO_DISCOVERED,
   OLD_RUN_NO_DISCOVERED,
+  oldRunWithoutList,
   READ_FAILED,
   runVisual,
   saveInclude,
@@ -176,7 +177,7 @@ export function MirrorPanel({ state, busy, message, now, include, onSync, onAskD
           <span className="text-xs text-muted-foreground">Objects to include</span>
           {state.discovered === null ? (
             <p className="text-xs text-muted-foreground" data-mirror-include-empty="">
-              {state.run ? OLD_RUN_NO_DISCOVERED : NO_DISCOVERED}
+              {oldRunWithoutList(state) ? OLD_RUN_NO_DISCOVERED : NO_DISCOVERED}
             </p>
           ) : state.discovered.length === 0 ? (
             <p className="text-xs text-muted-foreground" data-mirror-include-empty="">

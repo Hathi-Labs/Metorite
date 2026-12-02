@@ -385,6 +385,12 @@ describe("S2c1: the list of discovered objects", () => {
     expect(html).not.toContain(OLD_RUN_NO_DISCOVERED);
   });
 
+  it.each(["running", "stopped", "failed"])("a first run that is %s before discovery keeps the first-sync line", (status) => {
+    const html = include([], { state: parseMirrorState({ ...RAW, run: { ...RAW.run, status } }) });
+    expect(html).toContain(NO_DISCOVERED);
+    expect(html).not.toContain(OLD_RUN_NO_DISCOVERED);
+  });
+
   it("draws no list when the panel has no include prop", () => {
     expect(panel({ state: WITH_LIST })).not.toContain("data-mirror-include=");
   });

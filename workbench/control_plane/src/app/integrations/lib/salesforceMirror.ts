@@ -416,6 +416,14 @@ export const INCLUDE_MESSAGES: Record<IncludeOutcome, MirrorMessage> = {
 /** The line that shows after a run from before MIR-2b, which stored no object names. */
 export const OLD_RUN_NO_DISCOVERED =
   "The last sync ran before this list existed. Press Sync to fill the list.";
+/**
+ * True when the last run finished well and still stored no object names. A run
+ * that ends "ok" always discovers, so only a run from before MIR-2b fits. A
+ * first run that runs, stops or fails before discovery keeps NO_DISCOVERED.
+ */
+export function oldRunWithoutList(state: MirrorState): boolean {
+  return state.discovered === null && state.run?.status === "ok";
+}
 /** The line that shows before the first sync, in place of the list. */
 export const NO_DISCOVERED = "The list of objects shows after the first sync. Press Sync to start.";
 
