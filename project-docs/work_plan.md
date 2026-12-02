@@ -4363,8 +4363,8 @@ shape. Fence: `test_kg_signals_r8.py` (KG-30), advisory until KG-30 builds it.
 
 **Amended 2026-12-03 by D247 (owner directive, task 4967).** Item 2 yields
 to a measured gain in accuracy. A table may hold a copy or an index of the
-rows of an app or a connection, behind a flag, when a named measurement shows
-a gain. The copy keeps the tenant and member rules of D247.4. Item 3 stays,
+rows of an app or a connection. It ships behind a flag, and it stays when a
+named measurement shows a gain. The copy keeps the tenant and member rules of D247.4. Item 3 stays,
 and the owner holds it open on task 4964. `specs/semantic_model.md` §15 holds
 the design.
 
@@ -6928,22 +6928,25 @@ Owner directive, 2026-12-03, in chat. It came after a comparison with HelixDB he
 ```
 
 1. **D247.1: the order of the rules.** The member's experience, the accuracy of an answer and the data come first. A rule that only stops a copy, a value or a name yields to a measured gain. A rule that keeps a tenant or a member apart does not yield (D247.4).
-2. **D247.2: amended now.** The owner named these rules. Each one now permits more:
+2. **D247.2: amended now.** The owner named one rule: read data where it lives, and never copy it (D105.2). The agent mapped the other rules below from the owner's words "these kinds of rules". Each one now permits more:
    - (a) **D105.2, "Federate, never copy".** A table may hold a copy or an index of the rows of another app or of a connection, where it measures better. The source stays the system of record. Each read still goes through the one seam `gateway/retrieval/` (D105.1).
    - (b) **D128.1, "a graph of pointers", and `knowledge_graph.md` §3.4.** The graph may store and compare names and values. Identity matching may compare the name, the address, the phone, the domain and the company of each candidate. An entity card may show a cached name.
-   - (c) **Rule 6 of `semantic_model.md` §3.3 (`shape_only`), D-SEM-5 (D226 item 4), and "never a value" of SEM-18.** The profiler and the model may read real values and samples. The model body may keep values in named value fields. A source may get a stored value index. The re-ask of the CRM mapping may send a real value in place of its pattern class (`crm_platform.md` §18.9.4 rule 3).
+   - (c) **Rule 6 of `semantic_model.md` §3.3 (`shape_only`), D-SEM-5 (D226 item 4), and "never a value" of SEM-18.** The profiler and the model may read real values and samples. The model body may keep values in named value fields. A source may get a stored value index. The re-ask of the CRM mapping may send a real value in place of its pattern class (`crm_platform.md` §18.9.4 rule 3). A value may be an input of the decide step of SEM-13b. Its output stays a closed choice (D247.5).
    - (d) **"Nothing is cached" (`semantic_model.md` §3.3 point 2) and the `label` NULL rule of KG-20.** A name or a value may be cached. It carries the visibility key of `semantic_model.md` §15.2.
    - (e) **What stays of SEM-18 option A.** Only "never a value" bends. Metorite still holds no database password, and no count runs in SQL on a source.
-3. **D247.3: the condition.** Each relaxation ships dark behind its own flag, with a named measurement. It stays only when the measurement shows a gain. The measurements are the profiler eval (SEM-13c, `evals/semantic/profiler/`), KG-1 recall@5 (0.55 on the real set) and the AMBIGUOUS identity set. An eval run that costs more than USD 0.50 needs the owner first. The owner approves each flag flip (D218.5).
+3. **D247.3: the condition.** Each relaxation ships dark behind its own flag, with a named measurement. It stays only when the measurement shows a gain. The owner approves each flag flip (D218.5).
+   - (a) `semantic_model.md` §15.7 names one measurement for each relaxation. They are the AMBIGUOUS identity set, the CRM mapping eval and the profiler eval (SEM-13c). The others are scripted questions on a synthetic server, KG-1 recall@5 and the Books questions of KG-1.
+   - (b) Row SEM-VM builds each measurement and records its baseline before any flag flips. KG-1's 0.55 came from staging, which D144 retired, so SEM-VM measures it again. An eval run that costs more than USD 0.50 needs the owner first.
 4. **D247.4: kept, because a copy without these rules is a leak.** They keep tenants and members apart, and they do not limit accuracy:
    - (a) FORCE ROW LEVEL SECURITY and `organization_id` on each new table, bound at the `get_db()` seam (D15, R5).
    - (b) Member visibility (D236.2). A member sees a record, an entity, a name or a value only when the member can open a source record of it. A copy never shows a member more than a live read of the source shows.
    - (c) No learning and no data across orgs (D-SEM-9, D187 item 4).
    - (d) Mem0 and Graphiti stay off (KG-9, KG-11, D132.4).
    - (e) Each model call goes through the one Router of the operator console. Each vector comes from the one embed door.
+   - (f) No value of a source in a log line, a trace or an error text.
 5. **D247.5: open, and asked of the owner on task 4964.** D247 does not change these:
    - (a) No model in retrieval (D105.3, D128.4).
-   - (b) Descriptions that code builds from closed choices only (the decide step of SEM-13b). A value may now be an input of that step, by D247.2. Its output stays a closed choice.
+   - (b) Descriptions that code builds from closed choices only (the decide step of SEM-13b). D247.2(c) lets a value into that step, and its output stays a closed choice.
    - (c) The typed query grammar only (D-SEM-3, Option A). A model writes no SQL.
    - (d) HX-7, company research at sign-up.
 6. **D247.6: customer values reach a model provider.** Before a flag that sends values to a model flips, the agent reads the live chain of each tier that the slice uses, fallbacks included. It lists the no-training and retention terms of each provider in that chain. The owner signs them off on the task (`semantic_model.md` §15.5).
