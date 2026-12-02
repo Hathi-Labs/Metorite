@@ -53,6 +53,7 @@ NO_SCHEMA_NEEDED: dict[str, str] = {
     "test_operator_role_matrix_source.py": "a source fence, its docstring names the gate",
     "test_signin_resolve_route.py": "a structural fence, its docstring names the gate",
     "test_sql_interval_shape.py": "a source fence, its docstring names the gate",
+    "test_tenant_engine_scope_joins.py": "imports tenant_engine_scope with a fake engine, no database",
     "test_xdist_worker_databases.py": "creates an empty database and checks it is empty",
 }
 

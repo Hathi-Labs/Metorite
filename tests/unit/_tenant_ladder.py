@@ -231,6 +231,24 @@ async def tenant_engine_scope(url: str):
     """
     from acb_common import db as shared
 
+    # ⚠️ **Two scopes of the SAME url at once share one scope** *(CIV-4e-2,
+    # task 4499)*. ``asyncio.gather`` of two requests, each in its own scope,
+    # interleaves: the first scope to end disposed the engine and took
+    # DATABASE_URL away while the other request still ran. That request then
+    # built a new engine from the default DSN and met "Connect call failed
+    # ('127.0.0.1', 5432)" (pr-check run 46780912865, shard 1,
+    # test_agent_limit_alerts_r8.py). Now a scope of the url that is already
+    # active joins it, and the LAST one out disposes and restores. A scope of
+    # another url keeps the old rule. Fence: test_tenant_engine_scope_joins.py.
+    if _ACTIVE["count"] and _ACTIVE["url"] == url and os.environ.get("DATABASE_URL") == url:
+        _ACTIVE["count"] += 1
+        try:
+            yield
+        finally:
+            await _leave(shared)
+        return
+
+    outer = dict(_ACTIVE)
     prior = os.environ.get("DATABASE_URL")
     stranded = shared._ENGINE
     shared._ENGINE = None
@@ -238,15 +256,33 @@ async def tenant_engine_scope(url: str):
     if stranded is not None:
         await stranded.dispose()
     os.environ["DATABASE_URL"] = url
+    _ACTIVE.update(url=url, count=1, prior=prior, outer=outer)
     try:
         yield
     finally:
-        engine = shared._ENGINE
-        shared._ENGINE = None
-        shared._SESSION_FACTORY = None
-        if engine is not None:
-            await engine.dispose()
-        if prior is None:
-            os.environ.pop("DATABASE_URL", None)
-        else:
-            os.environ["DATABASE_URL"] = prior
+        await _leave(shared)
+
+
+#: The scope that is open now: its url, how many scopes share it, the
+#: DATABASE_URL before it, and the scope that it replaced.
+_ACTIVE: dict = {"url": None, "count": 0, "prior": None, "outer": None}
+
+
+async def _leave(shared) -> None:
+    """End one share of the active scope. The last share disposes the engine
+    and gives back the DATABASE_URL and the scope from before."""
+    _ACTIVE["count"] -= 1
+    if _ACTIVE["count"] > 0:
+        return
+    prior, outer = _ACTIVE["prior"], _ACTIVE["outer"]
+    engine = shared._ENGINE
+    shared._ENGINE = None
+    shared._SESSION_FACTORY = None
+    _ACTIVE.clear()
+    _ACTIVE.update(outer or {"url": None, "count": 0, "prior": None, "outer": None})
+    if engine is not None:
+        await engine.dispose()
+    if prior is None:
+        os.environ.pop("DATABASE_URL", None)
+    else:
+        os.environ["DATABASE_URL"] = prior

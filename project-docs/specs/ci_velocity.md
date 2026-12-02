@@ -643,6 +643,16 @@ and `gitleaks detect` over the diff of the next refresh PR gives no finding.
   change, each worker would collect the whole tree.
 - The step keeps no `-x`, as before. One run reports every failure. The batch
   shards and deploy.yml do not change.
+- Run 46780912865 failed
+  `test_agent_limit_alerts_r8.py::TestOneBell::test_two_concurrent_first_reports_send_one_bell`
+  with "Connect call failed ('127.0.0.1', 5432)". The test sends two requests
+  with `asyncio.gather`, and each one opened its own `tenant_engine_scope`.
+  The first scope to end disposed the engine and took DATABASE_URL away. The
+  other request then built an engine from the default DSN. The race needs a
+  slow machine, so serial runs did not show it.
+- `tests/unit/_tenant_ladder.py`: a scope of the url that is already active
+  now joins it, and the last scope out disposes and restores. A scope of
+  another url keeps the old rule. Fence: `test_tenant_engine_scope_joins.py`.
 - `scripts/ci_pc/steps.py` renders each pr-check job for the PC lane. A FULL
   context now gets the outputs of a FULL `changes` job (`CHANGES_FULL`), and
   `${{ a || 3 }}` takes the literal when `a` is empty. A later step reads the
