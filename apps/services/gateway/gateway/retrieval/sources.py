@@ -1449,7 +1449,8 @@ def _connections_open(user: UserContext) -> bool:
 
 
 async def _no_search(user: UserContext, q: str, k: int) -> list[Hit]:
-    """The ``connections`` source has no search: the graph holds no text."""
+    """The ``connections`` source has no search: the graph holds no text.
+    :data:`PROJECTS_OPEN` has no search either: it only opens by id."""
     return []
 
 
@@ -1506,3 +1507,35 @@ REGISTRY: dict[str, Source] = {
                open=_connections_opened, kinds=("connection_record",), searched=False),
     )
 }
+
+
+# ── The names of projects, held out of REGISTRY (WS-STU REL-R4c-2) ──────────
+
+
+async def _projects_opened(user: UserContext, refs: list[str]) -> list[Hit]:
+    """``feature:projects``, then ``Visibility.project_clause``
+    (``search.open_projects``). The title is the project name."""
+    ids = _ids_of(refs, ("project",)).get("project", [])
+    if not ids or not holds(user, "projects"):
+        return []
+    search = await _module("gateway.routes.projects.search")
+    return [
+        Hit(app="projects", kind="project", id=str(r["id"]), title=_title(r.get("name")),
+            hint="Project", href=f"/projects?project={quote(str(r['id']))}")
+        for r in await search.open_projects(user, ids)
+    ]
+
+
+#: The open reader of a project, for the Studio door only (REL-R4c-2). Its key
+#: is ``tasks``, the search app that ``projects:read`` opens
+#: (``agent_oauth.SEARCH_TASKS_APP``). So ``Source.reaches`` gives an outside
+#: agent a project only with ``projects:read``.
+#:
+#: ⚠️ It is NOT in :data:`REGISTRY`, on purpose. The knowledge graph
+#: (``kb_entities/visibility.open_refs``) and company retrieval walk each
+#: source of :data:`REGISTRY`, and ``kb_links`` already holds ``project`` ends.
+#: A ``project`` kind in :data:`REGISTRY` would start to show those links in the
+#: graph and in the company search. That is a WS-61 change, out of scope here.
+#: Fence: ``test_studio_core_names.py::test_no_registry_source_opens_a_project``.
+PROJECTS_OPEN = Source("tasks", "projects", "Projects", _no_search, open=_projects_opened,
+                       kinds=("project",), searched=False)

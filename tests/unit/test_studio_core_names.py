@@ -1197,16 +1197,46 @@ def test_each_core_name_source_opens_its_ref_kind() -> None:
     each core target that the door names. A ref kind that its source does not
     open gives no hit, and the id would stay null with no error."""
     for target, (key, kind) in invoke.CORE_NAME_SOURCES.items():
-        assert kind in sources.REGISTRY[key].kinds, target
+        assert kind in invoke._core_source(key).kinds, target
     assert invoke.CORE_NAME_SOURCES["task"] == ("tasks", "task")
     assert sources.REGISTRY["tasks"].kinds == ("task",)
     assert invoke.CORE_NAME_SOURCES["person"] == ("people", "person")
     assert sources.REGISTRY["people"].kinds == ("person",)
-    # Each core target but `project` is named. REL-R4c-2 adds `project`.
-    assert set(invoke.CORE_NAME_SOURCES) == set(sf.CORE_RELATION_TARGETS) - {"project"}
-    # No source of the registry opens a project, so the knowledge graph and
-    # the company search stay as they are (WS-61).
+    # REL-R4c-2: each core target is named, a project by its own reader.
+    assert invoke.CORE_NAME_SOURCES["project"] == ("projects", "project")
+    assert invoke._core_source("projects") is sources.PROJECTS_OPEN
+    assert set(invoke.CORE_NAME_SOURCES) == set(sf.CORE_RELATION_TARGETS)
+    for key in ("crm", "tasks", "people"):
+        assert invoke._core_source(key) is sources.REGISTRY[key]
+
+
+def test_no_registry_source_opens_a_project() -> None:
+    """REL-R4c-2. The project reader is held out of ``REGISTRY``. The
+    knowledge graph and company retrieval walk each source of ``REGISTRY``,
+    and ``kb_links`` holds ``project`` ends. A ``project`` kind there would
+    show those links (WS-61), so the graph and the search stay as they are."""
+    from acb_auth import agent_oauth
+
     assert all("project" not in s.kinds for s in sources.REGISTRY.values())
+    assert all(s is not sources.PROJECTS_OPEN for s in sources.REGISTRY.values())
+    assert "projects" not in sources.REGISTRY
+    # The key is the search app that `projects:read` opens, so an outside
+    # agent reads a project name only with that scope. The feature is Projects.
+    opener = sources.PROJECTS_OPEN
+    assert opener.key == agent_oauth.SEARCH_TASKS_APP == "tasks"
+    assert opener.feature == "projects" and opener.kinds == ("project",)
+    assert opener.searched is False and opener.gate is None
+
+
+def test_two_core_targets_never_share_a_ref_kind() -> None:
+    """A second target with the same ref kind would overwrite the first in
+    ``_CORE_SOURCE_OF_KIND``, and its ids would go to the wrong source."""
+    kinds = [kind for _, kind in invoke.CORE_NAME_SOURCES.values()]
+    assert len(kinds) == len(set(kinds)) == len(invoke._CORE_SOURCE_OF_KIND)
+    with pytest.raises(ValueError, match="project"):
+        invoke._sources_of_kinds({"task": ("tasks", "task"), "project": ("projects", "task")})
+    assert dict(invoke._sources_of_kinds({"project": ("projects", "project")})) == {
+        "project": "projects"}
 
 
 def test_the_chunk_is_below_the_cap_of_the_task_reader() -> None:
@@ -1224,10 +1254,23 @@ def test_flag_on_each_core_kind_waits_with_the_ref_kind_of_its_source(
     rec = _rec({"company": {"id": C1}, "job": {"id": J1}, "who": {"id": P1},
                 "home": {"id": T1}})
     got = _names(SimpleNamespace(id=PID, manifest={}), [rec], core=core, fields=_CORE_FIELDS)
-    assert core.cells == [("company", C1), ("task", J1), ("person", P1)]
+    # REL-R4c-2: a bare `project` that is no declared object waits too.
+    assert core.cells == [("company", C1), ("task", J1), ("person", P1), ("project", T1)]
     assert all(kind for kind, _ in core.cells)
-    # A project gets no key until REL-R4c-2. No read of the same app runs.
-    assert got == {C1: None, J1: None, P1: None} and calls == []
+    # No read of the same app runs.
+    assert got == {C1: None, J1: None, P1: None, T1: None} and calls == []
+
+
+def test_a_declared_project_keeps_the_rel_r1_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _stub_store(monkeypatch)
+    fields = [{"key": "title", "type": "text"},
+              {"key": "home", "type": "relation", "to": "project"}]
+    declared = {"objects": [{"name": "project", "fields": []}],
+                "actions": [{"id": "see", "uses": "object:project.get"}]}
+    core = invoke._CorePending()
+    got = _names(SimpleNamespace(id=PID, manifest=declared), [_rec({"home": {"id": T1}})],
+                 core=core, fields=fields)
+    assert got == {T1: "project title"} and calls == [("project", [T1])] and core.cells == []
 
 
 def test_a_declared_task_keeps_the_rel_r1_read(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1265,11 +1308,14 @@ def _stub_sources(monkeypatch: pytest.MonkeyPatch, answer: Any = None
     calls: list[tuple[str, Any, list[str]]] = []
 
     async def open_refs(self: Any, user: Any, refs: list[str]) -> Any:
-        calls.append((self.key, user, list(refs)))
+        # REL-R4c-2: the project reader has the `Source.key` `tasks`, so the
+        # stub names it by its door key.
+        key = "projects" if self is sources.PROJECTS_OPEN else self.key
+        calls.append((key, user, list(refs)))
         if answer is not None:
-            got = answer(self.key, refs)
+            got = answer(key, refs)
             return await got if inspect.isawaitable(got) else got
-        return [_hit(r.partition(":")[0], r.partition(":")[2], f"{self.key} {r[-2:]}")
+        return [_hit(r.partition(":")[0], r.partition(":")[2], f"{key} {r[-2:]}")
                 for r in refs]
 
     monkeypatch.setattr(sources.Source, "open_refs", open_refs)
@@ -1278,13 +1324,27 @@ def _stub_sources(monkeypatch: pytest.MonkeyPatch, answer: Any = None
 
 def test_each_ref_kind_goes_to_its_own_source(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _stub_sources(monkeypatch)
-    out = _out([("company", C1), ("task", J1), ("person", P1), ("deal", C2)])
+    out = _out([("company", C1), ("task", J1), ("person", P1), ("deal", C2), ("project", T1)])
     user = _user("feature:crm", "feature:projects", "feature:people")
     asyncio.run(invoke._core_names(user, out))
     assert calls == [("crm", user, [f"company:{C1}", f"deal:{C2}"]),
                      ("tasks", user, [f"task:{J1}"]),
-                     ("people", user, [f"person:{P1}"])]
-    assert out.names == {C1: "crm c1", J1: "tasks e2", P1: "people e1", C2: "crm c2"}
+                     ("people", user, [f"person:{P1}"]),
+                     ("projects", user, [f"project:{T1}"])]
+    assert out.names == {C1: "crm c1", J1: "tasks e2", P1: "people e1", C2: "crm c2",
+                         T1: "projects d1"}
+
+
+def test_a_project_ref_never_goes_to_the_task_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The task and the project readers share the ``Source.key`` ``tasks``. A
+    task hit with the id of a project names nothing, and the reverse too."""
+    calls = _stub_sources(monkeypatch, lambda key, refs: (
+        [_hit("task", T1, "Wrong")] if key == "tasks" else [_hit("project", J1, "Wrong")]))
+    out = _out([("task", J1), ("project", T1)])
+    asyncio.run(invoke._core_names(_user(), out))
+    assert out.names == {J1: None, T1: None}
+    assert [(c[0], c[2]) for c in calls] == [("tasks", [f"task:{J1}"]),
+                                              ("projects", [f"project:{T1}"])]
 
 
 def test_a_hit_of_a_ref_that_the_source_was_not_asked_is_dropped(
@@ -1298,7 +1358,7 @@ def test_a_hit_of_a_ref_that_the_source_was_not_asked_is_dropped(
     assert out.names == {J1: None, P1: None}
 
 
-@pytest.mark.parametrize("failing", ["crm", "tasks", "people"])
+@pytest.mark.parametrize("failing", ["crm", "tasks", "people", "projects"])
 @pytest.mark.parametrize("failure", [
     HTTPException(status_code=403, detail="no"),
     DBAPIError("SELECT", {}, Exception("connection lost")),
@@ -1311,12 +1371,12 @@ def test_a_failed_source_keeps_the_names_of_the_other_sources(
         return [_hit(r.partition(":")[0], r.partition(":")[2], key) for r in refs]
 
     calls = _stub_sources(monkeypatch, answer)
-    out = _out([("company", C1), ("task", J1), ("person", P1)])
+    out = _out([("company", C1), ("task", J1), ("person", P1), ("project", T1)])
     asyncio.run(invoke._core_names(_user(), out))
-    want = {C1: "crm", J1: "tasks", P1: "people"}
-    want[{"crm": C1, "tasks": J1, "people": P1}[failing]] = None  # type: ignore[assignment]
+    want = {C1: "crm", J1: "tasks", P1: "people", T1: "projects"}
+    want[{"crm": C1, "tasks": J1, "people": P1, "projects": T1}[failing]] = None  # type: ignore[assignment]
     assert out.names == want
-    assert [c[0] for c in calls] == ["crm", "tasks", "people"]
+    assert [c[0] for c in calls] == ["crm", "tasks", "people", "projects"]
 
 
 def test_a_cancel_and_a_programming_error_in_a_later_source_are_not_swallowed(
@@ -1345,9 +1405,9 @@ def test_the_sources_run_one_after_the_other(monkeypatch: pytest.MonkeyPatch) ->
         return []
 
     calls = _stub_sources(monkeypatch, answer)
-    out = _out([("company", C1), ("task", J1), ("person", P1)])
+    out = _out([("company", C1), ("task", J1), ("person", P1), ("project", T1)])
     asyncio.run(invoke._core_names(_user(), out))
-    assert len(calls) == 3 and peak[0] == 1
+    assert len(calls) == 4 and peak[0] == 1
 
 
 def test_a_timeout_in_one_source_stops_the_sources_that_are_left(
@@ -1369,13 +1429,15 @@ def test_a_timeout_in_one_source_stops_the_sources_that_are_left(
 def test_each_source_is_chunked_past_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _stub_sources(monkeypatch)
     tasks, people, firms = _ids(150, block=4), _ids(120, block=5), _ids(30, block=6)
+    homes = _ids(130, block=7)
     cells = ([("task", t) for t in tasks] + [("person", p) for p in people]
-             + [("company", c) for c in firms])
+             + [("company", c) for c in firms] + [("project", h) for h in homes])
     out = _out(cells)
     asyncio.run(invoke._core_names(_user(), out))
     assert [(c[0], len(c[2])) for c in calls] == [
-        ("tasks", 100), ("people", 100), ("crm", 30), ("tasks", 50), ("people", 20)]
-    assert all(out.names[rid] is not None for rid in [*tasks, *people, *firms])
+        ("tasks", 100), ("people", 100), ("crm", 30), ("projects", 100),
+        ("tasks", 50), ("people", 20), ("projects", 30)]
+    assert all(out.names[rid] is not None for rid in [*tasks, *people, *firms, *homes])
 
 
 # ── REL-R4c-1: the real open readers of a task and a person, with no database ──
@@ -1387,7 +1449,7 @@ def _readers(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     from gateway.routes.people import directory
     from gateway.routes.projects import search
 
-    ran: dict[str, list[Any]] = {"tasks": [], "people": []}
+    ran: dict[str, list[Any]] = {"tasks": [], "people": [], "projects": []}
 
     async def open_tasks(user: Any, ids: Any) -> Any:
         ran["tasks"].append((user, list(ids)))
@@ -1398,20 +1460,27 @@ def _readers(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         return [{"id": P1, "name": "Meera Iyer", "preferred_name": "Meera",
                  "email": "meera@x.test", "title": "Engineer"}]
 
+    async def open_projects(user: Any, ids: Any) -> Any:
+        ran["projects"].append((user, list(ids)))
+        return [{"id": T1, "name": "Ops bench"}]
+
     monkeypatch.setattr(search, "open_tasks", open_tasks)
     monkeypatch.setattr(directory, "open_people", open_people)
+    monkeypatch.setattr(search, "open_projects", open_projects)
     return ran
 
 
 def test_the_real_readers_name_a_task_and_a_person_for_a_member_with_the_features(
         monkeypatch: pytest.MonkeyPatch) -> None:
     ran = _readers(monkeypatch)
-    out = _out([("task", J1), ("person", P1)])
+    out = _out([("task", J1), ("person", P1), ("project", T1)])
     user = _user("feature:projects", "feature:people")
     asyncio.run(invoke._core_names(user, out))
     # The person name is `preferred_name or name`, and no email reaches names.
-    assert out.names == {J1: "Calibrate the bench", P1: "Meera"}
-    assert ran == {"tasks": [(user, [J1])], "people": [(user, [P1])]}
+    # REL-R4c-2: the project name is the name of the project.
+    assert out.names == {J1: "Calibrate the bench", P1: "Meera", T1: "Ops bench"}
+    assert ran == {"tasks": [(user, [J1])], "people": [(user, [P1])],
+                   "projects": [(user, [T1])]}
     assert "meera@x.test" not in json.dumps(out.names)
 
 
@@ -1427,13 +1496,111 @@ def test_each_task_and_person_gate_gives_none_and_runs_no_record_read(
         user = _user("feature:projects")
     elif case.startswith("agent"):
         # An outside MCP agent. No scope opens People, and only
-        # `projects:read` opens Tasks.
+        # `projects:read` opens Tasks and the project names.
         scopes = ("projects:read",) if case == "agent_projects" else ("crm:read",)
         user = dataclasses.replace(user, agent=AgentScope(connection_id="c1", scopes=scopes))
-    out = _out([("task", J1), ("person", P1)])
+    out = _out([("task", J1), ("person", P1), ("project", T1)])
     asyncio.run(invoke._core_names(user, out))
     task_open = case in ("no_people", "agent_projects")
     assert out.names == {J1: "Calibrate the bench" if task_open else None,
-                         P1: "Meera" if case == "no_projects" else None}
+                         P1: "Meera" if case == "no_projects" else None,
+                         T1: "Ops bench" if task_open else None}
     assert bool(ran["tasks"]) is task_open
+    assert bool(ran["projects"]) is task_open
     assert bool(ran["people"]) is (case == "no_projects")
+
+
+# ── REL-R4c-2: the real project reader ``search.open_projects``, with no database ──
+
+
+class _FakeSession:
+    """The one session of ``open_projects``: it records each statement."""
+
+    def __init__(self, ran: list[tuple[str, dict[str, Any]]]) -> None:
+        self.ran = ran
+
+    async def execute(self, stmt: Any, params: dict[str, Any]) -> Any:
+        self.ran.append((str(stmt), dict(params)))
+        return SimpleNamespace(fetchall=lambda: [SimpleNamespace(id=T1, name="Ops bench")])
+
+
+def _fake_projects_db(monkeypatch: pytest.MonkeyPatch, vis: Any) -> dict[str, Any]:
+    from gateway.routes.projects import search
+
+    seen: dict[str, Any] = {"opened": 0, "ran": [], "users": []}
+
+    @contextlib.asynccontextmanager
+    async def session() -> Any:
+        seen["opened"] += 1
+        yield _FakeSession(seen["ran"])
+
+    async def resolve(db: Any, user: Any) -> Any:
+        seen["users"].append(user)
+        return vis
+
+    monkeypatch.setattr(search, "_tenant_session", session)
+    monkeypatch.setattr(search, "resolve_visibility", resolve)
+    return seen
+
+
+def test_open_projects_reads_by_project_clause_as_the_caller(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The read binds ``Visibility.project_clause`` and its params, as the
+    caller, in one session at the seam. A bad id runs no statement. The ids
+    are capped at ``MAX_OPEN``. No archived filter: the rule of
+    ``load_visible_project``."""
+    from gateway.routes.projects import search
+    from gateway.routes.projects.core import Visibility
+
+    vis = Visibility(unrestricted=False, email="m@x.test", groups=("group:ops",),
+                     organization_id=ORG)
+    seen = _fake_projects_db(monkeypatch, vis)
+    user = _user("feature:projects")
+    many = _ids(160, block=8)
+    got = asyncio.run(search.open_projects(user, [T1.upper(), "not-a-uuid", None, *many, T1]))
+    assert got == [{"id": T1, "name": "Ops bench"}]
+    assert seen["opened"] == 1 and seen["users"] == [user]
+    ((sql, params),) = seen["ran"]
+    assert vis.project_clause() in sql and "archived" not in sql
+    assert {k: params[k] for k in vis.params} == vis.params
+    assert params["ids"] == [T1, *many][:search.MAX_OPEN]
+    assert len(params["ids"]) == search.MAX_OPEN == 150
+    # No UUID at all: no session and no statement.
+    assert asyncio.run(search.open_projects(user, ["x", "", None])) == []
+    assert seen["opened"] == 1
+
+
+def test_open_projects_keeps_the_agent_narrowing_and_the_admin_rule(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The clause of an outside agent carries the seal and the personal
+    switch. The admin clause keeps the seal and the personal space of each
+    other member (``_TENANT_PROJECTS_SQL``)."""
+    from gateway.routes.projects import core, search
+    from gateway.routes.projects.core import Visibility
+
+    agent = AgentScope(connection_id="c1", scopes=("projects:read",), include_personal=False)
+    for vis in (Visibility(unrestricted=True, email="m@x.test", groups=(), organization_id=ORG),
+                Visibility(unrestricted=False, email="m@x.test", groups=(),
+                           organization_id=ORG, agent=agent)):
+        seen = _fake_projects_db(monkeypatch, vis)
+        asyncio.run(search.open_projects(_user("feature:projects"), [T1]))
+        ((sql, _params),) = seen["ran"]
+        assert "sealed_at IS NULL" in sql and "personal_owner" in sql
+        assert (core._AGENT_NOT_PERSONAL_SQL in sql) is (vis.agent is not None)
+        assert ":vis_org" in sql
+
+
+def test_the_project_reader_checks_the_feature_before_any_read(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """``_projects_opened`` checks ``feature:projects`` itself, so a caller
+    that skips ``Source.reaches`` still gets nothing."""
+    ran = _readers(monkeypatch)
+    refs = [f"project:{T1}"]
+    assert asyncio.run(sources._projects_opened(_user("feature:people"), refs)) == []
+    assert ran["projects"] == []
+    hits = asyncio.run(sources._projects_opened(_user("feature:projects"), refs))
+    assert [(h.kind, h.id, h.title) for h in hits] == [("project", T1, "Ops bench")]
+    # A ref of another kind or with no UUID reads nothing.
+    assert asyncio.run(sources._projects_opened(
+        _user("feature:projects"), [f"task:{J1}", "project:nope"])) == []
+    assert len(ran["projects"]) == 1
