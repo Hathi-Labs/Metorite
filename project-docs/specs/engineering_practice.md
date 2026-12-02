@@ -774,7 +774,7 @@ LBB-2, the claim gate, dark (task 4041, both flags empty, no flip); LBB-4
 (task 4042); LBB-3a (task 4043); LBB-1a (task 4044); LBB-6a (task 4045). LBB-2b (task 4056)
 merged as 021ea5cd55, live at the next release. LBB-5a (task 4046)
 merged as 07960d5b5d, and the premerge default is unchanged. LBB-2c (task 4064) is built
-(§7b.10). IDLE-1 to IDLE-5 (§7b.11) are built and dark, and IDLE-6 is open. Not built: LBB-1b, LBB-3b, LBB-6b.** Each slice ships dark when it is built. Epic: WS-CIV task 1628.
+(§7b.10). IDLE-1 to IDLE-5 (§7b.11) are built and dark, and IDLE-6 is open. LBB-3b (task 4410) is built, and `on` stays off. Not built: LBB-1b, LBB-6b.** Each slice ships dark when it is built. Epic: WS-CIV task 1628.
 Spec task: 4040 (LBB-0). Part A, the backlog itself, is task 4019 (lane-land)
 and task 4039 (pc-land-core). `ci_velocity.md` points here.
 
@@ -1104,7 +1104,7 @@ each slice. Each flip or `on` mode is OWNER-GATE.
 | 1c | 1 | LBB-2c the claim gate before `CLAIM_GATE_ORGS` (§7b.10) | 4064 | HIGH | none: it acts under the LBB-2 flags | `claim_gate.py` `_counted_sql`, `tasks.py` `AssigneesIn`, the edge tool `set_assignees` | build AGENT-SAFE. On main before `CLAIM_GATE_ORGS` |
 | 2 | 1 | LBB-4 zero orphans at a stop | 4042 | STANDARD | `STOP_DISPOSITION_PRS` | `.claude/hooks/stop-disposition.mjs`, `~/lanes/winddown.sh` | build AGENT-SAFE, `block` by the owner |
 | 3 | 1 | LBB-3a the landing sweeper, a dry report (§7b.5) | 4043 | STANDARD | `LANDING_SWEEPER_MODE=dry` | `scripts/home_server/merge_bot.sh`, `scripts/hand_over.sh`, `scripts/release_freeze.sh` | build AGENT-SAFE, the timer and `dry` are `deploy` |
-| 3b | 1 | LBB-3b the sweeper's actions | (to make) | HIGH (merge path) | `LANDING_SWEEPER_MODE=on` | §7b.5 rules | NO-GO until metorite-78 takes the two decisions of §7b.5 |
+| 3b | 1 | LBB-3b the sweeper's actions | 4410 | HIGH (merge path) | `LANDING_SWEEPER_MODE=on` | §7b.5 rules | build AGENT-SAFE (the owner took the two decisions of §7b.5 on 2026-11-30), `on` is `deploy` |
 | 4 | 2 | LBB-1 done means live | 4044 | STANDARD | `LIVE_CHECK_MODE` | `GET /version`, the merger steps of `lane-merge.md` | build AGENT-SAFE, `on` is `deploy` |
 | 5 | 2 | LBB-6 built, not live, in My Day and the review | 4045 | STANDARD, UI | `BUILT_NOT_LIVE_ORGS` | `.claude/commands/delivery-review.md`, My Day "Needs you" (WS-58) | build AGENT-SAFE, D145 preview before the flip |
 | 6 | 2 | LBB-5a the merge test runs only where the merge adds the most risk (§7b.9) | 4046 | HIGH (merge path) | `PREMERGE_MERGE_TEST=auto` | `scripts/premerge.sh` step 4 | build AGENT-SAFE (owner, task 4046, 2026-11-27), the default flip is the owner's |
@@ -1120,7 +1120,7 @@ Each slice other than LBB-2 gets its own "Done when" and "Verify with" lines
 in this section when its builder starts, and its own spec-auditor run.
 
 **Out of scope.** Closing a PR (the owner closes, from the close list of task
-4019). A change to `TOOL_PACKS`. Any flag flip by a builder.
+4019). The one exception is `CLOSE` of rule 8 in §7b.5, a `durations-refresh` PR that a newer twin replaces. A change to `TOOL_PACKS`. Any flag flip by a builder.
 
 ### 7b.4 LBB-4: zero orphans at a stop (task 4042)
 
@@ -1223,19 +1223,22 @@ then `block` after one day with no false block.
 
 ### 7b.5 LBB-3: the landing sweeper (task 4043)
 
-**Status: LBB-3a and LBB-3c built (dry only).** LBB-3b is not built. The audit of 2026-11-27 found that the sweeper's
-actions are unsafe until two decisions are taken, so LBB-3 has two parts.
-- **LBB-3a (this build): a dry report.** The sweeper reads every open PR and
+**Status: LBB-3a, LBB-3b and LBB-3c built. The box runs `dry`. `on` stays off until a `deploy` grant covers it.** The audit of 2026-11-27 found that the sweeper's
+actions were unsafe until someone took two decisions, so LBB-3 has two parts.
+- **LBB-3a: a dry report.** The sweeper reads every open PR and
   writes what it WOULD do to its own file. It calls no GitHub write, writes
   no queue line, and hands nothing over. Tier STANDARD.
-- **LBB-3b (later, HIGH): the actions.** It waits on two decisions by
-  metorite-78 or the owner:
-  1. Whether `~/lanes/merge-queue.tsv` is the HIGH queue again. The box
-     merger lane reads it today (its lane notes), but `lane-merge.md`,
-     `lane_handover.sh`, `merge_bot.sh` and `docs/home_box.md` say nothing
-     reads it.
-  2. A limit on the GitHub runs that updates may spend.
-  The rules below are the rules that LBB-3b will act on. LBB-3a reports them,
+- **LBB-3b (task 4410, HIGH): the actions of `on`.** The owner took its two
+  decisions on 2026-11-30 (task 4407):
+  1. **`~/lanes/merge-queue.tsv` is the HIGH queue.** The box merger lane
+     reads it (the REQUEUE lines of 2026-11-29 and 2026-11-30).
+     `lane-merge.md`, `lane_handover.sh`, `merge_bot.sh` and
+     `docs/home_box.md` each say so in one line. The merge bot itself still
+     never reads it.
+  2. **The update budget.** The sweeper makes at most 4 branch updates in
+     each 2-hour run. So it starts at most 48 GitHub CI runs in a day. It
+     makes no update, and no act at all, while `release_freeze.sh` exits 75.
+  The rules below are the rules that LBB-3b acts on. LBB-3a reports them,
   so one day of its report shows what LBB-3b would do.
 
 **What runs.** `scripts/home_server/landing_sweeper.py` (Python standard
@@ -1251,15 +1254,16 @@ runs `gh` from that clone.
 
 **The mode.** `LANDING_SWEEPER_MODE` from the env file. A missing file or
 `off` (the default): the script exits 0 and calls nothing. `dry`: it writes
-its report. LBB-3a has no `on`: any other value is read as `off`, and logs
-one line that says so.
+its report. `on` (LBB-3b): it writes its report and does the acts below. Any
+other value is read as `off`, and logs one line that says so.
 
 **The report.** One line for each open PR in each run, appended to
 `~/lanes/landing-sweeper.tsv` (only the sweeper writes this file, and
 lane-land reads it):
 `<UTC time><TAB><N><TAB><head sha><TAB><would><TAB><reason>`.
 `would` is one of `SKIP`, `UPDATE`, `HANDOVER`, `REQUEUE`, `LAND`, `WAIT`, `ASK` or
-`CLOSE`.
+`CLOSE`. In `on`, the reason of an act ends with `(done: <what>)` or
+`(not done: <why>)`. In `on`, the sweeper appends each line right after its act.
 
 **What it reads.**
 - `gh pr list --state open --limit 300 --json number,author,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,mergeable,title,body,createdAt`.
@@ -1335,21 +1339,49 @@ lane-land reads it):
      `open_question`. Then the PR is not `ASK`. It goes on to rule 8.
    - With no token or a failed read, the PR gets `SKIP` with reason
      `owner wait, question unknown`. The sweeper never asks on a guess.
-   - In `dry`, the report names the task. In `on` (LBB-3b, not built), the
-     sweeper would append a `NOTE` line to `~/lanes/merge-queue.tsv`. It never
-     posts on a task.
+   - In `dry`, the report names the task. In `on` (LBB-3b), the sweeper
+     appends a `NOTE` line to `~/lanes/merge-queue.tsv` (the acts below). It
+     never posts on a task.
 8. `CLOSE` (LBB-3c): the head branch matches `durations-refresh-YYYY-MM-DD`,
    and an open PR has the same prefix and a later date. The reason is
    `replaced by PR M`, with M the newest twin. The sweeper decides from the PR
-   list it already has. In `on` (LBB-3b), it would run
-   `gh pr close N --comment "replaced by PR M"`.
+   list it already has. Each date must parse as a calendar date
+   (`datetime.date.fromisoformat`), and the dates compare as dates. A date
+   that does not parse, such as `9999-99-99`, gives no `CLOSE`. In `on`
+   (LBB-3b), it runs `gh pr close N --comment "replaced by PR M"`.
 9. Else `SKIP` with reason `nothing to do`.
+
+**The acts of `on` (LBB-3b, task 4410).** Only `Sweeper.act` writes. Each
+act appends its line to `~/lanes/landing-sweeper.tsv`. The sweeper never
+pushes, never force-pushes, never merges and never edits a PR.
+
+| `would` | The one call or line |
+|---|---|
+| `UPDATE` | `gh api -X PUT repos/{owner}/{repo}/pulls/N/update-branch -f expected_head_sha=<head>`. The head is the one that the sweeper read, so GitHub refuses a head that moved. GitHub merges main into the head. At most 4 calls in a run (decision 2). The fifth gets no call, and its reason says that the budget is used |
+| `REQUEUE` | One line in `~/lanes/merge-queue.tsv`: `REQUEUE<TAB>N<TAB><task><TAB>landing-sweeper<TAB><reason>`. The format of rule 2. The task is the task of the newest hand-over row of N, else `task <number>` in the title or the body, else `-` |
+| `HANDOVER` | `bash scripts/hand_over.sh N <task> <tier> "landing sweeper: <reason>"`, with `HAND_OVER_LANE=landing-sweeper`. The task comes from the earlier hand-over row of rule 5. `hand_over.sh` and `lane_handover.sh` make every check. The sweeper copies none of them |
+| `LAND` | One NOTE in `~/lanes/merge-queue.log`: `NOTE<TAB>landing-sweeper<TAB><HH:MM> UTC: FOR metorite-78: LAND PR N (<title>): <reason>`. The form of `lane-orch.md` |
+| `ASK` | One line in `~/lanes/merge-queue.tsv`: `NOTE<TAB>N<TAB><task id><TAB>landing-sweeper<TAB>ASK: <reason>` |
+| `CLOSE` | `gh pr close N --comment "replaced by PR M"` |
+
+- **No act in a freeze.** Right before each act, the sweeper runs
+  `release_freeze.sh` again. Any exit other than 0 gives no act. A run that
+  reaches a window part way acts no more.
+- **One NOTE for each head.** A `LAND` or `ASK` NOTE for a head goes out at
+  most once in 24 hours. The sweeper reads its own report for the last one.
+- **Untrusted text.** A PR title, a branch name and a reason lose each tab,
+  newline and control character before they go into a line.
+- **The exclusions stay.** An act reaches only a verdict of the rules above.
+  Right before a write, the sweeper checks the branch names of rule 1 again.
 
 **Test seams.** `LANDING_SWEEPER_MCP_DISABLE=1` (no MCP read) and
 `LANDING_SWEEPER_QUESTIONS` (a JSON file of task id to bool, for the `get_task`
 read). Also `LANDING_SWEEPER_GH` (the `gh` command), `LANDING_SWEEPER_FREEZE_CMD`
 (the freeze check), `LANDING_SWEEPER_LANES` (the folder of the queue files and
-the report) and `LANDING_SWEEPER_SRC` (the clone).
+the report) and `LANDING_SWEEPER_SRC` (the clone). LBB-3b adds
+`LANDING_SWEEPER_HANDOVER_CMD`, the hand-over command. Its default is
+`bash <clone>/scripts/hand_over.sh`.
+`env_guard.PLATFORM_ENV_NAMES` holds each name, so a tenant cannot save one.
 
 **Fails safe.** A `gh` or `git` call that fails gives that PR a `SKIP` line with
 reason `error <step>`. An answer that does not parse ends the run with exit 0
@@ -1369,6 +1401,15 @@ patch-ids, and temp queue files):
 5. A different patch-id gives no `HANDOVER` or `REQUEUE`.
 6. The units: the timer runs every 2 hours, the service reads the env file
    with a `-`, and holds no secret.
+7. LBB-3b, with a fake `gh` and a fake hand-over that record each call:
+   - `on` makes exactly the calls and lines of the table above, and no other.
+   - The update budget stops the fifth update in a run.
+   - A freeze (exit 75 or 1) gives no act. So does a freeze that starts part
+     way through the run.
+   - `off` and `dry` make no write call, call no hand-over and write no queue
+     line.
+   - A refresh date that does not parse gives no `CLOSE`.
+   - A tab or a newline in a title cannot break a line.
 
 **Verify with.**
 
@@ -1380,7 +1421,8 @@ uv run ruff check scripts/home_server/landing_sweeper.py tests/unit/test_landing
 
 **Rollout (not in the build).** Install the units on the box and set
 `LANDING_SWEEPER_MODE=dry`: gate `deploy`. Read one day of
-`~/lanes/landing-sweeper.tsv`, then take the two decisions above for LBB-3b.
+`~/lanes/landing-sweeper.tsv`. Then copy the LBB-3b script to the box and set
+`LANDING_SWEEPER_MODE=on`: gate `deploy`.
 
 ### 7b.6 LBB-1: done means live (task 4044)
 

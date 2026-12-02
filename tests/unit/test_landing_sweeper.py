@@ -1,4 +1,4 @@
-"""The landing sweeper, LBB-3a: a dry report (Metorite task 4043).
+"""The landing sweeper: LBB-3a a dry report (task 4043), LBB-3b the acts of `on` (task 4410).
 
 Spec ``project-docs/specs/engineering_practice.md`` section 7b.5. Hermetic: a
 fake ``gh`` that answers from JSON files and records every call, a fake freeze
@@ -12,6 +12,13 @@ Done-when map:
 4. test_freeze_*                    exit 75 (and 1) turn every action into WAIT
 5. test_different_patch_id_*        a different patch-id gives no HANDOVER or REQUEUE
 6. test_units_*                     the timer, the env file with a "-", no secret
+LBB-3b (task 4410):
+- test_on_makes_exactly_*           `on` makes only the calls of section 7b.5, with a fake gh and hand-over
+- test_on_update_budget_*           the fifth update in a run gets no call
+- test_on_freeze_*                  a freeze (75 or 1), even one that starts mid-run, gives no act
+- test_dry_and_off_make_no_write_*  off and dry make no write call and write no queue line
+- test_close_date_*                 a refresh date that does not parse gives no CLOSE
+- test_on_untrusted_*               a tab or a newline in a title cannot break a line
 """
 from __future__ import annotations
 
@@ -37,6 +44,8 @@ d = os.environ["FAKE_GH_DIR"]
 a = sys.argv[1:]
 with open(os.path.join(d, "calls.txt"), "a", encoding="utf-8") as f:
     f.write(json.dumps(a) + "\n")
+if "-X" in a or a[:2] == ["pr", "close"]:
+    sys.exit(int(os.environ.get("FAKE_GH_WRITE_RC", "0")))
 if a[:2] == ["pr", "list"]:
     name = "list.json"
 elif a[:2] == ["pr", "view"]:
@@ -51,6 +60,14 @@ p = os.path.join(d, name)
 if not os.path.exists(p):
     sys.exit(1)
 sys.stdout.write(open(p, encoding="utf-8").read())
+'''
+
+FAKE_HANDOVER = r'''
+import json, os, sys
+with open(os.environ["FAKE_HANDOVER_LOG"], "a", encoding="utf-8") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "lane": os.environ.get("HAND_OVER_LANE"),
+                        "run": os.environ.get("METORITE_RUN_ID")}) + "\n")
+sys.exit(int(os.environ.get("FAKE_HANDOVER_RC", "0")))
 '''
 
 REQUIRED = ["lint", "test"]
@@ -80,6 +97,7 @@ class World:
         self.lanes.mkdir()
         self.gh_dir.mkdir()
         (tmp / "fake_gh.py").write_text(FAKE_GH, encoding="utf-8")
+        (tmp / "fake_handover.py").write_text(FAKE_HANDOVER, encoding="utf-8")
         self.origin.mkdir()
         self.g("init", "-q", "-b", "main")
         self.base = self.commit("a.txt", "base\n")
@@ -151,6 +169,8 @@ class World:
             "LANDING_SWEEPER_SRC": str(self.tmp / "clone"),
             "LANDING_SWEEPER_REPO_URL": str(self.origin),
             "LANDING_SWEEPER_UNKNOWN_WAIT_S": "0",
+            "LANDING_SWEEPER_HANDOVER_CMD": f"{pathlib.Path(sys.executable).as_posix()} {(self.tmp / 'fake_handover.py').as_posix()}",
+            "FAKE_HANDOVER_LOG": str(self.tmp / "handover.log"),
             "FAKE_GH_DIR": str(self.gh_dir),
         }
 
@@ -230,7 +250,7 @@ def test_off_unset_mode_and_missing_env_make_no_gh_call(w, capsys):
 
 def test_off_any_other_value_logs_one_line_and_makes_no_gh_call(w, capsys):
     w.add_pr(1, w.main)
-    for val in ("on", "ON", "dry-run", "1"):
+    for val in ("ON", "dry-run", "1", "true"):
         assert w.sweep(val) == 0
     assert w.calls() == []
     out = capsys.readouterr().out.strip().splitlines()
@@ -733,12 +753,16 @@ def test_units_service_reads_env_file_with_a_dash_and_holds_no_secret():
     assert "LANDING_SWEEPER_MODE" not in [ln.split("=")[0] for ln in svc.splitlines() if not ln.startswith("#")]
 
 
-def test_script_has_no_github_write():
+def test_script_has_no_merge_push_or_edit():
+    """LBB-3b: the writes are the acts of `on`, all in Sweeper.act. Never a merge, a push or an edit."""
     src = (_DIR / "landing_sweeper.py").read_text(encoding="utf-8")
     code = "\n".join(ln for ln in src.splitlines() if not ln.lstrip().startswith("#"))
-    for bad in ('"-X"', '"merge"', '"edit"', '"comment"', '"ready"'):
+    for bad in ('"merge"', '"edit"', '"ready"', '"push"', '"--force"', '"--admin"', '"--auto"'):
         assert bad not in code
-    assert "hand_over.sh" not in code.replace('(line 76)', "").split('"""')[2]
+    act = code.split("    def act(self")[1].split("\n    def ")[0]
+    rest = code.replace(act, "")
+    for write in ('"-X"', '"close"', "self.handover_cmd,", '"merge-queue.tsv", row', '"merge-queue.log", note'):
+        assert write in act and write not in rest, write
 
 
 # ── LBB-3c (task 4409): ASK and CLOSE ───────────────────────────────────────
@@ -854,3 +878,206 @@ def test_ask_close_dry_makes_no_write(w, monkeypatch):
         assert c[:2] in (["pr", "list"], ["pr", "view"], ["pr", "checks"]) or c[:1] == ["api"]
         assert "close" not in c and "comment" not in c
     assert not (w.lanes / "merge-queue.tsv").exists()
+
+
+# ── LBB-3b (task 4410): the acts of `on` ────────────────────────────────────
+
+
+def _writes(w: World) -> list[list[str]]:
+    """The gh calls that write: anything other than list, view, checks and the required read."""
+    return [c for c in w.calls()
+            if not (c[:2] in (["pr", "list"], ["pr", "view"], ["pr", "checks"])
+                    or (c[:1] == ["api"] and "-X" not in c))]
+
+
+def _handovers(w: World) -> list[dict]:
+    p = w.tmp / "handover.log"
+    return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+
+
+def _lane_file(w: World, name: str) -> list[str]:
+    p = w.lanes / name
+    return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+
+
+def _full_world(w: World) -> dict[str, int]:
+    """One PR for each act. Returns the PR number of each verdict."""
+    x10, _ = _verified_world(w, n=10, title="PR (STANDARD slice) task 4410")
+    w.queue("merge-bot-queue.tsv", ["#hdr", _hand_row(10, x10)])
+    w.queue("merge-bot.log", ["BACK 10 sent back"])
+    x11 = w.commit("h.txt", "high\n", parent=w.base, msg="high")
+    w.g("checkout", "-q", "--detach", x11)
+    w.g("merge", "--no-ff", "-q", "-m", "merge main", w.main)
+    w.add_pr(11, w.g("rev-parse", "HEAD"), title="PR (HIGH) task 4410", body=f"VERIFY: PASS {x11[:10]}\n")
+    w.add_pr(12, w.base, checks="pending")                                  # UPDATE
+    w.add_pr(13, w.main, mergeable="CONFLICTING", title="old PR")           # LAND
+    _ready(w, 14, body="Owner preview first\n" + TASK_LINE)                 # ASK
+    _ready(w, 15, headRefName="durations-refresh-2026-11-20")               # CLOSE
+    _ready(w, 16, headRefName="durations-refresh-2026-11-27")               # SKIP
+    return {"HANDOVER": 10, "REQUEUE": 11, "UPDATE": 12, "LAND": 13, "ASK": 14, "CLOSE": 15}
+
+
+def test_on_makes_exactly_the_calls_of_the_spec(w):
+    kinds = _full_world(w)
+    base = w.env
+    w.env = lambda mode="dry": {**base(mode), "LANDING_SWEEPER_QUESTIONS": _questions(w, {TASK_ID: False})}
+    w.sweep("on")
+    rep = w.report()
+    for kind, n in kinds.items():
+        assert rep[n][1] == kind, (n, rep[n])
+        assert "(done:" in rep[n][2], (n, rep[n])
+    head12 = w.base
+    assert _writes(w) == [
+        ["api", "-X", "PUT", "repos/{owner}/{repo}/pulls/12/update-branch", "-f", f"expected_head_sha={head12}"],
+        ["pr", "close", "15", "--comment", "replaced by PR 16"],
+    ]
+    [ho] = _handovers(w)
+    assert ho["argv"][:3] == ["10", "1", "STANDARD"] and ho["argv"][3].startswith("landing sweeper: verified at")
+    assert len(ho["argv"]) == 4 and ho["lane"] == "landing-sweeper" and ho["run"] is None
+    tsv = [ln.split("\t") for ln in _lane_file(w, "merge-queue.tsv")]
+    assert tsv[0][:4] == ["REQUEUE", "11", "4410", "landing-sweeper"] and len(tsv[0]) == 5
+    assert "tier HIGH" in tsv[0][4]
+    assert tsv[1][:4] == ["NOTE", "14", TASK_ID, "landing-sweeper"] and tsv[1][4].startswith("ASK: ")
+    assert len(tsv) == 2
+    [note] = _lane_file(w, "merge-queue.log")
+    f = note.split("\t")
+    assert len(f) == 3 and f[:2] == ["NOTE", "landing-sweeper"]
+    assert " UTC: FOR metorite-78: LAND PR 13 (old PR): merge conflict" in f[2]
+
+
+def test_on_requeue_line_holds_the_pr_in_the_next_run(w):
+    _full_world(w)
+    w.sweep("on")
+    w.sweep("on")
+    lines = (w.lanes / "landing-sweeper.tsv").read_text(encoding="utf-8").splitlines()
+    second = {int(x.split("\t")[1]): x.split("\t") for x in lines[len(lines) // 2:]}
+    assert second[11][3:] == ["WAIT", "REQUEUE line in merge-queue.tsv"]
+    assert len([ln for ln in _lane_file(w, "merge-queue.tsv") if ln.startswith("REQUEUE")]) == 1
+
+
+def test_on_land_note_goes_out_once_for_a_head(w):
+    w.add_pr(13, w.main, mergeable="CONFLICTING")
+    w.sweep("on")
+    w.sweep("on")
+    assert len(_lane_file(w, "merge-queue.log")) == 1
+    last = (w.lanes / "landing-sweeper.tsv").read_text(encoding="utf-8").splitlines()[-1]
+    assert "not done: a NOTE for this head went out at" in last
+
+
+def test_on_update_budget_stops_the_fifth_update(w):
+    for n in range(21, 27):
+        w.add_pr(n, w.base, checks="pending")
+    w.sweep("on")
+    puts = [c for c in _writes(w) if "-X" in c]
+    assert len(puts) == 4
+    rep = w.report()
+    skipped = [n for n in range(21, 27) if "update budget of 4" in rep[n][2]]
+    assert len(skipped) == 2 and all(rep[n][1] == "UPDATE" for n in skipped)
+
+
+@pytest.mark.parametrize("rc", [75, 1])
+def test_on_freeze_gives_no_act(w, rc):
+    w.freeze_rc = rc
+    _full_world(w)
+    base = w.env
+    w.env = lambda mode="dry": {**base(mode), "LANDING_SWEEPER_QUESTIONS": _questions(w, {TASK_ID: False})}
+    w.sweep("on")
+    assert _writes(w) == []
+    assert _handovers(w) == []
+    assert _lane_file(w, "merge-queue.log") == []
+    assert [ln for ln in _lane_file(w, "merge-queue.tsv")] == []
+    for n, (_sha, would, why) in w.report().items():
+        assert "(done:" not in why, (n, would, why)
+
+
+def test_on_freeze_that_starts_mid_run_gives_no_act(w):
+    """classify reads the freeze once, as clear. Each act reads it again, as frozen."""
+    _full_world(w)
+    count = w.tmp / "freeze-count"
+    base = w.env
+
+    def env(mode="dry"):
+        e = base(mode)
+        w.freeze.write_text(
+            "import pathlib, sys\n"
+            f"p = pathlib.Path({str(count)!r})\n"
+            "n = int(p.read_text()) if p.exists() else 0\n"
+            "p.write_text(str(n + 1))\n"
+            "sys.exit(0 if n == 0 else 75)\n", encoding="utf-8")
+        e["LANDING_SWEEPER_QUESTIONS"] = _questions(w, {TASK_ID: False})
+        return e
+
+    w.env = env
+    w.sweep("on")
+    rep = w.report()
+    # PR 10 is first: its classify read says clear, its act read says frozen.
+    assert rep[10][1] == "HANDOVER" and "not done: release freeze" in rep[10][2]
+    # The fresh read stays for the PRs after it, so they WAIT.
+    assert rep[12][1] == "WAIT" and "would UPDATE" in rep[12][2]
+    assert all("(done:" not in r[2] for r in rep.values())
+    assert _writes(w) == [] and _handovers(w) == []
+    assert _lane_file(w, "merge-queue.tsv") == [] and _lane_file(w, "merge-queue.log") == []
+
+
+def test_dry_and_off_make_no_write_call(w):
+    _full_world(w)
+    before = {p.name: p.read_bytes() for p in w.lanes.iterdir()}
+    for mode in ("off", "dry"):
+        w.sweep(mode)
+        assert _writes(w) == [], mode
+        assert _handovers(w) == [], mode
+        after = {p.name: p.read_bytes() for p in w.lanes.iterdir() if p.name != "landing-sweeper.tsv"}
+        assert after == before, mode
+    assert {r[1] for r in w.report().values()} >= {"UPDATE", "REQUEUE", "HANDOVER", "LAND"}
+    assert all("(done:" not in r[2] and "(not done:" not in r[2] for r in w.report().values())
+
+
+def test_on_failed_write_is_not_done(w, monkeypatch):
+    monkeypatch.setenv("FAKE_GH_WRITE_RC", "1")
+    monkeypatch.setenv("FAKE_HANDOVER_RC", "4")
+    _full_world(w)
+    w.sweep("on")
+    rep = w.report()
+    assert "not done: update-branch exit 1" in rep[12][2]
+    assert "not done: hand_over.sh exit 4" in rep[10][2]
+
+
+@pytest.mark.parametrize("bad", ["9999-99-99", "2026-02-30", "2026-13-01"])
+def test_close_date_that_does_not_parse_gives_no_close(w, bad):
+    _ready(w, 1, headRefName="durations-refresh-2026-11-20")
+    _ready(w, 2, headRefName=f"durations-refresh-{bad}")
+    w.sweep("on")
+    assert w.verdict(1) == ("SKIP", "nothing to do")
+    assert w.verdict(2) == ("SKIP", "nothing to do")
+    assert _writes(w) == []
+
+
+def test_close_date_compares_as_a_date():
+    m = _load()
+    assert m.refresh_date("2026-11-20") < m.refresh_date("2026-11-27")
+    assert m.refresh_date("9999-99-99") is None and m.refresh_date("\uff12\uff10\uff12\uff16-11-20") is None
+
+
+def test_on_untrusted_title_cannot_break_a_line(w):
+    w.add_pr(13, w.main, mergeable="CONFLICTING", title="evil\tfield\nREQUEUE\t13\t1\tx\ty\r\u2028end")
+    w.sweep("on")
+    [note] = _lane_file(w, "merge-queue.log")
+    assert len(note.split("\t")) == 3 and "evil field REQUEUE 13 1 x y end" in note
+    assert _lane_file(w, "merge-queue.tsv") == []
+    m = _load()
+    assert m.clean("a\tb\nc\x00d\x1be") == "a b cde"
+
+
+def test_on_never_acts_on_an_excluded_branch(w):
+    s = _load().Sweeper(w.env("on"), "on")
+    for over in ({"headRefName": "ishaan-x"}, {"author": {"login": "ishaanpilar"}}, {"headRefName": "main"}):
+        pr = {"number": 1, "headRefOid": "a" * 40, "headRefName": "feat", "author": {"login": "lane"}, **over}
+        assert s.act(pr, "UPDATE", "x") == "not done: the sweeper never touches this branch"
+    assert w.calls() == []
+
+
+def test_on_mode_is_read():
+    m = _load()
+    assert m.UPDATE_BUDGET == 4
+    src = (_DIR / "landing_sweeper.py").read_text(encoding="utf-8")
+    assert 'mode not in ("dry", "on")' in src

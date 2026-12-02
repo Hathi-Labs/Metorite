@@ -568,6 +568,13 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "METORITE_ALARM_STATE",
     # BOX-RES (task 4235): the slice that the lane keeper starts lanes in.
     "KEEPER_LANE_SLICE",
+    # LBB-3 (tasks 4043, 4410): the landing sweeper of the home box
+    # (scripts/home_server/landing_sweeper.py) and its test seams. `on` writes
+    # to GitHub and to the merge queue. A tenant must never save these.
+    "LANDING_SWEEPER_MODE", "LANDING_SWEEPER_GH", "LANDING_SWEEPER_FREEZE_CMD",
+    "LANDING_SWEEPER_LANES", "LANDING_SWEEPER_SRC", "LANDING_SWEEPER_REPO_URL",
+    "LANDING_SWEEPER_MCP_DISABLE", "LANDING_SWEEPER_QUESTIONS",
+    "LANDING_SWEEPER_UNKNOWN_WAIT_S", "LANDING_SWEEPER_HANDOVER_CMD",
     # IDLE-6b (task 4496): the record sender of box_health.sh and its test
     # seams (the idle report, the header helper, the curl). A tenant must never save these.
     "BOX_HEALTH_IDLE_REPORT", "BOX_HEALTH_HELPER", "BOX_HEALTH_CURL",
