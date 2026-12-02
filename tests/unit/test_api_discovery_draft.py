@@ -63,6 +63,22 @@ test and restored the file. The named test failed each time.
 | E13 | the scan drops its node cap (verifier M18) | ``test_r2_6_the_scan_refuses_200001_yaml_nodes_before_the_loader`` |
 | E14 | ``plain_https_url`` refuses ``@`` in the path | ``test_r2_7_an_at_sign_in_the_path_is_allowed`` |
 | E15 | a host that does not resolve is ``untrusted_document_host`` | ``test_r2_7_a_host_that_does_not_resolve_is_unreachable`` |
+| F1 | the scan resolves only an untagged plain scalar | ``test_r3_1_a_bang_tagged_number_is_refused_fast`` |
+| F2 | the old string pattern of ``json_node_count`` | ``test_r3_2_an_unterminated_json_string_is_linear`` |
+| F3 | the sign-in comes from each op of the walk, also a swapped one | ``test_r3_3_the_sign_in_follows_the_kept_ops_after_the_swap`` |
+| F4 | the child sets no CPU cap | ``test_r3_4_a_child_past_its_cpu_cap_is_killed`` |
+| F5 | the parent sets no wall-clock limit | ``test_r3_4_the_parent_kills_a_child_at_its_wall_clock`` |
+| F6 | the child sets no memory cap | ``test_r3_4_a_child_past_its_memory_cap_fails`` |
+| F7 | no cap of the children | ``test_r3_4_at_most_two_children_and_then_503_busy`` |
+| F8 | the child gets the env of the gateway | ``test_r3_4_the_child_gets_no_secret_and_its_limits`` |
+| F9 | no cap of the answer | ``test_r3_4_an_answer_past_the_cap_is_refused`` |
+| F10 | the route parses in a thread of the gateway | ``test_the_parse_and_the_converter_run_in_a_child_process`` |
+| F11 | the parent takes any refusal of a child | ``test_r3_4_an_answer_off_its_shape_is_too_costly`` |
+| G1 | a ref of 65 parts is walked | ``test_add_b_a_ref_of_65_parts_is_refused_before_the_walk`` |
+| G2 | each requirement is read | ``test_add_b_only_the_first_50_requirements_count`` |
+| G3 | each scheme name is read | ``test_add_b_only_the_first_20_names_count`` |
+| G4 | the budget of ``$ref`` steps changes | ``test_add_b_the_bounds_have_their_values`` |
+| G5 | a kept op with another sign-in stays | ``test_r2_1_no_200_draft_ever_fails_plan_connect`` |
 """
 
 from __future__ import annotations
@@ -1152,8 +1168,19 @@ def test_ot45_the_module_has_one_guard_call_and_no_model() -> None:
     import ast
     import inspect
 
+    from gateway.connections import api_document
+
     source = inspect.getsource(disc)
     tree = ast.parse(source)
+    pure = ast.parse(inspect.getsource(api_document))
+    pure_imports = {n.module or "" for n in ast.walk(pure) if isinstance(n, ast.ImportFrom)}
+    pure_imports |= {a.name for n in ast.walk(pure) if isinstance(n, ast.Import) for a in n.names}
+    assert pure_imports <= {"__future__", "datetime", "ipaddress", "itertools", "json", "re",
+                            "collections.abc", "dataclasses", "typing", "urllib.parse", "yaml",
+                            "gateway.connections.api.template",
+                            "gateway.connections.api_org_rules"}, pure_imports
+    assert "description" not in {n.value for n in ast.walk(pure)
+                                 if isinstance(n, ast.Constant) and isinstance(n.value, str)}
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
              and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)]
     guard = [(c.func.value.id, c.func.attr) for c in calls if c.func.value.id == "outbound_guard"]
@@ -1178,18 +1205,33 @@ def test_ot45_the_module_has_one_guard_call_and_no_model() -> None:
                                  if isinstance(n, ast.Constant) and isinstance(n.value, str)}
 
 
-async def test_the_parse_and_the_converter_run_in_a_worker_thread(monkeypatch) -> None:
+async def test_the_parse_and_the_converter_run_in_a_child_process(monkeypatch) -> None:
+    """Review round 3: the route never parses in the gateway process. The
+    parse in the parent raises here, and the route still answers, because
+    one child process did the work."""
+    import asyncio
+
+    from gateway.connections import api_document
+
     _world(monkeypatch)
-    ran: list[Any] = []
-    real = connect_routes.asyncio.to_thread
 
-    async def _to_thread(fn: Any, *args: Any, **kw: Any) -> Any:
-        ran.append(fn)
-        return await real(fn, *args, **kw)
+    def _never(*a: Any, **k: Any) -> Any:
+        raise AssertionError("the parent parsed the document")
 
-    monkeypatch.setattr(connect_routes.asyncio, "to_thread", _to_thread)
+    for module, name in ((disc, "build_draft"), (disc, "parse_document"),
+                         (api_document, "build_draft"), (api_document, "parse_document")):
+        monkeypatch.setattr(module, name, _never)
+    spawned: list[tuple[str, ...]] = []
+    real = asyncio.create_subprocess_exec
+
+    async def _spy(*argv: Any, **kw: Any) -> Any:
+        spawned.append(tuple(str(a) for a in argv))
+        return await real(*argv, **kw)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _spy)
     r = await _draft()
-    assert r.status_code == 200 and ran == [disc.build_draft]
+    assert r.status_code == 200, r.text
+    assert spawned == [tuple(disc._child_argv())]
 
 
 def test_the_answer_is_the_contract_of_s5() -> None:
@@ -1260,66 +1302,146 @@ def test_r2_1_the_50th_op_gives_way_to_a_test_candidate() -> None:
     assert len(names) == 50 and names[-1] == "plain" and draft.test_op_candidates == ("plain",)
 
 
-def _fuzz_doc(rng: Any, index: int) -> tuple[dict[str, Any], set[str]]:
-    """A random small document, and the names of its ops that have a
-    required query key."""
+#: The schemes of the fuzz, in the order of the document, and the sign-in
+#: that each one maps to: a dict, or ``None`` for a scheme that fits no draft
+#: sign-in. ``r`` is a ``$ref`` to ``b``. ``nowhere`` has no definition.
+_FUZZ_SCHEMES: dict[str, Any] = {
+    "b": {"type": "http", "scheme": "bearer"},
+    "k1": {"type": "apiKey", "in": "header", "name": "X-API-Key"},
+    "k2": {"type": "apiKey", "in": "header", "name": "Api-Key"},
+    "q": {"type": "apiKey", "in": "query", "name": "key"},
+    "basic": {"type": "http", "scheme": "basic"},
+    "o": {"type": "oauth2"},
+    "r": {"$ref": "#/components/x/b"},
+}
+_FUZZ_MAPS: dict[str, Any] = {
+    "b": {"kind": "key_header", "header": "Authorization", "scheme": "Bearer"},
+    "r": {"kind": "key_header", "header": "Authorization", "scheme": "Bearer"},
+    "k1": {"kind": "key_header", "header": "X-API-Key"},
+    "k2": {"kind": "key_header", "header": "Api-Key"},
+    "q": None, "basic": None, "o": None, "nowhere": None,
+}
+_FUZZ_SECURITY: list[Any] = [
+    [], [{"b": []}], [{"k1": []}], [{"k2": []}], [{"q": []}], [{"basic": []}], [{"o": []}],
+    [{"nowhere": []}], [{"r": []}], [{"o": []}, {"k1": []}], [{"o": []}, {}], None,
+]
+_FUZZ_REFUSALS = frozenset({"no_test_op", "no_operations", "sign_in_unsupported"})
+
+
+def _expected_auth(security: Any) -> Any:
+    """The sign-in that the rule of §2.14 gives a requirement list: the
+    first scheme that maps, else ``none`` when no name is given or the list
+    is optional, else ``"unsupported"``. ``None`` is a list that is absent:
+    each defined scheme in order."""
+    if security is None:
+        names, optional = list(_FUZZ_SCHEMES), False
+    else:
+        names = [n for req in security for n in req]
+        optional = any(not req for req in security)
+    for name in names:
+        if _FUZZ_MAPS[name] is not None:
+            return _FUZZ_MAPS[name]
+    return {"kind": "none"} if not names or optional else "unsupported"
+
+
+def _fuzz_doc(rng: Any, index: int) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A random document of 1 to 70 GET ops, and for each op name the facts
+    that the checks need: a required query key, a path key, and the
+    sign-in that the rule gives it."""
     kinds = ["string", "integer", "boolean", "number", "array"]
     paths: dict[str, Any] = {}
-    needs: set[str] = set()
-    for j in range(rng.randint(1, 8)):
+    facts: dict[str, Any] = {}
+    top = rng.choice(_FUZZ_SECURITY)
+    count = rng.randint(1, 70)
+    # Some documents start with 50 ops that each have a path key, so the
+    # rule of the 50th op must swap a later list op in.
+    path_first = count > 50 and rng.random() < 0.4
+    for j in range(count):
+        if path_first and j < 50:
+            op_id = f"f{index}_{j}"
+            paths[f"/r{j}/{{rid}}"] = _get(op_id, None, [_p("rid")], security=[])
+            facts[op_id] = {"required": False, "path": True, "auth": {"kind": "none"}}
+            continue
         params: list[Any] = []
-        with_path = rng.random() < 0.5
-        path = f"/r{j}" + ("/{rid}" if with_path else "")
-        if with_path:
-            params.append(_p("rid", rng.choice(kinds)))
-        for k in range(rng.randint(0, 4)):
-            required = rng.random() < 0.3
-            params.append(_q(f"k{k}", rng.choice(kinds), required=required))
-        if rng.random() < 0.2:
-            params.append({"name": "X-T", "in": "header", "required": rng.random() < 0.5,
-                           "schema": {"type": "string"}})
-        op_id = f"op{index}_{j}"
-        paths[path] = _get(op_id, rng.choice([None, "Read it.", "See api.example.com"]), params)
-        if any(p.get("in") == "query" and p["required"] and p["schema"]["type"] != "number"
-               and p["schema"]["type"] != "array" for p in params):
-            needs.add(op_id)
-    security = rng.choice([None, [{"b": []}], [{"o": []}], [], [{"o": []}, {}]])
-    doc = _doc(paths=paths, components={"securitySchemes": {
-        "b": {"type": "http", "scheme": "bearer"}, "o": {"type": "oauth2"}}})
-    if security is not None:
-        doc["security"] = security
-    return doc, needs
+        shape = rng.random()
+        if shape < 0.25:
+            path = f"/r{j}/{{rid}}"
+            params.append(_p("rid", rng.choice(["string", "integer", "boolean"])))
+        elif shape < 0.35:
+            path = f"/r{j}/{{a}}/s/{{b}}"
+            params += [_p("a"), _p("b", "integer")]
+        else:
+            path = f"/r{j}"
+        required = False
+        for k in range(rng.randint(0, 3)):
+            need = rng.random() < 0.25
+            kind = rng.choice(kinds)
+            name = rng.choice(["q", "limit", "since", f"k{k}"])
+            params.append(_q(f"{name}_{k}" if name.startswith("k") else name + str(k), kind,
+                             required=need))
+            required = required or (need and kind not in ("number", "array"))
+        op_id = f"f{index}_{j}"
+        extra: dict[str, Any] = {}
+        own = rng.choice([*_FUZZ_SECURITY, None, None, None])
+        if own is not None:
+            extra["security"] = own
+        paths[path] = _get(op_id, rng.choice([None, "Read it."]), params, **extra)
+        facts[op_id] = {"required": required, "path": "{" in path,
+                        "auth": _expected_auth(own if own is not None else top)}
+    doc = _doc(paths=paths, components={"securitySchemes": dict(_FUZZ_SCHEMES),
+                                        "x": {"b": _FUZZ_SCHEMES["b"]}})
+    if top is not None:
+        doc["security"] = top
+    return doc, facts
 
 
 def test_r2_1_no_200_draft_ever_fails_plan_connect() -> None:
-    """A fuzz of 400 seeded documents. Each draft that the converter gives
-    passes ``plan_connect`` with each op approved, the first candidate as
-    the test op and the key of its kind. No candidate has a required query
-    key."""
+    """A fuzz of 400 seeded documents of 1 to 70 ops, with a sign-in on the
+    document and on each op that can disagree. For each 200 draft:
+    ``plan_connect`` accepts it with each op approved, the first candidate
+    as the test op and the key of its kind. The test op has no path shape
+    and no required query key. Each kept op that signs in carries the
+    sign-in of the draft. Each refusal is a code of the closed list. The
+    rule of the 50th op runs too."""
     import random
 
     rng = random.Random(4739)
-    accepted = refused = 0
+    accepted = refused = swapped = signed = 0
+    started = time.perf_counter()
     for index in range(400):
-        doc, needs = _fuzz_doc(rng, index)
+        doc, facts = _fuzz_doc(rng, index)
         try:
             draft = _convert(doc)
         except disc.Refused as exc:
-            assert exc.code in ("no_test_op", "no_operations", "sign_in_unsupported"), exc.code
+            assert exc.code in _FUZZ_REFUSALS, exc.code
             refused += 1
             continue
-        # The op name of ``op<i>_<j>`` is the same text in snake case.
-        assert not needs & set(draft.test_op_candidates)
-        body = {"draft": draft.draft,
-                "approved": [op["name"] for op in draft.draft["operations"]],
-                "test_op": draft.test_op_candidates[0], "confirmed_host": draft.draft["host"]}
-        if draft.draft["sign_in"]["kind"] == "key_header":
+        kept = [op["name"] for op in draft.draft["operations"]]
+        assert len(kept) <= 50
+        # The rule of the 50th op ran: the draft is full and an op of the
+        # document after the 50th is in it.
+        order = list(facts)
+        swapped += len(kept) == 50 and max(order.index(n) for n in kept) >= 50
+        test_op = draft.test_op_candidates[0]
+        assert not facts[test_op]["required"] and not facts[test_op]["path"]
+        sign_in = draft.draft["sign_in"]
+        for name in kept:
+            auth = facts[name]["auth"]
+            assert auth != "unsupported", name
+            if auth["kind"] != "none":
+                assert auth == sign_in, (name, auth, sign_in)
+        signed += sign_in["kind"] != "none"
+        body = {"draft": draft.draft, "approved": kept, "test_op": test_op,
+                "confirmed_host": draft.draft["host"]}
+        if sign_in["kind"] == "key_header":
             body["key"] = f.S_KEY
         plan = aot.plan_connect(json.dumps(body).encode())
-        test_op = plan.template.op(plan.test_op)
-        assert test_op is not None and not test_op.path_shapes
+        op = plan.template.op(plan.test_op)
+        assert op is not None and not op.path_shapes
         accepted += 1
-    assert accepted > 100 and refused > 10, (accepted, refused)
+    assert accepted > 100 and refused > 10 and swapped > 5 and signed > 30, (
+        accepted, refused, swapped, signed)
+    assert time.perf_counter() - started < 30
 
 
 # ── R2-2: a long number scalar of YAML ──────────────────────────────────────
@@ -1428,7 +1550,9 @@ def test_r2_3_a_long_ref_is_bad_ref_and_the_budget_truncates(monkeypatch) -> Non
     }))
     assert {("long", "bad_ref"), ("deep", "bad_ref")} <= {
         (d["op"], d["reason"]) for d in draft.dropped}
-    monkeypatch.setattr(disc, "MAX_REF_RESOLUTIONS", 20)
+    from gateway.connections import api_document
+
+    monkeypatch.setattr(api_document, "MAX_REF_RESOLUTIONS", 20)
     paths = {f"/i{i}": {"$ref": "#/components/pathItems/item"} for i in range(30)}
     draft = _convert(_doc(paths=paths, components={"pathItems": {"item": _get("item")}}))
     assert draft.truncated is True and draft.seen == 20
@@ -1573,3 +1697,325 @@ async def test_r2_7_a_host_that_does_not_resolve_is_unreachable(monkeypatch) -> 
     r = await _draft()
     assert r.status_code == 502 and r.json()["detail"] == {"code": "document_unreachable"}
     assert seen == []
+
+
+# ── Round 3 of the review (2026-12-02) ──────────────────────────────────────
+#
+# R3-1: the non-specific tag ``!`` resolves a quoted or block scalar as a
+# number. R3-2: an unterminated JSON string. R3-3: the sign-in comes from the
+# kept ops after the walk. R3-4: the parse and the converter run in a child
+# process with hard limits.
+
+
+def _bang(style: str, size: int) -> bytes:
+    body = "1" + ":1" * (size // 2)
+    value = {"dq": f'! "{body}"', "sq": f"! '{body}'", "block": f"! |\n    {body}"}[style]
+    return f"openapi: 3.0.0\ninfo:\n  title: x\n  version: {value}\npaths: {{}}\n".encode()
+
+
+@pytest.mark.parametrize("style", ["dq", "sq", "block"])
+@pytest.mark.parametrize("size", [128 * 1024, 256 * 1024, disc.DOCUMENT_MAX_BYTES - 200],
+                         ids=["128k", "256k", "4mib"])
+async def test_r3_1_a_bang_tagged_number_is_refused_fast(monkeypatch, style, size) -> None:
+    """Before the fix, 128 KB took 1.3 s and 256 KB 4.9 s (quadratic). The
+    scan now resolves ``!`` as the composer does, in each style."""
+    body = _bang(style, size)
+    assert len(body) <= disc.DOCUMENT_MAX_BYTES
+    _world(monkeypatch, _answer(body, media="application/yaml"))
+    started = time.perf_counter()
+    r = await _draft()
+    took = time.perf_counter() - started
+    assert r.status_code == 422 and r.json()["detail"] == {"code": "document_unsafe"}, r.text
+    assert took < 2.0, took
+
+
+def test_r3_1_a_short_bang_value_still_loads_as_the_composer_reads_it() -> None:
+    tree = disc.parse_document(b'openapi: 3.0.0\na: ! "10"\nb: ! \'x\'\nc: "1:2"\n')
+    assert tree["a"] == 10 and tree["b"] == "x" and tree["c"] == "1:2"
+
+
+def _broken_json(kind: str, size: int) -> bytes:
+    if kind == "escaped_quotes":
+        return ('{"' + '\\"' * (size // 2)).encode()
+    return ("{" + '"\\' * (size // 2)).encode()
+
+
+@pytest.mark.parametrize("kind", ["escaped_quotes", "quote_backslash"])
+async def test_r3_2_an_unterminated_json_string_is_linear(monkeypatch, kind) -> None:
+    """Before the fix, 40 KB took 5.9 s and 80 KB 23.9 s. Now 4 MiB answers
+    ``not_openapi`` in under 2 s through the route, and 80 KB costs at most
+    three times 40 KB."""
+    body = _broken_json(kind, disc.DOCUMENT_MAX_BYTES - 8)
+    _world(monkeypatch, _answer(body))
+    started = time.perf_counter()
+    r = await _draft()
+    took = time.perf_counter() - started
+    assert r.status_code == 422 and r.json()["detail"]["code"] in ("not_openapi", "document_unsafe")
+    assert took < 2.0, took
+    # In the process, small on purpose: a quadratic regression fails here in
+    # about a second, not in minutes (addendum (c)). The old pattern took
+    # 0.24 s for 8 KB and four times that for 16 KB.
+    times = []
+    for size in (8_000, 16_000):
+        text = _broken_json(kind, size).decode()
+        started = time.perf_counter()
+        disc.json_node_count(text)
+        times.append(time.perf_counter() - started)
+    assert times[1] < 0.05, times
+    assert times[1] < 3 * max(times[0], 2e-3), times
+
+
+def test_r3_2_the_string_match_keeps_a_valid_count() -> None:
+    for text in ('{"a": "x\\\\"}', '{"a": "\\"", "b": ["\\\\", "\\\\\\""]}', '["\\\\\\\\"]'):
+        assert disc.json_node_count(text) == _tree_nodes(json.loads(text)), text
+
+
+def test_r3_3_the_sign_in_follows_the_kept_ops_after_the_swap() -> None:
+    """Ops 1 to 49 sign in with nothing, op 50 needs ``X-API-Key`` and has a
+    path key, and op 51 is a list op that takes its place. The draft signs in
+    with nothing, and a later bearer op is no longer refused by a stale
+    value."""
+    schemes = {"k": {"type": "apiKey", "in": "header", "name": "X-API-Key"},
+               "b": {"type": "http", "scheme": "bearer"}}
+    paths = {f"/o{i}/{{id}}": _get(f"o{i}", params=[_p("id")], security=[]) for i in range(49)}
+    paths["/keyed/{id}"] = _get("keyed", params=[_p("id")], security=[{"k": []}])
+    paths["/list"] = _get("listAll", security=[])
+    draft = _convert(_doc(paths=paths, components={"securitySchemes": schemes}))
+    assert "keyed" not in _ops(draft) and "list_all" in _ops(draft)
+    assert draft.draft["sign_in"] == {"kind": "none"}
+    paths["/list"] = _get("listAll", security=[{"b": []}])
+    draft = _convert(_doc(paths=paths, components={"securitySchemes": schemes}))
+    assert "list_all" in _ops(draft)
+    assert draft.draft["sign_in"] == {"kind": "key_header", "header": "Authorization",
+                                      "scheme": "Bearer"}
+    assert ("list_all", "sign_in_differs") not in {(d["op"], d["reason"]) for d in draft.dropped}
+
+
+# ── R3-4: the child process ─────────────────────────────────────────────────
+
+TEST_CHILD = __import__("pathlib").Path(__file__).with_name("_api_document_test_child.py")
+
+
+def _test_argv(mode: str) -> list[str]:
+    import sys
+
+    return [sys.executable, "-I", str(TEST_CHILD), str(disc.CHILD_SCRIPT), mode]
+
+
+def _payload_of(doc: Any) -> bytes:
+    return disc._payload(json.dumps(doc).encode(), DOC_URL)
+
+
+async def test_r3_4_a_child_past_its_cpu_cap_is_killed(monkeypatch) -> None:
+    """(a) The test child spins with a CPU cap of 1 s. The cap kills it long
+    before the wall-clock limit of the parent (set to 8 s here), and the
+    route answers ``document_too_costly``."""
+    _world(monkeypatch)
+    monkeypatch.setattr(disc, "DRAFT_WALL_S", 8.0)
+    monkeypatch.setattr(disc, "_child_argv", lambda: _test_argv("spin"))
+    started = time.perf_counter()
+    r = await _draft()
+    took = time.perf_counter() - started
+    assert r.status_code == 422 and r.json()["detail"] == {"code": "document_too_costly"}
+    # The cap ends it after 1 s of CPU. A loaded CI runner gets a margin, and
+    # the wall-clock kill at 8 s still comes later.
+    assert took < 6.0, took
+
+
+async def test_r3_4_the_parent_kills_a_child_at_its_wall_clock(monkeypatch) -> None:
+    import asyncio
+
+    _world(monkeypatch)
+    monkeypatch.setattr(disc, "DRAFT_WALL_S", 1.0)
+    monkeypatch.setattr(disc, "_child_argv", lambda: _test_argv("sleep"))
+    started = time.perf_counter()
+    r = await asyncio.wait_for(_draft(), 10)
+    took = time.perf_counter() - started
+    assert r.status_code == 422 and r.json()["detail"] == {"code": "document_too_costly"}
+    assert took < 3.0, took
+
+
+async def test_r3_4_a_child_past_its_memory_cap_fails() -> None:
+    """(b) An allocation of 1.5 GiB is past the cap of 768 MiB."""
+    result = await disc.run_child(_payload_of(_doc()), _test_argv("alloc"))
+    assert result == {"fault": "memory"}, result
+    with pytest.raises(disc.Refused) as caught:
+        disc._from_child(result)
+    assert (caught.value.status, caught.value.code) == (422, "document_too_costly")
+
+
+async def test_r3_4_at_most_two_children_and_then_503_busy(monkeypatch) -> None:
+    """(c) The third caller finds no slot within the wait, and gets 503
+    ``busy``. The two others answer."""
+    import asyncio
+
+    monkeypatch.setattr(disc, "DRAFT_SLOT_WAIT_S", 0.5)
+    monkeypatch.setattr(disc, "_child_argv", lambda: _test_argv("nap"))
+    body = json.dumps(_doc()).encode()
+
+    async def _one() -> str:
+        try:
+            await disc.draft_in_child(body, DOC_URL)
+        except disc.Refused as exc:
+            return exc.code
+        return "draft"
+
+    codes = await asyncio.gather(_one(), _one(), _one())
+    assert sorted(codes) == ["busy", "not_openapi", "not_openapi"], codes
+    assert disc._in_use == [0]
+
+
+def _parity_docs() -> list[Any]:
+    key_doc = _doc(components={"securitySchemes": {
+        "k": {"type": "apiKey", "in": "header", "name": "X-API-Key"}}})
+    two = {"swagger": "2.0", "info": {"title": "Two"}, "host": API_HOST, "basePath": "/api",
+           "paths": {"/items": {"get": {"operationId": "listItems", "parameters": [
+               {"name": "limit", "in": "query", "type": "integer"}]}}}}
+    return [_doc(), key_doc, two, _hostile(), _largest(), _fixtures()["bearer"],
+            _doc(paths={"/users/{id}": _get("getUser", params=[_p("id")])}),
+            _doc(info={"title": "Zoho Books"}), {"openapi": "9"},
+            _doc(components={"securitySchemes": {"o": {"type": "oauth2"}}})]
+
+
+@pytest.mark.parametrize("index", range(10))
+async def test_r3_4_the_child_gives_the_same_answer_as_the_process(index) -> None:
+    """(d) Ten documents: the draft, or the refusal, is the same through the
+    child as in the process."""
+    doc = _parity_docs()[index]
+    body = json.dumps(doc).encode()
+    try:
+        expected: Any = disc.build_draft(body, DOC_URL).answer(replaces_existing=False)
+    except disc.Refused as exc:
+        expected = (exc.status, exc.code, exc.extra)
+    try:
+        got: Any = (await disc.draft_in_child(body, DOC_URL)).answer(replaces_existing=False)
+    except disc.Refused as exc:
+        got = (exc.status, exc.code, exc.extra)
+    assert json.dumps(got, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
+async def test_r3_4_the_child_gets_no_secret_and_its_limits(monkeypatch) -> None:
+    """(e) The env of the child is the allowlist of ``child_env``: no
+    secret, no database URL. It runs with its caps, in a temp dir, and with
+    no store, model, network client or settings module loaded."""
+    import tempfile
+
+    from gateway.connections import api_document_child as child
+
+    for name in ("DATABASE_URL", "OPENAI_API_KEY", "ACB_MASTER_KEY", "INTERNAL_API_TOKEN"):
+        monkeypatch.setenv(name, f"SENTINEL-S4A-SECRET-{name}")
+    result = await disc.run_child(_payload_of(_doc()), _test_argv("env"))
+    assert isinstance(result, dict), result
+    assert not any("SENTINEL" in v for v in result["env"].values()), result["env"]
+    assert not {"DATABASE_URL", "OPENAI_API_KEY", "ACB_MASTER_KEY"} & set(result["env"])
+    limits = result["limits"]
+    assert limits["RLIMIT_AS"] == child.MEMORY_BYTES and limits["RLIMIT_CPU"] == child.CPU_SECONDS
+    assert limits["RLIMIT_CORE"] == 0 and limits["RLIMIT_NOFILE"] == child.OPEN_FILES
+    assert limits["RLIMIT_NPROC"] == 0 and limits["RLIMIT_FSIZE"] == 0
+    assert result["cwd"].startswith(tempfile.gettempdir()) and "api-draft-" in result["cwd"]
+    heavy = {"sqlalchemy", "httpx", "acb_llm", "fastapi", "pydantic", "gateway.main",
+             "acb_common.settings", "gateway.outbound_guard", "acb_skills.integrations"}
+    assert not heavy & set(result["modules"]), heavy & set(result["modules"])
+    assert "gateway.connections.api_document" in result["modules"]
+    assert result["url"] == DOC_URL
+
+
+async def test_r3_4_an_answer_past_the_cap_is_refused() -> None:
+    """(f) An answer of 1 MiB passes the cap of 256 KiB: the parent kills
+    the child, and the draft is ``document_too_costly``."""
+    result = await disc.run_child(_payload_of(_doc()), _test_argv("flood"))
+    assert result == "flooded"
+    with pytest.raises(disc.Refused) as caught:
+        disc._from_child(result)
+    assert caught.value.code == "document_too_costly"
+
+
+@pytest.mark.parametrize("answer", [
+    {"draft": {"draft": {}}}, {"refused": {"status": 500, "code": "not_openapi", "extra": {}}},
+    {"refused": {"status": 422, "code": "made_up", "extra": {}}},
+    {"refused": {"status": 422, "code": "sign_in_unsupported", "extra": {"kind": "evil"}}},
+    {"refused": {"status": 422, "code": "no_test_op", "extra": {"dropped": [{"op": "A B"}]}}},
+    {"fault": "failed"}, {"draft": {}, "fault": "x"}, "crash", "bad_answer", "timeout",
+])
+def test_r3_4_an_answer_off_its_shape_is_too_costly(answer) -> None:
+    with pytest.raises(disc.Refused) as caught:
+        disc._from_child(answer)
+    assert (caught.value.status, caught.value.code) == (422, "document_too_costly")
+
+
+def test_r3_4_a_child_that_does_not_start_is_503() -> None:
+    with pytest.raises(disc.Refused) as caught:
+        disc._from_child("no_start")
+    assert (caught.value.status, caught.value.code) == (503, "draft_unavailable")
+
+
+def test_r3_4_the_child_module_reads_no_environment() -> None:
+    import ast
+    import inspect
+
+    from gateway.connections import api_document_child as child
+
+    tree = ast.parse(inspect.getsource(child))
+    imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    imported |= {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+    assert "os" not in imported and "subprocess" not in imported, imported
+    names = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    assert not names & {"environ", "getenv", "putenv"}
+
+
+# ── Addendum (b): the caps that a mutation survived ─────────────────────────
+
+
+def test_add_b_the_bounds_have_their_values() -> None:
+    from gateway.connections import api_document
+
+    assert (api_document.MAX_REF_RESOLUTIONS, api_document.MAX_REF_CHARS,
+            api_document.MAX_REF_STEPS, api_document.MAX_REQUIREMENTS,
+            api_document.MAX_SCHEME_NAMES, api_document.MAX_NUMBER_CHARS) == (
+        20_000, 256, 8, 50, 20, 64)
+
+
+def test_add_b_a_ref_of_65_parts_is_refused_before_the_walk() -> None:
+    """A ref of 65 short parts is under 256 characters. The part count
+    refuses it as ``bad_ref`` before one part is looked up."""
+    from gateway.connections import api_document
+
+    class _Probe(dict):
+        looked: int = 0
+
+        def __contains__(self, key: object) -> bool:
+            _Probe.looked += 1
+            return super().__contains__(key)
+
+    ref = "#/" + "/".join(["a"] * (api_document.MAX_DEPTH + 1))
+    assert len(ref) < api_document.MAX_REF_CHARS
+    refs = api_document._Refs(_Probe(a={}))
+    with pytest.raises(api_document._Drop) as caught:
+        refs.resolve({"$ref": ref})
+    assert caught.value.reason == "bad_ref" and _Probe.looked == 0
+    short = "#/" + "/".join(["a"] * api_document.MAX_DEPTH)
+    with pytest.raises(api_document._Drop):
+        refs.resolve({"$ref": short})
+    assert _Probe.looked == 1, "a ref of 64 parts is walked"
+
+
+def test_add_b_only_the_first_50_requirements_count() -> None:
+    """The 51st requirement is the only one that maps. It is never read, so
+    the draft is refused for its sign-in."""
+    schemes = {"o": {"type": "oauth2"}, "k": {"type": "apiKey", "in": "header", "name": "X-API-Key"}}
+    fifty = [{"o": []} for _ in range(50)]
+    refused = _refused(_doc(components={"securitySchemes": schemes}, security=[*fifty, {"k": []}]))
+    assert (refused.code, refused.extra) == ("sign_in_unsupported", {"kind": "oauth2"})
+    draft = _convert(_doc(components={"securitySchemes": schemes}, security=[*fifty[:49], {"k": []}]))
+    assert draft.draft["sign_in"] == {"kind": "key_header", "header": "X-API-Key"}
+
+
+def test_add_b_only_the_first_20_names_count() -> None:
+    schemes = {f"o{i}": {"type": "oauth2"} for i in range(20)}
+    schemes["k"] = {"type": "apiKey", "in": "header", "name": "X-API-Key"}
+    names = {f"o{i}": [] for i in range(20)}
+    refused = _refused(_doc(components={"securitySchemes": schemes}, security=[{**names, "k": []}]))
+    assert refused.code == "sign_in_unsupported"
+    del names["o19"]
+    draft = _convert(_doc(components={"securitySchemes": schemes}, security=[{**names, "k": []}]))
+    assert draft.draft["sign_in"]["header"] == "X-API-Key"

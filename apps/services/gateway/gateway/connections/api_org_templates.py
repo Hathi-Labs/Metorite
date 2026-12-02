@@ -51,15 +51,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
 
 from acb_common import get_logger
 from acb_common.api_connections_flag import api_discovery_allowed
-from acb_skills.hidden_text import strip_hidden
 from sqlalchemy import text
 
 from gateway.connections import api as api_templates
@@ -67,22 +64,24 @@ from gateway.connections.api import connect
 from gateway.connections.api.template import (
     MAX_ORG_OPS,
     MAX_ORG_QUERY_KEYS,
-    MAX_TEXT,
     ORG_SIGN_INS,
     TEMPLATE_ID_PATTERN,
-    Limits,
     SignIn,
     Template,
     TemplateError,
     preset_operation,
     validate_org,
 )
+from gateway.connections.api_org_rules import (
+    MAX_SOURCE_URL,
+    ORG_TEMPLATE_LIMITS,
+    REGION,
+    plain_https_url,
+    template_id_of,
+    text_ok,
+)
 
 _log = get_logger("gateway.api_org_templates")
-
-#: The call limits of every org template (§2.14). The stored body holds no
-#: limits. With no daily cap, the daily budget is ``call.DEFAULT_DAILY_BUDGET``.
-ORG_TEMPLATE_LIMITS = Limits(per_minute=60, per_day=None)
 
 #: The most org templates of one org. One more is 409 ``too_many_templates``.
 MAX_ORG_TEMPLATES = 25
@@ -97,14 +96,8 @@ MAX_BODY_BYTES = 64 * 1024
 #: of :data:`MAX_ORG_TEMPLATES` counts under it and no two connects race.
 ORG_LOCK_PREFIX = "api.org_templates:"
 
-#: The longest ``source_url``.
-MAX_SOURCE_URL = 500
-
 #: The sources of a draft: an OpenAPI document (T2) or the model (T3).
 SOURCES: tuple[str, ...] = ("openapi", "ai")
-
-#: The one region of an org template. Its origin is ``https://`` plus the host.
-REGION = "main"
 
 #: The keys of a stored body, and no other. Each one is required.
 BODY_KEYS: frozenset[str] = frozenset({"label", "summary", "sign_in", "operations"})
@@ -127,16 +120,8 @@ _CONNECT_REQUIRED: frozenset[str] = CONNECT_KEYS - {"key"}
 #: The rules of ``validate`` and ``validate_org`` that a host breaks.
 _HOST_RULES: frozenset[str] = frozenset({"http_host", "private_host", "foreign_host"})
 
-#: The control characters of the text rule: Cc, the line and paragraph
-#: separators, and a lone surrogate.
-_CONTROL: frozenset[str] = frozenset({"Cc", "Zl", "Zp", "Cs"})
 
 _ID = re.compile(TEMPLATE_ID_PATTERN)
-_NOT_ID = re.compile(r"[^a-z0-9_]")
-#: The host part of a document address: ASCII letters, digits, dots and
-#: hyphens, with no user name and no port.
-_NETLOC = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})")
-
 _READ_SQL = (
     "SELECT template_id, version, body, ops_hash, body_hash, host "
     "FROM api_org_templates "
@@ -231,13 +216,6 @@ class Plan:
 
 
 # ── The text rule and the hashes ────────────────────────────────────────────
-
-
-def text_ok(value: object, most: int = MAX_TEXT) -> bool:
-    """True for a text of at most *most* characters that equals
-    ``strip_hidden(value)`` and holds no control character (§2.14)."""
-    return (isinstance(value, str) and len(value) <= most and strip_hidden(value) == value
-            and not any(unicodedata.category(ch) in _CONTROL for ch in value))
 
 
 def _check_texts(node: object) -> None:
@@ -442,43 +420,6 @@ async def delete(db: Any, org: str, template_id: str) -> None:
 
 
 # ── The connect plan (pure) ─────────────────────────────────────────────────
-
-
-def template_id_of(service_id: object) -> str | None:
-    """The template id of a ``service_id`` (§2.14): lower case, each
-    character outside ``[a-z0-9_]`` changed to ``_``, cut to 32 characters.
-    ``None`` when the result does not start with a letter."""
-    if not isinstance(service_id, str) or not text_ok(service_id):
-        return None
-    candidate = _NOT_ID.sub("_", service_id.lower())[:32]
-    return candidate if _ID.fullmatch(candidate) else None
-
-
-def plain_https_url(value: object, most: int = MAX_SOURCE_URL) -> bool:
-    """True for the address of a document: the ONE rule of ``source_url``
-    and of the ``document_url`` of the draft route (§2.14, S3c and S4a).
-
-    It starts with exactly ``https://`` (the CHECK of the column is a LIKE
-    that sees case). It holds no space, no control character, no backslash,
-    no user name, no port, no query and no fragment, and it is at most
-    *most* characters. The host is ASCII letters, digits, dots and hyphens
-    only, so an ``@`` in the authority (a user name) is refused. An ``@`` in
-    the path, such as ``/npm/x@1.2/openapi.yaml``, is allowed. ``urlsplit``
-    alone lower-cases the scheme and strips a leading space, so it is only
-    the last check. A key in an address hides in a user name, a query or a
-    fragment, so the rule refuses all three.
-    """
-    if (not isinstance(value, str) or not text_ok(value, most)
-            or not value.startswith("https://") or not value.isprintable()
-            or any(ch.isspace() for ch in value)
-            or any(ch in value for ch in "\\?#")):
-        return False
-    try:
-        parts = urlsplit(value)
-    except ValueError:
-        return False
-    return (parts.scheme == "https" and bool(parts.hostname) and not parts.query
-            and not parts.fragment and _NETLOC.fullmatch(parts.netloc) is not None)
 
 
 def _source_url(value: object) -> str | None:

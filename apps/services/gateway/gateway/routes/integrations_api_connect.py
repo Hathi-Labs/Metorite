@@ -98,8 +98,8 @@ drops the sealed key, in one transaction under the same lock. Fences:
 ``{document_url}`` and needs the same two flags and the same permission. It
 checks the address with no lookup, spends one call of the limiter and one of
 the daily cap (``api-discover``, 30 for each org), then
-``connections/api_discovery.py`` fetches the document ONCE, parses it safely
-in a worker thread and converts it. It writes no row and calls no model.
+``connections/api_discovery.py`` fetches the document ONCE, and a child
+process with hard limits parses it and converts it. It writes no row and calls no model.
 Fences: ``tests/unit/test_api_discovery_draft.py``,
 ``tests/unit/test_api_discovery_r8.py`` (R8).
 """
@@ -1135,7 +1135,7 @@ async def draft_org_template(
 
     The order: the body and the address (400 ``bad_document_url``, no
     lookup), the two limits, the ONE fetch, the parse and the converter in a
-    worker thread, then ``replaces_existing`` in the tenant session. The
+    child process with hard limits (``api_discovery.draft_in_child``), then ``replaces_existing`` in the tenant session. The
     route writes no row and calls no model. No answer and no log line holds
     the path or the query of the address, a text of the document or the
     body. The answer is the contract of S5 (``api_discovery.Draft.answer``).
@@ -1149,7 +1149,7 @@ async def draft_org_template(
     await _discover_spend(org, member)
     try:
         body = await api_discovery.fetch_document(url)
-        draft = await asyncio.to_thread(api_discovery.build_draft, body, url)
+        draft = await api_discovery.draft_in_child(body, url)
     except api_discovery.Refused as exc:
         _log.warning("api.discover_refused", mode="document", code=exc.code)
         raise _discover_http(exc) from None
