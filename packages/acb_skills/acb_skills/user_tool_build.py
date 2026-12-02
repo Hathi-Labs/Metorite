@@ -225,6 +225,22 @@ ROUNDS_EXHAUSTED = "build_rounds_exhausted"
 
 #: The budget of the first run, counted from its start (decision 2).
 RUN_BUDGET_S = 900
+
+#: Extra seconds on top of the step budgets before the beat of a long call
+#: stops (SBX-20a). The persist step and the engine cleanup have no deadline
+#: of their own, so the beat must not outlive the budgets for ever.
+BEAT_MARGIN_S = 120.0
+
+
+def _beat_ceiling(*, build: bool) -> float:
+    """The most seconds a ``build_tool`` or ``run_tool`` call sends beats."""
+    from acb_skills import sandbox_held
+
+    ceiling = RUN_BUDGET_S + BEAT_MARGIN_S
+    if build:
+        step = float(getattr(get_settings(), "user_tool_step_seconds_build", 600))
+        ceiling += step + sandbox_held.RESULTS_GRACE_S + RUN_BUDGET_S
+    return ceiling
 #: The life of the run capability (decision 2, ``MAX_TTL_S``).
 RUN_TTL_S = 900
 #: The one run command. ``broker.exec`` clamps it to the shared clamp of 300
@@ -1474,7 +1490,9 @@ def _risk() -> dict[str, bool]:
 
 def build_tool_open(org: str | None) -> bool:
     """The four switches of decision 12 for *org*. The org is the bound
-    tenant, never input. A fault reads as off. The injection reads the same
+    tenant, never input. A fault reads as off. The scope switch is the one
+    gate ``sandbox_broker.tools_enabled``, which also refuses an org in
+    ``user_tool_disabled_orgs`` (SBX-6a). The injection reads the same
     four through their own owners (``_tool_injection._build_tool_withheld``)."""
     try:
         from acb_auth.sandbox_capabilities import door_orgs
@@ -1485,7 +1503,7 @@ def build_tool_open(org: str | None) -> bool:
         if not who or not bool(getattr(settings, "user_tool_find_enabled", False)):
             return False
         doors = door_orgs()
-        return (sb.maf_coding_scope_allows(sb.TOOLS_TARGET, who)
+        return (sb.tools_enabled(who)
                 and (who in doors or "*" in doors) and sb.egress_enabled(settings))
     except Exception:
         return False
@@ -1762,7 +1780,7 @@ async def build_tool(gap_id: str, read_scopes: list[str], brief: str,
 
     from orchestrator import sandbox_broker as sb
 
-    from acb_skills import egress
+    from acb_skills import egress, progress_notice
     from acb_skills.ask_tools import last_card_outcome, request_confirmation
 
     started = time.monotonic()
@@ -1825,42 +1843,46 @@ async def build_tool(gap_id: str, read_scopes: list[str], brief: str,
         if why is not None or row is None:
             _log_build(org, run, gap, f"refused_{why}", int((time.monotonic() - started) * 1000), 0)
             return REFUSED_GAP.format(gap=gap, why=why)
-        # Only the entry of the engine can refuse with "not started". A fault
-        # after the entry ends as build_failed, because the engine wrote its
-        # build row (fix round P3-1).
-        stack = contextlib.AsyncExitStack()
-        try:
-            build = await stack.enter_async_context(start_build(scopes, gap_id=gap))
-        except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
-            await stack.aclose()
-            # The build did not start, so no build row holds the gap.
-            _log_build(org, run, gap, "not_started", int((time.monotonic() - started) * 1000), 0)
-            return NOT_STARTED.format(gap=gap, why=type(exc).__name__)
-        except BuildStartFault:
-            # A fault after acquire_tool: the build row exists, so the gap
-            # must leave no_match or has_build_row refuses every later call.
-            await stack.aclose()
-            await asyncio.shield(_set_outcome(org, gap, "build_failed"))
-            wall_ms = int((time.monotonic() - started) * 1000)
-            _log_build(org, run, gap, "build_failed", wall_ms, 0)
-            return FAILED.format(gap=gap, rounds=0, why=SANDBOX_FAILED)
-        ran_ok, error_class = await _build_and_run(
-            stack, build, org=org, gap=gap, need=row.need, brief=brief, scopes=scopes,
-            inputs=inputs)
-        rounds = build.rounds
-        if ran_ok:
-            version, error_class = await _persist_or_close(
-                build, org=org, member=member, gap=gap, need=row.need, brief=brief)
-            if version is not None and build.run_result is not None:
+        # SBX-20a: the build, the smoke test and the first run can run quiet
+        # for many minutes. One beat each minute keeps the idle watchdog of
+        # the native run open. The block stops it on each exit path.
+        async with progress_notice.hold_alive(_beat_ceiling(build=True)):
+            # Only the entry of the engine can refuse with "not started". A fault
+            # after the entry ends as build_failed, because the engine wrote its
+            # build row (fix round P3-1).
+            stack = contextlib.AsyncExitStack()
+            try:
+                build = await stack.enter_async_context(start_build(scopes, gap_id=gap))
+            except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
+                await stack.aclose()
+                # The build did not start, so no build row holds the gap.
+                _log_build(org, run, gap, "not_started", int((time.monotonic() - started) * 1000), 0)
+                return NOT_STARTED.format(gap=gap, why=type(exc).__name__)
+            except BuildStartFault:
+                # A fault after acquire_tool: the build row exists, so the gap
+                # must leave no_match or has_build_row refuses every later call.
+                await stack.aclose()
+                await asyncio.shield(_set_outcome(org, gap, "build_failed"))
                 wall_ms = int((time.monotonic() - started) * 1000)
-                _log_build(org, run, gap, "persisted", wall_ms, rounds)
-                return SAVED.format(gap=gap, rounds=rounds, version=version.version,
-                                    package=version.package_id,
-                                    result=_result_text(build.run_result.value))
-        wall_ms = int((time.monotonic() - started) * 1000)
-        await _set_outcome(org, gap, "build_failed")
-        _log_build(org, run, gap, "build_failed", wall_ms, rounds)
-        return FAILED.format(gap=gap, rounds=rounds, why=error_class or NO_PASS)
+                _log_build(org, run, gap, "build_failed", wall_ms, 0)
+                return FAILED.format(gap=gap, rounds=0, why=SANDBOX_FAILED)
+            ran_ok, error_class = await _build_and_run(
+                stack, build, org=org, gap=gap, need=row.need, brief=brief, scopes=scopes,
+                inputs=inputs)
+            rounds = build.rounds
+            if ran_ok:
+                version, error_class = await _persist_or_close(
+                    build, org=org, member=member, gap=gap, need=row.need, brief=brief)
+                if version is not None and build.run_result is not None:
+                    wall_ms = int((time.monotonic() - started) * 1000)
+                    _log_build(org, run, gap, "persisted", wall_ms, rounds)
+                    return SAVED.format(gap=gap, rounds=rounds, version=version.version,
+                                        package=version.package_id,
+                                        result=_result_text(build.run_result.value))
+            wall_ms = int((time.monotonic() - started) * 1000)
+            await _set_outcome(org, gap, "build_failed")
+            _log_build(org, run, gap, "build_failed", wall_ms, rounds)
+            return FAILED.format(gap=gap, rounds=rounds, why=error_class or NO_PASS)
     finally:
         _OPEN_GAPS.discard(key)
 
@@ -2013,6 +2035,8 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
     """
     from orchestrator import sandbox_broker as sb
 
+    from acb_skills import progress_notice
+
     started = time.monotonic()
     turn = _chat_turn()
     if turn is None or not build_tool_open(turn[0]):
@@ -2043,7 +2067,10 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
     backend: str | None = None
     report: Any = None
     try:
-        async with start_run(app_id=pid, version=int(version or 0)) as tool_run:
+        # SBX-20a: a run step can run quiet for 900 s. One beat each minute
+        # keeps the idle watchdog of the native run open, until the block ends.
+        async with (progress_notice.hold_alive(_beat_ceiling(build=False)),
+                    start_run(app_id=pid, version=int(version or 0)) as tool_run):
             backend = tool_run.backend
             result = await tool_run.stored_run(copy, text)
             report = tool_run.watch_report

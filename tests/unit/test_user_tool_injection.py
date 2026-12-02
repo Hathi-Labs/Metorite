@@ -284,7 +284,7 @@ def _build_on(monkeypatch, **off: Any) -> None:
     values: dict[str, Any] = {
         "user_tool_find_enabled": True, "tool_search_orgs": PACK_ORG,
         "maf_coding_scope": f"tools:{PACK_ORG}", "sandbox_door_orgs": PACK_ORG,
-        "sandbox_egress_enabled": True}
+        "sandbox_egress_enabled": True, "user_tool_disabled_orgs": ""}
     values.update(off)
     for key, value in values.items():
         monkeypatch.setattr(s, key, value, raising=False)
@@ -314,6 +314,8 @@ GATE_CASES: list[Any] = [
     {"maf_coding_scope": f"code_task:{PACK_ORG}"}, {"sandbox_door_orgs": ""},
     {"sandbox_door_orgs": OTHER_ORG}, {"user_tool_find_enabled": False},
     {"sandbox_egress_enabled": False}, {"tool_search_orgs": ""},
+    # SBX-6a (§12.7 done-when 4): the deny list of the one gate tools_enabled.
+    {"user_tool_disabled_orgs": PACK_ORG.upper()}, {"user_tool_disabled_orgs": "*"},
     "delegated", "whatsapp", "no_pack", "no_chat", "no_egress",
 ]
 
@@ -364,8 +366,12 @@ async def test_build_tool_reaches_only_the_gated_run(
     turn with no pack, a run with no chat and a ``no_egress`` run do not get
     it. Non-vacuity: the open case holds it.
 
-    Mutations: drop one switch from ``_build_gate_open``, or add the tool
-    in a read-only (WhatsApp) turn -> red."""
+    SBX-6a (§12.7 done-when 4): an org in ``user_tool_disabled_orgs``, or a
+    ``*`` there, does not get it either.
+
+    Mutations: drop one switch from ``_build_gate_open``, ask the scope in
+    place of ``tools_enabled``, or add the tool in a read-only (WhatsApp)
+    turn -> red."""
     names = await _offered(monkeypatch, orchestrator, off)
     assert ("build_tool" in names) is (off == {}), (off, sorted(names)[:5])
     if off == {}:

@@ -23,6 +23,13 @@ runs no row rule. The route runs the door order first, and calls
 ``file`` field of the record in ONE SAVEPOINT, so a refused write leaves no
 file row.
 
+**The sweep of a render (D13c-3).** :func:`drop_replaced` has one caller, the
+same ``_render_store``. In the same SAVEPOINT, after the write of the field,
+it deletes each other row of the same record and field. So a field of a
+render holds one file row, and a refused render keeps the old row. A row of
+another field of the record stays. The record delete still removes each row
+by cascade.
+
 **The check of a write (D13b-2).** :func:`held_files` is the one read that
 ``objects_store._apply_write`` runs for the ``file`` values that an update
 sets. A value must name a row of this table for the same org, package,
@@ -41,8 +48,8 @@ from typing import Any
 
 from sqlalchemy import text
 
-__all__ = ["ALLOWED_MIMES", "MAX_FILE_BYTES", "FileStoreError", "RecordFile", "held_files",
-           "put_file", "read_file"]
+__all__ = ["ALLOWED_MIMES", "MAX_FILE_BYTES", "FileStoreError", "RecordFile", "drop_replaced",
+           "held_files", "put_file", "read_file"]
 
 #: The most bytes of one file. The CHECK ``studio_record_files_size`` holds the
 #: same number, and it is ``pdf_render.MAX_DOCUMENT_PDF_BYTES``.
@@ -82,6 +89,16 @@ _INSERT_SQL = (
     "VALUES (CAST(:pid AS uuid), CAST(:oid AS uuid), CAST(:rid AS uuid), :key, :name, "
     ":mime, :size, :content, :me) "
     "RETURNING id::text"
+)
+
+#: D13c-3. Each row of one record and one field but the row *keep*, in ONE
+#: statement. The bound org, the package, the object, the record and the
+#: field key all bind, so no row of another field, record or org goes.
+_DROP_SQL = (
+    "DELETE FROM studio_record_files "
+    f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
+    "AND object_id = CAST(:oid AS uuid) AND record_id = CAST(:rid AS uuid) "
+    "AND field_key = :key AND id <> CAST(:keep AS uuid)"
 )
 
 
@@ -173,3 +190,19 @@ async def put_file(db: Any, member: str, *, package_id: str, object_id: str,
         "rid": _id(record_id, "record_id"), "key": _key(field_key), "name": name,
         "mime": mime, "size": len(data), "content": data, "me": who})).first()
     return str(row[0])
+
+
+async def drop_replaced(db: Any, *, package_id: str, object_id: str, record_id: str,
+                        field_key: str, keep_id: str) -> int:
+    """D13c-3. Delete each file of the field *field_key* of the record
+    *record_id* but the file *keep_id*, and answer the count.
+
+    The caller holds the record lock and runs this in the SAVEPOINT of the
+    write that set the field to *keep_id*. A file of another field, record,
+    object, package or org stays. A bad id raises :class:`FileStoreError`
+    before a statement runs."""
+    res = await db.execute(text(_DROP_SQL), {
+        "pid": _id(package_id, "package_id"), "oid": _id(object_id, "object_id"),
+        "rid": _id(record_id, "record_id"), "key": _key(field_key),
+        "keep": _id(keep_id, "file_id")})
+    return int(res.rowcount or 0)

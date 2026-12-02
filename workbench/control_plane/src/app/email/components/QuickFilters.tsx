@@ -232,7 +232,7 @@ function Chip({
       )}
       {label}
       {n > 0 && (
-        <span className={active ? "opacity-70" : "text-muted-foreground/70"}>
+        <span className={active ? undefined : "text-muted-foreground/70"}>
           {n}
         </span>
       )}
