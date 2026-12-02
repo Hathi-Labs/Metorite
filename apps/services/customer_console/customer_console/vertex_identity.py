@@ -47,6 +47,9 @@ The rules of the rebuilt request:
   (:data:`_LOCAL_REF`). Any other ``$ref`` is refused, because no test shows
   what Vertex does with it.
 * ``response_format`` keeps the keys litellm reads for Vertex, and no more.
+* No schema budget here. ``main.chat_completions`` counts each schema once,
+  on a worker thread, before any provider work (task 4367). This function
+  runs on the event loop for a stream, so it must not count.
 * ``stop`` is text or a list of text. ``tool_choice`` is a mode word or one
   named function, built again (AROH-4b, task 4376).
 

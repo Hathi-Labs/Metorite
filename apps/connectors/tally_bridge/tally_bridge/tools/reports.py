@@ -9,8 +9,8 @@ reserved word in Python. A filter (party, item, voucher type) runs inside the
 bridge, so the text of the member never reaches Tally.
 
 **Not proven yet.** The shapes of the answers are SYNTHETIC until the README's
-recordings land. ``ledger_statement`` answers ``opening`` and ``closing`` as
-null until recording R06 shows where Tally puts them.
+recordings land. ``ledger_statement`` reads the closing balance of the ledger
+on the to-date, and the opening of the range is the closing less the movement.
 """
 
 from __future__ import annotations
@@ -161,32 +161,64 @@ def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
             short(ledger)
             first, last = day_range(from_date, to_date, settings.max_range_days)
             name = pick_company(settings, company)
-            root = await reader.post(
-                envelope.report(
-                    "Ledger Vouchers", company=name, from_date=first, to_date=last, ledger=ledger
-                )
+            # R06, the Ledger Vouchers report, answered <ENVELOPE></ENVELOPE>
+            # (2026-12-02). That answer is the same for an empty month and
+            # for a ledger name that Tally did not match, so the report
+            # cannot tell them apart. Two collections replace it (TLR-5):
+            # the ledger itself, with its balance on the to-date, and the
+            # vouchers of the range that touch it.
+            found = records.ledgers(
+                await reader.post(envelope.one_ledger(ledger, first, last, company=name))
             )
-            rows, cut = _rows(records.ledger_statement(root), cap)
+            match = [x for x in found if x.name.casefold() == ledger.casefold()]
+            if not match:
+                raise Refusal(f"The company '{name}' has no ledger named '{ledger}'.")
+            led = match[0]
+            vouchers = [
+                v
+                for v in records.vouchers(
+                    await reader.post(envelope.ledger_vouchers(led.name, first, last, company=name))
+                )
+                if v.on is not None and first <= v.on <= last
+            ]
+            vouchers.sort(key=lambda v: (v.on, v.number))
+            lines = []
+            moved = Decimal(0)
+            for v in vouchers:
+                own = [e for e in v.entries if e.ledger.casefold() == led.name.casefold()]
+                if not own:
+                    continue
+                net = sum((_signed(e.amount) for e in own), Decimal(0))
+                moved += net
+                other = [e.ledger for e in v.entries if e.ledger.casefold() != led.name.casefold()]
+                lines.append(
+                    {
+                        "date": iso(v.on),
+                        "voucher_type": v.voucher_type,
+                        "number": v.number,
+                        "ledger": other[0] if other else "",
+                        "narration": v.narration,
+                        **amount(_from_signed(net)),
+                    }
+                )
+            rows, cut = _rows(lines, cap)
+            if led.closing_given:
+                closing = _from_signed(_signed(led.closing))
+                opening: Any = amount(_from_signed(_signed(closing) - moved))
+                closing_out: Any = amount(closing)
+            else:
+                opening = closing_out = None
             return {
                 "company": name,
-                "ledger": ledger,
+                "ledger": led.name,
                 "from": first.isoformat(),
                 "to": last.isoformat(),
-                "opening": None,
-                "closing": None,
+                "opening": opening,
+                "closing": closing_out,
                 "row_count": len(rows),
                 "truncated": cut,
-                "rows": [
-                    {
-                        "date": iso(r.on),
-                        "voucher_type": r.voucher_type,
-                        "number": r.number,
-                        "ledger": r.ledger,
-                        "narration": r.narration,
-                        **amount(r.debit if r.debit.side else r.credit),
-                    }
-                    for r in rows
-                ],
+                "rows": rows,
+                **({"note": "No entries in this range."} if not lines else {}),
             }
 
         return await guarded(settings, "ledger_statement", work, company=company)
@@ -263,9 +295,7 @@ def _vouchers(
             first, last = day_range(from_date, to_date, VOUCHER_DAYS)
             name = pick_company(settings, company)
             root, snap = await tally_or_copy(
-                lambda: reader.post(
-                    envelope.report("Day Book", company=name, from_date=first, to_date=last)
-                ),
+                lambda: reader.post(envelope.vouchers_in_range(first, last, company=name)),
                 copy,
                 name,
                 settings.copy_max_age_days,
@@ -415,7 +445,12 @@ def _stock(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
 def _listed(root: Any, snap: Any, first: date, last: date) -> list[Any]:
     """The vouchers of [first, last], from TallyPrime or from the local copy."""
     if root is not None:
-        return records.vouchers(root)
+        # The period of the request bounds the answer. A voucher outside it
+        # never reaches the member, whatever a Tally sends.
+        return sorted(
+            (v for v in records.vouchers(root) if v.on is None or first <= v.on <= last),
+            key=lambda v: (v.on or first, v.number),
+        )
     return sorted(
         (v for v in snap.vouchers.values() if v.on and first <= v.on <= last),
         key=lambda v: (v.on, v.number),

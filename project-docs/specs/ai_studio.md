@@ -1378,6 +1378,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **G15** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G15.md) |
 | **G16** | 🔨 G16a BUILT, dark (2026-12-02, task 4787). The rest is open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G16.md) |
 | **G17** | 🔨 BUILT, dark (2026-12-02, task 2390) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17.md) |
+| **G17b** | 🔨 BUILT, dark (2026-12-02, task 4866) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17b.md) |
 | **G18** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G18.md) |
 | **G19** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G19.md) |
 | **G20** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G20.md) |
@@ -1419,7 +1420,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I8b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I8b.md) |
 | **I8b-1a** | 🔨 BUILT, dark (2026-11-14), task 3215 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I8b-1a.md) |
 | **I8b-1b** | 🔨 BUILT, dark (2026-12-01), task 3276 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I8b-1b.md) |
-| **I8b-2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I8b-2.md) |
+| **I8b-2** | 🔨 BUILT (2026-12-02), task 3298 | STD | AGENT-SAFE | [row](ai_studio_rows/I8b-2.md) |
 | **I8c** | ✅ MERGED, dark (2026-11-14), PR 2313, task 3216 | STD | AGENT-SAFE | [row](ai_studio_rows/I8c.md) |
 | **I8d** | 🔨 BUILT, dark (2026-11-14), task 3217 | STD | AGENT-SAFE | [row](ai_studio_rows/I8d.md) |
 | **I8e** | open | HIGH | see row | [row](ai_studio_rows/I8e.md) |
@@ -1447,6 +1448,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J2b-1** | 🔨 BUILT, dark (2026-11-13, task 3088) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-1.md) |
 | **J2b-2** | 🔨 BUILT, dark (2026-11-13, task 3089) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-2.md) |
 | **J2b-3a** | 🔨 BUILT, dark (2026-11-13, task 3090) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3a.md) |
+| **J2b-3c** | 🔨 BUILT, dark (2026-12-02, task 4290, slice A) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3c.md) |
 | **J2b-3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3b.md) |
 | **J2b-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3.md) |
 | **J2b-4a** | 🔨 BUILT, dark (2026-11-13, task 3091) | STD | AGENT-SAFE | [row](ai_studio_rows/J2b-4a.md) |

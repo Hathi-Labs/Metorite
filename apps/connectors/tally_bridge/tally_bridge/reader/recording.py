@@ -28,8 +28,10 @@ class Recording:
     build: Callable[[str, str], bytes]  # (company, ledger) -> request
 
 
-_FY_FROM, _FY_TO = date(2025, 4, 1), date(2026, 3, 31)
-_MONTH_FROM, _MONTH_TO = date(2026, 1, 1), date(2026, 1, 31)
+# The dates of the recording of 2026-12-02: the books start 2026-04-01, and
+# November 2026 holds vouchers. TLR-9 makes them inputs.
+_FY_FROM, _FY_TO = date(2026, 4, 1), date(2026, 11, 30)
+_MONTH_FROM, _MONTH_TO = date(2026, 11, 1), date(2026, 11, 30)
 _SAMPLE_GUID = "00000000-0000-0000-0000-000000000000-00000000"
 
 RECORDINGS: tuple[Recording, ...] = (
@@ -39,9 +41,10 @@ RECORDINGS: tuple[Recording, ...] = (
         lambda c, led: envelope.collection("BridgeCompanies", company=None),
     ),
     Recording(
-        "R03_ledgers.xml",
-        "All ledgers with group and balances, for find_ledgers",
-        lambda c, led: envelope.collection("BridgeLedgers", company=c),
+        "R03b_ledgers_to_date.xml",
+        "find_ledgers: every ledger with its balance on the as-of date. R03 sent no "
+        "period, and 3,390 of 4,012 closing balances came back empty",
+        lambda c, led: envelope.ledgers_to_date(_FY_FROM, _FY_TO, company=c),
     ),
     Recording(
         "R04_trial_balance.xml",
@@ -65,6 +68,18 @@ RECORDINGS: tuple[Recording, ...] = (
         ),
     ),
     Recording(
+        "R06c_ledger_vouchers_collection.xml",
+        "ledger_statement rows: the vouchers of the month that touch LEDGER NAME, "
+        "a Vouchers : Ledger collection (R06, the report, answered an empty ENVELOPE)",
+        lambda c, led: envelope.ledger_vouchers(led, _MONTH_FROM, _MONTH_TO, company=c),
+    ),
+    Recording(
+        "R06d_one_ledger.xml",
+        "ledger_statement balances: LEDGER NAME alone, with its closing balance on "
+        "the last day of the month",
+        lambda c, led: envelope.one_ledger(led, _MONTH_FROM, _MONTH_TO, company=c),
+    ),
+    Recording(
         "R07_bills_receivable.xml",
         "Brief test 8: the total against the Bills Receivable screen",
         lambda c, led: envelope.report("Bills Receivable", company=c, to_date=_FY_TO),
@@ -75,11 +90,10 @@ RECORDINGS: tuple[Recording, ...] = (
         lambda c, led: envelope.report("Bills Payable", company=c, to_date=_FY_TO),
     ),
     Recording(
-        "R09_day_book.xml",
-        "list_vouchers over one month",
-        lambda c, led: envelope.report(
-            "Day Book", company=c, from_date=_MONTH_FROM, to_date=_MONTH_TO
-        ),
+        "R09b_vouchers_in_range.xml",
+        "list_vouchers over one month: a voucher collection with the period and "
+        "named fields (R09, the Day Book report, ignored the range)",
+        lambda c, led: envelope.vouchers_in_range(_MONTH_FROM, _MONTH_TO, company=c),
     ),
     Recording(
         "R10_stock_summary.xml",
@@ -98,8 +112,9 @@ RECORDINGS: tuple[Recording, ...] = (
         lambda c, led: envelope.voucher_by_number("VOUCHER TYPE", "NUMBER", company=c),
     ),
     Recording(
-        "R13_vouchers_since.xml",
-        "TLY-4 local copy: the vouchers of January 2026 changed after AlterID 0",
+        "R13b_vouchers_since.xml",
+        "TLY-4 local copy: the vouchers of the month changed after AlterID 0, with "
+        "the period in SVFROMDATE and SVTODATE (R13, with date variables, came back empty)",
         lambda c, led: envelope.vouchers_since(0, _MONTH_FROM, _MONTH_TO, company=c),
     ),
 )
