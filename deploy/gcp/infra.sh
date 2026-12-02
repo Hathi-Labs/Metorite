@@ -52,6 +52,10 @@ fail() { printf '\n!! %s\n' "$*" >&2; exit 1; }
 # No other file name: the settings come from the repo, never from a path.
 conf="${AROH_CONF:-gcp.conf}"
 case "$conf" in gcp.conf|gcp.prod.conf) ;; *) fail "AROH_CONF must be gcp.conf or gcp.prod.conf" ;; esac
+# Every setting comes from the file, never from the operator's shell: an
+# exported AROH_DEMO_EMAIL, for one, must not reach production's metadata
+# and then EXECUTIVE_EMAILS. So each inherited AROH_* name goes, except AROH_CONF.
+for v in $(compgen -v AROH_); do [ "$v" = AROH_CONF ] || unset "$v"; done
 # shellcheck source=deploy/gcp/gcp.conf
 . "$here/$conf"
 # Optional settings. gcp.prod.conf sets them, and gcp.conf leaves them out.
@@ -195,7 +199,7 @@ infra() {
     run gcloud compute firewall-rules create "$AROH_FW_WEB" "${P[@]}" \
       --network="$AROH_NETWORK" --direction=INGRESS --action=ALLOW \
       --rules=tcp:80,tcp:443 --source-ranges=0.0.0.0/0 --target-tags="$AROH_TAG" \
-      --description="Aroh test stack: Caddy on 80 and 443 only (AROH-2, task 4239)"
+      --description="Aroh $AROH_VM: Caddy on 80 and 443 only (AROH-2 task 4239, AROH-7 task 4257)"
   fi
   say "2a. The firewall rule $AROH_FW_DENY_INTERNAL: the other aroh ranges may not reach the tag $AROH_TAG"
   if [ "$mode" = apply ] && exists gcloud compute firewall-rules describe "$AROH_FW_DENY_INTERNAL" "${P[@]}"; then
@@ -223,7 +227,7 @@ infra() {
     note "exists, kept"
   else
     run gcloud iam service-accounts create "$AROH_VM_SA_NAME" "${P[@]}" \
-      --display-name="aroh-app-test VM (reads aroh-test-* secrets only)"
+      --display-name="$AROH_VM VM (reads $AROH_SECRET_PREFIX-* secrets only)"
   fi
 
 }

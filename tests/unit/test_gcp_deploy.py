@@ -896,3 +896,21 @@ def test_production_refuses_a_branch_that_does_not_exist(tmp_path: Path):
                        text=True, encoding="utf-8", env=env, timeout=60)
     assert r.returncode != 0 and "is not in" in r.stderr
     assert not (bin_dir / "gcloud.log").exists() or "add-metadata" not in (bin_dir / "gcloud.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("conf", ["gcp.prod.conf", "gcp.conf"])
+def test_a_setting_in_the_shell_never_reaches_the_metadata(tmp_path: Path, conf: str):
+    """Every setting comes from the conf file. An exported AROH_DEMO_EMAIL must
+    not become production's EXECUTIVE_EMAILS (verifier finding F1, task 4257)."""
+    bin_dir = _fake_gcloud(tmp_path)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
+           "AROH_DEMO_EMAIL": "someone@example.com", "AROH_SEED": "none", "AROH_SQL_ADDRESS_PREFIX": "10.99.",
+           "AROH_BASE_HOST": "evil.example", "AROH_PROJECT": "other-project"}
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert "someone@example.com" not in r.stdout and "evil.example" not in r.stdout
+    assert "other-project" not in r.stdout
+    if conf == "gcp.conf":
+        assert "aroh-seed" not in r.stdout
