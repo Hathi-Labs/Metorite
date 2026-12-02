@@ -4682,6 +4682,32 @@ def _owner_pack_tools(slug: str, owner: str, source: Any) -> list[Any]:
         return list(entry[2][slug])
 
 
+def measure_pack(slug: str) -> int | None:
+    """The cost of pack *slug* in tokens, measured now (STL-2b, task 4906):
+    the schemas of the tools that its owner builds (:func:`_owner_pack_tools`,
+    priced by ``_maf_mcp.schema_tokens``) plus its rules block. None when *slug*
+    is no family or its owner does not load. ``tool_packs.pack_cost`` calls it
+    once for each pack and keeps the result for the process, so the budget of
+    §11.5.2 never reads a stored table. It prices what the owner builds under
+    the settings of this process, and never changes a setting."""
+    from acb_llm.context import count_message_tokens
+    from acb_skills import tool_packs
+    from acb_skills.skill_families import SKILL_FAMILIES
+
+    from orchestrator._maf_mcp import schema_tokens
+
+    family = SKILL_FAMILIES.get(slug)
+    if not family:
+        return None
+    owner = str(family.get("owner") or "")
+    module = _pack_owner_module(owner) if owner else None
+    if module is None:
+        return None
+    rules = tool_packs.rules_for(slug)
+    rule_tokens = count_message_tokens([{"role": "system", "content": rules}]) if rules else 0
+    return int(schema_tokens(_owner_pack_tools(slug, owner, module))) + int(rule_tokens)
+
+
 def _cached_pack_tools(slug: str, owner: str, source: Any = None) -> list[Any] | None:
     """The tools of pack *slug* already built for *owner*, or None. Never builds
     and never takes the lock. With no *source*, it uses the loaded module of the
