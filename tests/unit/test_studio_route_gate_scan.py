@@ -293,9 +293,26 @@ _FILE_ROUTES = {"get_draft_files": "get_draft_files", "save_draft_files": "save_
                 "_publish_draft": "publish_version"}
 
 
+def _held_names(fn: Any) -> set[str]:
+    """The names to which *fn* assigns the answer of ``_studio_held(...)``,
+    with or without ``await``."""
+    import ast
+
+    names: set[str] = set()
+    for n in ast.walk(fn):
+        if not isinstance(n, ast.Assign):
+            continue
+        value = n.value.value if isinstance(n.value, ast.Await) else n.value
+        if isinstance(value, ast.Call) and getattr(value.func, "id", None) == "_studio_held":
+            names.update(t.id for t in n.targets if isinstance(t, ast.Name))
+    return names
+
+
 def file_route_order_gaps(src: str) -> list[str]:
     """Each file route of *src* that opens its session before it asks the
-    feature, or that does not pass ``studio_held`` to the store."""
+    feature, or that does not pass ``studio_held`` to the store. The value of
+    the keyword must be the name that holds the answer of ``_studio_held``
+    (G8b review, P3), so ``studio_held=True`` is a gap."""
     import ast
 
     tops = {t.name: t for t in ast.parse(src).body
@@ -311,13 +328,16 @@ def file_route_order_gaps(src: str) -> list[str]:
         opened = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.AsyncWith)
                   and any(getattr(i.context_expr.func, "id", None) == "_tenant_session"
                           for i in n.items if isinstance(i.context_expr, ast.Call))]
-        passed = [n for n in ast.walk(fn) if isinstance(n, ast.Call)
-                  and getattr(n.func, "attr", None) == target
-                  and any(k.arg == "studio_held" for k in n.keywords)]
+        stored = [n for n in ast.walk(fn) if isinstance(n, ast.Call)
+                  and getattr(n.func, "attr", None) == target]
+        given = [k.value for n in stored for k in n.keywords if k.arg == "studio_held"]
+        held = _held_names(fn)
         if not asked or not opened or min(asked) >= min(opened):
             gaps.append(f"{name}: the session opens before the feature answer")
-        if not passed:
+        if not given:
             gaps.append(f"{name}: no studio_held to the store")
+        elif not all(isinstance(v, ast.Name) and v.id in held for v in given):
+            gaps.append(f"{name}: studio_held is not the feature answer")
     helper = tops.get("_studio_held")
     calls = {getattr(n.func, "id", None) for n in ast.walk(helper)
              if isinstance(n, ast.Call)} if helper else set()
@@ -346,3 +366,21 @@ def test_a_file_route_that_asks_inside_its_session_fails_the_scan() -> None:
     assert src.count(keyword) == 1
     dropped = src.replace(keyword, "                                                  )", 1)
     assert file_route_order_gaps(dropped) == ["_publish_draft: no studio_held to the store"]
+
+
+def test_a_file_route_that_passes_a_constant_fails_the_scan() -> None:
+    """G8b review, P3. Non-vacuity: ``studio_held=True`` in each of the three
+    routes gives a gap, and so does a name that is not the answer of
+    ``_studio_held``. Each route still asks the feature, so only the value
+    is wrong."""
+    src = _studio_sources()["packages.py"].replace("\r\n", "\n")
+    keyword = "studio_held=held)"
+    assert src.count(keyword) == 3, "the save, the read and the publish"
+    for name in _FILE_ROUTES:
+        fn = src.index(f"def {name}(")
+        at = src.index(keyword, fn)
+        mutated = src[:at] + "studio_held=True)" + src[at + len(keyword):]
+        assert file_route_order_gaps(mutated) == [
+            f"{name}: studio_held is not the feature answer"], name
+    other = src.replace("studio_held=held)", "studio_held=pid)", 1)
+    assert len(file_route_order_gaps(other)) == 1
