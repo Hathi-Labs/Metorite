@@ -28,8 +28,10 @@ Fences (R7):
 * ``notes-jobs-bot-refresh`` (B1-4): ``_refresh_bot(bound=False)`` with a
   provider that answers done inserts the recording and the run in org B.
   RED on main.
-* ``notes-jobs-dispatch-dark`` (B1-5): ``auto_dispatch`` still makes no
-  pm_task, no document and no mailbox call (slice B2 owns it).
+* ``notes-jobs-dispatch-dark`` (B1-5): with ``NOTES_AUTO_DISPATCH_ORGS``
+  off (the default), ``auto_dispatch`` makes no pm_task, no document and no
+  mailbox call. Slice B2 woke it behind that flag
+  (``test_notes_auto_dispatch_flag_r8.py``).
 * ``notes-jobs-failure-bound``: a failed transcription writes the failed
   state in org B. RED on main.
 
@@ -180,8 +182,9 @@ def world(promoted, monkeypatch, tmp_path):  # noqa: F811
                 {"e": email, "o": org})
         b = _seed(c, p.org_b, OWNER_B, tmp_path)
         a = _seed(c, p.org_a, OWNER_A, tmp_path)
-        # Slice B2 is dark: if auto_dispatch woke, each kind would act. The
-        # settings say yes to every kind, and the owner has a mailbox.
+        # Slice B2 is dark behind its flag: if auto_dispatch woke, each kind
+        # would act. The settings say yes to every kind, and the owner has a
+        # mailbox.
         c.execute(text(
             "INSERT INTO copilot_config (organization_id, owner_email, "
             "auto_dispatch_tasks, auto_dispatch_emails, auto_dispatch_docs) "
@@ -529,27 +532,26 @@ async def test_r8_a_bot_refresh_with_no_meeting_or_a_wrong_one_does_nothing(
     assert _state(world, world.a["meeting"]) == before_a
 
 
-# ── B1-5: auto_dispatch stays dark until slice B2 ──────────────────────────
+# ── B1-5: auto_dispatch stays dark while its flag is off ───────────────────
 
 
-async def test_r8_auto_dispatch_still_makes_no_task_document_or_mail(world) -> None:
-    """``generate_notes`` now binds the tenant, and ``auto_dispatch`` runs
-    inside it. Its sessions are still the unbound ``get_db()``, which never
-    reads the ambient binding, so under FORCE RLS it finds no meeting and
-    acts on nothing. Slice B2 owns the wake-up.
+async def test_r8_auto_dispatch_still_makes_no_task_document_or_mail(
+    world, monkeypatch,
+) -> None:
+    """``generate_notes`` binds the tenant, and ``auto_dispatch`` runs inside
+    it. Since slice B2, ``auto_dispatch`` binds the meeting's org too, and
+    ``NOTES_AUTO_DISPATCH_ORGS`` gates it. The flag is off by default, so it
+    returns ``flag: off`` and acts on nothing."""
+    from acb_common import get_settings
 
-    The unbound read ends one of two ways, and both act on nothing. On a
-    fresh connection ``app.tenant_id`` is unset, so it sees no row and
-    returns ``{"dispatched": 0}``. On a pooled connection that a bound
-    session used before, the setting is the empty text, and the cast of the
-    policy raises. ``generate_notes`` logs that and goes on."""
+    monkeypatch.setattr(get_settings(), "notes_auto_dispatch_orgs", "")
     tasks_before = _pm_tasks(world)
     async with _app_role(world):
         await _transcribe(world, world.b)
         await _summarize(world)
     [(how, got)] = world.calls["auto_dispatch"]
-    assert (how, got) in (("returned", {"dispatched": 0}), ("raised", "DBAPIError")), (
-        how, got)
+    assert (how, got) == ("returned", {"dispatched": 0, "failed": 0,
+                                       "skipped": 0, "flag": "off"}), (how, got)
     assert _pm_tasks(world) == tasks_before
     assert world.calls["mailbox"] == []
     assert world.calls["draft_email"] == []

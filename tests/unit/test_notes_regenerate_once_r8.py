@@ -121,10 +121,13 @@ class _Mailbox:
 @pytest.fixture
 def rig(promoted, monkeypatch):  # noqa: F811
     """One meeting in org B with three segments. Fakes: the mailbox, the
-    model, the blob store and the audit sink. ``auto_dispatch`` is dark until
-    slice B2 of task 4778, so the fixture records its call and acts on
-    nothing."""
+    model, the blob store and the audit sink. Inside ``generate_notes`` the
+    fixture records the call of ``auto_dispatch`` and acts on nothing.
+    ``_auto_run`` runs the real one. Slice B2 of task 4778 put it behind
+    ``NOTES_AUTO_DISPATCH_ORGS``, so the fixture turns the flag on for each
+    org: the background run must still act on no held row."""
     import gateway.routes.email.core as email_core
+    from acb_common import get_settings
     from acb_memory import blob_store
 
     p = promoted
@@ -195,6 +198,7 @@ def rig(promoted, monkeypatch):  # noqa: F811
     monkeypatch.setattr(summaries, "_single_pass", _single_pass)
     monkeypatch.setattr(summaries, "_llm_json", _doc_llm)
     monkeypatch.setattr(blob_store, "put_file", _put_file)
+    monkeypatch.setattr(get_settings(), "notes_auto_dispatch_orgs", "*")
 
     yield SimpleNamespace(**state, state=state)
 
@@ -325,11 +329,12 @@ async def _every_path(rig: Any) -> None:
 
 
 async def _auto_run(rig: Any) -> None:
-    """The real ``auto_dispatch``. Its session is unbound until slice B2 of
-    task 4778, so it runs on the owner URL, as in the dispatch-once suite."""
+    """The real ``auto_dispatch``, as ``generate_notes`` runs it: org B
+    bound, the app role, FORCE RLS. Since slice B2 of task 4778 it binds the
+    org of the meeting and opens ``_tenant_session()``."""
     token = bind_tenant(rig.p.org_b)
     try:
-        url = rig.p.admin_engine.url.render_as_string(hide_password=False)
+        url = rig.p.app_url.render_as_string(hide_password=False)
         async with tenant_engine_scope(url):
             await rig.real_auto(rig.meeting, rig.owner)
     finally:

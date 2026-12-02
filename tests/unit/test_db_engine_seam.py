@@ -502,7 +502,12 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
 #: (-1), `live_session` (-1) and `meeting_bot` (-2). `dispatch` and
 #: `settings` keep theirs for slice B2. `test_notes_jobs_bound_r8.py` fences
 #: the jobs under FORCE RLS.
-H2_BASELINE_ELSEWHERE = 33
+#: 33 → 32: task 4778 slice B2 (2026-12-02). `auto_dispatch` binds the tenant
+#: of the meeting and opens `_tenant_session()` (-1). It passes `bound=True`,
+#: so no production caller takes the unbound path of `_dispatch_session`.
+#: `settings.load` keeps its site for `load_for_meeting`. Fence:
+#: `test_notes_auto_dispatch_flag_r8.py`.
+H2_BASELINE_ELSEWHERE = 32
 
 #: routes/apps (H2 slice, 2026-08-10): the sites that STAY on the unbound
 #: seam, as file → exact remaining count. Counts rather than whole files

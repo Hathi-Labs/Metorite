@@ -7,8 +7,8 @@ kind gate that decides which system an item goes to.
 """
 from __future__ import annotations
 
+import pytest
 from gateway.routes.notes import dispatch
-
 
 # ── Recipient resolution: send only when unambiguous ─────────────────────────
 
@@ -216,3 +216,25 @@ def test_the_same_hint_as_an_act_is_held_by_exact_equality_only() -> None:
     assert dispatch.hold_email(" RAHUL ", _ATTENDEES, None, acted)
     # No other compare of text: another hint to a known attendee sends.
     assert not dispatch.hold_email("Rahul Mehta", _ATTENDEES, None, acted)
+
+
+# ── NOTES_AUTO_DISPATCH_ORGS: the one reader (task 4778 slice B2) ────────────
+
+
+@pytest.mark.parametrize(
+    ("raw", "org", "want"),
+    [("", "org-1", False), ("org-1", "org-1", True), ("ORG-2, org-1", "org-1", True),
+     ("org-2", "org-1", False), ("*", "org-1", True), ("*", "", False),
+     ("*", None, False), ("org-1", "ORG-1", True), (" , ", "org-1", False)],
+)
+def test_the_auto_dispatch_flag_reader(monkeypatch, raw, org, want) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "notes_auto_dispatch_orgs", raw)
+    assert dispatch.auto_dispatch_allowed(org) is want
+
+
+def test_the_auto_dispatch_flag_is_empty_by_default() -> None:
+    from acb_common.flag_registry import FlagRegistry
+
+    assert FlagRegistry.model_fields["notes_auto_dispatch_orgs"].default == ""
