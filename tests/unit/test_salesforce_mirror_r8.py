@@ -58,7 +58,7 @@ MIR-2b (the include list, SD1 to SD8) adds:
 | SD4, SD8 | ``test_a_tick_reads_only_the_included_objects_and_keeps_the_others`` |
 | SD5 | ``test_a_tick_reads_only_the_included_objects_and_keeps_the_others``, ``test_an_object_put_back_needs_two_new_walks_before_a_row_goes`` |
 | SD6 | ``test_the_delete_and_the_start_over_remove_the_list_and_a_setup_change_keeps_it`` |
-| SD7 | ``test_org_b_cannot_change_or_see_the_list_of_org_a`` |
+| SD7 | ``test_org_b_cannot_change_or_see_the_list_of_org_a``, ``test_a_spoofed_org_in_the_request_reaches_no_list_of_another_org`` |
 
 Each MIR-2b test names in its docstring the mutation that turns it red.
 
@@ -269,7 +269,8 @@ def _app() -> Any:
     return _APP
 
 
-async def _call(p: Any, user: Any, method: str, path: str, body: Any = None) -> httpx.Response:
+async def _call(p: Any, user: Any, method: str, path: str, body: Any = None,
+                headers: dict[str, str] | None = None) -> httpx.Response:
     """One request through the real routers, as *user*, then each run that it
     started, inside the same engine scope. The tenant comes from the user."""
     from acb_auth import get_current_user
@@ -287,7 +288,7 @@ async def _call(p: Any, user: Any, method: str, path: str, body: Any = None) -> 
         async with tenant_engine_scope(_dsn(p)):
             async with REAL_CLIENT(transport=httpx.ASGITransport(app=app),
                                    base_url="http://gateway.test") as client:
-                res = await client.request(method, path, json=body)
+                res = await client.request(method, path, json=body, headers=headers)
             tasks = [t for t in salesforce_mirror._runs.values() if t is not None]
             if tasks:
                 await asyncio.gather(*tasks)
@@ -2492,3 +2493,42 @@ async def test_org_b_cannot_change_or_see_the_list_of_org_a(sf, app_engine) -> N
             "SELECT cursor_state FROM crm_sync_cursors WHERE module = 'salesforce:include'"
         ))).fetchall()
     assert [r.cursor_state for r in rows] == [{"objects": ["Contact"]}]
+
+
+async def test_a_spoofed_org_in_the_request_reaches_no_list_of_another_org(
+        sf, app_engine) -> None:
+    """SD7 and R5: the include route and the state take the org from the
+    session only. Org B sends the org of org A in the query, in a header and
+    in the body. The list of org A does not change, and org B never sees it.
+
+    Red when the route takes the org from the request, for example
+    ``org = request.query_params.get("org") or _organization(user)``, or
+    from a header, or reads a body key other than ``objects``."""
+    _assert_non_priv(app_engine)
+    for org in (sf.org_a, sf.org_b):
+        await _connect(sf, org)
+        assert await _run(sf, org) == "ok"
+    a, b = _admin(sf.org_a), _admin(sf.org_b)
+    assert (await _call(sf, a, "PUT", INCLUDE, {"objects": ["Account"]})).status_code == 200
+
+    res = await _call(sf, b, "PUT", f"{INCLUDE}?org={sf.org_a}", {"objects": ["Contact"]})
+    assert res.status_code == 200, res.text
+    assert _cursor(sf, sf.org_a, "salesforce:include") == {"objects": ["Account"]}
+    assert _cursor(sf, sf.org_b, "salesforce:include") == {"objects": ["Contact"]}
+
+    res = await _call(sf, b, "PUT", INCLUDE, {"objects": ["User"]},
+                      headers={"X-Organization-Id": sf.org_a})
+    assert res.status_code == 200, res.text
+    assert _cursor(sf, sf.org_a, "salesforce:include") == {"objects": ["Account"]}
+    assert _cursor(sf, sf.org_b, "salesforce:include") == {"objects": ["User"]}
+
+    # The body parser refuses any key but ``objects``.
+    res = await _call(sf, b, "PUT", INCLUDE,
+                      {"objects": ["Contact"], "organization_id": sf.org_a})
+    assert res.status_code == 422 and res.json()["detail"] == "bad_body"
+    assert _cursor(sf, sf.org_a, "salesforce:include") == {"objects": ["Account"]}
+    assert _cursor(sf, sf.org_b, "salesforce:include") == {"objects": ["User"]}
+
+    seen = await _call(sf, b, "GET", f"{STATE}?org={sf.org_a}",
+                       headers={"X-Organization-Id": sf.org_a})
+    assert seen.status_code == 200 and seen.json()["include"] == ["User"]
