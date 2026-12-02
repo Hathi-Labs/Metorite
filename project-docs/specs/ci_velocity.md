@@ -537,13 +537,15 @@ of its pull request is the live test.
 **CIV-4e-5 is BUILT (2026-11-30).** Branch `civ4e5-mt-58d0e879`, task 4501.
 
 **CIV-4e-4 is BUILT (2026-12-02).** Branch `civ4e4-shard-files`, task 4500.
-`ci_unit_guard.py select --group N` cuts the test files of tests/unit into 8
-groups of equal measured time, by whole files. The pick step gives each FULL
-shard its group. The shard collects only those files through
-`pytest_only_selected.py`, and pytest-split stays out. On the box, one group collects
-in 36 s. Before, each shard collected the whole tree in about 3.3 min. With no
-`.test_durations`, or with an empty group, every shard keeps the old split.
-The PC lane passes empty paths, so it keeps the old split too.
+The command `ci_unit_guard.py select --group N` cuts the files of tests/unit
+into 8 groups of equal measured time. The pick step gives each FULL shard its
+group. The shard collects only those files through `pytest_only_selected.py`.
+pytest-split stays out.
+
+On the box, one group collects in 36 s. Before, each shard collected the whole
+tree in about 3.3 min. With no `.test_durations`, or with an empty group, every
+shard keeps the old split. The PC lane passes empty paths, so it keeps the old
+split too.
 Fence: `test_ci_unit_guard.py`.
 
 The other slices are open. HIGH tier, because the slices touch the merge gate.
