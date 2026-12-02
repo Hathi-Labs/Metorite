@@ -2620,8 +2620,8 @@ AGENT_VIEWERS = {
 
 #: What the runs of one agent are (``runs_of`` of the route).
 AGENT_RUNS_OF = {
-    "task": "task runs of an outside agent",
-    "chat": "chat runs",
+    "task": "the task runs of an outside agent",
+    "chat": "the chat runs",
 }
 
 
@@ -2737,8 +2737,9 @@ async def agent_recent_runs(agent_key: str) -> str:
     viewer = str(payload.get("viewer") or "")
     out = [
         legend(),
-        f"Recent runs of {data(payload.get('key') or key)}: {payload.get('count', len(rows))} "
-        f"{AGENT_RUNS_OF.get(runs_of, 'runs')}, newest first.",
+        f"Recent runs of {data(payload.get('key') or key)}, "
+        f"{AGENT_RUNS_OF.get(runs_of, 'the runs')}, newest first. "
+        f"Count: {payload.get('count', len(rows))}.",
         f"  The member reads as {AGENT_VIEWERS.get(viewer, viewer or 'an unknown viewer')}.",
     ]
     for row in rows:

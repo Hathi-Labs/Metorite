@@ -1017,9 +1017,10 @@ _PROJECTS_AUTHORITY_WORDS = (
     "acceptance checks",
     # WS-SF SF-2: is a report a known task (find_similar_tasks).
     "known bug", "known issue", "reported before", "seen this bug",
-    # WS-AGA AGA-11: the agents at work and the recent runs of one agent.
-    "agents at work", "which agents", "my agents", "our agents", "agents doing",
-    "agent's runs", "runs of the agent", "runs of this agent", "recent runs",
+    # WS-AGA AGA-11: the agents at work and the runs of one agent. A bare
+    # "my agents" or "our agents" is out: it moved an assign and an email turn,
+    # and "list my agents" is a phrase of the Agent Registry pack.
+    "agents at work", "agent's runs", "runs of the agent", "runs of this agent",
 )
 
 #: The words of the cycles pack (WS-39 SP-5a). A bare "cycle" is out: a billing

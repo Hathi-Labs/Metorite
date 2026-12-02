@@ -119,7 +119,7 @@ async def test_agent_recent_runs_reads_one_key_and_prints_each_run(monkeypatch) 
     assert (call["method"], call["path"]) == (
         "GET", "/projects/agents/external:mcp:acme:y-agent/runs")
     assert not call.get("params")
-    assert "2 task runs of an outside agent, newest first." in out
+    assert "the task runs of an outside agent, newest first. Count: 2." in out
     assert f"- run {RUN} · failed" in out and "ran 60.0 s" in out
     assert f"task_id: {UUID}" in out
     assert "error" in out and "next step: «Open the task" in out
@@ -273,7 +273,7 @@ class TestTheChatSeesOneOrg:
         assert out == reads.AGENT_RUNS_404
         # VIA_X ran in both orgs: org B reads only its own run.
         out = await _runs_of(w, w.admin_b, f"external:{ov.VIA_X}", monkeypatch)
-        assert "1 task runs of an outside agent" in out
+        assert "the task runs of an outside agent, newest first. Count: 1." in out
         for tid in _task_ids(w, w.p.org_b, ov.VIA_X):
             assert f"task_id: {tid}" in out
         for tid in _task_ids(w, w.p.org_a, ov.VIA_X):
@@ -281,7 +281,7 @@ class TestTheChatSeesOneOrg:
 
     async def test_admin_a_reads_the_failed_run_with_its_next_step(self, w, monkeypatch):  # noqa: F811 — a fixture
         out = await _runs_of(w, w.admin_a, f"external:{ov.VIA_Z}", monkeypatch)
-        assert "1 task runs of an outside agent" in out
+        assert "the task runs of an outside agent, newest first. Count: 1." in out
         assert "- run " in out and " · failed" in out
         assert ov.ERROR_BODY in out and "next step: «Open the task" in out
 

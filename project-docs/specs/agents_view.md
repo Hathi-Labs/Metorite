@@ -1,6 +1,8 @@
 # Agents: the member view in Projects (WS-AGA)
 
-**Status: ACTIVE (AGA-1, 2026-11-11). AGA-6, AGA-7 and AGA-8 are built, dark (2026-11-11). AGA-9 is built, dark: the route and the Recent runs panel. AGA-11 is built, dark (2026-12-02, task 2125): the chat tools `agents_list` and `agent_recent_runs`. The rest is not built.**
+**Status: ACTIVE (AGA-1, 2026-11-11). AGA-6, AGA-7 and AGA-8 are built, dark (2026-11-11). AGA-9 is built, dark: the route and the Recent runs panel.**
+
+**AGA-11 is built (2026-12-02, tasks 3942 and 2125): the chat tools `agents_list` and `agent_recent_runs`. Their routes are dark behind `AGENTS_VIEW_ORGS`. The tools and their words are live wherever the `projects` packs are on. The rest is not built.**
 
 Owner answers to Q1, Q2 and Q3 are open. The text marks each recommended answer "Proposed, owner to confirm". Phase 1 starts after the owner confirms Q1 and Q3.
 
@@ -20,7 +22,9 @@ Owner answers to Q1, Q2 and Q3 are open. The text marks each recommended answer 
 
 D204 point 5 folds the member view into the Fleet panel.
 
-**Gate summary.** Every slice is AGENT-SAFE to build dark. One step is OWNER-GATE: each production flip of `AGENTS_VIEW_ORGS` (needs the dated `enforcement-flip` grant). AGA-11 put its tools in the existing pack `projects-authority`, so it needs no `TOOL_PACKS` line (§6.1). AGA-14 reads credit data and is a money read. It writes no balance (`CLAUDE.md` §3a rule 3).
+**Gate summary.** Every slice is AGENT-SAFE to build dark. Each production flip of `AGENTS_VIEW_ORGS` is OWNER-GATE (needs the dated `enforcement-flip` grant).
+
+A separate pack of the two AGA-11 tools would need the owner's `TOOL_PACKS` line (`work_plan.md` §6 row D4). AGA-11 put the tools in the existing pack `projects-authority`, as SF-2 and SF-5b did, so it needed no line. The review judged the existing pack acceptable, and the owner sees this choice on the task (§6.1). AGA-14 reads credit data and is a money read. It writes no balance (`CLAUDE.md` §3a rule 3).
 
 ---
 
@@ -186,7 +190,7 @@ The epic plan gives no task number for AGA-3 and AGA-4. The owner or the next se
 | AGA-8 | 2111 | The section "Agents at work" in the Agents panel. It extends SW-8 and SW-51 when they land. Before they land, it is a minimal section in the same panel. | 3 | AGA-7, SW-8 | Four captures: light, compact, changed accent, beside the Projects board. It uses `src/lib/statusAccent.ts` and no local palette. The PR has a `Visual review:` line. **Built, dark (2026-11-11), owner preview pending.** §6.1 records the host. | STANDARD | AGENT-SAFE |
 | AGA-9 | 2112 | The drill-down: the last 40 runs from `agent_run`, with outcome and run time. No trace blob. **Built, dark (2026-11-11): the route and the "Recent runs" list in each row of the Agents panel.** §6.1 records the shape. | 3 | AGA-8 | A member sees only runs inside their D12 visibility. The executive-only trace stays gated. | HIGH (tenancy) | AGENT-SAFE |
 | AGA-10 | 2113 | The chip "Waiting on a person" on each agent, linked to `/waiting` | 3 | AGA-8, AP-1b, AP-2c | The chip count equals the Waiting list count for that agent. One test. | STANDARD | AGENT-SAFE |
-| AGA-11 | 2114 | Chat tools `agents_list` and `agent_recent_runs`. Read only. **Built, dark (2026-12-02, task 2125), in the existing pack `projects-authority`.** `agent_status` has no route, so it is not built. §6.1 records the choice. | Later | AGA-7 | The new-chat-tool fence set passes (claim strings, pack summary, pinned tables). Each panel field is reachable from chat. | STANDARD | AGENT-SAFE. No `TOOL_PACKS` line: the pack follows `projects`. |
+| AGA-11 | 2114 (plan), 3942 and 2125 (build) | Chat tools `agents_list` and `agent_recent_runs`. Read only. **Built (2026-12-02), in the existing pack `projects-authority`. The routes are dark. The tools are live wherever the `projects` packs are on.** `agent_status` has no route, so it is not built. §6.1 records the choice. | Later | AGA-7 | The new-chat-tool fence set passes (claim strings, pack summary, pinned tables). Each panel field is reachable from chat. | STANDARD | AGENT-SAFE. A separate pack would need the owner's `TOOL_PACKS` line (§6 D4). The existing pack follows `projects`, so it needs none. The owner sees the choice on the task. |
 | AGA-12 | 2115 | The empty state: "No agent yet" links to Integrations, AI agents, and to the playbook prompt when PB-3 lands | Later | AGA-8 | The copy follows the failure-copy and user-facing-AI-copy rules. It names no internal agent name. | LOW | AGENT-SAFE |
 
 ### Phase 2: cost, honest
@@ -239,9 +243,12 @@ The epic plan gives no task number for AGA-3 and AGA-4. The owner or the next se
   - No run holds the trace, the traceback, the tool list, the model or the stored error text. A failed chat run reads one fixed sentence. The trace stays executive-only at `/debug/runs/{run_id}`.
   - Five cases answer one 404: an unknown key, a key of another organization, a key out of reach, a bad shape and the flag off. Its body names no input.
   - Fence: `tests/unit/test_agent_runs_drilldown_r8.py`. Its table `_sees` holds §4, so a change of Q3 changes one place. AGA-11 built the chat tool `agent_recent_runs`.
-- **AGA-11, the choice (built 2026-12-02, task 2125).** The two tools join the existing pack `projects-authority`, beside `agent_questions`. The reasons and the shape:
-  - A new pack needs a `TOOL_PACKS` line, which is OWNER-GATE. The authority pack follows `projects` (`FOLLOWS`), so it needs no line.
+- **AGA-11, the choice (built 2026-12-02, tasks 3942 and 2125).** The two tools join the existing pack `projects-authority`, beside `agent_questions`, as SF-2 and SF-5b did. The reasons and the shape:
+  - A separate pack of two tools needs the owner's `TOOL_PACKS` line, which is OWNER-GATE (`work_plan.md` §6 row D4). The authority pack follows `projects` (`FOLLOWS`), so it needs no line. The review judged the existing pack acceptable until the owner gives a view on the task.
+  - The routes are dark behind `AGENTS_VIEW_ORGS`. The tools and their words are live wherever the `projects` packs are on. With the flag off, a tool says that the view is not on.
+  - The pack words are four specific phrases: "agents at work", "agent's runs", "runs of the agent", "runs of this agent". A bare "my agents" or "our agents" moved an assign turn and an email turn. "list my agents" is a phrase of the Agent Registry pack. Three controls in `test_pack_requests.py` hold these turns.
   - `agents_list` reads the plain overview and sends no field. The map shape and its fields stay a shape of the web section (`FIELD_EXEMPT`). `UI_ACTIONS` maps `agentsOverviewApi.read` and `agentMapApi.read` to `agents_list`, and `agentRecentRunsApi.read` to `agent_recent_runs`.
+  - **Known partial F3 row.** `agentMapApi.read -> agents_list` is partial. `agents_list` sends no `shape`, so the chat does not read the map. F3 has no honest table for a partial row, because `UI_PLANNED` takes class X routes only. This slice does not change F3.
   - `agent_recent_runs` takes the `key` of a row of `agents_list`. `client.agent_key_of` checks its shape before it reaches a path, as `uuid_of` does for an id.
   - Each tool answers as the route does with the flag off: the route answers 404, and the tool says that the view is not on. A key out of reach reads the same 404 text.
   - The pack now holds 14 tools. In two sticky turns of `test_studio_split_matrix.py`, the room left after the plan and reports packs no longer holds it. The loader offer of those two rows lost `projects-authority`. Each growth of an existing pack had the same cost.
@@ -277,7 +284,7 @@ Run these after the slice named. The commands are pending until the slice ships.
 - **Tenancy (HIGH).** The view reads across agents, runs and credits. AGA-5, AGA-7, AGA-9, AGA-13 and AGA-14 keep the full review loop and the R8 proof.
 - **Money (HIGH).** AGA-14 reads credit data. It writes no balance and charges no card.
 - **Pricing.** A credit figure per agent touches D152. The owner answers Q2 first.
-- **OWNER-GATE.** Each flip of `AGENTS_VIEW_ORGS` needs the dated `enforcement-flip` grant. Name the flag and the box in the same message. No migration reaches production without the backup evidence (`CLAUDE.md` §3a).
+- **OWNER-GATE.** Each flip of `AGENTS_VIEW_ORGS` needs the dated `enforcement-flip` grant. A separate chat pack for AGA-11 would need the owner's `TOOL_PACKS` line (`work_plan.md` §6 row D4). The tools are in the existing pack `projects-authority`, and the owner sees that choice on the task. Name the flag and the box in the same message. No migration reaches production without the backup evidence (`CLAUDE.md` §3a).
 - **Stale text found.** `observability_e2.md` says H-201c and H-201e are "not merged". Both are on `main`. A slice that touches that spec fixes the header (R4).
 
 ## 9. Open items
