@@ -42,6 +42,12 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   sites, `closed_list`, `POST /integrations/api/org/connect`, the org
   disconnect and the flag `API_DISCOVERY_ORGS`. The flag is empty, and its
   flip is owner-only. No live call ran with a real key.
+- **API-8a S4a is built dark (task 4739).** `POST /integrations/api/org/draft`
+  with `document_url`, and `connections/api_discovery.py`: the one fetch, the
+  safe parse and the converter. It also holds the limits, the cap fence and
+  the `_source_url` rule of S3c (task 4876). The route answers 404 while
+  `API_DISCOVERY_ORGS` does not hold the org. No live fetch ran. S4b (task
+  4891) is not built.
 
 Zoho Books is an owner priority and the first template. Verified
 against the code on 2026-11-18 (`origin/main` at `7ec269e82`). §8 records each
@@ -1364,6 +1370,17 @@ S4 makes a draft and saves nothing. It has two halves, and each half is one pull
 
 **`discover_api` (S4b).** With `API_DISCOVERY_ORGS` off, its answer does not change. With the flag on, each result also has `host` (a bare host, else empty) and `openapi_url` (an address that passes rule 1 of the fetch, else empty). It fetches nothing. For each org, it names the app `integrations` and the feature `integrations.discover` on the meter. It answers 402 `no_credits` for a 402 of the Router.
 
+**Built (S4a, 2026-12-02).** The code adds these rules where the text above is silent:
+
+- A timeout of the fetch, or a fault of the transport, answers 502 `document_unreachable` with no status.
+- A body other than `{document_url}` answers 422 `bad_body`. S4b adds `name`.
+- A draft with no op answers 422 `no_operations`, because `plan_connect` needs one op.
+- A path longer than `MAX_TEXT` (200 characters) removes its op, because `plan_connect` holds each text to that length.
+- The draft is at most 48 KiB (`DRAFT_MAX_BYTES`), so the connect body fits 64 KiB. An op past that size leaves the draft as `too_large`.
+- A server host with a private last label (`PRIVATE_SUFFIXES`) is not usable.
+
+The sign-in reads the scheme names of the top-level `security`. With no `security`, it reads each defined scheme. The first scheme that maps wins, and an empty requirement allows `none`. The codes of `dropped` are `bad_path`, `no_preset`, `header_param`, `too_many_query_keys`, `external_ref`, `ref_loop`, `bad_ref`, `too_many_ops`, `too_large`, and `rule_` plus a rule of `validate_org`.
+
 **IN-D15.** The Console already meters the discovery call. Task 2449 A6 sent it through `acb_llm.client.complete` to the Console Router, which bills the org and answers 402 at the hard cap (D19.3). S4b adds the names, the 402 answer and the limits. The usage row is a row of the Console, so S4 needs no migration.
 
 #### Acceptance
@@ -1617,7 +1634,7 @@ The R8 files must show no skip.
 | API-8a S3a: `none` sends no sign-in header and `key_header` sends the sealed key, with no refresh. The sealed host equals the plain host. `test_read` gives a bool and never the body (§2.14, OT5, OT8, OT26, OT28) | `tests/unit/test_api_call_egress.py` (extended) |
 | API-8a S3b: the table, its cascade and its tenant bucket. The flag `API_DISCOVERY_ORGS`. The new module sends through the one egress seam (§2.14) | `test_tenant_coverage.py`, `test_tenancy_boundary.py`, `test_org_purge_tenant.py`, `test_flag_registry.py`, `test_flag_reload.py`, `test_flag_doc_sorted.py`, `test_api_call_egress.py::test_the_route_and_org_read_share_one_egress_seam` |
 | API-8a S3b: `closed_list`, the member view and the chat list read the org rows only through the loader (§2.14) | `test_integration_access_rules.py`, `test_integration_access_r8.py` (R8), `test_auth_me_integrations.py`, `test_auth_me_integrations_r8.py` (R8), `test_api_chat_tools.py` |
-| API-8a: discovery gives GET ops only, and only the OpenAPI fetch has the larger cap (§2.14, OT15 and OT16) | `tests/unit/test_api_discovery_draft.py` (new) |
+| API-8a S4a: the draft route gives GET ops only, and only `connections/api_discovery.py` and `crm_sources/salesforce/` pass a cap (§2.14, OT15, OT16, OT30 to OT46) | `tests/unit/test_api_discovery_draft.py`, `tests/unit/test_api_discovery_r8.py`, `tests/unit/test_outbound_guard_cap.py` |
 | Each `gap` row of G6 becomes a path or a written reason | `tests/unit/test_connector_chat_reach.py`, `test_integration_kinds_chat_reach.py` |
 
 ## 6. Seams that other specs own
