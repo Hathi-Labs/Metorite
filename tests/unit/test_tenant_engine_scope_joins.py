@@ -40,7 +40,7 @@ def _clean(monkeypatch):
     monkeypatch.setattr(shared, "_ENGINE", None)
     monkeypatch.setattr(shared, "_SESSION_FACTORY", None)
     yield
-    assert _tenant_ladder._ACTIVE["count"] == 0, _tenant_ladder._ACTIVE
+    assert _tenant_ladder._FRAMES == [], _tenant_ladder._FRAMES
 
 
 async def test_the_first_scope_to_end_leaves_the_other_its_url_and_engine() -> None:
@@ -90,3 +90,37 @@ async def test_one_scope_alone_behaves_as_before(monkeypatch) -> None:
         mine = shared._ENGINE = _Engine("mine")
     assert mine.disposed
     assert os.environ["DATABASE_URL"] == "postgresql+asyncpg://x@db.invalid/before"
+
+
+async def test_an_end_below_an_open_scope_of_another_url_never_moves_it() -> None:
+    """The verifier's order. A1 and A2 share url A. Inside A2 a scope of url B
+    opens and builds its engine. A1 ends while B is still open. B must keep url
+    B and its engine: a count shared by all scopes once took B's share, and B's
+    next query read database A with no error."""
+    b_open = asyncio.Event()
+    a1_done = asyncio.Event()
+    seen: dict[str, object] = {}
+
+    async def a1() -> None:
+        async with tenant_engine_scope(_URL):
+            await b_open.wait()
+        a1_done.set()
+
+    async def a2() -> None:
+        async with tenant_engine_scope(_URL):
+            async with tenant_engine_scope(_OTHER):
+                engine_b = shared._ENGINE = _Engine("B")
+                b_open.set()
+                await a1_done.wait()
+                seen["url_in_b"] = os.environ.get("DATABASE_URL")
+                seen["engine_in_b"] = shared._ENGINE
+                seen["b_disposed"] = engine_b.disposed
+            seen["url_after_b"] = os.environ.get("DATABASE_URL")
+            seen["engine_b_after"] = engine_b.disposed
+
+    await asyncio.gather(a1(), a2())
+    assert seen["url_in_b"] == _OTHER, "an end of scope A moved open scope B to url A"
+    assert isinstance(seen["engine_in_b"], _Engine) and not seen["b_disposed"], (
+        "an end of scope A disposed the engine of open scope B")
+    assert seen["url_after_b"] == _URL and seen["engine_b_after"] is True
+    assert "DATABASE_URL" not in os.environ

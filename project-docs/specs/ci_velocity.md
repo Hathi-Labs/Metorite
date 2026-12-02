@@ -650,9 +650,12 @@ and `gitleaks detect` over the diff of the next refresh PR gives no finding.
   The first scope to end disposed the engine and took DATABASE_URL away. The
   other request then built an engine from the default DSN. The race needs a
   slow machine, so serial runs did not show it.
-- `tests/unit/_tenant_ladder.py`: a scope of the url that is already active
-  now joins it, and the last scope out disposes and restores. A scope of
-  another url keeps the old rule. Fence: `test_tenant_engine_scope_joins.py`.
+- `tests/unit/_tenant_ladder.py`: a scope of the url of the newest open scope
+  now joins it. Each scope keeps its own record, and its exit ends exactly that
+  record. Only the newest record may change the engine and DATABASE_URL, so no
+  exit order can point an open scope at another database. Fence:
+  `test_tenant_engine_scope_joins.py`, with the exit order that the verifier
+  found.
 - `scripts/ci_pc/steps.py` renders each pr-check job for the PC lane. A FULL
   context now gets the outputs of a FULL `changes` job (`CHANGES_FULL`), and
   `${{ a || 3 }}` takes the literal when `a` is empty. A later step reads the

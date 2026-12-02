@@ -237,18 +237,25 @@ async def tenant_engine_scope(url: str):
     # DATABASE_URL away while the other request still ran. That request then
     # built a new engine from the default DSN and met "Connect call failed
     # ('127.0.0.1', 5432)" (pr-check run 46780912865, shard 1,
-    # test_agent_limit_alerts_r8.py). Now a scope of the url that is already
-    # active joins it, and the LAST one out disposes and restores. A scope of
-    # another url keeps the old rule. Fence: test_tenant_engine_scope_joins.py.
-    if _ACTIVE["count"] and _ACTIVE["url"] == url and os.environ.get("DATABASE_URL") == url:
-        _ACTIVE["count"] += 1
+    # test_agent_limit_alerts_r8.py). Now a scope of the url of the newest
+    # open scope joins it.
+    #
+    # Each scope keeps its own record (a frame), and its exit ends exactly that
+    # record. Only the newest frame may change the engine and DATABASE_URL. A
+    # frame that ends below an open one waits, and the newer frame keeps its
+    # own url and engine; the waiting frame closes when the frames above it do.
+    # So no exit order can point an open scope at another database.
+    # Fence: test_tenant_engine_scope_joins.py.
+    top = _FRAMES[-1] if _FRAMES else None
+    if (top is not None and top["url"] == url and top["shares"] > 0
+            and os.environ.get("DATABASE_URL") == url):
+        top["shares"] += 1
         try:
             yield
         finally:
-            await _leave(shared)
+            await _leave(shared, top)
         return
 
-    outer = dict(_ACTIVE)
     prior = os.environ.get("DATABASE_URL")
     stranded = shared._ENGINE
     shared._ENGINE = None
@@ -256,33 +263,31 @@ async def tenant_engine_scope(url: str):
     if stranded is not None:
         await stranded.dispose()
     os.environ["DATABASE_URL"] = url
-    _ACTIVE.update(url=url, count=1, prior=prior, outer=outer)
+    frame = {"url": url, "prior": prior, "shares": 1}
+    _FRAMES.append(frame)
     try:
         yield
     finally:
-        await _leave(shared)
+        await _leave(shared, frame)
 
 
-#: The scope that is open now: its url, how many scopes share it, the
-#: DATABASE_URL before it, and the scope that it replaced.
-_ACTIVE: dict = {"url": None, "count": 0, "prior": None, "outer": None}
+#: The open scopes, oldest first. Each frame holds its url, the DATABASE_URL
+#: before it, and how many scopes share it.
+_FRAMES: list[dict] = []
 
 
-async def _leave(shared) -> None:
-    """End one share of the active scope. The last share disposes the engine
-    and gives back the DATABASE_URL and the scope from before."""
-    _ACTIVE["count"] -= 1
-    if _ACTIVE["count"] > 0:
-        return
-    prior, outer = _ACTIVE["prior"], _ACTIVE["outer"]
-    engine = shared._ENGINE
-    shared._ENGINE = None
-    shared._SESSION_FACTORY = None
-    _ACTIVE.clear()
-    _ACTIVE.update(outer or {"url": None, "count": 0, "prior": None, "outer": None})
-    if engine is not None:
-        await engine.dispose()
-    if prior is None:
-        os.environ.pop("DATABASE_URL", None)
-    else:
-        os.environ["DATABASE_URL"] = prior
+async def _leave(shared, frame: dict) -> None:
+    """End one share of *frame*. When the newest frames have no share left,
+    close them: dispose the engine and give back the DATABASE_URL before each."""
+    frame["shares"] -= 1
+    while _FRAMES and _FRAMES[-1]["shares"] <= 0:
+        done = _FRAMES.pop()
+        engine = shared._ENGINE
+        shared._ENGINE = None
+        shared._SESSION_FACTORY = None
+        if engine is not None:
+            await engine.dispose()
+        if done["prior"] is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = done["prior"]
