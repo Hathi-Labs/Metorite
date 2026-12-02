@@ -36,8 +36,12 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
 - **API-8a S3a is built (task 4738).** The sign-in `none`, the presets, the
   org rules (`template.validate_org`) with `ORG_KEY_HEADERS`, the branch of
   `ready` for `none` and `key_header`, and `api_egress.test_read`. No route,
-  table or flag reaches it yet. S3b (the store, the loader and the connect
-  route) is not built.
+  table or flag reaches it yet.
+- **API-8a S3b is built dark (task 4833).** The table `api_org_templates`
+  (migration 584), the loader `connections/api_org_templates.py`, the call
+  sites, `closed_list`, `POST /integrations/api/org/connect`, the org
+  disconnect and the flag `API_DISCOVERY_ORGS`. The flag is empty, and its
+  flip is owner-only. No live call ran with a real key.
 
 Zoho Books is an owner priority and the first template. Verified
 against the code on 2026-11-18 (`origin/main` at `7ec269e82`). §8 records each
@@ -1351,7 +1355,7 @@ chat reads from it.
 | Slice | What | Tier | Lane | Task |
 |---|---|---|---|---|
 | S3a | Pure code, no migration and no route: the sign-in `none`, the presets and the org rules in `template.py` with `ORG_KEY_HEADERS`, the branch of `ready`, `refresher` and `auth_headers` for `none` and `key_header`, and `api_egress.test_read`. Nothing can reach it yet. Fences: OT5, OT6, OT8 (the check in `ready`), OT19, OT20, OT26 and OT28 | HIGH (egress, a credential) | gateway | 4738 |
-| S3b | The migration and the generated files, the loader, the call sites, `closed_list`, `POST /integrations/api/org/connect` and the flag `API_DISCOVERY_ORGS`. Fences: each other OT row of S3b | HIGH (a migration, tenancy, egress, a credential) | gateway | task 4833 |
+| S3b | Built dark. The migration and the generated files, the loader, the call sites, `closed_list`, `POST /integrations/api/org/connect` and the flag `API_DISCOVERY_ORGS`. Fences: each other OT row of S3b | HIGH (a migration, tenancy, egress, a credential) | gateway | task 4833 |
 | S4 | Discovery drafts a template from the OpenAPI document or by the model, GET only. The one fetch with its own cap | HIGH (egress to a host that a model picked) | gateway | 4739 |
 | S5 | The review screen: the host to confirm, a tick for each op, the key and the result | STANDARD (UI, an owner preview) | gcp-intux | 4740 |
 | S6 | The walk on `dev_up`: a pinned draft against `https://jsonplaceholder.typicode.com`, with no model call. The live model path runs on production | LOW | gateway | 4741 |
