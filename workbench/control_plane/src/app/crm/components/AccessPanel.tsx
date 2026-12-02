@@ -9,6 +9,11 @@
  * "admins only", and this panel says so and links to its own control.
  *
  * `AccessPanel` only draws. `AccessSection` reads, writes and owns the state.
+ *
+ * The result of a save shows in a `SaveMark` beside the select (CRM-U17b-2a):
+ * "Saved ✓" with Undo, or the reason with Try again. A failed save leaves the
+ * select on the stored rule, because the write is not optimistic. The mark
+ * grows with its reason, so the row never has a fixed height.
  */
 
 import { useEffect, useState } from "react";
@@ -17,7 +22,8 @@ import Button from "@/components/ui/Button";
 import { Checkbox } from "@/components/ui/Checkbox";
 import SelectButton from "@/components/ui/SelectButton";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { useToast } from "@/components/ui/Toast";
+import SaveMark from "@/components/ui/SaveMark";
+import { useAction } from "@/lib/useAction";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import {
@@ -31,8 +37,8 @@ import {
   type CrmAccess,
 } from "../lib/access";
 import * as api from "../lib/api";
-import { CrmError } from "../lib/api";
 import type { CrmSettings } from "../lib/connect";
+import { putBack } from "../lib/saveUndo";
 import { CRM_OFF, invalidateCrmMode, readSettings } from "../lib/useCrmMode";
 
 export type GroupRow = { slug: string; display_name?: string };
@@ -43,6 +49,7 @@ export default function AccessPanel({
   allGroups,
   saving,
   onChange,
+  mark,
 }: {
   access: string | undefined | null;
   /** The `group:<slug>` subjects that the rule names. */
@@ -50,6 +57,8 @@ export default function AccessPanel({
   allGroups: readonly GroupRow[];
   saving: boolean;
   onChange: (access: CrmAccess, groups: string[]) => void;
+  /** The `SaveMark` of the save. It sits beside the select. */
+  mark?: React.ReactNode;
 }) {
   const value: CrmAccess =
     access === "everyone" || access === "groups" ? access : "admins";
@@ -72,6 +81,7 @@ export default function AccessPanel({
         )}
       </header>
       <div className="flex flex-col gap-3 px-4 py-3">
+        <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
         <SelectButton
           label="Who can open the CRM"
           value={value}
@@ -86,6 +96,8 @@ export default function AccessPanel({
             onChange(next as CrmAccess, next === "groups" ? [...groups] : [])
           }
         />
+        {mark}
+        </div>
         {value === "groups" && (
           <fieldset className="flex flex-col gap-1.5" disabled={saving}>
             <legend className="mb-1 text-[10px] uppercase tracking-wide text-muted-foreground">
@@ -124,7 +136,7 @@ export default function AccessPanel({
 
 /** The panel with its reads and its write. Admins only: the page gates it. */
 export function AccessSection() {
-  const toast = useToast();
+  const save = useAction();
   // The same cache entry as the mode read (`useCrmMode`), the same fetcher.
   const settings = useCachedResource<CrmSettings | null | typeof CRM_OFF>(
     "crm:settings",
@@ -133,7 +145,7 @@ export function AccessSection() {
   const [groups, setGroups] = useState<GroupRow[]>([]);
   const [groupsError, setGroupsError] = useState(false);
   const [groupsTry, setGroupsTry] = useState(0);
-  const [saving, setSaving] = useState(false);
+  const saving = save.phase === "running";
   const access =
     typeof settings.data === "object" ? settings.data?.access : undefined;
   // The group list is read only when the rule is "groups", and only after the
@@ -187,28 +199,24 @@ export function AccessSection() {
     );
   }
 
-  async function change(access: CrmAccess, accessGroups: string[]) {
-    setSaving(true);
-    try {
-      await api.saveAccess({ access, access_groups: accessGroups });
-      invalidateCrmMode();
-      toast.show({
-        key: "crm-access",
-        variant: "success",
-        title: "Access saved",
-      });
-    } catch (err) {
-      toast.show({
-        key: "crm-access",
-        variant: "error",
-        title:
-          err instanceof CrmError
-            ? err.message
-            : "The access did not save. Try again.",
-      });
-    } finally {
-      setSaving(false);
-    }
+  /** The one write path. The Undo and the redo use it too. */
+  const put = async (value: { access: CrmAccess; access_groups: string[] }) => {
+    await api.saveAccess(value);
+    invalidateCrmMode();
+  };
+
+  function change(next: CrmAccess, accessGroups: string[]) {
+    const after = { access: next, access_groups: accessGroups };
+    const before = {
+      access: (access === "everyone" || access === "groups" ? access : "admins") as CrmAccess,
+      access_groups:
+        (typeof settings.data === "object" && settings.data?.access_groups) || [],
+    };
+    void save.run({
+      write: () => put(after),
+      undo: putBack(put, before, after, "the access rule"),
+      failure: "The access did not save. Try again.",
+    });
   }
 
   return (
@@ -236,6 +244,7 @@ export function AccessSection() {
         allGroups={groups}
         saving={saving}
         onChange={change}
+        mark={<SaveMark action={save} />}
       />
     </>
   );
