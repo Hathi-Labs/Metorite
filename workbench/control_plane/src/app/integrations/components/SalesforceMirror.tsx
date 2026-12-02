@@ -183,7 +183,7 @@ export function MirrorPanel({ state, busy, message, now, include, onSync, onAskD
             </p>
           ) : (
             <>
-              <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto text-sm">
+              <ul className="flex flex-col gap-1 text-sm">
                 {state.discovered.map((name) => (
                   <li key={name} data-mirror-include-object={name}>
                     <label className="flex min-w-0 cursor-pointer items-center gap-2">
