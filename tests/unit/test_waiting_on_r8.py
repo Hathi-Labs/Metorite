@@ -39,6 +39,8 @@ Run::
   ``TestTheEdge::test_the_edge_sends_waiting_on``.
 * M7. ``R`` ``list_my_agent_runs``: skip the flag test of For me.
   ``test_with_for_me_off_waiting_on_answers_404``.
+* M8. ``R`` ``waits_on_sql``: drop the ``awaiting`` status test.
+  ``test_a_run_that_is_not_awaiting_never_waits``.
 """
 
 from __future__ import annotations
@@ -291,3 +293,18 @@ async def test_with_for_me_off_waiting_on_answers_404(w, monkeypatch) -> None:
         plain = await call(w.named_admin, "GET", "/projects/agent-runs")
     assert off.status_code == 404, off.text
     assert plain.status_code == 200, plain.text
+
+
+@_DB_GATE
+async def test_a_run_that_is_not_awaiting_never_waits(w, world) -> None:  # noqa: F811
+    """M8. A run of P in ``in_progress`` keeps an open question in its rows.
+    For me leaves it out, because only an ``awaiting`` run waits on a person.
+    ``waiting_on`` reads the same text, so it leaves the run out too."""
+    tid = b.task(world.p, world.org, P, world.proj, title="Working, not waiting")
+    rid = b.run(world.p, world.org, tid, P, "in_progress")
+    b.activity(world.p, world.org, rid, tid, "elicitation", "An old question?", email=P)
+    async with _session(w.p) as call:
+        mine = {r["run_id"] for r in await _for_me(call, w.watcher)}
+        listed = {r["id"] for r in await _waiting_on(call, w.named_admin, P)}
+    assert rid not in mine, mine
+    assert rid not in listed, listed
