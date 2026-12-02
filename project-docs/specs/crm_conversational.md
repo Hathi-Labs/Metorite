@@ -662,7 +662,9 @@ Task 4934 built the Forms section of the CRM. It is client only and dark behind 
 6. After the visitor sends it. A message of 300 letters at most, or an `https://` address of 500 letters at most.
 7. Consent and limits. The marketing box switch, and the daily cap from 1 to 10000. The wording of the notice and of the box comes from the server.
 
-The status control in the header sets Draft, Live or Closed. A new form shows "Not saved yet" until the first save. A dirty editor asks before the Back button, the Back arrow and a rail click leave it. The first go-live asks once: "Anyone with the link can send you a submission."
+The status control in the header sets Draft, Live or Closed. A new form shows "Not saved yet" until the first save. A dirty editor asks before the Back arrow and a rail click leave it.
+
+Browser Back from an edited form is not guarded. A router-level leave guard is a later slice. The first go-live asks once: "Anyone with the link can send you a submission."
 
 **Rules the editor enforces** (`lib/forms/editorState.ts`).
 

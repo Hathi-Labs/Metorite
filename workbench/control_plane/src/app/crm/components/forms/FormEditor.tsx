@@ -9,7 +9,7 @@
  * The rules are in `lib/forms/editorState.ts`. This file only draws them.
  */
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 
 import UnsavedMark from "@/components/UnsavedMark";
 import { StatusChip } from "@/components/StatusChip";
@@ -52,7 +52,6 @@ import {
   type IssueSection,
 } from "../../lib/forms/editorState";
 import { FormsApiError } from "../../lib/forms/formsApiError";
-import { installBackGuard, restoreBackGuard } from "../../lib/forms/backGuard";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
 import type { FormDef, FormDraft, FormStatus, FormsHost, FormsLists } from "../../lib/forms/types";
@@ -116,9 +115,6 @@ export default function FormEditor({
   const [clash, setClash] = useState(false);
   const [mobilePreview, setMobilePreview] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  // True when the dialog came from the browser Back button, so "Leave" goes back once more.
-  const [fromBrowser, setFromBrowser] = useState(false);
-  const leaveForGood = useRef(false);
   const [goLive, setGoLive] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [saved, setSaved] = useState<FormDef | null>(form);
@@ -139,15 +135,7 @@ export default function FormEditor({
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
-  // The browser Back button asks first (`lib/forms/backGuard.ts`).
-  useEffect(() => {
-    if (!dirty) return;
-    return installBackGuard(window, () => {
-      if (leaveForGood.current) return;
-      setFromBrowser(true);
-      setLeaving(true);
-    });
-  }, [dirty]);
+  // Browser Back from an edited form is not guarded. A router-level leave guard is a later slice.
 
   const set = (patch: Partial<FormModel>) => {
     setModel((m) => patchModel(m, patch));
@@ -465,7 +453,6 @@ export default function FormEditor({
           aria-label="Back to forms"
           onClick={() => {
             if (!dirty) return onBack();
-            setFromBrowser(false);
             setLeaving(true);
           }}
         />
@@ -565,18 +552,9 @@ export default function FormEditor({
         icon="LogOut"
         onConfirm={() => {
           setLeaving(false);
-          if (fromBrowser) {
-            // Drop the dirty state, so the guard is gone, then step back past the guard entry.
-            leaveForGood.current = true;
-            setFormsDirty(false);
-            window.history.back();
-          } else onBack();
+          onBack();
         }}
-        onCancel={() => {
-          setLeaving(false);
-          if (fromBrowser) restoreBackGuard(window);
-          setFromBrowser(false);
-        }}
+        onCancel={() => setLeaving(false)}
       />
       <ConfirmDialog
         open={goLive}

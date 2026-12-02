@@ -258,3 +258,35 @@ describe("FormsSection", () => {
     expect(sec("unknown")).toContain("Loading forms");
   });
 });
+
+describe("a click on a row of FormsList (P3d)", () => {
+  // FormsList has no hook, so calling it returns its element tree. The test walks the tree to the row.
+  type Node = { props?: Record<string, unknown> } | string | null | undefined | Node[];
+  const find = (node: Node, pred: (p: Record<string, unknown>) => boolean): Record<string, unknown> | null => {
+    if (!node || typeof node === "string") return null;
+    if (Array.isArray(node)) {
+      for (const n of node) {
+        const hit = find(n, pred);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    const p = node.props ?? {};
+    if (pred(p)) return p;
+    return find(p.children as Node, pred);
+  };
+  it("opens the form when the click lands on the row, and not on a button or link", async () => {
+    const rows = await forms();
+    const onAction = vi.fn();
+    const tree = FormsList({ forms: rows, lists, loading: false, error: null, onRetry: noop, onNew: noop, onAction }) as unknown as Node;
+    const row = find(tree, (p) => p["data-forms-row"] === rows[0].id);
+    expect(row).not.toBeNull();
+    const onClick = row!.onClick as ((e: { target: unknown }) => void) | undefined;
+    expect(typeof onClick).toBe("function");
+    onClick!({ target: { closest: () => null } });
+    expect(onAction).toHaveBeenCalledWith(rows[0].id, "edit");
+    onAction.mockClear();
+    onClick!({ target: { closest: () => ({}) } });
+    expect(onAction).not.toHaveBeenCalled();
+  });
+});

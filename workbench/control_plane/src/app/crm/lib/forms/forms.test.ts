@@ -8,7 +8,6 @@ import { formsGate, formsOn, showFormsRow } from "./formsFlag";
 import { getFormsHost } from "./formsHost";
 import { rowActions, rowOpensOnClick, statusAccentOf, STATUS_WORDS, submissionsText, targetText, updatedText } from "./listModel";
 import { mayLeaveForms, setFormsDirty } from "./leaveGuard";
-import { installBackGuard, restoreBackGuard } from "./backGuard";
 import { canSave, saveNote } from "./editorState";
 import { PIPELINES } from "./formsMock";
 import { CRM_FORMS_VIEW, CRM_RAIL, viewLabel } from "../views";
@@ -160,39 +159,16 @@ describe("the brand word", () => {
   });
 });
 
-describe("the browser Back guard (P2-1)", () => {
-  function fakeWindow() {
-    const pushed: unknown[] = [];
-    const listeners = new Set<() => void>();
-    return {
-      pushed,
-      listeners,
-      win: {
-        history: { pushState: (state: unknown) => void pushed.push(state) },
-        location: { href: "http://x.test/crm?tab=forms&form=f1" },
-        addEventListener: (_t: "popstate", fn: () => void) => void listeners.add(fn),
-        removeEventListener: (_t: "popstate", fn: () => void) => void listeners.delete(fn),
-      },
-    };
-  }
-  it("pushes one entry and asks on popstate", () => {
-    const f = fakeWindow();
-    let asked = 0;
-    const off = installBackGuard(f.win, () => void asked++);
-    expect(f.pushed).toHaveLength(1);
-    for (const l of f.listeners) l();
-    expect(asked).toBe(1);
-    off();
-    expect(f.listeners.size).toBe(0);
+describe("history and the page leave guard", () => {
+  it("pushes no history state in any forms file", () => {
+    const files = [
+      ...readdirSync(HERE).filter((f) => /\.tsx?$/.test(f) && !/\.test\./.test(f)),
+      ...readdirSync(COMPONENTS).filter((f) => /\.tsx?$/.test(f) && !/\.test\./.test(f)).map((f) => join("..", "..", "components", "forms", f)),
+    ];
+    const bad = files.filter((f) => /pushState|popstate|history\./.test(readFileSync(join(HERE, f), "utf8").replace(/\/\/.*$/gm, "")));
+    expect(bad).toEqual([]);
   });
-  it("puts the entry back after Keep editing", () => {
-    const f = fakeWindow();
-    restoreBackGuard(f.win);
-    expect(f.pushed).toHaveLength(1);
-  });
-  it("is used by the editor, and the page asks through ConfirmDialog and not window.confirm", () => {
-    const editor = readFileSync(join(COMPONENTS, "FormEditor.tsx"), "utf8");
-    expect(editor).toContain("installBackGuard(window");
+  it("SOURCE CHECK only: the page asks through ConfirmDialog and not window.confirm", () => {
     const page = readFileSync(join(HERE, "..", "..", "page.tsx"), "utf8");
     expect(page).not.toContain("window.confirm");
     expect(page).toContain("setLeaveTab(tab)");
