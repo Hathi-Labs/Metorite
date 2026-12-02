@@ -32,6 +32,7 @@ ANSWERS = {
     "Bills Receivable": "SYNTHETIC_bills_receivable.xml",
     "Bills Payable": "SYNTHETIC_bills_receivable.xml",
     "Day Book": "SYNTHETIC_day_book.xml",
+    "BridgeVouchersInRange": "SYNTHETIC_day_book.xml",
     "Stock Summary": "SYNTHETIC_stock_summary.xml",
 }
 GUID = "a1b2c3d4-0000-1111-2222-333344445555-00000065"
@@ -236,6 +237,27 @@ def test_outstanding_refuses_another_side():
 
 
 # --- list_vouchers and get_voucher --------------------------------------------------------
+
+
+def test_list_vouchers_sends_a_voucher_collection_with_the_period_and_named_fields():
+    reader = FakeReader()
+    ok(call("list_vouchers", {"from_date": "2026-01-10", "to_date": "2026-01-31"}, reader=reader))
+    req = reader.sent[0]
+    # R09, the Day Book report, ignored the range on a real Tally.
+    assert (req.find("HEADER/TYPE").text, req.find("HEADER/ID").text) == (
+        "Collection",
+        "BridgeVouchersInRange",
+    )
+    sv = req.find("BODY/DESC/STATICVARIABLES")
+    assert (sv.findtext("SVFROMDATE"), sv.findtext("SVTODATE")) == ("20260110", "20260131")
+    fetch = [f.strip() for f in req.find(".//COLLECTION/FETCH").text.split(",")]
+    assert "AllLedgerEntries" not in fetch and "AllLedgerEntries.Amount" in fetch
+
+
+def test_list_vouchers_drops_a_voucher_outside_the_range_whatever_tally_sends():
+    # The synthetic answer holds 3, 15 and 20 January. Ask from the 10th.
+    body = ok(call("list_vouchers", {"from_date": "2026-01-10", "to_date": "2026-01-31"}))
+    assert [v["date"] for v in body["vouchers"]] == ["2026-01-15", "2026-01-20"]
 
 
 def test_list_vouchers_filters_and_pages():

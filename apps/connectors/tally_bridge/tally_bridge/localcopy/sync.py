@@ -21,7 +21,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 
 from tally_bridge.localcopy.store import CopyStore, Snapshot
-from tally_bridge.reader import TallyReader, envelope, records
+from tally_bridge.reader import TallyAnswerError, TallyReader, envelope, records
 
 
 def fy_start(d: date) -> date:
@@ -74,11 +74,18 @@ async def sync_company(
     vouchers = dict(old.vouchers) if old else {}
     after = old.max_alter_id if old else 0
     ranges = [(first, last)] if old else months(first, last)
+    held = 0
     for start, end in ranges:
         root = await reader.post(envelope.vouchers_since(after, start, end, company=company))
+        held = max(held, records.object_count(root, "VOUCHER") or 0)
         for v in records.vouchers(root):
             if v.guid:
                 vouchers[v.guid] = v
+    if old is None and not vouchers and held > 0:
+        # A first copy that read no voucher from a book that holds some is
+        # not proven, never "no vouchers" (TLR-4). R13 did this on a real
+        # Tally. The old copy stays, and the run reports a failure.
+        raise TallyAnswerError("The copy read no vouchers from a book that holds some.")
     # A new financial year moves the window: drop what fell out of it.
     vouchers = {g: v for g, v in vouchers.items() if v.on is None or v.on >= first}
     top = max((v.alter_id for v in vouchers.values()), default=0)
