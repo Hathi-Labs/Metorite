@@ -1048,6 +1048,8 @@ PR 2 holds it.
   an unsent draft stay. ADVISORY until PR 2.
 - **M17. The answer to the newest search wins.** A search box waits 200 ms after a
   key, and it drops an answer older than the last query. ADVISORY until PR 2.
+- **M18. Tab reaches each control of a popover.** An `AnchoredPanel` that does
+  no focus work of its own sets `containFocus`. Fence: `src/lib/panelFocus.test.ts`.
 
 **Toast times (M10).** A success toast closes after 5 s (`SUCCESS_TIMEOUT`).
 An error stays until the member closes it. Fence: `src/lib/toast.test.ts`.
