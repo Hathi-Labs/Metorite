@@ -617,6 +617,7 @@
       "tests/unit/test_whatsapp_snooze_mention_r8.py",
       "tests/unit/test_workflow_stop_r8.py",
       "tests/unit/test_workflows_author_gate_r8.py",
+      "tests/unit/test_workflows_connections_r8.py",
       "tests/unit/test_workflows_human_step_r8.py",
       "tests/unit/test_workflows_lifecycle_rls_r8.py",
       "tests/unit/test_workflows_retired_agent_r8.py",

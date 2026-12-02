@@ -1406,7 +1406,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 |---|---|---|---|---|
 | **I1** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I1.md) |
 | **I1a** | 🔨 BUILT, dark (2026-11-14), task 1197 | STD | AGENT-SAFE | [row](ai_studio_rows/I1a.md) |
-| **I1b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I1b.md) |
+| **I1b** | 🔨 BUILT, dark (2026-12-02), task 3204 | STD | AGENT-SAFE | [row](ai_studio_rows/I1b.md) |
 | **I1c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I1c.md) |
 | **I2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I2.md) |
 | **I3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/I3.md) |
@@ -1740,6 +1740,7 @@ A slice that changes UI also runs the `visual-review` skill in light mode, at co
 | A manifest names no colour, px size, unknown block or class X action | New with A2 and D12: `tests/unit/test_studio_manifest.py` |
 | The consent comes from the manifest only, and a form that it cannot read widens. An install that the installer did not agree to writes nothing | New with J6a and J6b-1: `tests/unit/test_studio_consent.py`, `tests/unit/test_studio_package_install.py` and `tests/unit/test_studio_package_install_r8.py` (R8) |
 | A connection name has the grammar of I1a, and a field key names no secret. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, an install with a missing connection is `needs_setup`, and the door refuses each action of it. In any other org, nothing changes | New with I1a: `tests/unit/test_studio_manifest.py`, `tests/unit/test_package_host_resolve.py`, `tests/unit/test_studio_action_door.py`, and the R8 suites `test_package_host_resolve_r8.py`, `test_studio_action_door_r8.py` and `test_studio_run_as_r8.py` |
+| A workflow names its connections in the config of its trigger, with the grammar of I1a. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, a publish, a rollback and an enable refuse a trigger with a missing connection | New with I1b: `tests/unit/test_workflows_connections.py` and `tests/unit/test_workflows_connections_r8.py` (R8) |
 | Studio copies no connect flow. It sends the browser to the server's `setup_href`, and a return goes only to a path of this site under `/studio/` | New with I8a: `src/components/studio/ConnectSheet.test.ts`, `src/lib/studio/connect.test.ts`, `src/app/integrations/components/mcpConnect.test.ts` and `tests/unit/test_studio_connect_in_place.py`. R8: `tests/unit/test_studio_connect_in_place_r8.py` |
 | One module runs SQL on `integration_attention`, and it names no credential column. Each of the six registry writers clears the asks of a provider only for a `connected` org row, in a savepoint, and only while the gate holds the org. An ask of org A never reaches org B | New with I8b-1a: `tests/unit/test_studio_connection_ask.py` and `tests/unit/test_studio_connection_ask_r8.py` (R8) |
 | A package reaches data only through a declared catalog action | New with B2a: `tests/unit/test_studio_action_door_r8.py` (R8) and `tests/unit/test_studio_action_door.py` |

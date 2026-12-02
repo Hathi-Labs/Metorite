@@ -67,6 +67,14 @@ workflow and an enable of a live one write no row. A failed insert rolls
 the move back. The auto-disable of ``service.py`` writes no row. Fences:
 ``tests/unit/test_workflows_lifecycle_rls_r8.py`` section 10 and
 ``tests/unit/test_workflows_author_gate.py``.
+
+**The connections of a trigger (WS-STU I1b, ``ai_studio_rows/I1b.md``).**
+Publish, rollback and enable call :func:`refuse_unmet_connection` before
+they write. With the org on ``STUDIO_CONNECTION_GATE_ORGS``, a trigger that
+names a connection the caller does not have gets 422 ``graph_invalid`` with
+the code ``needs_connection``. With the org off, nothing reads the registry.
+Fences: ``tests/unit/test_workflows_connections.py`` and
+``tests/unit/test_workflows_connections_r8.py``.
 """
 
 from __future__ import annotations
@@ -78,7 +86,10 @@ from collections.abc import Iterable
 from typing import Any
 
 from acb_auth import UserContext, get_current_user, require_permission
+from acb_common.db import current_tenant
+from acb_common.studio_flags import connection_gate_on
 from fastapi import Depends, HTTPException
+from gateway.package_host import resolve as package_resolve
 from gateway.routes.apps._common import record_app_audit_in
 from gateway.routes.workflows import stop_flag, unattended
 from gateway.routes.workflows.core import (
@@ -91,8 +102,11 @@ from gateway.routes.workflows.core import (
     router,
 )
 from gateway.routes.workflows.engine.graph import (
+    GraphIssue,
     GraphValidationError,
     compile_graph,
+    trigger_configs,
+    trigger_connection_issues,
 )
 from gateway.routes.workflows.service import UNATTENDED_TRIGGERS
 from pydantic import BaseModel, ConfigDict, StrictBool
@@ -124,6 +138,74 @@ ARMING_REFUSAL = (
     "workflow that has been published. Save it with the trigger off, or ask "
     "a publisher."
 )
+
+#: WS-STU I1b. The one sentence of a publish, a rollback or an enable that the
+#: connection check refuses. The name has passed the grammar of I1a
+#: (``graph.trigger_connection_issues``), so it holds no space, no newline and
+#: no character outside ASCII. The code is ``invoke.NEEDS_CONNECTION``.
+CONNECTION_REFUSAL = (
+    "This workflow names a connection that you do not have: `{name}`. It cannot "
+    "publish until that connection exists."
+)
+
+
+def _needs_connection_code() -> str:
+    """``routes/studio/invoke.NEEDS_CONNECTION``, the one code of a missing
+    connection (WS-STU I1a). The import is late, because the Studio routes
+    import this package."""
+    from gateway.routes.studio.invoke import NEEDS_CONNECTION
+
+    return NEEDS_CONNECTION
+
+
+def _graph_invalid(issues: list[GraphIssue]) -> HTTPException:
+    return HTTPException(
+        status_code=422,
+        detail={"error": "graph_invalid", "issues": [i.as_dict() for i in issues]},
+    )
+
+
+async def refuse_unmet_connection(db: Any, graph: Any, user: UserContext) -> None:
+    """422 ``graph_invalid`` when a trigger of *graph* names a connection that
+    the caller does not have (WS-STU I1b, ``ai_studio.md`` §8.1 rule 9).
+
+    Publish, rollback and enable call it before they write, because each one
+    makes a version live. The rules:
+
+    1. **Dark.** With the bound tenant off ``STUDIO_CONNECTION_GATE_ORGS``
+       (``studio_flags.connection_gate_on``), it returns at once and reads
+       nothing. The org comes from the session, never from request input.
+    2. **No name, no read.** A trigger with no ``connections`` reads nothing.
+    3. **The grammar first.** A list that the grammar of I1a refuses gets its
+       grammar issues, with no read. An old version can hold such a list,
+       because a rollback and an enable do not compile the graph.
+    4. **The one read and the one rule.** The met set is
+       ``resolve.met_connections`` of the caller in the bound org, and the
+       rule is ``resolve.first_unmet_need``. No second reader exists.
+    5. **The org account.** Each of the three routes makes a version live
+       that a holder of ``workflows:publish`` published, and that right is
+       the org tier. So the check passes ``org_approved=True``: an ``org``
+       need is met by a connected org row. A ``member`` need is met only by a
+       connected row of the caller.
+
+    The issue has the code ``needs_connection`` and the trigger node id.
+    """
+    if not connection_gate_on(current_tenant()):
+        return
+    triggers = [(nid, cfg) for nid, cfg in trigger_configs(graph)
+                if isinstance(cfg, dict) and package_resolve.connection_names(cfg) != ()]
+    if not triggers:
+        return
+    issues = [i for nid, cfg in triggers for i in trigger_connection_issues(nid, cfg)]
+    if issues:
+        raise _graph_invalid(issues)
+    met = await package_resolve.met_connections(db, viewer=str(user.email or ""))
+    for nid, cfg in triggers:
+        unmet = package_resolve.first_unmet_need(cfg, met, org_approved=True)
+        if unmet is not None:
+            name = unmet[0] or ""
+            raise _graph_invalid([GraphIssue(
+                _needs_connection_code(), CONNECTION_REFUSAL.format(name=name), nid)])
 
 
 @router.post("/{workflow_id}/publish", dependencies=[require_permission(PUBLISH_PERMISSION)])
@@ -165,6 +247,8 @@ async def publish_workflow(
                     "issues": [i.as_dict() for i in exc.issues],
                 },
             ) from exc
+        # WS-STU I1b: after the compile, before the INSERT.
+        await refuse_unmet_connection(db, graph, user)
 
         version = int(row.latest_version or 0) + 1
         vrow = (
@@ -239,6 +323,9 @@ async def rollback_workflow(
             raise HTTPException(
                 status_code=409, detail=f"v{version} is already the live version"
             )
+        # WS-STU I1b: a rollback makes the snapshot live, so its trigger
+        # connections must be met, as for a publish.
+        await refuse_unmet_connection(db, parse_jsonb(vrow.graph, {}), user)
         new_version = latest + 1
         await db.execute(
             text(
@@ -450,6 +537,21 @@ async def enable_workflow(
                 "version": int(row.latest_version),
                 "already_live": True,
             }
+        if connection_gate_on(current_tenant()):
+            # WS-STU I1b: an enable makes the latest version live again, so
+            # the trigger connections of that snapshot must be met.
+            snap = (
+                await db.execute(
+                    text(
+                        "SELECT graph FROM workflow_versions "
+                        "WHERE workflow_id = :wid AND version = :v"
+                    ),
+                    {"wid": workflow_id, "v": int(row.latest_version)},
+                )
+            ).fetchone()
+            await refuse_unmet_connection(
+                db, parse_jsonb(snap.graph, {}) if snap is not None else {}, user
+            )
         await db.execute(
             text(
                 """UPDATE workflows SET status = 'published',
