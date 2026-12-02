@@ -77,7 +77,7 @@ class Books:
         if not self.up:
             raise TallyDown
         name = req.findtext("HEADER/ID")
-        if name == "BridgeLedgers":
+        if name == "BridgeLedgersToDate":
             return parse_answer((SYNTHETIC / "SYNTHETIC_ledgers.xml").read_bytes())
         assert name == "BridgeVouchersSince", name
         sv = req.find("BODY/DESC/STATICVARIABLES")

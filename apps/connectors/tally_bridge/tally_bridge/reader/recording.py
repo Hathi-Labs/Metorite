@@ -41,9 +41,10 @@ RECORDINGS: tuple[Recording, ...] = (
         lambda c, led: envelope.collection("BridgeCompanies", company=None),
     ),
     Recording(
-        "R03_ledgers.xml",
-        "All ledgers with group and balances, for find_ledgers",
-        lambda c, led: envelope.collection("BridgeLedgers", company=c),
+        "R03b_ledgers_to_date.xml",
+        "find_ledgers: every ledger with its balance on the as-of date. R03 sent no "
+        "period, and 3,390 of 4,012 closing balances came back empty",
+        lambda c, led: envelope.ledgers_to_date(_FY_FROM, _FY_TO, company=c),
     ),
     Recording(
         "R04_trial_balance.xml",
@@ -65,6 +66,18 @@ RECORDINGS: tuple[Recording, ...] = (
         lambda c, led: envelope.report(
             "Ledger Vouchers", company=c, from_date=_MONTH_FROM, to_date=_MONTH_TO, ledger=led
         ),
+    ),
+    Recording(
+        "R06c_ledger_vouchers_collection.xml",
+        "ledger_statement rows: the vouchers of the month that touch LEDGER NAME, "
+        "a Vouchers : Ledger collection (R06, the report, answered an empty ENVELOPE)",
+        lambda c, led: envelope.ledger_vouchers(led, _MONTH_FROM, _MONTH_TO, company=c),
+    ),
+    Recording(
+        "R06d_one_ledger.xml",
+        "ledger_statement balances: LEDGER NAME alone, with its closing balance on "
+        "the last day of the month",
+        lambda c, led: envelope.one_ledger(led, _MONTH_FROM, _MONTH_TO, company=c),
     ),
     Recording(
         "R07_bills_receivable.xml",

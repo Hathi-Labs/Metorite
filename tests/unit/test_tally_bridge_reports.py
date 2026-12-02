@@ -33,6 +33,8 @@ ANSWERS = {
     "Bills Payable": "SYNTHETIC_bills_receivable.xml",
     "Day Book": "SYNTHETIC_day_book.xml",
     "BridgeVouchersInRange": "SYNTHETIC_day_book.xml",
+    "BridgeLedgerVouchers": "SYNTHETIC_day_book.xml",
+    "BridgeOneLedger": "SYNTHETIC_ledgers.xml",
     "Stock Summary": "SYNTHETIC_stock_summary.xml",
 }
 GUID = "a1b2c3d4-0000-1111-2222-333344445555-00000065"
@@ -51,7 +53,6 @@ class FakeReader:
     async def post(self, envelope: bytes):
         req = SafeET.fromstring(envelope)
         self.sent.append(req)
-        kind = req.find("HEADER/TYPE").text
         if req.find("HEADER/ID").text == "BridgeVoucherByGuid":
             guid = req.find("BODY/DESC/STATICVARIABLES/BridgeVchGuid").text
             return _one_voucher(guid) if self.filters else _all_vouchers()
@@ -145,7 +146,15 @@ def test_ledger_statement_rows():
             reader=reader,
         )
     )
-    assert _statics(reader.sent[0])["LEDGERNAME"] == "Alpha Traders"
+    # TLR-5: the ledger with its balance on the to-date, then its vouchers.
+    # The name is a variable value, never TDL text.
+    assert [r.findtext("HEADER/ID") for r in reader.sent] == [
+        "BridgeOneLedger",
+        "BridgeLedgerVouchers",
+    ]
+    for r in reader.sent:
+        assert _statics(r)["BridgeLedgerName"] == "Alpha Traders"
+        assert (_statics(r)["SVFROMDATE"], _statics(r)["SVTODATE"]) == ("20260101", "20260131")
     assert body["rows"] == [
         {
             "date": "2026-01-03",
@@ -166,8 +175,33 @@ def test_ledger_statement_rows():
             "side": "Cr",
         },
     ]
-    # Not proven yet: Tally's opening and closing wait for recording R06.
-    assert body["opening"] is None and body["closing"] is None
+    # The closing is Tally's balance on the to-date (Dr 12500.50). The month
+    # moved Dr 11800.00 and Cr 10000.00, so the opening is Dr 10700.50.
+    assert body["closing"] == {"amount": "12500.50", "side": "Dr"}
+    assert body["opening"] == {"amount": "10700.50", "side": "Dr"}
+    assert "note" not in body
+
+
+def test_ledger_statement_of_a_quiet_month_says_no_entries():
+    body = ok(
+        call(
+            "ledger_statement",
+            {"ledger": "Beta & Sons", "from_date": "2026-01-01", "to_date": "2026-01-31"},
+        )
+    )
+    assert body["rows"] == [] and body["note"] == "No entries in this range."
+    # No movement, so the opening equals the closing.
+    assert body["opening"] == body["closing"] == {"amount": "7300.00", "side": "Cr"}
+
+
+def test_ledger_statement_names_a_ledger_that_does_not_exist():
+    text = err(
+        call(
+            "ledger_statement",
+            {"ledger": "Nobody", "from_date": "2026-01-01", "to_date": "2026-01-31"},
+        )
+    )
+    assert text == "The company 'Alpha Co' has no ledger named 'Nobody'."
 
 
 def test_brief_test_9_a_range_of_120_days_is_refused_by_name():

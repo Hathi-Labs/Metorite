@@ -264,6 +264,79 @@ def vouchers_since(after_alter_id: int, from_date: date, to_date: date, *, compa
     return _voucher_collection(_SINCE, from_date, to_date, company, fetch, formula)
 
 
+# The ledgers with their balances on one date (TLR-6). R03 sent no period, and
+# 3,390 of 4,012 ledgers answered an empty CLOSINGBALANCE (2026-12-02). So
+# this request sends SVFROMDATE and SVTODATE: the closing balance is the
+# balance on the to-date.
+_LEDGERS_TO = "BridgeLedgersToDate"
+LEDGER_FETCH = ("Name", "Parent", "OpeningBalance", "ClosingBalance")
+
+
+def ledgers_to_date(from_date: date, to_date: date, *, company: str) -> bytes:
+    """Every ledger, with its balance on *to_date* (RERECORD R03b)."""
+    if to_date < from_date:
+        raise ValueError("The range ends before it starts.")
+    env, desc = _envelope("Collection", _LEDGERS_TO)
+    _statics(desc, company, from_date, to_date)
+    message = ET.SubElement(ET.SubElement(desc, "TDL"), "TDLMESSAGE")
+    coll = ET.SubElement(message, "COLLECTION", {"NAME": _LEDGERS_TO, "ISMODIFY": "No"})
+    ET.SubElement(coll, "TYPE").text = "Ledger"
+    ET.SubElement(coll, "FETCH").text = ", ".join(LEDGER_FETCH)
+    return _bytes(env)
+
+
+# One ledger's statement (TLR-5). R06, the Ledger Vouchers report, answered
+# <ENVELOPE></ENVELOPE> for a real ledger (2026-12-02). Two requests replace it,
+# both in the shapes that the bridge controls:
+# - the vouchers of the period that touch the ledger: a collection of type
+#   "Vouchers : Ledger", child of the ledger, whose name is a variable value;
+# - that one ledger, filtered by its exact name, with its balance on the
+#   to-date. The opening of the range is the closing less the movement.
+_VAR_LEDGER = "BridgeLedgerName"
+_LEDGER_VOUCHERS = "BridgeLedgerVouchers"
+_ONE_LEDGER = "BridgeOneLedger"
+_ONE_LEDGER_FILTER = f"$Name = ##{_VAR_LEDGER}"
+
+
+def _ledger_var(desc: ET.Element, message: ET.Element, ledger: str) -> None:
+    ET.SubElement(desc.find("STATICVARIABLES"), _VAR_LEDGER).text = _value(ledger)
+    var = ET.SubElement(message, "VARIABLE", {"NAME": _VAR_LEDGER})
+    ET.SubElement(var, "TYPE").text = "String"
+
+
+def ledger_vouchers(ledger: str, from_date: date, to_date: date, *, company: str) -> bytes:
+    """The vouchers of [from_date, to_date] that touch *ledger* (RERECORD R06c)."""
+    if to_date < from_date:
+        raise ValueError("The range ends before it starts.")
+    env, desc = _envelope("Collection", _LEDGER_VOUCHERS)
+    _statics(desc, company, from_date, to_date)
+    message = ET.SubElement(ET.SubElement(desc, "TDL"), "TDLMESSAGE")
+    coll = ET.SubElement(message, "COLLECTION", {"NAME": _LEDGER_VOUCHERS, "ISMODIFY": "No"})
+    ET.SubElement(coll, "TYPE").text = "Vouchers : Ledger"
+    ET.SubElement(coll, "CHILDOF").text = f"##{_VAR_LEDGER}"
+    ET.SubElement(coll, "FETCH").text = ", ".join((*LIST_FETCH, "Narration"))
+    _ledger_var(desc, message, ledger)
+    return _bytes(env)
+
+
+def one_ledger(ledger: str, from_date: date, to_date: date, *, company: str) -> bytes:
+    """One ledger by its exact name, with its balance on *to_date* (RERECORD R06d)."""
+    if to_date < from_date:
+        raise ValueError("The range ends before it starts.")
+    env, desc = _envelope("Collection", _ONE_LEDGER)
+    _statics(desc, company, from_date, to_date)
+    message = ET.SubElement(ET.SubElement(desc, "TDL"), "TDLMESSAGE")
+    coll = ET.SubElement(message, "COLLECTION", {"NAME": _ONE_LEDGER, "ISMODIFY": "No"})
+    ET.SubElement(coll, "TYPE").text = "Ledger"
+    ET.SubElement(coll, "FETCH").text = ", ".join(LEDGER_FETCH)
+    ET.SubElement(coll, "FILTER").text = "BridgeOneLedgerMatch"
+    ET.SubElement(
+        message, "SYSTEM", {"TYPE": "Formulae", "NAME": "BridgeOneLedgerMatch"}
+    ).text = _ONE_LEDGER_FILTER
+    _ledger_var(desc, message, ledger)
+    return _bytes(env)
+
+
 VOUCHER_FETCH = (
     "Date",
     "VoucherTypeName",
