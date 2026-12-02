@@ -2069,6 +2069,183 @@ class TestTheTurnCeilingHeader:
         assert r.json()["detail"]["reason"] == "run_ceiling_invalid"
 
 
+# ── STU-J3b-2a: the cap of one Studio build (`X-CC-Build`) ──────────────────
+
+
+class TestTheBuildCap:
+    """``ai_studio_rows/J3b.md``, "J3b-2", decisions 5 to 8 (task 1201). R8.
+
+    The gateway derives the key on the server. The Console sums the build
+    for the org of the CREDENTIAL and refuses at 500 credits, with the spend
+    gate on only. A bad key is a 400 on both sides of the gate.
+
+    Mutations (R7), each run by hand on 2026-12-02:
+
+    * ``store.build_spend`` drops ``organization_id = :org``:
+      ``test_org_B_with_the_same_build_id_sees_none_of_A_s_spend`` goes red.
+    * ``_spend_refusal`` asks the build cap with the gate off (the route
+      calls it whatever the gate says): ``test_the_gate_off_records_only``
+      goes red.
+    * ``_record_refusal`` drops ``build_id=``:
+      ``test_the_refusal_writes_one_row_with_its_build`` goes red.
+    """
+
+    KEY = "b-" + "5" * 32
+
+    def _seed(self, client, organization_id, credits, build_id=None):
+        """Draw spend into the build through the REAL metering path."""
+        r = client.post("/usage/record", headers=INT, json={
+            "organization_id": organization_id,
+            "request_id": f"seed-{uuid.uuid4().hex}",
+            "billed_credits": credits, "build_id": build_id or self.KEY,
+            "model": "m"})
+        assert r.status_code == 200, r.text
+
+    def _at(self, client, slug, org_id, credits):
+        _grant(client, slug, "10000")          # the BALANCE is not the issue
+        self._seed(client, org_id, credits)
+
+    def _rows(self, db, org_id):
+        with db.begin() as c:
+            return [dict(r._mapping) for r in c.execute(text(
+                "SELECT build_id, refusal_reason, billed_credits FROM usage_event "
+                "WHERE organization_id = :o AND request_id NOT LIKE 'seed-' || '%' "
+                "ORDER BY created_at"), {"o": org_id})]
+
+    def test_a_build_below_the_cap_passes(
+            self, client, org_key, org_id, gate_on):
+        slug, key = org_key
+        self._at(client, slug, org_id, "499.99")
+
+        r = _complete(client, key, headers={"X-CC-Build": self.KEY})
+        assert r.status_code == 200, r.text
+
+    def test_a_build_at_the_cap_is_403_and_the_provider_is_not_called(
+            self, client, org_key, org_id, calls, gate_on):
+        slug, key = org_key
+        self._at(client, slug, org_id, "500")
+        before = len(calls)
+
+        r = _complete(client, key, headers={"X-CC-Build": self.KEY})
+
+        assert r.status_code == 403, r.text
+        detail = r.json()["detail"]
+        assert detail["reason"] == "build_cap_exceeded"
+        assert detail["build_id"] == self.KEY
+        assert Decimal(detail["spent_credits"]) == Decimal("500")
+        assert Decimal(detail["cap_credits"]) == Decimal("500")
+        assert len(calls) == before
+
+    def test_the_refusal_writes_one_row_with_its_build(
+            self, client, org_key, org_id, db, gate_on):
+        slug, key = org_key
+        self._at(client, slug, org_id, "500")
+
+        _complete(client, key, headers={"X-CC-Build": self.KEY})
+
+        rows = self._rows(db, org_id)
+        assert len(rows) == 1, rows
+        assert rows[0]["refusal_reason"] == "build_cap_exceeded"
+        assert rows[0]["build_id"] == self.KEY
+        assert rows[0]["billed_credits"] == 0
+
+    def test_the_gate_off_records_only(
+            self, client, org_key, org_id, db):
+        slug, key = org_key
+        self._at(client, slug, org_id, "500")
+
+        r = _complete(client, key, headers={"X-CC-Build": self.KEY})
+
+        assert r.status_code == 200, r.text
+        rows = self._rows(db, org_id)
+        assert [(x["build_id"], x["refusal_reason"]) for x in rows] == [
+            (self.KEY, None)]
+
+    def test_a_call_with_no_key_writes_NULL(
+            self, client, org_key, org_id, db, gate_on):
+        slug, key = org_key
+        self._at(client, slug, org_id, "500")
+
+        assert _complete(client, key).status_code == 200
+        assert [x["build_id"] for x in self._rows(db, org_id)] == [None]
+
+    def test_org_B_with_the_same_build_id_sees_none_of_A_s_spend(
+            self, client, org_key, org_id, db, gate_on):
+        slug, key = org_key
+        self._at(client, slug, org_id, "500")
+        b_slug, b_key, b_org = _second_org(client, db)
+        _grant(client, b_slug, "10000")
+
+        assert _complete(client, key, headers={"X-CC-Build": self.KEY}).status_code == 403
+        r = _complete(client, b_key, headers={"X-CC-Build": self.KEY})
+        assert r.status_code == 200, r.text
+        assert [x["refusal_reason"] for x in self._rows(db, b_org)] == [None]
+
+    @pytest.mark.parametrize("raw", [
+        "", "abc", "b-" + "A" * 32, "b-" + "5" * 33, "b-" + "5" * 31])
+    def test_a_bad_key_is_400_and_writes_no_row(
+            self, client, org_key, org_id, db, calls, gate_on, raw):
+        slug, key = org_key
+        self._at(client, slug, org_id, "1")
+        before = len(calls)
+
+        r = _complete(client, key, headers={"X-CC-Build": raw})
+
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"]["reason"] == "build_id_invalid"
+        assert len(calls) == before
+        assert self._rows(db, org_id) == []
+
+    def test_a_bad_key_is_400_with_the_gate_off_too(self, client, org_key):
+        _, key = org_key
+        r = _complete(client, key, headers={"X-CC-Build": "abc"})
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"]["reason"] == "build_id_invalid"
+
+    def test_the_run_ceiling_is_asked_before_the_build_cap(
+            self, client, org_key, org_id, gate_on):
+        slug, key = org_key
+        _grant(client, slug, "10000")
+        _charge(client, org_id, "500", run_id="run-both")
+        self._seed(client, org_id, "500")
+
+        r = _complete(client, key, headers={
+            "X-CC-Run": "run-both", "X-CC-Build": self.KEY})
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["reason"] == "run_ceiling_exceeded"
+
+    def test_the_deployment_arm_reads_the_key_too(
+            self, client, org_key, org_id, db, gate_on):
+        slug, _ = org_key
+        self._at(client, slug, org_id, "500")
+        token = _deployment_key(db)
+        base = {"Authorization": f"Bearer {token}", "X-CC-Member": f"o@{slug}.com",
+                "X-CC-Member-Proven": "1"}
+        body = {"model": "tier-balanced",
+                "messages": [{"role": "user", "content": "hi"}]}
+
+        r = client.post("/v1/chat/completions",
+                        headers={**base, "X-CC-Build": self.KEY}, json=body)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["reason"] == "build_cap_exceeded"
+
+        r = client.post("/v1/chat/completions",
+                        headers={**base, "X-CC-Build": "abc"}, json=body)
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"]["reason"] == "build_id_invalid"
+
+    def test_the_meter_route_refuses_a_bad_key(self, client, org_key, org_id):
+        r = client.post("/usage/record", headers=INT, json={
+            "organization_id": org_id, "request_id": f"seed-{uuid.uuid4().hex}",
+            "billed_credits": "1", "build_id": "abc", "model": "m"})
+        assert r.status_code == 422, r.text
+
+    def test_a_body_cannot_carry_the_key(self, client, org_key):
+        _, key = org_key
+        r = _complete(client, key, build_id=self.KEY)
+        assert r.status_code == 422, r.text
+
+
 # ── A5 slice 5: the meter records the WALL (§8.1, migration 020) ────────────
 
 
@@ -3043,7 +3220,8 @@ class TestTheRouterImageRule:
         row = _refusal_row(db, org_id)
         assert row is not None
         assert row["refusal_reason"] == "tier_unknown"
-        assert len(_REFUSAL_REASONS) == 3
+        # STU-J3b-2a added `build_cap_exceeded`, so the closed set holds four.
+        assert len(_REFUSAL_REASONS) == 4
         # ⚠️ The MISSING binding, not the tier the caller named. `tier-vision`
         # is the thing an operator has to go and bind.
         assert row["tier"] == "tier-vision"

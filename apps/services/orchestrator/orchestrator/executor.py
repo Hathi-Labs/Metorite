@@ -2375,6 +2375,52 @@ def _start_pack_turn(
     return asyncio.ensure_future(_read())
 
 
+async def _open_build_scope(
+    stack: contextlib.ExitStack,
+    pack_apply: Any,
+    caller_thread_id: str | None,
+    *,
+    delegated: bool,
+) -> str | None:
+    """Open ``acb_llm.attribution.build_scope`` for a Studio turn (STU-J3b-2a).
+
+    Returns the key that it bound, or None. ``ai_studio_rows/J3b.md``
+    decisions 2 to 4. It binds a key only when each of these is true:
+
+    * the run is not delegated, so a child run keeps the key of its parent;
+    * the chat route named the thread, so a batch run binds nothing;
+    * ``"studio"`` is in the packs of this turn (``pack_apply.record.slugs``);
+    * :func:`_tool_injection._studio_member_open` is True. The slug alone is
+      not proof: ``_drop_pack_unless_studio`` loads it as an empty pack for
+      an org that ``STUDIO_ORGS`` lacks.
+
+    🔴 **The key is derived on the server** (R5): the bound tenant and the
+    thread id that the chat route already checked (``build_key``). It never
+    reads the request body, the page facts or a header. *stack* closes the
+    scope in the generator's ``finally``. It never raises.
+    """
+    try:
+        if delegated or not str(caller_thread_id or "").strip():
+            return None
+        slugs = getattr(getattr(pack_apply, "record", None), "slugs", None) or ()
+        if "studio" not in slugs:
+            return None
+        from orchestrator._tool_injection import _studio_member_open
+
+        if not await _studio_member_open():
+            return None
+        from acb_llm.attribution import build_key, build_scope
+
+        key = build_key(caller_thread_id)
+        if not key:
+            return None
+        stack.enter_context(build_scope(key))
+        return key
+    except Exception as exc:  # the run ceiling still covers the turn
+        _log.info("executor.build_scope_unbound", error_type=type(exc).__name__)
+        return None
+
+
 async def _apply_pack_turn(
     task: asyncio.Future[Any] | None,
     agents: list[Any],
@@ -8371,6 +8417,9 @@ async def run_agent_stream(
     _mark = _ProfileMarkHold()
     # WT-4: the pack-switch event, held with the profile mark (see below).
     _pack_switch: dict[str, Any] | None = None
+    # STU-J3b-2a: the build scope of a Studio turn (`_open_build_scope`).
+    # Closed in the same finally, so the key ends with the run.
+    _build_stack = contextlib.ExitStack()
 
     try:
         # WS-67 OA-7c: the read of layer (a) runs beside the load, and the
@@ -8677,6 +8726,11 @@ async def run_agent_stream(
                 # run key of the pack calls and the record of the packs go in
                 # now, before any tool can run. A delegated run drops both.
                 _derive_ctx(**_pack_apply.context())
+                # STU-J3b-2a: a Studio turn sends `X-CC-Build` on each model
+                # call, so the Console can stop the build at its cap.
+                await _open_build_scope(
+                    _build_stack, _pack_apply, _caller_thread_id,
+                    delegated=_delegated_run)
             _laps.lap("bind")
 
             # Chat speed (2026-10-25): the tier question asks System 1, and it
@@ -10903,6 +10957,10 @@ async def run_agent_stream(
             release_closed_cards(_closed_cards_token)
             release_approved_acts(_approved_acts_token)
             _active_run_model.reset(_model_token)
+            # STU-J3b-2a: the build key ends with the run. `build_scope`
+            # falls back to the value before the block on a foreign context.
+            with contextlib.suppress(Exception):
+                _build_stack.close()
             _release_profile_writes(_writes_token)
             _release_solo_room(_solo_token)
             # H-201: the run's workspace, tenant key and session end with it.
