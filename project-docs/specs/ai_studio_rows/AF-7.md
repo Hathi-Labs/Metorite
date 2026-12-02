@@ -78,6 +78,20 @@ A title refuses a blank value and a control character, and its cap counts code p
 
 **Fences.** `sectionEdit.test.ts` holds the model, the caps and the guards. `SectionsEditor.test.tsx` holds the controls, the labels, the lock and the three sentences.
 
+## Polish of the editors (STU-AF7f, task 4865)
+
+🔨 **BUILT, dark.** No migration and no flag. The server and the Mira text do not change.
+
+**One cell.** "A section needs one cell" is the tip of the disabled Remove of the cell. It is not a line under each section. A disabled Remove section carries its reason as a tip too.
+
+**One line.** The card says in one line why a page of sections takes no preset and no tab. The two sentences stay two constants, so `sectionsPageWhy` does not change.
+
+**A refused field.** A refused section title, header text or count label sets `aria-invalid` on its field. The field points at the sentence with `aria-describedby`. One rule in `globals.css` gives every field with `aria-invalid="true"` the danger border and the danger focus ring.
+
+**One count.** `codePoints.ts` counts a text in code points, as A2 does. Both editors and `pageModel.ts` use it. `CommitInput` takes `maxChars`, the cap of the model, and sets `maxLength` to twice that cap. The field is then never stricter than the model. The model refuses a text past the cap, and its sentence says why.
+
+**Fences.** `SectionsEditor.test.tsx` holds the tip, the one line, the invalid field and 60 emoji. `PagesTabHeader.test.tsx` holds the header fields. `fieldFocus.test.ts` holds the danger border.
+
 ## Done when
 
 A folded section stays folded after a reload. A page with no `header` draws no `PageHeader`. `test_studio_manifest.py` holds the caps. Visual review

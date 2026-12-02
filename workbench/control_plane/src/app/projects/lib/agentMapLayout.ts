@@ -8,6 +8,11 @@
  * one browser never read each other's choice. A sign-out clears it, through
  * `clearSignedOutAccount` and `clearAccountNamespaces`.
  *
+ * AMR-20d (task 4597, owner, 2026-11-30): "Group by machine" is kept the
+ * same way, under its own prefix. It is ON when the account keeps no choice,
+ * so the map shows the machine level by default. A kept OFF wins. The same
+ * sign-out clears it (`clearMapLayouts`).
+ *
  * ⚠️ This file imports almost nothing, because `lib/sessions.ts` imports it.
  *
  * Fence: `agentMapLayout.test.ts`.
@@ -62,7 +67,45 @@ export function writeLayout(scope: string | null | undefined, layout: MapLayout,
   }
 }
 
-/** Removes the kept choices of these emails, in every organization. Never throws. */
+/* ── Group by machine (AMR-20d) ─────────────────────────────────────────── */
+
+/** AMR-20d (owner, 2026-11-30): the machine level shows when the account keeps no choice. */
+export const DEFAULT_BY_MACHINE = true;
+
+/** The prefix of the key of "Group by machine". The rest is the member scope, `<email>|<orgId>`. */
+export const BY_MACHINE_PREFIX = "cc-agents-map-by-machine:";
+
+/** The key of one account's "Group by machine", or null with no account to name. */
+export function byMachineKey(scope: string | null | undefined): string | null {
+  if (!scope || !scope.includes("|")) return null;
+  return `${BY_MACHINE_PREFIX}${scope}`;
+}
+
+/** The kept "Group by machine" of one account. No account, no choice, a bad value or a bad store gives ON. */
+export function readByMachine(scope: string | null | undefined, store?: Store): boolean {
+  const key = byMachineKey(scope);
+  if (!key) return DEFAULT_BY_MACHINE;
+  try {
+    const kept = storeOf(store)?.getItem(key);
+    return kept === "off" ? false : kept === "on" ? true : DEFAULT_BY_MACHINE;
+  } catch {
+    return DEFAULT_BY_MACHINE;
+  }
+}
+
+/** Keeps "Group by machine" of one account. With no account it keeps nothing. Never throws. */
+export function writeByMachine(scope: string | null | undefined, on: boolean, store?: Store): void {
+  const key = byMachineKey(scope);
+  if (!key) return;
+  try {
+    storeOf(store)?.setItem(key, on ? "on" : "off");
+  } catch {
+    // A full or a blocked store: the choice lasts for this page only.
+  }
+}
+
+/** Removes the kept choices of these emails, in every organization: Map or List, and Group by machine. Never throws. */
 export function clearMapLayouts(emails: readonly string[]): void {
   clearAccountKeys(LAYOUT_PREFIX, emails);
+  clearAccountKeys(BY_MACHINE_PREFIX, emails);
 }

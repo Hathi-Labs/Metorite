@@ -297,7 +297,7 @@ _CASES: dict[str, list[tuple[str, Any, set[str]]]] = {
 }
 _KEY_OF = {f["type"]: f["key"] for f in _TYPED}
 # `relation` (C7b) and `person` (C8a) are the types outside this table. `visit` holds 8 hot
-# fields, which is the cap of an object, so neither can join it. `test_studio_rollup_r8.py`
+# fields, the cap of an object before C10c raised it to 16. The table stays as it is. `test_studio_rollup_r8.py`
 # runs each op of a relation on a hot field and on a cold twin, and
 # `test_studio_row_rules_r8.py` runs the ops of a hot person field.
 assert set(_CASES) | {"relation", "person"} == set(studio_query.OPS_BY_TYPE)
@@ -847,7 +847,7 @@ def test_r8_a_number_or_checkbox_filter_is_bounded_to_its_field(world, key: str,
 @pytest.fixture(autouse=True)
 def _c2c_scratch_objects(request):
     """The C2c tests define small objects with a hot field. An org holds at
-    most 24 hot fields, so each such test drops its objects at the end."""
+    most ``MAX_HOT_PER_ORG`` hot fields, so each such test drops its objects at the end."""
     yield
     if not request.node.name.startswith("test_r8_c2c") or "world" not in request.fixturenames:
         return
