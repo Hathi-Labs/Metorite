@@ -34,6 +34,9 @@ const END = "BRAND-LAYER-END";
 
 const read = (path: string) => readFileSync(path, "utf8");
 
+/** The refresh frame block of the brand layer, head and body. */
+const REFRESH_BLOCK_RE = /html\[data-brand="aroh"\]\.light \.rf-frame \{[^}]*\}/g;
+
 /** The text between the markers, and the text with that span taken out. */
 function split(css: string): { layer: string; rest: string } {
   const a = css.indexOf(START);
@@ -115,8 +118,16 @@ describe("the brand layer holds the brand colours", () => {
 
   it("1. no brand colour appears outside the two brand blocks", () => {
     const hits: string[] = [];
+    // The Aroh mark keeps its own fill, Evergreen Ink, under every accent
+    // (ArohMark.tsx, COLOR_EXCEPTIONS). The refresh frame uses the same ink as
+    // its text colour. A mark is not a theme decision, so it may repeat it.
+    const MARK = { files: ["components/ArohMark.tsx", "components/arohMark.test.ts"], hex: "#0b2519" };
     for (const { path, text } of scanned()) {
-      for (const p of PATTERNS) if (p.test(text)) hits.push(`${path}: ${p.source}`);
+      const isMark = MARK.files.some((f) => path.endsWith(f));
+      for (const p of PATTERNS) {
+        if (isMark && p.source.startsWith(MARK.hex)) continue;
+        if (p.test(text)) hits.push(`${path}: ${p.source}`);
+      }
     }
     expect(hits).toEqual([]);
   });
@@ -138,8 +149,11 @@ describe("the brand layer holds the brand colours", () => {
     }
   });
 
-  it("sets only the accent tokens", () => {
-    const cpTokens = new Set([...CP.layer.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
+  it("sets only the accent tokens, outside the refresh frame block", () => {
+    // AROH-8 (task 4947): the refresh frame block may set surface tokens too,
+    // and only inside `.rf-frame`. The test below fences it.
+    const accentLayer = CP.layer.replace(REFRESH_BLOCK_RE, "");
+    const cpTokens = new Set([...accentLayer.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
     expect([...cpTokens].sort()).toEqual(
       [
         "--primary", "--primary-fill", "--primary-foreground", "--primary-text", "--ring", "--sidebar-primary", "--sidebar-primary-foreground",
@@ -147,6 +161,32 @@ describe("the brand layer holds the brand colours", () => {
     );
     const ocTokens = new Set([...OC.layer.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
     expect([...ocTokens].sort()).toEqual(["--accent", "--accent-2", "--accent-line", "--accent-soft"].sort());
+  });
+});
+
+describe("the refresh frame block (AROH-8, task 4947)", () => {
+  const head = 'html[data-brand="aroh"].light .rf-frame';
+  const rf = block(CP.layer, head);
+
+  it("is the one block of the layer that sets surface tokens, scoped to .rf-frame", () => {
+    expect(CP.layer.match(REFRESH_BLOCK_RE)?.length).toBe(1);
+    expect(Object.keys(rf).sort()).toEqual(
+      [
+        "--rf-paper", "--rf-surface", "--rf-ink", "--rf-ink-2", "--rf-line",
+        "--background", "--card", "--foreground", "--card-foreground", "--muted-foreground", "--border",
+      ].sort(),
+    );
+    // It never sets an accent token, so a member's accent still wins.
+    for (const t of ["--primary", "--ring", "--primary-foreground"]) expect(rf[t]).toBeUndefined();
+  });
+
+  it("passes AA: ink and the second ink on the paper and the surface, the accent on the surface", () => {
+    const light = block(read(CP_CSS), 'html[data-look="glass"][data-brand="aroh"].light');
+    for (const bg of [rf["--rf-paper"], rf["--rf-surface"]]) {
+      expect(contrast(rf["--rf-ink"], bg)!).toBeGreaterThanOrEqual(7);
+      expect(contrast(rf["--rf-ink-2"], bg)!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+      expect(contrast(light["--primary"], bg)!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+    }
   });
 });
 

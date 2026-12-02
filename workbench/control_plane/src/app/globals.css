@@ -599,6 +599,25 @@ html[data-look="glass"][data-brand="aroh"].light {
   /* UI-INK-2: the same, light mode. */
   --primary-text: var(--primary-text-on-light, var(--primary));
 }
+/* The design refresh frame (AROH-8, task 4947), Aroh light. The frame is
+   always light (`components/onboarding/ForcedLight.tsx`), so only the light
+   block exists. Sage Paper, Dew Surface, Evergreen Ink, Moss Ink and
+   Hairline come from aroh-web `brand/palette/tokens.json`. The shared tokens
+   are set too, so a field or a card inside the frame takes the same paper.
+   The accent tokens stay the brand block's, and a member's accent still wins. */
+html[data-brand="aroh"].light .rf-frame {
+  --rf-paper: #f3f9ed;
+  --rf-surface: #f9fef9;
+  --rf-ink: #0b2519;
+  --rf-ink-2: #42554a;
+  --rf-line: #d6e5d5;
+  --background: var(--rf-surface);
+  --card: var(--rf-surface);
+  --foreground: var(--rf-ink);
+  --card-foreground: var(--rf-ink);
+  --muted-foreground: var(--rf-ink-2);
+  --border: var(--rf-line);
+}
 /* BRAND-LAYER-END */
 
 /* The variant: `glass:<class>` applies only under the attribute. Under
@@ -3368,4 +3387,88 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
     padding-inline: 0.75rem;
     font-size: var(--text-footnote);
   }
+}
+
+/* ── DESIGN REFRESH, stage 8a: the onboarding frame (AROH-8, task 4947) ────
+   `components/onboarding/OnboardingFrame.tsx` renders it, only when
+   NEXT_PUBLIC_DESIGN_REFRESH=1. With the flag off no element carries an
+   `rf-` class, so these rules match nothing.
+
+   The base is the Aroh design (aroh-web DESIGN.md): a light, airy page, one
+   bold left-weighted headline, one card, and the brand mark once. Per brand
+   only the mark, the name and the colours differ. The colours here are the
+   shared tokens. The Aroh values are in the brand layer above.
+
+   The bloom is the accent at a low alpha, from the top left. It reads
+   `--primary`, so a member's accent recolours it. */
+.rf-frame {
+  --rf-paper: var(--background-grouped);
+  --rf-surface: var(--card);
+  --rf-ink: var(--foreground);
+  --rf-ink-2: var(--muted-foreground);
+  --rf-line: var(--border);
+  background: var(--rf-paper);
+  color: var(--rf-ink);
+}
+.rf-frame::before {
+  content: "";
+  position: absolute;
+  inset: -20% auto auto -15%;
+  width: 70vmax;
+  height: 70vmax;
+  z-index: 0;
+  pointer-events: none;
+  background: radial-gradient(closest-side, color-mix(in oklab, var(--primary) 16%, transparent), transparent);
+}
+.rf-wordmark {
+  font-size: 1.0625rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+.rf-display {
+  font-size: clamp(2.25rem, 4.4vw, 3.75rem);
+  font-weight: 750;
+  letter-spacing: -0.04em;
+  line-height: 1.02;
+  text-wrap: balance;
+}
+.rf-lead {
+  margin-top: 1rem;
+  max-width: 44ch;
+  font-size: 1.0625rem;
+  line-height: 1.6;
+  color: var(--rf-ink-2);
+}
+.rf-card {
+  border: 1px solid var(--rf-line);
+  border-radius: 24px;
+  background: var(--rf-surface);
+  box-shadow: 0 24px 48px -24px color-mix(in oklab, var(--rf-ink) 28%, transparent);
+}
+/* The main act of a card is a 48 px pill (aroh-web DESIGN.md §4). This rule
+   matches the full-width buttons and button links inside a refresh card,
+   and so it never reaches a classic screen. (0,2,1) wins over a glass
+   height class (0,1,0). */
+.rf-card button.w-full,
+.rf-card a.w-full {
+  height: 3rem;
+  font-size: 0.9375rem;
+}
+.rf-note {
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--rf-ink-2);
+}
+.rf-rule {
+  border-top: 1px solid var(--rf-line);
+}
+.rf-drift {
+  animation: rf-drift 6s ease-in-out infinite;
+}
+@keyframes rf-drift {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-9px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rf-drift { animation: none; }
 }

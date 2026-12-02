@@ -13,6 +13,8 @@ import {
 } from "@/lib/emailOtp";
 
 import { signInErrorMessage } from "../errorCopy";
+import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 /**
  * Type the code Resend just emailed (CP-2d slice 2, clause 14).
@@ -93,6 +95,91 @@ function Form() {
   // then reports it wrong). The visible box only ever feeds `typed`.
   const { known, submitEmail } = codeEntryState(stash, typed);
 
+  // The error, the form and the note, shared by the classic card and the
+  // design refresh (AROH-8, task 4947). The markup is the classic card's.
+  const body = (
+    <>
+      {errorMessage && (
+        <div className="mt-4 rounded-md border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+          {errorMessage}
+        </div>
+      )}
+
+      <form
+        method="get"
+        action={`/api/auth/callback/${EMAIL_OTP_PROVIDER_ID}`}
+        className="mt-6 flex flex-col gap-2"
+      >
+        {/* The ONE field named `email`, and it always carries the canonical
+            form. Rendered unconditionally so there is no arrangement of this
+            page that submits a raw address. */}
+        <input type="hidden" name="email" value={submitEmail} />
+        {!known && (
+          <Input
+            type="email"
+            // Deliberately UNNAMED: a second `email` control would submit the
+            // raw string beside the canonical one and `@auth/core` reads the
+            // first, which is how this bug would come back.
+            //
+            // ⚠️ It feeds `typed`, never `stash` — writing the keystroke back
+            // into the stash would make `known` true on the first character
+            // and unmount this field mid-typing, which is exactly the P1
+            // defect this arm was rewritten to remove.
+            required
+            autoComplete="email"
+            inputSize="lg"
+            placeholder="you@company.com"
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+          />
+        )}
+        <Input
+          // `name="token"` is the parameter `@auth/core`'s callback reads, and
+          // the one a magic link carries. Renaming it breaks verification with
+          // no visible symptom until somebody tries to sign in.
+          name="token"
+          required
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          pattern={`[0-9]{${OTP_CODE_LENGTH}}`}
+          maxLength={OTP_CODE_LENGTH}
+          inputSize="lg"
+          className="text-center tracking-[0.4em]"
+          placeholder={"0".repeat(OTP_CODE_LENGTH)}
+          value={code}
+          onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+        />
+        <Button type="submit" size="lg" className="w-full">
+          Verify code
+        </Button>
+      </form>
+
+      <p className="mt-4 text-xs text-muted-foreground">
+        The code expires shortly.{" "}
+        <a href="/signin" className="underline">
+          Start again
+        </a>{" "}
+        to get a new one.
+      </p>
+    </>
+  );
+
+  if (DESIGN_REFRESH) {
+    return (
+      <OnboardingFrame
+        full
+        heading="Check your email"
+        lead={
+          known
+            ? `We sent a ${OTP_CODE_LENGTH}-digit code to ${submitEmail}.`
+            : `Enter your address and the ${OTP_CODE_LENGTH}-digit code we sent you.`
+        }
+      >
+        <div className="rf-card p-6 sm:p-8 [&>*:first-child]:mt-0">{body}</div>
+      </OnboardingFrame>
+    );
+  }
+
   return (
     <div className="flex min-h-screen items-center justify-center p-10">
       <div className="w-full max-w-sm rounded-lg border border-border bg-card p-8 text-center">
@@ -103,68 +190,7 @@ function Form() {
             : `Enter your address and the ${OTP_CODE_LENGTH}-digit code we sent you.`}
         </p>
 
-        {errorMessage && (
-          <div className="mt-4 rounded-md border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive">
-            {errorMessage}
-          </div>
-        )}
-
-        <form
-          method="get"
-          action={`/api/auth/callback/${EMAIL_OTP_PROVIDER_ID}`}
-          className="mt-6 flex flex-col gap-2"
-        >
-          {/* The ONE field named `email`, and it always carries the canonical
-              form. Rendered unconditionally so there is no arrangement of this
-              page that submits a raw address. */}
-          <input type="hidden" name="email" value={submitEmail} />
-          {!known && (
-            <Input
-              type="email"
-              // Deliberately UNNAMED: a second `email` control would submit the
-              // raw string beside the canonical one and `@auth/core` reads the
-              // first, which is how this bug would come back.
-              //
-              // ⚠️ It feeds `typed`, never `stash` — writing the keystroke back
-              // into the stash would make `known` true on the first character
-              // and unmount this field mid-typing, which is exactly the P1
-              // defect this arm was rewritten to remove.
-              required
-              autoComplete="email"
-              inputSize="lg"
-              placeholder="you@company.com"
-              value={typed}
-              onChange={(e) => setTyped(e.target.value)}
-            />
-          )}
-          <Input
-            // `name="token"` is the parameter `@auth/core`'s callback reads, and
-            // the one a magic link carries. Renaming it breaks verification with
-            // no visible symptom until somebody tries to sign in.
-            name="token"
-            required
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            pattern={`[0-9]{${OTP_CODE_LENGTH}}`}
-            maxLength={OTP_CODE_LENGTH}
-            inputSize="lg"
-            className="text-center tracking-[0.4em]"
-            placeholder={"0".repeat(OTP_CODE_LENGTH)}
-            value={code}
-            onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
-          />
-          <Button type="submit" size="lg" className="w-full">
-            Verify code
-          </Button>
-        </form>
-
-        <p className="mt-4 text-xs text-muted-foreground">
-          The code expires shortly.{" "}
-          <a href="/signin" className="underline">
-            Start again
-          </a>{" "}
-          to get a new one.
-        </p>
+        {body}
       </div>
     </div>
   );

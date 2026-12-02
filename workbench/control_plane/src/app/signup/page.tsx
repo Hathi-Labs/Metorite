@@ -6,6 +6,8 @@ import { currentIdentity } from "@/lib/gateway";
 import { signInErrorMessage } from "../signin/errorCopy";
 import SignUpForm from "./SignUpForm";
 import { productName } from "@/lib/brand";
+import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 /**
  * The self-serve signup page — the FORM over CP-2a's provision API (CP-2c
@@ -36,6 +38,17 @@ export const dynamic = "force-dynamic";
  * second phrasing of one refusal is how two surfaces come to disagree.
  */
 function SignupOff() {
+  // AROH-8 (task 4947): the design refresh, stage 8a. Off, the card below.
+  if (DESIGN_REFRESH) {
+    return (
+      <OnboardingFrame full heading="Self-serve signup is turned off here" lead={signInErrorMessage("SignupDisabled")}>
+        <p className="rf-note">
+          If your company already uses {productName()}, ask your organization&apos;s admin to invite your email
+          address. Then sign in as usual.
+        </p>
+      </OnboardingFrame>
+    );
+  }
   return (
     <div className="flex min-h-screen items-center justify-center bg-background p-10">
       <div className="w-full max-w-md rounded-lg border border-border bg-card p-8 text-center">
