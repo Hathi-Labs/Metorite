@@ -541,7 +541,8 @@ class _LockDb:
         self.seen = seen
 
     async def execute(self, statement: Any, params: Any = None) -> Any:
-        self.seen.append(str(statement))
+        key = params.get("key") if isinstance(params, dict) else None
+        self.seen.append(f"{statement} key={key}" if key else str(statement))
         return None
 
 

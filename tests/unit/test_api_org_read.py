@@ -167,7 +167,7 @@ async def test_an_org_template_stays_out_of_the_org_read(monkeypatch) -> None:
     the store of org templates is not read."""
     from gateway.connections import api_org_templates as aot
 
-    rows, wire, raw = _world(monkeypatch)
+    rows, wire, _raw = _world(monkeypatch)
     f.discovery_flag(monkeypatch)
     templates = f.use_org_templates(monkeypatch, f.OrgTemplates())
     body = {"label": "JSONPlaceholder", "summary": "Fake posts and users for a demo.",

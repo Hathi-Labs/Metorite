@@ -87,8 +87,15 @@ ORG_TEMPLATE_LIMITS = Limits(per_minute=60, per_day=None)
 #: The most org templates of one org. One more is 409 ``too_many_templates``.
 MAX_ORG_TEMPLATES = 25
 
-#: The largest connect body, and the largest stored body.
+#: The largest connect body, and the largest stored body. The stored body is
+#: measured as Postgres writes ``body::text`` (:func:`stored_size`), so the
+#: code and the CHECK ``api_org_templates_body_size`` take one number.
 MAX_BODY_BYTES = 64 * 1024
+
+#: The key of the advisory lock of the org templates of one org. The connect
+#: and the disconnect take it FIRST, then the lock of the provider, so the cap
+#: of :data:`MAX_ORG_TEMPLATES` counts under it and no two connects race.
+ORG_LOCK_PREFIX = "api.org_templates:"
 
 #: The longest ``source_url``.
 MAX_SOURCE_URL = 500
@@ -132,9 +139,11 @@ _READ_SQL = (
     "FROM api_org_templates "
     "WHERE organization_id = CAST(:org AS uuid) AND template_id = :id"
 )
+# No LIMIT on purpose: the cap holds under the org lock, and a row past the
+# cap (an older race) must still list, or its access rule cannot be written.
 _IDS_SQL = (
     "SELECT template_id FROM api_org_templates "
-    "WHERE organization_id = CAST(:org AS uuid) ORDER BY template_id LIMIT :most"
+    "WHERE organization_id = CAST(:org AS uuid) ORDER BY template_id"
 )
 _ROOM_SQL = (
     "SELECT count(*) AS held, "
@@ -146,7 +155,7 @@ _SAVE_SQL = (
     "(organization_id, template_id, version, body, ops_hash, body_hash, source, "
     "source_url, host, approved_by, approved_at, updated_at) "
     "VALUES (CAST(:org AS uuid), :id, 1, CAST(:body AS jsonb), :ops_hash, :body_hash, "
-    ":source, :source_url, :host, :approved_by, now(), now()) "
+    ":source, :source_url, :host, lower(:approved_by), now(), now()) "
     "ON CONFLICT (organization_id, template_id) DO UPDATE SET "
     "version = api_org_templates.version + 1, body = EXCLUDED.body, "
     "ops_hash = EXCLUDED.ops_hash, body_hash = EXCLUDED.body_hash, "
@@ -250,6 +259,18 @@ def _canonical(value: Any) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
 
 
+def stored_size(body: Any) -> int:
+    """The bytes of ``body::text`` as Postgres writes a JSONB value: the
+    separators ``", "`` and ``": "``, and UTF-8 with no ASCII escape. The
+    text rule refuses each control character, so no other escape differs."""
+    return len(json.dumps(body, ensure_ascii=False, separators=(", ", ": ")).encode("utf-8"))
+
+
+def org_lock_key(org: str) -> str:
+    """The key of the org lock (:data:`ORG_LOCK_PREFIX`)."""
+    return f"{ORG_LOCK_PREFIX}{org}"
+
+
 def body_hash(template_id: str, host: str, body: Any) -> str:
     """The hash of the id, the host and the body (§2.14). Unlike
     ``connect.ops_hash`` it covers the sign-in, the label and the host."""
@@ -286,7 +307,8 @@ def template_from_body(template_id: str, version: int, host: str, body: Any) -> 
     :data:`OP_KEYS` fails as ``shape``. Then the text rule and
     ``validate_org`` run.
     """
-    if not isinstance(host, str) or len(_canonical(body)) > MAX_BODY_BYTES:
+    if (not isinstance(host, str) or len(_canonical(body)) > MAX_BODY_BYTES
+            or stored_size(body) > MAX_BODY_BYTES):
         raise BodyError("over_cap")
     data = _closed(body, BODY_KEYS, BODY_KEYS)
     _check_texts(data)
@@ -369,8 +391,8 @@ async def org_ids(db: Any, org: str) -> list[str]:
 
 
 async def _read_ids(db: Any, org: str) -> list[str]:
-    """The ids of the rows of *org*, at most :data:`MAX_ORG_TEMPLATES`."""
-    rows = (await db.execute(text(_IDS_SQL), {"org": str(org), "most": MAX_ORG_TEMPLATES})).fetchall()
+    """The ids of every row of *org*. A row past the cap still lists."""
+    rows = (await db.execute(text(_IDS_SQL), {"org": str(org)})).fetchall()
     return [str(r.template_id) for r in rows]
 
 
@@ -379,7 +401,8 @@ async def _read_ids(db: Any, org: str) -> list[str]:
 
 async def has_room(db: Any, org: str, template_id: str) -> bool:
     """True when *org* may save *template_id*: it holds it already, or it
-    holds fewer than :data:`MAX_ORG_TEMPLATES`."""
+    holds fewer than :data:`MAX_ORG_TEMPLATES`. The save counts under the
+    org lock (:func:`org_lock_key`), so two connects cannot both pass."""
     row = (await db.execute(text(_ROOM_SQL), {"org": str(org), "id": template_id})).first()
     return bool(row.mine) or int(row.held) < MAX_ORG_TEMPLATES
 
@@ -387,7 +410,9 @@ async def has_room(db: Any, org: str, template_id: str) -> bool:
 async def save(db: Any, org: str, plan: Plan, *, approved_by: str) -> int:
     """Write the template row of *plan*, and give its new version: 1 for a
     new row, the old value plus 1 at each connect. The caller holds the
-    connect lock, and writes the connection row in the same transaction."""
+    connect lock, and writes the connection row in the same transaction.
+    ``approved_by`` goes through ``lower()`` in SQL, so the CHECK of the
+    column always holds."""
     row = (await db.execute(text(_SAVE_SQL), {
         "org": str(org), "id": plan.template.id, "body": json.dumps(plan.body),
         "ops_hash": plan.ops_hash, "body_hash": plan.body_hash, "source": plan.source,
@@ -417,17 +442,26 @@ def template_id_of(service_id: object) -> str | None:
 
 
 def _source_url(value: object) -> str | None:
+    """The ``source_url`` of a draft, exactly as it is stored, or ``None``.
+
+    It starts with exactly ``https://`` (the CHECK of the column is a LIKE
+    that sees case), holds no space and no control character, and is at
+    most :data:`MAX_SOURCE_URL` characters. ``urlsplit`` alone lower-cases
+    the scheme and strips a leading space, so it is only the last check.
+    """
     if value is None:
         return None
-    if not text_ok(value, MAX_SOURCE_URL):
+    if (not isinstance(value, str) or not text_ok(value, MAX_SOURCE_URL)
+            or not value.startswith("https://") or not value.isprintable()
+            or any(ch.isspace() for ch in value)):
         raise Refused(400, "bad_source_url")
     try:
-        parts = urlsplit(str(value))
+        parts = urlsplit(value)
     except ValueError:
         raise Refused(400, "bad_source_url") from None
     if parts.scheme != "https" or not parts.hostname:
         raise Refused(400, "bad_source_url")
-    return str(value)
+    return value
 
 
 def _read_json(raw: bytes) -> Mapping[str, Any]:
@@ -558,6 +592,7 @@ __all__ = [
     "MAX_ORG_TEMPLATES",
     "MAX_SOURCE_URL",
     "OP_KEYS",
+    "ORG_LOCK_PREFIX",
     "ORG_TEMPLATE_LIMITS",
     "SIGN_IN_KEYS",
     "SOURCES",
@@ -571,8 +606,10 @@ __all__ = [
     "has_room",
     "load",
     "org_ids",
+    "org_lock_key",
     "plan_connect",
     "save",
+    "stored_size",
     "template_from_body",
     "template_id_of",
     "text_ok",

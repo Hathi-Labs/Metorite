@@ -19,7 +19,10 @@ What it proves, with the database:
 - OT25: after the console disconnect, ``fresh_credential`` gives None, the
   route answers 404, and nothing goes out. The template row is gone;
 - C1 and OT29: a body that another writer changed does not load;
-- OT22: the 26th template of an org is refused, with the real count.
+- OT22: the 26th template of an org is refused, with the real count. Two
+  connects of two ids at 24 rows end with 25 rows and one 409, because the
+  count runs under the org lock (review P2-2);
+- review P2-1: no draft that the plan accepts can break a CHECK of the table.
 
 Mutation table. Each row names a mutation and the test that it breaks.
 
@@ -30,6 +33,9 @@ Mutation table. Each row names a mutation and the test that it breaks.
 | R3 | the route saves before the test read | ``test_ot10_a_failed_test_read_keeps_the_older_row`` |
 | R4 | ``from_stored`` skips the ``body_hash`` check | ``test_c1_a_changed_body_in_the_database_does_not_load`` |
 | R5 | ``_SAVE_SQL`` keeps the version at 1 | ``test_c5_a_connect_then_api_read`` |
+| R6 | ``_source_url`` takes an upper-case scheme or a space (review P2-1) | ``test_p2_1_nothing_the_plan_accepts_breaks_a_check_of_the_table`` |
+| R7 | the connect skips the org lock (review P2-2) | ``test_p2_2_two_connects_at_24_rows_end_with_25_and_one_409`` |
+| R8 | ``_IDS_SQL`` keeps ``LIMIT 25`` (review P2-2) | ``test_p2_2_a_row_past_the_cap_still_lists`` |
 """
 
 from __future__ import annotations
@@ -310,3 +316,123 @@ async def test_ot22_the_26th_template_is_refused_by_the_real_count(ns) -> None:
     assert ns.wire.sent == []
     # Org B holds none, so it may connect.
     assert (await _connect(ns, ns.org_b, ADMIN_B, f.connect_body())).status_code == 200
+
+
+# ── Review P2-1 and P2-2 (2026-12-02) ────────────────────────────────────────
+
+
+def _hostile_drafts() -> list[tuple[str, dict[str, Any], str]]:
+    """Drafts and members at the edge of each CHECK of migration 584."""
+    long_host = ".".join(["a" * 63, "b" * 63, "c" * 63]) + ".com"
+    ops = [{"name": f"list_{i}", "path": f"/items/p{i}", "title": "List the items of one kind. " * 7,
+            "query_keys": {f"filter_key_number_{k:02d}": "word" for k in range(10)}}
+           for i in range(50)]
+    return [
+        ("upper_scheme", f.org_draft(source_url="HTTPS://example.com/o.json"), ADMIN_A),
+        ("lead_space", f.org_draft(source_url=" https://example.com/o.json"), ADMIN_A),
+        ("trail_space", f.org_draft(source_url="https://example.com/o.json "), ADMIN_A),
+        ("nbsp", f.org_draft(source_url="https://example.com/\u00a0o.json"), ADMIN_A),
+        ("longest_url", f.org_draft(source_url="https://a.example/" + "x" * 482), ADMIN_A),
+        ("long_id", f.org_draft(service_id="A" * 40), ADMIN_A),
+        ("id_dashes", f.org_draft(service_id="Zz-9 api!"), ADMIN_A),
+        ("unicode_id", f.org_draft(service_id="\u00c9clair"), ADMIN_A),
+        ("short_host", f.org_draft(host="a.co"), ADMIN_A),
+        ("long_host", f.org_draft(host=long_host), ADMIN_A),
+        ("unicode_text", f.org_draft(label="Caf\u00e9 \u00fcber", summary="Posts, \u00e9t\u00e9."),
+         ADMIN_A),
+        ("mixed_member", f.org_draft(), "MiXeD.Case@Example.TEST"),
+        ("unicode_member", f.org_draft(), "\u0130stanbul.\u00df@example.test"),
+        ("big_body", f.org_draft(operations=ops), ADMIN_A),
+    ]
+
+
+async def test_p2_1_nothing_the_plan_accepts_breaks_a_check_of_the_table(ns) -> None:
+    """P2-1: each draft that ``plan_connect`` accepts saves in the real table
+    with no IntegrityError and no DataError. A refused draft is fine. The
+    size rule of the code is the size that Postgres measures."""
+    from acb_common.db import tenant_session
+    from gateway.connections import api_org_templates as aot
+
+    accepted, refused = [], []
+    for name, draft, member in _hostile_drafts():
+        approved = [op["name"] for op in draft["operations"]]
+        test_op = next(op["name"] for op in draft["operations"] if not op.get("path_keys"))
+        raw = json.dumps(f.connect_body(draft, approved=approved, test_op=test_op)).encode()
+        try:
+            plan = aot.plan_connect(raw)
+        except aot.Refused:
+            refused.append(name)
+            continue
+        async with tenant_engine_scope(_app_dsn(ns)), tenant_session(ns.org_a) as db:
+            await aot.save(db, ns.org_a, plan, approved_by=member)
+            size = (await db.execute(text(
+                "SELECT octet_length(body::text) FROM api_org_templates "
+                "WHERE template_id = :t"), {"t": plan.template.id})).scalar()
+        assert size == aot.stored_size(plan.body), name
+        accepted.append(name)
+    assert {"upper_scheme", "lead_space", "trail_space", "nbsp", "unicode_id"} <= set(refused)
+    assert {"longest_url", "long_host", "short_host", "unicode_text", "mixed_member",
+            "unicode_member", "big_body"} <= set(accepted), (accepted, refused)
+    with ns.admin_engine.connect() as c:
+        members = {r[0] for r in c.execute(text(
+            "SELECT approved_by FROM api_org_templates WHERE organization_id = CAST(:o AS uuid)"),
+            {"o": ns.org_a})}
+    assert all(m == m.lower() for m in members if m)
+
+
+async def test_p2_2_two_connects_at_24_rows_end_with_25_and_one_409(ns, monkeypatch) -> None:
+    """P2-2: two connects of two ids run at once at 24 rows. Each one waits
+    0.5 s after its count, so with no org lock both counts see 24 and the org
+    ends with 26. The org lock makes the second count wait for the first
+    commit: 25 rows and one 409 ``too_many_templates``."""
+    import asyncio
+
+    from gateway.connections import api_org_templates as aot
+
+    held = aot.MAX_ORG_TEMPLATES - 1
+    with ns.admin_engine.begin() as c:
+        for i in range(held):
+            c.execute(text(
+                "INSERT INTO api_org_templates (organization_id, template_id, body, ops_hash, "
+                "body_hash, source, host) VALUES (CAST(:o AS uuid), :t, '{}'::jsonb, 'x', "
+                "'y', 'ai', 'api.example.com')"), {"o": ns.org_a, "t": f"held_{i:02d}"})
+    real = aot.has_room
+
+    async def _slow(db: Any, org: str, template_id: str) -> bool:
+        room = await real(db, org, template_id)
+        await asyncio.sleep(0.5)
+        return room
+
+    monkeypatch.setattr(aot, "has_room", _slow)
+    user = _admin(ADMIN_A, ns.org_a)
+    async with tenant_engine_scope(_app_dsn(ns)):
+        answers = await asyncio.gather(
+            f.call_connect(user, f.connect_body(f.org_draft(service_id="Alpha API"))),
+            f.call_connect(user, f.connect_body(f.org_draft(service_id="Beta API"))))
+    with ns.admin_engine.connect() as c:
+        count = c.execute(text(
+            "SELECT count(*) FROM api_org_templates WHERE organization_id = CAST(:o AS uuid)"),
+            {"o": ns.org_a}).scalar()
+    statuses = sorted(a.status_code for a in answers)
+    assert count == aot.MAX_ORG_TEMPLATES, (statuses, count)
+    assert statuses == [200, 409], [a.text for a in answers]
+    (refused,) = [a for a in answers if a.status_code == 409]
+    assert refused.json()["detail"] == {"code": "too_many_templates"}
+
+
+async def test_p2_2_a_row_past_the_cap_still_lists(ns) -> None:
+    """P2-2: a row past the cap (an older race) still lists in ``org_ids``,
+    so ``closed_list`` keeps it and an access rule on it can be written."""
+    from acb_common.db import tenant_session
+    from gateway.connections import api_org_templates as aot
+
+    names = [f"held_{i:02d}" for i in range(aot.MAX_ORG_TEMPLATES + 2)]
+    with ns.admin_engine.begin() as c:
+        for name in names:
+            c.execute(text(
+                "INSERT INTO api_org_templates (organization_id, template_id, body, ops_hash, "
+                "body_hash, source, host) VALUES (CAST(:o AS uuid), :t, '{}'::jsonb, 'x', "
+                "'y', 'ai', 'api.example.com')"), {"o": ns.org_a, "t": name})
+    async with tenant_engine_scope(_app_dsn(ns)), tenant_session(ns.org_a) as db:
+        listed = await aot.org_ids(db, ns.org_a)
+    assert listed == names

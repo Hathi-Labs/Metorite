@@ -87,7 +87,8 @@ A failure answers ``test_read_failed`` and the upstream status only, and
 writes no row. The save writes the template row and the connection row in
 one transaction, under the lock ``api.connect:<org>:api:<id>``. The key is
 sealed by ``store.save_credential``, and the sealed ``api_domain`` equals the
-plain column. :func:`disconnect_org_template` deletes the template row and
+plain column. The save takes the org lock ``api.org_templates:<org>`` first,
+then the provider lock, and counts the cap of 25 under the org lock. :func:`disconnect_org_template` deletes the template row and
 drops the sealed key, in one transaction under the same lock. Fences:
 ``tests/unit/test_api_org_templates.py``,
 ``tests/unit/test_api_org_templates_r8.py`` (R8).
@@ -1056,6 +1057,10 @@ async def connect_org_template(
         raise HTTPException(status_code=502, detail={"code": "test_read_failed",
                                                      "status": record.upstream})
     async with tenant_session(org) as db:
+        # The org lock FIRST, then the provider lock (the order of the
+        # disconnect too). The cap counts under the org lock, so two connects
+        # of two ids cannot both pass it.
+        await db.execute(text(_LOCK_SQL), {"key": api_org_templates.org_lock_key(org)})
         await db.execute(text(_LOCK_SQL), {"key": f"api.connect:{org}:{template.provider}"})
         if not await api_org_templates.has_room(db, org, template.id):
             raise HTTPException(status_code=409, detail={"code": "too_many_templates"})
@@ -1086,6 +1091,8 @@ async def disconnect_org_template(org: str, provider: str) -> store.Connection |
     """
     template_id = provider.removeprefix("api:")
     async with tenant_session(org) as db:
+        # The lock order of the connect: the org lock, then the provider lock.
+        await db.execute(text(_LOCK_SQL), {"key": api_org_templates.org_lock_key(org)})
         await db.execute(text(_LOCK_SQL), {"key": f"api.connect:{org}:{provider}"})
         await api_org_templates.delete(db, org, template_id)
         row = await store.get(db, org, provider, OWNING_APP)

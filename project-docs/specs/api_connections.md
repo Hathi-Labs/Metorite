@@ -1231,9 +1231,11 @@ OWNER-GATE (`enforcement-flip`).
 4. Keep the approved ops. Expand the presets. Run `validate` and the org
    rules.
 5. Run the test read with the template in memory and the key.
-6. Under the advisory lock `api.connect:<org>:api:<id>`, in one tenant
-   transaction, write the template row and the connection row. The connection
-   row is provider `api:<id>`, scope `org`, `grant = admin`.
+6. Take the org lock `api.org_templates:<org>` first, and then the advisory
+   lock `api.connect:<org>:api:<id>`. The disconnect takes the two locks in
+   the same order. Count the org templates under the org lock. Then, in one
+   tenant transaction, write the template row and the connection row. The
+   connection row is provider `api:<id>`, scope `org`, `grant = admin`.
    `store.save_credential` seals `provider_meta.api_domain`, and it is equal
    to the plain column.
 
@@ -1267,9 +1269,15 @@ three slices:
 - The body is at most 64 KiB. A draft holds at most 50 ops, and an op at most
   10 query keys.
 - An org holds at most 25 org templates. One more gets 409
-  `too_many_templates`.
+  `too_many_templates`. The count runs under the org lock, so two connects
+  of two ids cannot both pass it. `org_ids` lists each row, also a row past
+  the cap.
 - Each text is at most `MAX_TEXT` long, equals `strip_hidden(text)`, and holds
   no control character.
+- `source_url` starts with exactly `https://`, and it holds no space. The
+  route stores the value that it checked. The body size is measured as
+  Postgres writes `body::text`. So no draft that the plan accepts can break
+  a CHECK of the table.
 - The connect spends one call of `mcp_tools._spend`, in the API namespace,
   before the test read.
 
@@ -1320,7 +1328,7 @@ a console model call. The audit of S4 names that path.
 | OT19 | The presets use the patterns of the table above. A `page_size` key refuses 0 and 50 | S3a | `test_api_templates.py` (extended) |
 | OT20 | A header outside `ORG_KEY_HEADERS`, or a scheme off its list, fails the org rules as `sign_in` | S3a | `test_api_templates.py` (extended) |
 | OT21 | A reconnect with no `key` gets 400 and sends nothing. A new host never gets the old sealed key | S3b | `test_api_org_templates.py` |
-| OT22 | Each cap of "The caps" refuses with a code that holds no input value | S3b | `test_api_org_templates.py` |
+| OT22 | Each cap of "The caps" refuses with a code that holds no input value. Two connects of two ids at 24 rows end with 25 rows and one 409. No accepted draft breaks a CHECK of the table | S3b | `test_api_org_templates.py`, `test_api_org_templates_r8.py` |
 | OT23 | The loader sets the limits from `ORG_TEMPLATE_LIMITS`. A body with `limits`, `version`, `id` or `hosts` fails the load | S3b | `test_api_org_templates.py` |
 | OT24 | With `API_DISCOVERY_ORGS` off, the loader and `closed_list` ignore the org rows. An `ops_hash` that differs from the column loads as None | S3b | `test_api_org_templates.py` |
 | OT25 | After a disconnect, `fresh_credential` gives None, the route answers 404, and nothing goes out | S3b | `test_api_org_templates_r8.py` |

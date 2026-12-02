@@ -30,6 +30,9 @@ test failed.
 | M8 | ``_key`` lets a ``key_header`` reconnect go with no key | ``test_ot21_a_reconnect_with_no_key_sends_nothing`` |
 | M9 | the route drops ``require_api_discovery`` | ``test_ot14_either_flag_off_is_404_before_the_permission`` |
 | M10 | ``closed_list`` lists the org ids with the flag off | ``test_ot24_the_flag_off_reads_no_org_row`` |
+| M17 | ``_source_url`` takes any scheme case or a space (review P2-1) | ``test_p2_1_a_source_url_off_the_check_is_refused_before_anything_goes`` |
+| M18 | the connect or the disconnect skips the org lock, or takes it second (review P2-2) | ``test_p2_2_the_org_lock_comes_before_the_provider_lock`` |
+| M19 | the size rule drops ``stored_size`` (review P2-1) | ``test_p2_1_the_size_rule_uses_the_stored_size`` |
 """
 
 from __future__ import annotations
@@ -641,3 +644,85 @@ def test_the_plan_and_the_loader_use_one_builder() -> None:
     assert f.S_KEY not in json.dumps(plan.body)
     with pytest.raises(TemplateError):
         aot.template_from_body(TID, 1, "localhost", plan.body)
+
+
+# ── Review P2-1 and P2-2 (2026-12-02) ────────────────────────────────────────
+
+
+@pytest.mark.parametrize("source_url", [
+    "HTTPS://example.com/o.json",
+    " https://example.com/o.json",
+    "https://example.com/o.json ",
+    "https://example.com/o\tjson",
+    "https://exa mple.com/o.json",
+    "https://example.com/\u00a0o.json",
+    "https://example.com/\u2003o.json",
+    "http://example.com/o.json",
+    "https://" + "a" * 493,
+    "https:///o.json",
+    "",
+])
+async def test_p2_1_a_source_url_off_the_check_is_refused_before_anything_goes(
+        monkeypatch, source_url) -> None:
+    """P2-1: the CHECK of ``source_url`` is a LIKE ``'https://%'`` that sees
+    case. A value that ``urlsplit`` alone takes (an upper-case scheme, a
+    leading space) would pass the plan and raise in the save, after the test
+    read. Now the plan refuses it, and nothing goes out."""
+    world = f.org_world(monkeypatch)
+    r = await f.call_connect(_admin(), f.connect_body(f.org_draft(source_url=source_url)))
+    assert r.status_code == 400 and r.json()["detail"] == {"code": "bad_source_url"}, r.text
+    assert world.wire.sent == [] and world.redis.data == {} and world.templates.rows == {}
+
+
+def test_p2_1_the_plan_keeps_the_source_url_it_checked() -> None:
+    url = "https://example.com/openapi.json?v=2"
+    plan = aot.plan_connect(json.dumps(f.connect_body(f.org_draft(source_url=url))).encode())
+    assert plan.source_url == url
+    longest = "https://a.example/" + "x" * (aot.MAX_SOURCE_URL - len("https://a.example/"))
+    plan = aot.plan_connect(json.dumps(f.connect_body(f.org_draft(source_url=longest))).encode())
+    assert plan.source_url == longest and len(longest) == aot.MAX_SOURCE_URL
+
+
+def test_p2_1_the_stored_size_is_the_size_of_the_jsonb_text() -> None:
+    """The size rule measures the body as Postgres writes ``body::text``:
+    spaces after each separator, and UTF-8 with no ASCII escape. The R8 file
+    compares it with ``octet_length(body::text)``."""
+    body = {"label": "Caf\u00e9", "summary": "a \"b\"", "sign_in": {"kind": "none"},
+            "operations": [{"name": "x", "path": "/x", "title": "T"}]}
+    text_form = ('{"label": "Caf\u00e9", "summary": "a \\"b\\"", "sign_in": {"kind": "none"}, '
+                 '"operations": [{"name": "x", "path": "/x", "title": "T"}]}')
+    assert aot.stored_size(body) == len(text_form.encode("utf-8"))
+
+
+async def test_p2_2_the_org_lock_comes_before_the_provider_lock(monkeypatch) -> None:
+    """P2-2: the connect and the disconnect take the org lock first, then the
+    provider lock, so the cap counts under one lock for the org and the two
+    paths never wait on each other in a cycle."""
+    from gateway.routes import integrations_api_connect as connect_routes
+
+    world = f.org_world(monkeypatch)
+    assert (await f.call_connect(_admin(), f.connect_body())).status_code == 200
+    org_key, provider_key = f"key=api.org_templates:{f.ORG_A}", f"key=api.connect:{f.ORG_A}:api:{TID}"
+    locks = [s for s in world.statements if "pg_advisory_xact_lock" in s]
+    assert [s.split(" key=")[1] for s in locks] == [org_key[4:], provider_key[4:]], locks
+    world.statements.clear()
+    await connect_routes.disconnect_org_template(f.ORG_A, f"api:{TID}")
+    locks = [s for s in world.statements if "pg_advisory_xact_lock" in s]
+    assert [s.split(" key=")[1] for s in locks] == [org_key[4:], provider_key[4:]], locks
+
+
+def test_p2_1_the_size_rule_uses_the_stored_size(monkeypatch) -> None:
+    """The stored form has a space after each separator, so it is larger
+    than the compact form. With the cap between the two, only the stored
+    size refuses. Mutation: drop ``stored_size`` from the size rule, and this
+    fails."""
+    body = _body()
+    compact = len(json.dumps(body, separators=(",", ":"), ensure_ascii=True).encode())
+    stored = aot.stored_size(body)
+    assert compact < stored
+    monkeypatch.setattr(aot, "MAX_BODY_BYTES", stored - 1)
+    with pytest.raises(aot.BodyError) as caught:
+        aot.template_from_body(TID, 1, f.ORG_HOST_BARE, body)
+    assert caught.value.rule == "over_cap"
+    monkeypatch.setattr(aot, "MAX_BODY_BYTES", stored)
+    assert aot.template_from_body(TID, 1, f.ORG_HOST_BARE, body).id == TID
