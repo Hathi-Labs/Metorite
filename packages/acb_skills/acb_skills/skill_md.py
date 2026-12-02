@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import yaml
+from acb_common.brand import branded
 
 from acb_skills.hidden_text import hidden_problem, strip_hidden
 from acb_skills.skill_slug import MAX_SLUG_CHARS, slug_from_name
@@ -65,7 +66,7 @@ _EXAMPLE_HEAD = re.compile(r"^## Example \d+$")
 _SKILL = "SKILL.md"
 _ACTIONS = "references/actions.md"
 _EXAMPLES = "references/examples.md"
-_ACTIONS_NOTE = "These are Metorite catalog actions. Another client cannot run them."
+_ACTIONS_NOTE = branded("These are Metorite catalog actions. Another client cannot run them.")
 _FENCE = "```"
 
 

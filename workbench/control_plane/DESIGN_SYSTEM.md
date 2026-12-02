@@ -107,6 +107,36 @@ names *are* the theme.
 **Never:** `#0ea5e9`, `rgb(…)`, `hsl(…)`, `bg-[#1a1b1e]`, or `style={{ color:
 "…" }}` with a literal.
 
+**A filled accent surface pairs a fill and an ink** (task 4788). `bg-primary`,
+`bg-accent` and `bg-sidebar-primary` paint `--primary-fill`, and the text on it
+takes `text-primary-foreground`. `accentFill()` (`lib/theme/contrast.ts`) sets
+both for a member's accent. It draws white on a blue or a deeper accent, and it
+darkens the fill when white needs it. A light accent keeps black ink. `text-primary`
+and rings keep `--primary`. Never paint accent text with
+`background: var(--primary)`. Fence: `e2e/accent-ink.spec.ts`, and
+`e2e/sidebar-row-counts.spec.ts` for the count pills on the rail.
+
+The hover of a filled control is `hover:bg-primary-hover`. It darkens the fill
+only. Do not use `hover:opacity-90`, `hover:brightness-90` or
+`hover:bg-primary/90` there. Each one lowers the contrast of the text. A control
+that keeps the page text colour takes `hover:bg-muted`, never `hover:bg-accent`.
+Fence: `src/lib/theme/contrast.test.ts`.
+
+**The accent as text takes its own value for each colour mode** (task 4897).
+`text-primary` reads `--primary-text`, not `--primary`. `accentText()`
+(`lib/theme/contrast.ts`) sets `--primary-text-on-dark` and
+`--primary-text-on-light` for a member's accent. The value is the accent itself
+when that reads at 4.5 : 1, and else the accent moved toward white (dark) or
+black (light). It reads on the page surface and on a 15% tint of the accent.
+Rings and borders keep `--primary`. Do not write `color: var(--primary)` for
+text in CSS. Do not fade accent text with `text-primary/70`: the alpha lowers
+the contrast again. Fence: `e2e/accent-text.spec.ts`, and `accentText` in
+`src/lib/theme/contrast.test.ts`.
+
+A count or a label on a filled accent takes the ink at full strength. Do not
+fade it with `opacity-*` or with an ink that has an alpha. Do not use
+`text-white` there. Fence: `src/lib/theme/contrast.test.ts`.
+
 **Text on a coloured fill takes the `-foreground` partner**, not white.
 `text-white` on `bg-warning` is invisible on a theme with a pale warning colour —
 which is not hypothetical, it was a real bug in the sandbox stylesheet.

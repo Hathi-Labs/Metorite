@@ -213,6 +213,15 @@ GATED_ROUTERS: dict[str, set[str]] = {
     # route also needs `integrations:manage`. No exemption: the callback runs
     # behind the member session through the CRM BFF callback.
     "gateway.routes.integrations_api_connect": set(),
+    # MIR-1b — the three routes of the Salesforce mirror. Gated on
+    # `feature:integrations` after the two flag 404s, and each route also
+    # needs `integrations:manage`. No exemption.
+    "gateway.routes.integrations_salesforce_mirror": set(),
+    # WS-LNK LNK-2 — the approve form of a local connector. Gated on
+    # `feature:integrations` after the `LINK_CONNECTOR_ORGS` 404, and each
+    # route also needs `integrations:manage`. No exemption: the program's two
+    # public routes live on the agent edge, not here.
+    "gateway.routes.integrations_connectors": set(),
     "gateway.routes.workflows": {
         "/workflows/hooks/{hook_token}",
     },

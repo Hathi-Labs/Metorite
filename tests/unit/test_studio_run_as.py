@@ -491,7 +491,8 @@ def test_each_read_takes_the_viewer_of_the_member_of_the_install(run: _Run,
     ("", INSTALL, "find", invoke.RUN_AS_NO_ORG),
     ("  ", INSTALL, "find", invoke.RUN_AS_NO_ORG),
     (ORG, "not-a-uuid", "find", invoke.RUN_AS_NOT_FOUND),
-    (ORG, INSTALL, "Bad Action!", invoke.RUN_AS_NOT_FOUND)])
+    (ORG, INSTALL, "Bad Action!", invoke.RUN_AS_NOT_FOUND)],
+    ids=["empty-org", "blank-org", "bad-install", "bad-action"])
 def test_a_run_that_names_nothing_reads_nothing(run: _Run, org: str, install: str,
                                                 action: str, code: str) -> None:
     got = _read(action, org=org, install=install)

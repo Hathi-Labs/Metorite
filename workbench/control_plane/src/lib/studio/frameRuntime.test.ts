@@ -1,0 +1,414 @@
+/**
+ * The frame runtime and the kit entry of a custom screen (L4a, task 4784).
+ *
+ * Each `describe` holds one done-when of the row `ai_studio_rows/L4.md` L4a:
+ *  1. each export of `@cc/ui/blocks` re-exports a file that app code imports, and
+ *     the entry declares no component;
+ *  2. the kit closure holds no `next/navigation`, no `fetch(` and no `useCachedResource`,
+ *     and the build refuses a closure that does;
+ *  3. the React of the frame is the `react` of package.json, and `createRoot` from
+ *     `react-dom/client` compiles;
+ *  6. tsc emits declaration files for the entry.
+ * And the pins of the frame stylesheet (pin 3) and of the fixture screen.
+ *
+ * The browser half is `e2e/studio-kit-frame.spec.ts`.
+ */
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+
+import ts from "typescript";
+import { describe, expect, it } from "vitest";
+
+import * as blocks from "@cc/ui/blocks";
+import * as AppIcon from "@/components/Icon";
+import * as AppTabs from "@/components/Tabs";
+import * as AppBlockState from "@/components/studio/StudioBlockState";
+import * as AppStat from "@/components/studio/StudioStat";
+import * as AppButton from "@/components/ui/Button";
+
+import { FRAME_CSP, buildSrcDoc } from "@/lib/theme/sandbox-frame";
+import { THEME } from "@/lib/theme/themes";
+
+import { buildFrameBundle, buildFrameCss, buildScreenRuntime, kitClosure } from "./frameBuild";
+import {
+  COLOUR_LITERAL,
+  FRAME_COLOUR_ALIASES,
+  KIT_BLOCKS_ENTRY,
+  KIT_ICON_NAMES,
+  KIT_ICON_SHIM,
+  KIT_LINK_SHIM,
+  frameAliasCss,
+  frameMarkup,
+  refusedIn,
+  refusedSpecifier,
+} from "./frameRuntime";
+import { openThroughParent } from "./kitLink";
+
+const ROOT = path.resolve(__dirname, "../../..");
+const SRC = path.join(ROOT, "src");
+const ENTRY = path.join(ROOT, KIT_BLOCKS_ENTRY);
+const FIXTURE = path.join(SRC, "lib", "studio", "kitScreenFixture.tsx");
+const PKG = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")) as { dependencies: Record<string, string> };
+
+/** Every .ts/.tsx under src/ that is not a test. */
+function sourceFiles(dir = SRC): string[] {
+  const out: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const full = path.join(dir, name);
+    if (statSync(full).isDirectory()) out.push(...sourceFiles(full));
+    else if (/\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name)) out.push(full);
+  }
+  return out;
+}
+
+/** The file that a specifier names, with no extension, or null for a package. */
+function target(spec: string, from: string): string | null {
+  if (spec.startsWith("@/")) return path.join(SRC, spec.slice(2));
+  if (spec.startsWith(".")) return path.resolve(path.dirname(from), spec).replace(/\.tsx?$/, "");
+  return null;
+}
+
+function parse(file: string): ts.SourceFile {
+  return ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+}
+
+/** The module specifiers that a file imports or re-exports. */
+function specifiers(file: string): string[] {
+  return parse(file).statements.flatMap((s) =>
+    (ts.isImportDeclaration(s) || ts.isExportDeclaration(s)) && s.moduleSpecifier && ts.isStringLiteral(s.moduleSpecifier)
+      ? [s.moduleSpecifier.text]
+      : [],
+  );
+}
+
+/** The text of one `@layer <name> { … }` block of a stylesheet. */
+function layerBody(css: string, name: string): string {
+  const at = css.indexOf(`@layer ${name} {`);
+  if (at < 0) return "";
+  let depth = 0;
+  for (let i = css.indexOf("{", at); i < css.length; i++) {
+    if (css[i] === "{") depth++;
+    else if (css[i] === "}" && --depth === 0) return css.slice(at, i + 1);
+  }
+  return css.slice(at);
+}
+
+describe("1. @cc/ui/blocks only re-exports files that the app imports", () => {
+  const entry = parse(ENTRY);
+
+  it("declares nothing: each statement is an `export … from`", () => {
+    const own = entry.statements.filter((s) => !(ts.isExportDeclaration(s) && s.moduleSpecifier));
+    expect(own.map((s) => s.getText().slice(0, 60))).toEqual([]);
+    expect(readFileSync(ENTRY, "utf8")).not.toMatch(/<[A-Za-z]|=>|\bfunction\b|\bclass\b|\bconst\b/);
+  });
+
+  it("re-exports only files that a file of the app imports", () => {
+    const own = new Set([ENTRY, FIXTURE].map((f) => f.replace(/\.tsx?$/, "")));
+    const app = sourceFiles().filter((f) => !own.has(f.replace(/\.tsx?$/, "")) && !f.includes(`${path.sep}lib${path.sep}studio${path.sep}frame`));
+    const imported = new Set(app.flatMap((f) => specifiers(f).map((s) => target(s, f)).filter((t): t is string => t !== null)));
+    const reexported = specifiers(ENTRY).map((s) => target(s, ENTRY));
+    expect(reexported.length).toBeGreaterThan(0);
+    for (const t of reexported) {
+      expect(t, "a kit export must come from a file of the app").not.toBeNull();
+      expect(imported.has(t as string), `${t} is not imported by any app file`).toBe(true);
+    }
+  });
+
+  it("each value export is the same object that the app draws", () => {
+    expect(blocks.StudioStat).toBe(AppStat.StudioStat);
+    expect(blocks.StudioBlockState).toBe(AppBlockState.default);
+    expect(blocks.Tabs).toBe(AppTabs.default);
+    expect(blocks.Button).toBe(AppButton.default);
+    expect(blocks.Icon).toBe(AppIcon.default);
+    expect(Object.keys(blocks).sort()).toEqual(["Button", "Icon", "StudioBlockState", "StudioStat", "Tabs"]);
+  });
+});
+
+describe("2. the kit closure stays inside the frame", () => {
+  it("holds the four leaf blocks and the link shim, and no file of Next", async () => {
+    const closure = await kitClosure(ROOT);
+    for (const f of [
+      KIT_BLOCKS_ENTRY,
+      "src/components/studio/StudioStat.tsx",
+      "src/components/studio/StudioBlockState.tsx",
+      "src/components/Tabs.tsx",
+      "src/components/ui/Button.tsx",
+      "src/components/Icon.tsx",
+      KIT_LINK_SHIM,
+    ]) expect(closure).toContain(f);
+    for (const f of closure) {
+      const text = readFileSync(path.join(ROOT, f), "utf8");
+      expect(text, f).not.toMatch(/["']next\/navigation["']/);
+      expect(refusedIn(text), f).toEqual([]);
+    }
+  });
+
+  it("refuses next/navigation, fetch( and useCachedResource", async () => {
+    expect(refusedSpecifier("next/navigation")).toMatch(/next\/navigation/);
+    expect(refusedSpecifier("next/image")).toMatch(/next\/image/);
+    expect(refusedSpecifier("next/link")).toBeNull();
+    expect(refusedSpecifier("react")).toBeNull();
+    expect(refusedIn("const r = await fetch(url)")).toHaveLength(1);
+    expect(refusedIn("useCachedResource(key)")).toHaveLength(1);
+    // The build itself refuses: a bad specifier and a bad file in the closure.
+    await expect(buildFrameBundle('import { useRouter } from "next/navigation"; console.log(useRouter);', ROOT, ROOT))
+      .rejects.toThrow(/next\/navigation/);
+    await expect(buildFrameBundle('import { getPackage } from "./src/lib/studio/realDoor"; console.log(getPackage);', ROOT, ROOT))
+      .rejects.toThrow(/refuses src\/lib\/studio\/realDoor\.ts: `fetch\(`/);
+  });
+
+  it("draws `next/link` as a plain anchor", async () => {
+    const { js, inputs } = await buildFrameBundle('import Link from "next/link"; console.log(Link);', ROOT, ROOT);
+    expect(inputs).toContain(KIT_LINK_SHIM);
+    expect(inputs.some((p) => p.includes("node_modules/next/"))).toBe(false);
+    expect(js).toContain('"a"');
+  });
+});
+
+describe("3. the frame runs the React of the app", () => {
+  it("bundles react and react-dom/client at the version of package.json, never preact", async () => {
+    const entry = [
+      'import { version } from "react";',
+      'import { createRoot } from "react-dom/client";',
+      "globalThis.__frame = { version, createRoot: typeof createRoot };",
+    ].join("\n");
+    const { js, inputs } = await buildFrameBundle(entry, ROOT, ROOT);
+    expect(inputs.some((p) => p.startsWith("node_modules/react-dom/"))).toBe(true);
+    expect(inputs.some((p) => p.includes("preact"))).toBe(false);
+    const box: Record<string, unknown> = {};
+    box.globalThis = box;
+    box.window = box;
+    vm.runInNewContext(js, box);
+    const frame = box.__frame as { version: string; createRoot: string };
+    expect(frame.version).toBe(PKG.dependencies.react);
+    expect(PKG.dependencies["react-dom"]).toBe(PKG.dependencies.react);
+    expect(frame.createRoot).toBe("function");
+  });
+});
+
+describe("6. tsc emits declaration files for the entry", () => {
+  it("writes artifactUiBlocks.d.ts with each export", () => {
+    const config = ts.getParsedCommandLineOfConfigFile(path.join(ROOT, "tsconfig.json"), {}, {
+      ...ts.sys,
+      onUnRecoverableConfigFileDiagnostic: (d) => { throw new Error(String(d.messageText)); },
+    });
+    if (!config) throw new Error("tsconfig.json did not parse");
+    const options: ts.CompilerOptions = {
+      ...config.options,
+      noEmit: false,
+      declaration: true,
+      emitDeclarationOnly: true,
+      incremental: false,
+      tsBuildInfoFile: undefined,
+      outDir: path.join(ROOT, ".kit-dts"),
+      rootDir: ROOT,
+    };
+    const written = new Map<string, string>();
+    const program = ts.createProgram([ENTRY], options);
+    const result = program.emit(undefined, (name, text) => { written.set(name, text); });
+    expect(result.emitSkipped).toBe(false);
+    const dts = [...written.entries()].find(([name]) => name.endsWith("artifactUiBlocks.d.ts"));
+    expect(dts, [...written.keys()].join("\n")).toBeDefined();
+    for (const name of ["StudioStat", "StudioBlockState", "Tabs", "Button", "Icon", "StudioDataDoor"]) {
+      expect(dts?.[1]).toContain(name);
+    }
+    expect([...written.keys()].some((n) => n.endsWith("StudioStat.d.ts"))).toBe(true);
+    const errors = ts.getPreEmitDiagnostics(program, program.getSourceFile(ENTRY));
+    expect(errors.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"))).toEqual([]);
+  }, 60_000);
+});
+
+describe("the frame stylesheet (L4 pin 3)", () => {
+  it("builds utilities from the kit closure only, and aliases each colour token to --cc-*", async () => {
+    const css = await buildFrameCss(await kitClosure(ROOT), ROOT);
+    // From the closure: StudioStat writes `bg-card` and `rounded-xl`.
+    expect(css).toMatch(/\.bg-card\s*\{/);
+    expect(css).toMatch(/\.rounded-xl\s*\{/);
+    // Not from the closure: the month grid of Calendar.
+    expect(css).not.toMatch(/\.grid-cols-7\s*\{/);
+    // app-tokens.ts is the only writer of --cc-*.
+    expect(css).not.toMatch(/(^|[\s;{])--cc-[a-z0-9-]+\s*:/);
+    // Each colour token of the app that the CSS reads is an alias of a --cc-* value.
+    const globals = readFileSync(path.join(SRC, "app", "globals.css"), "utf8");
+    const appColours = new Set([...globals.matchAll(/--color-[a-z0-9-]+:\s*var\((--[a-z0-9-]+)\)/g)].map((m) => m[1]));
+    const read = new Set([...css.matchAll(/var\((--[a-z0-9-]+)/g)].map((m) => m[1]));
+    const unaliased = [...read].filter((v) => appColours.has(v) && !(v in FRAME_COLOUR_ALIASES));
+    // These are read only by the rules of the app shell, never by a kit block (checked below).
+    const utilities = layerBody(css, "utilities");
+    expect(utilities).toContain(".bg-card");
+    const kitUnaliased = unaliased.filter((v) => utilities.includes(`var(${v})`));
+    expect(kitUnaliased).toEqual([]);
+    expect(css).toContain(frameAliasCss());
+  }, 60_000);
+
+  it("leaves no colour value in a token block of the frame", async () => {
+    const css = await buildFrameCss(await kitClosure(ROOT), ROOT);
+    const postcss = (await import("postcss")).default;
+    const bad: string[] = [];
+    postcss.parse(css).walkRules((rule) => {
+      if (!rule.selectors.every((s) => [":root", ":host", ".light"].includes(s.trim()))) return;
+      rule.walkDecls((d) => {
+        if (d.prop.startsWith("--") && COLOUR_LITERAL.test(d.value)) bad.push(`${d.prop}: ${d.value}`);
+      });
+    });
+    expect(bad).toEqual([]);
+  }, 60_000);
+
+  it("the one frame of buildSrcDoc gives a screen the tokens, the CSP and the bridge, and no artifact styles", () => {
+    const screen = buildSrcDoc("<div></div>", THEME, "light", {}, "classic", "screen");
+    const artifact = buildSrcDoc("<div></div>", THEME, "light", {});
+    for (const doc of [screen, artifact]) {
+      expect(doc).toContain(`content="${FRAME_CSP}"`);
+      expect(doc).toMatch(/--cc-card:/);
+      expect(doc).toContain("window.ccAction");
+    }
+    // Unlayered native control styles would beat each utility of a kit block.
+    expect(artifact).toContain("button, .cc-btn {");
+    expect(screen).not.toContain("button, .cc-btn {");
+    expect(screen).not.toContain(".cc-card {");
+  });
+
+  it("puts the stylesheet before the root, and escapes a closing tag", () => {
+    const html = frameMarkup('x("</script>")', "a{content:'</style>'}");
+    expect(html.indexOf("<style")).toBeLessThan(html.indexOf('id="root"'));
+    expect(html).not.toMatch(/<\/script>"\)/);
+    expect(html).toContain("<\\/style>");
+    expect(html).toContain('addEventListener("load"');
+  });
+});
+
+// L1a S1 (task 4785). Mutation: put the old text form back
+// (`<script>…${js.replace(/<\/(script)/gi, …)}…</script>`), and this case fails on `<!--`.
+describe("S1: the code of a screen crosses as JSON text", () => {
+  const HOSTILE = [
+    'const a = "<!--<script>";',
+    "const b = `</script><!--<script>`;",
+    "const c = /<!--<script>/u;",
+    "/* <!--<script> </script> */",
+    "// <!--<script>",
+  ].join("\n");
+
+  it("leaves no `<` in the script element, so the parser never leaves script data", () => {
+    const html = frameMarkup([HOSTILE, "window.__second = 1;"], "a{}");
+    const open = html.indexOf("<script>");
+    const close = html.indexOf("</script>", open);
+    expect(open).toBeGreaterThan(0);
+    expect(close).toBe(html.lastIndexOf("</script>"));
+    const body = html.slice(open + "<script>".length, close);
+    expect(body).not.toContain("<");
+    expect(body).toContain("new Function(s[i])");
+  });
+
+  it("runs each script in order, with the text the member wrote", () => {
+    const html = frameMarkup([HOSTILE + "\nwindow.__first = [a, b, String(c)];", "window.__second = window.__first.length;"], "a{}");
+    const body = html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>"));
+    const box: Record<string, unknown> = {};
+    let onLoad: (() => void) | null = null;
+    const removed: unknown[] = [];
+    const el = { parentNode: { removeChild: (x: unknown) => removed.push(x) } };
+    box.document = { currentScript: el };
+    box.window = { addEventListener: (_: string, fn: () => void) => { onLoad = fn; } };
+    box.Function = function (src: string) { return () => vm.runInNewContext(src, { window: box.window, String }); };
+    vm.runInNewContext(body, box);
+    expect(onLoad).not.toBeNull();
+    // L1a fix round, P1-1: the script left the DOM before the load, so screen code reads no script of the frame.
+    // Mutation: drop the removeChild from frameMarkup, and this line fails.
+    expect(removed).toEqual([el]);
+    (onLoad as unknown as () => void)();
+    const w = box.window as Record<string, unknown>;
+    expect(w.__first).toEqual(["<!--<script>", "</script><!--<script>", "/<!--<script>/u"]);
+    expect(w.__second).toBe(3);
+  });
+});
+
+/**
+ * Files of the closure whose icon names no kit block draws. `statusAccent.ts`
+ * holds the glyphs of a task status and a pull request for `TaskMeta`, and the
+ * kit reads only its hues.
+ */
+const ICON_TABLES_NOT_DRAWN = new Set(["src/lib/statusAccent.ts"]);
+
+/** The icon names that the files of the kit closure draw by themselves. */
+function kitIconLiterals(files: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  for (const f of files) {
+    if (ICON_TABLES_NOT_DRAWN.has(f)) continue;
+    const text = readFileSync(path.join(ROOT, f), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
+    for (const m of text.matchAll(/<Icon\b[^>]*?\bname="([A-Za-z0-9]+)"/g)) out.add(m[1]);
+    for (const m of text.matchAll(/<Icon\b[^>]*?\bname=\{([^}]*)\}/g)) {
+      for (const q of m[1].matchAll(/"([A-Z][A-Za-z0-9]+)"/g)) out.add(q[1]);
+    }
+    for (const m of text.matchAll(/\bicon:\s*"([A-Z][A-Za-z0-9]+)"/g)) out.add(m[1]);
+  }
+  return out;
+}
+
+describe("the runtime asset of a screen (L1a D3)", () => {
+  it("holds React 19.2.4, the kit and both shims, and no copy of lucide-react, under 400 KB with brotli", async () => {
+    const { js, css, version, inputs } = await buildScreenRuntime(ROOT);
+    expect(inputs).toContain(KIT_ICON_SHIM);
+    expect(inputs).toContain(KIT_LINK_SHIM);
+    expect(inputs).toContain("src/lib/studio/screenRuntime.ts");
+    expect(inputs.some((p) => p.includes("lucide-react"))).toBe(false);
+    expect(inputs).not.toContain("src/lib/icons.tsx");
+    expect(inputs.some((p) => p.includes("preact"))).toBe(false);
+    const { brotliCompressSync, constants } = await import("node:zlib");
+    const br = brotliCompressSync(Buffer.from(js), { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
+    expect(br).toBeLessThan(400_000);
+    expect(css).toContain(frameAliasCss());
+    expect(version).toMatch(/^[0-9a-f]{16}$/);
+    const box: Record<string, unknown> = {};
+    box.globalThis = box;
+    box.window = box;
+    vm.runInNewContext(js, box);
+    const rt = box.__ccScreen as { react: string; modules: Record<string, unknown>; mount: unknown };
+    expect(rt.react).toBe(PKG.dependencies.react);
+    expect(Object.keys(rt.modules).sort()).toEqual(["@cc/ui/blocks", "react", "react-dom/client", "react/jsx-runtime"]);
+    expect(typeof rt.mount).toBe("function");
+  }, 120_000);
+
+  it("names each icon that the kit draws by itself, so the parent sends its SVG", async () => {
+    const literal = kitIconLiterals(await kitClosure(ROOT));
+    expect([...literal].sort()).toEqual([...KIT_ICON_NAMES].sort());
+  }, 60_000);
+});
+
+// L1a D5. Mutation: drop the preventDefault of `openThroughParent` -> the first case fails.
+describe("a kit link never moves the frame", () => {
+  it("stops the click and asks the parent, unless a listener stopped it first", () => {
+    const opened: string[] = [];
+    const g = globalThis as unknown as { window?: unknown };
+    const before = g.window;
+    g.window = { cc: { nav: { open: async (h: string) => { opened.push(h); } } } };
+    try {
+      let stopped = false;
+      openThroughParent({ defaultPrevented: false, preventDefault: () => { stopped = true; } }, "/crm");
+      expect(stopped).toBe(true);
+      expect(opened).toEqual(["/crm"]);
+      openThroughParent({ defaultPrevented: true, preventDefault: () => { throw new Error("not again"); } }, "/x");
+      expect(opened).toEqual(["/crm"]);
+    } finally {
+      g.window = before;
+    }
+  });
+});
+
+describe("the fixture screen uses the kit only", () => {
+  it("imports react and @cc/ui/blocks, and nothing else", () => {
+    expect(specifiers(FIXTURE).sort()).toEqual(["@cc/ui/blocks", "react"]);
+  });
+
+  it("bundles for the frame with the sample door", async () => {
+    const entry = [
+      'import { createRoot } from "react-dom/client";',
+      'import Screen from "./src/lib/studio/kitScreenFixture";',
+      'import { makeSampleDoor } from "./src/lib/studio/sampleDoor";',
+      'createRoot(document.getElementById("root")!).render(<Screen door={makeSampleDoor()} />);',
+    ].join("\n");
+    const { js, inputs } = await buildFrameBundle(entry, ROOT, ROOT);
+    expect(js.length).toBeGreaterThan(0);
+    expect(inputs).toContain("src/lib/studio/kitScreenFixture.tsx");
+    expect(inputs.some((p) => p.includes("lucide-react"))).toBe(true);
+  });
+});

@@ -1,43 +1,27 @@
 #!/usr/bin/env python
-"""Make the token table of the tool packs (WS-67 STL-2, D244 item 8).
+"""Print the token cost of each tool pack (WS-67 STL-2, D244 item 8).
 
-    uv run python scripts/pack_tokens.py --check   # exit 1 when the table is stale
-    uv run python scripts/pack_tokens.py --write   # write the table and the golden
+    uv run python scripts/pack_tokens.py
+
+A report only. STL-2b (task 4906, owner answer eb8f620d) dropped the stored
+table and its golden. The budget measures each pack at run time
+(``orchestrator._tool_injection.measure_pack``, kept by
+``tool_packs.pack_cost``), so no file can go stale.
 
 For each pack of ``acb_skills.tool_packs.PACKS``, the cost is the schema tokens
 of the tools that its owner module builds, plus the tokens of its rules block.
-The script gets each tool FUNCTION through the one loader of a pack owner
-(``orchestrator._tool_injection._pack_owner_module`` and ``_owner_pack_tools``),
-and prices it with ``orchestrator._maf_mcp.schema_tokens``. It never prices a
-tool NAME: ``SKILL_FAMILIES[slug]["tools"]`` holds names only, and a price of
-names once gave a false 57,405 tokens.
-
-``NARROWING_AGENTS`` decides whether an owner builds ``narrow_and_read``. The
-script prices with each agent named, so the table holds each tool of the
-family, and two machines give the same table.
-
-``--write`` replaces the block between the markers ``# BEGIN PACK_TOKENS`` and
-``# END PACK_TOKENS`` in ``tool_packs.py``, and writes
-``tests/unit/golden/pack_tokens.json``. ``tests/unit/test_pack_tokens.py``
-runs :func:`measure` in its own process and fails when either copy is stale.
+The script names each agent in ``NARROWING_AGENTS``, so it prints the cost of
+each tool of the family: the most that a pack can cost. It never prices a tool
+NAME: ``SKILL_FAMILIES[slug]["tools"]`` holds names only, and a price of names
+once gave a false 57,405 tokens.
 Spec: ``project-docs/specs/one_assistant_context.md`` §11.5.2.
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
-import json
-import re
 import sys
 from collections.abc import Iterator
-from pathlib import Path
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-TOOL_PACKS = REPO_ROOT / "packages" / "acb_skills" / "acb_skills" / "tool_packs.py"
-GOLDEN = REPO_ROOT / "tests" / "unit" / "golden" / "pack_tokens.json"
-BEGIN = "# BEGIN PACK_TOKENS (uv run python scripts/pack_tokens.py --write)\n"
-END = "# END PACK_TOKENS\n"
-WRITE_HINT = "uv run python scripts/pack_tokens.py --write"
 
 
 @contextlib.contextmanager
@@ -89,63 +73,12 @@ def measure() -> dict[str, int]:
     return out
 
 
-def render_block(table: dict[str, int]) -> str:
-    """The text between the markers, markers included."""
-    rows = "".join(f'    "{slug}": {tokens},\n' for slug, tokens in table.items())
-    return f"{BEGIN}PACK_TOKENS: dict[str, int] = {{\n{rows}}}\n{END}"
-
-
-def render_golden(table: dict[str, int]) -> str:
-    return json.dumps(table, indent=2) + "\n"
-
-
-_BLOCK = re.compile(re.escape(BEGIN) + r".*?" + re.escape(END), re.DOTALL)
-
-
-def _source_block() -> str:
-    found = _BLOCK.search(TOOL_PACKS.read_text(encoding="utf-8"))
-    if found is None:
-        raise RuntimeError(f"{TOOL_PACKS}: no PACK_TOKENS markers")
-    return found.group(0)
-
-
-def stale(table: dict[str, int]) -> list[str]:
-    """The copies that differ from *table*: the block, the golden, or both."""
-    out: list[str] = []
-    if _source_block() != render_block(table):
-        out.append(str(TOOL_PACKS.relative_to(REPO_ROOT)))
-    golden = GOLDEN.read_text(encoding="utf-8") if GOLDEN.exists() else ""
-    if golden != render_golden(table):
-        out.append(str(GOLDEN.relative_to(REPO_ROOT)))
-    return out
-
-
-def write(table: dict[str, int]) -> None:
-    text = TOOL_PACKS.read_text(encoding="utf-8")
-    if _BLOCK.search(text) is None:
-        raise RuntimeError(f"{TOOL_PACKS}: no PACK_TOKENS markers")
-    TOOL_PACKS.write_text(_BLOCK.sub(lambda _m: render_block(table), text, count=1),
-                          encoding="utf-8", newline="\n")
-    GOLDEN.parent.mkdir(parents=True, exist_ok=True)
-    GOLDEN.write_text(render_golden(table), encoding="utf-8", newline="\n")
-
-
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--write", action="store_true", help="write the table and the golden")
-    mode.add_argument("--check", action="store_true", help="exit 1 when a copy is stale")
-    args = parser.parse_args(argv)
+    argparse.ArgumentParser(description=__doc__.splitlines()[0]).parse_args(argv)
     table = measure()
-    if args.write:
-        write(table)
-        print(f"wrote {len(table)} packs, {sum(table.values())} tokens")
-        return 0
-    bad = stale(table)
-    if bad:
-        print(f"stale: {', '.join(bad)}. Run: {WRITE_HINT}", file=sys.stderr)
-        return 1
-    print(f"ok: {len(table)} packs, {sum(table.values())} tokens")
+    for slug, tokens in table.items():
+        print(f"{slug:24} {tokens:>7}")
+    print(f"{len(table)} packs, {sum(table.values())} tokens")
     return 0
 
 

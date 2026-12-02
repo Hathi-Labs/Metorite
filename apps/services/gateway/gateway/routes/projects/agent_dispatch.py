@@ -95,6 +95,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.settings import run_agent_scope
 
 # ⚠️ H4 DONE (WS-27aa), which is why this is `tenant_session` and NOT the
 # ambient no-argument form. This module is an EVENT CONSUMER, not a request
@@ -152,6 +153,14 @@ INTERRUPTED_WRITE_SECONDS = 5.0
 
 #: The longest reply the closing timeline row keeps.
 REPLY_LIMIT = 2000
+
+#: H-444 gap 4. The row a member reads when they may not run the agent. The
+#: run does not start. Chat refuses the same member with the same check
+#: (``acb_auth.assert_can_run_agent``).
+REFUSED_BODY = (
+    "The run did not start. {member} may not run the agent {agent}. "
+    "An admin can give the permission agents:run:{agent}."
+)
 
 #: The runs this sink started that have not ended. asyncio holds a task by a
 #: weak reference only, so a run that nothing holds can be collected while it
@@ -540,6 +549,13 @@ async def on_event(source: str, event_type: str, payload: dict[str, Any]) -> Non
             held = [(task_id, name) for name in agents]
             _LIVE.update(held)
 
+            # H-444 gap 4: the run check (`agents:run:<name>`, the check of
+            # chat). After each skip above, so a skipped event writes nothing
+            # more. Before the cap, so a refused agent takes no slot and gets
+            # one row, and never a "started" row.
+            agents = await _run_checked(db, organization_id, task_id, agents, member)
+            held = [(task_id, name) for name in agents]
+
             # H-444 gap 1: the cap that holds across workers. Same
             # transaction as the "started" rows, so the lock holds until
             # they commit. A refused agent gives its pair back.
@@ -660,6 +676,12 @@ async def _run_and_record(
     ``run_id`` (H-444 gap 1) is the id of the ledger row in
     ``pm_agent_dispatch_runs``. The close sets ``closed_at`` on that row,
     and that is how the cap sees the run end.
+
+    H-444 gap 4: :func:`on_event` checked the member's ``agents:run:<name>``
+    before the "started" row. This checks again when the run starts, and a
+    refusal closes the started row and the ledger row. The run then binds its
+    task beside its agent, so the gateway limits each read of the run to the
+    task and to the project tree of the task.
     """
     try:
         from orchestrator.executor import run_agent
@@ -673,24 +695,43 @@ async def _run_and_record(
         return
 
     try:
-        result = await asyncio.wait_for(
-            # A dict payload, never the bare text (see `run_payload`).
-            # H-201 part 3: the run needs its tenant for its working dir. A
-            # shared agent with no tenant is refused. The org is the one the
-            # server-side event carries, and the task row was found in it.
-            # WS-63 PZ-2 (personalization.md §5.1): the reply goes to the
-            # task timeline, which other members read. The run is never solo,
-            # whatever context started it, so it gets no profile block.
-            # H-240: the assigner, verified by the gateway's emitter, is the
-            # run's member. ``None`` keeps a run with no member as it was.
-            run_agent(
-                agent, run_payload(message, member),
-                organization_id=organization_id,
-                session_user=member or None,
-                solo_room=False,
-            ),
-            timeout=AGENT_RUN_TIMEOUT_SECONDS,
-        )
+        # H-444 gap 4: a second check, at the start of the run. A revoke
+        # between the event and the run, or a failed read, starts no run. The
+        # close goes through `_record_outcome`, so gap 1's ledger slot frees
+        # at once. It sits inside this `try`, so a cancel while it waits (a
+        # restart, `stop_runs`) closes the rows as any other cancel does.
+        verdict = await run_check(member, agent, organization_id) if member else RUN_CHECK_OK
+        if verdict != RUN_CHECK_OK:
+            _log_refusal(task_id, agent, member, verdict)
+            state, reason, body = _refusal(member, agent, verdict)
+            await _record_outcome(
+                task_id, agent, organization_id, ok=False, detail="", body=body,
+                run_id=run_id, member=member, timeline_state=state, reason=reason,
+            )
+            return
+        # H-444 gap 5 (D-PM-9): the ONE binder of the run's agent. While it
+        # is bound, each internal call of the run sends `X-Run-Agent`, and the
+        # gateway writes the run's edits as `agent:<name>` for the member.
+        # Gap 4: the task rides beside the agent, as `X-Run-Task`.
+        with run_agent_scope(agent, task_id):
+            result = await asyncio.wait_for(
+                # A dict payload, never the bare text (see `run_payload`).
+                # H-201 part 3: the run needs its tenant for its working dir. A
+                # shared agent with no tenant is refused. The org is the one the
+                # server-side event carries, and the task row was found in it.
+                # WS-63 PZ-2 (personalization.md §5.1): the reply goes to the
+                # task timeline, which other members read. The run is never solo,
+                # whatever context started it, so it gets no profile block.
+                # H-240: the assigner, verified by the gateway's emitter, is the
+                # run's member. ``None`` keeps a run with no member as it was.
+                run_agent(
+                    agent, run_payload(message, member),
+                    organization_id=organization_id,
+                    session_user=member or None,
+                    solo_room=False,
+                ),
+                timeout=AGENT_RUN_TIMEOUT_SECONDS,
+            )
     except asyncio.CancelledError:
         # A restart, or `stop_runs`. CancelledError is not an Exception, so
         # without this clause the "started" row stays open for ever. The write
@@ -743,6 +784,7 @@ async def _run_and_record(
 async def _record_outcome(
     task_id: str, agent: str, organization_id: str, *, ok: bool, detail: str,
     body: str | None = None, run_id: str = "", member: str = "",
+    timeline_state: str | None = None, reason: str | None = None,
 ) -> None:
     """Write the closing row. ``body`` replaces the text built from ``detail``.
 
@@ -750,11 +792,17 @@ async def _record_outcome(
     ledger row of the run closes first, in its own transaction. So a task
     that a member deleted, which refuses the timeline row, still frees the
     slot of the cap.
+
+    *timeline_state* and *reason* (H-444 gap 4) name a run that did not
+    start, on the timeline row. The ledger keeps its own two states, so it
+    closes as ``failed``.
     """
     if body is None:
         body = detail if ok else f"Agent run failed: {detail}"
     state = "finished" if ok else "failed"
-    meta: dict[str, Any] = {"agent": agent, "state": state}
+    meta: dict[str, Any] = {"agent": agent, "state": timeline_state or state}
+    if reason:
+        meta["reason"] = reason
     if run_id:
         meta.update({"run_id": run_id, MEMBER_KEY: member})
         try:
@@ -775,3 +823,101 @@ async def _record_outcome(
             )
     except Exception as exc:  # pragma: no cover — the outcome write is best-effort
         _log.warning("projects.agent_dispatch_record_failed", error=str(exc))
+
+
+#: The verdicts of :func:`run_check` (H-444 gap 4).
+RUN_CHECK_OK = "ok"
+RUN_CHECK_DENIED = "denied"
+RUN_CHECK_FAILED = "check_failed"
+
+#: The row a member reads when the check of the permission failed. It does not
+#: say the member may not run the agent: nobody knows that yet.
+CHECK_FAILED_BODY = (
+    "The run did not start. The check of the permission to run the agent "
+    "{agent} failed. Assign the task again to retry."
+)
+
+
+async def run_check(member: str, agent: str, organization_id: str) -> str:
+    """May *member* run *agent* in *organization_id*? (H-444 gap 4).
+
+    The check of chat: ``acb_auth.assert_can_run_agent`` on the member's
+    access, which ``agents:run:<agent>`` grants. Before gap 4 the assignment
+    path never called it, so a member denied an agent could run it by
+    assigning a task to it. The access is the member's in the event's
+    organization (``resolve_access_in_org``, strict), never cached.
+
+    :data:`RUN_CHECK_OK`, :data:`RUN_CHECK_DENIED`, or
+    :data:`RUN_CHECK_FAILED` when the read failed. Only OK starts a run.
+    """
+    from acb_auth import UserContext, UserRole, assert_can_run_agent
+    from acb_auth.access import resolve_access_in_org
+    from fastapi import HTTPException
+
+    try:
+        access = await resolve_access_in_org(member, organization_id, strict=True)
+        assert_can_run_agent(
+            UserContext(email=member, role=UserRole.EMPLOYEE,
+                        organization_id=organization_id, access=access),
+            agent,
+        )
+    except HTTPException:
+        return RUN_CHECK_DENIED
+    except Exception as exc:  # a failed read starts no run
+        _log.warning("projects.agent_dispatch_access_failed", agent=agent,
+                     error=(str(exc) or type(exc).__name__)[:300])
+        return RUN_CHECK_FAILED
+    return RUN_CHECK_OK
+
+
+def _refusal(member: str, agent: str, verdict: str) -> tuple[str, str, str]:
+    """``(state, reason, body)`` of the row of a run that did not start."""
+    if verdict == RUN_CHECK_DENIED:
+        return ("refused", "agents:run",
+                REFUSED_BODY.format(member=member, agent=agent))
+    return "not_started", RUN_CHECK_FAILED, CHECK_FAILED_BODY.format(agent=agent)
+
+
+def _log_refusal(task_id: str, agent: str, member: str, verdict: str) -> None:
+    _log.warning(
+        "projects.agent_dispatch_not_permitted" if verdict == RUN_CHECK_DENIED
+        else "projects.agent_dispatch_check_failed",
+        task_id=task_id, agent=agent, member=member,
+        permission=f"agents:run:{agent}",
+    )
+
+
+async def _run_checked(
+    db: Any, organization_id: str, task_id: str, agents: list[str], member: str,
+) -> list[str]:
+    """The agents of *agents* that pass :func:`run_check` (H-444 gap 4).
+
+    Each other agent gets one row (:func:`_refused_row`) and gives its pair
+    of :data:`_LIVE` back. An event with no member is gap 1's case, so its
+    agents go on to ``_admit`` unchecked, and ``_admit`` refuses them.
+    """
+    if not member:
+        return agents
+    passed: list[str] = []
+    for name in agents:
+        verdict = await run_check(member, name, organization_id)
+        if verdict == RUN_CHECK_OK:
+            passed.append(name)
+            continue
+        await _refused_row(db, task_id, name, member, verdict)
+        _LIVE.discard((task_id, name))
+    return passed
+
+
+async def _refused_row(
+    db: Any, task_id: str, agent: str, member: str, verdict: str,
+) -> None:
+    """The one row of an agent that :func:`run_check` did not pass, written
+    in the session of :func:`on_event` (H-444 gap 4)."""
+    _log_refusal(task_id, agent, member, verdict)
+    state, reason, body = _refusal(member, agent, verdict)
+    await record_activity(
+        db, activity_type="agent_run", created_by=f"{AGENT_PREFIX}{agent}",
+        task_id=task_id, body=body,
+        meta={"agent": agent, "state": state, "reason": reason, MEMBER_KEY: member},
+    )

@@ -94,6 +94,9 @@ const EVIDENCE: readonly string[] = [
   "find_similar_tasks",
   // WS-SF SF-5b: the stored triage verdicts of the intake queue.
   "triage_verdict",
+  // WS-AGA AGA-11: the agents at work, and the recent runs of one agent.
+  "agents_list",
+  "agent_recent_runs",
   "task_detail",
   "task_dataset",
   "my_work",
@@ -206,6 +209,11 @@ const EVIDENCE: readonly string[] = [
   "crm_zoho_connection",
   "crm_sync_status",
   "crm_sync_health",
+  // P-3i (task 3959): the cutover preview and status, the settings and the counts.
+  "crm_cutover_preview",
+  "crm_cutover_status",
+  "crm_settings",
+  "crm_record_counts",
   // ── Every data agent (WS-48, `acb_skills/narrowing.py`) ────────────────
   // `narrow_and_read` searches, picks and reads, and changes nothing. One
   // name serves the email and the WhatsApp agents.
@@ -459,6 +467,8 @@ const WRITE: readonly string[] = [
   // P-3h (task 3958): Sync now, and the hold of one module of the Zoho sync.
   "crm_sync_now",
   "crm_set_module_sync",
+  // P-3i (task 3959): the rename of a record type.
+  "crm_rename_records",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",

@@ -2,7 +2,7 @@
 §11.5.2 and D244 item 8.
 
 With ``SEAMLESS_TOOLS_ORGS`` naming the org, the held packs (schema and rules,
-:data:`tool_packs.PACK_TOKENS`) and the found tools share ONE budget of 32,000
+:func:`tool_packs.pack_cost`, measured live since STL-2b) and the found tools share ONE budget of 32,000
 tokens, and the request still holds at most 128 tools. ``room_ok`` is the one
 rule, and each of the six room sites calls it. The base tools and the MCP
 tools never count. With the flag off, each site counts as before, and
@@ -13,7 +13,7 @@ Run: ``uv run pytest tests/unit/test_pack_tokens.py -q``.
 """
 from __future__ import annotations
 
-import importlib.util
+import dataclasses
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -31,8 +31,8 @@ ORG = "0a0a0a0a-0000-4000-8000-0000000000c2"
 SESSION = "chat-stl2"
 EVERY = frozenset(sf.pack_slugs())
 ALLOW = frozenset(tp.loadable(EVERY))
-#: Six packs of owners that the step-aside does not touch: 29,736 tokens and
-#: 101 tools on the table of 2026-12-01. No pack of the Projects owner with
+#: Six packs of owners that the step-aside does not touch: about 29,700 tokens
+#: (live measure, 2026-12-02) and 101 tools. No pack of the Projects owner with
 #: 11 tools or more fits beside them.
 #: Rule 2 of ``scripts/affected_tests.py``: the files that the table reads,
 #: by path, so a change to an owner module selects this test.
@@ -53,13 +53,13 @@ HELD = ("email", "email-setup", "studio-more", "crm-records", "studio", "studio-
 OVER = "studio-workflows"
 
 
-def _script() -> Any:
-    spec = importlib.util.spec_from_file_location(
-        "pack_tokens_script", REPO / "scripts" / "pack_tokens.py")
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
+@pytest.fixture(autouse=True)
+def _fresh_pack_costs():
+    """Drop the pack costs that a test measured (STL-2b, task 4906). A fake
+    pack row would leak into the next test, which can register the same slug
+    with other tools."""
+    yield
+    tp.PACK_TOKENS.clear()
 
 
 def _size(slug: str) -> int:
@@ -137,17 +137,57 @@ def _missing_rows() -> list[str]:
 # ── 1. The table ────────────────────────────────────────────────────────────
 
 
-def test_table_matches_the_registry() -> None:
-    """The script measures each pack again in this process: the built tool
-    functions by ``schema_tokens`` and the rules block. The table in
-    ``tool_packs.py`` and the golden must equal it. Mutation: change one
-    row, or one tool or rules text of a pack -> red."""
-    script = _script()
-    table = script.measure()
-    hint = f"PACK_TOKENS is stale. Run: {script.WRITE_HINT}"
-    assert table == tp.PACK_TOKENS, hint
-    assert script.stale(table) == [], hint
-    assert set(table) == {s for s in tp.PACKS if tp.is_pack(s)}, hint
+def test_cost_is_measured_live(monkeypatch) -> None:
+    """STL-2b (task 4906): no stored table. With no rows kept, each pack
+    costs what ``measure_pack`` measures now, above 0, and the second call
+    keeps the row and measures no more. A longer rules text costs more at
+    once, with no script to run. Mutation: put a literal table back, keep no
+    row, or price a pack from a stored number -> red."""
+    from orchestrator._tool_injection import measure_pack
+
+    monkeypatch.setattr(tp, "PACK_TOKENS", {})
+    calls: list[str] = []
+    real = tp._measure_pack
+
+    def counted(slug: str) -> int | None:
+        calls.append(slug)
+        return real(slug)
+
+    monkeypatch.setattr(tp, "_measure_pack", counted)
+    packs = [s for s in tp.PACKS if tp.is_pack(s)]
+    for slug in packs:
+        cost = tp.pack_cost(slug)
+        assert cost == measure_pack(slug) and cost > 0, slug
+    assert calls == packs
+    assert tp.pack_tokens(packs) == sum(tp.PACK_TOKENS[s] for s in packs)
+    assert calls == packs  # the rows are kept: no second measure
+    before = tp.PACK_TOKENS.pop("settings")
+    longer = tp.PACKS["settings"].rules + " Keep each answer short." * 40
+    monkeypatch.setitem(tp.PACKS, "settings", dataclasses.replace(tp.PACKS["settings"], rules=longer))
+    assert tp.pack_cost("settings") > before
+
+
+def test_no_stored_table() -> None:
+    """STL-2b: the repo holds no copy of the table that a merge on main can
+    make stale. Mutation: commit a golden, or the BEGIN marker -> red."""
+    assert not (REPO / "tests" / "unit" / "golden" / "pack_tokens.json").exists()
+    source = (REPO / "packages" / "acb_skills" / "acb_skills" / "tool_packs.py").read_text(
+        encoding="utf-8")
+    assert "# BEGIN PACK_TOKENS" not in source
+
+
+def test_unmeasured_pack_costs_the_ceiling(monkeypatch) -> None:
+    """A pack with no measure (its owner does not load, or no orchestrator in
+    the process) costs :data:`tool_packs.NO_ROW_TOOL_TOKENS` for each tool,
+    and keeps no row, so a later call measures again. A slug that is no pack
+    costs 0. Mutation: keep the ceiling as a row, or price it at 0 -> red."""
+    monkeypatch.setattr(tp, "PACK_TOKENS", {})
+    monkeypatch.setattr(tp, "_measure_pack", lambda _slug: None)
+    assert tp.pack_cost("settings") == tp.NO_ROW_TOOL_TOKENS * tp._tool_count("settings")
+    assert "settings" not in tp.PACK_TOKENS
+    assert tp.pack_cost("no-such-pack") == 0
+    monkeypatch.setattr(tp, "_measure_pack", lambda _slug: 77)
+    assert tp.pack_cost("settings") == 77 and tp.PACK_TOKENS["settings"] == 77
 
 
 def test_table_sources_name_each_owner_module() -> None:
@@ -166,17 +206,64 @@ def test_table_sources_name_each_owner_module() -> None:
     assert all((REPO / rel).is_file() for rel in TABLE_SOURCES)
 
 
-def test_every_pack_has_a_row(monkeypatch) -> None:
-    """Each pack has a row above 0, and the table holds no slug that is no
-    pack. A pack with no row fails this test. Mutation: delete a row of
-    ``PACK_TOKENS`` -> red."""
+def test_fallback_sits_above_every_real_tool(monkeypatch) -> None:
+    """A pack with no measure must never count below its real cost. So
+    :data:`tool_packs.NO_ROW_TOOL_TOKENS` sits above the real cost of one tool
+    of each pack. Mutation: set the fallback to 250 (the old budget share) ->
+    red, since ``mail-tasks`` costs about 850 for each tool."""
+    monkeypatch.setattr(tp, "PACK_TOKENS", {})
+    for slug in [s for s in tp.PACKS if tp.is_pack(s)]:
+        per_tool = tp.pack_cost(slug) / max(1, tp._tool_count(slug))
+        assert per_tool < tp.NO_ROW_TOOL_TOKENS, (slug, per_tool)
+
+
+def test_warm_measures_each_pack_once(monkeypatch) -> None:
+    """``warm_pack_costs`` measures each pack and keeps the row, so the first
+    seamless turn reads rows. ``seamless_any`` is True only when the flag
+    names an org. Mutation: warm keeps no row, or ``seamless_any`` reads True
+    for an empty flag -> red."""
+    monkeypatch.setattr(tp, "PACK_TOKENS", {})
+    packs = [s for s in tp.PACKS if tp.is_pack(s)]
+    assert tp.warm_pack_costs() == len(packs)
+    assert set(tp.PACK_TOKENS) == set(packs)
+    settings = get_settings()
+    monkeypatch.setattr(settings, "seamless_tools_orgs", "", raising=False)
+    assert tp.seamless_any() is False
+    monkeypatch.setattr(settings, "seamless_tools_orgs", ORG, raising=False)
+    assert tp.seamless_any() is True
+    assert tp.seamless_on(ORG) is True and tp.seamless_on("another-org") is False
+
+
+def test_warm_thread_follows_the_flag(monkeypatch) -> None:
+    """The gateway thread reads ``seamless_any`` on each round: with the flag
+    empty it measures nothing, and once a reload names an org it measures each
+    pack and stops. Mutation: read the flag once before the loop, or warm with
+    the flag empty -> red."""
+    monkeypatch.setattr(tp, "PACK_TOKENS", {})
+    settings = get_settings()
+    monkeypatch.setattr(settings, "seamless_tools_orgs", "", raising=False)
+    naps: list[float] = []
+    assert tp.warm_pack_costs_when_on(sleep=naps.append, rounds=3) == 0
+    assert naps == [tp.PACK_COSTS_POLL_S] * 3 and tp.PACK_TOKENS == {}
+
+    def flip(_s: float) -> None:
+        monkeypatch.setattr(settings, "seamless_tools_orgs", ORG, raising=False)
+
+    packs = [s for s in tp.PACKS if tp.is_pack(s)]
+    assert tp.warm_pack_costs_when_on(sleep=flip, rounds=5) == len(packs)
+    assert set(tp.PACK_TOKENS) == set(packs)
+
+
+def test_every_pack_measures(monkeypatch) -> None:
+    """Each pack of the registry measures above 0 in this process, so no pack
+    falls back to the ceiling in production. Mutation: an owner that builds
+    no tool, or a measure that returns 0 -> red."""
+    monkeypatch.setattr(tp, "PACK_TOKENS", {})
+    assert _missing_rows() == [s for s in tp.PACKS if tp.is_pack(s)]
+    for slug in [s for s in tp.PACKS if tp.is_pack(s)]:
+        tp.pack_cost(slug)
     assert _missing_rows() == []
     assert set(tp.PACK_TOKENS) <= set(tp.PACKS)
-    monkeypatch.setitem(sf.SKILL_FAMILIES, "zz-new", {
-        "label": "ZZ", "summary": "z", "description": "z", "owner": "x-agent",
-        "tools": ("zz_t0",)})
-    monkeypatch.setitem(tp.PACKS, "zz-new", tp.Pack(slug="zz-new", rules="ZZ"))
-    assert _missing_rows() == ["zz-new"]
 
 
 # ── 2. The budget at each site ──────────────────────────────────────────────

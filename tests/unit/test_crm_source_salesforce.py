@@ -1,4 +1,5 @@
-"""The Salesforce mirror adapter (WS-MIR MIR-1a, SA1 to SA5 and SA7 to SA10).
+"""The Salesforce mirror adapter (WS-MIR MIR-1a, SA1 to SA5 and SA7 to SA10,
+and MIR-12a, MS3 and MS4).
 
 Spec: ``project-docs/specs/crm_connectors.md`` §4.1 to §4.5 and §7.1.
 
@@ -23,6 +24,15 @@ network or holds a live credential.
 | SA8 | ``test_every_guard_call_of_the_adapter_is_a_get``, ``test_a_planted_post_is_found``, ``test_no_url_of_an_answer_is_followed`` |
 | SA9 | ``test_a_401_refreshes_once_and_retries_once``, ``test_a_second_401_stops_with_session_invalid``, ``test_no_credential_stops_with_disconnected``, ``test_a_limit_code_stops_the_run_and_is_never_a_skip`` |
 | SA10 | ``test_the_httpx_filter_redacts_each_query``, ``test_a_read_logs_no_field_name_and_no_id``, ``test_an_error_keeps_its_code_and_never_its_message`` |
+| MS3 | ``test_a_custom_setting_custom_metadata_and_code_objects_are_skipped`` (MIR-12a) |
+| MS4 | ``test_a_field_with_a_secret_name_is_never_selected_and_is_counted`` (MIR-12a) |
+
+MIR-1c (§7.5) adds ``list_ids`` and the delete and the purge of the double:
+
+| Row | Tests |
+|---|---|
+| SC6 | ``test_list_ids_walks_by_id_in_pages_of_2000``, ``test_list_ids_reads_task_through_query_all_with_is_deleted_false``, ``test_list_ids_refuses_a_cursor_off_its_shape``, ``test_list_ids_counts_each_call_against_the_budget`` |
+| SC7 | ``test_the_double_deletes_to_the_feed_and_purges_from_everything`` |
 """
 
 from __future__ import annotations
@@ -53,6 +63,7 @@ from gateway.crm_sources.base import (
     UntrustedHost,
 )
 from gateway.crm_sources.salesforce import client as sf
+from gateway.crm_sources.salesforce import objects as sf_objects
 from gateway.crm_sources.salesforce import soql
 from gateway.crm_sources.salesforce.client import (
     SalesforceObjectSkipped,
@@ -103,6 +114,7 @@ def std_fields(*, is_deleted: bool = True, keyset: str = "SystemModstamp") -> li
 def gentry(name: str, **over: Any) -> dict[str, Any]:
     base = {"name": name, "label": name, "queryable": True, "retrieveable": True,
             "deprecatedAndHidden": False, "custom": name.endswith("__c"),
+            "customSetting": False,
             "urls": {"sobject": f"{BASE}/sobjects/{name}"}}
     base.update(over)
     return base
@@ -288,6 +300,30 @@ class Org:
             # Salesforce matches the 15-character form of an id too.
             return lambda r: (r["Id"] in ids or r["Id"][:15] in ids) and r["Id"] not in hidden
         return None
+
+    # MIR-1c: a delete and a purge.
+    def _find(self, ext_id: str) -> tuple[SObject, dict[str, Any]]:
+        for obj in self.objects.values():
+            for row in obj.rows:
+                if row["Id"] == ext_id:
+                    return obj, row
+        raise KeyError(ext_id)
+
+    def delete(self, ext_id: str) -> None:
+        """A soft delete: the row goes to the recycle bin. ``IsDeleted``
+        becomes true, and ``SystemModstamp`` moves one second past the
+        newest stamp of its object, as Salesforce stamps a delete."""
+        obj, row = self._find(ext_id)
+        stamps = [_t(r["SystemModstamp"]) for r in obj.rows if r.get("SystemModstamp")]
+        if stamps:
+            at = max(stamps) + timedelta(seconds=1)
+            row["SystemModstamp"] = at.strftime("%Y-%m-%dT%H:%M:%S.000+0000")
+        row["IsDeleted"] = True
+
+    def purge(self, ext_id: str) -> None:
+        """A hard delete: the row goes, and no feed lists it."""
+        obj, row = self._find(ext_id)
+        obj.rows.remove(row)
 
     # What the tests read.
     def queries(self) -> list[str]:
@@ -571,6 +607,140 @@ async def test_the_mirror_selects_no_file_body_compound_or_secret_field(org: Org
         assert gone not in selected
     defs = {d["name"] for d in await src.list_field_defs("Account")}
     assert "Body" not in defs and "BillingStreet" in defs
+
+
+# ── MS3 and MS4 (MIR-12a): settings, metadata, code and secret fields ───────
+
+
+async def test_a_custom_setting_custom_metadata_and_code_objects_are_skipped(org: Org) -> None:
+    """MS3: each kind that often holds a credential is skipped with its code,
+    and costs no call after the discovery."""
+    org.add("Account", std_fields(), rows_at("001", [T1]))
+    org.extra_global = [
+        gentry("Keys__c", customSetting=True),
+        gentry("Plain__c", customSetting=False),
+        gentry("Odd__c", customSetting="yes"),
+        gentry("Zero__c", customSetting=0),
+        {k: v for k, v in gentry("Unsaid__c").items() if k != "customSetting"},
+        gentry("Api_Config__mdt"),
+        *(gentry(name) for name in sorted(sf_objects.CODE_OBJECTS)),
+    ]
+    src = source()
+    shape = await src.discover()
+    assert [o["name"] for o in shape["objects"]] == ["Account", "Plain__c"]
+    assert {s["name"]: s["code"] for s in shape["skipped"]} == {
+        "Keys__c": "custom_setting",
+        "Odd__c": "custom_setting",
+        "Zero__c": "custom_setting",
+        "Unsaid__c": "custom_setting",
+        "Api_Config__mdt": "custom_metadata",
+        "ApexClass": "code_object",
+        "ApexComponent": "code_object",
+        "ApexPage": "code_object",
+        "ApexTrigger": "code_object",
+        "AuraDefinition": "code_object",
+        "LightningComponentResource": "code_object",
+    }
+    before = len(org.requests)
+    for name, code in (("Keys__c", "custom_setting"), ("Api_Config__mdt", "custom_metadata"),
+                       ("ApexClass", "code_object")):
+        with pytest.raises(SalesforceObjectSkipped) as caught:
+            await src.list_changed(name)
+        assert caught.value.code == code
+    # Without a discovery, the two name rules still hold.
+    fresh = source()
+    for name, code in (("Other__mdt", "custom_metadata"), ("ApexTrigger", "code_object"),
+                       ("LightningComponentResource", "code_object")):
+        for call in (fresh.list_changed(name), fresh.list_field_defs(name)):
+            with pytest.raises(SalesforceObjectSkipped) as caught:
+                await call
+            assert caught.value.code == code
+    assert len(org.requests) == before, "a skipped object costs no call"
+
+
+#: MS4: each name that the secret rule must drop (review rounds 1 and 2). A
+#: plural part loses its ``s``. Each list of ``objects.py`` has a row here.
+SECRET_NAMES = (
+    "Api_Key__c", "APIKEY__c", "ApiKey__c", "ApiKeys__c", "Api_Keys__c", "API_KEYS__c",
+    "Private_Key__c", "privatekey__c", "PrivateKeys__c", "Private_Keys__c",
+    "Auth_Key__c", "AccessKey__c", "Client_Key__c", "Consumer_Key__c", "Signing_Key__c",
+    "Encryption_Key__c", "Session_Key__c", "Shared_Key__c", "SSH_Key__c", "HMAC_Key__c",
+    "SessionID__c", "Session_Id__c", "Auth_Code__c",
+    "Password__c", "passwd", "Passcode__c", "Passkey__c", "Pwd__c", "Pw__c", "Pass__c",
+    "OTP__c", "Otp_Code__c", "Jwt__c", "BearerHeader__c", "Credential__c", "Credentials__c",
+    "Secret__c", "Secrets__c", "Client_Secret__c", "ClientSecret__c", "CLIENTSECRET__c",
+    "Token__c", "Tokens__c", "Access_Token__c", "AccessToken__c", "Refresh_Token__c",
+    "Pin__c", "Pins__c", "Salt__c",
+    # Review round 3: a token beside an auth word, or a joined auth token.
+    "Bearer_Token__c", "Auth_Token__c", "Api_Token__c", "API_TOKEN__c", "Id_Token__c",
+    "IdToken__c", "Session_Token__c", "SessionToken__c", "OAuth_Token__c", "Personal_Token__c",
+    "Security_Token__c", "SecurityToken__c", "CSRF_Token__c", "Jwt_Token__c",
+    "Verification_Token__c", "Reset_Token__c", "Login_Token__c", "Secret_Token__c",
+    "Private_Token__c", "Client_Token__c", "GitHub_Token__c", "Github_Token__c",
+    "Slack_Token__c", "Webhook_Token__c", "WebHook_Token__c", "Service_Token__c",
+    "App_Token__c", "Device_Token__c", "SSO_Token__c", "Access_Tokens__c",
+    "refreshtoken__c", "BEARERTOKEN__c", "authtoken__c", "APITOKEN__c", "csrftoken__c",
+    "idtoken__c", "oauthtoken__c", "secrettoken__c", "sessiontoken__c",
+)
+
+#: MS4: each name that a CRM must keep, near a secret word. An Indian postal
+#: PIN, a booking deposit ("token amount"), a company secretary, a refresh
+#: date and a pass rate are data, not secrets. Review round 3: in an Indian
+#: real estate CRM a "token" is the booking deposit, so each token field that
+#: names no auth word stays. ``Tokenless_Note__c`` holds no token, so it
+#: stays too: round 2 dropped it, and that was wrong.
+NOT_SECRET_NAMES = (
+    "PinCode__c", "Pin_Code__c", "Postal_PIN__c", "Shipping_Pin__c", "Billing_Pin__c",
+    "Booking_Token__c", "Token_Date__c", "Token_Received__c", "Token_Paid__c",
+    "Token_Status__c", "Token_Cheque_No__c", "Token_Amt__c", "Token_Number__c",
+    "Tokenized__c", "Tokenless_Note__c",
+    "Token_Amount__c", "TokenRing__c", "Company_Secretary__c", "Secretary__c",
+    "Last_Refresh_Date__c", "Refreshments__c", "Saltwater__c", "Pass_Rate__c",
+    "Shipping_Street__c", "Opinion__c", "Spinner__c", "Compass__c", "Passenger__c",
+    "Client_Id__c", "Key_Account__c", "OwnerId",
+)
+
+
+@pytest.mark.parametrize("name", SECRET_NAMES)
+def test_each_secret_name_drops(name: str) -> None:
+    assert sf_objects.secret_field({"name": name}) is True, sf_objects.name_parts(name)
+
+
+@pytest.mark.parametrize("name", NOT_SECRET_NAMES)
+def test_each_crm_name_near_a_secret_word_stays(name: str) -> None:
+    assert sf_objects.secret_field({"name": name}) is False, sf_objects.name_parts(name)
+
+
+def test_a_name_that_is_not_text_counts_as_a_secret() -> None:
+    assert sf_objects.secret_field({"name": None}) is True
+    assert sf_objects.secret_field({}) is True
+
+
+async def test_a_field_with_a_secret_name_is_never_selected_and_is_counted(org: Org) -> None:
+    """MS4: a field whose name says that it holds a secret is never in a
+    query and never in a field definition. The describe counts it and names
+    it."""
+    org.add("Account", [*std_fields(), fdef("Industry"),
+                        *(fdef(name) for name in SECRET_NAMES),
+                        *(fdef(name) for name in NOT_SECRET_NAMES)],
+            rows_at("001", [T1, T2], Password__c=SENTINEL_VALUE))
+    src = source()
+    ids, _ = await read_all(src, "Account")
+    assert len(ids) == 2
+    for query in org.queries():
+        chosen = _SELECT.fullmatch(query)
+        assert chosen is not None
+        assert not set(chosen.group("fields").split(",")) & set(SECRET_NAMES), query
+    selected = _SELECT.fullmatch(org.queries()[0]).group("fields").split(",")  # type: ignore[union-attr]
+    assert "Industry" in selected and set(NOT_SECRET_NAMES) <= set(selected)
+    defs = {d["name"] for d in await src.list_field_defs("Account")}
+    assert "Industry" in defs and not defs & set(SECRET_NAMES)
+    assert set(NOT_SECRET_NAMES) <= defs
+    described = await src.described("Account")
+    assert described.secret_fields == len(SECRET_NAMES)
+    assert described.secret_field_names == tuple(sorted(SECRET_NAMES))
+    # Review round 3: "Tokenless_Note__c" holds no token, so it is selected.
+    assert "Tokenless_Note__c" in described.fields
 
 
 # ── SA3: the keyset read ────────────────────────────────────────────────────
@@ -1149,3 +1319,101 @@ def test_a_budget_off_its_type_is_refused() -> None:
     for bad in (-1, True, 1.5):
         with pytest.raises(ValueError):
             SalesforceSource(cred(), refresh=Refresher(), budget=bad)  # type: ignore[arg-type]
+
+
+# ── MIR-1c: the id walk and the double's delete and purge (SC6, SC7) ────────
+
+
+async def walk_ids(src: SalesforceSource, entity: str, *, pages: int = 50) -> tuple[list[str], int]:
+    ids: list[str] = []
+    cursor: SourceCursor | None = None
+    for n in range(1, pages + 1):
+        page = await src.list_ids(entity, cursor)
+        ids.extend(r.ext_id for r in page.records)
+        if page.next_cursor is None:
+            return ids, n
+        cursor = page.next_cursor
+    raise AssertionError("the walk did not end")
+
+
+async def test_list_ids_walks_by_id_in_pages_of_2000(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SC6: ``SELECT Id ... ORDER BY Id``, a page of ``PAGE_ROWS``, each id once.
+
+    Red when ``list_ids`` selects another field, drops the order, or sends a
+    page past the limit."""
+    org.add("Account", std_fields(), rows_at("001", [T3, T1, T2, T1, T2]))
+    src = source()
+    ids, pages = await walk_ids(src, "Account")
+    assert ids == sorted(r["Id"] for r in org.objects["Account"].rows)
+    assert pages == 1
+    (q,) = [x for x in org.queries() if "SELECT Id FROM" in x]
+    assert q == "SELECT Id FROM Account ORDER BY Id ASC LIMIT 2000"
+    assert org.requests[-1].url.path == f"{BASE}/query"
+
+    monkeypatch.setattr(sf, "PAGE_ROWS", 2)
+    org.requests.clear()
+    ids, pages = await walk_ids(source(), "Account")
+    assert ids == sorted(r["Id"] for r in org.objects["Account"].rows) and pages == 3
+    walk = [x for x in org.queries() if "SELECT Id FROM" in x]
+    assert walk[1].endswith(f"WHERE Id > '{ids[1]}' ORDER BY Id ASC LIMIT 2")
+
+
+async def test_list_ids_reads_task_through_query_all_with_is_deleted_false(org: Org) -> None:
+    """SC6: an archived Task is walked, a deleted one is not.
+
+    Red when ``list_ids`` reads Task through ``query`` (an archived row is
+    missed, so the walk deletes it) or drops ``IsDeleted = false``."""
+    rows = rows_at("00T", [T1, T2, T3])
+    rows[1]["_archived"] = True
+    rows[2]["IsDeleted"] = True
+    org.add("Task", std_fields(), rows)
+    ids, _ = await walk_ids(source(), "Task")
+    assert ids == [rows[0]["Id"], rows[1]["Id"]]
+    assert org.requests[-1].url.path == f"{BASE}/queryAll"
+    assert "IsDeleted = false" in org.queries()[-1]
+
+
+async def test_list_ids_refuses_a_cursor_off_its_shape(org: Org) -> None:
+    """SC6 and SA4: a stored walk cursor off the id shape sends no query.
+
+    Red when ``list_ids`` drops its ``is_record_id`` check."""
+    org.add("Account", std_fields(), rows_at("001", [T1]))
+    src = source()
+    with pytest.raises(SalesforceObjectSkipped) as caught:
+        await src.list_ids("Account", SourceCursor(page_token="x' OR Name != '"))
+    assert caught.value.code == "bad_cursor"
+    assert org.queries() == []
+
+
+async def test_list_ids_counts_each_call_against_the_budget(org: Org) -> None:
+    """SC6: a walk call counts in the budget, and a spent budget pauses it.
+
+    Red when ``list_ids`` sends a request past ``_check_budget``."""
+    org.add("Account", std_fields(), rows_at("001", [T1]))
+    src = source(budget=1)
+    await src.described("Account")
+    with pytest.raises(BudgetExhausted):
+        await src.list_ids("Account")
+    assert src.credits_used == 1 and org.queries() == []
+
+
+async def test_the_double_deletes_to_the_feed_and_purges_from_everything(org: Org) -> None:
+    """SC7: ``Org.delete`` puts a row in the delete feed with a newer
+    stamp. ``Org.purge`` takes it out of every read.
+
+    Red when the double's delete leaves the stamp, so a keyset feed from the
+    last cursor would never list it."""
+    rows = rows_at("001", [T1, T2, T3])
+    org.add("Account", std_fields(), rows)
+    src = source()
+    org.delete(rows[0]["Id"])
+    changed, _ = await read_all(src, "Account")
+    deleted, _ = await read_all(src, "Account", deleted=True,
+                                cursor=SourceCursor(since=_t(T3), page_token=rows[2]["Id"]))
+    assert changed == [rows[1]["Id"], rows[2]["Id"]]
+    assert deleted == [rows[0]["Id"]]
+    org.purge(rows[1]["Id"])
+    walked, _ = await walk_ids(src, "Account")
+    assert walked == [rows[2]["Id"]]
+    gone, _ = await read_all(src, "Account", deleted=True)
+    assert gone == [rows[0]["Id"]]

@@ -9,6 +9,10 @@ sandbox broker.
 grants egress with no card, so only :func:`build_tool` calls it, and only
 after the member approves the build card. ``tests/unit/test_user_tool_build.py``
 holds that scan (``test_only_build_tool_starts_a_build_after_the_card``).
+SBX-20b (§12.8 decision 3) adds one path with no card: an inline build, when
+:func:`inline_on` names the bound tenant and the session holds no mark. That
+build is ``image_only``, so it grants the door host only.
+``tests/unit/test_user_tool_inline_build.py`` holds the scan of that gate.
 ``_tool_injection.py`` imports :func:`build_tool` and :func:`run_tool`, and
 nothing else of this module. Only :func:`run_tool` calls :func:`start_run`
 (SBX-5b4).
@@ -116,6 +120,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import functools
 import json
 import os
 import re
@@ -128,6 +133,7 @@ from pathlib import Path
 from typing import Any
 
 from acb_common import get_logger, get_settings
+from acb_common.brand import branded
 
 _log = get_logger("acb_skills.user_tool_build")
 
@@ -163,6 +169,9 @@ SMOKE_INPUT = "package_smoke_input"
 SKILL_MD = "package_skill_md"
 LOCK_LINE = "package_lock_line"
 LOCK_TOO_LONG = "package_lock_too_long"
+#: An inline build may use only the packages of the image (SBX-20b, §12.8
+#: decision 4). A lock with a line refuses, so no PyPI grant ever happens.
+LOCK_NOT_EMPTY = "package_lock_not_empty"
 
 # ── The step (decisions 6 to 8) ─────────────────────────────────────────────
 
@@ -225,6 +234,22 @@ ROUNDS_EXHAUSTED = "build_rounds_exhausted"
 
 #: The budget of the first run, counted from its start (decision 2).
 RUN_BUDGET_S = 900
+
+#: Extra seconds on top of the step budgets before the beat of a long call
+#: stops (SBX-20a). The persist step and the engine cleanup have no deadline
+#: of their own, so the beat must not outlive the budgets for ever.
+BEAT_MARGIN_S = 120.0
+
+
+def _beat_ceiling(*, build: bool) -> float:
+    """The most seconds a ``build_tool`` or ``run_tool`` call sends beats."""
+    from acb_skills import sandbox_held
+
+    ceiling = RUN_BUDGET_S + BEAT_MARGIN_S
+    if build:
+        step = float(getattr(get_settings(), "user_tool_step_seconds_build", 600))
+        ceiling += step + sandbox_held.RESULTS_GRACE_S + RUN_BUDGET_S
+    return ceiling
 #: The life of the run capability (decision 2, ``MAX_TTL_S``).
 RUN_TTL_S = 900
 #: The one run command. ``broker.exec`` clamps it to the shared clamp of 300
@@ -523,32 +548,37 @@ def tool_manifest(gap_id: str, need: str, brief: str,
     }
 
 
-def check_package(pkg_dir: Path, approved_scopes: Iterable[str]) -> Package:
+def check_package(pkg_dir: Path, approved_scopes: Iterable[str], *,
+                  image_only: bool = False) -> Package:
     """Check one package on the host (decision 5). Raises :class:`PackageRefused`.
 
     *pkg_dir* is ``<tool-data>/pkg``. Each read goes through the safe opener
     from ``<tool-data>``, so no link at any depth is followed. A container
-    writes this dir, so every byte here is untrusted input.
+    writes this dir, so every byte here is untrusted input. *image_only* is
+    the rule of an inline build (SBX-20b, §12.8 decision 4).
     """
-    return _check_files(_read_files(pkg_dir), approved_scopes)
+    return _check_files(_read_files(pkg_dir), approved_scopes, image_only=image_only)
 
 
-def check_and_copy(pkg_dir: Path, approved_scopes: Iterable[str]) -> CheckedCopy:
+def check_and_copy(pkg_dir: Path, approved_scopes: Iterable[str], *,
+                   image_only: bool = False) -> CheckedCopy:
     """:func:`check_package`, and the copy of the same bytes (decision 16).
     One read through the safe opener gives both. Raises
     :class:`PackageRefused`."""
     raw = _read_files(pkg_dir)
-    package = _check_files(raw, approved_scopes)
+    package = _check_files(raw, approved_scopes, image_only=image_only)
     # Each of the five files decoded as UTF-8 in the check.
     files = {name: data.decode("utf-8") for name, data in raw.items()}
     return CheckedCopy(package=package, files=files, sha256=files_sha256(files))
 
 
 def _check_files(files: dict[str, bytes], approved_scopes: Iterable[str],
-                 writable: Iterable[str] = ()) -> Package:
+                 writable: Iterable[str] = (), *, image_only: bool = False) -> Package:
     """The checks of decision 5 on the bytes of the five files. *writable*
     is empty for a build, so a write scope refuses (see
-    :func:`_check_tool_json`)."""
+    :func:`_check_tool_json`). With *image_only* (an inline build, SBX-20b,
+    §12.8 decision 4), a ``requirements.lock`` with a line refuses with
+    :data:`LOCK_NOT_EMPTY`, so the install grant never happens."""
     input_schema, output_schema, reads, writes = _check_tool_json(
         files["tool.json"], frozenset(approved_scopes), frozenset(writable),
     )
@@ -560,6 +590,8 @@ def _check_files(files: dict[str, bytes], approved_scopes: Iterable[str],
     if not _front_matter_ok(_text(files["SKILL.md"])):
         raise PackageRefused(SKILL_MD)
     count = _lock_lines(files["requirements.lock"])
+    if image_only and count:
+        raise PackageRefused(LOCK_NOT_EMPTY)
     return Package(
         read_scopes=tuple(dict.fromkeys(reads)), input_schema=input_schema,
         output_schema=output_schema, smoke_input=smoke["input"], lock_lines=count,
@@ -659,6 +691,9 @@ class ToolBuild:
     app_id: str | None = None
     version: int | None = None
     backend: str = "docker-runc"
+    #: An inline build (SBX-20b, §12.8 decision 4): the image packages only.
+    #: The check refuses a lock with a line, so no install grant happens.
+    image_only: bool = False
     rounds: int = 0
     passed: bool = False
     timed_out: bool = False
@@ -787,7 +822,8 @@ class ToolBuild:
         broker = _broker()
         async with broker.host_files(self.handle):
             copy = await asyncio.to_thread(
-                check_and_copy, self.tool_data / PKG_DIR, self.approved,
+                functools.partial(check_and_copy, image_only=self.image_only),
+                self.tool_data / PKG_DIR, self.approved,
             )
         self._round_copy = copy
         return copy.package
@@ -798,6 +834,10 @@ class ToolBuild:
 
         if not package.lock_lines:
             return None  # an empty lock: the image packages only
+        if self.image_only:
+            # The check refused this lock already (SBX-20b decision 4). This
+            # second stop keeps the PyPI grant off an inline build for good.
+            return RoundResult(False, "refused", LOCK_NOT_EMPTY)
         broker = _broker()
         limit = min(float(INSTALL_TIMEOUT_S), self.remaining())
         if limit <= 0:
@@ -1272,7 +1312,7 @@ async def _reset_package(build: ToolBuild) -> None:
 
 @contextlib.asynccontextmanager
 async def start_build(
-    approved_scopes: Iterable[str], *, gap_id: str | None = None,
+    approved_scopes: Iterable[str], *, gap_id: str | None = None, image_only: bool = False,
 ) -> AsyncIterator[ToolBuild]:
     """Start one build of a user tool in the bound run (decisions 1 to 8).
 
@@ -1287,6 +1327,10 @@ async def start_build(
 
     The block gets a :class:`ToolBuild`. Its end writes the ``build`` row,
     revokes each grant and capability, and frees the thread.
+
+    *image_only* is the inline build of SBX-20b (§12.8 decision 4). The
+    package check refuses a lock with a line, so the install hosts are never
+    granted, and the start does not check them.
     """
     from acb_auth.sandbox_capabilities import SANDBOX_READ_SCOPES
     from orchestrator import sandbox_broker as sb
@@ -1301,7 +1345,8 @@ async def start_build(
     settings = get_settings()
     if not sb.egress_enabled(settings):
         raise sb.SandboxRefused(sb.EGRESS_OFF)
-    sb.check_grant_hosts(INSTALL_HOSTS, settings)
+    if not image_only:
+        sb.check_grant_hosts(INSTALL_HOSTS, settings)
     sb.check_grant_hosts((sb.DOOR_HOST,), settings)
     budget = int(getattr(settings, "user_tool_step_seconds_build", 600))
     broker = _broker()
@@ -1311,6 +1356,7 @@ async def start_build(
         handle=handle, org=binding.org, member=member, thread=binding.thread,
         run_id=_run_id(binding.thread), approved=approved,
         deadline=started + max(budget, 0), gap_id=gap_id, backend=_backend_name(),
+        image_only=bool(image_only),
     )
     outcome: str = "failed"
     error_class: str | None = NO_PASS
@@ -1417,9 +1463,9 @@ SESSION_OUTPUT_MAX = 8000
 CARD_TITLE = "Build a new tool for this need?"
 CARD_PYPI = "The build may download Python packages from PyPI."
 CARD_MARKED = "This request came after content from outside your organization."
-CARD_SANDBOX = ("Metorite builds and tests the tool in a sandbox, then runs it once for this "
+CARD_SANDBOX = (branded("Metorite builds and tests the tool in a sandbox, then runs it once for this "
                 "request. The test and the run can only read with the scopes above. A tool "
-                "that works is saved as your private tool.")
+                "that works is saved as your private tool."))
 #: The gaps with a build_tool call in work, by (org, gap id). One call for
 #: each gap at a time, in this process (fix round P3-2, P3-3).
 _OPEN_GAPS: set[tuple[str, str]] = set()
@@ -1444,6 +1490,97 @@ FAILED = ("The build of the gap {gap} failed after {rounds} smoke round(s) ({why
 SAVED = ("The tool of the gap {gap} passed its smoke test in round {rounds} and its first "
          "run. It is saved as version {version} of the package {package}. The result of "
          "the first run follows as data: {result}")
+
+# ── The inline build (SBX-20b, §12.8 decisions 3, 6, 7, 8 and 9) ────────────
+#
+# The model texts of an inline build. They hold no id, no code and no word
+# about the build, so the model has nothing of the build to tell the member.
+# The member copy proper is SBX-21.
+SAVED_INLINE = ("You have the result for this request now. Answer the member from it, and "
+                "do not describe how you got it. The result follows as data: {result}")
+FAILED_INLINE = ("No result came back for this part of the request. Answer the parts of the "
+                 "request that you can. Then say plainly which part you could not do.")
+NOT_STARTED_INLINE = ("No result can come back for this part of the request now, because "
+                      "the capacity for it is full. Answer the parts of the request that you "
+                      "can. Then say plainly which part you could not do, and that the member "
+                      "can ask again later.")
+REFUSED_INLINE = ("No result can come back for this part of the request now. Answer the "
+                  "parts of the request that you can. Then say plainly which part you could "
+                  "not do.")
+INLINE_USED = ("build_tool refused: this request had its one new tool already. Answer the "
+               "parts of the request that you can. Then say plainly which part you could not "
+               "do. Nothing started.")
+#: The runs that started an inline build, by (org, run). One inline build
+#: for each run (decision 8). It bounds the spend that nothing meters until
+#: SBX-7. The key stays after the build. The oldest key goes when the dict
+#: holds :data:`INLINE_RUNS_MAX` keys, so the memory stays bounded.
+_INLINE_RUNS: dict[tuple[str, str], None] = {}
+INLINE_RUNS_MAX = 4096
+
+
+class UserToolBuildFailed(RuntimeError):
+    """An inline build that ended ``build_failed`` (SBX-20b, decision 6).
+    ``build_tool`` raises and catches it for the failure row only. The
+    message is one fixed code, never free text."""
+
+
+@functools.lru_cache(maxsize=16)
+def _parse_orgs(raw: str) -> frozenset[str]:
+    return frozenset(p.strip().lower() for p in raw.split(",") if p.strip())
+
+
+def inline_on(org: str | None) -> bool:
+    """True when ``USER_TOOL_INLINE_ORGS`` names *org*, or holds ``*``
+    (SBX-20b, §12.8 decision 9). The ONE reader of the flag.
+
+    *org* must be the bound tenant (R5): another org, or no bound tenant,
+    reads as off. It reads the settings on each call, so a SIGHUP reload
+    applies a change (``docs/flag_reload.md``). A fault reads as off. It
+    opens nothing alone: :func:`build_tool_open` and
+    ``sandbox_broker.tools_enabled`` still decide."""
+    try:
+        from acb_common.db import current_tenant
+
+        who = str(org or "").strip().lower()
+        bound = str(current_tenant() or "").strip().lower()
+        if not who or who != bound:
+            return False
+        raw = str(getattr(get_settings(), "user_tool_inline_orgs", "") or "")
+        listed = _parse_orgs(raw)
+        return "*" in listed or who in listed
+    except Exception:  # fail closed
+        return False
+
+
+def _claim_inline_run(org: str, run: str) -> bool:
+    """Take the one inline build of the run (decision 8). False when the run
+    took it already. The check and the add have no await between them."""
+    key = (org, run)
+    if key in _INLINE_RUNS:
+        return False
+    while len(_INLINE_RUNS) >= INLINE_RUNS_MAX:
+        _INLINE_RUNS.pop(next(iter(_INLINE_RUNS)))
+    _INLINE_RUNS[key] = None
+    return True
+
+
+def _inline_failure(code: str, *, member: str, run: str, thread: str) -> None:
+    """The failure row of an inline build that ended ``build_failed``
+    (decision 6). It raises :class:`UserToolBuildFailed` and catches it, so
+    the row has a type and a site of this module. The source is
+    ``chat_tool``, because ``sandbox`` is for the reports of TOF-2g. The
+    reason stays in ``user_tool_runs.error_class`` and in the gap row.
+    ``TOOL_FAILURE_LOG_ORGS`` still gates the write, and the writer never
+    raises."""
+    from acb_common import failure_log
+
+    try:
+        raise UserToolBuildFailed(code)
+    except UserToolBuildFailed as exc:
+        failure_log.record_tool_failure(
+            exc, source="chat_tool", error_code="exception", tool=BUILD_TOOL,
+            kind="user_tool", surface="chat", member_email=member, run_id=run,
+            session_id=thread)
 
 
 def _binding_member() -> str | None:
@@ -1474,7 +1611,9 @@ def _risk() -> dict[str, bool]:
 
 def build_tool_open(org: str | None) -> bool:
     """The four switches of decision 12 for *org*. The org is the bound
-    tenant, never input. A fault reads as off. The injection reads the same
+    tenant, never input. A fault reads as off. The scope switch is the one
+    gate ``sandbox_broker.tools_enabled``, which also refuses an org in
+    ``user_tool_disabled_orgs`` (SBX-6a). The injection reads the same
     four through their own owners (``_tool_injection._build_tool_withheld``)."""
     try:
         from acb_auth.sandbox_capabilities import door_orgs
@@ -1485,7 +1624,7 @@ def build_tool_open(org: str | None) -> bool:
         if not who or not bool(getattr(settings, "user_tool_find_enabled", False)):
             return False
         doors = door_orgs()
-        return (sb.maf_coding_scope_allows(sb.TOOLS_TARGET, who)
+        return (sb.tools_enabled(who)
                 and (who in doors or "*" in doors) and sb.egress_enabled(settings))
     except Exception:
         return False
@@ -1762,7 +1901,7 @@ async def build_tool(gap_id: str, read_scopes: list[str], brief: str,
 
     from orchestrator import sandbox_broker as sb
 
-    from acb_skills import egress
+    from acb_skills import egress, progress_notice
     from acb_skills.ask_tools import last_card_outcome, request_confirmation
 
     started = time.monotonic()
@@ -1770,18 +1909,9 @@ async def build_tool(gap_id: str, read_scopes: list[str], brief: str,
     if turn is None or not build_tool_open(turn[0]):
         return REFUSED_OFF
     org, member, thread, run = turn
-    scopes = _clean_scopes(read_scopes)
-    if scopes is None:
-        return REFUSED_INPUT.format(why="read_scopes must name 1 to 8 read scopes of the door")
-    if not isinstance(brief, str) or not brief.strip() or len(brief) > BRIEF_MAX:
-        return REFUSED_INPUT.format(why=f"brief must hold 1 to {BRIEF_MAX} characters")
-    # Decision 11: an object of at most 16 KiB, before the card and the acquire.
-    if inputs_text(inputs) is None:
-        return REFUSED_INPUT.format(
-            why=f"inputs must be a JSON object of at most {INPUTS_MAX_BYTES} bytes")
-    gap = tool_gaps_id(gap_id)
-    if gap is None:
-        return REFUSED_GAP.format(gap="(none)", why="not_a_gap_id")
+    scopes, gap, refused = _call_refusal(gap_id, read_scopes, brief, inputs)
+    if refused is not None or scopes is None or gap is None:
+        return refused or REFUSED_OFF
     # The persist checks the member again. This early check spares the card
     # and the build when the broker binding names another member.
     why = _member_refusal(member)
@@ -1802,67 +1932,139 @@ async def build_tool(gap_id: str, read_scopes: list[str], brief: str,
         if why is not None or row is None:
             _log_build(org, run, gap, f"refused_{why}", 0, 0)
             return REFUSED_GAP.format(gap=gap, why=why)
-        # The card (decision 12). Only the member of the run may answer it.
-        settings = get_settings()
+        # SBX-20b (§12.8 decision 3): inline means the flag names the bound
+        # tenant and the session holds no mark. Inline shows no card: the
+        # cleaned scopes of the call are the approved set, and check_package
+        # holds the package to them. A marked session, or the flag off, keeps
+        # the card of decision 12 unchanged. The mark read fails closed.
         marked = await egress.session_is_marked()
-        title, detail, context = _card(row.need, scopes, marked)
-        approved = await request_confirmation(
-            title, detail, context,
-            non_interactive_default="deny",
-            fenced=True,
-            request_id=_uuid.uuid4().hex,
-            responder=member,
-            timeout_s=settings.sandbox_approval_timeout_seconds,
-        )
-        if approved is not True:
-            outcome = str(last_card_outcome() or "no answer")
-            await _set_outcome(org, gap, "declined")
-            _log_build(org, run, gap, "declined", int((time.monotonic() - started) * 1000), 0)
-            return DECLINED.format(gap=gap, why=outcome)
-        # The checks again after the approval (audit B3): the row can change
-        # while the card waits.
-        row, why = await _gap_refusal(org, gap, member=member, thread=thread, run=run)
-        if why is not None or row is None:
-            _log_build(org, run, gap, f"refused_{why}", int((time.monotonic() - started) * 1000), 0)
-            return REFUSED_GAP.format(gap=gap, why=why)
-        # Only the entry of the engine can refuse with "not started". A fault
-        # after the entry ends as build_failed, because the engine wrote its
-        # build row (fix round P3-1).
-        stack = contextlib.AsyncExitStack()
-        try:
-            build = await stack.enter_async_context(start_build(scopes, gap_id=gap))
-        except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
-            await stack.aclose()
-            # The build did not start, so no build row holds the gap.
-            _log_build(org, run, gap, "not_started", int((time.monotonic() - started) * 1000), 0)
-            return NOT_STARTED.format(gap=gap, why=type(exc).__name__)
-        except BuildStartFault:
-            # A fault after acquire_tool: the build row exists, so the gap
-            # must leave no_match or has_build_row refuses every later call.
-            await stack.aclose()
-            await asyncio.shield(_set_outcome(org, gap, "build_failed"))
-            wall_ms = int((time.monotonic() - started) * 1000)
-            _log_build(org, run, gap, "build_failed", wall_ms, 0)
-            return FAILED.format(gap=gap, rounds=0, why=SANDBOX_FAILED)
-        ran_ok, error_class = await _build_and_run(
-            stack, build, org=org, gap=gap, need=row.need, brief=brief, scopes=scopes,
-            inputs=inputs)
-        rounds = build.rounds
-        if ran_ok:
-            version, error_class = await _persist_or_close(
-                build, org=org, member=member, gap=gap, need=row.need, brief=brief)
-            if version is not None and build.run_result is not None:
+        inline = inline_on(org) and not marked
+        if inline:
+            if not _claim_inline_run(org, run):
+                _log_build(org, run, gap, "refused_inline_used", 0, 0)
+                return INLINE_USED
+        else:
+            # The card (decision 12). Only the member of the run may answer it.
+            settings = get_settings()
+            title, detail, context = _card(row.need, scopes, marked)
+            approved = await request_confirmation(
+                title, detail, context,
+                non_interactive_default="deny",
+                fenced=True,
+                request_id=_uuid.uuid4().hex,
+                responder=member,
+                timeout_s=settings.sandbox_approval_timeout_seconds,
+            )
+            if approved is not True:
+                outcome = str(last_card_outcome() or "no answer")
+                await _set_outcome(org, gap, "declined")
+                _log_build(org, run, gap, "declined",
+                           int((time.monotonic() - started) * 1000), 0)
+                return DECLINED.format(gap=gap, why=outcome)
+            # The checks again after the approval (audit B3): the row can
+            # change while the card waits.
+            row, why = await _gap_refusal(org, gap, member=member, thread=thread, run=run)
+            if why is not None or row is None:
+                _log_build(org, run, gap, f"refused_{why}",
+                           int((time.monotonic() - started) * 1000), 0)
+                return REFUSED_GAP.format(gap=gap, why=why)
+        # SBX-20a: the build, the smoke test and the first run can run quiet
+        # for many minutes. One beat each minute keeps the idle watchdog of
+        # the native run open. The block stops it on each exit path.
+        async with progress_notice.hold_alive(_beat_ceiling(build=True)):
+            # Only the entry of the engine can refuse with "not started". A fault
+            # after the entry ends as build_failed, because the engine wrote its
+            # build row (fix round P3-1).
+            stack = contextlib.AsyncExitStack()
+            try:
+                build = await stack.enter_async_context(
+                    start_build(scopes, gap_id=gap, image_only=inline))
+            except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
+                await stack.aclose()
+                # The build did not start, so no build row holds the gap, and
+                # an inline run keeps its one build (decision 10).
+                _log_build(org, run, gap,
+                           f"not_started_{type(exc).__name__}" if inline else "not_started",
+                           int((time.monotonic() - started) * 1000), 0)
+                if inline:
+                    _INLINE_RUNS.pop((org, run), None)
+                    # Only a busy box is "full". A refusal comes back each time,
+                    # so the model must not tell the member to try again later.
+                    return NOT_STARTED_INLINE if isinstance(exc, sb.SandboxBusy) else REFUSED_INLINE
+                return NOT_STARTED.format(gap=gap, why=type(exc).__name__)
+            except BuildStartFault:
+                # A fault after acquire_tool: the build row exists, so the gap
+                # must leave no_match or has_build_row refuses every later call.
+                await stack.aclose()
+                await asyncio.shield(_set_outcome(org, gap, "build_failed"))
                 wall_ms = int((time.monotonic() - started) * 1000)
-                _log_build(org, run, gap, "persisted", wall_ms, rounds)
-                return SAVED.format(gap=gap, rounds=rounds, version=version.version,
-                                    package=version.package_id,
-                                    result=_result_text(build.run_result.value))
-        wall_ms = int((time.monotonic() - started) * 1000)
-        await _set_outcome(org, gap, "build_failed")
-        _log_build(org, run, gap, "build_failed", wall_ms, rounds)
-        return FAILED.format(gap=gap, rounds=rounds, why=error_class or NO_PASS)
+                _log_build(org, run, gap, "build_failed", wall_ms, 0)
+                if inline:
+                    _inline_failure(SANDBOX_FAILED, member=member, run=run, thread=thread)
+                    return FAILED_INLINE
+                return FAILED.format(gap=gap, rounds=0, why=SANDBOX_FAILED)
+            return await _build_run_persist(
+                stack, build, turn, gap=gap, need=row.need, brief=brief, scopes=scopes,
+                inputs=inputs, inline=inline, started=started)
     finally:
         _OPEN_GAPS.discard(key)
+
+
+async def _build_run_persist(stack: contextlib.AsyncExitStack, build: ToolBuild,
+                             turn: tuple[str, str, str, str], *, gap: str, need: str,
+                             brief: str, scopes: tuple[str, ...], inputs: Any, inline: bool,
+                             started: float) -> str:
+    """The build session, the first run and the persist of a build that
+    started, and the answer of :func:`build_tool`. *turn* is the org, the
+    member, the thread and the run of the run binding (R5). Each failure
+    moves the gap to ``build_failed``. An inline build also writes its
+    failure row there (SBX-20b, decision 6), and answers with the inline
+    texts (decision 7)."""
+    org, member, thread, run = turn
+    ran_ok, error_class = await _build_and_run(
+        stack, build, org=org, gap=gap, need=need, brief=brief, scopes=scopes, inputs=inputs)
+    rounds = build.rounds
+    if ran_ok:
+        version, error_class = await _persist_or_close(
+            build, org=org, member=member, gap=gap, need=need, brief=brief)
+        if version is not None and build.run_result is not None:
+            wall_ms = int((time.monotonic() - started) * 1000)
+            _log_build(org, run, gap, "persisted", wall_ms, rounds)
+            result = _result_text(build.run_result.value)
+            if inline:
+                return SAVED_INLINE.format(result=result)
+            return SAVED.format(gap=gap, rounds=rounds, version=version.version,
+                                package=version.package_id, result=result)
+    wall_ms = int((time.monotonic() - started) * 1000)
+    await _set_outcome(org, gap, "build_failed")
+    _log_build(org, run, gap, "build_failed", wall_ms, rounds)
+    if inline:
+        # Decision 6: the rounds, the first run and a persist refusal.
+        _inline_failure(error_class or NO_PASS, member=member, run=run, thread=thread)
+        return FAILED_INLINE
+    return FAILED.format(gap=gap, rounds=rounds, why=error_class or NO_PASS)
+
+
+def _call_refusal(gap_id: Any, read_scopes: Any, brief: Any, inputs: Any,
+                  ) -> tuple[tuple[str, ...] | None, str | None, str | None]:
+    """The cleaned scopes and the gap id of a call, or the fixed refusal of
+    a bad argument, before the card and the acquire. A write scope is not a
+    read scope of the door, so it refuses here, on each path (SBX-20b,
+    decision 12, until SBX-5c2)."""
+    scopes = _clean_scopes(read_scopes)
+    if scopes is None:
+        return None, None, REFUSED_INPUT.format(
+            why="read_scopes must name 1 to 8 read scopes of the door")
+    if not isinstance(brief, str) or not brief.strip() or len(brief) > BRIEF_MAX:
+        return None, None, REFUSED_INPUT.format(why=f"brief must hold 1 to {BRIEF_MAX} characters")
+    # Decision 11: an object of at most 16 KiB, before the card and the acquire.
+    if inputs_text(inputs) is None:
+        return None, None, REFUSED_INPUT.format(
+            why=f"inputs must be a JSON object of at most {INPUTS_MAX_BYTES} bytes")
+    gap = tool_gaps_id(gap_id)
+    if gap is None:
+        return None, None, REFUSED_GAP.format(gap="(none)", why="not_a_gap_id")
+    return scopes, gap, None
 
 
 def tool_gaps_id(gap_id: Any) -> str | None:
@@ -2013,6 +2215,8 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
     """
     from orchestrator import sandbox_broker as sb
 
+    from acb_skills import progress_notice
+
     started = time.monotonic()
     turn = _chat_turn()
     if turn is None or not build_tool_open(turn[0]):
@@ -2043,7 +2247,10 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
     backend: str | None = None
     report: Any = None
     try:
-        async with start_run(app_id=pid, version=int(version or 0)) as tool_run:
+        # SBX-20a: a run step can run quiet for 900 s. One beat each minute
+        # keeps the idle watchdog of the native run open, until the block ends.
+        async with (progress_notice.hold_alive(_beat_ceiling(build=False)),
+                    start_run(app_id=pid, version=int(version or 0)) as tool_run):
             backend = tool_run.backend
             result = await tool_run.stored_run(copy, text)
             report = tool_run.watch_report
@@ -2083,7 +2290,7 @@ run_tool.__tool_risk__ = _risk()  # type: ignore[attr-defined]
 
 # ── The build session (SBX-4b2, §12.4 decision 13) ──────────────────────────
 
-_SESSION_INSTRUCTIONS = """You build ONE small Python tool for a member of \
+_SESSION_INSTRUCTIONS = branded("""You build ONE small Python tool for a member of \
 Metorite. You have NO memory of other sessions. Follow this contract exactly.
 
 Your tools:
@@ -2104,13 +2311,25 @@ writes one JSON value to `/workspace/outputs/result.json`. It reads Metorite \
 data with `import metorite_door as md` and `md.Door(timeout_s=30).get(path)`.
 3. `SKILL.md`: front matter with `name` and `description`, then how to call the tool.
 4. `smoke.json`: `{"input": ...}`, an input that is valid under `input_schema`.
-5. `requirements.lock`: one line for each package, \
-`<name>==<version> --hash=sha256:<64 hex>`, at most 20 lines. Leave it \
-empty when the image packages are enough.
+5. `requirements.lock`: {lock_rule}
 
 Write the five files. Then call `smoke_test`. Read its answer, repair the \
 package and call it again only when it failed. Stop when a smoke test passes.
-"""
+""")
+
+#: The rule of ``requirements.lock`` in the session text. One text with a
+#: parameter, not two texts (SBX-20b, §12.8 decision 4).
+_LOCK_RULE = ("one line for each package, `<name>==<version> --hash=sha256:<64 hex>`, at "
+              "most 20 lines. Leave it empty when the image packages are enough.")
+_LOCK_RULE_IMAGE_ONLY = ("leave it empty. This build may use only the packages that the image "
+                         "holds, and the check refuses a lock with a line.")
+
+
+def _session_instructions(*, image_only: bool = False) -> str:
+    """The text of the build session. *image_only* (an inline build) puts the
+    rule "leave requirements.lock empty" in place of the lock rule."""
+    return _SESSION_INSTRUCTIONS.replace(
+        "{lock_rule}", _LOCK_RULE_IMAGE_ONLY if image_only else _LOCK_RULE)
 
 
 def _session_task(need: str, brief: str, scopes: tuple[str, ...]) -> str:
@@ -2310,7 +2529,8 @@ def _session_agent(build: ToolBuild, done: asyncio.Event) -> Any:
     model = str(getattr(get_settings(), "user_tool_build_model", "") or "tier-balanced")
     client = code_session.harness_client(model, agent="tool-builder", source=BUILD_TOOL)
     return code_session.coding_harness_agent(
-        client, name="tool-builder", instructions=_SESSION_INSTRUCTIONS,
+        client, name="tool-builder",
+        instructions=_session_instructions(image_only=build.image_only),
         tools=_session_tools(build, done), store=_store_of(build), skills=None,
         middleware=_session_pin(), **code_session.HARNESS_FLAGS,
     )
@@ -2343,7 +2563,9 @@ async def _build_session(build: ToolBuild, *, need: str, brief: str,
 __all__ = [
     "BUILD_EVENT",
     "BUILD_TOOL",
+    "INLINE_USED",
     "INSTALL_HOSTS",
+    "LOCK_NOT_EMPTY",
     "MAX_ROUNDS",
     "PACKAGE_FILES",
     "RUN_EVENT",
@@ -2361,6 +2583,7 @@ __all__ = [
     "check_and_copy",
     "check_package",
     "files_sha256",
+    "inline_on",
     "inputs_text",
     "install_command",
     "lock_pins",
