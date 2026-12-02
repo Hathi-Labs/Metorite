@@ -13,6 +13,7 @@ import { shellChatOn } from "@/lib/shell/chatFlag";
 import { clearCachedLayouts, clearNudgeMarks } from "@/lib/shell/shellCache";
 import { clearSidebarFolds } from "@/lib/shell/sidebarFolds";
 import { clearComposerHeights } from "@/app/email/lib/composerSize";
+import { clearMapLayouts } from "@/app/projects/lib/agentMapLayout";
 import { serializeReasoning, parseReasoning } from "@/lib/chatStream";
 import { foldFailedTurns } from "@/lib/chatRunFailed";
 
@@ -366,6 +367,8 @@ export function clearSignedOutAccount(): void {
       clearComposerHeights([email]);
       // The nudge's browser copy (WS-62 CF-2).
       clearNudgeMarks([email]);
+      // Map or List of the Agents map (AMR-21).
+      clearMapLayouts([email]);
     }
     localStorage.removeItem(LAST_SCOPE_KEY);
   } catch {
@@ -399,6 +402,7 @@ export function clearAccountNamespaces(emails: readonly string[]): void {
     clearSidebarFolds(emails);
     clearComposerHeights(emails);
     clearNudgeMarks(emails);
+    clearMapLayouts(emails);
     localStorage.removeItem(LAST_SCOPE_KEY);
   } catch {
     /* storage unavailable: nothing is stored */

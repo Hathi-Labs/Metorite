@@ -15,6 +15,12 @@ variables out of the environment (``SHARD_SELECTED_FILES`` and its own folder
 in ``PYTHONPATH``). A subprocess that a test starts then sees the same
 environment as on a full run (the SHARD_-only rule of PR 1749, and the Opus
 review of PR 2192).
+
+CIV-4e-2 (task 4499). Under pytest-xdist the controller collects nothing. It
+starts the workers AFTER its own configure, and each worker reads the list
+from the environment that it inherits. So a controller that hands the tests
+to workers keeps both variables, and each worker takes them out. If the
+controller took them out, each worker would collect the whole tree.
 Fence: tests/unit/test_pytest_only_selected.py.
 """
 from __future__ import annotations
@@ -39,8 +45,23 @@ def _load() -> set[str] | None:
     return _selected
 
 
+def _hands_tests_to_workers(config) -> bool:
+    """True in a pytest-xdist controller that starts workers (CIV-4e-2).
+
+    A worker has ``workerinput``. xdist sets ``dist`` and ``tx`` in
+    ``pytest_cmdline_main``, before any ``pytest_configure``. ``-n 0`` sets
+    ``dist`` to ``no``.
+    """
+    if hasattr(config, "workerinput"):
+        return False
+    dist = getattr(config.option, "dist", "no")
+    return dist != "no" and bool(getattr(config.option, "tx", None))
+
+
 def pytest_configure(config):
     _load()
+    if _hands_tests_to_workers(config):
+        return
     os.environ.pop(ENV, None)
     here = Path(__file__).resolve().parent
     parts = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]

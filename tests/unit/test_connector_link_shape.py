@@ -228,10 +228,11 @@ def test_is_link_ignores_case_and_spaces_only(stored: Any, link: bool) -> None:
 
 # ── Only the approval writes a ``link`` row (AST, no database) ──────────────
 
-#: The production files that may call ``mcp.save_link``. Empty today: the
-#: approve route of the pairing slice (LNK-1) adds its own file here, in the
-#: pull request that adds the call.
-SAVE_LINK_CALLERS: frozenset[str] = frozenset()
+#: The production files that may call ``mcp.save_link``. LNK-2 (task 3659)
+#: adds the approve route of the pairing, the one caller (§3.8.7 rule a).
+SAVE_LINK_CALLERS: frozenset[str] = frozenset({
+    "apps/services/gateway/gateway/routes/integrations_connectors.py",
+})
 #: The one file that may put the transport ``link`` into a row.
 LINK_WRITER = "apps/services/gateway/gateway/connections/mcp.py"
 
@@ -283,10 +284,60 @@ def _link_writes(src: str) -> list[int]:
     return found
 
 
+def _save_link_refs(src: str) -> list[int]:
+    """The lines of each reference to ``save_link`` that could reach it: a
+    call, a bare attribute (``f = mcp.save_link``), a name, an import of it
+    under any alias, and the literal ``"save_link"`` (``getattr``). A text
+    that only mentions it, such as a docstring, is not a reference.
+
+    ⚠️ A heuristic of the common shapes (LNK-2). A name built at run time,
+    such as ``"save" + "_link"``, passes it. The review reads each new caller.
+    """
+    found: list[int] = []
+    for n in ast.walk(ast.parse(src)):
+        attribute = isinstance(n, ast.Attribute) and n.attr == "save_link"
+        name = isinstance(n, ast.Name) and n.id == "save_link"
+        imported = isinstance(n, ast.ImportFrom) and any(a.name == "save_link" for a in n.names)
+        literal = isinstance(n, ast.Constant) and n.value == "save_link"
+        if attribute or name or imported or literal:
+            found.append(n.lineno)
+    return found
+
+
 def test_only_the_allowed_files_call_save_link() -> None:
     calls = {rel: lines for rel, src in _production_files("save_link")
-             if (lines := _save_link_calls(src)) and rel not in SAVE_LINK_CALLERS}
+             if (lines := _save_link_refs(src)) and rel not in SAVE_LINK_CALLERS
+             and rel != LINK_WRITER}
     assert calls == {}, f"save_link has a caller off the allow list: {calls}"
+
+
+def test_the_writer_itself_never_hands_save_link_on() -> None:
+    """The defining module names ``save_link`` only in its ``def``, so no
+    alias of it leaves the module."""
+    src = (ROOT / LINK_WRITER).read_text(encoding="utf-8")
+    assert _save_link_refs(src) == []
+
+
+def test_each_allowed_caller_still_calls_save_link() -> None:
+    """A stale allow entry is a hole for the next file of that name."""
+    for rel in SAVE_LINK_CALLERS:
+        assert _save_link_calls((ROOT / rel).read_text(encoding="utf-8")), rel
+
+
+@pytest.mark.parametrize("planted", [
+    "from gateway.connections.mcp import save_link as write_link\nawait write_link(db, org)",
+    "from gateway.connections import mcp as m\nwrite = m.save_link",
+    "import gateway.connections.mcp\nwrite = gateway.connections.mcp.save_link",
+    "write = getattr(mcp, 'save_link')",
+    "write = vars(mcp)['save_link']",
+])
+def test_the_save_link_fence_sees_an_alias_or_a_bare_reference(planted: str) -> None:
+    src = f"async def f():\n    {planted.replace(chr(10), chr(10) + '    ')}\n"
+    assert _save_link_refs(src), planted
+
+
+def test_the_save_link_fence_lets_a_docstring_mention_it() -> None:
+    assert _save_link_refs('def f():\n    """Calls :func:`save_link` once."""\n') == []
 
 
 def test_no_file_but_the_store_writer_puts_link_into_a_row() -> None:
