@@ -326,6 +326,11 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "studio_view_manage": ("save this view of my studio app",
                            "share the studio view with my team",
                            "delete the view of my studio app"),
+    # -- studio-code, the dark pack of the code files of a draft (WS-STU G16a) --
+    "studio_files": ("read the code of the custom screen",
+                     "show me the screen files of my studio app"),
+    "studio_file_save": ("fix the screen code of my studio app",
+                         "write a custom screen for the scanner"),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),

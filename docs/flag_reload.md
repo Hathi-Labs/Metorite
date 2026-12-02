@@ -946,6 +946,9 @@ default is empty. Its one reader is
 `gateway.crm_sync.salesforce_mirror.mirror_allowed`, so a reload applies a
 change. The flip is owner-only (`work_plan.md` §6 D4). A run reads the
 records of a third party and spends the Salesforce API calls of the org.
+The chat read tools of MIR-4 need it too, beside `API_CONNECTIONS_ORGS`,
+`API_CHAT_ORGS` and `CONNECTED_SYSTEMS_ORGS`. Each call reads the four
+lists again, so a reload closes the tools at the next call.
 
 `SANDBOX_DOOR_ORGS` opens the sandbox door (`agent_sandbox.md` §12.2,
 SBX-2). Empty, each request with a capability gets 401 before any read. `*`
@@ -1073,11 +1076,16 @@ Since I9b-1, a need that names `scopes` also fails closed when the connected row
 Before a flip, count five things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows. Count the connected rows of each provider whose `scopes` is empty. Count the versions whose `connections` name `scopes`, with the scope names of each.
 
 `STUDIO_CORE_NAMES_ORGS` lets the Studio action door name a relation to a CRM
-record (`ai_studio_rows/REL-R4a.md`). For each listed org, a get or a list
-answers the title of each `crm.lead`, `crm.contact`, `crm.company` and
-`crm.deal` id in `names`. The door reads it through the open reader of the
-CRM, as the caller, after its own session closes. `*` lists every org, and the
-default is empty. Empty means the door answer stays the same as before REL-R4a.
+record, a task, a person or a project (`ai_studio_rows/REL-R4a.md`,
+`REL-R4c.md`). For each listed org, a get or a list answers the title of each
+`crm.lead`, `crm.contact`, `crm.company` and `crm.deal` id in `names`
+(REL-R4a). It also names each id of a relation to a bare `task`, `person`
+or `project` that is no declared object of the app (REL-R4c-1, REL-R4c-2).
+The door reads each title through the open reader of the owning app, as the
+caller, after its own session closes.
+
+`*` lists every org, and the default is empty. Empty means the door answer
+stays the same as before REL-R4a.
 
 Its one reader is `gateway.routes.studio.flags.core_names_allowed`, and each
 request asks it. The door also needs `STUDIO_ORGS`. A reload applies a change,
