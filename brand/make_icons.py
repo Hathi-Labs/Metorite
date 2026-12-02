@@ -35,6 +35,8 @@ a dark tab strip lost the black comet of the PNGs (owner, 2026-11-01). They
 copy its path, cut the same ring, and draw the same dot as `with_dot`.
 """
 
+import re
+import sys
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -118,5 +120,74 @@ def main() -> None:
     with_dot(base, REPLY_DOT).save(APP / "public" / "favicon-reply.png")
 
 
+# ── Aroh (AROH-3e, task 4689) ───────────────────────────────────────────────
+# Run `uv run --with pillow python brand/make_icons.py aroh`.
+#
+# The master is `brand/aroh-logo.png`, a raster of `brand/aroh-logo.svg`
+# (830 x 1200). The source of both is Dewin-Solutions/aroh-web,
+# `brand/figure/aroh-figure-solid.svg`. The figure is portrait, so `square()`
+# pads it before each icon.
+#
+# Every Aroh icon sits on an Evergreen tile with a white figure, so one file
+# reads on a light and a dark tab strip. White on Evergreen is 6.2 : 1
+# (aroh-web `brand/palette/contrast.md`). The vector icons follow the colour
+# mode instead, the same as the Metorite `icon.svg`.
+#
+# It writes the files of `src/lib/brandIcons.ts` into
+# `workbench/control_plane/public/brand/aroh/`. `next.config.ts` rewrites the
+# Metorite path to each file at `next build`.
+AROH_MASTER = ROOT / "brand" / "aroh-logo.png"
+AROH_SVG = ROOT / "brand" / "aroh-logo.svg"
+AROH_OUT = APP / "public" / "brand" / "aroh"
+EVERGREEN = (31, 110, 75, 255)  # #1F6E4B, aroh-web --primary
+AROH_INK = "#0b2519"  # Evergreen Ink, aroh-web --ink: the design forbids pure black
+
+
+def aroh_svg(dot: str | None = None) -> str:
+    """The vector tab icon: the figure in ink, white on a dark browser frame."""
+    path = re.search(r'\sd="([^"]+)"', AROH_SVG.read_text(encoding="utf-8")).group(1)
+    # The 200 x 289 figure, padded to a square (the viewBox of ArohMark.tsx).
+    box = "-44.5 0 289 289"
+    if dot is None:
+        body = f'<path class="a" fill-rule="evenodd" d="{path}"/>'
+    else:
+        # The same ring and dot as `with_dot`, at the same share of the box.
+        r = 289 * 0.22
+        cx = cy = 289 - r - 4.5
+        cxv = cx - 44.5
+        body = (
+            f'<mask id="m"><rect x="-44.5" y="0" width="289" height="289" fill="#fff"/>'
+            f'<circle cx="{cxv:.1f}" cy="{cy:.1f}" r="{r + 13:.1f}" fill="#000"/></mask>'
+            f'<path class="a" fill-rule="evenodd" mask="url(#m)" d="{path}"/>'
+            f'<circle cx="{cxv:.1f}" cy="{cy:.1f}" r="{r:.1f}" fill="{dot}"/>'
+        )
+    style = f"<style>.a{{fill:{AROH_INK}}}@media (prefers-color-scheme:dark){{.a{{fill:#ffffff}}}}</style>"
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{box}">{style}{body}</svg>\n'
+
+
+def aroh() -> None:
+    master = Image.open(AROH_MASTER).convert("RGBA")
+    mark = square(ink(master, WHITE))
+    AROH_OUT.mkdir(parents=True, exist_ok=True)
+
+    tile(mark, 256, 0.74, EVERGREEN).save(AROH_OUT / "favicon.ico", sizes=[(16, 16), (32, 32), (48, 48)])
+    # iOS paints a clear pixel black, so the apple icon is a full square.
+    fit(mark, 180, 0.7, EVERGREEN).convert("RGB").save(AROH_OUT / "apple-icon.png")
+    tile(mark, 192, 0.7, EVERGREEN).save(AROH_OUT / "icon-192.png")
+    tile(mark, 512, 0.7, EVERGREEN).save(AROH_OUT / "icon-512.png")
+    fit(mark, 512, 0.6, EVERGREEN).convert("RGB").save(AROH_OUT / "icon-maskable-512.png")
+
+    base = tile(mark, 64, 0.74, EVERGREEN)
+    with_dot(base, NEEDS_DOT).save(AROH_OUT / "favicon-needs.png")
+    with_dot(base, REPLY_DOT).save(AROH_OUT / "favicon-reply.png")
+
+    (AROH_OUT / "icon.svg").write_text(aroh_svg(), encoding="utf-8")
+    (AROH_OUT / "favicon-needs.svg").write_text(aroh_svg("#fac814"), encoding="utf-8")
+    (AROH_OUT / "favicon-reply.svg").write_text(aroh_svg("#26b5f2"), encoding="utf-8")
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["aroh"]:
+        aroh()
+    else:
+        main()
