@@ -2904,15 +2904,21 @@ def _without_pack_keys(agent_name: str = "") -> dict[str, Any]:
 
     WS-STU F10b-1: it drops the mark of an app turn of the parent too
     (``_tool_injection._APP_RECORDS_KEY``). So a load and a search of a child
-    keep the 13 tools of ``studio-more`` unless the child marks its own turn."""
+    keep the 13 tools of ``studio-more`` unless the child marks its own turn.
+    WS-STU F10b-3: it drops the mark of a viewer turn too
+    (``_tool_injection._APP_VIEWER_KEY``)."""
     try:
         from acb_skills.tool_packs import PACK_RUN_KEY, PACKS_KEY
 
-        from orchestrator._tool_injection import _APP_RECORDS_KEY, SKILL_RUN_NOTES_KEY
+        from orchestrator._tool_injection import (
+            _APP_RECORDS_KEY,
+            _APP_VIEWER_KEY,
+            SKILL_RUN_NOTES_KEY,
+        )
     except ImportError:
         return {}
     return {PACK_RUN_KEY: None, PACKS_KEY: None, SKILL_RUN_NOTES_KEY: None,
-            _APP_RECORDS_KEY: None, **_job_pack_keys(agent_name)}
+            _APP_RECORDS_KEY: None, _APP_VIEWER_KEY: None, **_job_pack_keys(agent_name)}
 
 
 def _job_pack_keys(agent_name: str, ctx: Any = None) -> dict[str, Any]:
