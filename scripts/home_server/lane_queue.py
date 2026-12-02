@@ -10,10 +10,12 @@ Spec: ``docs/home_box.md`` §3.11.5. Run it through ``queue.sh``::
 shell quoting. A brief longer than 300 characters, or with more than one line,
 goes to ``~/lanes/briefs/<row id>.txt``, and the column holds that path.
 
-It appends one row under ``flock ~/lanes/queue.lock``, the lock of the take
-of the keeper. The row check is ``lane_keeper.row_problem``: one check for the
-writer and the take. It prints the row id. lane-orch and metorite-78 call it
-(decision 6, owner 2026-12-01).
+It appends one row through ``lane_keeper.append_queue_row``, under
+``flock ~/lanes/queue.lock``, the lock of the take of the keeper. The row
+check is ``lane_keeper.row_problem``: one check for the writer and the take.
+It prints the row id. lane-orch and metorite-78 call it (decision 6, owner
+2026-12-01). The dead-lane recovery of the keeper (LANE-LIFE-4) calls the
+same writer function.
 
 Exit: 0 the row is added, 2 a bad input (nothing written), 3 the lock did not
 come within 240 seconds (nothing written).
@@ -25,7 +27,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import re
-import secrets
 import sys
 from pathlib import Path
 
@@ -43,7 +44,7 @@ BAD_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
 def new_row_id(now: dt.datetime) -> str:
-    return f"q{now.strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(3)}"
+    return lk.new_row_id(now)
 
 
 def add(args: argparse.Namespace, brief: str, now: dt.datetime | None = None) -> int:
@@ -73,16 +74,11 @@ def add(args: argparse.Namespace, brief: str, now: dt.datetime | None = None) ->
     if why:
         print(f"queue.sh add: {why}, so no row is written", file=sys.stderr)
         return EXIT_BAD
-    with lk.queue_lock(lk.LANES_DIR, LOCK_WAIT_S) as got:
-        if not got:
-            print("queue.sh add: queue.lock did not come in 240 seconds, so no row is written",
-                  file=sys.stderr)
-            return EXIT_LOCK
-        if long_brief:
-            brief_path.parent.mkdir(parents=True, exist_ok=True)
-            brief_path.write_text(brief + "\n", encoding="utf-8")
-        with (lk.LANES_DIR / "queue.tsv").open("a", encoding="utf-8") as fh:
-            fh.write(lk.row_line(row))
+    # The one writer: lane_keeper.append_queue_row, under queue.lock.
+    if not lk.append_queue_row(row, brief if long_brief else None, LOCK_WAIT_S):
+        print("queue.sh add: queue.lock did not come in 240 seconds, so no row is written",
+              file=sys.stderr)
+        return EXIT_LOCK
     print(row_id)
     return EXIT_OK
 

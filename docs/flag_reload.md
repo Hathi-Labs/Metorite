@@ -1178,10 +1178,31 @@ change. The job also needs `JOB_QUEUE`, and the model mode comes from
 `projects_decide_orgs`. Any value other than empty is OWNER-ONLY, because the
 job spends credits.
 
+`USER_TOOL_DISABLED_ORGS` is the off switch of the `tools` target of the
+sandbox broker (`agent_sandbox.md` §12.7, SBX-6a). It is a deny list, and it
+opens nothing. The `tools` target still needs `tools:<org>` in
+`MAF_CODING_SCOPE`. The default is empty, and empty disables no org. `*`
+disables every org.
+
+For a listed org, `build_tool` and `run_tool` refuse each new step. A step
+that runs now finishes. The reaper stops an idle `tools` container of the org
+at the next tick. While `SELF_SERVE_SIGNUP_ENABLED` is true, a `tools:*`
+scope entry reads as off, and only a `tools:<org>` entry opens an org.
+
+The one reader is `orchestrator.sandbox_broker.tools_enabled`. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `WAITING_ORGS` opens `GET /shell/waiting` and `GET /shell/waiting/count`
 (`waiting_on_me.md` §7.3). Its one reader is
 `gateway.routes.shell.waiting.waiting_allowed`. A reload applies a change. The
 flip stays OWNER-GATE (`enforcement-flip`).
+
+`WORKFLOW_STOP_ORGS` lets a disable stop a workflow run that is running
+(`ai_studio_rows/J3c.md`, slice J3c-1). For each listed org, the engine starts
+no new node after a disable, and the run ends `cancelled`. A resume of a paused
+run of a disabled workflow starts nothing. `*` is not a wildcard. Its one
+reader is `gateway.routes.workflows.stop_flag.stop_on`, and each run asks it.
+A reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `WORKFLOW_STUDIO_GATE_ORGS` turns on the authoring gate of `/workflows`
 (`ai_studio.md` §14 J1-3). For each listed org, a workflow write needs

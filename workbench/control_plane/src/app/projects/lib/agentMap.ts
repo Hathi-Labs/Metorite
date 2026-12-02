@@ -1153,6 +1153,59 @@ export function machineKey(place: MachinePlace): string {
   return !place.host && !place.kind ? NO_MACHINE_KEY : `${place.kind ?? "-"}|${(place.host ?? "").toLowerCase()}|${place.source ?? "-"}`;
 }
 
+/** How a grouping tells one machine from the next, and what it says about one. */
+export interface MachineRule {
+  key: (place: MachinePlace) => string;
+  /** The place of one machine, from the places of its items in order. */
+  place: (places: readonly MachinePlace[]) => Place;
+}
+
+/** The place of "Group by machine" (SW-106): that of the first item, "checked" only when each is checked. */
+function firstPlace(places: readonly MachinePlace[]): Place {
+  const first = places[0];
+  const allChecked = places.every((place) => place.source === "checked");
+  return {
+    host: first.host,
+    kind: first.kind,
+    source: !first.host && !first.kind ? null : allChecked ? "checked" : "reported",
+    model: null,
+  };
+}
+
+/** The rule of "Group by machine" of SW-106: the kind, the name and the source. */
+const BY_KIND_AND_NAME: MachineRule = { key: machineKey, place: firstPlace };
+
+/**
+ * AMR-20c (task 4418): the key of a host NAME, trimmed and in lower case. A
+ * host with no name is `NO_MACHINE_KEY`. The prefix keeps a host that is
+ * named "none" apart from it.
+ */
+export function hostNameKey(host: string | null): string {
+  const name = (host ?? "").trim().toLowerCase();
+  return name ? `host|${name}` : NO_MACHINE_KEY;
+}
+
+/**
+ * AMR-20c: what the places of one host name say. The name is that of the first
+ * one. The machine reads "checked" only when every place is checked, as
+ * `firstPlace` does, so an agent that only reports a name never stands under a
+ * verified mark. A known kind wins over no kind. A checked kind wins over a
+ * reported one, and then the order of `KIND_RANK` decides, so the order of the
+ * items changes nothing. A machine with no name says no kind and no source.
+ */
+export function namePlace(places: readonly MachinePlace[]): Place {
+  const host = places[0]?.host?.trim() || null;
+  if (!host) return { host: null, kind: null, source: null, model: null };
+  const checked = places.filter((p) => p.source === "checked");
+  const kindOf = (list: readonly MachinePlace[]): HostKind | undefined =>
+    list.flatMap((p) => (p.kind ? [p.kind] : [])).sort((a, b) => KIND_RANK[a] - KIND_RANK[b])[0];
+  const source: HostSource = checked.length === places.length ? "checked" : "reported";
+  return { host, kind: kindOf(checked) ?? kindOf(places) ?? null, source, model: null };
+}
+
+/** AMR-20c: the rule of the lenses (the whole map and its counts): one machine for each host name. */
+export const BY_HOST_NAME: MachineRule = { key: (place) => hostNameKey(place.host), place: namePlace };
+
 /** One machine group of `groupMachines`: its key, its place and its items in order. */
 export interface MachineItems<T> {
   key: string;
@@ -1163,18 +1216,20 @@ export interface MachineItems<T> {
 /**
  * THE machine grouping (SW-106, and AMR-7 for the whole map). The groups of
  * "Group by machine" and the machine level of the whole map both come from
- * here, so the two never disagree. `order` sorts the items of one group. The
- * place of a group is that of its first item, and it reads "checked" only
- * when each item is checked.
+ * here. `order` sorts the items of one group. `rule` says what one machine is.
+ * By default it is SW-106's: a kind, a name and a source, with the place of the
+ * first item, "checked" only when each item is checked. The lenses give
+ * `BY_HOST_NAME` (AMR-20c).
  */
 export function groupMachines<T>(
   items: readonly T[],
   placeOf: (item: T) => MachinePlace,
   order: (items: T[]) => T[] = (list) => list,
+  rule: MachineRule = BY_KIND_AND_NAME,
 ): MachineItems<T>[] {
   const groups = new Map<string, T[]>();
   for (const item of items) {
-    const key = machineKey(placeOf(item));
+    const key = rule.key(placeOf(item));
     const list = groups.get(key) ?? [];
     list.push(item);
     groups.set(key, list);
@@ -1184,18 +1239,7 @@ export function groupMachines<T>(
   return [...groups.entries()]
     .map(([key, list]): MachineItems<T> => {
       const ordered = order(list);
-      const first = placeOf(ordered[0]);
-      const allChecked = ordered.every((item) => placeOf(item).source === "checked");
-      return {
-        key,
-        items: ordered,
-        place: {
-          host: first.host,
-          kind: first.kind,
-          source: !first.host && !first.kind ? null : allChecked ? "checked" : "reported",
-          model: null,
-        },
-      };
+      return { key, items: ordered, place: rule.place(ordered.map(placeOf)) };
     })
     .sort(
       (a, b) =>

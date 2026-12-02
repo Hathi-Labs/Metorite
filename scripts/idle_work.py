@@ -1193,6 +1193,22 @@ def metorite_task(short: str) -> dict | None:
             "assignees": [_plain(a) for a in task.get("assignees") or []]}
 
 
+def metorite_task_number(task_id: str) -> int | None:
+    """The ``task_number`` of the task with this id (get_task), or None.
+
+    LANE-LIFE-4 (task 4632): a queue row names a task by its number."""
+    m = _metorite()
+    if m is None or not task_id:
+        return None
+    token, sid, aw = m
+    try:
+        task = aw._payload(aw._rpc(token, sid, 9, "get_task", {"task_id": task_id})).get("task") or {}
+    except Exception:
+        return None
+    n = task.get("task_number")
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
+
+
 def metorite_comment(task_id: str, body: str) -> bool:
     """One task comment. False on any failure."""
     m = _metorite()
