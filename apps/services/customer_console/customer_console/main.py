@@ -10408,7 +10408,12 @@ def _refuse_a_schema_past_the_budget(
     The 400 quotes nothing from the request. It writes no usage row. It gives
     the call's credit hold back, as the 503 below does.
     """
-    rule = schema_budget.budget_rule(req.tools, req.response_format)
+    try:
+        rule = schema_budget.budget_rule(req.tools, req.response_format)
+    except BaseException:
+        # A count that crashes must not keep the hold until the sweeper runs.
+        _release_call_hold(org_id, request_id)
+        raise
     if rule is not None:
         _release_call_hold(org_id, request_id)
         _log.warning("router.schema_budget", extra={"sb_org": str(org_id)})

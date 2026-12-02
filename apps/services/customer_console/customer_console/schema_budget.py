@@ -553,6 +553,13 @@ def _gemini_view(schema: Mapping[str, Any]) -> Any:
     return box[0] if changed else None
 
 
+def _schemas_only(table: Any) -> dict[str, Any]:
+    """The entries of a table that are a schema: an object or a bool."""
+    if not isinstance(table, Mapping):
+        return {}
+    return {k: v for k, v in table.items() if isinstance(v, (Mapping, bool))}
+
+
 def _view_size(view: Any, limit: int) -> int:
     """The size of one view of a schema. Raises :class:`_Over`."""
     if not isinstance(view, Mapping):
@@ -562,8 +569,11 @@ def _view_size(view: Any, limit: int) -> int:
         raise _Over
     if shape == _INNER_TABLE:
         return _replica_size(view, limit)
-    defs = view.get("$defs") or {}
-    live = view.get("definitions") or {}
+    # Keep only what `vertex_identity._tool` keeps: an object or a bool. A
+    # `null` that shadows a name in the other table is gone after the rebuild,
+    # so the count must not let it hide the target (review of 24fd21d863).
+    defs = _schemas_only(view.get("$defs"))
+    live = _schemas_only(view.get("definitions"))
     count = _FastCount({**defs, **live}, limit)
     # A root `definitions` table stays in the tree, and litellm writes into it
     # while it reads it. With no cycle in reach every $ref expands in full in

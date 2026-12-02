@@ -380,6 +380,15 @@ def null_shadow_bomb(inner: bool) -> dict[str, Any]:
     return schema
 
 
+@pytest.mark.parametrize("inner", [False, True])
+def test_the_count_refuses_the_null_shadow_bomb(inner: bool) -> None:
+    """Review of 24fd21d863: the early count refuses both ``null`` shapes, so
+    the bound does not have to pay for them."""
+    tools = [{"type": "function", "function": {"name": "f",
+                                                "parameters": null_shadow_bomb(inner)}}]
+    assert budget_rule(tools, None) == RULE
+
+
 def wild_graph(rng: random.Random) -> dict[str, Any]:
     """A random graph with every shape the three reviews found: ``null`` and
     other non-object entries, shadowed names, ``strict`` and

@@ -464,6 +464,30 @@ class TestTheSchemaBudget:
         assert rows["hold"] + rows["release"] == 0, rows
         assert Decimal(client.get("/me", headers=key).json()["credit_balance"]) == Decimal("100")
 
+    def test_a_count_that_crashes_gives_the_credit_hold_back(
+            self, client, org_key, org_id, calls, db, gate_on, priced_card, monkeypatch):
+        """Review of 24fd21d863: a crash in the count still gives the hold
+        back, and does not wait for the sweeper."""
+        from customer_console import schema_budget
+
+        def crash(*_args, **_kwargs):
+            raise RuntimeError("count crashed")
+
+        monkeypatch.setattr(schema_budget, "budget_rule", crash)
+        slug, key = org_key
+        _grant(client, slug, "100")
+        # The test client raises a server error, where a member gets a 500.
+        with pytest.raises(RuntimeError, match="count crashed"):
+            client.post("/v1/chat/completions", headers=key,
+                        json=self._body(tools=self._tools(self._bomb())))
+        assert calls == []
+        with db.begin() as c:
+            rows = dict(c.execute(text(
+                "SELECT reason, SUM(delta) FROM credit_ledger "
+                "WHERE organization_id = :o GROUP BY reason"), {"o": org_id}).all())
+        assert rows.get("hold", Decimal(0)) < 0, rows
+        assert rows["hold"] + rows["release"] == 0, rows
+
     @staticmethod
     def _normal_schemas() -> dict[str, dict]:
         from tests.unit.test_router_schema_budget import pydantic_schema_100kb
