@@ -1669,7 +1669,7 @@ _WRITE_FAILED = ("The Agent Registry answered with a fault, so the result is not
 #: and a new pull fails the same way.
 _PULL_FAILED = ("The Agent Registry could not pull the new code into this agent. A new "
                 "pull fails the same way. Ask the platform operator.")
-_NO_CONFIG = "The repository has no config.json that Metorite can read."
+_NO_CONFIG = branded("The repository has no config.json that Metorite can read.")
 
 
 def register_slug(raw: Any) -> str:
