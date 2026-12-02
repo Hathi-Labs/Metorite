@@ -4802,6 +4802,7 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
         marks_chat,
         note_used,
         owner_scope,
+        pack_tool_done,
         pack_tool_runs,
         pack_write_refusal,
     )
@@ -4833,25 +4834,30 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
         if twice is not None:
             return twice
         pack_tool_runs(slug, ctx)  # RX-1, before any await: its pack stays
-        call_args = _call_args(fn, args, kwargs)
-        if marks_chat(owner, name, call_args):  # task 2492: only a call that can bring outside text
-            await _mark_pack_session(owner, ctx)
-        # TOF-3a F12b: a tool of a loaded skill notes its outcome on the run.
-        notes = _skill_notes_of(ctx, run_key, name)
-        _clear_card_outcome(notes)
         try:
-            with owner_scope(owner, held_now):
-                result = await gated(*args, **kwargs)
-        except Exception as exc:
-            _note_skill_call(notes, name, fn, args, kwargs, raised=exc)
-            raise
+            call_args = _call_args(fn, args, kwargs)
+            if marks_chat(owner, name, call_args):  # task 2492: only a call that can bring outside text
+                await _mark_pack_session(owner, ctx)
+            # TOF-3a F12b: a tool of a loaded skill notes its outcome on the run.
+            notes = _skill_notes_of(ctx, run_key, name)
+            _clear_card_outcome(notes)
+            try:
+                with owner_scope(owner, held_now):
+                    result = await gated(*args, **kwargs)
+            except Exception as exc:
+                _note_skill_call(notes, name, fn, args, kwargs, raised=exc)
+                raise
+            finally:
+                _close_pack_profile_writes()
+            _note_skill_call(notes, name, fn, args, kwargs, result=result)
+            await _record_pack_call(owner, ctx, name, call_args, result)
+            if slug:
+                await note_used(slug, ctx)
+            return result
         finally:
-            _close_pack_profile_writes()
-        _note_skill_call(notes, name, fn, args, kwargs, result=result)
-        await _record_pack_call(owner, ctx, name, call_args, result)
-        if slug:
-            await note_used(slug, ctx)
-        return result
+            # STL-4 (§11.5.4): the call ended, also by a raise. A card that
+            # waits blocks inside ``gated``, so its pack stays in flight.
+            pack_tool_done(slug, ctx)
 
     _pack_tool.__cc_gated__ = True  # type: ignore[attr-defined]
     setattr(_pack_tool, PACK_OWNER_ATTR, owner)

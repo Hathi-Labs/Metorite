@@ -325,7 +325,25 @@ link comes back by itself, after a wait that grows to 60 s.
 - `fixtures/requests/`: the requests to record, as the builders make them,
   with the placeholders `COMPANY NAME` and `LEDGER NAME`. A test keeps them
   equal to the builders.
-- `fixtures/recorded/`: the real answers, when they exist.
+- `fixtures/recorded/`: trimmed pieces of real TallyPrime 7.1 answers,
+  recorded on 2026-12-02. Each file name starts with `RECORDED_SCRUBBED_`.
+  The scrub replaced each name with a pseudonym and scaled each amount by one
+  hidden factor. Tags, structure, dates, signs and counts are real. The repo
+  is public, so commit only a scrubbed piece of a few records, never a whole
+  answer. `test_tally_bridge_recorded.py` reads each one.
+
+What the recorded answers changed (TLR-1 and TLR-10):
+
+- A plug-in can add a tag with a prefix that the answer does not declare,
+  such as `<UDF:ICICIBANKTRANSID>`. The parser declares that prefix on the
+  root, and the readers pass over those tags.
+- `DESC/CMPINFO` holds counts such as `<VOUCHER>342</VOUCHER>`. No reader
+  takes a count for a record.
+- The profit and loss answer pairs `DSPACCNAME` with `PLAMT`. A row with only
+  `PLSUBAMT` is a detail row of the group above it. The net counts group rows
+  only.
+- One bill with a date that the bridge cannot read does not fail the report.
+  The bill answers a null date, and `overdue_days` comes from `BILLOVERDUE`.
 
 ## Answers to record on the office PC
 

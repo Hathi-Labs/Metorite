@@ -49,16 +49,27 @@ def object_count(root: ET.Element, tag: str) -> int | None:
     return None
 
 
+def _objects(root: ET.Element, tag: str) -> list[ET.Element]:
+    """Every *tag* element, except the counts in ``CMPINFO``.
+
+    A collection answer opens with ``DESC/CMPINFO``, which holds one count
+    for each object kind: ``<COMPANY>61</COMPANY>``, ``<VOUCHER>342</VOUCHER>``.
+    Those are numbers, not objects (recorded R02 and R13, 2026-12-02).
+    """
+    counts = {id(el) for info in root.iter("CMPINFO") for el in info.iter()}
+    return [el for el in root.iter(tag) if id(el) not in counts]
+
+
 def company_names(root: ET.Element) -> list[str]:
     """The open companies, from the answer to ``BridgeCompanies`` (R02)."""
-    names = [_name(el) for el in root.iter("COMPANY")]
+    names = [_name(el) for el in _objects(root, "COMPANY")]
     return [n for n in names if n]
 
 
 def ledgers(root: ET.Element) -> list[Ledger]:
     """The ledgers, from the answer to ``BridgeLedgers`` (R03)."""
     out = []
-    for el in root.iter("LEDGER"):
+    for el in _objects(root, "LEDGER"):
         name = _name(el)
         if not name:
             continue
@@ -135,19 +146,39 @@ def trial_balance(root: ET.Element) -> list[GroupTotal]:
 class Line:
     name: str
     amount: Amount
+    # A detail row is a part of the group row above it, such as "Opening
+    # Stock" under "Cost of Sales". Its amount is already in that group, so
+    # the net counts group rows only.
+    detail: bool = False
+
+
+# The name tag and the amount tag of one row, with the amount's sub-amount tag.
+# Recorded R05 (2026-12-02): DSPACCNAME, then PLAMT with PLSUBAMT and BSMAINAMT.
+# The balance sheet shape BSNAME, BSAMT with BSSUBAMT stays readable too.
+_PL_ROWS = {"DSPACCNAME": ("PLAMT", "PLSUBAMT"), "BSNAME": ("BSAMT", "BSSUBAMT")}
 
 
 def profit_and_loss(root: ET.Element) -> list[Line]:
-    """Pairs of BSNAME and BSAMT (R05). The main amount wins over the sub-amount."""
+    """Pairs of a name and an amount (R05).
+
+    A row with a main amount, or with no amount, is a group row. A row with
+    only a sub-amount is a detail row of the group row above it.
+    """
     out: list[Line] = []
     name: str | None = None
+    want: tuple[str, str] | None = None
     for el in root:
-        if el.tag == "BSNAME":
-            name = _deep_text(el, "DSPACCNAME/DSPDISPNAME")
-        elif el.tag == "BSAMT" and name:
-            main = _amount(el, "BSMAINAMT")
-            out.append(Line(name, main if main.side else _amount(el, "BSSUBAMT")))
-            name = None
+        if el.tag in _PL_ROWS:
+            path = "DSPDISPNAME" if el.tag == "DSPACCNAME" else "DSPACCNAME/DSPDISPNAME"
+            name, want = _deep_text(el, path), _PL_ROWS[el.tag]
+        elif want and el.tag == want[0] and name:
+            main_text = _deep_text(el, "BSMAINAMT")
+            sub_text = _deep_text(el, want[1])
+            if not main_text and sub_text:
+                out.append(Line(name, _parse(sub_text, want[1]), detail=True))
+            else:
+                out.append(Line(name, _parse(main_text, "BSMAINAMT")))
+            name = want = None
     return out
 
 
@@ -212,16 +243,39 @@ class Bill:
     party: str
     amount: Amount
     due: date | None
+    # Days past the due date on the report date, as Tally counts them
+    # (BILLOVERDUE). None when the answer does not carry it.
+    overdue_days: int | None = None
+
+
+def _soft_date(text: str) -> date | None:
+    """A date, or None when the text is not a date form the bridge knows.
+
+    One bill with an odd date must not fail the whole report. The recorded
+    R07 and R08 (2026-12-02) hold a date text that the scrub replaced, so the
+    real form of BILLDATE is still to prove (RERECORD.md).
+    """
+    try:
+        return _date(text)
+    except TallyAnswerError:
+        return None
+
+
+def _days(text: str) -> int | None:
+    try:
+        return int(text.strip())
+    except ValueError:
+        return None
 
 
 def bills(root: ET.Element) -> list[Bill]:
-    """A run of BILLFIXED, BILLCL, BILLDUE per bill (R07 and R08)."""
+    """A run of BILLFIXED, BILLCL, BILLDUE, BILLOVERDUE per bill (R07 and R08)."""
     out: list[dict] = []
     for el in root:
         if el.tag == "BILLFIXED":
             out.append(
                 {
-                    "on": _date(_deep_text(el, "BILLDATE")),
+                    "on": _soft_date(_deep_text(el, "BILLDATE")),
                     "ref": _deep_text(el, "BILLREF"),
                     "party": _deep_text(el, "BILLPARTY"),
                 }
@@ -229,9 +283,18 @@ def bills(root: ET.Element) -> list[Bill]:
         elif out and el.tag == "BILLCL":
             out[-1]["amount"] = _parse((el.text or "").strip(), "BILLCL")
         elif out and el.tag == "BILLDUE":
-            out[-1]["due"] = _date(el.text or "")
+            out[-1]["due"] = _soft_date(el.text or "")
+        elif out and el.tag == "BILLOVERDUE":
+            out[-1]["overdue"] = _days(el.text or "")
     return [
-        Bill(b["on"], b["ref"], b["party"], b.get("amount", parse_amount("")), b.get("due"))
+        Bill(
+            b["on"],
+            b["ref"],
+            b["party"],
+            b.get("amount", parse_amount("")),
+            b.get("due"),
+            b.get("overdue"),
+        )
         for b in out
     ]
 
@@ -313,13 +376,8 @@ def _alter_id(text: str) -> int:
 
 
 def vouchers(root: ET.Element) -> list[Voucher]:
-    """Every VOUCHER object (R09 and R11), never the count in ``CMPINFO``.
-
-    A collection answer holds ``DESC/CMPINFO/VOUCHER`` with the count of the
-    company's vouchers (recorded R13, 2026-12-02). It is not a voucher.
-    """
-    counts = {id(el) for info in root.iter("CMPINFO") for el in info.iter()}
-    return [_voucher(el) for el in root.iter("VOUCHER") if id(el) not in counts]
+    """Every VOUCHER element (R09 and R11)."""
+    return [_voucher(el) for el in _objects(root, "VOUCHER")]
 
 
 @dataclass(frozen=True)
