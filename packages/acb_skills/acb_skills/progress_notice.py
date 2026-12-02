@@ -41,14 +41,24 @@ Rules that bind:
    :func:`settle_channel` finds no task. So no run sends a byte that it did
    not send before. The org is the bound tenant of the run, never request
    input (R5).
+7. **A beat keeps a long user-tool call alive (SBX-20a, task 3981).**
+   ``build_tool`` and ``run_tool`` run quiet for many minutes, longer than
+   the idle watchdog of a native run allows. :func:`hold_alive` puts one
+   ``CUSTOM`` event named :data:`HOLD_EVENT` on the run's own queue each
+   :data:`BEAT_EVERY_S` while the call runs, and it stops on each exit path.
+   A beat is no line. ``orchestrator.executor._is_hold_beat`` accepts it, so
+   the native loop resets its wait and shows nothing, and each relay drops
+   it (``_relayable``). No flag gates it, because no byte reaches the member.
 
 The event and the line hold no tool argument and no result text.
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import uuid
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -175,6 +185,53 @@ def _run_queue() -> Any:
         return resolve_run_queue((artifact_context() or {}).get("session_id"))
     except Exception:
         return None
+
+
+#: The sign of life of a long user-tool call (rule 7). It is no line.
+HOLD_EVENT = "user_tool.held"
+
+#: The time between two beats. Far under the 120 s idle cap of a native run.
+BEAT_EVERY_S = 60.0
+
+
+def _put_beat(queue: Any) -> None:
+    """Put one :data:`HOLD_EVENT` on *queue*. Never raises, because a sign
+    of life never breaks a run."""
+    with contextlib.suppress(Exception):
+        queue.put_nowait({"type": "CUSTOM", "name": HOLD_EVENT, "value": {}})
+
+
+@contextlib.asynccontextmanager
+async def hold_alive(max_s: float | None = None) -> AsyncIterator[None]:
+    """Put one beat on the run's own queue each :data:`BEAT_EVERY_S` (rule 7).
+
+    ``build_tool`` and ``run_tool`` wrap their long part in it. The beats
+    stop when the block ends: a result, a fault or a cancel. With no run
+    queue (a batch run, a test) it does nothing.
+
+    The step deadlines of the tool do not cover every await in the block (a
+    row lock in the persist step, for example). So *max_s* is a ceiling: the
+    beats stop after it, and the idle watchdog of the run works again. A
+    caller passes the sum of its own budgets plus a margin. ``None`` means no
+    ceiling, and a caller whose block has no hard deadline must not use it.
+    """
+    queue = _run_queue()
+    if queue is None:
+        yield
+        return
+
+    async def beat() -> None:
+        waited = 0.0
+        while max_s is None or waited + BEAT_EVERY_S <= max_s:
+            await asyncio.sleep(BEAT_EVERY_S)
+            waited += BEAT_EVERY_S
+            _put_beat(queue)
+
+    task = asyncio.get_running_loop().create_task(beat())
+    try:
+        yield
+    finally:
+        task.cancel()
 
 
 def _channel_run() -> Any:
@@ -467,7 +524,9 @@ class ProgressNoticeProvider(ContextProvider):
 
 
 __all__ = [
+    "BEAT_EVERY_S",
     "EVENT",
+    "HOLD_EVENT",
     "LONG_READ_TEXT",
     "NOTICE_AFTER_S",
     "SETTLE_S",
@@ -478,6 +537,7 @@ __all__ = [
     "ProgressNotice",
     "ProgressNoticeProvider",
     "emit_progress",
+    "hold_alive",
     "member_wait",
     "progress_notice_on",
     "settle_channel",

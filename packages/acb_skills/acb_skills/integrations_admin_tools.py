@@ -95,6 +95,7 @@ from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 
 import httpx
+from acb_common.brand import branded
 from acb_common.card_body import CardWontFit, card_body
 from acb_common.paging import paged
 from acb_common.settings import internal_auth_headers
@@ -890,8 +891,8 @@ _DISCONNECT_NOTES = {
     "api_key": ("Approve to delete the stored keys of this service. Each agent that uses "
                 "them stops reaching it. Reject to keep them."),
 }
-_DISCONNECT_NOTE = ("Approve to disconnect this connection. Metorite stops reading it, and "
-                    "an admin connects it again to undo this. Reject to keep it.")
+_DISCONNECT_NOTE = (branded("Approve to disconnect this connection. Metorite stops reading it, and "
+                    "an admin connects it again to undo this. Reject to keep it."))
 
 
 async def _disconnect_connection(target: str) -> dict[str, Any]:
@@ -1025,9 +1026,9 @@ async def _disconnect_github() -> dict[str, Any]:
             ("by", f"Connected by: {_text(account.get('connected_by'), 254) or 'unknown'}")]
     decision = await _decide(
         "Disconnect GitHub?", "disconnect GitHub",
-        "Approve to delete the stored GitHub connection of the organization. Agents stop "
+        branded("Approve to delete the stored GitHub connection of the organization. Agents stop "
         "reading the repositories. Metorite cannot revoke a pasted token at GitHub, so the "
-        "answer names the page where you revoke it. Reject to keep it.", rows)
+        "answer names the page where you revoke it. Reject to keep it."), rows)
     if decision != "approved":
         return _not_done(decision)
     again, problem = await _github_account()

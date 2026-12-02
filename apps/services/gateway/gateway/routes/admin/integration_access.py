@@ -156,13 +156,18 @@ async def closed_list(db: Any, org_id: str) -> dict[str, str]:
     ``credential()``, which reads the process environment first and checks no
     access. So a rule on such a key would stop nothing. ACC-Q4 of
     ``integrations_console.md`` §10 owns them.
+
+    API-8a (``api_connections.md`` §2.14): the ids of the org templates of
+    *org_id* join the T1 ids, through ``api_org_templates.org_ids``. It reads
+    no row while ``API_DISCOVERY_ORGS`` does not hold the org.
     """
     out: dict[str, str] = {}
     from gateway.connections import api as api_templates
-    from gateway.connections import mcp, store
+    from gateway.connections import api_org_templates, mcp, store
     from gateway.connections.mcp_tools import mcp_service
 
     out.update({f"api-{tid}": "api" for tid in api_templates.TEMPLATES})
+    out.update({f"api-{tid}": "api" for tid in await api_org_templates.org_ids(db, org_id)})
     for conn in await store.list_by_prefix(db, org_id, mcp.PREFIX, mcp.OWNING_APP):
         out[mcp_service(conn.provider[len(mcp.PREFIX):])] = "mcp"
     return {name: kind for name, kind in out.items() if service_name_ok(name)}

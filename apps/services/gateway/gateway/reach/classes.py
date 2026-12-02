@@ -60,6 +60,10 @@ REACH_CLASS: dict[str, str] = {
     "colleague_out": "brief",
     "agent_asks": "interrupt",
     "agent_questions": "interrupt",
+    # IDLE-6d (agent_coordination.md §3.12.21 decision 7): the idle work of
+    # the machines waits for a person and needs no answer now. So it goes in
+    # the brief and never interrupts.
+    "idle_work": "brief",
     # §4.2 names no class for these three. Each one is a thing to know, not a
     # thing to act on now, so each one goes in the brief and interrupts nobody.
     "waiting_quiet": "brief",
