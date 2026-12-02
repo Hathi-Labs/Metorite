@@ -300,6 +300,8 @@ MAX_WAIT_S = 20
 POLL_S = 2.0
 #: The most activities that one read returns.
 MAX_ACTIVITIES = 200
+#: SW-125. The order of a page of activities. ``oldest`` is the default.
+RunOrder = Literal["oldest", "newest"]
 #: ``action`` parameters: a flat map of strings, as in Plane.
 MAX_PARAMETERS = 50
 MAX_PARAMETER_KEY = 100
@@ -1316,15 +1318,36 @@ _RUN_SELECT = (
     f" JOIN (SELECT {BOUND_ORG_SQL} AS id) bound_org ON r.organization_id = bound_org.id"
 )
 
-_OPEN_ELICITATIONS_SQL = """
-SELECT DISTINCT ON (a.run_id) a.*
-  FROM pm_agent_run_activities a
- WHERE a.run_id = ANY(CAST(:ids AS uuid[]))
-   AND a.type = 'elicitation'
-   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities p
-                    WHERE p.run_id = a.run_id AND p.in_reply_to = a.id)
- ORDER BY a.run_id, a.seq DESC
-"""
+def _not_before_reopen_sql(q: str) -> str:
+    """SW-127 (``agent_coordination.md`` §5.13, FM 14). The elicitation alias
+    *q* was not asked before the newest ``reopens`` marker (RA-4b) of its run:
+    the member prompt that reopened a finished run. A finish ends the
+    questions of a run, so after a reopen an old question is not open. A task
+    reopen writes no marker, so the question of a run that it puts back stays
+    open. A run that ended and did not reopen keeps its question: SW-117 lets
+    another run wait on that dangling question.
+
+    ONE text. :data:`_OPEN_ELICITATIONS_SQL` (the run wire, For me, the wait
+    holder) and :func:`_newest_open_question` (the answer, the outside
+    decision, the archive approval) both read it. Fence:
+    ``tests/unit/test_agent_run_reopen_question_r8.py``."""
+    return (
+        f" AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities m"
+        f"                  WHERE m.run_id = {q}.run_id AND m.type = 'prompt'"
+        f"                    AND m.content ? 'reopens' AND m.seq > {q}.seq)"
+    )
+
+
+_OPEN_ELICITATIONS_SQL = (
+    "SELECT DISTINCT ON (a.run_id) a.*"
+    "  FROM pm_agent_run_activities a"
+    " WHERE a.run_id = ANY(CAST(:ids AS uuid[]))"
+    "   AND a.type = 'elicitation'"
+    "   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities p"
+    "                    WHERE p.run_id = a.run_id AND p.in_reply_to = a.id)"
+    + _not_before_reopen_sql("a")
+    + " ORDER BY a.run_id, a.seq DESC"
+)
 
 _LATEST_EPHEMERAL_SQL = """
 SELECT DISTINCT ON (a.run_id) a.*
@@ -1689,14 +1712,27 @@ async def _existing_activity(db: Any, run_id: str, key: str | None) -> Any | Non
 
 
 async def _newest_open_question(db: Any, run_id: str) -> Any | None:
-    """The newest elicitation of the run that no prompt answers (EA12-7)."""
+    """The newest elicitation of the run that no prompt answers (EA12-7).
+
+    SW-127 (FM 14). The prompt that reopens a finished run answers nothing:
+    ``ended_at`` is still set while :func:`_answer` runs, and a question from
+    before it is not open here. After the reopen, :func:`_not_before_reopen_sql`
+    keeps a later prompt off the old question, until the agent asks again.
+    Only a ``completed`` run takes a prompt (:func:`transition`), so the
+    ``ended_at`` arm binds that reopening prompt alone.
+    """
     return (await db.execute(
         text(
             "SELECT a.* FROM pm_agent_run_activities a "
             " WHERE a.run_id = CAST(:rid AS uuid) AND a.type = 'elicitation' "
             "   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities p "
             "                    WHERE p.run_id = a.run_id AND p.in_reply_to = a.id) "
-            " ORDER BY a.seq DESC LIMIT 1"
+            + "   AND NOT EXISTS (SELECT 1 FROM pm_agent_runs e "
+            "                    WHERE e.id = a.run_id AND e.task_id IS NOT NULL "
+            "                      AND e.ended_at IS NOT NULL "
+            "                      AND a.created_at <= e.ended_at) "
+            + _not_before_reopen_sql("a")
+            + " ORDER BY a.seq DESC LIMIT 1"
         ),
         {"rid": run_id},
     )).fetchone()
@@ -4778,10 +4814,13 @@ async def _stamp_returned(db: Any, run_id: str, rows: list[Any], locked: bool) -
     return rows
 
 
-async def _read_run(user: UserContext, run_id: str, after: int | None) -> tuple[dict, list]:
+async def _read_run(
+    user: UserContext, run_id: str, after: int | None, order: RunOrder = "oldest",
+) -> tuple[dict, list]:
     """One read of the long poll. It opens and closes its own session, and it
     checks the task again each time, so a revoke takes effect at the next
-    read (EA12-4)."""
+    read (EA12-4). SW-125: with *order* ``newest``, the page is the newest
+    :data:`MAX_ACTIVITIES` rows after *after*, newest first."""
     async with _tenant_session() as db:
         run = await _load_visible_run(db, user, run_id)
         own = _reads_for_member(run, user)
@@ -4797,7 +4836,8 @@ async def _read_run(user: UserContext, run_id: str, after: int | None) -> tuple[
                 " WHERE run_id = CAST(:rid AS uuid) AND seq > :after "
                 # SW-43. A withdrawn answer is gone from the read of the agent.
                 "   AND NOT (type = 'prompt' AND content ? 'withdrawn') "
-                " ORDER BY seq LIMIT :limit"
+                + (" ORDER BY seq DESC" if order == "newest" else " ORDER BY seq")
+                + " LIMIT :limit"
             ),
             {"rid": run_id, "after": -1 if after is None else after, "limit": MAX_ACTIVITIES},
         )).fetchall())
@@ -4819,6 +4859,7 @@ async def get_agent_run(
     run_id: str,
     after: int | None = Query(None, ge=0),
     wait_s: int = Query(0, ge=0, le=MAX_WAIT_S),
+    order: RunOrder = Query("oldest"),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """The run and its activities after the cursor ``after`` (a ``seq``).
@@ -4826,16 +4867,21 @@ async def get_agent_run(
     With ``wait_s``, the answer waits until a new activity arrives, for at
     most that many seconds. The gateway reads again every 2 seconds, and NO
     session is open while it sleeps (EA12-4, fence R11).
+
+    SW-125 (FM 11). ``order=newest`` gives the newest page after ``after``,
+    newest first, so one read holds the newest answer. ``cursor`` is the
+    highest seq of the page in both orders. The default order is unchanged.
+    Fence: ``tests/unit/test_agent_run_newest_r8.py``.
     """
     run_id = _parse_uuid(run_id, "Agent run")
     deadline = time.monotonic() + wait_s
     while True:
-        run, activities = await _read_run(user, run_id, after)
+        run, activities = await _read_run(user, run_id, after, order)
         left = deadline - time.monotonic()
         if activities or left <= 0:
             break
         await _sleep(min(POLL_S, left))
-    cursor = activities[-1]["seq"] if activities else after
+    cursor = max((a["seq"] for a in activities), default=after)
     return {"run": run, "activities": activities, "cursor": cursor}
 
 

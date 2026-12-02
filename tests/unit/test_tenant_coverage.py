@@ -528,6 +528,22 @@ def test_the_dispatch_cap_ledger_is_tenant_scoped() -> None:
     assert "ALTER TABLE pm_agent_dispatch_runs FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_api_org_templates_table_is_tenant_scoped() -> None:
+    """API-8a S3b (``api_connections.md`` §2.14, OT1, migration 591).
+    ``api_org_templates`` holds the API templates that one org approved. It
+    must never be exempt, and the committed phases must carry it (R5).
+    Mutation: remove the table from ``generated/04``, and this fails."""
+    gen = _generator()
+    assert "api_org_templates" in gen.discover_tables()
+    assert "api_org_templates" not in gen.EXEMPT
+    assert "api_org_templates" not in gen.HOMONYM_BLOCKED
+    generated = _REPO / "infra" / "postgres" / "generated"
+    add = (generated / "01_add_columns.sql").read_text(encoding="utf-8")
+    policies = (generated / "04_policies.sql").read_text(encoding="utf-8")
+    assert "ALTER TABLE api_org_templates\n    ADD COLUMN IF NOT EXISTS" in add
+    assert "ALTER TABLE api_org_templates FORCE  ROW LEVEL SECURITY" in policies
+
+
 @pytest.mark.parametrize("table", ["pm_agent_runs", "pm_agent_run_activities",
                                    "pm_agent_run_strands", "pm_project_sequences",
                                    "pm_sequence_reservations"])

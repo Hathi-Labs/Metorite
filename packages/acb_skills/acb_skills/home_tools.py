@@ -70,6 +70,7 @@ from typing import Any
 
 import httpx
 from acb_common import get_logger
+from acb_common.brand import branded
 from acb_common.card_body import CardWontFit, card_body
 from acb_common.settings import internal_auth_headers
 
@@ -136,8 +137,8 @@ PREF_LABELS = {
 LAYOUT_RIGHT = "admin:settings:manage"
 
 # The answers. Each starts with what happened, and names the next step.
-NO_MEMBER = ("Nothing was read or changed. Metorite could not confirm who asked in this chat. "
-             "Open Home in the Metorite web app.")
+NO_MEMBER = (branded("Nothing was read or changed. Metorite could not confirm who asked in this chat. "
+             "Open Home in the Metorite web app."))
 #: Task 4017. A shared room, or a room of one that other members can read.
 SHARED_ROOM = ("Nothing was read or changed. A shared room cannot use your Home. "
                "Ask in your own chat.")
@@ -942,8 +943,8 @@ async def home_layout(role: str, preset: str = "", pins_json: str = "",
         return _route_fail(status, data, "save")
     _log.info("home_tools.layout", role=who, reset=bool(reset))
     return {"ok": True, "role": who,
-            "message": ("Saved. Members of the role see the new default sidebar when they "
-                        "next open Metorite.")}
+            "message": (branded("Saved. Members of the role see the new default sidebar when they "
+                        "next open Metorite."))}
 
 
 # -- home_test_push ------------------------------------------------------------------

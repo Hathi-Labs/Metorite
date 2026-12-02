@@ -272,6 +272,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # "known bug", a word of the authority pack.
     "triage_verdict": ("show the triage verdict: is this report a known bug?",),
     "check_known_bug": ("I captured the report. Is it a known bug? Act on its verdict.",),
+    # WS-AGA AGA-11: the agents at work, and the recent runs of one agent.
+    "agents_list": ("show the agents at work", "what are the agents at work doing?"),
+    "agent_recent_runs": ("show the runs of the agent", "list this agent's runs"),
     # -- projects-waiting (WS-AP AP-10a) --
     "ask_person": ("ask her about this task",),
     "withdraw_ask": ("withdraw my ask on this task",),
@@ -489,6 +492,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "agent_registry_office": ("show the agent roster", "what is the ai cost this week"),
     "agent_registry_runs": ("show the agent run history of the sales agent",),
     "agent_registry_set_avatar": ("change the avatar of the agent sales to exec-f",),
+    "agent_registry_set_skills": ("turn off the memory skill in the agent skill switches of sales",),
+    "agent_registry_rename": ("rename the sales agent in the agent registry",),
     # -- studio-repair: the repair of a skill (TOF-3a F12c) --
     "studio_skill_repair": ("fix my skill, it failed", "the skill was wrong, repair the skill"),
     "studio_skill_undo": ("undo my skill to the version before",),
@@ -612,6 +617,11 @@ CONTROLS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # so these turns load no pack. A bare "unpin" once loaded projects-authority.
     ("unpin this chat", ()),
     ("pin this chat", ()),
+    # AGA-11 review: a bare "our agents" or "my agents" once moved these turns.
+    # "list my agents" is a phrase of the Agent Registry pack.
+    ("assign this task to one of our agents", ("projects",)),
+    ("email the status report to our agents", ("email", "projects-reports")),
+    ("list my agents", ("agent-registry",)),
 )
 
 
