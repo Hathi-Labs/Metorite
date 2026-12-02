@@ -20,6 +20,12 @@ R7 fences named here:
   ingest wrote it.
 * ``wa-media-ends``: each end state on a real row.
 * ``wa-media-poison``: the third fault ends the row ``failed``.
+* ``wa-media-cap``: the stream of the real driver stops at the cap, and the
+  rest of the body is never read.
+* ``wa-media-deadline``: a URL past the deadline sends no GET, and a slow
+  GET stops when the life of the URL ends.
+* ``wa-media-logs``: no structlog line, no stdlib line and no line of the
+  real ``configure_logging`` holds the URL, the media id or the token.
 * ``wa-media-tenant``: org B cannot read or write a media row of org A, and
   the pass of org B leaves the rows of org A as they are.
 * ``wa-media-dark``: with the flag off, nothing is read and no request goes.
@@ -35,6 +41,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
+import os
+import subprocess
+import sys
 import types
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -114,7 +124,8 @@ class _Meta:
         self.checked_out: list[int] = []
         self.graph: dict[str, Any] = {"url": _URL, "mime_type": "image/png"}
         self.graph_status = 200
-        self.body = _BYTES
+        #: Bytes, or a function that returns an async iterator of chunks.
+        self.body: Any = _BYTES
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         from acb_common import db as shared
@@ -125,7 +136,8 @@ class _Meta:
             if self.graph_status != 200:
                 return httpx.Response(self.graph_status, text=f"error {_TOKEN}")
             return httpx.Response(200, json=self.graph)
-        return httpx.Response(200, content=self.body)
+        body = self.body() if callable(self.body) else self.body
+        return httpx.Response(200, content=body)
 
 
 @pytest.fixture()
@@ -284,12 +296,28 @@ def test_the_check_refuses_a_state_that_is_not_an_end_state(world):
 # ── wa-media-stored ─────────────────────────────────────────────────────────
 
 
-def test_a_row_is_stored_under_the_bound_org(world, meta):
-    media = world.media(kind="voice", transcription="pending")
+def _log_secrets(media_id: str) -> tuple[str, ...]:
+    """What no stdlib log line may hold. The host of the URL may stay."""
+    return (_URL, "R8SECRET", "whatsapp_business", "mid=", _TOKEN, media_id)
+
+
+def test_a_row_is_stored_under_the_bound_org(world, meta, caplog):
+    mid = _digits()
+    media = world.media(kind="voice", transcription="pending", media_id=mid)
     meta.graph["mime_type"] = "audio/ogg; codecs=opus"
     store = _store()
+    # wa-media-logs (F1): the stdlib lines too. The root logger at INFO, as
+    # in the gateway, and httpx and httpcore at DEBUG.
+    caplog.set_level(logging.INFO)
+    for name in ("httpx", "httpcore.http11", "httpcore.connection"):
+        caplog.set_level(logging.DEBUG, logger=name)
     with structlog.testing.capture_logs() as logs:
         counts = _run(world.p, world.org, store)
+    assert "HTTP Request: GET https://graph.facebook.com/" in caplog.text
+    assert "HTTP Request: GET https://lookaside.fbsbx.com/" in caplog.text
+    stdlib = caplog.text + "\n".join(r.getMessage() for r in caplog.records)
+    for secret in _log_secrets(mid):
+        assert secret not in stdlib, secret
     assert counts == {"rows": 1, "stored": 1}, (counts, logs)
     row = _row(world.p, media)
     assert row.fetch_state == "stored" and row.fetch_tries == 0 and row.fetched_at
@@ -304,6 +332,72 @@ def test_a_row_is_stored_under_the_bound_org(world, meta):
     for secret in (_URL, "R8SECRET", "lookaside", _TOKEN):
         assert secret not in row.whole, secret
         assert secret not in repr(logs), secret
+
+
+#: The child of the test below: the REAL ``configure_logging`` of the
+#: gateway, then the REAL sweep on the database, with a fake Meta.
+_SWEEP_CHILD = """
+import asyncio, logging, sys
+import httpx
+from acb_common import configure_logging, get_settings, object_store
+configure_logging(sys.argv[1])
+from acb_llm import key_store
+from gateway.routes.whatsapp import org_media
+from whatsapp_ingestion.providers.cloud_api import WhatsAppCloudProvider
+
+org, url, token = sys.argv[2:5]
+
+class Keys:
+    def encrypt(self, raw):
+        return raw
+    def decrypt(self, raw):
+        return raw
+
+class Store:
+    def enabled(self):
+        return True
+    async def put(self, data, *, content_type, organization_id, max_bytes):
+        return object_store.new_key(org_media.APP_SLUG, organization_id=organization_id)
+
+def handler(request):
+    if request.url.host == "graph.facebook.com":
+        return httpx.Response(200, json={"url": url, "mime_type": "image/png"})
+    return httpx.Response(200, content=b"r8-child-bytes")
+
+# litellm (through acb_llm) puts the httpx logger at WARNING when it loads.
+# The fence must not lean on that default of a third party, so the child
+# takes it off, and httpx logs at the INFO of the root, as it would alone.
+logging.getLogger("httpx").setLevel(logging.NOTSET)
+key_store.get_key_store = lambda: Keys()
+setattr(get_settings(), "whatsapp_bots_orgs", org)
+WhatsAppCloudProvider._media_transport = httpx.MockTransport(handler)
+counts = asyncio.run(org_media.fetch_org(org, store=Store()))
+print("child-done", counts, flush=True)
+"""
+
+
+def test_the_real_log_setup_of_the_gateway_writes_no_url_and_no_media_id(world):
+    """wa-media-logs (F1). The gateway calls ``configure_logging`` at INFO
+    (main.py), so httpx writes its request line to the journal. A child
+    process runs that set-up and the real sweep on this database. Its output
+    holds the request lines, with no URL, no media id and no token."""
+    mid = _digits()
+    media = world.media(media_id=mid)
+    env = {**os.environ, "DATABASE_URL": _url(world.p)}
+    out = subprocess.run(
+        [sys.executable, "-c", _SWEEP_CHILD, "INFO", world.org, _URL, _TOKEN],
+        capture_output=True, text=True, encoding="utf-8", timeout=120, cwd=_ROOT,
+        env=env, check=False)
+    text_ = out.stdout + out.stderr
+    assert out.returncode == 0, text_
+    assert "child-done" in out.stdout, text_
+    row = _row(world.p, media)
+    assert row.fetch_state == "stored", text_
+    for secret in _log_secrets(mid):
+        assert secret not in text_, f"{secret!r} is in the log output:\n{text_}"
+    # The lines are there, so the check above read real output.
+    assert "HTTP Request: GET https://graph.facebook.com/v21.0/[redacted]" in text_, text_
+    assert "HTTP Request: GET https://lookaside.fbsbx.com/[redacted]" in text_, text_
 
 
 def test_a_member_row_of_the_same_org_is_not_read(world, meta):
@@ -321,8 +415,9 @@ def test_a_member_row_of_the_same_org_is_not_read(world, meta):
     ("bad_media_id", "bad_media_id", None, 0),
     ("bad_media_host", "bad_media_host", None, 1),
     ("http_host", "bad_media_host", None, 1),
+    ("idna_host", "bad_media_host", None, 1),
     ("too_large", "too_large", None, 1),
-    ("too_large_stream", "too_large", None, 2),
+    ("too_large_declared", "too_large", None, 2),
     ("bad_mime", "bad_mime", None, 1),
     ("hash_mismatch", "hash_mismatch", None, 2),
     ("store_off", "store_off", None, 0),
@@ -339,9 +434,13 @@ def test_each_end_state(world, meta, case, state, code, requests):
         meta.graph["url"] = "https://evil.example/steal"
     elif case == "http_host":
         meta.graph["url"] = "http://lookaside.fbsbx.com/x"
+    elif case == "idna_host":
+        # ``url.host`` raises ``idna.IDNAError`` on this label (F2).
+        meta.graph["url"] = "https://xn--a-.fbsbx.com/x"
     elif case == "too_large":
         meta.graph["file_size"] = org_media.SIZE_CAPS["image"] + 1
-    elif case == "too_large_stream":
+    elif case == "too_large_declared":
+        # Bytes give the answer a Content-Length, so the driver reads no body.
         meta.body = b"x" * (org_media.SIZE_CAPS["image"] + 1)
     elif case == "bad_mime":
         meta.graph["mime_type"] = "text/html"
@@ -359,6 +458,34 @@ def test_each_end_state(world, meta, case, state, code, requests):
     assert len(meta.requests) == requests
     assert all(r.url.host in ("graph.facebook.com", "lookaside.fbsbx.com")
                for r in meta.requests)
+
+
+def test_the_stream_stops_at_the_cap_and_reads_no_more_of_the_body(world, meta):
+    """wa-media-cap (F6). The body has no length, so only the cap in the
+    stream of the real driver can stop it. The sweep reads the cap and one
+    chunk more, never the rest. The check after the GET cannot pass this test
+    alone: it reads the length only after the whole body came in."""
+    from gateway.routes.whatsapp import org_media
+
+    cap = org_media.SIZE_CAPS["image"]
+    chunk = 64 * 1024
+    pulled = {"n": 0}
+
+    async def _body():
+        for _ in range(4 * cap // chunk):
+            pulled["n"] += 1
+            yield b"x" * chunk
+
+    meta.body = _body
+    store = _store()
+    media = world.media()
+    _run(world.p, world.org, store)
+    row = _row(world.p, media)
+    assert (row.fetch_state, row.fetch_error, row.storage_path) == ("too_large", None, None)
+    assert store.objects == {}
+    assert [r.url.host for r in meta.requests] == ["graph.facebook.com", "lookaside.fbsbx.com"]
+    limit = cap // chunk + 2
+    assert pulled["n"] <= limit, f"the stream read {pulled['n']} chunks, the cap is {limit}"
 
 
 def test_a_matching_hash_is_stored(world, meta):
@@ -394,6 +521,33 @@ def test_a_url_past_the_deadline_adds_a_try_and_sends_no_get(world, meta):
     row = _row(world.p, media)
     assert (row.fetch_state, row.fetch_tries, row.fetch_error) == (None, 1, "url_expired")
     assert [r.url.host for r in meta.requests] == ["graph.facebook.com"]
+
+
+def test_a_get_that_runs_past_the_deadline_stops_at_it(world, meta):
+    """wa-media-deadline (F4). The GET gets only the time that is left in the
+    life of the URL. Here 0.2 s is left, and the body would take 10 s. The
+    proof is an event: the sweep cancels the read, and the body never ends."""
+    from gateway.routes.whatsapp import org_media
+
+    events: list[str] = []
+
+    async def _slow():
+        yield b"x"
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            events.append("cancelled")
+            raise
+        events.append("ended")
+        yield b"y"
+
+    meta.body = _slow
+    media = world.media()
+    _run(world.p, world.org, clock=_Clock(0.0, org_media.URL_DEADLINE_S - 0.2))
+    row = _row(world.p, media)
+    assert (row.fetch_state, row.fetch_tries, row.fetch_error) == (None, 1, "url_expired")
+    assert [r.url.host for r in meta.requests] == ["graph.facebook.com", "lookaside.fbsbx.com"]
+    assert events == ["cancelled"], events
 
 
 # ── wa-media-tenant ─────────────────────────────────────────────────────────

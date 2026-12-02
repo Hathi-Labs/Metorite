@@ -20,12 +20,15 @@ R7 fences named here:
 * ``wa-media-store-off``: with the store off, the row ends ``store_off`` and
   no driver call goes.
 * ``wa-media-deadline``: a fake clock shows that no URL past
-  ``URL_DEADLINE_S`` is used.
+  ``URL_DEADLINE_S`` is used. The age counts from the return of the resolve,
+  and the GET gets only the time that is left, so a slow GET stops too.
 * ``wa-media-session``: no session is open during a driver call or a put.
 * ``wa-media-poison``: the third fault ends a row ``failed``, and a newer
   row still gets its fetch.
 * ``wa-media-logs``: no log line and no error text holds the token, the URL,
-  the media id or a ``wamid``.
+  the media id or a ``wamid``. The check reads structlog, the stdlib lines
+  of httpx and httpcore at DEBUG, and the output of the real
+  ``configure_logging`` in a child process.
 * ``wa-media-imports``: the module imports no ``acb_stt``, no S3 client and
   no credit code, and its SQL names no ``transcription_status``.
 * ``wa-media-member``: ``download_media`` keeps its call shape for the
@@ -39,6 +42,7 @@ import base64
 import contextlib
 import hashlib
 import inspect
+import logging
 import re
 import types
 import uuid
@@ -471,6 +475,10 @@ def test_a_meta_size_over_the_cap_ends_too_large_and_sends_no_get(world):
     "ftp://lookaside.fbsbx.com/x",
     "//lookaside.fbsbx.com/x",
     "https://169.254.169.254/latest",
+    # A host that httpx parses but cannot decode (F2): ``url.host`` raises
+    # ``idna.IDNAError``. It must end bad_media_host, not three faults.
+    "https://xn--a-.fbsbx.com/x",
+    "https://xn--ls8h.fbsbx.com/x",
 ])
 def test_a_url_off_the_allow_list_ends_bad_media_host_and_sends_no_get(world, url):
     rid = world.add()
@@ -489,19 +497,73 @@ def test_the_allow_list_is_a_fixed_constant_of_exact_hosts():
 # ── The deadline of the URL (the fake clock) ────────────────────────────────
 
 
-def test_a_url_past_the_deadline_is_not_used(world):
+@pytest.mark.parametrize("late", [0.0, 0.001, 60.0])
+def test_a_url_past_the_deadline_is_not_used(world, late):
+    # The clock jumps between the return of the resolve (the first read)
+    # and the start of the GET (the second read).
     rid = world.add()
-    late = org_media.URL_DEADLINE_S + 0.001
-    counts = _run(world, _Driver(world), clock=_Clock(100.0, 100.0 + late))
+    jump = org_media.URL_DEADLINE_S + late
+    counts = _run(world, _Driver(world), clock=_Clock(100.0, 100.0 + jump))
     row = world.rows[rid]
     assert counts["fault"] == 1
     assert [c[0] for c in world.driver_calls] == ["resolve"]
     assert (row.fetch_state, row.fetch_tries, row.fetch_error) == (None, 1, "url_expired")
     # The next pass resolves the id again, and the new URL is in time.
     world.driver_calls.clear()
-    _run(world, _Driver(world), clock=_Clock(500.0, 500.0 + org_media.URL_DEADLINE_S))
+    _run(world, _Driver(world), clock=_Clock(500.0, 500.0 + org_media.URL_DEADLINE_S - 1))
     assert [c[0] for c in world.driver_calls] == ["resolve", "fetch"]
     assert row.fetch_state == "stored"
+
+
+def test_the_age_of_the_url_counts_from_the_return_of_the_resolve(world):
+    """The first read of the clock comes after the resolve returns, and the
+    second read comes after the checks of step 6, just before the GET."""
+    rid = world.add()
+    reads: list[str] = []
+
+    class _Seen(_Driver):
+        async def resolve_media(self, wa_media_id):
+            reads.append("resolve")
+            return await super().resolve_media(wa_media_id)
+
+        async def fetch_media_url(self, url, *, max_bytes):
+            reads.append("fetch")
+            return await super().fetch_media_url(url, max_bytes=max_bytes)
+
+    def _clock() -> float:
+        reads.append("clock")
+        return 0.0
+
+    asyncio.run(org_media.fetch_org(_ORG, store=_Store(world), clock=_clock,
+                                    driver_for_=_driver_for(world, _Seen(world))))
+    assert reads == ["resolve", "clock", "clock", "fetch"]
+    assert world.rows[rid].fetch_state == "stored"
+
+
+def test_a_get_that_runs_past_the_deadline_stops_at_it(world):
+    """The GET gets only the time left in the life of the URL, not the whole
+    FETCH_TOTAL_S. Here 0.05 s is left, and the GET would take 5 s. The
+    proof is an event: the sweep cancels the GET, and the GET never ends."""
+    rid = world.add()
+    assert org_media.FETCH_TOTAL_S > 5
+    events: list[str] = []
+
+    class _Slow(_Driver):
+        async def fetch_media_url(self, url, *, max_bytes):
+            self.w.driver_calls.append(("fetch", max_bytes))
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                events.append("cancelled")
+                raise
+            events.append("ended")
+            return _BYTES
+
+    _run(world, _Slow(world), clock=_Clock(0.0, org_media.URL_DEADLINE_S - 0.05))
+    row = world.rows[rid]
+    assert (row.fetch_state, row.fetch_tries, row.fetch_error) == (None, 1, "url_expired")
+    assert [c[0] for c in world.driver_calls] == ["resolve", "fetch"]
+    assert events == ["cancelled"], events
 
 
 def test_the_deadline_is_inside_the_five_minute_life_of_a_url():
@@ -524,6 +586,38 @@ def test_bytes_over_the_cap_from_a_driver_are_refused(world):
     _run(world, _Driver(world, mime="image/webp",
                         data=b"x" * (org_media.SIZE_CAPS["sticker"] + 1)), store=store)
     assert world.rows[rid].fetch_state == "too_large" and store.objects == {}
+
+
+def test_the_sweep_stops_the_stream_of_the_real_driver_at_the_cap(world):
+    """The sweep with the REAL Cloud API driver. The body has no length, so
+    only the cap in the stream can stop it. The rest of the body is never
+    read, and nothing is stored."""
+    rid = world.add(kind="sticker")
+    cap = org_media.SIZE_CAPS["sticker"]
+    chunk = 16 * 1024
+    pulled = {"n": 0}
+
+    async def _body():
+        for _ in range(10 * cap // chunk):
+            pulled["n"] += 1
+            yield b"x" * chunk
+
+    async def _h(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "graph.facebook.com":
+            return httpx.Response(200, json={"url": _URL, "mime_type": "image/webp"})
+        return httpx.Response(200, content=_body())
+
+    p, seen = _provider(_h)
+    store = _Store(world)
+
+    async def _get(org: str, account_id: str) -> WhatsAppCloudProvider:
+        return p
+
+    asyncio.run(org_media.fetch_org(_ORG, store=store, clock=_Clock(0.0), driver_for_=_get))
+    assert world.rows[rid].fetch_state == "too_large" and store.objects == {}
+    assert [r.url.host for r in seen] == ["graph.facebook.com", "lookaside.fbsbx.com"]
+    limit = cap // chunk + 2
+    assert pulled["n"] <= limit, f"the stream read {pulled['n']} chunks, the cap is {limit}"
 
 
 def test_a_driver_with_no_two_step_fetch_ends_failed(world):
@@ -649,7 +743,49 @@ def test_a_fault_writes_only_a_listed_code():
 # ── The logs ────────────────────────────────────────────────────────────────
 
 
-def test_no_log_line_holds_the_token_the_url_the_media_id_or_a_wamid(world):
+#: What no stdlib log line may hold. The host of a media URL may stay, the
+#: path and the query of the URL may not.
+_LOG_SECRETS = (_TOKEN, _URL, "SECRETHASH", "whatsapp_business", "mid=", _WAMID, _MEDIA_ID)
+#: Synthetic httpcore lines, in the shape of ``httpcore._trace``. httpcore
+#: logs at DEBUG, and a fake transport makes no httpcore line of its own.
+_HTTPCORE_LINES = (
+    ("httpcore.http11", "receive_response_headers.complete return_value="
+     f"(b'HTTP/1.1', 302, b'Found', [(b'Location', b'{_URL}')])"),
+    ("httpcore.connection", "connect_tcp.started host='graph.facebook.com' "
+     f"port=443 path='https://graph.facebook.com/v21.0/{_MEDIA_ID}'"),
+)
+
+
+def _driver_runs(world: _World) -> None:
+    """The REAL Cloud API driver on a fake transport: in the sweep, then
+    alone, with a 200, a redirect and a Graph 500. httpx logs each request."""
+    p, seen = _provider(_graph())
+
+    async def _get(org: str, account_id: str) -> WhatsAppCloudProvider:
+        return p
+
+    world.add()
+    asyncio.run(org_media.fetch_org(_ORG, store=_Store(world), clock=_Clock(0.0),
+                                    driver_for_=_get))
+    asyncio.run(p.download_media(_MEDIA_ID))
+
+    async def _odd(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "graph.facebook.com":
+            return httpx.Response(500, text=f"error {_URL} {_TOKEN}")
+        return httpx.Response(302, headers={"location": _URL})
+
+    q, _seen = _provider(_odd)
+    for call in (lambda: q.resolve_media(_MEDIA_ID),
+                 lambda: q.fetch_media_url(_URL, max_bytes=100)):
+        with pytest.raises(MediaFetchError):
+            asyncio.run(call())
+    assert len(seen) >= 4
+
+
+def test_no_log_line_holds_the_token_the_url_the_media_id_or_a_wamid(world, caplog):
+    caplog.set_level(logging.DEBUG)
+    for name in ("httpx", "httpcore.http11", "httpcore.connection"):
+        caplog.set_level(logging.DEBUG, logger=name)
     with structlog.testing.capture_logs() as logs:
         world.add()
         _run(world, _Driver(world))
@@ -666,12 +802,77 @@ def test_no_log_line_holds_the_token_the_url_the_media_id_or_a_wamid(world):
         _run(world, _Bad(world))
         world.add()
         _run(world, _Driver(world, url="https://evil.example/" + _TOKEN))
+        _driver_runs(world)
+        for name, line in _HTTPCORE_LINES:
+            logging.getLogger(name).debug(line)
     assert logs
     text_ = repr(logs)
     for secret in (_TOKEN, _URL, "lookaside", "SECRETHASH", _WAMID, _MEDIA_ID):
         assert secret not in text_, secret
     for row in world.rows.values():
         assert _URL not in repr(vars(row)) and _TOKEN not in repr(vars(row))
+    # The stdlib lines (F1): httpx logged each request, and httpcore got its
+    # lines, so the check below reads real lines and is not empty.
+    names = {r.name for r in caplog.records}
+    assert "httpx" in names and {"httpcore.http11", "httpcore.connection"} <= names
+    assert "HTTP Request: GET https://graph.facebook.com/" in caplog.text
+    stdlib = caplog.text + "\n".join(r.getMessage() for r in caplog.records)
+    for secret in _LOG_SECRETS:
+        assert secret not in stdlib, secret
+
+
+#: The child of the test below: the REAL ``configure_logging`` of the
+#: gateway, then the real driver on a fake transport.
+_LOG_CHILD = """
+import ast, asyncio, logging, sys
+import httpx
+from acb_common import configure_logging
+from whatsapp_ingestion.providers.cloud_api import WhatsAppCloudProvider
+
+configure_logging(sys.argv[1])
+token, media_id, url = sys.argv[2:5]
+
+async def handler(request):
+    if request.url.host == "graph.facebook.com":
+        return httpx.Response(200, json={"url": url, "mime_type": "image/jpeg"})
+    return httpx.Response(200, content=b"bytes")
+
+async def main():
+    p = WhatsAppCloudProvider({"access_token": token, "phone_number_id": "1234567"})
+    p._media_transport = httpx.MockTransport(handler)
+    ref = await p.resolve_media(media_id)
+    await p.fetch_media_url(ref.url, max_bytes=1000)
+
+asyncio.run(main())
+for name, line in ast.literal_eval(sys.argv[5]):
+    logging.getLogger(name).debug(line)
+print("child-done", flush=True)
+"""
+
+
+@pytest.mark.parametrize("level", ["INFO", "DEBUG"])
+def test_the_real_log_setup_of_the_gateway_writes_no_url_and_no_media_id(level):
+    """F1: the gateway calls ``configure_logging`` (main.py), and it puts the
+    root logger at INFO. So httpx writes its request line to the journal.
+    The output of a child process holds the line, with no URL and no id."""
+    import subprocess
+    import sys
+
+    out = subprocess.run(
+        [sys.executable, "-c", _LOG_CHILD, level, _TOKEN, _MEDIA_ID, _URL,
+         repr(_HTTPCORE_LINES)],
+        capture_output=True, text=True, encoding="utf-8", timeout=120, cwd=_ROOT,
+        check=False)
+    text_ = out.stdout + out.stderr
+    assert out.returncode == 0, text_
+    assert "child-done" in out.stdout
+    for secret in _LOG_SECRETS:
+        assert secret not in text_, f"{secret!r} is in the log output:\n{text_}"
+    # The lines are there, so the check above read real output.
+    assert "HTTP Request: GET https://graph.facebook.com/v21.0/[redacted]" in text_, text_
+    assert "HTTP Request: GET https://lookaside.fbsbx.com/[redacted]" in text_, text_
+    if level == "DEBUG":
+        assert "receive_response_headers.complete" in text_, text_
 
 
 def test_a_media_ref_hides_its_url_in_repr():
@@ -724,6 +925,7 @@ def test_the_driver_refuses_a_media_id_that_is_not_digits_before_any_call(media_
     "http://lookaside.fbsbx.com/x", "https://evil.example/x",
     "https://lookaside.fbsbx.com@evil.example/x", "https://lookaside.fbsbx.com:444/x",
     "https://lookaside.fbsbx.com.evil.example/x", "", "not a url", None,
+    "https://xn--a-.fbsbx.com/x", "https://xn--ls8h.fbsbx.com/x",
 ])
 def test_the_driver_sends_no_get_and_no_token_off_the_allow_list(url):
     p, seen = _provider(_graph())

@@ -23,8 +23,11 @@ For each row, in this order. The first check that matches ends the row:
    the cap of its kind ends ``too_large``. A URL that is not https on a host
    of ``cloud_api.MEDIA_HOSTS`` ends ``bad_media_host``. None of the three
    sends the GET, so the bearer token goes to no other host.
-7. A URL older than :data:`URL_DEADLINE_S` (the clock of the call) is not
-   used. It is a fault, and the next pass resolves the id again.
+7. A URL older than :data:`URL_DEADLINE_S` is not used. Its age counts from
+   the return of the resolve, and the sweep reads it again just before the
+   GET. The GET gets only the time that is left, so a slow GET stops at the
+   deadline too. Each case is a ``url_expired`` fault, and the next pass
+   resolves the id again.
 8. One GET (``fetch_media_url``), streamed, with the cap of the kind. Past
    the cap it ends ``too_large`` and stores nothing.
 9. When the webhook gave a sha256, a mismatch ends ``hash_mismatch`` and
@@ -406,21 +409,26 @@ async def _fetch_bytes(
     except MediaFetchError as exc:
         state, code = _driver_end(exc)
         return state, code, None, ""
-    resolved_at = clock()
+    # The URL is born when the resolve returns. Its age counts from here.
+    born = clock()
     refusal = ref_refusal(kind, ref)
     if refusal is not None:
         return refusal, None, None, ""
-    if clock() - resolved_at > URL_DEADLINE_S:
+    # Read the age again just before the GET. The GET gets only the time
+    # that is left in the life of the URL, so it cannot run past the deadline.
+    left = URL_DEADLINE_S - (clock() - born)
+    if left <= 0:
         raise _Fault("url_expired")
+    bound = min(FETCH_TOTAL_S, left)
 
     try:
         data = await asyncio.wait_for(
-            driver.fetch_media_url(ref.url, max_bytes=cap), FETCH_TOTAL_S)
+            driver.fetch_media_url(ref.url, max_bytes=cap), bound)
     except MediaFetchError as exc:
         state, code = _driver_end(exc)
         return state, code, None, ""
     except TimeoutError:
-        raise _Fault("timeout") from None
+        raise _Fault("url_expired" if bound < FETCH_TOTAL_S else "timeout") from None
     if len(data) > cap:
         return TOO_LARGE, None, None, ""
     if row.sha256 and not hash_matches(str(row.sha256), data):

@@ -65,13 +65,16 @@ def media_url(value: Any) -> httpx.URL | None:
     """
     if not isinstance(value, str) or not value or len(value) > _MAX_MEDIA_URL:
         return None
+    # Each read of a part is inside the `try`. ``url.host`` decodes an IDNA
+    # label, and a bad label (``xn--a-``) raises ``idna.IDNAError`` there, not
+    # in the parse. Any error is a refusal, so the row ends ``bad_media_host``.
     try:
         url = httpx.URL(value)
-    except (httpx.InvalidURL, TypeError, ValueError):
-        return None
-    if url.scheme != "https" or url.userinfo or url.port not in (None, 443):
-        return None
-    if url.host not in MEDIA_HOSTS:
+        if url.scheme != "https" or url.userinfo or url.port not in (None, 443):
+            return None
+        if url.host not in MEDIA_HOSTS:
+            return None
+    except Exception:  # any parse error is a refusal
         return None
     return url
 
@@ -79,6 +82,71 @@ def media_url(value: Any) -> httpx.URL | None:
 def is_media_url(value: Any) -> bool:
     """True when ``value`` passes :func:`media_url`."""
     return media_url(value) is not None
+
+
+# ── The request log lines of httpx and httpcore (WS-WB WB-1d-1) ─────────────
+#
+# httpx logs each request at INFO with its full URL, and the gateway logs at
+# INFO. httpcore logs at DEBUG, and the header line of an answer can hold a
+# ``Location``. So the signed media URL and the media id in a Graph path
+# could get to the journal. This filter removes both from the message and
+# from each argument of a record. It never drops a record. It is the pattern
+# of the filters in ``calendar_sync/http.py`` and ``kb_sources/http.py``.
+
+#: A URL on a media host. All of it after the host goes.
+_MEDIA_URL_LOG = re.compile(
+    r"(https?://(?:"
+    + "|".join(re.escape(h) for h in sorted(MEDIA_HOSTS))
+    + r"))(?::[0-9]+)?[^\s\"'<>)\]]*",
+    re.IGNORECASE,
+)
+#: A Graph read of one node: ``/v21.0/<digits>`` at the end of the path. The
+#: send path ``/<id>/messages`` and the profile read ``/<id>?fields=`` stay.
+_GRAPH_NODE_LOG = re.compile(
+    r"(graph\.facebook\.com/v[0-9]+\.[0-9]+/)[0-9]+(?=[\s\"'<>)\]]|$)",
+    re.IGNORECASE,
+)
+#: The loggers that get the filter. A logger filter acts only on the records
+#: of its own logger, so each child logger of httpcore gets its own filter.
+_LOG_FILTER_LOGGERS = (
+    "httpx", "httpcore", "httpcore.connection", "httpcore.http11",
+    "httpcore.http2", "httpcore.proxy", "httpcore.socks",
+)
+
+
+def redact_media_urls(value: Any) -> Any:
+    """*value* with each media URL and each Graph media id replaced, or
+    *value* unchanged when it holds neither."""
+    if isinstance(value, bool | int | float) or value is None:
+        return value
+    text = value if isinstance(value, str) else str(value)
+    out = _GRAPH_NODE_LOG.sub(r"\1[redacted]", _MEDIA_URL_LOG.sub(r"\1/[redacted]", text))
+    return value if out == text else out
+
+
+class _MediaUrlFilter(logging.Filter):
+    """Redact the media URL and the Graph media id of each request line."""
+
+    #: The mark that keeps a reload of this module from adding a second filter.
+    media_url_filter = True
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(redact_media_urls(a) for a in record.args)
+        if isinstance(record.msg, str):
+            record.msg = redact_media_urls(record.msg)
+        return True
+
+
+def _install_media_url_filter() -> None:
+    """Add :class:`_MediaUrlFilter` to each logger of httpx and httpcore, once."""
+    for name in _LOG_FILTER_LOGGERS:
+        target = logging.getLogger(name)
+        if not any(getattr(f, "media_url_filter", False) for f in target.filters):
+            target.addFilter(_MediaUrlFilter())
+
+
+_install_media_url_filter()
 
 
 def _size(value: Any) -> int | None:
