@@ -437,6 +437,32 @@ def test_r8_two_file_saves_of_one_hash_write_once(world) -> None:
     assert _stored(world, pid) == (wins[0]["files"], wins[0]["draft_files_sha256"])
 
 
+def test_r8_a_save_waits_for_the_row_lock_and_then_sees_the_new_hash(world) -> None:
+    """The race of acceptance 6, made certain. One save holds the row lock in
+    an open transaction. A second save of the same hash waits for it, and
+    after the commit it reads the new hash and writes nothing. Without
+    ``FOR UPDATE`` the second save reads the old hash and writes too."""
+    ana = _user("ana", world.a)
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        first = await _put(ana, pid, APP)
+        base = first["draft_files_sha256"]
+        async with tenant_session(world.a) as one:
+            await store.save_draft_files(one, ana.email, pid, {"App.tsx": "left"},
+                                         expected_hash=base, studio_held=True)
+            second = asyncio.create_task(_put(ana, pid, {"App.tsx": "right"}, based_on=base))
+            await asyncio.sleep(1.0)
+            waited = not second.done()
+        return pid, waited, await second
+
+    pid, waited, second = _run(world, go)
+    assert waited, "the second save did not wait for the row lock"
+    assert isinstance(second, HTTPException) and second.status_code == 409, second
+    assert second.detail["code"] == "draft_changed"
+    assert _stored(world, pid) == ({"App.tsx": "left"}, _sha({"App.tsx": "left"}))
+
+
 # ── 7. Only the owner ──────────────────────────────────────────────────────
 
 
