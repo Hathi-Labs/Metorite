@@ -157,6 +157,13 @@ describe("the words of each failure", () => {
       if (s !== 0) expect(w, String(s)).not.toMatch(new RegExp(`\\b${s}\\b`));
     }
   });
+  it("a body that holds a code and no message gives no words from the code", () => {
+    for (const code of CODES) {
+      const body = { detail: { code, error: code } };
+      expect(serverMessageOf(body), code).toBeNull();
+      for (const s of statuses) expect(failureWords(s, serverMessageOf(body), "write"), `${s} ${code}`).not.toContain(code);
+    }
+  });
   it("only a 412 and a 422 show the server message", () => {
     for (const s of statuses) {
       const w = failureWords(s, "SERVER SENTENCE.", "write");
