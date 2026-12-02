@@ -71,7 +71,7 @@ async def sync_company(
     old = None if full else store.load(company)
 
     ledgers = records.ledgers(
-        await reader.post(envelope.collection("BridgeLedgers", company=company))
+        await reader.post(envelope.ledgers_to_date(fy_start(today), today, company=company))
     )
 
     vouchers = dict(old.vouchers) if old else {}
