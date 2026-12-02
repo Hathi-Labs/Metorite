@@ -142,7 +142,9 @@ def _seed(admin, org: str, owner: str, *, email_to: str = "Dev",
                 "(CAST(:a AS uuid), CAST(:m AS uuid), CAST(:o AS uuid), :d, 0.95, "
                 "'draft', 'email', CAST(:p AS jsonb))"),
                 {"a": aid, "m": mid, "o": org, "d": f"Send Dev the list {n}",
-                 "p": json.dumps({"email_to": email_to})})
+                 "p": json.dumps({"email_to": email_to,
+                                  # Task 4829: a first-generate row.
+                                  "regen": False})})
     account = _seed_mailbox(admin, org, owner) if mailbox else None
     return {"meeting": mid, "action": aids[0], "actions": aids,
             "account": account}
