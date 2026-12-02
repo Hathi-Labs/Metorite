@@ -95,6 +95,21 @@ export function identityLine(machineIdentityVendors: string[] = []): string | nu
   return `${names} signs with the platform's Google identity, so it needs no key.`;
 }
 
+/** The class of the coverage line on Providers.
+ *
+ * Danger when no live row exists, because then every AI call fails. A vendor
+ * that signs with the platform's identity still serves, so the line is then a
+ * plain note (AROH-4c). With no such vendor the class is the same as before.
+ */
+export function coverageClass(
+  creds: ProviderAccount[],
+  machineIdentityVendors: string[] = [],
+): "banner danger" | "note" {
+  return creds.filter(isLive).length === 0 && machineIdentityVendors.length === 0
+    ? "banner danger"
+    : "note";
+}
+
 /** Organizations that insist on their own vendor account (§3.4 BYOK). */
 export function byokOrgs(creds: ProviderAccount[]): string[] {
   return [

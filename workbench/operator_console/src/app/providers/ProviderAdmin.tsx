@@ -48,12 +48,12 @@ import {
   type ProviderAccount,
   type ProviderGroup,
   byokOrgs,
+  coverageClass,
   coverageLine,
   groupByProvider,
   groupLine,
   groupStatus,
   isConfigured,
-  isLive,
   wouldRotate,
 } from "@/lib/providers";
 import { chipClass, type Tone } from "@/lib/tone";
@@ -396,7 +396,6 @@ export default function ProviderAdmin({ creds, machineIdentityVendors = [] }: Pr
 
   // 🔴 The known list is passed in, so a vendor with no key still gets a card.
   const groups = useMemo(() => groupByProvider(creds, KNOWN_PROVIDERS), [creds]);
-  const live = creds.filter(isLive);
   const byok = byokOrgs(creds);
   const rotating = wouldRotate(creds, provider, orgSlug.trim() || null);
 
@@ -527,7 +526,7 @@ export default function ProviderAdmin({ creds, machineIdentityVendors = [] }: Pr
 
   return (
     <>
-      <div className={live.length === 0 ? "banner danger" : "note"}>
+      <div className={coverageClass(creds, machineIdentityVendors)}>
         {coverageLine(creds, machineIdentityVendors)}
         {byok.length > 0 && ` Organizations with their own key: ${byok.join(", ")}.`}
       </div>

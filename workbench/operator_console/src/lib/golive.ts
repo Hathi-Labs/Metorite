@@ -20,7 +20,7 @@
 import type { AiCatalog } from "./contract";
 import type { OrgRow } from "./format";
 import { type ChainContext, tierNextStep } from "./fallback";
-import { armedProviders, identityLine, reportsCost } from "./providers";
+import { armedProviders, identityLabel, identityLine, reportsCost } from "./providers";
 import type { Tone } from "./tone";
 
 export type StepState = "done" | "partial" | "todo" | "info";
@@ -87,6 +87,9 @@ export function goLiveSteps(cat: AiCatalog, orgs?: OrgRow[]): GoLiveStep[] {
     (v) => !armedProviders(cat.accounts).includes(v),
   );
   const armed = [...armedProviders(cat.accounts), ...signed];
+  // The rail names an identity vendor as the banner does ("Vertex"). The key
+  // rows keep their slugs, so the off text is the same as before.
+  const armedNames = [...armedProviders(cat.accounts), ...signed.map(identityLabel)];
   const declared = cat.models.filter((m) => m.declared);
   // 🔴 **A model on a REPORTING vendor needs no recorded price** (migration
   // 031). Until OpenRouter, every unpriced model was a real hole: nothing
@@ -135,7 +138,7 @@ export function goLiveSteps(cat: AiCatalog, orgs?: OrgRow[]): GoLiveStep[] {
         ? "The credential list did not load, so whether vendor keys are " +
           "armed is UNKNOWN — open Providers to see the Console's refusal."
         : armed.length > 0
-          ? `Armed for ${armed.join(", ")}. Every customer without their own ` +
+          ? `Armed for ${armedNames.join(", ")}. Every customer without their own ` +
             "key runs on these accounts." +
             (signed.length > 0 ? ` ${identityLine(signed)}` : "")
           : "No platform credential is installed, so every AI call fails. " +

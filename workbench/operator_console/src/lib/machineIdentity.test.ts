@@ -21,7 +21,7 @@ import { chainProblems } from "./fallback";
 import { availableByVendor } from "./feed";
 import { goLiveSteps } from "./golive";
 import { healthAlert, healthFromWire, healthLabel } from "./providerHealth";
-import { coverageLine, identityLabel, servingProviders } from "./providers";
+import { coverageClass, coverageLine, identityLabel, servingProviders } from "./providers";
 import { catalogFromWire, identityVendorsFromWire } from "./read";
 import { vendorWarning } from "./readiness";
 
@@ -253,8 +253,23 @@ describe("the Providers page and the go-live rail (review P1)", () => {
     expect(JSON.stringify(tiers)).not.toContain("no live vertex_ai account");
     const keys = steps.find((x) => x.key === "keys");
     expect(keys?.state).toBe("done");
-    expect(keys?.detail).toContain("Armed for deepseek, openai, vertex_ai.");
+    expect(keys?.detail).toContain("Armed for deepseek, openai, Vertex.");
     expect(keys?.detail).toContain("Vertex signs with the platform's Google identity");
+  });
+
+  it("the coverage line is danger only when nothing can serve", () => {
+    // Off: the class is the same as before.
+    expect(coverageClass([])).toBe("banner danger");
+    expect(coverageClass(ACCOUNTS)).toBe("note");
+    // On with no key row: Vertex still serves, so the line is a plain note.
+    expect(coverageClass([], ["vertex_ai"])).toBe("note");
+  });
+
+  it("the rail names Vertex, not its slug", () => {
+    const cat = { ...railCatalog({ machine_identity_vendors: ["vertex_ai"] }), accounts: [] };
+    const detail = goLiveSteps(cat).find((x) => x.key === "keys")?.detail ?? "";
+    expect(detail).toContain("Armed for Vertex.");
+    expect(detail).not.toContain("vertex_ai");
   });
 
   it("on with no key row at all: the keys step is done", () => {
