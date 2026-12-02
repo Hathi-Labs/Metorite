@@ -1437,7 +1437,7 @@ J6b-2 took studio to 1, and PAR-9b took it back to 0.
 
 Task 3970 took agents to 10. MCAP-3 (task 4490) then raised agents from 10 to
 11, because it added the machine list read. PAR-10b-1 (task 4018) took agents
-from 11 to 9. The total of `DEBT_CEILING` is 96, the sum of its rows on
+from 11 to 9. The total of `DEBT_CEILING` is 99, the sum of its rows on
 2026-12-02 after task 4727, task 4018, task 4816 (PAR-9b) and task 1531 (SW-31c). The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
 3994, 3952, 3956, 3957, 3958 and 3959.
