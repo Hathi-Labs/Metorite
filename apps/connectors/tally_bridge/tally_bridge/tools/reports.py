@@ -165,7 +165,8 @@ def _balances(mcp: FastMCP, reader: TallyReader, settings: Settings, books: Book
                 envelope.report("Profit and Loss", company=name, from_date=first, to_date=last)
             )
             lines = records.profit_and_loss(root)
-            net = _from_signed(sum((_signed(x.amount) for x in lines), Decimal(0)))
+            # Group rows only: a detail row is already inside its group row.
+            net = _from_signed(sum((_signed(x.amount) for x in lines if not x.detail), Decimal(0)))
             shown, cut = _rows(lines, cap)
             return _noted(
                 {
@@ -174,7 +175,14 @@ def _balances(mcp: FastMCP, reader: TallyReader, settings: Settings, books: Book
                     "to": last.isoformat(),
                     "row_count": len(shown),
                     "truncated": cut,
-                    "groups": [{"name": x.name, **amount(x.amount)} for x in shown],
+                    "groups": [
+                        {
+                            "name": x.name,
+                            "level": "detail" if x.detail else "group",
+                            **amount(x.amount),
+                        }
+                        for x in shown
+                    ],
                     # Credit over debit is a profit. The sign rule is not proven yet.
                     "net": {
                         **amount(net),
@@ -313,6 +321,7 @@ def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings, books: Books
                         "party": b.party,
                         "due": iso(b.due),
                         "age_days": _age(b.due or b.on, on),
+                        "overdue_days": b.overdue_days,
                         **amount(b.amount),
                     }
                     for b in bills

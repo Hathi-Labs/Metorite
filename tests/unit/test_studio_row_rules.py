@@ -664,7 +664,7 @@ def test_the_second_list_of_hot_types_in_draft_edit_equals_the_first() -> None:
     "_GET_RECORD_SCOPED_SQL", "_LOCK_RECORD_SCOPED_SQL", "_LINE_PARENTS_SCOPED_SQL",
     "_SHARE_OBJECT_SQL", "_VIEW_SQL", "_SOURCE_ACCESS_SQL", "_OBJECT_ACCESS_SQL",
     "_SET_ACCESS_SQL", "_TREE_ALL_SCOPED_SQL", "_TREE_ROOT_SCOPED_SQL",
-    "_GET_RECORDS_SQL", "_GET_RECORDS_SCOPED_SQL",
+    "_GET_RECORDS_SQL", "_GET_RECORDS_SCOPED_SQL", "_CROSS_TARGETS_SQL",
 ])
 def test_each_statement_of_the_row_rules_names_the_org_and_the_package(name: str) -> None:
     sql = getattr(store, name)

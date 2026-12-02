@@ -400,10 +400,10 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -1253,38 +1253,90 @@ RELATION_NAMES_BUDGET_S = studio_query.TIMEOUT_MS / 1000
 
 @dataclasses.dataclass
 class _CorePending:
-    """REL-R4a. The CRM cells of one page, as ``(CRM kind, id)`` pairs in the
-    order of the page, and the deadline of the names budget of the page."""
+    """REL-R4a. The core cells of one page, as ``(ref kind, id)`` pairs in the
+    order of the page, and the deadline of the names budget of the page. A ref
+    kind is a kind of :data:`CORE_NAME_SOURCES`, such as ``company``,
+    ``task`` (REL-R4c-1) or ``project`` (REL-R4c-2)."""
 
     cells: list[tuple[str, str]] = dataclasses.field(default_factory=list)
     deadline: float = 0.0
+
+
+#: REL-R4a, REL-R4c-1 and REL-R4c-2. Each core target that the door names,
+#: mapped to the door key of its source (:func:`_core_source`) and to its ref
+#: kind there. The CRM kinds go to ``crm``, a task to ``tasks``, a person to
+#: ``people`` and a project to ``projects``. ``test_studio_core_names.py``
+#: holds each ref kind equal to the kinds of its source.
+CORE_NAME_SOURCES: Mapping[str, tuple[str, str]] = MappingProxyType({
+    **{t: ("crm", t.partition(".")[2]) for t in CORE_CRM_TARGETS},
+    "task": ("tasks", "task"),
+    "person": ("people", "person"),
+    "project": ("projects", "project"),
+})
+
+
+def _sources_of_kinds(targets: Mapping[str, tuple[str, str]]) -> Mapping[str, str]:
+    """REL-R4c-2. The door key of each ref kind of *targets*. Two targets with
+    one ref kind raise ``ValueError``, so no target overwrites another one."""
+    out: dict[str, str] = {}
+    for target, (key, kind) in targets.items():
+        if kind in out:
+            raise ValueError(f"The core target {target!r} takes the ref kind {kind!r} again.")
+        out[kind] = key
+    return MappingProxyType(out)
+
+
+#: REL-R4c-1. The door key of each ref kind of :data:`CORE_NAME_SOURCES`. The
+#: import fails when two targets share one ref kind (REL-R4c-2).
+_CORE_SOURCE_OF_KIND: Mapping[str, str] = _sources_of_kinds(CORE_NAME_SOURCES)
+
+
+def _core_source(key: str) -> Any:
+    """REL-R4c-2. The source of the door key *key*. ``projects`` is
+    ``retrieval.sources.PROJECTS_OPEN``, which ``REGISTRY`` does not hold (see
+    there). Each other key is ``REGISTRY[key]``. The door reads it at call
+    time, so a test that replaces a source sees its own."""
+    from gateway.retrieval import sources
+
+    if key == "projects":
+        return sources.PROJECTS_OPEN
+    return sources.REGISTRY[key]
+
+
+#: REL-R4c-1. The mark of a core target in a pair of :func:`_relation_ids`. No
+#: object name holds a colon (``NAME_PATTERN``). So a declared object named
+#: ``task`` (pair target ``task``) and the core ``task`` (pair target
+#: ``core:task``) never share a target.
+_CORE_MARK = "core:"
 
 
 def _relation_ids(fields: Any, records: Any, *, core: bool = False,
                   objects: Any = ()) -> list[tuple[str, str]] | None:
     """REL-R1. The cells of *records* that name a record, as ``(target, id)``
     pairs. The target is the object name of a relation field whose ``to`` is a
-    bare name of the same app. REL-R4a: with *core*, it is also the CRM target
-    (``crm.<kind>``, an alias resolved) of a relation to a CRM record. The order
-    is stable: record by record, then field by field. A pair is there once.
-    None when no field is one. A lines relation holds no value.
+    bare name of the same app. REL-R4a: with *core*, it is also ``core:`` and
+    the core target (an alias resolved) of a relation to a core record that
+    :data:`CORE_NAME_SOURCES` names. The order is stable: record by record,
+    then field by field. A pair is there once. None when no field is one. A
+    lines relation holds no value.
 
     With *core* off (the flag is off), each bare ``to`` gets its pairs, as
     before REL-R4a. A bare name that is no declared object gets None later,
     because the door reads no object of that name.
 
     With *core* on, *objects* (the declared objects of the app) decides a bare
-    name. A bare ``task``, ``project`` or ``person`` that it does not hold is
-    a core target (``studio_fields.core_kind_of``), and REL-R4c names it. So
-    it gets no pair, and its ids are no key of ``names``. A dotted target
-    outside the CRM targets gets no pair with the flag on or off."""
+    name. A bare ``task``, ``person`` or ``project`` that it does not hold is
+    a core target (``studio_fields.core_kind_of``), and its pair is
+    ``core:task``, ``core:person`` or ``core:project`` (REL-R4c-1 and
+    REL-R4c-2). A dotted target outside the CRM targets gets no pair with the
+    flag on or off."""
     targets: list[tuple[Any, str]] = []
     for f in fields:
         if f.type != "relation" or f.lines is not None or not isinstance(f.to, str):
             continue
         kind = core_kind_of(f.to, objects) if core else None
-        if kind in CORE_CRM_TARGETS:
-            targets.append((f, str(kind)))
+        if kind in CORE_NAME_SOURCES:
+            targets.append((f, _CORE_MARK + str(kind)))
         elif kind is None and "." not in f.to:
             targets.append((f, str(f.to)))
     if not targets:
@@ -1328,10 +1380,13 @@ async def _relation_names(db: Any, package: _App, obj: Any, records: Any,
     rest answer None.
 
     REL-R4a: with *core* (the flag holds the org), the ids of a relation to a
-    CRM record count under the same cap, and each answers None here. The kept
-    ones go into *core* with the deadline of the page. The door reads their
-    names after its session closes (:func:`_core_names`), so this function
-    runs no CRM read. For a viewer, ``to`` comes from the installed fields."""
+    core record count under the same cap, and each answers None here. The kept
+    ones go into *core* as ``(ref kind, id)``, with the deadline of the page.
+    The ref kind comes from the core target (:data:`CORE_NAME_SOURCES`),
+    never from the text of ``to``: a bare ``task`` has no dot to split. The
+    door reads their names after its session closes (:func:`_core_names`), so
+    this function runs no read of another app. For a viewer, ``to`` comes
+    from the installed fields."""
     installed = isinstance(package, _viewer.InstalledApp)
     fields = package.project(obj).fields if installed else obj.fields
     cells = _relation_ids(fields, records, core=core is not None,
@@ -1349,9 +1404,9 @@ async def _relation_names(db: Any, package: _App, obj: Any, records: Any,
     if core is not None:
         core.deadline = deadline
     for target_name, ids in wanted.items():
-        if target_name in CORE_CRM_TARGETS:
+        if target_name.startswith(_CORE_MARK):
             if core is not None:  # REL-R4a: read after the door session closes
-                kind = target_name.partition(".")[2]
+                _, kind = CORE_NAME_SOURCES[target_name.removeprefix(_CORE_MARK)]
                 core.cells.extend((kind, rid) for rid in ids)
             continue
         if not (_installed_object(package, target_name)
@@ -1397,29 +1452,42 @@ async def _target_titles(db: Any, package: _App, target_name: str, ids: list[str
 
 
 async def _core_names(user: UserContext, out: _Outcome) -> None:
-    """REL-R4a. Fill ``out.names`` with the CRM titles of the cells that the read
-    of a get or a list left in ``out.core_pending``.
+    """REL-R4a. Fill ``out.names`` with the core titles of the cells that the
+    read of a get or a list left in ``out.core_pending``.
 
     The door calls it after its session closes, so the door never holds two
-    pool connections. It asks the open reader of the CRM
-    (``retrieval.sources.REGISTRY["crm"].open_refs``), as *user*: the caller, a
-    viewer of an install too, and never the author of the app. That reader
-    checks ``feature:crm``, the kill switch, the access rule and the scope of
-    an outside agent, and it gives no hit for a record that *user* may not
-    open. So each such id keeps None, the same None as a missing id, an id of
-    another org and an id that is no UUID. A sandbox caller runs no read.
+    pool connections. It asks the open reader of the owning app
+    (``open_refs`` of :func:`_core_source`), as *user*: the caller, a viewer
+    of an install too, and never the author of the app.
+    :data:`CORE_NAME_SOURCES` gives the key of each ref kind. A CRM kind goes
+    to ``crm``, a task to ``tasks`` and a person to ``people`` (REL-R4c-1). A
+    project goes to ``projects``, the reader ``sources.PROJECTS_OPEN`` that
+    ``REGISTRY`` does not hold (REL-R4c-2).
+
+    Each reader checks its own gates: the feature, a switch, an access rule
+    and the scope of an outside agent (``Source.reaches``). It gives no hit for
+    a record that *user* may not open. The task reader keeps the visibility of
+    Projects (``task_visibility_clause``), and the person reader keeps active
+    people only. The project reader keeps ``Visibility.project_clause``, the
+    rule of ``load_visible_project``. So each such id keeps None, the same
+    None as a missing id, an id of another org and an id that is no UUID. A
+    sandbox caller runs no read.
 
     **The chunks.** The CRM reader gives at most :data:`CORE_NAMES_CHUNK` rows
     of each kind in one call (``records.open_records`` reads one page of each
     kind). So the door asks in chunks, each with at most that many refs of
-    each kind, one call after the other. Each call opens and closes its own
-    session, so the door holds at most one pool connection at a time.
+    each kind. The task and the project readers take at most
+    ``search.MAX_OPEN`` (150) ids in one call, and the person reader has no
+    cap. Inside a chunk the door calls
+    one source after the other, never two at once. Each call opens and closes
+    its own session, so the door holds at most one pool connection at a time.
 
     The calls share the budget of the page (``RELATION_NAMES_BUDGET_S``). A
     timeout stops the calls that are left, and their ids keep None. An
     ``HTTPException`` and a database error keep None for the ids of that one
-    chunk, and the next chunk still runs. The page still answers. A cancel
-    and a ``ProgrammingError`` are not swallowed."""
+    source in that one chunk. The other sources and the next chunk still run.
+    The page still answers. A cancel and a ``ProgrammingError`` are not
+    swallowed."""
     pending, names = out.core_pending, out.names
     out.core_pending = None
     if pending is None or names is None or not pending.cells or user.sandbox is not None:
@@ -1431,33 +1499,60 @@ async def _core_names(user: UserContext, out: _Outcome) -> None:
         except (ValueError, TypeError, AttributeError):
             continue  # no UUID: None, and no statement
         asked.setdefault(ref, []).append(rid)
-    from gateway.retrieval.sources import REGISTRY
-
     for chunk in _core_chunks(list(asked)):
-        left = pending.deadline - time.monotonic()
-        if left <= 0:
-            return
-        try:
-            hits = await asyncio.wait_for(REGISTRY["crm"].open_refs(user, chunk), timeout=left)
-        except (TimeoutError, HTTPException, SQLAlchemyError) as exc:
-            _stop_if_cancelled(exc)
-            if isinstance(exc, ProgrammingError):
-                raise  # a fault of the statement itself, never a reason for None
-            _log.warning("studio.invoke.core_names_failed", error=type(exc).__name__,
-                         timeout=isinstance(exc, TimeoutError), refs=len(chunk))
-            if isinstance(exc, TimeoutError):
+        for key, refs in _core_by_source(chunk).items():
+            left = pending.deadline - time.monotonic()
+            if left <= 0:
+                return
+            hits = await _core_read(_core_source(key), user, refs, left, key=key)
+            if hits is None:
                 return  # the budget is spent
-            continue
-        for hit in hits:
-            for rid in asked.get(f"{hit.kind}:{hit.id}", ()):
-                if names.get(rid) is None:
-                    names[rid] = hit.title
+            mine = set(refs)
+            for hit in hits:
+                ref = f"{hit.kind}:{hit.id}"
+                for rid in asked.get(ref, ()) if ref in mine else ():
+                    if names.get(rid) is None:
+                        names[rid] = hit.title
 
 
-#: REL-R4a. The most refs of one CRM kind in one call of the CRM reader. It is
-#: the page cap of the CRM lists (``routes/crm/core.MAX_PAGE_SIZE``), because
+def _core_by_source(chunk: list[str]) -> dict[str, list[str]]:
+    """REL-R4c-1. The refs of *chunk* by the key of their source
+    (:data:`_CORE_SOURCE_OF_KIND`), in the order of the chunk. A ref of a kind
+    that no source opens is left out."""
+    by_source: dict[str, list[str]] = {}
+    for ref in chunk:
+        key = _CORE_SOURCE_OF_KIND.get(ref.partition(":")[0])
+        if key is not None:
+            by_source.setdefault(key, []).append(ref)
+    return by_source
+
+
+async def _core_read(source: Any, user: UserContext, refs: list[str],
+                     left: float, *, key: str) -> list[Any] | None:
+    """REL-R4c-1. The hits of one source for *refs*, as *user*, within *left*
+    seconds. A refusal and a database error give no hit, so only the ids of
+    this source in this chunk keep None. A timeout gives None: the budget is
+    spent. A cancel and a ``ProgrammingError`` are not swallowed. *key* is the
+    door key of the source, for the log line: the project reader has the
+    ``Source.key`` ``tasks`` (REL-R4c-2)."""
+    try:
+        return list(await asyncio.wait_for(source.open_refs(user, refs), timeout=left))
+    except (TimeoutError, HTTPException, SQLAlchemyError) as exc:
+        _stop_if_cancelled(exc)
+        if isinstance(exc, ProgrammingError):
+            raise  # a fault of the statement itself, never a reason for None
+        _log.warning("studio.invoke.core_names_failed", error=type(exc).__name__,
+                     source=key, timeout=isinstance(exc, TimeoutError),
+                     refs=len(refs))
+        return None if isinstance(exc, TimeoutError) else []
+
+
+#: REL-R4a. The most refs of one kind in one call of a core reader. It is the
+#: page cap of the CRM lists (``routes/crm/core.MAX_PAGE_SIZE``), because
 #: ``records.open_records`` reads one page of each kind.
-#: ``test_studio_core_names.py`` holds the two equal.
+#: ``test_studio_core_names.py`` holds the two equal. REL-R4c-1 and REL-R4c-2:
+#: it is also below the cap of the task and the project readers
+#: (``projects/search.MAX_OPEN``, 150), and a test holds that too.
 CORE_NAMES_CHUNK = 100
 
 
@@ -3220,8 +3315,9 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
         out.too_large = True
         return
     wants = mode in ("direct", "spend", "preview")
-    # REL-R4a: the read of a get or a list collects the CRM ids while the flag
-    # holds the org. Their names are read after the session below closes.
+    # REL-R4a: the read of a get or a list collects the core ids (the CRM, a
+    # task, a person and a project) while the flag holds the org. Their names
+    # are read after the session below closes.
     out.core_names = _collects_core_names(mode, org)
     # J2a: a read of a viewer takes a reader slot, and so does a door op of a
     # viewer (B2b-2b). A read of the owner takes none.
@@ -3272,12 +3368,12 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
                 await _READS[str(ref.op)](db, package, ref, raw, out, _row_viewer(member))
         # B2b-2b: a door op comes here. REL-R4a: a get or a list comes here
         # too. The session of the second check is closed, so the door holds no
-        # connection while the app runs or while the CRM reads the names.
+        # connection while the app runs or while the core readers read the names.
         await _after_session(request, user, door, raw, out)
 
 
 def _collects_core_names(mode: str, org: str) -> bool:
-    """REL-R4a. True when a call of *mode* collects the CRM ids of its page:
+    """REL-R4a. True when a call of *mode* collects the core ids of its page:
     a read, while ``STUDIO_CORE_NAMES_ORGS`` holds the org."""
     return mode == "read" and flags.core_names_allowed(org)
 
@@ -3285,8 +3381,8 @@ def _collects_core_names(mode: str, org: str) -> bool:
 async def _after_session(request: Request, user: UserContext, door: DoorOp | None,
                          raw: bytes, out: _Outcome) -> None:
     """What the door runs after the session of the second check closes, so it
-    holds no pool connection meanwhile: the door op of B2b-2b, or the CRM names
-    of a get or a list (REL-R4a, :func:`_core_names`)."""
+    holds no pool connection meanwhile: the door op of B2b-2b, or the core
+    names of a get or a list (REL-R4a, :func:`_core_names`)."""
     if door is not None:
         await _run_door_op(request, door, raw, out)
     elif out.core_pending is not None:

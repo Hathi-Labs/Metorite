@@ -14,17 +14,19 @@ import type { Outline, OutlineKind, OutlineNode, OutlineTab } from "@/lib/studio
 
 const ICONS: Record<OutlineKind, string> = {
   app: "Boxes", branch: "Folder", object: "Table", field: "Hash", view: "LayoutGrid", action: "Zap", rule: "ShieldCheck",
-  workflow: "Workflow", skill: "Sparkles", code: "Code", page: "FileText", rail: "PanelLeft", none: "Minus",
+  workflow: "Workflow", skill: "Sparkles", code: "Code", page: "FileText", rail: "PanelLeft", file: "FileCode", none: "Minus",
 };
 
 export interface ExplorerProps {
   outline: Outline;
   /** The node that shows as picked: the selected object's id. */
   selectedObject: string | null;
-  onPick: (pick: { object: string | null; tab: OutlineTab | null; reveal?: Reveal; page?: string }) => void;
+  /** The draft file that shows as picked: its path (G8c). */
+  selectedFile?: string | null;
+  onPick: (pick: { object: string | null; tab: OutlineTab | null; reveal?: Reveal; page?: string; file?: string }) => void;
 }
 
-export default function Explorer({ outline, selectedObject, onPick }: ExplorerProps) {
+export default function Explorer({ outline, selectedObject, selectedFile = null, onPick }: ExplorerProps) {
   // A branch is open until the member closes it, so a new part shows without a click.
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   const toggle = (id: string) =>
@@ -43,7 +45,7 @@ export default function Explorer({ outline, selectedObject, onPick }: ExplorerPr
     const kids = n.children;
     const isNone = n.kind === "none";
     const open = !closed.has(n.id);
-    const picked = n.kind === "object" && n.object === selectedObject;
+    const picked = (n.kind === "object" && n.object === selectedObject) || (n.kind === "file" && n.file === selectedFile);
     return (
       <div key={n.id}>
         <RailRow
@@ -58,7 +60,7 @@ export default function Explorer({ outline, selectedObject, onPick }: ExplorerPr
           buttonProps={isNone ? { disabled: true } : undefined}
           onSelect={isNone ? undefined : () => {
             if (kids?.length && (n.kind === "branch" || n.kind === "app")) toggle(n.id);
-            onPick({ object: n.object ?? null, tab: n.tab ?? null, reveal: n.reveal, page: n.page });
+            onPick({ object: n.object ?? null, tab: n.tab ?? null, reveal: n.reveal, page: n.page, file: n.file });
           }}
         />
         {kids?.length && open ? kids.map((k) => row(k, depth + 1)) : null}

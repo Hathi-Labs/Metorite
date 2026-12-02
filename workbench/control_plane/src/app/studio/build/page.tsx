@@ -53,6 +53,8 @@ import type { Problem } from "@/lib/studio/draftProblems";
 import { checkDraft } from "@/lib/studio/draftProblems";
 import { PendingTextContext } from "@/lib/studio/pendingText";
 import { useDraftEditor } from "@/lib/studio/useDraftEditor";
+import { useDraftFiles } from "@/lib/studio/useDraftFiles";
+import { sortedPaths } from "@/lib/studio/draftFiles";
 import type { LiveObject } from "@/lib/studio/draftEdit";
 import { useDraftWatch } from "@/lib/studio/draftWatch";
 import { useLandedChange } from "@/lib/studio/useLandedChange";
@@ -65,6 +67,7 @@ import { previewHref } from "@/lib/studio/packagePreview";
 import CodeTab from "./components/CodeTab";
 import DataTab from "./components/DataTab";
 import EditBar from "./components/EditBar";
+import FilesTab from "./components/FilesTab";
 import Explorer from "./components/Explorer";
 import PagesTab from "./components/PagesTab";
 import PreviewTab from "./components/PreviewTab";
@@ -82,6 +85,10 @@ const TABS = [
   ...(APP_FRAME ? [{ id: "pages", label: "Pages", icon: "Layers" }] : []),
   { id: "code", label: "Code", icon: "Code" },
 ];
+// G8c: the Files branch and tab are dark behind a build-time flag, default off (D145, D218). The owner approves the flip.
+const FILES_ON = process.env.NEXT_PUBLIC_STUDIO_FILES === "1";
+// G8c: the Files tab shows only while the Files branch does: the draft holds files, or the member may write them.
+const FILES_TAB = { id: "files", label: "Files", icon: "FileCode" };
 const PHONE_TABS = [
   { id: "explorer", label: "Explorer", icon: "ListTree" },
   { id: "editor", label: "Editor", icon: "PanelsTopLeft" },
@@ -127,8 +134,11 @@ function Ide({ pkg }: { pkg: string }) {
   const [publishProblems, setPublishProblems] = useState<Problem[]>([]);
   const [pendingText, setPendingText] = useState(0);
   const editor = useDraftEditor(pkg, watch, pendingText);
+  const files = useDraftFiles(pkg, FILES_ON);
+  const [tabPick, setTab] = useState<string>("preview");
+  // The tab of the Files branch leaves with the branch (a cleared draft of a member with no code right).
+  const tab = tabPick === "files" && !files.branch ? "preview" : tabPick;
   const reportPending = useCallback((d: 1 | -1) => setPendingText((n) => Math.max(0, n + d)), []);
-  const [tab, setTab] = useState<string>("preview");
   const [phoneTab, setPhoneTab] = useState<string>("editor");
   const [explorerOpen, setExplorerOpen] = useState(true);
   const [problemsOpen, setProblemsOpen] = useState(true);
@@ -176,7 +186,11 @@ function Ide({ pkg }: { pkg: string }) {
   // The tabs, the Explorer and the Problems draw what the member edits. The facts below keep the STORED draft.
   const manifest = editor.shown;
   const hash = useMemo(() => draftHash(manifest), [manifest]);
-  const outline = useMemo(() => buildOutline(manifest, { frame: APP_FRAME }), [manifest]);
+  const filePaths = useMemo(() => sortedPaths(files.files), [files.files]);
+  const outline = useMemo(
+    () => buildOutline(manifest, { frame: APP_FRAME, files: files.branch ? { paths: filePaths } : null }),
+    [manifest, files.branch, filePaths],
+  );
   const { server } = editor.state;
   // REL-R4a: the stored draft and the stored objects tell the check which old relation targets the app
   // holds. The objects are the synced live version, so a field that the draft dropped can come back.
@@ -237,7 +251,8 @@ function Ide({ pkg }: { pkg: string }) {
   }
 
   const setObject = (name: string) => router.replace(buildHref(pkg, name));
-  const pick = (p: { object: string | null; tab: OutlineTab | null; reveal?: Reveal; page?: string }) => {
+  const pick = (p: { object: string | null; tab: OutlineTab | null; reveal?: Reveal; page?: string; file?: string }) => {
+    if (p.file) files.select(p.file);
     if (p.object) setObject(p.object);
     if (p.page) setFocusPage(p.page);
     if (p.tab) setTab(p.tab);
@@ -263,12 +278,12 @@ function Ide({ pkg }: { pkg: string }) {
     </>
   );
 
-  const explorer = <Explorer outline={outline} selectedObject={object} onPick={pick} />;
+  const explorer = <Explorer outline={outline} selectedObject={object} selectedFile={files.state.selected} onPick={pick} />;
   const stale = watch.stale ? (
     <p role="status" className="border-b border-border px-3 py-1 text-xs text-muted-foreground">{watch.stale}</p>
   ) : null;
   const locked = editor.locked || change.undoing;
-  const lockedLine = editor.state.fault !== null && tab !== "code" ? (
+  const lockedLine = editor.state.fault !== null && tab !== "code" && tab !== "files" ? (
     <p role="status" className="border-b border-border px-3 py-1 text-xs text-warning">
       The Code tab holds JSON that does not parse. Fix it there, or press Revert, before you edit here.
     </p>
@@ -280,6 +295,7 @@ function Ide({ pkg }: { pkg: string }) {
       {tab === "data" ? <DataTab manifest={manifest} object={object} onObject={setObject} onChange={editor.edit} live={liveRows} locked={locked} /> : null}
       {tab === "views" ? <ViewsTab manifest={manifest} onChange={editor.edit} locked={locked} /> : null}
       {APP_FRAME && tab === "pages" ? <PagesTab manifest={manifest} onChange={editor.edit} locked={locked} focusPage={focusPage} /> : null}
+      {tab === "files" && files.branch ? <FilesTab draft={files} /> : null}
       {tab === "code" ? <CodeTab manifest={manifest} text={editor.codeText} editorKey={editor.codeKey} readOnly={editor.state.saving || change.undoing} fault={editor.state.fault} reveal={reveal}
         onText={editor.typeCode} onSave={editor.save} /> : null}
     </div>
@@ -289,9 +305,11 @@ function Ide({ pkg }: { pkg: string }) {
     <>
       <ChangeBar landed={change.landed} dirty={editor.dirty} saving={editor.state.saving} fault={editor.state.fault !== null}
         undoing={change.undoing} note={change.note} liveBlock={change.liveBlock} onUndo={change.undo} onReload={editor.reload} />
-      <Tabs tabs={TABS} activeTab={tab} onTabChange={setTab} variant="underline" chrome="inline" className="px-2 pt-1" />
-      <EditBar state={editor.state} dirty={editor.dirty} newer={editor.newer} onSave={editor.save} onRevert={editor.revert} onReload={editor.reload} hideJson={tab === "code"}
-        changes={editor.changes} editText={editor.editText} />
+      <Tabs tabs={files.branch ? [...TABS.slice(0, -1), FILES_TAB, ...TABS.slice(-1)] : TABS} activeTab={tab} onTabChange={setTab} variant="underline" chrome="inline" className="px-2 pt-1" />
+      {tab === "files" ? null : (
+        <EditBar state={editor.state} dirty={editor.dirty} newer={editor.newer} onSave={editor.save} onRevert={editor.revert} onReload={editor.reload} hideJson={tab === "code"}
+          changes={editor.changes} editText={editor.editText} />
+      )}
       {stale}
       {lockedLine}
       {body}

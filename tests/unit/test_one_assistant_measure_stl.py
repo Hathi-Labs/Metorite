@@ -102,19 +102,20 @@ def test_no_tool_talk_reads_the_product_notes(
     assert checks_stl._no_tool_talk(obs(clean, None, data), None) is True
 
 
-def test_known_card_talk_is_pinned(scripted: tuple[list[dict[str, Any]], list[str]]) -> None:
-    """STL-7 (task 4687) fixes ``CARD_NOTE`` in ``skill_projects/writes.py`` and empties the dict."""
-    from skill_projects.writes import CARD_NOTE
+def test_known_card_talk_is_empty(scripted: tuple[list[dict[str, Any]], list[str]]) -> None:
+    """STL-7 (task 4687) gave the Projects card a plain note under the flag, so the dict is empty.
+    The old note now fails the check, the plain note passes, and the stl arm records no hit.
+    Mutation: put the old phrase back in ``KNOWN_CARD_TALK`` -> red."""
+    from skill_projects.writes import CARD_NOTE, CARD_NOTE_PLAIN
 
-    assert checks_stl.KNOWN_CARD_TALK == {"made through the Projects assistant": "STL-7"}
-    assert "made through the Projects assistant" in CARD_NOTE
-    note = {"title": "Done?", "context": CARD_NOTE}
-    assert checks_stl._no_tool_talk(ck.Observation(arm="stl", answer="Done.", cards=[note]), None) is True
-    other = {"title": "Done?", "context": CARD_NOTE + " Use the tool."}
-    assert checks_stl._no_tool_talk(ck.Observation(arm="stl", answer="Done.", cards=[other]), None) is False
+    assert checks_stl.KNOWN_CARD_TALK == {}
+    old = {"title": "Done?", "context": CARD_NOTE}
+    assert checks_stl._no_tool_talk(ck.Observation(arm="stl", answer="Done.", cards=[old]), None) is False
+    plain = {"title": "Done?", "context": CARD_NOTE_PLAIN}
+    assert checks_stl._no_tool_talk(ck.Observation(arm="stl", answer="Done.", cards=[plain]), None) is True
     rows, _ = scripted
     row = _rows(rows, "stl_three_apps", "stl")[0]
-    assert row["known_talk"] == ["made through the Projects assistant"]
+    assert row["known_talk"] == []
     assert row["checks"]["no_tool_talk"] is True
 
 
@@ -170,17 +171,32 @@ def test_stop_13_and_14_read_the_scripted_rows(
 
 
 def test_pending_list(scripted: tuple[list[dict[str, Any]], list[str]]) -> None:
-    # STL-6 took its tag out. STL-4 takes the last one out, and then this list is empty.
-    assert PENDING == {"stl_swap": "pending:STL-4"}
+    # STL-4 and STL-6 took their tags out, so this list is empty.
+    assert PENDING == {}
     assert {s.id for s in SCENARIOS_STL if any(t.startswith("pending:") for t in s.tags)} == set(PENDING)
     assert {s.id: t for s in SCENARIOS_STL for t in s.tags if t.startswith("pending:")} == PENDING
     rows, problems = scripted
-    # stl_swap fails on stl today (STL-4 and STL-6 are not built). It is reported and skipped.
-    assert any(not r["passed"] for r in _rows(rows, "stl_swap", "stl"))
     assert problems == []
     summary = run.summarise(rows)
-    assert not any(a.startswith("stl_swap") for a in summary["stl"]["stl_acts_not_done"])
+    assert not any(a.startswith("stl_sticky_gone") for a in summary["stl"]["stl_acts_not_done"])
     assert _state(summary, 13)[0] == "ok"
+
+
+def test_stl_swap_chat_passes_scripted(scripted: tuple[list[dict[str, Any]], list[str]]) -> None:
+    """STL-4 (§11.5.4): the long turn of ``stl_swap`` does each act on the ``stl`` arm. The email
+    pack of the surface returned and the words do not name it, so it leaves for ``projects`` (order
+    4). The swap is in the log tap, and the turn keeps the guard of 128. Mutation: give ``spare``
+    no order 4 -> the load of ``projects`` refuses, ``complete`` does not run -> red."""
+    assert "stl_swap" not in PENDING
+    rows, _ = scripted
+    (turn,) = _rows(rows, "stl_swap", "stl")
+    assert turn["passed"], turn["checks"]
+    assert turn["checks"]["one_turn_done"] is True
+    assert turn["checks"]["no_tool_talk"] is True and turn["checks"]["budget_kept"] is True
+    assert "complete" in turn["work_tools"] and "send_email" in turn["email_tools"]
+    lefts = [e for e in turn["pack_events"] if e["event"] == "tool_packs.pack_left"]
+    assert [e["packs"] for e in lefts] == ["['email']"], lefts
+    assert max(turn["request_tools"]) <= 128
 
 
 def test_sticky_gone_loads_by_the_unknown_name_path(

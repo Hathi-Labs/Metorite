@@ -155,8 +155,12 @@ export const BRIDGE = `
 /** JSON for injection into a <script>: escape `<`/`>` and the U+2028/U+2029 line
  *  separators (legal in JSON, illegal bare in a JS string literal) so the value
  *  cannot break out of the script context. Uses charCode literals to avoid
- *  embedding the raw separators in this source file. */
-function safeScriptJson(value: unknown): string {
+ *  embedding the raw separators in this source file.
+ *
+ *  Exported for the frame of a custom screen (`lib/studio/frameRuntime.ts`, L1a
+ *  S1): the compiled code of a screen crosses as JSON text, so the script element
+ *  holds no `<` at all, and `<!--<script>` in member code cannot reach the parser. */
+export function safeScriptJson(value: unknown): string {
   const LS = String.fromCharCode(0x2028);
   const PS = String.fromCharCode(0x2029);
   return JSON.stringify(value ?? {})

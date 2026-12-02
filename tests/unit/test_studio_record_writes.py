@@ -17,7 +17,8 @@ The fences (R7):
 * only a 200 of a resend gives ``ok`` and ``saved``;
 * each refusal code of the door has one sentence, and no refusal says saved;
 * no write tool asks with ``request_confirmation``;
-* the tools take no org, member, action or confirm argument.
+* the tools take no org, member or confirm argument. F10b-2b added one
+  optional ``action``: the id of a declared action (section 6 below).
 
 Mutation runs (2026-11-06, each on a committed tree, restored with git, over
 this file and cases ap to ar of ``test_studio_action_door_r8.py`` on a real
@@ -61,7 +62,7 @@ REC = str(uuid.uuid4())
 EXPIRES = "2026-11-13T09:00:00+00:00"
 
 #: The plain actions of a package, and one action with a ``set`` for each
-#: write verb. A tool never uses an action with a ``set``.
+#: write verb. A tool with no ``action`` never uses an action with a ``set``.
 ACTIONS = [
     {"id": "close_visit", "uses": "object:visit.update", "set": {"status": "done"}},
     {"id": "quick_add", "uses": "object:visit.create", "set": {"status": "planned"}},
@@ -189,7 +190,7 @@ class Gateway:
                             "live_version": 1, "manifest": {"actions": self.actions}},
                 "objects": self.objects})
         assert method == "POST" and parts[:2] == ["studio", "apps"] and len(parts) == 5, path
-        verb = VERB_OF[parts[4]]
+        verb = VERB_OF.get(parts[4]) or self.verb_of(parts[4])
         if "request_id" in call["query"]:
             # A resend: the query names the request, and NO body goes.
             assert call["query"] == {"request_id": [RID]}, call["query"]
@@ -202,6 +203,11 @@ class Gateway:
             answer = self.door or (202, {"state": "awaiting", "request_id": RID,
                                          "expires_at": EXPIRES})
         return self._r(*answer)
+
+    def verb_of(self, action: str) -> str:
+        """F10b-2b. The verb of the declared action *action* of the package."""
+        (uses,) = [a["uses"] for a in self.actions if a["id"] == action]
+        return str(uses).rsplit(".", 1)[1]
 
     @staticmethod
     def _r(status: int, data: Any) -> httpx.Response:
@@ -256,15 +262,17 @@ def test_the_three_writes_follow_the_two_reads_in_the_record_tools() -> None:
 
 def test_each_write_tool_takes_the_package_the_object_and_the_body_fields_only() -> None:
     """The body fields of the door: ``data`` and ``id`` (``record_id`` here),
-    and the ``request_id`` of the resend. No org, member, action or confirm."""
+    and the ``request_id`` of the resend. No org, member or confirm. F10b-2b:
+    one optional ``action``, empty by default."""
     assert set(inspect.signature(st.studio_record_create).parameters) == {
-        "package_id", "object", "data", "request_id"}
+        "package_id", "object", "data", "request_id", "action"}
     assert set(inspect.signature(st.studio_record_update).parameters) == {
-        "package_id", "object", "record_id", "data", "request_id"}
+        "package_id", "object", "record_id", "data", "request_id", "action"}
     assert set(inspect.signature(st.studio_record_delete).parameters) == {
-        "package_id", "object", "record_id", "request_id"}
+        "package_id", "object", "record_id", "request_id", "action"}
     for fn in TOOLS.values():
         assert inspect.iscoroutinefunction(fn)
+        assert inspect.signature(fn).parameters["action"].default == ""
 
 
 def test_each_write_tool_is_annotated_as_a_write_and_closed_world() -> None:
@@ -557,7 +565,9 @@ def _door_codes() -> set[str]:
     ask = {app_requests.PAYLOAD_TOO_LARGE, app_requests.SECRET_IN_PAYLOAD,
            app_requests.TOO_MANY_REQUESTS, app_requests.BAD_ARGS, invoke.ASK_REFUSED}
     door = {invoke.APPROVAL_REQUIRED, invoke.STORE_BUSY, invoke.BAD_INPUT,
-            invoke.OBJECT_MISSING, invoke.BODY_TOO_LARGE}
+            invoke.OBJECT_MISSING, invoke.BODY_TOO_LARGE,
+            # F10b-2b: the refusals of a declared set (F10b-2a).
+            invoke.SET_CONFLICT, invoke.BAD_SET}
     return spend | ask | door
 
 
@@ -745,4 +755,173 @@ async def test_a_package_with_no_plain_write_action_sends_no_write(gw, verb) -> 
     gw.actions = [a for a in ACTIONS if a["id"] != ACTION_OF[verb]]
     out = await TOOLS[verb](**_first(verb))
     assert out["saved"] is False and f"object:visit.{verb}" in _message(out)
+    assert gw.posts() == []
+
+
+# -- 6. A named action (STU-F10b-2b) ---------------------------------------------
+#
+# The optional ``action`` names a declared action by its id, a set-action too.
+# The tool reads it from the whole manifest list, and its ``uses`` must be
+# ``object:<object>.<verb of the tool>``. The door checks it again on the
+# fresh manifest. Mutations (2026-12-02): let ``_declared_actions`` keep a
+# set-action -> "a plain call never runs a set-action" red. Drop the verb check
+# of ``_named_problem`` -> "a uses of another kind" red.
+
+#: The set-action of each verb of a set, and the body of its ask with no data.
+NAMED_OF = {"create": "quick_add", "update": "close_visit"}
+
+
+def _named_first(verb: str) -> dict[str, Any]:
+    args: dict[str, Any] = {"package_id": PID, "object": "visit", "action": NAMED_OF[verb]}
+    if verb == "update":
+        args["record_id"] = REC
+    if verb == "create":
+        args["data"] = {"title": "Install the press"}
+    return args
+
+
+async def test_a_set_action_of_an_update_asks_with_no_data(gw) -> None:
+    """Acceptance 2 and 4. ``close_visit`` with no data posts ``{id, data: {}}``
+    to ``close_visit``, and the door merges the set. ``{}`` is valid too."""
+    for data in (None, {}):
+        gw.calls.clear()
+        out = await st.studio_record_update(PID, "visit", REC, data, action="close_visit")
+        assert out["state"] == "awaiting" and out["saved"] is False, out
+        (post,) = gw.posts()
+        assert post["path"] == f"/studio/apps/{PID}/actions/close_visit"
+        assert post["query"] == {"ask": ["1"]} and post["body"] == {"id": REC, "data": {}}
+
+
+async def test_a_set_action_of_a_create_asks_with_its_data(gw) -> None:
+    """``quick_add`` sets ``status``, so the ask sends only ``title``. The door
+    merges the set. The next test holds the field check of the set values."""
+    out = await st.studio_record_create(**_named_first("create"))
+    assert out["state"] == "awaiting", out
+    (post,) = gw.posts()
+    assert post["path"].endswith("/actions/quick_add")
+    assert post["body"] == {"data": {"title": "Install the press"}}
+
+
+async def test_a_set_key_that_is_no_field_opens_no_request(gw) -> None:
+    """Trap: the set values pass ``_fields_problem``. Mutation: check the data
+    without the set -> the ask goes -> red."""
+    gw.actions = [*ACTIONS, {"id": "stage", "uses": "object:visit.update",
+                             "set": {"stage": "won"}}]
+    out = await st.studio_record_update(PID, "visit", REC, action="stage")
+    assert out["saved"] is False and "no field stage" in _message(out)
+    assert gw.posts() == []
+
+
+async def test_a_named_action_with_no_set_still_needs_data(gw) -> None:
+    out = await st.studio_record_update(PID, "visit", REC, action="change")
+    assert out["saved"] is False and _message(out) == st._NO_DATA
+    assert gw.posts() == []
+    out = await st.studio_record_update(PID, "visit", REC, {"notes": "x"}, action="change")
+    assert out["state"] == "awaiting" and gw.posts()[0]["path"].endswith("/actions/change")
+
+
+async def test_a_named_delete_asks_at_its_own_action(gw) -> None:
+    """Acceptance 2. A plain named delete goes to its own id."""
+    gw.actions = [*ACTIONS, {"id": "drop", "uses": "object:visit.delete"}]
+    out = await st.studio_record_delete(PID, "visit", REC, action="drop")
+    assert out["state"] == "awaiting", out
+    (post,) = gw.posts()
+    assert post["path"].endswith("/actions/drop") and post["body"] == {"id": REC}
+
+
+@pytest.mark.parametrize(("verb", "action", "said"), [
+    ("create", "close_visit", "kind update of the object visit"),
+    ("delete", "close_visit", "kind update of the object visit"),
+    ("update", "quick_add", "kind create of the object visit"),
+    ("update", "find", "is not a change of a record"),
+    ("update", "ghost", "declares no action with the id ghost"),
+])
+async def test_a_uses_of_another_kind_or_no_declared_id_asks_nothing(
+        gw, verb, action, said) -> None:
+    """Acceptance 2. A ``uses`` whose verb is not the verb of the tool, or an
+    id that the package does not declare, gives a refusal and no ask."""
+    args = {**_first(verb), "action": action}
+    out = await TOOLS[verb](**args)
+    assert out["saved"] is False and said in _message(out), out
+    assert len(_message(out)) <= st.MAX_ERROR_MESSAGE_CHARS
+    assert gw.posts() == []
+
+
+async def test_a_named_action_of_another_object_asks_nothing(gw) -> None:
+    gw.objects = [*OBJECTS, {**OBJECTS[0], "name": "site"}]
+    out = await st.studio_record_update(PID, "site", REC, action="close_visit")
+    assert out["saved"] is False and "object visit" in _message(out)
+    assert gw.posts() == []
+
+
+@pytest.mark.parametrize("action", ["Close_visit", "close-visit", "1x", "a" * 49])
+async def test_a_bad_action_id_reads_nothing(gw, action) -> None:
+    out = await st.studio_record_update(PID, "visit", REC, action=action)
+    assert out["saved"] is False and _message(out) == st._BAD_ACTION
+    assert gw.calls == []
+
+
+@pytest.mark.parametrize("order", ["set_first", "set_last"])
+async def test_a_plain_call_never_runs_a_set_action(gw, order) -> None:
+    """Acceptance 3. With no ``action``, the update goes to the first PLAIN
+    action, whatever the order of the actions. Mutation: let
+    ``_declared_actions`` keep a set-action -> ``close_visit`` -> red."""
+    plain = [a for a in ACTIONS if not a.get("set")]
+    sets = [a for a in ACTIONS if a.get("set")]
+    gw.actions = [*sets, *plain] if order == "set_first" else [*plain, *sets]
+    await st.studio_record_update(**_first("update"))
+    await st.studio_record_create(**_first("create"))
+    assert [p["path"].rsplit("/", 1)[1] for p in gw.posts()] == ["change", "add"]
+    assert all(a["id"] not in ("close_visit", "quick_add")
+               for a in st._declared_actions(st._Reply(200, {"package": {
+                   "manifest": {"actions": gw.actions}}})))
+
+
+async def test_a_named_action_past_the_cut_of_the_plain_list_is_found(gw) -> None:
+    """Trap: ``MAX_PACKAGE_ACTIONS`` cuts ``_declared_actions``. The named
+    read takes the whole list."""
+    filler = [{"id": f"a{i}", "uses": "object:visit.list"}
+              for i in range(st.MAX_PACKAGE_ACTIONS)]
+    gw.actions = [*filler, *ACTIONS]
+    out = await st.studio_record_update(PID, "visit", REC, action="close_visit")
+    assert out["state"] == "awaiting", out
+    assert gw.posts()[0]["path"].endswith("/actions/close_visit")
+
+
+@pytest.mark.parametrize(("code", "status"), [("set_conflict", 422), ("bad_set", 422)])
+async def test_a_set_refusal_of_the_door_is_a_plain_sentence(gw, code, status) -> None:
+    """Acceptance 4. The door's 422 ``set_conflict`` and ``bad_set`` map to a
+    plain sentence, with ``saved`` False, and never echo the door's text."""
+    gw.door = (status, {"detail": {"code": code, "message": "The text of the door."}})
+    out = await st.studio_record_update(PID, "visit", REC, {"status": "planned"},
+                                        action="close_visit")
+    assert out["saved"] is False and out["code"] == code
+    assert _message(out) == st.WRITE_REFUSALS[code]
+    assert "The text of the door." not in _message(out)
+
+
+async def test_a_resend_with_the_action_goes_to_the_named_action(gw) -> None:
+    """Acceptance 5. A resend with all the arguments and the action names the
+    request at that action, with no body."""
+    out = await st.studio_record_update(PID, "visit", request_id=RID, action="close_visit")
+    (post,) = gw.posts()
+    assert post["path"].endswith("/actions/close_visit")
+    assert post["query"] == {"request_id": [RID]} and post["body"] is None
+    assert out["saved"] is True, out
+
+
+async def test_a_resend_by_the_request_id_alone_runs_the_stored_set_action(gw) -> None:
+    """Acceptance 5. A resend that carries only ``request_id`` runs the stored
+    ``close_visit`` call. An ``action`` that is not the stored one sends
+    nothing."""
+    stored = _stored("update", op="close_visit")
+    stored["call"] = {**stored["call"], "path": f"/studio/apps/{PID}/actions/close_visit"}
+    gw.stored = (200, stored)
+    out = await st.studio_record_update(request_id=RID)
+    assert out["saved"] is True, out
+    (post,) = gw.posts()
+    assert post["path"].endswith("/actions/close_visit") and post["body"] is None
+    gw.calls.clear()
+    other = await st.studio_record_update(request_id=RID, action="change")
+    assert other["saved"] is False and "another action than change" in _message(other)
     assert gw.posts() == []

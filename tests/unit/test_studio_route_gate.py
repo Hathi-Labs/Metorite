@@ -189,6 +189,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("PUT", "/studio/settings/code"),
     ("POST", "/studio/settings/code/pause"),
     ("POST", "/studio/settings/code/resume"),
+    # WS-STU G16a, the gate for the caller (no admin right, writes nothing).
+    ("GET", "/studio/settings/code/mine"),
 )
 
 _PARAMS = {
