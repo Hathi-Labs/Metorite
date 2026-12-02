@@ -43,3 +43,7 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 office-preview.html
+
+# The runtime asset of a custom screen (L1a). `npm run build:screen` writes it,
+# and `npm run build` and `npm run dev` run that first.
+/public/studio/screen/
