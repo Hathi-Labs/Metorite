@@ -134,9 +134,11 @@ def world(promoted, monkeypatch):  # noqa: F811
     monkeypatch.setattr(egress, "write_must_show_card", clear)
     monkeypatch.setattr(egress, "chat_is_held", clear)
     cards: list[str] = []
+    contexts: list[str] = []
 
     async def card(title, detail="", context="", **kw):
         cards.append(title)
+        contexts.append(str(context))
         return True  # the member picks Approve
 
     monkeypatch.setattr(ask_tools, "request_confirmation", card)
@@ -146,7 +148,7 @@ def world(promoted, monkeypatch):  # noqa: F811
             c.execute(text(
                 "INSERT INTO app_user (email, display_name, role, status, organization_id) "
                 "VALUES (:e, :e, 'employee', 'active', :org)"), {"e": email, "org": org})
-    yield SimpleNamespace(p=p, a=p.org_a, b=p.org_b, chat=chat, cards=cards)
+    yield SimpleNamespace(p=p, a=p.org_a, b=p.org_b, chat=chat, cards=cards, contexts=contexts)
     with p.admin_engine.begin() as c:
         ids = [str(r[0]) for r in c.execute(text(
             "SELECT id FROM apps WHERE owner_email LIKE :t"), {"t": _EMAIL_LIKE}).all()]
@@ -314,3 +316,39 @@ def test_r8_org_b_sees_nothing_of_org_a(world) -> None:
         404, st._APV_ASK_NOT_FOUND.format(version=1, pid=pid))
     assert world.cards == []
     assert _states(world, pid) == {1: "pending"}
+
+
+# ── e. A non-object action on the approve card (STU-J2b-3c, task 4290) ────
+
+
+def test_r8_the_approve_card_shows_the_class_of_a_logic_action_from_the_real_catalog(
+        world, monkeypatch) -> None:
+    """The card reads the class of a ``logic:`` action from the REAL catalog
+    route of org A. The logic module ``ops_post_stock`` shows in the catalog
+    while ``STUDIO_LOGIC_ORGS`` and ``OPS_APPS_ORGS`` open the org."""
+    from gateway.studio import logic as studio_logic
+
+    monkeypatch.setattr(get_settings(), "studio_logic_orgs", "*")
+    monkeypatch.setattr(get_settings(), "ops_apps_orgs", "*")
+    uses = "logic:ops_post_stock"
+    mid = f"j2b3c{TAG}-logic{next(_COUNTER)}"
+    manifest = {**_manifest(mid), "actions": [{"id": "find", "uses": "object:visit.list"},
+                                              {"id": "post", "uses": uses}]}
+
+    async def go() -> tuple[str, dict[str, Any]]:
+        status, got = await _call("create_package", world.a, OWEN, payload=manifest)
+        assert status == 200, got
+        pid = str(got["package"]["id"])
+        published = await _call("publish", world.a, OWEN, package_id=pid, payload={})
+        assert published[0] == 200, published
+        assert (await _as(world, world.a, OWEN, st.studio_request_approval(pid, 1)))["ok"]
+        return pid, await _as(world, world.a, ADA, st.studio_approve(pid, 1))
+
+    pid, out = _run(world, go)
+    assert out["ok"] is True and out["review_status"] == "approved", out
+    [context] = world.contexts
+    lines = context.split("\n")
+    cls = studio_logic.LOGIC_CLASS
+    assert f"- «post» uses «{uses}» (class {cls})" in lines, lines
+    assert "- «find» uses «object:visit.list» (class A)" in lines
+    assert _states(world, pid) == {1: "approved"}
