@@ -1098,7 +1098,7 @@ through `template.preset_operation`, from the preset names.
 | Call site | Today | S3 |
 |---|---|---|
 | `routes/api_connections.py` `_resolve` (line 273) | `api_templates.template(name)` | The loader, in the same tenant session that reads the row |
-| `routes/api_connections.py` `chat_connections` (lines 596 and 603) | The names are `sorted(TEMPLATES)` | The T1 ids and the approved ids of the org, in one tenant session and a constant number of queries: `org_ids`, then one batched read of the connection rows and one of the template rows (S3c) |
+| `routes/api_connections.py` `chat_connections` (about line 590) | The names are `sorted(TEMPLATES)` | The T1 ids and the approved ids of the org, in one tenant session and a constant number of queries: `org_ids`, then one batched read of the connection rows and one of the template rows (S3c) |
 | `connections/api_egress.py` `ready` (line 298) | `refresher` (line 273) raises `sign_in_unsupported` for each kind but client credentials and the Zoho client | A branch for `none` and for `key_header` (below) |
 | `routes/admin/integration_access.py` (line 164) | Lists `api-<id>` for the T1 ids only | Also lists the ids of the org, so an admin can grant a group (D-API-3) |
 | `connections/api_org_read.py` (line 162) | The static call | No change. `org_read` stays T1 only |

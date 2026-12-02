@@ -37,7 +37,7 @@ Mutation table. Each row names a mutation and the test that it breaks.
 | R7 | the connect skips the org lock (review P2-2) | ``test_p2_2_two_connects_at_24_rows_end_with_25_and_one_409`` |
 | R8 | ``_IDS_SQL`` keeps ``LIMIT 25`` (review P2-2) | ``test_p2_2_a_row_past_the_cap_still_lists`` |
 | R9 | ``MAX_BODY_BYTES`` moves by one, or ``stored_size`` counts one byte too few or too many (S3c) | ``test_s3c_the_stored_size_edge_65536_is_saved_and_65537_is_refused`` |
-| R10 | ``_READ_MANY_SQL`` drops the org predicate, or ``load_many`` skips the flag test or the hash test (S3c) | ``test_s3c_the_batched_read_gives_the_rows_and_the_nones_of_the_one_by_one_read`` |
+| R10 | ``load_many`` skips the flag test or the hash test (S3c). The org predicate of ``_READ_MANY_SQL`` is defence in depth: RLS alone hides the row of another org, so no test can fail without it | ``test_s3c_the_batched_read_gives_the_rows_and_the_nones_of_the_one_by_one_read`` |
 """
 
 from __future__ import annotations
@@ -512,7 +512,7 @@ async def test_s3c_the_batched_read_gives_the_rows_and_the_nones_of_the_one_by_o
     ``store.get`` give for each name, on the real tables under RLS: a row of
     org A, a row with a bad ``ops_hash``, an unknown id, a T1 id and the row
     of org B (that org A must not see). With the flag off, no org row loads.
-    Mutation R10: drop the org predicate, skip the flag test or the hash test."""
+    Mutation R10: skip the flag test or the hash test (the org predicate is defence in depth under RLS)."""
     from acb_common.db import tenant_session
     from gateway.connections import api_org_templates as aot
     from gateway.connections import store
