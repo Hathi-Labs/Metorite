@@ -1412,8 +1412,8 @@ took it to 3. SBX-1b took
 studio to 4, AP-2a took shell to 9, and ACC-2 took admin to 12 (the next
 paragraph). PAR-12 took studio to 0.
 
-Task 3970 took agents to 10. The total of `DEBT_CEILING` is 101, the sum of its
-rows on 2026-12-01 after task 4727. The "Today" column above does not show all of these changes.
+Task 3970 took agents to 10. The total of `DEBT_CEILING` is 99, the sum of its
+rows on 2026-12-02 after task 1531. The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
 3994, 3952, 3956, 3957, 3958 and 3959.
 
