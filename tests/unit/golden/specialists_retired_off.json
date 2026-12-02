@@ -6,12 +6,12 @@
    "tools_sha256": "09be32abc62c605666abb8d1eac5db9dd5980e15abe0acbc9a2d12794405bcb5"
   },
   "projects_pack": {
-   "system_sha256": "c418747b7812d089ed88a1152d3b8b362987b32cac1c22db3f377e5c2823eae6",
+   "system_sha256": "06faf7cb7dd3266226043f02986629e67b1e0943b025cd4d2281ce02b56ea32f",
    "tools_sha256": "73cdd0811ecde8d9b7143af3ae8de0303bb689c1673f51722dbcad0892f0aa4f"
   },
   "studio_surface": {
    "system_sha256": "4a99d7ec64d258bdf89a78449c675f9ff9bd4eea659b02308ddc57b7562b87f0",
-   "tools_sha256": "a8fdebf6cae6407ed3766d46a49ba8bb5094d2013b59a9f1d16d8ffcdd12136a"
+   "tools_sha256": "02430bed79592c1ea0ba37062c1519d085d850548e36a6e444835210c8881b7c"
   }
  }
 }

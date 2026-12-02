@@ -372,6 +372,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.wa_event_sweep_skipped", error=str(exc))
 
+    # WS-WB WB-5b: the consumer of the WhatsApp hand-over (whatsapp_bots.md
+    # §14.3). Every 5 s it binds each org of WHATSAPP_BOTS_ORGS in turn. With
+    # the flag empty, a pass reads nothing.
+    try:
+        from gateway.routes.whatsapp.org_handover import (
+            start_consumer as start_wa_handover_consumer,
+        )
+        await start_wa_handover_consumer()
+    except Exception as exc:
+        _log.warning("gateway.wa_handover_consumer_skipped", error=str(exc))
+
     # Workflow scheduling subsystem — the orphan-run reconcile sweep and the
     # cron schedule scanner. Both carry a default-ON launch-defang kill-switch
     # (WORKFLOW_SCHEDULER_ENABLED) INSIDE their own functions (WS-29); one flag
@@ -776,6 +787,19 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             stop_sweep as stop_wa_event_sweep,
         )
         await stop_wa_event_sweep()
+    except Exception:
+        pass
+
+    # WS-WB WB-5b: stop the hand-over consumer BEFORE the drain of the org
+    # send writes below, so a write of a reply that the stop cancelled is in
+    # that drain. Bounded to `CONSUMER_STOP_S` (0.5 s), and the restart gap
+    # counts it (test_gateway_drain.py). A row that the stop cut stays
+    # `running`, and the stale rule ends it `reply_unsure`. It never sends again.
+    try:
+        from gateway.routes.whatsapp.org_handover import (
+            stop_consumer as stop_wa_handover_consumer,
+        )
+        await stop_wa_handover_consumer()
     except Exception:
         pass
 
@@ -2050,6 +2074,16 @@ try:
     from gateway.routes.integrations_api_connect import router as _api_connect_router
 
     app.include_router(_api_connect_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # MIR-1b — the three routes of the Salesforce mirror. Dark: while
+    # API_CONNECTIONS_ORGS and SALESFORCE_MIRROR_ORGS do not both hold the
+    # org, each route answers 404.
+    from gateway.routes.integrations_salesforce_mirror import router as _sf_mirror_router
+
+    app.include_router(_sf_mirror_router)
 except Exception:  # pragma: no cover
     pass
 

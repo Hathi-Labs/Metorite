@@ -144,7 +144,8 @@ ROUTES = [("POST", _BASE), ("GET", "/studio/approvals?state=pending"),
 
 
 @pytest.mark.parametrize("off", ["studio_orgs", "package_host_orgs"])
-@pytest.mark.parametrize(("method", "url"), ROUTES)
+@pytest.mark.parametrize(("method", "url"), ROUTES,
+                         ids=[f"{m}-{u.replace(PID, 'pid')}" for m, u in ROUTES])
 def test_each_switch_off_is_404_and_opens_no_session(
     world: _World, monkeypatch: pytest.MonkeyPatch, off: str, method: str, url: str,
 ) -> None:
