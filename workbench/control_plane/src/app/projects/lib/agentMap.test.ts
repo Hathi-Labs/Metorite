@@ -529,7 +529,7 @@ describe("layoutAgentMap: dispatch lines", () => {
     const plain = parse([session()], [run()]);
     const { nodes } = layoutAgentMap(plain, NOW);
     expect(nodes.find((n) => n.kind === "session")!.x).toBe(300);
-    expect(nodes.find((n) => n.kind === "task")!.x).toBe(640);
+    expect(nodes.find((n) => n.kind === "task")!.x).toBe(COLUMN_X.session + DEPTH_STEP);
   });
   it("puts each session of a chain one column right of its dispatcher, up to the cap", () => {
     const { sessions, lines } = chain(8);

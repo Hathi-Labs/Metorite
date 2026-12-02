@@ -39,11 +39,17 @@ export const LANE_PITCH_MIN = 3;
 export const GUTTER_EXTRA_MAX = 240;
 /** Entry ports start this far below the top of a card. */
 const ENTRY_TOP = 14;
-/** Exit ports start at this part of the height of a card. */
-const EXIT_FROM = 0.62;
-/** The height that one kind of port may use on one card. */
-const PORT_BAND = 28;
+/**
+ * Exit ports start at this part of the height of a card. Known limit: the exit
+ * pitch is min(6, span/n). Beyond about 13 dispatches from ONE card it drops
+ * under LANE_PITCH_MIN (3px) and the stubs sit closer than that.
+ */
+const EXIT_FROM = 0.56;
 const PORT_PITCH = 6;
+/** The entry ports use this much height, below ENTRY_TOP. */
+const ENTRY_BAND = 28;
+/** Exit ports run from this part of the height to this far above the bottom. Mid-height stays free for the tree edge. */
+const EXIT_BOTTOM_PAD = 4;
 /** Grouped: the lanes start this far right of the machine column. */
 const GROUPED_LANES_AT = 240;
 /** Ungrouped: a lane keeps this far from each side of its band. */
@@ -73,13 +79,14 @@ function portYs(
   cardOf: (l: RouteLine) => MapNode,
   otherOf: (l: RouteLine) => MapNode,
   top: (card: MapNode) => number,
+  band: (card: MapNode) => number,
 ): Map<string, number> {
   const byCard = new Map<string, RouteLine[]>();
   for (const l of lines) byCard.set(cardOf(l).id, [...(byCard.get(cardOf(l).id) ?? []), l]);
   const ys = new Map<string, number>();
   for (const list of byCard.values()) {
     const card = cardOf(list[0]);
-    const pitch = Math.min(PORT_PITCH, PORT_BAND / list.length);
+    const pitch = Math.min(PORT_PITCH, band(card) / list.length);
     const ordered = [...list].sort((p, q) => otherOf(p).y - otherOf(q).y || (p.id < q.id ? -1 : 1));
     ordered.forEach((l, i) => ys.set(l.id, top(card) + i * pitch));
   }
@@ -125,8 +132,8 @@ export function routeDispatchLines(
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const kept = lines.filter((l) => byId.has(l.from) && byId.has(l.to));
   if (kept.length === 0) return routes;
-  const exits = portYs(kept, (l) => byId.get(l.from)!, (l) => byId.get(l.to)!, (c) => c.y + EXIT_FROM * c.h);
-  const entries = portYs(kept, (l) => byId.get(l.to)!, (l) => byId.get(l.from)!, (c) => c.y + ENTRY_TOP);
+  const exits = portYs(kept, (l) => byId.get(l.from)!, (l) => byId.get(l.to)!, (c) => c.y + EXIT_FROM * c.h, (c) => c.h - EXIT_BOTTOM_PAD - EXIT_FROM * c.h);
+  const entries = portYs(kept, (l) => byId.get(l.to)!, (l) => byId.get(l.from)!, (c) => c.y + ENTRY_TOP, () => ENTRY_BAND);
 
   const plans: Plan[] = kept.map((line) => {
     const a = byId.get(line.from)!;
@@ -164,7 +171,7 @@ export function routeDispatchLines(
     laneX = (p) => {
       const count = laneCount.get(p.band) ?? 1;
       const room = options.bandWidth - 2 * BAND_PAD;
-      return p.bandLeft + BAND_PAD + p.lane * Math.min(LANE_PITCH, room / count);
+      return p.bandLeft + BAND_PAD + p.lane * Math.max(LANE_PITCH_MIN, Math.min(LANE_PITCH, room / count));
     };
   }
 

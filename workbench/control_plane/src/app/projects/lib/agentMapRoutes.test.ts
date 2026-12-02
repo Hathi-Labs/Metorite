@@ -177,3 +177,112 @@ describe("dispatch line routes without lines", () => {
     expect(new Set(plain.nodes.filter((x) => x.kind === "task").map((x) => x.x))).toEqual(new Set([620]));
   });
 });
+
+/* ── Review round: many dispatches from one card, and sub-agent columns ─────────── */
+
+/** The smallest gap between two parallel segments of two lines, where the two share some run. */
+function smallestGap(lines: MapEdge[]): number {
+  const segs = lines.flatMap(segmentsOf);
+  let gap = Infinity;
+  for (let i = 0; i < segs.length; i++) {
+    for (let j = i + 1; j < segs.length; j++) {
+      const p = segs[i];
+      const q = segs[j];
+      if (p.edge === q.edge) continue;
+      if (horizontal(p) && horizontal(q)) {
+        const run = Math.min(Math.max(p.a.x, p.b.x), Math.max(q.a.x, q.b.x)) - Math.max(Math.min(p.a.x, p.b.x), Math.min(q.a.x, q.b.x));
+        if (run > 0) gap = Math.min(gap, Math.abs(p.a.y - q.a.y));
+      } else if (vertical(p) && vertical(q)) {
+        const run = Math.min(Math.max(p.a.y, p.b.y), Math.max(q.a.y, q.b.y)) - Math.max(Math.min(p.a.y, p.b.y), Math.min(q.a.y, q.b.y));
+        if (run > 0) gap = Math.min(gap, Math.abs(p.a.x - q.a.x));
+      }
+    }
+  }
+  return gap;
+}
+
+function expectClean(layout: { nodes: MapNode[]; edges: MapEdge[] }) {
+  const lines = layout.edges.filter((e) => e.kind === "line");
+  const segs = lines.flatMap(segmentsOf);
+  for (let i = 0; i < segs.length; i++) {
+    for (let j = i + 1; j < segs.length; j++) {
+      if (segs[i].edge !== segs[j].edge) expect(sharedLength(segs[i], segs[j])).toBeLessThanOrEqual(0);
+    }
+  }
+  for (const s of segs) for (const node of layout.nodes) expect(hits(s, node), `${s.edge} through ${node.id}`).toBe(false);
+}
+
+const plainSession = (id: string, i: number) => ({
+  id,
+  person: PEOPLE[i % 3],
+  name: `Lane ${id}`,
+  client: "Claude Code",
+  state: "working",
+  last_at: "2026-11-21T11:50:00Z",
+  run_count: 1,
+  quiet_count: 0,
+  quiet_last_at: null,
+  host: HOSTS[i % 3],
+});
+const plainRun = (id: string) => ({
+  run_id: `r_${id}`,
+  session_id: id,
+  task_id: `t_${id}`,
+  task_number: 1,
+  title: `Task ${id}`,
+  state: "working",
+  quiet: false,
+  age: 60,
+  last_at: "2026-11-21T11:55:00Z",
+});
+const build = (sessions: unknown[], runs: unknown[], lines: unknown[], children: unknown[] = []) =>
+  parseAgentMap({ people: [], sessions, runs, children, lines, count: runs.length, truncated: false, viewer: "admin" }) as AgentMap;
+
+describe.each([false, true])("one session that dispatches 12 sessions, grouped: %s", (grouped) => {
+  const ids = Array.from({ length: 13 }, (_, i) => `d${i}`);
+  const map = build(
+    ids.map(plainSession),
+    ids.map(plainRun),
+    ids.slice(1).map((to) => ({ from: "d0", to })),
+  );
+  const layout = layoutAgentMap(map, NOW, { groupByMachine: grouped });
+  const lines = layout.edges.filter((e) => e.kind === "line");
+  it("keeps every parallel pair of segments 3px apart, exit stubs and lanes", () => {
+    expect(lines).toHaveLength(12);
+    expect(smallestGap(lines)).toBeGreaterThanOrEqual(3);
+  });
+  it("has no overlap and no card hit", () => expectClean(layout));
+});
+
+describe.each([false, true])("20 sub-agents open, a chain, and 4 dispatches from its end, grouped: %s", (grouped) => {
+  const ids = Array.from({ length: 8 }, (_, i) => `s${i}`);
+  const kids = Array.from({ length: 20 }, (_, k) => ({
+    child_id: `k${k}`,
+    run_id: "r_s0",
+    session_id: "s0",
+    name: "implementer",
+    state: "working",
+    model: null,
+    age: 300,
+    last_at: "2026-11-21T11:59:00Z",
+  }));
+  // The names sort s3 first, then s0 with its sub-agents, then the four targets. The lanes of s3 run past the sub-agents.
+  const named = ids.map((id, i) => ({ ...plainSession(id, i), name: id === "s3" ? "A" : id === "s0" ? "B" : `C${id}` }));
+  const map = build(
+    named,
+    ids.map(plainRun),
+    [
+      { from: "s0", to: "s1" },
+      { from: "s1", to: "s2" },
+      { from: "s2", to: "s3" },
+      ...[4, 5, 6, 7].map((i) => ({ from: "s3", to: `s${i}` })),
+    ],
+    kids,
+  );
+  const layout = layoutAgentMap(map, NOW, { groupByMachine: grouped, expanded: new Set(["s0"]) });
+  it("draws the sub-agents and the lines apart", () => {
+    expect(layout.nodes.filter((n) => n.kind === "child")).toHaveLength(20);
+    expectClean(layout);
+    expect(smallestGap(layout.edges.filter((e) => e.kind === "line"))).toBeGreaterThanOrEqual(3);
+  });
+});
