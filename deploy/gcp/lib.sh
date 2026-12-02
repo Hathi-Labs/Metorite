@@ -119,6 +119,40 @@ deployment_label() {
   printf '%s' "$l"
 }
 
+# The ACB_ENV of the stack: `staging` (the default, the test stack) or `prod`
+# (Aroh production, task 4927). Only `dev` changes behaviour in the code, so
+# both are safe; the value is what /health reports.
+acb_env() {
+  local e
+  e="$(md_key instance/attributes/aroh-acb-env)" || exit 1
+  case "${e:-staging}" in staging|prod) printf '%s' "${e:-staging}" ;; *) fail "aroh-acb-env must be staging or prod" ;; esac
+}
+
+# The first organization of a stack with no seed (deploy.sh step 8c): its
+# name, its domain and its extra admins, from the metadata. Each one is empty
+# when the key is not set, and then step 8c changes nothing.
+org_name() {
+  local n
+  n="$(md_key instance/attributes/aroh-org-name)" || exit 1
+  [ -z "$n" ] || [[ "$n" =~ ^[A-Za-z0-9][A-Za-z0-9\ .\&-]{0,79}$ ]] || fail "aroh-org-name '$n' holds a character that is not allowed"
+  printf '%s' "$n"
+}
+org_domain() {
+  local d
+  d="$(md_key instance/attributes/aroh-org-domain)" || exit 1
+  [ -z "$d" ] || [[ "$d" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || fail "aroh-org-domain '$d' is not a domain"
+  printf '%s' "$d"
+}
+# The admins, separated by ";" (a comma would split the gcloud --metadata list).
+org_admins() {
+  local a e
+  a="$(md_key instance/attributes/aroh-org-admins)" || exit 1
+  for e in ${a//;/ }; do
+    [[ "$e" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail "aroh-org-admins holds '$e', which is not an address"
+  done
+  printf '%s' "${a//;/ }"
+}
+
 # The private address of the Cloud SQL instance, from the metadata that infra.sh set.
 sql_host() {
   local h
