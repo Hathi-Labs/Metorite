@@ -55,7 +55,7 @@ import {
 import { JOB_ICON, openJobs as openJobCount } from "../lib/agentDownstream";
 import { hostKindWord } from "../lib/agentPlace";
 import { PAUSED_LIMIT_TEXT, type PausedLimit, pausedLimitTitle } from "../lib/agentRuns";
-import { machineChip } from "../lib/agentTree";
+import { machineChip, machineUnnamed, noMachineHint } from "../lib/agentTree";
 import { roleChip } from "../lib/runRole";
 import { JobShort } from "./AgentJobs";
 
@@ -238,7 +238,9 @@ export const machineChipLabel = (label: string): string => `Open the machine ${l
  */
 export function MachineChip({ session, onOpen }: { session: Pick<LensSession, "host" | "hostKind" | "hostSource">; onOpen?: () => void }) {
   const chip = machineChip(session);
-  const title = session.hostKind ? `${chip.label} · ${hostKindWord(session.hostKind)}` : chip.label;
+  const named = session.hostKind ? `${chip.label} · ${hostKindWord(session.hostKind)}` : chip.label;
+  // AMR-20d: the tip of "Machine not named" says how to fix it.
+  const title = machineUnnamed(session) ? `${named}. ${noMachineHint(1)}` : named;
   const body = (
     <>
       <Icon name={chip.icon} size={11} className="shrink-0" aria-hidden />

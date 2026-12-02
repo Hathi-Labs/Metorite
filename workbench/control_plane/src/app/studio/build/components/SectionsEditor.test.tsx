@@ -6,6 +6,12 @@
  * Mutation 1: draw the broken note in place of `<SectionsEditor` in `CellsEditor`. "draws each section with labelled controls" turns red.
  * Mutation 2: drop `disabled={locked` from a section control. "locks every section control" turns red.
  * Mutation 3: drop the `removeWhy` disable on Remove section. "turns off a refused remove and says why" turns red.
+ *
+ * STU-AF7f (task 4865):
+ * Mutation 4: draw the per-cell note for every `c.removeWhy`. "says that a section needs one cell only on its disabled Remove" turns red.
+ * Mutation 5: draw the two layout notes as two paragraphs. "says why a preset and tabs are refused in one line" turns red.
+ * Mutation 6: drop `invalid=` from CommitInput's `Input`, or from a title field. "marks a refused title invalid" turns red.
+ * Mutation 7: give the title `maxLength={PAGE_CAPS.sectionTitle}`. "takes 60 emoji in the field" turns red.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -15,8 +21,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { SECTIONS_COLS_NOTE, SECTIONS_LAYOUT_WHY, SECTIONS_TABS_WHY } from "@/lib/studio/pagesTabModel";
-import { LAST_SECTION_WHY, SECTION_LAST_CELL_WHY, SECTIONS_FULL } from "@/lib/studio/sectionEdit";
+import { PAGE_CAPS } from "@/lib/studio/pageModel";
+import {
+  LAST_SECTION_WHY, SECTION_LAST_CELL_WHY, SECTION_TITLE_LONG, SECTIONS_FULL, renamePageSection, sectionTitleWhy,
+} from "@/lib/studio/sectionEdit";
 
+import CommitInput from "./CommitInput";
 import PagesTab from "./PagesTab";
 
 type M = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -49,7 +59,7 @@ describe("PagesTab sections editor", () => {
     const html = draw(base());
     for (const l of LABELS) tagOf(html, l);
     expect(tagOf(html, LABELS[0])).toContain('value="Open"');
-    expect(tagOf(html, LABELS[0])).toContain('maxLength="60"');
+    expect(tagOf(html, LABELS[0])).toContain('maxLength="120"');
     expect(html).toContain("Order list");
   });
 
@@ -67,7 +77,7 @@ describe("PagesTab sections editor", () => {
     expect(off(html, "Remove cell 1 from Open")).toBe(false);
     expect(off(html, "Remove cell 1 from Done")).toBe(true);
     expect(off(html, "Move the Open section up")).toBe(true);
-    expect(html).toContain(SECTION_LAST_CELL_WHY);
+    expect(tagOf(html, "Remove cell 1 from Done")).toContain(`title="${SECTION_LAST_CELL_WHY}"`);
     const one = draw(base([{ id: "open", title: "Open", cells: [{ view: "orders" }] }]));
     expect(off(one, "Remove the Open section")).toBe(true);
     expect(one).toContain(LAST_SECTION_WHY);
@@ -75,6 +85,58 @@ describe("PagesTab sections editor", () => {
     const six = draw(base(["a", "b", "c", "d", "e", "f"].map((id) => ({ id, title: id.toUpperCase(), cells: [{ view: "form" }] }))));
     expect(off(six, "Add a section to the home page")).toBe(true);
     expect(six).toContain(SECTIONS_FULL);
+  });
+
+  it("says that a section needs one cell once for the page, and on each disabled Remove as a tip", () => {
+    const names = ["a", "b", "c", "d", "e", "f"];
+    const six = draw(base(names.map((id) => ({ id, title: id.toUpperCase(), cells: [{ view: "form" }] }))));
+    for (const id of names) {
+      const tag = tagOf(six, `Remove cell 1 from ${id.toUpperCase()}`);
+      expect(tag).toMatch(/\sdisabled=""/);
+      expect(tag).toContain(`title="${SECTION_LAST_CELL_WHY}"`);
+    }
+    // The sentence is the tip of the six disabled buttons, and one line under the list reaches the
+    // member who has no hover and no focus on a disabled button.
+    expect(six.split(SECTION_LAST_CELL_WHY)).toHaveLength(names.length + 2);
+    expect(six.split(`title="${SECTION_LAST_CELL_WHY}"`).join("").split(SECTION_LAST_CELL_WHY)).toHaveLength(2);
+    const two = draw(base([{ id: "a", title: "A", cells: [{ view: "form" }, { view: "form" }] }]));
+    expect(two).not.toContain(SECTION_LAST_CELL_WHY); // no one-cell section, no line
+  });
+
+  it("says why a preset and tabs are refused in one line", () => {
+    const html = draw(base());
+    const lines = [...html.matchAll(/<p[^>]*>([^<]*)<\/p>/g)].map((x) => x[1]);
+    expect(lines).toContain(`${SECTIONS_LAYOUT_WHY} ${SECTIONS_TABS_WHY}`);
+    expect(lines).not.toContain(SECTIONS_LAYOUT_WHY);
+    expect(lines).not.toContain(SECTIONS_TABS_WHY);
+  });
+
+  it("marks a refused title invalid and points it at the sentence", () => {
+    const field = (invalid?: string) => renderToStaticMarkup(createElement(CommitInput, { label: "T", value: "", invalid, onCommit: () => undefined }));
+    expect(field("why-1")).toMatch(/aria-invalid="true"/);
+    expect(field("why-1")).toContain('aria-describedby="why-1"');
+    expect(field("why-1")).toContain('data-refused="true"'); // the danger border keys on this, not on aria-invalid
+    expect(field()).not.toContain("data-refused");
+    expect(field()).not.toContain("aria-invalid");
+    expect(field()).not.toContain("aria-describedby");
+    const src = readFileSync(fileURLToPath(new URL("./SectionsEditor.tsx", import.meta.url)), "utf8");
+    expect(src).toContain("invalid={invalidOf(s.id)}");
+    expect(src).toContain('invalid={invalidOf("")}');
+    expect(src).toContain("<p id={whyId} role=\"alert\"");
+    // A section title is still never empty: the refusal is the sentence that the field points at.
+    expect(draw(base())).not.toContain("aria-invalid");
+  });
+
+  it("takes 60 emoji in the field and in the model, and refuses 61 with the sentence", () => {
+    const max = Number(/maxLength="(\d+)"/.exec(tagOf(draw(base()), LABELS[0]))?.[1]);
+    const sixty = "😀".repeat(PAGE_CAPS.sectionTitle);
+    const sixtyOne = "😀".repeat(PAGE_CAPS.sectionTitle + 1);
+    expect(sixty.length).toBeLessThanOrEqual(max);
+    expect(sectionTitleWhy(sixty)).toBeNull();
+    expect((renamePageSection(base(), "home", "open", sixty) as M).pages[0].sections[0].title).toBe(sixty);
+    expect(sectionTitleWhy(sixtyOne)).toBe(SECTION_TITLE_LONG);
+    const m = base();
+    expect(renamePageSection(m, "home", "open", sixtyOne)).toBe(m);
   });
 
   it("locks every section control", () => {
