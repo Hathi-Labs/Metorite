@@ -13112,9 +13112,10 @@ U17b sits on rung 3 "Work the deal" of §21.1. It has five slices. Each slice af
 1. **The shared parts.** Build `SaveMark` (`src/components/ui/SaveMark.tsx`) and `useAction` (`src/lib/useAction.ts`) to the contract of `DESIGN_SYSTEM.md` §12, plus the one helper that turns a failure into words (UXD-5 item 8). They are UXD-5 items 1, 2 and 8. The rest of UXD-5 stays in task #908.
    - `SaveMark` shows "Saving…" after 300 ms, then "Saved ✓", and fades. A failure sits in its place with Retry.
    - A reversible change registers its undo in `lib/undo.ts`. Ctrl+Z undoes it, and the SaveMark shows "Undo" while "Saved ✓" shows. This puts Undo where the eye is (§12 beat 3), and no toast rises for a change that is on the screen.
-   - The failure helper is `failureWords` in `src/lib/failureWords.ts`. It never gives a status code, "Gateway error", `String(err)` or a stack. Its default is "That did not work. Try again."
-   - The five old helpers. `ruleError` (`lib/rules.ts`) folds into `failureWords` at U17b-3. The message of `errorPart` (`lib/fieldStudio.ts`) folds in at U17b-2c, and its place logic stays. `errorMessage` (`integrations/lib/connections.ts`) stays, because it reads a stored sync code. `describeError` (`src/lib/layoutBoundary.ts`) stays, because it words a page crash. `src/lib/chatTurnFailure.ts` stays, because chat takes its words from a server code. U17b-1 changes none of them.
+   - The failure helper is `failureWords` in `src/lib/failureWords.ts`. It never gives a status code, "Gateway error", `String(err)` or a stack. It never gives the message of an engine error, such as a `SyntaxError` from `JSON.parse`. It never gives database text, a file path, a token or a bare address. Its default is "That did not work. Try again."
+   - The five old helpers. `ruleError` (`lib/rules.ts`) folds into `failureWords` at U17b-3, and it keeps its `CrmError` rule. A `CrmError` shows its message through `failureWords`. Any other error shows the fallback. The message of `errorPart` (`lib/fieldStudio.ts`) folds in at U17b-2c, and its place logic stays. `errorMessage` (`integrations/lib/connections.ts`) stays, because it reads a stored sync code. `describeError` (`src/lib/layoutBoundary.ts`) stays, because it words a page crash. `src/lib/chatTurnFailure.ts` stays, because chat takes its words from a server code. U17b-1 changes none of them.
    - One label for a failed act: "Try again". Each failure sentence ends with it (`DESIGN_SYSTEM.md` §10), and the CRM uses it. "Retry" in this section means that act.
+   - Each undo entry must be idempotent. The SaveMark Undo can run an older entry in place, and a later Ctrl+Z can run it again (`stepBackTo` in `lib/undo.ts`).
    - `useAction` holds the 300 ms rule. `Button loading` still shows at once, because each caller of `Button` depends on it.
 2. **The CRM settings use them.** Each control that saves on change shows a SaveMark beside it. These are Access, the order of stages and lost reasons, the Hidden boxes, Column order "Custom", the selects of "When a lead converts", the Sync health boxes, the field studio order and Restore, and the rename of a lost reason.
    - A reversible change offers Undo.
@@ -13134,7 +13135,7 @@ Left out on purpose. The stage edit Modal and the field dialog stay. The pipelin
    - `npx tsc --noEmit -p tsconfig.json`
    - `npx vitest run src/lib/useAction.test.ts src/components/ui/SaveMark.test.ts src/lib/failureWords.test.ts src/lib/undo.test.ts src/lib/uiGates.test.ts src/lib/theme/conformance.test.ts src/lib/theme/motion.test.ts`
 
-Why done-when 2 names a form control. `isTypingTarget` (`src/lib/keyboard.ts`) is true for each input and select, a checkbox too. After a click on a Hidden box or a select, the focus stays there, and `UndoProvider` ignores Ctrl+Z. We keep `isTypingTarget` as it is. It is a shared seam with 17 call sites.
+Why done-when 2 names a form control. `isTypingTarget` (`src/lib/keyboard.ts`) is true for each input and select, a checkbox too. After a click on a Hidden box or a select, the focus stays there, and `UndoProvider` ignores Ctrl+Z. We keep `isTypingTarget` as it is. It is a shared seam with 8 calls in 6 files.
 
 Fences (R7): the tests that hold each changed string and each beat. In build mode the slice adds no new fence file (`engineering_practice.md` §7a).
 

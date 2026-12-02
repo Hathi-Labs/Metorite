@@ -131,7 +131,7 @@ describe("Undo through the one stack (lib/undo.ts)", () => {
       },
       undo: entry,
     });
-    expect(s.stack().past).toEqual([entry]);
+    expect(s.stack().past.map((e) => e.label)).toEqual(["hid Won"]);
     expect(runner.get()).toMatchObject({ phase: "done", canUndo: true, undoLabel: "hid Won" });
     // The Undo of a reversible write stays open for the success toast time.
     await vi.advanceTimersByTimeAsync(SAVED_MS);
@@ -142,7 +142,7 @@ describe("Undo through the one stack (lib/undo.ts)", () => {
     expect(hidden).toBe(false);
     // The stack moved the way Ctrl+Z moves it.
     expect(s.stack().past).toEqual([]);
-    expect(s.stack().future).toEqual([entry]);
+    expect(s.stack().future.map((e) => e.label)).toEqual(["hid Won"]);
     expect(runner.get()).toMatchObject({ phase: "idle", canUndo: false, saved: false });
   });
 
@@ -167,6 +167,39 @@ describe("Undo through the one stack (lib/undo.ts)", () => {
     });
     await s.ctrlZ();
     expect(value).toBe("old");
+  });
+
+  it("Ctrl+Z closes the Undo of the mark, so it never offers an undo that ran", async () => {
+    const s = stackHost();
+    const runner = createActionRunner(s.host);
+    let undone = 0;
+    await runner.run({ write: async () => 1, undo: { label: "x", undo: () => void (undone += 1), redo: () => {} } });
+    expect(runner.get().canUndo).toBe(true);
+    await s.ctrlZ();
+    expect(undone).toBe(1);
+    expect(runner.get()).toMatchObject({ phase: "idle", canUndo: false, saved: false });
+    expect((await runner.undo()).status).toBe("skipped");
+    expect(undone).toBe(1);
+  });
+
+  it("a throwing undo builder costs the Undo only, and nothing writes twice", async () => {
+    const s = stackHost();
+    const runner = createActionRunner(s.host);
+    let writes = 0;
+    const out = await runner.run({
+      write: async () => {
+        writes += 1;
+        return 1;
+      },
+      undo: () => {
+        throw new Error("no id");
+      },
+    });
+    expect(out).toEqual({ status: "done", value: 1 });
+    expect(runner.get()).toMatchObject({ phase: "done", saved: true, canUndo: false, error: null });
+    expect((await runner.retry()).status).toBe("skipped");
+    expect(writes).toBe(1);
+    expect(s.stack().past).toEqual([]);
   });
 
   it("the Undo closes after SAVED_UNDO_MS", async () => {

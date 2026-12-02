@@ -17,6 +17,7 @@ import SaveMark, {
   SAVING_WORDS,
   TRY_AGAIN_LABEL,
   UNDO_LABEL,
+  keepsFocus,
   type SaveMarkInput,
   saveMarkView,
 } from "./SaveMark";
@@ -79,14 +80,58 @@ describe("the live region and the focus", () => {
     const html = draw(STATES[name]);
     expect(html.match(/role="status"/g)).toHaveLength(1);
     expect(html).toContain('aria-live="polite"');
-    // The mark takes no focus by itself: no tabindex and no autofocus.
-    expect(html).not.toMatch(/tabindex|autofocus/i);
+    // The mark takes no focus by itself: it is out of the Tab order, and
+    // nothing in it has autofocus. tabindex -1 lets a click put focus back.
+    expect(html.match(/tabindex="[^"]*"/gi) ?? []).toEqual(['tabindex="-1"']);
+    expect(html).not.toMatch(/autofocus/i);
   });
 
   it("each button is the shared Button, so it carries the focus ring (G5)", () => {
     for (const s of [STATES.savedUndo, STATES.failed]) {
       expect(draw(s)).toMatch(/<button[^>]*class="[^"]*cc-control/);
     }
+  });
+});
+
+describe("the focus after a click on Undo or Try again", () => {
+  it("moves to the mark only when the pressed button had the focus", () => {
+    const button = { id: "undo" };
+    expect(keepsFocus(button, button)).toBe(true);
+    expect(keepsFocus(button, { id: "search box" })).toBe(false);
+    expect(keepsFocus(button, null)).toBe(false);
+    expect(keepsFocus(null, null)).toBe(false);
+  });
+
+  const source = readFileSync(fileURLToPath(new URL("./SaveMark.tsx", import.meta.url)), "utf-8");
+
+  it("focuses the mark in one place, the click handler of its own buttons", () => {
+    expect(source.match(/\.focus\(/g)).toHaveLength(1);
+    expect(source).toMatch(/if \(hadFocus\) markRef\.current\?\.focus\(\);/);
+    expect(source).toMatch(/const hadFocus = keepsFocus\(button, button\.ownerDocument\.activeElement\);/);
+    expect(source.match(/onClick=\{\(event\) => press\(event, action\.(?:undo|retry)\)\}/g)).toHaveLength(2);
+    expect(source).not.toMatch(/useEffect|autoFocus/);
+  });
+});
+
+describe("the target size and the type size", () => {
+  it.each(["savedUndo", "failed"])("%s: each button is at least 24 px tall, and so is the mark", (name) => {
+    const html = draw(STATES[name]);
+    const root = html.match(/^<span[^>]*class="([^"]*)"/)?.[1] ?? "";
+    expect(root.split(/\s+/)).toContain("min-h-6");
+    for (const cls of html.matchAll(/<button[^>]*class="([^"]*)"/g)) {
+      expect(cls[1].split(/\s+/)).toContain("min-h-6");
+    }
+  });
+
+  it.each(Object.keys(STATES))("%s keeps min-h-6 so the height does not jump", (name) => {
+    const root = draw(STATES[name]).match(/^<span[^>]*class="([^"]*)"/)?.[1] ?? "";
+    expect(root.split(/\s+/)).toContain("min-h-6");
+  });
+
+  it("uses text-xs, a rem step that follows density, and no px size", () => {
+    const html = draw(STATES.failed);
+    expect(html).toContain("text-xs");
+    expect(html).not.toMatch(/text-\[\d+px\]/);
   });
 });
 

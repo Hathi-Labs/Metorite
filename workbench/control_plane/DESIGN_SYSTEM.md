@@ -1120,9 +1120,9 @@ archive gives an Undo toast in Email, Projects, Knowledge and CRM alike.
 
 | Part | What it does | Fence |
 |---|---|---|
-| `useAction` (`src/lib/useAction.ts`, built CRM-U17b-1) | Runs the four beats for one write: the 300 ms pending held 400 ms (M2), one submit at a time (M3), Saved, Undo through `useUndo().record`, the rollback of the optimistic value, Try again, and the kept input. It holds no stack. `Button loading` still shows at once | `src/lib/useAction.test.ts` |
-| `SaveMark` (`src/components/ui/SaveMark.tsx`, built CRM-U17b-1) | "Saving…" after 300 ms, then "Saved ✓" with Undo for a reversible write, then a fade (§4b Confirm). A failure shows its reason in its place, with Try again. One `role="status"` region, one width in every state | `src/components/ui/SaveMark.test.ts` |
-| `failureWords` (`src/lib/failureWords.ts`, built CRM-U17b-1) | Turns a failure into words (§10). Never a status code, "Gateway error", `String(err)` or a stack | `src/lib/failureWords.test.ts` |
+| `useAction` (`src/lib/useAction.ts`, built CRM-U17b-1) | Runs the four beats for one write: the 300 ms pending held 400 ms (M2), one submit at a time (M3), Saved, Undo through `useUndo().record`, the rollback of the optimistic value, Try again, and the kept input. It holds no stack. Each undo entry must be idempotent. `Button loading` still shows at once | `src/lib/useAction.test.ts` |
+| `SaveMark` (`src/components/ui/SaveMark.tsx`, built CRM-U17b-1) | "Saving…" after 300 ms, then "Saved ✓" with Undo for a reversible write, then a fade (§4b Confirm). A failure shows its reason in its place, with Try again. One `role="status"` region, one width and a 24 px floor in every state. A click on Undo or Try again keeps the focus on the mark | `src/components/ui/SaveMark.test.ts` |
+| `failureWords` (`src/lib/failureWords.ts`, built CRM-U17b-1) | Turns a failure into words (§10). Never a status code, "Gateway error", `String(err)`, a stack, the message of an engine error, database text, a file path or a token | `src/lib/failureWords.test.ts` |
 | `<Kbd>` | Shows a key in a tip, a menu row and the command bar | |
 | `lib/undo.ts` | The one undo stack. No app builds a second one | `src/lib/undo.test.ts` |
 | `SyncFailureToast` | The one failure toast for background writes, mounted once by the shell | |

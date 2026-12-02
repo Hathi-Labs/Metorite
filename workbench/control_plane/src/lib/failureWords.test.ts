@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { CONNECTION_DROPPED, FAILURE_FALLBACK, failureWords } from "./failureWords";
+import { CONNECTION_DROPPED, FAILURE_FALLBACK, REQUEST_STOPPED, failureWords } from "./failureWords";
 
 const RAW_SHAPES: [string, unknown][] = [
   ["the CRM fallback with a status", new Error("Gateway error 502")],
@@ -18,7 +18,7 @@ const RAW_SHAPES: [string, unknown][] = [
   ["a JSON body", new Error('{"detail":"stage_locked"}')],
   ["an HTML page", new Error("<!DOCTYPE html><html>")],
   ["a stack", new Error("TypeError: x is undefined\n    at save (store.ts:12:3)")],
-  ["an error name in front", new Error("TypeError: Cannot read properties of undefined")],
+  ["an error name in front of the message", new Error("TypeError: Cannot read properties of undefined")],
   ["an empty message", new Error("   ")],
   ["undefined", undefined],
   ["null", null],
@@ -75,5 +75,109 @@ describe("the fallback", () => {
 
   it("a clean reason wins over the caller's words", () => {
     expect(failureWords(new Error("The name is taken."), "Could not save.")).toBe("The name is taken.");
+  });
+});
+
+/** Let the engine throw, and give back what the catch receives. */
+function caught(fn: () => unknown): unknown {
+  try {
+    fn();
+  } catch (err) {
+    return err;
+  }
+  throw new Error("the engine threw nothing");
+}
+
+describe("a real engine error never shows its message", () => {
+  const REAL: [string, () => unknown][] = [
+    ["JSON.parse of an HTML answer (SyntaxError)", () => JSON.parse("<!DOCTYPE html><html>")],
+    ["JSON.parse of a cut answer (SyntaxError)", () => JSON.parse('{"a":')],
+    ["a property of null (TypeError)", () => (null as unknown as { id: string }).id],
+    ["a call of a value that is no function (TypeError)", () => (undefined as unknown as () => void)()],
+    ["a name that is not defined (ReferenceError)", () => (0, eval)("undefinedFn()")],
+    ["a negative array length (RangeError)", () => new Array(-1)],
+    ["a bad URI escape (URIError)", () => decodeURIComponent("%")],
+  ];
+
+  it.each(REAL)("%s gives the fallback", (_name, fn) => {
+    const err = caught(fn);
+    expect(err).toBeInstanceOf(Error);
+    expect(failureWords(err)).toBe(FAILURE_FALLBACK);
+    expect(failureWords(err, "Could not save. Try again.")).toBe("Could not save. Try again.");
+  });
+
+  it("the message of an engine error alone is caught too, when the name is lost", () => {
+    for (const fn of REAL.map(([, f]) => f)) {
+      const message = (caught(fn) as Error).message;
+      expect(failureWords(message)).toBe(FAILURE_FALLBACK);
+    }
+  });
+
+  it("Node's fetch failed is a lost connection, not an engine error", () => {
+    expect(failureWords(new TypeError("fetch failed"))).toBe(CONNECTION_DROPPED);
+  });
+});
+
+describe("a request that stopped", () => {
+  it("an AbortError gives REQUEST_STOPPED", () => {
+    const controller = new AbortController();
+    controller.abort();
+    expect(failureWords(controller.signal.reason)).toBe(REQUEST_STOPPED);
+    expect(failureWords(new DOMException("This operation was aborted", "AbortError"))).toBe(REQUEST_STOPPED);
+    expect(failureWords(new DOMException("Signal timed out.", "TimeoutError"))).toBe(REQUEST_STOPPED);
+  });
+
+  it("the message alone gives REQUEST_STOPPED", () => {
+    expect(failureWords(new Error("This operation was aborted"))).toBe(REQUEST_STOPPED);
+  });
+});
+
+describe("a status code inside a sentence", () => {
+  it.each(["You got a 401 from the server.", "Not found (404).", "The server answered 503.", "404: Not Found", "502 Bad Gateway", "404"])(
+    "%s gives the fallback",
+    (message) => {
+      expect(failureWords(new Error(message))).toBe(FAILURE_FALLBACK);
+    },
+  );
+
+  it.each(["Over 500 records cannot move at once.", "500 records is the limit.", "The import returned 200 rows with no owner."])(
+    "a count stays: %s",
+    (message) => {
+      expect(failureWords(new Error(message))).toBe(message);
+    },
+  );
+});
+
+describe("database, path, token and address text", () => {
+  it.each([
+    'duplicate key value violates unique constraint "crm_stages_pkey"',
+    'insert or update on table "crm_deals" violates foreign key constraint "crm_deals_stage_fkey"',
+    'relation "crm_stage" does not exist',
+    "SQLSTATE 23505",
+    "Could not open src/app/crm/lib/api.ts",
+    "Cannot find module node_modules/react/index.js",
+    "C:\\Users\\dev\\app\\store.ts",
+    "Open https://example.com/hook?token=abc123 to finish.",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlc2ln",
+    "owner@example.com",
+  ])("%s gives the fallback", (message) => {
+    expect(failureWords(new Error(message))).toBe(FAILURE_FALLBACK);
+  });
+
+  it("a sentence that names an address stays", () => {
+    const message = "owner@example.com already has a seat.";
+    expect(failureWords(new Error(message))).toBe(message);
+  });
+});
+
+describe("the length counts characters", () => {
+  it("299 CJK characters stay, 301 give the fallback", () => {
+    expect(failureWords(new Error("名".repeat(299)))).toBe("名".repeat(299));
+    expect(failureWords(new Error("名".repeat(301)))).toBe(FAILURE_FALLBACK);
+  });
+
+  it("an emoji counts once", () => {
+    const message = "😀".repeat(200);
+    expect(failureWords(new Error(message))).toBe(message);
   });
 });

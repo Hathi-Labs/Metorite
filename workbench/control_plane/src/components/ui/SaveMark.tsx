@@ -22,13 +22,25 @@
  * The words sit in one `role="status"` region (`aria-live="polite"`), so a
  * screen reader hears each change and the focus stays where it was. The mark
  * keeps one width in every state, so the row beside it never moves (M1).
- * A long reason wraps inside that width.
+ * A long reason wraps inside that width. Each state is at least 24 px
+ * tall, and so is each button (WCAG 2.5.8 target size).
+ *
+ * The text is `text-xs`, a rem step, so it follows the member's density.
+ * `text-[11px]` is a px step and would not.
+ *
+ * **Focus.** Undo and Try again leave the mark after a click, because the
+ * mark moves on to "Saving…". When the pressed button had the focus, the
+ * click moves the focus to the mark itself (`tabIndex={-1}`), so it does not
+ * fall to the page. The mark never takes the focus at any other time, and it
+ * is not in the Tab order.
  *
  * ⚠️ One action has one label (§10). A failed act offers **"Try again"**,
  * the words that end each failure sentence ("That did not work. Try again.").
  *
  * Fence: `src/components/ui/SaveMark.test.ts`.
  */
+
+import { useRef } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
@@ -39,6 +51,14 @@ export const TRY_AGAIN_LABEL = "Try again";
 export const SAVING_WORDS = "Saving…";
 export const SAVED_WORDS = "Saved ✓";
 export const UNDO_LABEL = "Undo";
+
+/**
+ * Should a click move the focus to the mark? Only when the pressed button
+ * had it, so the mark never takes the focus from somewhere else.
+ */
+export function keepsFocus(button: unknown, active: unknown): boolean {
+  return button != null && button === active;
+}
 
 /** One width for every state (M1). The caller may pass another width class. */
 export const SAVE_MARK_WIDTH = "w-48";
@@ -97,11 +117,20 @@ export interface SaveMarkProps {
 
 export default function SaveMark({ action, className }: SaveMarkProps) {
   const view = saveMarkView(action);
+  const markRef = useRef<HTMLSpanElement>(null);
+  const press = (event: React.MouseEvent<HTMLButtonElement>, act?: () => unknown) => {
+    const button = event.currentTarget;
+    const hadFocus = keepsFocus(button, button.ownerDocument.activeElement);
+    void act?.();
+    if (hadFocus) markRef.current?.focus();
+  };
   const width = className && /(?:^|\s)w-/.test(className) ? "" : SAVE_MARK_WIDTH;
   return (
     <span
+      ref={markRef}
+      tabIndex={-1}
       data-save-mark={view.kind}
-      className={`inline-flex max-w-full shrink-0 flex-wrap items-center gap-x-1.5 text-[11px] ${width} ${className ?? ""}`}
+      className={`inline-flex min-h-6 max-w-full shrink-0 flex-wrap items-center gap-x-1.5 rounded-sm text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring ${width} ${className ?? ""}`}
     >
       <span
         role="status"
@@ -117,9 +146,9 @@ export default function SaveMark({ action, className }: SaveMarkProps) {
           variant="text"
           size="none"
           layout="inline-flex items-center"
-          className="shrink-0 text-[11px] underline"
+          className="min-h-6 shrink-0 text-xs underline"
           title={action.undoLabel ? `Undo ${action.undoLabel}` : undefined}
-          onClick={() => void action.undo?.()}
+          onClick={(event) => press(event, action.undo)}
         >
           {UNDO_LABEL}
         </Button>
@@ -130,8 +159,8 @@ export default function SaveMark({ action, className }: SaveMarkProps) {
           variant="text"
           size="none"
           layout="inline-flex items-center"
-          className="shrink-0 text-[11px] underline"
-          onClick={() => void action.retry?.()}
+          className="min-h-6 shrink-0 text-xs underline"
+          onClick={(event) => press(event, action.retry)}
         >
           {TRY_AGAIN_LABEL}
         </Button>

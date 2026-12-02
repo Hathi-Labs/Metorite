@@ -40,6 +40,16 @@
  *    value and touches nothing else. The reason comes from `failureWords`,
  *    and `retry` runs the same write again.
  *
+ * 6. **Each undo entry must be idempotent.** The Undo of the mark runs its
+ *    entry through `stepBackTo` (`lib/undo.ts`). An entry that is no longer
+ *    the newest runs in place and stays in the stack, so a later Ctrl+Z can
+ *    run it again. "Put the value back to X" is safe to run twice. "Add one
+ *    back" is not.
+ * 7. **Ctrl+Z closes the Undo of the mark.** The stack holds a wrapper of
+ *    the entry. When the wrapper runs, the mark stops offering Undo.
+ * 8. **A throwing undo builder costs the Undo only.** The write landed, so
+ *    the mark shows "Saved ✓" with no Undo, and nothing writes twice.
+ *
  * Fence: `src/lib/useAction.test.ts`.
  */
 
@@ -226,9 +236,32 @@ export function createActionRunner(first: ActionHost): ActionRunner {
           spec.optimistic?.rollback();
           throw err;
         }
-        const made = typeof spec.undo === "function" ? spec.undo(value) : spec.undo ?? null;
-        if (made) host.record(made);
-        return { value, entry: made };
+        // The write landed. A builder that throws costs the Undo only: a
+        // failure here would make Try again send the write a second time.
+        let made: UndoEntry | null = null;
+        try {
+          made = typeof spec.undo === "function" ? spec.undo(value) : spec.undo ?? null;
+        } catch {
+          made = null;
+        }
+        if (!made) return { value, entry: null };
+        const original = made;
+        // The stack holds this wrapper. When Ctrl+Z runs it, the mark closes
+        // its own Undo, so it never offers an undo that already ran.
+        const wrapped: UndoEntry = {
+          label: original.label,
+          undo: async () => {
+            await original.undo();
+            if (entry === wrapped && state.phase === "done") {
+              stopTimers();
+              entry = null;
+              set({ phase: "idle", saved: false, canUndo: false, undoLabel: null });
+            }
+          },
+          redo: original.redo,
+        };
+        host.record(wrapped);
+        return { value, entry: wrapped };
       },
       spec.failure,
       () => run(spec),
