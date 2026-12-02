@@ -163,6 +163,8 @@ class FakeLedger:
         self.rows: dict[tuple[int, int, str], tuple[int | None, str]] = {}
         self.settled = 0
         self.given_up: list[str] = []
+        #: SF-8b: the repo row at send time. ``None`` means off or gone.
+        self.repos: dict[int, str | None] = {}
 
 
 @pytest.fixture(autouse=True)
@@ -232,7 +234,11 @@ def ledger(monkeypatch):
     async def _settle(org: str, claim: Any) -> None:
         led.settled += 1
 
+    async def _repo_on(org: str, repo_id: int) -> str | None:
+        return led.repos.get(repo_id, REPO)
+
     monkeypatch.setattr(github_sync, "installation_of_org", _installation)
+    monkeypatch.setattr(wb, "_repo_on", _repo_on)
     monkeypatch.setattr(wb, "_ledger", _read)
     monkeypatch.setattr(wb, "_record", _record)
     monkeypatch.setattr(wb, "_settle", _settle)

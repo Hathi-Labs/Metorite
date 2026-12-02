@@ -226,7 +226,8 @@ WAVES: dict[str, tuple[str, tuple[str, ...], tuple[int, ...]]] = {
     "P-8": ("Settings, Admin and Integrations", ("settings", "admin", "integrations"),
             (3102, 3925, 3107, 3935, 3936, 3108, 3109, 3932, 3990, 4662)),
     # PAR-12 (task 4129): Keep, Restore, the version read and the tool gaps.
-    "P-9": ("AI Studio", ("studio",), (3115, 4129)),
+    # PAR-9b (task 4816): the install POST of the consent screen.
+    "P-9": ("AI Studio", ("studio",), (3115, 4129, 4816)),
 }
 
 #: The kinds of a request that is not a member's act. An exemption names one.
@@ -718,6 +719,9 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "GET /api/studio/approvals": "studio_list_approvals",
     "POST /api/studio/packages/{}/versions/{}/approval/approve": "studio_approve",
     "POST /api/studio/packages/{}/versions/{}/approval/reject": "studio_reject",
+    # PAR-9b (task 4816): the Install button of the consent screen (J6b-2). studio_install_package
+    # reads the same terms, shows them on one card, and sends the POST with their consent_hash.
+    "POST /api/studio/packages/{}/install": "studio_install_package",
     "POST /api/studio/apps/{}/actions/{}": "studio_record_list",
     # AF-10b-2 (task 3291): the saved-view strip above a Studio list sends the four routes of
     # AF-10a. studio_view_manage (AF-10b-3) sends each one: list, save, update and delete.
@@ -929,7 +933,7 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "stream",
         "The install consent screen of the app page reads what an install at a scope asks the installer to "
         "agree to (J6b-2, task 1426). It reads again after a 409 consent_changed. No member click sends it, "
-        "and it changes nothing. The install itself (POST) is a debt row, because the screen must show the terms first.",
+        "and it changes nothing. The chat installs with studio_install_package, which shows the same terms on a card first (PAR-9b).",
     ),
     # ── Calendar ──
     "POST /api/calendar/connections/{}/connect": (
@@ -1460,12 +1464,6 @@ DEBT: dict[str, str] = {
     "POST /api/push/subscriptions": "P-7",
     "POST /api/push/subscriptions/status": "P-7",
     "DELETE /api/push/subscriptions": "P-7",
-    # ── AI Studio ──
-    # J6b-2 (task 1426): the Install button of the consent screen. It is a click of the member, so
-    # no kind of EXEMPT_KINDS fits (a new kind needs the owner, section 2). A chat tool that installs
-    # must carry the consent_hash of the terms that the member read, so it needs a card that shows
-    # the same terms first. Paid by task 3115, the wave P-9.
-    "POST /api/studio/packages/{}/install": "P-9",
     # ── Settings and the assistant profile ──
     # SW-31b: Settings, Agents, Guidance reads the versions of a scope and
     # saves a new version. The chat tool is SW-31c (task 1531), so PAR-5
@@ -1567,7 +1565,7 @@ DEBT_CEILING: dict[str, int] = {
     "settings": 8,  # PZ-35 added the three chat summary actions, and RX-7 the zone read and write. SW-31b added the guidance read and save, paid by SW-31c (task 1531). PKG-20 added the appearance read and write. PAR-5 paid 20 rows with the settings pack (30 to 10). Paid by task 3108. Task 4662 paid GET /api/auth/me and GET /api/settings/llm with two parts of settings_read (10 to 8).
     "admin": 12,  # ACC-2 (task 3988) added the read and the write of who can use an integration (10 to 12). The chat tool is ACC-4 (task 3990), which waits for the owner decision of PAR-6b (task 3932). Paid by task 3990. PAR-2a (task 3102) paid the member list, the requests, the role list, the status, the roles and the answer of a request (36 to 30). PAR-4a (task 3107) paid the six group rows, the features read, the role create and delete, the access read, the overrides write, the removal preview and the org rename (30 to 17). PAR-4c (task 3935) paid the remove and the purge, and PAR-4d (task 3936) paid the five seat rows with read_seats and set_seat (17 to 10).
     "integrations": 4,  # MCP-P1b-1 added the app-request list and decision (task 1703). EA-17c-2 (task 1814) added the PATCH of Change access. PAR-6a (task 3109) paid 17 rows with the org-admin pack and made the MCP add a secret exemption (22 to 4). The grant change, the decision, the plugin install and the custom API wait for the owner (task 3932).
-    "studio": 1,  # J6b-2 (task 1426) added the install POST of the consent screen (0 to 1). Paid by task 3115. J2b-4b (task 3377) added the pending list, the approve and the reject of /studio/approvals (4 to 7). J2b-3 (task 3090) paid all three (7 to 4). PKG-10e-2 added Keep and Restore of the end-date bar (task 2971), paid by P-9 (1 to 3). G5 adds the version read. A5c-2 paid the two delete requests of BETA-1. B2c-2b adds no debt: its writes are ALSO rows of the door route. STU-K1a-ui (task 1203) added the template list and the one-step install, which STU-K1d (task 2967) paid with studio_template_list and studio_create_from_template (5 to 3). SBX-1b (task 3984) added the tool-gaps read (3 to 4). PAR-12 (task 4129) paid Keep, Restore, the version read and the tool gaps (4 to 0).
+    "studio": 0,  # J6b-2 (task 1426) added the install POST of the consent screen (0 to 1). Paid by task 3115. J2b-4b (task 3377) added the pending list, the approve and the reject of /studio/approvals (4 to 7). J2b-3 (task 3090) paid all three (7 to 4). PKG-10e-2 added Keep and Restore of the end-date bar (task 2971), paid by P-9 (1 to 3). G5 adds the version read. A5c-2 paid the two delete requests of BETA-1. B2c-2b adds no debt: its writes are ALSO rows of the door route. STU-K1a-ui (task 1203) added the template list and the one-step install, which STU-K1d (task 2967) paid with studio_template_list and studio_create_from_template (5 to 3). SBX-1b (task 3984) added the tool-gaps read (3 to 4). PAR-12 (task 4129) paid Keep, Restore, the version read and the tool gaps (4 to 0). PAR-9b (task 4816) paid the install POST with studio_install_package, counted from the rows (1 to 0).
 }
 
 #: A UI file -> the most requests in it that the fence cannot read. A new

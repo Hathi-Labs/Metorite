@@ -13193,7 +13193,7 @@ review. A fence file below is new unless the row says so.
 | **CRM-UI-5** Timeline and related filters ✅ built 2026-12-02 on `crm-ui5-mt-56431465`, not merged | 3709 | STANDARD | The builder first names the missing filter on the task. The type filter of the timeline is built (CRM-X4). Built: the task state filter (§21.3a) | `crmUI5.test.ts` |
 | **CRM-U17b** One save mark | 1318 | STANDARD | §20.21 states it | §20.21 |
 | **CRM-X8b** Shape the board | 4602 | STANDARD | A member chooses card fields, folds a lane and sees one won and lost lane | `crmX8b.test.ts` |
-| **CRM-X10** Phone | 4603 | STANDARD | One lane with a picker, a stage move from the lane card with no drag, and "Log this call" with its composer in view | `crmX10.test.ts` |
+| **CRM-X10** Phone | 4603 (phone part X10a built 2026-12-02, not merged, §21.7) | STANDARD | One lane with a picker, a stage move from the lane card with no drag, and "Log this call" with its composer in view | `crmX10.test.ts` |
 
 **Order inside a step.** Build UX-1, UX-2 and UI-1a first, because they change
 no gateway code. Then build UI-3 and X9.
@@ -13354,3 +13354,22 @@ search result only. Each was read on 2026-11-30.
 **Not verified.** Empty states and onboarding in all three products. Mobile in
 Zoho and Odoo. The record page of Odoo. A second read of Z1 failed, so the Z1
 claims rest on one read.
+
+### 21.7 CRM-X10a built note (2026-12-02, task 4603)
+
+**Built, not merged.** The phone part of CRM-X10. The lane picker and the stage
+move from the lane card wait for CRM-X8b (PR 3374), which changes the board.
+
+- A tap on a phone number still dials. The link holds digits only, as before.
+- The tap also tells the record page. The page shows one line, "Called
+  <number>?", with a **Log this call** button and a dismiss button.
+- The button logs nothing. It opens the Timeline tab with the Call composer in
+  focus. The member writes the note and logs it with a second tap.
+- The composer scrolls into place after it takes focus, and again when the
+  visual viewport resizes (the keyboard of a phone).
+- The pending call lives in the state of the record page. No browser store
+  holds it, and it ends when the page closes.
+- A list cell has no record page around it, so its link only dials.
+- No gateway change and no migration.
+
+Fence: `src/app/crm/components/crmX10.test.ts`.
