@@ -141,7 +141,7 @@ describe("the brand layer holds the brand colours", () => {
     const cpTokens = new Set([...CP.layer.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
     expect([...cpTokens].sort()).toEqual(
       [
-        "--primary", "--primary-fill", "--primary-foreground", "--ring", "--sidebar-primary", "--sidebar-primary-foreground",
+        "--primary", "--primary-fill", "--primary-foreground", "--primary-text", "--ring", "--sidebar-primary", "--sidebar-primary-foreground",
       ].sort(),
     );
     const ocTokens = new Set([...OC.layer.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));

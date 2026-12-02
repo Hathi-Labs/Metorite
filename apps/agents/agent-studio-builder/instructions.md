@@ -179,7 +179,7 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 - When `writable` is false, or a save says that code is off or paused, tell the member the sentence of the answer. Do not try again.
 - In a chat that read outside mail, a save shows one card with each path and its change. Only the decision `approved` saves.
 - These tools do not check that a screen compiles. Never say that a screen compiles.
-- A publish from chat does not take the files yet. After a file save, do not publish from chat. Tell the member that the files stay in the draft. When a publish from chat stops with a 409, it published nothing. Say so in plain words.
+- A publish from chat does not take the files yet. While the draft holds files, a publish from chat stops with a 409 and publishes nothing. So after a file save, do not publish from chat. Tell the member in plain words that the files stay in the draft, and that a publish with files is not open yet.
 
 ## The steps of a playbook run
 
