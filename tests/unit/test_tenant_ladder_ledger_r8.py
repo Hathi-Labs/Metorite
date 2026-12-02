@@ -17,11 +17,14 @@ What this file proves, on a real Postgres:
    make the harness run 0 files. The harness rows are the rows that the
    runner's skip check reads as recorded.
 3. A changed checksum makes the harness run exactly that file, and write the
-   true checksum back. The one-connection path follows the ledger too.
+   true checksum back. The one-connection path follows the ledger too, and
+   its rows roll back with the caller. A ledger row that the caller holds
+   fails the write with a lock timeout, and does not hang it.
 4. The async path (asyncpg through ``run_sync``) runs 0 files on that
    database.
 5. A superuser login runs every file on each call and writes no ledger row,
-   also with ``per_file=True``.
+   also with ``per_file=True``. A NOSUPERUSER BYPASSRLS owner follows the
+   ledger: the 9 files fail on function ownership, not on RLS.
 6. The owner does not inherit ``acb_definer``, and FORCE RLS still binds it on
    a definer table.
 
@@ -41,6 +44,7 @@ import contextlib
 import os
 import shutil
 import subprocess
+import time
 import uuid
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -52,6 +56,7 @@ pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 
 from tests.unit import _tenant_ladder as tl
@@ -286,24 +291,80 @@ def test_a_changed_checksum_runs_exactly_that_file(owner, built) -> None:
         eng.dispose()
 
 
+def _applied_at(eng: Any, filename: str) -> Any:
+    with eng.connect() as c:
+        return c.execute(text(
+            "SELECT applied_at FROM schema_migrations WHERE filename = :f"),
+            {"f": filename}).scalar_one_or_none()
+
+
 def test_the_one_connection_path_follows_the_ledger_and_rolls_back(owner, built) -> None:
+    path = next(p for p in _files() if os.path.basename(p) == _CHANGED_FILE)
     eng = _engine(owner.url)
     try:
+        before = _applied_at(eng, _CHANGED_FILE)
+        assert before is not None
         with eng.connect() as conn:
             tx = conn.begin()
             try:
                 conn.execute(text(
-                    "UPDATE schema_migrations SET checksum = 'stale' WHERE filename = :f"),
+                    "DELETE FROM schema_migrations WHERE filename = :f"),
                     {"f": _CHANGED_FILE})
                 with _spy() as ran:
                     apply_ladder(conn, per_file=False)
                 assert ran == [_CHANGED_FILE]
                 assert conn.execute(text(
                     "SELECT checksum FROM schema_migrations WHERE filename = :f"),
-                    {"f": _CHANGED_FILE}).scalar_one() != "stale"
+                    {"f": _CHANGED_FILE}).scalar_one() == tl._checksum(path)
             finally:
                 tx.rollback()
-        assert _ledger(owner.url)[_CHANGED_FILE] != "stale"
+        # The rollback took back the DELETE and the new row: the old row is
+        # there again, with its old applied_at.
+        assert _applied_at(eng, _CHANGED_FILE) == before
+    finally:
+        eng.dispose()
+
+
+def test_a_held_ledger_row_fails_the_write_and_does_not_hang(owner, built) -> None:
+    """The caller's open transaction holds the row that ``_record`` must
+    upsert. The ledger connection has the lock timeout of a file connection,
+    so the write raises 55P03 and does not wait for ever."""
+    path = next(p for p in _files() if os.path.basename(p) == _CHANGED_FILE)
+    eng = _engine(owner.url)
+    try:
+        with eng.begin() as c:
+            c.execute(text(
+                "UPDATE schema_migrations SET checksum = 'stale' WHERE filename = :f"),
+                {"f": _CHANGED_FILE})
+        done: list[str] = []
+        real = tl._exec_file
+
+        def after(conn: Any, p: str) -> None:
+            real(conn, p)
+            done.append(os.path.basename(p))
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(tl, "_PER_FILE_LOCK_TIMEOUT", "SET lock_timeout = '2s'")
+            mp.setattr(tl, "_exec_file", after)
+            with eng.connect() as conn:
+                tx = conn.begin()
+                try:
+                    conn.execute(text(
+                        "SELECT 1 FROM schema_migrations WHERE filename = :f FOR UPDATE"),
+                        {"f": _CHANGED_FILE})
+                    started = time.monotonic()
+                    with pytest.raises(DBAPIError) as err:
+                        apply_ladder(conn, per_file=True)
+                    waited = time.monotonic() - started
+                finally:
+                    tx.rollback()
+        assert getattr(err.value.orig, "sqlstate", None) == "55P03"
+        assert done == [_CHANGED_FILE], "the file ran, and then the ledger write failed"
+        assert waited < 30
+        # The next call writes the true checksum back.
+        with eng.begin() as conn:
+            apply_ladder(conn)
+        assert _ledger(owner.url)[_CHANGED_FILE] == tl._checksum(path)
     finally:
         eng.dispose()
 
@@ -348,6 +409,61 @@ def test_a_superuser_replays_every_file_and_writes_no_row(owner) -> None:
     finally:
         eng.dispose()
         _drop_database(owner.maint, database)
+
+
+@pytest.fixture
+def bypass_owner(owner) -> Iterator[Any]:
+    """A NOSUPERUSER BYPASSRLS owner and a new database. Only a superuser may
+    give BYPASSRLS, so this needs a superuser URL."""
+    if not owner.superuser:
+        pytest.skip("the URL login is no superuser, and only one gives BYPASSRLS")
+    suffix = uuid.uuid4().hex[:10]
+    role, password = f"acb_ledger_bp_{suffix}", f"bp_{suffix}"
+    database = f"{owner.admin_url.database}_ledger_bp_{suffix}"
+    try:
+        with owner.maint.connect() as c:
+            c.execute(text(
+                f"CREATE ROLE {role} LOGIN PASSWORD '{password}' NOSUPERUSER "
+                "BYPASSRLS CREATEDB CREATEROLE"))
+            c.execute(text(f'CREATE DATABASE "{database}" OWNER {role}'))
+            if c.execute(text(
+                    "SELECT 1 FROM pg_roles WHERE rolname = 'acb_definer'")).first():
+                c.execute(text(
+                    f"GRANT acb_definer TO {role} WITH INHERIT FALSE, SET TRUE"))
+        setup = create_engine(owner.admin_url.set(database=database),
+                              isolation_level="AUTOCOMMIT", poolclass=NullPool)
+        try:
+            with setup.connect() as c:
+                for ext in ('"uuid-ossp"', "vector", "pg_trgm"):
+                    c.execute(text(f"CREATE EXTENSION IF NOT EXISTS {ext}"))
+        finally:
+            setup.dispose()
+        yield owner.admin_url.set(database=database, username=role, password=password)
+    finally:
+        _drop_database(owner.maint, database)
+        with owner.maint.connect() as c:
+            c.execute(text(f"DROP ROLE IF EXISTS {role}"))
+
+
+def test_a_bypassrls_owner_follows_the_ledger_too(bypass_owner) -> None:
+    """The 9 files fail on function ownership, not on RLS, so BYPASSRLS does
+    not let an owner replay them. Such an owner keeps the one connection and
+    follows the ledger."""
+    eng = _engine(bypass_owner)
+    names = [os.path.basename(p) for p in _files()]
+    try:
+        runs = []
+        for _ in range(2):
+            with _spy() as ran, eng.begin() as conn:
+                assert not _rls_binds_owner(conn), "the precondition: BYPASSRLS"
+                assert tl.ledger_applies(conn)
+                apply_ladder(conn)
+            runs.append(ran)
+        assert runs[0] == ["01_schema.sql", *names]
+        assert runs[1] == []
+        assert set(_ledger(bypass_owner)) == set(names)
+    finally:
+        eng.dispose()
 
 
 def test_the_owner_still_does_not_inherit_the_definer_role(owner, built) -> None:

@@ -190,6 +190,39 @@ def _rls_binds_owner(conn) -> bool:
     return bool(row and row[0])
 
 
+#: Is the LOGIN role a superuser? Only a superuser may replay the 9 lookup
+#: files after migration 550. See :func:`ledger_applies`.
+_SUPERUSER_SQL = (
+    "SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user"
+)
+
+
+def ledger_applies(conn) -> bool:
+    """Does :func:`apply_ladder` follow the ledger for this login?
+
+    Yes for every login that is not a superuser, BYPASSRLS or not. The 9 lookup
+    files fail on FUNCTION OWNERSHIP, not on RLS. Migration 550 makes
+    acb_definer the owner of the 9 and grants it WITH INHERIT FALSE to the
+    owner. ``CREATE OR REPLACE`` checks ownership through ``has_privs_of_role``,
+    which needs INHERIT, so the owner may not replace them. A BYPASSRLS owner
+    is refused the same way (``deploy/gcp/db_init.sh`` lets the owner hold
+    BYPASSRLS). A superuser passes every ownership check.
+
+    A suite that proves a REPLAY can ask this and skip: for such a login a
+    second :func:`apply_ladder` runs no file.
+    """
+    with conn.connection.dbapi_connection.cursor() as cur:
+        cur.execute(_SUPERUSER_SQL)
+        row = cur.fetchone()
+    return not (row and row[0])
+
+
+# ⚠️ The rules of the ledger belong to ``scripts/apply_migrations.sh``: the
+# table and the read before its loop (about lines 104-160, ``ledger_state``
+# and ``migration_state``), and the upsert after a file succeeds (about lines
+# 311-319). This code mirrors them. When the two disagree, the runner is the
+# fact and this module is the defect.
+
 #: The runner's ledger, in the shape that ``scripts/apply_migrations.sh``
 #: creates before its loop (and ``153_schema_migrations.sql`` documents). One
 #: shape, so a database that either of them built reads as built to the other.
@@ -245,6 +278,19 @@ def _is_recorded(recorded: dict[str, str] | None, path: str, checksum: str) -> b
     return recorded is not None and recorded.get(os.path.basename(path)) == checksum
 
 
+@contextlib.contextmanager
+def _ledger_txn(engine):
+    """One transaction on a new connection for a ledger read or write.
+
+    It sets the same lock timeout as a file. A row of ``schema_migrations``
+    that the caller's open transaction holds must fail the write, not hang it.
+    """
+    with engine.begin() as led:
+        with led.connection.dbapi_connection.cursor() as cur:
+            cur.execute(_PER_FILE_LOCK_TIMEOUT)
+        yield led
+
+
 def _apply_per_file(conn, *, init_schema: bool, ledger: bool = False) -> None:
     """Run each file on a NEW connection, in its own transaction.
 
@@ -259,6 +305,7 @@ def _apply_per_file(conn, *, init_schema: bool, ledger: bool = False) -> None:
     With *ledger*, the ledger is read and written on new connections too, as
     the runner does. A row on the caller's *conn* would hold a lock that each
     file connection then waits for. Each row commits after its file commits.
+    Each ledger connection has the lock timeout of a file connection.
 
     The engine is built from the URL OBJECT: ``str(url)`` hides the password
     as ``***``. It uses no pool, and it is disposed before this returns, so the
@@ -280,7 +327,7 @@ def _apply_per_file(conn, *, init_schema: bool, ledger: bool = False) -> None:
             run(INIT_SCHEMA)  # init-only: the runner keeps no row for it
         recorded = None
         if ledger:
-            with engine.begin() as led:
+            with _ledger_txn(engine) as led:
                 recorded = _read_ledger(led)
         for path in ladder():
             checksum = _checksum(path)
@@ -289,7 +336,7 @@ def _apply_per_file(conn, *, init_schema: bool, ledger: bool = False) -> None:
             started = time.monotonic()
             run(path)
             if recorded is not None:
-                with engine.begin() as led:
+                with _ledger_txn(engine) as led:
                     _record(led, path, checksum, started)
     finally:
         engine.dispose()
@@ -332,26 +379,31 @@ def apply_ladder(conn, *, per_file: bool | None = None) -> None:
     ``''`` and 584 has not run yet). On a database that a sync caller built
     first, it passes.
 
-    ⚠️ **The ledger (AROH-1f, task 4814).** When RLS binds the login role, both
-    paths follow the runner's ledger, ``schema_migrations``. A file whose
+    ⚠️ **The ledger (AROH-1f, task 4814).** When the login role is not a
+    superuser, both paths follow the runner's ledger, ``schema_migrations``. A file whose
     basename and sha256 match a row is skipped. A new or changed file runs, and
     then its row is upserted. ``01_schema.sql`` gets no row, as in the runner.
     On the first path the rows roll back with the caller's transaction.
 
-    The reason: after migration 550, an owner without bypass may not replay
-    222, 230, 236, 263, 282, 300, 425, 466 or 540, because acb_definer now
-    owns the 9 lookups. Production never replays them, because of the ledger,
-    and now the harness does not either for such an owner. A superuser or
-    BYPASSRLS login reads and writes no ledger, also with ``per_file=True``.
-    It replays every file on each call, so CI still proves that a replay of
-    the whole ladder is idempotent.
+    The reason: after migration 550, an owner that is not a superuser may not
+    replay 222, 230, 236, 263, 282, 300, 425, 466 or 540, because acb_definer
+    now owns the 9 lookups. BYPASSRLS does not help: the refusal is on
+    function ownership, not on RLS (see :func:`ledger_applies`). Production
+    never replays them, because of the ledger, and now the harness does not
+    either for such an owner. A superuser login reads and writes no ledger,
+    also with ``per_file=True``. It replays every file on each call, so CI
+    still proves that a replay of the whole ladder is idempotent.
+
+    The two gates differ on purpose. The ledger follows :func:`ledger_applies`
+    (not a superuser). The per-file path follows :func:`_rls_binds_owner` (no
+    superuser and no BYPASSRLS), because only RLS breaks the one connection.
     """
     with conn.connection.dbapi_connection.cursor() as cur:
         cur.execute(_IS_EMPTY_SQL)
         already_built = (cur.fetchone() or (0,))[0] > 0
-    ledger = _rls_binds_owner(conn)
+    ledger = ledger_applies(conn)
     if per_file is None:
-        per_file = conn.dialect.is_async is False and ledger
+        per_file = conn.dialect.is_async is False and _rls_binds_owner(conn)
     if per_file:
         _apply_per_file(conn, init_schema=not already_built, ledger=ledger)
         return

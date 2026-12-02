@@ -311,6 +311,8 @@ def replayed():
     eng = create_engine(_URL, future=True)
     with eng.begin() as conn:
         apply_ladder(conn)
+    # For a non-superuser owner the harness follows the ledger, so this second
+    # call runs no file. CI, as a superuser, proves the replay (AROH-1f).
     with eng.begin() as conn:
         apply_ladder(conn)
     yield eng
