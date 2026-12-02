@@ -186,7 +186,7 @@ export function MirrorPanel({ state, busy, message, now, include, onSync, onAskD
             <>
               <ul className="flex flex-col gap-1 text-sm">
                 {state.discovered.map((name) => {
-                  const label = state.labels[name];
+                  const label = Object.hasOwn(state.labels, name) ? state.labels[name] : undefined;
                   const shown = label && label !== name ? label : name;
                   return (
                   <li key={name} data-mirror-include-object={name}>

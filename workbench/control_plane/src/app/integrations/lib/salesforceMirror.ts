@@ -137,8 +137,9 @@ export function parseMirrorState(raw: unknown): MirrorState {
   };
 }
 
+/** A map with no prototype, so a name such as "constructor" finds no inherited value. */
 function labelsOf(raw: unknown): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
   const rec = record(raw);
   if (!rec) return out;
   for (const [k, v] of Object.entries(rec)) {
@@ -412,9 +413,10 @@ export const INCLUDE_MESSAGES: Record<IncludeOutcome, MirrorMessage> = {
   failed: { tone: "destructive", text: "The list was not saved. Try again." },
 };
 
-/** The line that shows before the first sync, in place of the list. */
+/** The line that shows after a run from before MIR-2b, which stored no object names. */
 export const OLD_RUN_NO_DISCOVERED =
   "The last sync ran before this list existed. Press Sync to fill the list.";
+/** The line that shows before the first sync, in place of the list. */
 export const NO_DISCOVERED = "The list of objects shows after the first sync. Press Sync to start.";
 
 /** Save: send the list, read the state again, then give the sentence. */

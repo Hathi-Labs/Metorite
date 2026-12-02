@@ -495,6 +495,11 @@ describe("MIR-2d: labels and the help sentence", () => {
     expect(html).not.toContain('aria-label="Include Product2"');
   });
 
+  it("finds no inherited label for a name such as constructor", () => {
+    const s = parseMirrorState({ ...RAW, discovered: ["constructor"], include: [], labels: {} });
+    expect(include(["constructor"], { state: s })).toContain('aria-label="Include constructor"');
+  });
+
   it("shows the name alone for an older run with no labels", () => {
     expect(include(["Account"])).toContain('aria-label="Include Account"');
   });
