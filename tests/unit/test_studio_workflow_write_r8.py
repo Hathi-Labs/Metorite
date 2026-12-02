@@ -78,6 +78,11 @@ def _edges(*pairs: tuple[str, str]) -> list[dict]:
     return [{"id": f"{a}->{b}", "source": a, "target": b} for a, b in pairs]
 
 
+#: F10b-2a. The record that the `close_visit` node names. The park reads no
+#: record, so the id needs no row.
+CLOSE_REC = str(uuid.uuid4())
+
+
 def _write_config(pkg: str = PKG, **over: Any) -> dict:
     return {"package_id": pkg, "action": "add",
             "data": {"site": "Plant 4", "status": "planned"}, **over}
@@ -428,6 +433,8 @@ def _manifest() -> dict[str, Any]:
         "actions": [
             {"id": "add", "uses": "object:visit.create"},
             {"id": "peek", "uses": "object:visit.get"},
+            # F10b-2a: a set-action, for the parked detail of its merged data.
+            {"id": "close_visit", "uses": "object:visit.update", "set": {"status": "done"}},
         ],
     }
 
@@ -557,6 +564,9 @@ def world():
                 write_cfg=_write_config(ns.pkg_b)))),
             ("Write in B", ns.org_b, OWNER_B, compile_graph(_graph(
                 write_cfg=_write_config(ns.pkg_b)))),
+            ("Close in A", ns.org_a, OWNER_A, compile_graph(_graph(
+                write_cfg=_write_config(ns.pkg_a, action="close_visit",
+                                        data={"site": "Plant 4"}, record_id=CLOSE_REC)))),
         ):
             ns.wf[name] = (_seed_workflow(conn, org, owner, name, serialized), org, serialized)
     yield ns
@@ -743,6 +753,19 @@ class TestTheStudioWriteOfAWorkflowNodeOnARealDatabase:
         assert forced == 4
 
     # ── The acceptance: one decision, one write, no second card ─────────
+
+    def test_the_parked_detail_of_a_set_action_names_the_set_fields(self, w):
+        """F10b-2a review P2. The node of `close_visit` sends only `site`. The
+        parked card shows `status` too, because the digest binds the data with
+        the declared set merged in."""
+        _run_id, made = _park(w, "Close in A")
+        task = _one(w, "SELECT description FROM pm_tasks WHERE id = :t", t=made.subject_id)
+        assert "object:visit.update" in task.description
+        assert "Fields (2):" in task.description, task.description
+        assert 'status: "done"' in task.description and 'site: "Plant 4"' in task.description
+        assert made.payload[park.WRITE_DIGEST] == invoke.workflow_write_digest(
+            package_id=w.pkg_a, action="close_visit", uses="object:visit.update",
+            record_id=CLOSE_REC, data={"site": "Plant 4", "status": "done"})
 
     def test_an_approved_decision_writes_exactly_one_record_and_opens_no_card(self, w):
         run_id, made = _park(w)

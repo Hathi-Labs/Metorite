@@ -62,7 +62,16 @@ import {
 import { isJobRow, reconcileJobs } from "../lib/agentDownstream";
 import { MODEL_ICON, NOT_REPORTED, hostKindIcon, hostKindWord, hostSourceSentence } from "../lib/agentPlace";
 import { isActive } from "../lib/agentScale";
-import { type MachineRef, machineChip, machineSessions, sessionsOfMachine } from "../lib/agentTree";
+import {
+  type MachineRef,
+  NO_MACHINE_WORD,
+  UNNAMED_TIP_WORDS,
+  machineChip,
+  machinePlace,
+  machineSessions,
+  namedMachines,
+  sessionsOfMachine,
+} from "../lib/agentTree";
 import { waitingText } from "../lib/agentRuns";
 import { WINDOW_ABOVE, sessionNodeId } from "../lib/agentScale";
 import type { SessionRead } from "../lib/agentSessionReads";
@@ -176,6 +185,11 @@ export interface DetailsProps {
   projectId?: string;
   /** SW-62 item 4: reads the map again after a release of a session. */
   onReleased?: () => void;
+  /**
+   * AMR-20c: the sessions that the whole map shows. "Machines" of a person or
+   * of the root then reads the set of their rollup. Absent under Active.
+   */
+  mapSessions?: readonly LensSession[] | null;
 }
 
 /** The height of one session row and of one task row, in rem. A long list sums it. */
@@ -467,10 +481,27 @@ function SessionDetails({ session, ...props }: DetailsProps & { session: LensSes
   );
 }
 
+/** AMR-20c: the words of "Machines" with no session on the map. */
+export const NO_MACHINES = "None";
+
+/**
+ * AMR-20c: "Machines" of a person or of the root: the names of
+ * `namedMachines`, the helper of "N machines", and the words of the tip when an
+ * agent names no machine.
+ */
+export function machineNames(sessions: readonly LensSession[]): string {
+  const { named, unnamed } = namedMachines(sessions);
+  const names = named.map((m) => m.host).join(", ");
+  if (!names) return unnamed.length > 0 ? NO_MACHINE_WORD : NO_MACHINES;
+  return unnamed.length > 0 ? `${names}, ${UNNAMED_TIP_WORDS}` : names;
+}
+
 /** The counts, the machines and the questions of a set of sessions. */
 function CountDetails({ sessions, ...props }: DetailsProps & { sessions: readonly LensSession[] }) {
   const counts = countStates(sessions);
-  const machines = [...new Set(sessions.filter((s) => s.state !== "idle" && s.host).map((s) => s.host as string))];
+  // AMR-20c: under All the machines are those of the sessions that the map shows.
+  const ids = new Set(sessions.map((s) => s.id));
+  const machines = machineNames(props.mapSessions?.filter((s) => ids.has(s.id)) ?? sessions);
   const asks = sessions.filter((s) => s.state === "you");
   return (
     <>
@@ -480,7 +511,7 @@ function CountDetails({ sessions, ...props }: DetailsProps & { sessions: readonl
             {counts[state]}
           </Fact>
         ))}
-        <Fact term="Machines">{machines.join(", ") || NOT_REPORTED}</Fact>
+        <Fact term="Machines">{machines}</Fact>
       </dl>
       {asks.length > 0 ? (
         <section aria-label="Needs you" className="flex flex-col gap-1">
@@ -527,18 +558,19 @@ export const NO_LIVE_SESSION = "No live session.";
  * map. The heartbeat (memory, load, quota, disk, offline) is not in the read.
  */
 function MachineDetails({ sessions, ...props }: DetailsProps & { sessions: readonly LensSession[] }) {
-  const first = sessions[0];
-  const chip = machineChip(first);
+  const chip = machineChip(sessions[0]);
+  // AMR-20c: one name is one machine. A known kind and "checked" win.
+  const place = machinePlace(sessions);
   const live = sessions.filter(isActive).sort(compareSessions);
   return (
     <div className="flex flex-col gap-3" data-agent-details="machine">
       <div className="flex min-w-0 items-center gap-2">
-        <Icon name={hostKindIcon(first.hostKind)} size={16} className="shrink-0 text-muted-foreground" aria-hidden />
+        <Icon name={hostKindIcon(place.kind)} size={16} className="shrink-0 text-muted-foreground" aria-hidden />
         <span className="truncate text-sm font-semibold text-foreground">{chip.label}</span>
       </div>
       <dl className="flex flex-col gap-1.5">
-        <Fact term="Kind">{hostKindWord(first.hostKind)}</Fact>
-        <Fact term="Source">{hostSourceSentence(first.hostSource)}</Fact>
+        <Fact term="Kind">{hostKindWord(place.kind)}</Fact>
+        <Fact term="Source">{hostSourceSentence(place.source)}</Fact>
         <Fact term="Agents">{`${sessions.length} · ${live.length} live`}</Fact>
         <Fact term={MACHINE_HEALTH_TERM}>{NOT_REPORTED}</Fact>
       </dl>
