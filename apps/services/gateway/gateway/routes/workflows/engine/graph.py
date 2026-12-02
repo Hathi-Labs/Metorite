@@ -808,6 +808,26 @@ def _scopes_ok(raw: dict[str, Any]) -> bool:
     )
 
 
+def _item_problem(i: int, raw: Any) -> str | None:
+    """The one sentence of what is wrong with item *i* of ``connections``, or
+    None (WS-STU I1b). Each cause has its own sentence: the name, a key, the
+    ``as`` and the ``scopes``. No sentence echoes a value."""
+    name = raw.get("name") if isinstance(raw, dict) else raw
+    if not isinstance(name, str) or not CONNECTION_NAME_RE.fullmatch(name):
+        return (f"connection {i} of the trigger is not mcp:<server> or a provider id, "
+                "such as zoho")
+    if not isinstance(raw, dict):
+        return None
+    if set(raw) - CONNECTION_ITEM_KEYS:
+        return f"connection {i} of the trigger has a key that is not name, as or scopes"
+    if connection_item(raw) is None:
+        return f"the as of connection {i} of the trigger must be org or member"
+    if not _scopes_ok(raw):
+        return (f"the scopes of connection {i} of the trigger must be a list of at most "
+                f"{MAX_CONNECTION_SCOPES} words with no space, each once")
+    return None
+
+
 def trigger_connection_issues(nid: str | None, config: Any) -> list[GraphIssue]:
     """The grammar issues of the ``connections`` of one trigger config (WS-STU I1b).
 
@@ -831,17 +851,12 @@ def trigger_connection_issues(nid: str | None, config: Any) -> list[GraphIssue]:
     issues: list[GraphIssue] = []
     names: list[str] = []
     for i, raw in enumerate(items, start=1):
+        problem = _item_problem(i, raw)
+        if problem is not None:
+            issues.append(GraphIssue(CONNECTIONS_INVALID, problem, nid))
+            continue
         item = connection_item(raw)
-        ok = item is not None and bool(CONNECTION_NAME_RE.fullmatch(item[0]))
-        if ok and isinstance(raw, dict):
-            ok = not set(raw) - CONNECTION_ITEM_KEYS and _scopes_ok(raw)
-        if not ok or item is None:
-            issues.append(GraphIssue(
-                CONNECTIONS_INVALID,
-                f"connection {i} of the trigger is not mcp:<server> or a provider id, "
-                "such as zoho",
-                nid,
-            ))
+        if item is None:  # unreachable: _item_problem refuses an item with no name
             continue
         names.append(item[0])
     if len(set(names)) != len(names):

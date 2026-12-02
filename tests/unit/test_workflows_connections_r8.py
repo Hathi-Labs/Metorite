@@ -16,16 +16,21 @@ unless a case says not.
 
 **Acceptance.**
 
-a. A publish of a workflow whose trigger names an unmet connection gets 422
-   ``needs_connection`` with the member sentence, and writes no version.
-b. A connected org row of org B never meets a need of org A (tenant).
-c. The member row of another member never meets a ``member`` need of the
-   publisher. A ``needs_reconnect`` row never meets a need.
-d. With a connected org row of org A, the same workflow publishes. The
-   version snapshot carries the names in the trigger config.
-e. When the row goes, a rollback and an enable of that workflow get the same
-   422. When the row comes back, the enable succeeds.
-f. With org A off the gate, the publish goes on as before I1b.
+a. A publish of a workflow whose trigger names an unmet ``member``
+   connection gets 422 ``needs_connection`` with the member sentence, and
+   writes no version. With a connected row of the publisher, it publishes.
+b. A row of org B never meets a need of org A (tenant).
+c. The member row of another member, an org row and a ``needs_reconnect``
+   row never meet a ``member`` need of the publisher.
+d. An ``org`` need fails closed, even with a connected org row: the owner
+   and a manager (``workflows:publish`` without ``studio:publish``) both get
+   the I9b-1 sentence (owner decision of 2026-11-14, ``I9.md``).
+e. When the row goes, a rollback and an enable get the same 422. When the
+   row comes back, the enable succeeds.
+f. Enable checks the LATEST version for its ``published_by``, never the
+   draft, never an older version and never the caller. Rollback checks the
+   snapshot, never the draft.
+g. With org A off the gate, the publish goes on as before I1b.
 
 Run (a PRIVATE database, one R8 suite at a time, because the ``promoted``
 fixture drops ``<db>_h3rls``)::
@@ -38,13 +43,18 @@ is not a pass.
 
 **The mutations (R7).** Each ran on 2026-12-02, and each named test went red.
 
-* R1: ``met_connections`` reads with ``viewer=owner_email`` of the row in
-  place of the caller. Red: ``test_the_row_of_another_member_never_counts``.
-* R2: drop the call in ``publish_workflow``. Red:
-  ``test_an_unmet_connection_refuses_then_a_met_one_publishes`` and the
-  tenant and member cases.
+* R1: ``met_connections`` reads with a fixed member in place of the
+  publisher. Red: ``test_the_row_of_another_member_never_counts``.
+* R2: drop the call in ``publish_workflow``. Red: the refuse cases of
+  publish.
 * R3: drop the call in ``enable_workflow``. Red:
-  ``test_rollback_and_enable_refuse_when_the_row_goes``.
+  ``test_rollback_and_enable_refuse_when_the_row_goes`` and the version case.
+* R4: ``WORKFLOW_ORG_APPROVED = True``. Red:
+  ``test_an_org_need_fails_closed_for_the_owner_and_a_manager``.
+* V7, V8, V10: enable reads ``latest_version - 1``, the draft, or the
+  caller. Red: ``test_enable_checks_the_latest_version_for_its_publisher``.
+* V9: rollback checks the draft. Red:
+  ``test_rollback_checks_the_snapshot_not_the_draft``.
 """
 
 from __future__ import annotations
@@ -65,7 +75,7 @@ from acb_auth import UserContext, UserRole, get_current_user
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant
 from fastapi import FastAPI, Request
-from gateway.routes.studio.invoke import NEEDS_CONNECTION
+from gateway.routes.studio.invoke import NEEDS_CONNECTION, ORG_APPROVAL_TEXT
 from gateway.routes.workflows import router as workflows_router
 from gateway.routes.workflows.publish import CONNECTION_REFUSAL
 from sqlalchemy import text
@@ -84,7 +94,9 @@ TAG = uuid.uuid4().hex[:8]
 ORG_NEED = f"mcp:i1b-{TAG}"
 #: A member need of the same grammar.
 MEMBER_NEED = f"mcp:i1bm-{TAG}"
-PEOPLE = ("pub", "mate")
+#: The people of org A and their system role. ``boss`` holds
+#: ``workflows:publish`` and not ``studio:publish``.
+PEOPLE = {"pub": "owner", "mate": "owner", "boss": "manager"}
 
 
 def _email(key: str) -> str:
@@ -105,17 +117,18 @@ def world(promoted):  # noqa: F811 — a fixture
     with promoted.admin_engine.begin() as c:
         c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": a})
         c.execute(text("SELECT provision_org_roles(:o)"), {"o": a})
-        owner_role = c.execute(text(
-            "SELECT id FROM org_role WHERE organization_id = CAST(:o AS uuid) "
-            "AND slug = 'owner'"), {"o": a}).scalar_one()
-        for key in PEOPLE:
+        roles = {str(slug): str(rid) for slug, rid in c.execute(text(
+            "SELECT slug, id FROM org_role WHERE organization_id = CAST(:o AS uuid)"),
+            {"o": a}).all()}
+        for key, role in PEOPLE.items():
             uid = c.execute(text(
                 "INSERT INTO app_user (email, display_name, role, status, organization_id) "
                 "VALUES (:e, :e, 'employee', 'active', CAST(:o AS uuid)) RETURNING id"),
                 {"e": _email(key), "o": a}).scalar()
             c.execute(text(
                 "INSERT INTO user_role (user_id, role_id, organization_id) "
-                "VALUES (:u, :r, CAST(:o AS uuid))"), {"u": uid, "r": owner_role, "o": a})
+                "VALUES (:u, CAST(:r AS uuid), CAST(:o AS uuid))"),
+                {"u": uid, "r": roles[role], "o": a})
     made: list[str] = []
     yield SimpleNamespace(p=promoted, a=a, b=b, made=made)
     with promoted.admin_engine.begin() as c:
@@ -232,28 +245,82 @@ def _refused(resp: httpx.Response, name: str) -> bool:
     }
 
 
+TALLY = {"name": MEMBER_NEED, "as": "member"}
+
+
+def _org_refused(resp: httpx.Response) -> bool:
+    return resp.status_code == 422 and resp.json()["detail"] == {
+        "error": "graph_invalid",
+        "issues": [{"code": NEEDS_CONNECTION, "message": ORG_APPROVAL_TEXT,
+                    "node_id": "start"}],
+    }
+
+
+def _version(world: Any, wid: str, version: int, connections: list[Any], by: str) -> None:
+    with world.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO workflow_versions (workflow_id, version, serialized, graph, "
+            "published_by, organization_id) VALUES (CAST(:w AS uuid), :v, '{}'::jsonb, "
+            "CAST(:g AS jsonb), :by, CAST(:o AS uuid))"),
+            {"w": wid, "v": version, "g": json.dumps(_graph(connections) if connections
+                                                     else {"nodes": [], "edges": []}),
+             "by": by, "o": world.a})
+
+
+def _set(world: Any, wid: str, **cols: Any) -> None:
+    with world.p.admin_engine.begin() as c:
+        for col, value in cols.items():
+            c.execute(text(f"UPDATE workflows SET {col} = :x WHERE id = CAST(:w AS uuid)"),
+                      {"x": value, "w": wid})
+
+
+def _call(world: Any, key: str, path: str) -> httpx.Response:
+    async def fn(call: Any) -> httpx.Response:
+        return await call(key, path)
+
+    return _run(world, fn)
+
+
+def test_the_manager_holds_publish_and_not_studio_publish(world) -> None:
+    import acb_auth.access as access_mod
+
+    async def go() -> tuple[bool, bool]:
+        dsn = world.p.app_url.render_as_string(hide_password=False)
+        async with tenant_engine_scope(dsn):
+            token = bind_tenant(world.a)
+            try:
+                access = await access_mod.resolve_access(_email("boss"), use_cache=False)
+            finally:
+                release_tenant(token)
+        user = UserContext(email=_email("boss"), role=UserRole.EMPLOYEE, access=access,
+                           organization_id=world.a)
+        return user.has_permission("workflows:publish"), user.has_permission("studio:publish")
+
+    assert asyncio.run(go()) == (True, False)
+
+
 def test_an_unmet_connection_refuses_then_a_met_one_publishes(world) -> None:
-    wid = _workflow(world, [ORG_NEED])
+    wid = _workflow(world, [TALLY])
     resp = _publish(world, wid)
-    assert _refused(resp, ORG_NEED), resp.text
+    assert _refused(resp, MEMBER_NEED), resp.text
     assert _versions(world, wid) == []
-    _connect(world, world.a, ORG_NEED)
+    _connect(world, world.a, MEMBER_NEED, member=_email("pub"))
     resp = _publish(world, wid)
     assert resp.status_code == 200, resp.text
     [snap] = _versions(world, wid)
-    assert snap["nodes"][0]["data"]["config"]["connections"] == [ORG_NEED]
+    assert snap["nodes"][0]["data"]["config"]["connections"] == [TALLY]
 
 
 def test_a_row_of_another_org_never_counts(world) -> None:
-    wid = _workflow(world, [ORG_NEED])
-    _connect(world, world.b, ORG_NEED)
+    wid = _workflow(world, [TALLY])
     _connect(world, world.b, MEMBER_NEED, member=_email("pub"))
-    assert _refused(_publish(world, wid), ORG_NEED)
+    _connect(world, world.b, MEMBER_NEED)
+    assert _refused(_publish(world, wid), MEMBER_NEED)
     assert _versions(world, wid) == []
 
 
 def test_the_row_of_another_member_never_counts(world) -> None:
-    wid = _workflow(world, [{"name": MEMBER_NEED, "as": "member"}])
+    wid = _workflow(world, [TALLY])
     _connect(world, world.a, MEMBER_NEED, member=_email("mate"))
     _connect(world, world.a, MEMBER_NEED)  # an org row never meets a member need
     assert _refused(_publish(world, wid), MEMBER_NEED)
@@ -261,21 +328,34 @@ def test_the_row_of_another_member_never_counts(world) -> None:
 
 
 def test_a_row_that_needs_a_reconnect_never_counts(world) -> None:
+    wid = _workflow(world, [TALLY])
+    _connect(world, world.a, MEMBER_NEED, member=_email("pub"), status="needs_reconnect")
+    assert _refused(_publish(world, wid), MEMBER_NEED)
+
+
+def test_an_org_need_fails_closed_for_the_owner_and_a_manager(world) -> None:
     wid = _workflow(world, [ORG_NEED])
-    _connect(world, world.a, ORG_NEED, status="needs_reconnect")
-    assert _refused(_publish(world, wid), ORG_NEED)
+    _connect(world, world.a, ORG_NEED)
+    for key in ("pub", "boss"):
+        resp = _publish(world, wid, key=key)
+        assert _org_refused(resp), (key, resp.text)
+    assert _versions(world, wid) == []
+    _version(world, wid, 1, [ORG_NEED], _email("pub"))
+    _set(world, wid, status="disabled", latest_version=2)
+    _version(world, wid, 2, [], _email("pub"))
+    for key in ("pub", "boss"):
+        assert _org_refused(_call(world, key, f"/workflows/{wid}/versions/1/rollback")), key
+    _set(world, wid, latest_version=1)
+    for key in ("pub", "boss"):
+        assert _org_refused(_call(world, key, f"/workflows/{wid}/enable")), key
 
 
 def test_rollback_and_enable_refuse_when_the_row_goes(world) -> None:
-    wid = _workflow(world, [ORG_NEED])
-    _connect(world, world.a, ORG_NEED)
+    wid = _workflow(world, [TALLY])
+    _connect(world, world.a, MEMBER_NEED, member=_email("pub"))
     assert _publish(world, wid).status_code == 200
     assert _publish(world, wid).status_code == 200  # v2
-
-    async def disable(call: Any) -> httpx.Response:
-        return await call("pub", f"/workflows/{wid}/disable")
-
-    assert _run(world, disable).status_code == 200
+    assert _call(world, "pub", f"/workflows/{wid}/disable").status_code == 200
     _disconnect(world)
 
     async def rollback_and_enable(call: Any) -> tuple[httpx.Response, httpx.Response]:
@@ -283,23 +363,47 @@ def test_rollback_and_enable_refuse_when_the_row_goes(world) -> None:
                 await call("pub", f"/workflows/{wid}/enable"))
 
     rollback, enable = _run(world, rollback_and_enable)
-    assert _refused(rollback, ORG_NEED), rollback.text
-    assert _refused(enable, ORG_NEED), enable.text
+    assert _refused(rollback, MEMBER_NEED), rollback.text
+    assert _refused(enable, MEMBER_NEED), enable.text
     assert len(_versions(world, wid)) == 2
     with world.p.admin_engine.connect() as c:
         status = c.execute(text("SELECT status FROM workflows WHERE id = CAST(:w AS uuid)"),
                            {"w": wid}).scalar_one()
     assert status == "disabled"
+    _connect(world, world.a, MEMBER_NEED, member=_email("pub"))
+    assert _call(world, "pub", f"/workflows/{wid}/enable").status_code == 200
 
-    _connect(world, world.a, ORG_NEED)
 
-    async def enable_again(call: Any) -> httpx.Response:
-        return await call("pub", f"/workflows/{wid}/enable")
+def test_enable_checks_the_latest_version_for_its_publisher(world) -> None:
+    """The draft and v1 name nothing. v2, the latest, names a member need and
+    was published by ``mate``. The caller ``pub`` has the row, ``mate`` has
+    none, so the enable refuses. Then ``mate`` connects, and it succeeds."""
+    wid = _workflow(world, [])
+    _version(world, wid, 1, [], _email("mate"))
+    _version(world, wid, 2, [TALLY], _email("mate"))
+    _set(world, wid, status="disabled", latest_version=2)
+    _connect(world, world.a, MEMBER_NEED, member=_email("pub"))
+    resp = _call(world, "pub", f"/workflows/{wid}/enable")
+    assert _refused(resp, MEMBER_NEED), resp.text
+    _connect(world, world.a, MEMBER_NEED, member=_email("mate"))
+    assert _call(world, "pub", f"/workflows/{wid}/enable").status_code == 200
 
-    assert _run(world, enable_again).status_code == 200
+
+def test_rollback_checks_the_snapshot_not_the_draft(world) -> None:
+    wid = _workflow(world, [])
+    _version(world, wid, 1, [TALLY], _email("pub"))
+    _version(world, wid, 2, [], _email("pub"))
+    _set(world, wid, status="published", latest_version=2)
+    resp = _call(world, "pub", f"/workflows/{wid}/versions/1/rollback")
+    assert _refused(resp, MEMBER_NEED), resp.text
+    wid2 = _workflow(world, [TALLY])
+    _version(world, wid2, 1, [], _email("pub"))
+    _version(world, wid2, 2, [TALLY], _email("pub"))
+    _set(world, wid2, status="published", latest_version=2)
+    assert _call(world, "pub", f"/workflows/{wid2}/versions/1/rollback").status_code == 200
 
 
 def test_with_the_org_off_the_gate_the_publish_goes_on(world, monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", world.b)
-    wid = _workflow(world, [ORG_NEED])
+    wid = _workflow(world, [ORG_NEED, TALLY])
     assert _publish(world, wid).status_code == 200

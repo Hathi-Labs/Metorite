@@ -16,35 +16,52 @@ is the list of EDGES of the run model, so no reader may take the names there.
 a. With the bound org off ``STUDIO_CONNECTION_GATE_ORGS``, publish, rollback
    and enable read no registry, and an enable reads no version.
 b. A trigger with no connection, or an empty list, causes no read.
-c. A trigger that names an unmet connection gets 422 ``graph_invalid`` with
-   the code ``needs_connection`` (``invoke.NEEDS_CONNECTION``), the trigger
-   node id and one member sentence. Nothing is written.
-d. The same workflow publishes when the connection is met. An ``org`` need
-   is met by an org row. A ``member`` need is met only by a row of the caller.
-e. Rollback and enable refuse in the same way.
-f. A hostile name cannot forge text or carry a hidden character: the grammar
+c. A trigger that names an unmet ``member`` connection gets 422
+   ``graph_invalid`` with the code ``needs_connection``
+   (``invoke.NEEDS_CONNECTION``), the trigger node id and one member
+   sentence. Nothing is written.
+d. The same workflow publishes when the connection of the member is met. A
+   ``member`` need is never met by an org row.
+e. An ``org`` need fails closed (``WORKFLOW_ORG_APPROVED`` is False, owner
+   decision of 2026-11-14 in ``I9.md``). It refuses with the I9b-1 sentence
+   even with a connected org row, and the answer is the same whatever the
+   scopes of the org row (no probe).
+f. Rollback checks the snapshot it makes live, never the draft. Enable
+   checks the LATEST version, never the draft and never an older version,
+   for the member who published it (``published_by``). A missing version
+   row refuses.
+g. A hostile name cannot forge text or carry a hidden character: the grammar
    refuses it, with no echo and no read.
-g. The gate takes the org of the bound tenant, never of the caller object.
-h. The grammar refuses a non-list, an oversize list, a duplicate, an unknown
-   key, a bad ``as`` and bad ``scopes``.
+h. The gate takes the org of the bound tenant, never of the caller object.
+i. The grammar refuses a non-list, an oversize list, a duplicate, an unknown
+   key, a bad ``as`` and bad ``scopes``, each with its own sentence.
 
 **The mutations (R7).** Each ran on 2026-12-02, and each named test went red.
 
 * M1: drop the ``connection_gate_on`` return of ``refuse_unmet_connection``.
   Red: ``test_gate_off_reads_nothing``, and the tenant test.
-* M2: drop the call in ``publish_workflow``. Red:
-  ``test_an_unmet_connection_refuses_the_publish`` and the hostile test.
-* M3: drop the call in ``rollback_workflow``. Red: ``test_rollback_refuses``
-  and the hostile test.
-* M4: drop the call in ``enable_workflow``. Red: ``test_enable_refuses`` and
-  the hostile test.
-* M5: drop the ``CONNECTION_NAME_RE`` test of ``trigger_connection_issues``.
-  Red: ``test_a_hostile_name_cannot_forge_text`` for each bad name.
-* M6: pass ``org_approved=False``. Red: ``test_a_met_connection_publishes``,
-  ``test_rollback_refuses`` and ``test_enable_refuses``.
+* M2: drop the call in ``publish_workflow``. Red: the refuse tests of
+  publish.
+* M3: drop the call in ``rollback_workflow``. Red: ``test_rollback_refuses``,
+  the snapshot test and the hostile test.
+* M4: drop the call in ``enable_workflow``. Red: ``test_enable_refuses``, the
+  snapshot tests and the hostile test.
+* M5: drop the ``CONNECTION_NAME_RE`` test of ``_item_problem``. Red:
+  ``test_a_hostile_name_cannot_forge_text`` for each bad name.
+* M6: set ``WORKFLOW_ORG_APPROVED = True``. Red:
+  ``test_the_org_account_is_not_approved`` and the probe test.
 * M7: drop ``"trigger"`` from ``graph._INTERNAL_VALIDATORS``. Red: each case
-  of ``test_the_grammar_refuses``. The route check still runs the grammar,
-  so the hostile test stays green.
+  of ``test_the_grammar_refuses``.
+* V7: enable reads ``latest_version - 1``. Red:
+  ``test_enable_reads_the_latest_version``.
+* V8: enable checks ``row.graph`` (the draft). Red: both enable snapshot
+  tests.
+* V9: rollback checks ``row.graph`` in place of ``vrow.graph``. Red: both
+  rollback snapshot tests.
+* V10: enable checks the caller in place of ``published_by``. Red:
+  ``test_enable_checks_the_publisher_of_the_version``.
+* V11: enable checks ``{}`` when the version row is missing. Red:
+  ``test_enable_refuses_a_missing_version``.
 """
 
 from __future__ import annotations
@@ -71,6 +88,12 @@ ORG = str(uuid.uuid4())
 OTHER_ORG = str(uuid.uuid4())
 USER = SimpleNamespace(email="pub@example.test", organization_id=ORG,
                        has_permission=lambda p: p == "workflows:publish")
+AUTHOR = "author@example.test"
+
+#: A member need and an org need (``zoho`` is an org connector).
+TALLY = {"name": "mcp:tally", "as": "member"}
+ZOHO = "zoho"
+NONE: dict[str, Any] = {"nodes": [], "edges": []}
 
 
 def _graph(connections: Any = None, *, key: bool = True) -> dict[str, Any]:
@@ -90,10 +113,12 @@ class _Db:
     def __init__(self, results: list[Any]) -> None:
         self._results = list(results)
         self.statements: list[str] = []
+        self.params: list[dict] = []
         self.committed = False
 
     async def execute(self, clause: Any, params: dict | None = None) -> Any:
         self.statements.append(str(clause))
+        self.params.append(params or {})
         value = self._results.pop(0) if self._results else None
 
         class _Result:
@@ -120,15 +145,20 @@ def _install(monkeypatch: pytest.MonkeyPatch, db: _Db) -> None:
 
 
 class _Met:
-    """A stand-in for ``resolve.met_connections`` that counts its calls."""
+    """A stand-in for ``resolve.met_connections``. ``org`` is the org rows,
+    and ``members`` maps a viewer to the rows of that viewer."""
 
-    def __init__(self, met: Met | None = None) -> None:
-        self.met = met or Met()
+    def __init__(self) -> None:
+        self.org: dict[str, Any] = {}
+        self.members: dict[str, dict[str, Any]] = {}
         self.calls: list[str] = []
 
     async def __call__(self, db: Any, *, viewer: str) -> Met:
         self.calls.append(viewer)
-        return self.met
+        return Met(org=self.org, member=self.members.get(viewer, {}))
+
+
+ROW = (frozenset(),)
 
 
 @pytest.fixture
@@ -166,7 +196,7 @@ def _wf(graph: dict[str, Any], **over: Any) -> SimpleNamespace:
 
 def _publish(gate: Any, monkeypatch: pytest.MonkeyPatch, graph: dict[str, Any],
              org: str | None = ORG) -> tuple[_Db, Any]:
-    db = _Db([_wf(graph), [], SimpleNamespace(published_at=None), None])
+    db = _Db([_wf(graph), [], SimpleNamespace(published_by=None, published_at=None), None])
     _install(monkeypatch, db)
     try:
         return db, gate(publish.publish_workflow("w1", user=USER), org)
@@ -187,12 +217,19 @@ def _refusal(name: str) -> dict[str, Any]:
     }]}
 
 
-# ── a, b, g. The gate and the reads ─────────────────────────────────────────
+def _org_refusal() -> dict[str, Any]:
+    return {"error": "graph_invalid", "issues": [{
+        "code": invoke.NEEDS_CONNECTION, "message": invoke.ORG_APPROVAL_TEXT,
+        "node_id": "start",
+    }]}
+
+
+# ── a, b, h. The gate and the reads ─────────────────────────────────────────
 
 
 def test_gate_off_reads_nothing(gate, met, monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", "")
-    db, out = _publish(gate, monkeypatch, _graph(["zoho"]))
+    db, out = _publish(gate, monkeypatch, _graph([ZOHO, TALLY]))
     assert out["status"] == "published" and met.calls == []
     assert len(db.statements) == 4  # the load, the modules, the INSERT, the UPDATE
 
@@ -206,7 +243,7 @@ def test_no_connection_reads_nothing(gate, met, monkeypatch, graph) -> None:
 def test_the_gate_reads_the_bound_tenant_not_the_caller(gate, met, monkeypatch) -> None:
     """The caller object says org A, which is listed. The bound tenant is org
     B, which is not. So nothing is read, and the publish goes on."""
-    _, out = _publish(gate, monkeypatch, _graph(["zoho"]), org=OTHER_ORG)
+    _, out = _publish(gate, monkeypatch, _graph([TALLY]), org=OTHER_ORG)
     assert out["status"] == "published" and met.calls == []
 
 
@@ -214,30 +251,29 @@ def test_the_gate_reads_the_bound_tenant_not_the_caller(gate, met, monkeypatch) 
 
 
 def test_an_unmet_connection_refuses_the_publish(gate, met, monkeypatch) -> None:
-    db, out = _publish(gate, monkeypatch, _graph(["zoho"]))
+    db, out = _publish(gate, monkeypatch, _graph([TALLY]))
     assert isinstance(out, HTTPException) and out.status_code == 422
-    assert out.detail == _refusal("zoho")
+    assert out.detail == _refusal("mcp:tally")
     assert met.calls == [USER.email]
     assert not _wrote(db)
 
 
 def test_a_met_connection_publishes(gate, met, monkeypatch) -> None:
-    """The done-when: the same workflow refuses, then publishes after its
-    connection is met."""
-    graph = _graph(["zoho", {"name": "mcp:tally", "as": "member"}])
-    _, out = _publish(gate, monkeypatch, graph)
-    assert isinstance(out, HTTPException) and out.detail == _refusal("zoho")
-    met.met = Met(org={"zoho": (frozenset(),)})
+    """The done-when: the same workflow refuses, then publishes after the
+    connection of the publisher is met."""
+    graph = _graph([TALLY])
     _, out = _publish(gate, monkeypatch, graph)
     assert isinstance(out, HTTPException) and out.detail == _refusal("mcp:tally")
-    met.met = Met(org={"zoho": (frozenset(),)}, member={"mcp:tally": (frozenset(),)})
+    met.members[USER.email] = {"mcp:tally": ROW}
     db, out = _publish(gate, monkeypatch, graph)
     assert out["status"] == "published" and _wrote(db)
 
 
-def test_a_member_need_is_not_met_by_an_org_row(gate, met, monkeypatch) -> None:
-    met.met = Met(org={"mcp:tally": (frozenset(),)})
-    _, out = _publish(gate, monkeypatch, _graph([{"name": "mcp:tally", "as": "member"}]))
+def test_a_member_need_is_not_met_by_an_org_row_or_another_member(gate, met,
+                                                                  monkeypatch) -> None:
+    met.org = {"mcp:tally": ROW}
+    met.members["mate@example.test"] = {"mcp:tally": ROW}
+    _, out = _publish(gate, monkeypatch, _graph([TALLY]))
     assert isinstance(out, HTTPException) and out.detail == _refusal("mcp:tally")
 
 
@@ -245,12 +281,41 @@ def test_the_code_is_the_one_code_of_i1a() -> None:
     assert publish._needs_connection_code() == invoke.NEEDS_CONNECTION == "needs_connection"
 
 
-# ── e. Rollback and enable ──────────────────────────────────────────────────
+# ── e. The org account fails closed ─────────────────────────────────────────
 
 
-def _rollback(gate: Any, monkeypatch: pytest.MonkeyPatch, graph: Any) -> tuple[_Db, Any]:
-    vrow = SimpleNamespace(serialized={"entry": "start", "blocks": []}, graph=graph)
-    db = _Db([_wf(graph, status="published", latest_version=3), vrow, None, None, []])
+def test_the_org_account_is_not_approved(gate, met, monkeypatch) -> None:
+    """The one switch is False (owner decision of 2026-11-14, ``I9.md``). An
+    ``org`` need refuses at publish, rollback and enable, even with a
+    connected org row."""
+    assert publish.WORKFLOW_ORG_APPROVED is False
+    met.org = {ZOHO: ROW}
+    for run in (_publish, _rollback, _enable):
+        db, out = run(gate, monkeypatch, _graph([ZOHO]))
+        assert isinstance(out, HTTPException) and out.detail == _org_refusal(), run
+        assert not _wrote(db)
+
+
+def test_an_org_need_gives_no_probe_of_the_scopes(gate, met, monkeypatch) -> None:
+    """I9b-1: the approval test comes first. A need for a scope that the org
+    row holds and a need for one that it does not hold get the SAME answer."""
+    met.org = {ZOHO: (frozenset({"ZohoCRM.modules.READ"}),)}
+    answers = []
+    for scope in ("ZohoCRM.settings.ALL", "ZohoCRM.modules.READ"):
+        _, out = _publish(gate, monkeypatch, _graph([{"name": ZOHO, "scopes": [scope]}]))
+        assert isinstance(out, HTTPException)
+        answers.append(out.detail)
+    assert answers[0] == answers[1] == _org_refusal()
+
+
+# ── f. Rollback and enable check the version they make live ────────────────
+
+
+def _rollback(gate: Any, monkeypatch: pytest.MonkeyPatch, snapshot: Any,
+              draft: Any = None) -> tuple[_Db, Any]:
+    vrow = SimpleNamespace(serialized={"entry": "start", "blocks": []}, graph=snapshot)
+    draft = snapshot if draft is None else draft
+    db = _Db([_wf(draft, status="published", latest_version=3), vrow, None, None, []])
     _install(monkeypatch, db)
     try:
         return db, gate(publish.rollback_workflow("w1", 2, user=USER))
@@ -259,18 +324,26 @@ def _rollback(gate: Any, monkeypatch: pytest.MonkeyPatch, graph: Any) -> tuple[_
 
 
 def test_rollback_refuses(gate, met, monkeypatch) -> None:
-    db, out = _rollback(gate, monkeypatch, _graph(["zoho"]))
-    assert isinstance(out, HTTPException) and out.detail == _refusal("zoho")
-    assert not _wrote(db)
-    met.met = Met(org={"zoho": (frozenset(),)})
-    db, out = _rollback(gate, monkeypatch, _graph(["zoho"]))
+    db, out = _rollback(gate, monkeypatch, _graph([TALLY]))
+    assert isinstance(out, HTTPException) and out.detail == _refusal("mcp:tally")
+    assert not _wrote(db) and met.calls == [USER.email]
+    met.members[USER.email] = {"mcp:tally": ROW}
+    db, out = _rollback(gate, monkeypatch, _graph([TALLY]))
     assert out["version"] == 4 and _wrote(db)
 
 
-def _enable(gate: Any, monkeypatch: pytest.MonkeyPatch, graph: Any,
-            org: str | None = ORG) -> tuple[_Db, Any]:
-    db = _Db([_wf(graph, status="disabled", latest_version=4),
-              SimpleNamespace(graph=graph), None])
+def test_rollback_checks_the_snapshot_not_the_draft(gate, met, monkeypatch) -> None:
+    _, out = _rollback(gate, monkeypatch, _graph([TALLY]), draft=NONE)
+    assert isinstance(out, HTTPException) and out.detail == _refusal("mcp:tally")
+    db, out = _rollback(gate, monkeypatch, NONE, draft=_graph([TALLY]))
+    assert out["version"] == 4 and _wrote(db)
+
+
+def _enable(gate: Any, monkeypatch: pytest.MonkeyPatch, snapshot: Any, draft: Any = None,
+            org: str | None = ORG, missing: bool = False) -> tuple[_Db, Any]:
+    draft = snapshot if draft is None else draft
+    snap = None if missing else SimpleNamespace(graph=snapshot, published_by=AUTHOR)
+    db = _Db([_wf(draft, status="disabled", latest_version=4), snap, None])
     _install(monkeypatch, db)
     monkeypatch.setattr(publish.stop_flag, "stop_on", lambda _org: False)
     try:
@@ -280,22 +353,51 @@ def _enable(gate: Any, monkeypatch: pytest.MonkeyPatch, graph: Any,
 
 
 def test_enable_refuses(gate, met, monkeypatch) -> None:
-    db, out = _enable(gate, monkeypatch, _graph(["zoho"]))
-    assert isinstance(out, HTTPException) and out.detail == _refusal("zoho")
+    db, out = _enable(gate, monkeypatch, _graph([TALLY]))
+    assert isinstance(out, HTTPException) and out.detail == _refusal("mcp:tally")
     assert not _wrote(db)
-    met.met = Met(org={"zoho": (frozenset(),)})
-    db, out = _enable(gate, monkeypatch, _graph(["zoho"]))
+    met.members[AUTHOR] = {"mcp:tally": ROW}
+    db, out = _enable(gate, monkeypatch, _graph([TALLY]))
     assert out["status"] == "published" and _wrote(db)
+
+
+def test_enable_checks_the_publisher_of_the_version(gate, met, monkeypatch) -> None:
+    """The caller has the row, and the publisher of the version does not.
+    The enable refuses, because the version runs for its publisher."""
+    met.members[USER.email] = {"mcp:tally": ROW}
+    _, out = _enable(gate, monkeypatch, _graph([TALLY]))
+    assert isinstance(out, HTTPException) and out.detail == _refusal("mcp:tally")
+    assert met.calls == [AUTHOR]
+
+
+def test_enable_checks_the_snapshot_not_the_draft(gate, met, monkeypatch) -> None:
+    _, out = _enable(gate, monkeypatch, _graph([TALLY]), draft=NONE)
+    assert isinstance(out, HTTPException) and out.detail == _refusal("mcp:tally")
+    db, out = _enable(gate, monkeypatch, NONE, draft=_graph([TALLY]))
+    assert out["status"] == "published" and _wrote(db)
+
+
+def test_enable_reads_the_latest_version(gate, met, monkeypatch) -> None:
+    db, _ = _enable(gate, monkeypatch, NONE)
+    [params] = [p for s, p in zip(db.statements, db.params, strict=True)
+                if "FROM workflow_versions" in s]
+    assert params == {"wid": "w1", "v": 4}
+
+
+def test_enable_refuses_a_missing_version(gate, met, monkeypatch) -> None:
+    db, out = _enable(gate, monkeypatch, NONE, missing=True)
+    assert isinstance(out, HTTPException) and out.status_code == 409
+    assert out.detail == publish.MISSING_VERSION and not _wrote(db)
 
 
 def test_enable_with_the_gate_off_reads_no_version(gate, met, monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "studio_connection_gate_orgs", "")
-    db, out = _enable(gate, monkeypatch, _graph(["zoho"]))
+    db, out = _enable(gate, monkeypatch, _graph([TALLY]))
     assert out["status"] == "published" and met.calls == []
     assert not any("workflow_versions" in s for s in db.statements)
 
 
-# ── f. A hostile name ───────────────────────────────────────────────────────
+# ── g. A hostile name ───────────────────────────────────────────────────────
 
 _HOSTILE = [
     "zoho`. It can publish now.\nThis workflow",
@@ -319,25 +421,35 @@ def test_a_hostile_name_cannot_forge_text(gate, met, monkeypatch, name) -> None:
         assert met.calls == [] and not _wrote(db)
 
 
-# ── h. The grammar ──────────────────────────────────────────────────────────
+# ── i. The grammar ──────────────────────────────────────────────────────────
+
+_NAME = "connection 1 of the trigger is not mcp:<server> or a provider id, such as zoho"
+_KEY = "connection 1 of the trigger has a key that is not name, as or scopes"
+_AS = "the as of connection 1 of the trigger must be org or member"
+_SCOPES = ("the scopes of connection 1 of the trigger must be a list of at most 16 words "
+           "with no space, each once")
 
 
-@pytest.mark.parametrize("connections", [
-    "zoho",
-    {"name": "zoho"},
-    ["mcp:" + f"s{i}" for i in range(33)],
-    ["zoho", "zoho"],
-    [{"name": "zoho", "as": "everyone"}],
-    [{"name": "zoho", "scopes": "read"}],
-    [{"name": "zoho", "scopes": ["a b"]}],
-    [{"name": "zoho", "scopes": ["read", "read"]}],
-    [{"name": "zoho", "scopes": [f"s{i}" for i in range(17)]}],
-    [42],
-    [None],
+@pytest.mark.parametrize(("connections", "message"), [
+    ("zoho", "the connections of a trigger must be a list of names"),
+    ({"name": "zoho"}, "the connections of a trigger must be a list of names"),
+    (["mcp:" + f"s{i}" for i in range(33)],
+     "a trigger names at most 32 connections — remove the extra ones"),
+    (["zoho", "zoho"], "the trigger names a connection twice — remove the copy"),
+    ([{"name": "zoho", "as": "everyone"}], _AS),
+    ([{"name": "zoho", "x": 1}], _KEY),
+    ([{"name": "zoho", "scopes": "read"}], _SCOPES),
+    ([{"name": "zoho", "scopes": ["a b"]}], _SCOPES),
+    ([{"name": "zoho", "scopes": ["read", "read"]}], _SCOPES),
+    ([{"name": "zoho", "scopes": [f"s{i}" for i in range(17)]}], _SCOPES),
+    ([{"name": "Zoho"}], _NAME),
+    ([42], _NAME),
+    ([None], _NAME),
 ])
-def test_the_grammar_refuses(connections) -> None:
+def test_the_grammar_refuses(connections, message) -> None:
     issues = engine_graph.validate_graph(_graph(connections))
-    assert [i.code for i in issues] == [engine_graph.CONNECTIONS_INVALID], issues
+    assert [(i.code, i.message) for i in issues] == [
+        (engine_graph.CONNECTIONS_INVALID, message)], issues
     assert issues[0].node_id == "start"
 
 
