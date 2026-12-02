@@ -321,12 +321,19 @@ def test_the_direct_path_is_the_only_door_write() -> None:
     whole = Path(invoke.__file__).read_text(encoding="utf-8")
     assert whole.count("apply_writes(") == 1
     assert "apply_writes(" in inspect.getsource(invoke._do_object_write)
-    # Four callers of the write: the direct write, the spent request of a
-    # delegated write (B2c-2a), the preview (G4) and the workflow write
-    # (B2c-2d). The second runs only after the spend. The third runs in a
-    # SAVEPOINT that always rolls back. The fourth checks the digest first.
-    assert whole.count("await _do_object_write(") == 4
+    # Five callers of the write: the direct write, the spent request of a
+    # delegated write (B2c-2a), the preview (G4), the workflow write
+    # (B2c-2d) and the render (D13c). The second runs only after the spend.
+    # The third runs in a SAVEPOINT that always rolls back. The fourth checks
+    # the digest first. The fifth runs after `put_file`, in ONE SAVEPOINT with
+    # it, and only for a direct call (`_render_store`).
+    assert whole.count("await _do_object_write(") == 5
     assert "await _do_object_write(" in inspect.getsource(invoke._run_object_write)
+    render = inspect.getsource(invoke._render_store)
+    nested = render.index("async with db.begin_nested():")
+    assert nested < render.index("await files_store.put_file(") < render.index(
+        "await _do_object_write(") < render.index("raise _Undo")
+    assert render.index("await objects_store.lock_record(") < nested
     spend = inspect.getsource(invoke._run_spend)
     assert spend.index("await store.spend(") < spend.index("await _do_object_write(")
     preview = inspect.getsource(invoke._run_preview_write)

@@ -458,6 +458,8 @@ export interface ObjectRow {
     lines?: string | null;
   }>;
   rules: Array<Record<string, unknown>>;
+  /** STU-AF5c. The record page of the manifest object (`RecordDef`). The store row has none, so `getPackage` copies it. */
+  record?: { tabs?: unknown[] } | null;
 }
 
 /**
@@ -581,8 +583,16 @@ export async function getPackage(id: string, fetchImpl: typeof fetch = fetch): P
   const pages = Array.isArray(manifest.pages) ? (manifest.pages.filter(isObject) as unknown as PageDef[]) : [];
   const nav = Array.isArray(manifest.nav) ? (manifest.nav.filter(isObject) as unknown as NavSection[]) : [];
   const objectAccess: Record<string, Record<string, unknown>[] | null> = {};
+  const records = new Map<string, NonNullable<ObjectRow["record"]>>();
   for (const o of Array.isArray(manifest.objects) ? manifest.objects.filter(isObject) : []) {
-    if (typeof o.name === "string") objectAccess[o.name] = Array.isArray(o.access) ? o.access.filter(isObject) : null;
+    if (typeof o.name !== "string") continue;
+    objectAccess[o.name] = Array.isArray(o.access) ? o.access.filter(isObject) : null;
+    if (isObject(o.record)) records.set(o.name, o.record as NonNullable<ObjectRow["record"]>);
   }
-  return { id, name: String(pkg.name ?? ""), access: packageAccess(pkg), actions, objects, views, pages, nav, objectAccess };
+  // STU-AF5c: the record page reads `record` from the row, so the manifest's value goes on it by name.
+  const rows = objects.map((row) => {
+    const record = records.get(row.name);
+    return record ? { ...row, record } : row;
+  });
+  return { id, name: String(pkg.name ?? ""), access: packageAccess(pkg), actions, objects: rows, views, pages, nav, objectAccess };
 }

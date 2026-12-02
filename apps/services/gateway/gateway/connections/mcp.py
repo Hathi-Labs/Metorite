@@ -1200,16 +1200,29 @@ async def remove(org: str, name: str) -> bool:
     move holds that row's lock (``FOR UPDATE``) until it commits, so this
     delete waits for it. The registry delete is the next statement, and it
     sees the row that the move wrote, so the deleted server stays deleted.
+
+    ⚠️ LNK-2: the registry row lock comes AFTER the old row too. Every writer
+    takes the old rows first and the registry row second (:func:`save_link`
+    and :func:`set_switches` through :func:`migrate_legacy`). A ``remove``
+    that locked the registry row first could deadlock with a pairing
+    approval of the same name. Fence: ``test_connector_pairing_r8.py``.
+
+    The cascade of migration 582 deletes each link credential and each
+    pairing record of a deleted ``link`` row, so the credential ends with it.
+    ⚠️ So the delete takes the pairing form lock of the org FIRST
+    (``connector_pairing.lock_org``), as the approval and a claiming poll
+    do. Without it, a poll that holds a pairing record and waits for the key
+    share of this row deadlocks with the cascade that waits for that record.
     """
+    from acb_auth import connector_pairing
+
     if not NAME_RE.match(name or ""):
         return False
     org = _org(org)
     removed = False
     credential = None
     async with tenant_session(org) as db:
-        locked = await store.lock_row(db, org, provider_for(name), OWNING_APP)
-        if locked is not None:
-            credential = locked[1]
+        await connector_pairing.lock_org(db, org)
         try:
             async with db.begin_nested():
                 result = await db.execute(
@@ -1218,6 +1231,9 @@ async def remove(org: str, name: str) -> bool:
                 removed = bool(result.rowcount)
         except Exception as exc:  # a missing old table removes nothing more
             _log.warning("mcp.legacy_delete_failed", error=type(exc).__name__)
+        locked = await store.lock_row(db, org, provider_for(name), OWNING_APP)
+        if locked is not None:
+            credential = locked[1]
         if await store.delete(db, org, provider_for(name), OWNING_APP):
             removed = True
     if removed and credential is not None:

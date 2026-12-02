@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { buildLensModel } from "../lib/agentLenses";
 import { BEN, BATON_NOW, endedFleet, fleet, mapOf, run, session, splitFleet, workingFleet } from "../lib/agentLensesFixtures";
-import { AgentDetails, firstRun } from "./AgentDetails";
+import { AgentDetails, type LensSelection, firstRun } from "./AgentDetails";
 import {
   AgentLenses,
   type AgentLensesProps,
@@ -25,6 +25,7 @@ import { AgentsPhone, type AgentsPhoneProps } from "./AgentsPhone";
 import { AgentProgramStrip } from "./AgentProgramStrip";
 import { batonBoard } from "../lib/agentBaton";
 import { programStrip } from "../lib/agentProgram";
+import { NO_MACHINE_HINT, wholeTree } from "../lib/agentTree";
 
 const NOW = Date.parse("2026-11-26T12:00:00Z");
 const lenses = (over: Partial<AgentLensesProps> = {}) =>
@@ -69,7 +70,7 @@ describe("the toolbar (AMR-5)", () => {
     const out = toolbar(lenses());
     expect(words(out)).toEqual(["Everyone", "Active", "All"]);
     // In a narrow column the words of the switch hide, and stay its names.
-    expect(out).toContain('<span class="@max-[32rem]:sr-only">Active</span>');
+    expect(out).toContain('<span class="@max-[40rem]:sr-only">Active</span>');
     expect(out).toContain('aria-label="Agents shown"');
     expect(out).toContain('aria-label="Find a session, task or subagent"');
     expect(out).toContain("People");
@@ -91,7 +92,7 @@ describe("the toolbar (AMR-5)", () => {
     expect(lenses()).not.toContain("data-agent-question-pager");
     const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
     expect(source).toContain("{stops.length > 0 ? (");
-    expect(source).toContain('<span className="@max-[32rem]:sr-only">{NEEDS_YOU}</span> {stops.length}');
+    expect(source).toContain("<span className={MODE_WORD}>{NEEDS_YOU}</span> {stops.length}");
     for (const way of ["goQuestion(-1)", "goQuestion(1)"]) expect(source).toContain(way);
   });
   it("opens the legend from one button, and keeps it shut at the start", () => {
@@ -186,7 +187,8 @@ describe("the phone view", () => {
   it("names the sessions that no orchestrator started (G7)", () => {
     const out = phone({ initialPath: [{ kind: "person", person: "ana@x.test" }] });
     expect(out).toContain("Started directly");
-    expect(out).toContain('title="Sessions that a person started, not an orchestrator."');
+    // AMR-5c: a touch screen shows no `title`, so the tip is a line of the row.
+    expect(out).toContain(">Sessions that a person started, not an orchestrator.</span>");
     expect(out).not.toContain("No orchestrator");
   });
   it("draws one level: the orchestrators of a person, then their sessions", () => {
@@ -404,17 +406,32 @@ describe("the whole map (AMR-7)", () => {
     expect(out.split('data-agent-program="map"').length - 1).toBe(1);
     expect(lenses()).not.toContain("data-agent-program-scale");
   });
-  it("offers Group by machine under All only, off by default, and draws no machine node (AMR-20)", () => {
+  it("offers Group by machine under All only, ON by default, and draws the machine level (AMR-20d)", () => {
     const all = toolbar(lenses({ initialMode: "all" }));
-    expect(all).toMatch(/data-agent-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*aria-label="Group by machine"/);
+    expect(all).toMatch(/data-agent-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="true"[^>]*aria-label="Group by machine"/);
     expect(toolbar(lenses())).not.toContain("Group by machine");
-    expect(lenses({ initialMode: "all" })).not.toContain("data-agent-graph-machine");
+    // A static render draws no node of the canvas, so List shows the tree of the canvas (`shape`).
+    expect(lenses({ initialMode: "all", initialLayout: "list" })).toContain('data-agent-outline-row="machine"');
+    // A choice of OFF draws no machine level.
+    const off = lenses({ initialMode: "all", initialByMachine: false });
+    expect(toolbar(off)).toMatch(/data-agent-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="false"/);
+    expect(lenses({ initialMode: "all", initialLayout: "list", initialByMachine: false })).not.toContain('data-agent-outline-row="machine"');
+    // The canvas reads the same choice.
+    const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
+    expect(source).toContain("(whole ? { folds: treeFolds, subs: treeSubs, failed: treeFailed, byMachine } : null)");
   });
-  it("turns Group by machine on from 'N machines', and opens a host chip to its machine card (AMR-20)", () => {
+  it("says how to fix 'Machine not named' as text on the desktop List row (AMR-20d)", () => {
+    // The fleet sends no host, so each person has one "Machine not named" row.
+    const out = lenses({ initialMode: "all", initialLayout: "list" });
+    expect(out).toContain(`data-agent-machine-hint="">${NO_MACHINE_HINT}</span>`);
+    expect(NO_MACHINE_HINT).toContain("claim_task");
+  });
+  it("opens the map to the machine level from 'N machines', and turns the switch on when it is off (AMR-20d)", () => {
     const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
     const scale = source.slice(source.indexOf("const onScale = useCallback"), source.indexOf("const scale = useMemo"));
     expect(scale).toContain("openToLevel(");
-    expect(scale).toContain("setByMachine(next.byMachine)");
+    // The click keeps its choice, as the switch does.
+    expect(scale).toContain("if (next.byMachine !== byMachine) pickByMachine(next.byMachine)");
     const chip = source.slice(source.indexOf("const onMachine = useCallback"), source.indexOf("/** Unfolds the way to a session"));
     expect(chip).toContain("setSelection(machineSelection(s))");
   });
@@ -445,9 +462,15 @@ describe("the phone outline (AMR-7 item 10)", () => {
     expect(out).toContain('data-agent-outline=""');
     expect(out).toContain('role="tree"');
     expect(out).toContain('data-agent-outline-row="person"');
-    // AMR-20: no machine row by default. The switch "Group by machine" sits at the top, off.
-    expect(out).not.toContain('data-agent-outline-row="machine"');
-    expect(out).toMatch(/data-agent-outline-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*aria-label="Group by machine"/);
+    // AMR-20d: the machine row by default. The switch "Group by machine" sits at the top, on.
+    expect(out).toContain('data-agent-outline-row="machine"');
+    expect(out).toMatch(/data-agent-outline-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="true"[^>]*aria-label="Group by machine"/);
+    // A "Machine not named" row says how to fix it as text: a phone has no hover.
+    expect(out).toContain(`data-agent-machine-hint="">${NO_MACHINE_HINT}</span>`);
+    // A choice of OFF draws no machine row.
+    const off = lenses({ phone: true, initialMode: "all", initialByMachine: false });
+    expect(off).not.toContain('data-agent-outline-row="machine"');
+    expect(off).toMatch(/data-agent-outline-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="false"/);
     expect(out).toContain('data-agent-outline-row="orch"');
     expect(out).toContain("data-agent-outline-chevron");
     expect(out).toContain('aria-label="Collapse all"');
@@ -569,11 +592,122 @@ describe("a failed or a changing read keeps the switch (AMR-7)", () => {
   });
 });
 
+describe("AMR-20c: 'N machines' agrees with the Health line of the drawn view (task 4418)", () => {
+  /** An orchestrator on one host, and its lanes on three other hosts. One lane host is quiet. */
+  const spread = () => {
+    const long = "build-farm-eu-west-2-node-17.internal.example.company.com";
+    const on = (host: string, over: Record<string, unknown> = {}) => ({ host, host_kind: "server", host_source: "reported", ...over });
+    return mapOf(
+      [
+        session("boss", on(long)),
+        session("lane-1", on("Ingenuity")),
+        session("lane-2", on("metorite-home")),
+        session("lane-3", on("aroh-dev-1", { state: "quiet" })),
+      ],
+      [run("r-boss", "boss")],
+      ["lane-1", "lane-2", "lane-3"].map((to) => ({ from: "boss", to })),
+    );
+  };
+  /** One host name: one agent sends its kind and a checked source, two do not. */
+  const twin = () =>
+    mapOf(
+      [
+        session("boss", { host: "metorite-home", host_kind: "server", host_source: "checked" }),
+        session("lane-1", { host: "metorite-home", host_source: "reported" }),
+        session("lane-2", { host: "Metorite-Home" }),
+      ],
+      [run("r-boss", "boss")],
+      ["lane-1", "lane-2"].map((to) => ({ from: "boss", to })),
+    );
+  const healthOf = (out: string) => {
+    const line = out.slice(out.indexOf('data-agent-program-group="health"'));
+    const named = [...line.slice(0, line.indexOf('data-agent-program-fact="quota"')).matchAll(/data-agent-program-fact="(machine[^"]*)"[^>]*>([^<]*)</g)];
+    return named.map((m) => m[2]);
+  };
+  const draw = (map: ReturnType<typeof spread>, initialMode: "all" | "active") => {
+    const out = lenses({ read: { kind: "ready", map }, initialMode });
+    const line = out.slice(out.indexOf('data-agent-program-line="wrap"'), out.indexOf('data-agent-program-line="scroll"'));
+    return { line, health: healthOf(line) };
+  };
+  it("counts 4 machines under All, names the 3 live ones and puts the quiet one in '+1'", () => {
+    const { line, health } = draw(spread(), "all");
+    expect(line).toMatch(/data-agent-scale-fact="machines"[^>]*>(?:<[^>]*>)*4 machines</);
+    expect(health).toHaveLength(4);
+    expect(health.at(-1)).toBe("+1");
+    expect(line).toMatch(/data-agent-program-fact="machines:more"[^>]*title="aroh-dev-1"/);
+    expect(line).not.toContain("0 live");
+  });
+  it("keeps the Health line of Active to the machines with a live session", () => {
+    const { line, health } = draw(spread(), "active");
+    expect(line).not.toContain("data-agent-scale-fact");
+    expect(health).toHaveLength(3);
+    expect(line).not.toContain("aroh-dev-1");
+  });
+  it("reads one host name as one machine under All, under Active and on the phone line", () => {
+    const all = draw(twin(), "all");
+    expect(all.line).toMatch(/data-agent-scale-fact="machines"[^>]*>(?:<[^>]*>)*1 machine</);
+    expect(all.health).toEqual(["metorite-home 3 live"]);
+    expect(draw(twin(), "active").health).toEqual(["metorite-home 3 live"]);
+    const onPhone = phone({ model: buildLensModel(twin(), new Map(), BEN) });
+    expect(healthOf(onPhone)).toEqual(["metorite-home 3 live"]);
+  });
+  it("lists in the details of a person and of the root the machines of their rollup", () => {
+    const map = mapOf(
+      [
+        session("a1", { host: "metorite-home", host_kind: "server" }),
+        session("a2", { host: "Metorite-Home", state: "quiet" }),
+        session("a3", { host: "old-box", state: "done", last_at: "2026-11-20T10:00:00Z" }),
+        session("a4", {}),
+        session("b1", { person: "ben@x.test", host: "bens" }),
+      ],
+      [],
+    );
+    const m = buildLensModel(map, new Map(), BEN);
+    const shown = wholeTree(m, { person: "", ended: { ids: new Set(["a3"]), open: false } }).sessions;
+    const dock = (selection: LensSelection, mapSessions?: typeof shown) => {
+      const out = renderToStaticMarkup(
+        createElement(AgentDetails, { model: m, selection, mapSessions, onSelect: () => {}, onOpenTask: () => {}, nameOf: (e: string) => e, nowMs: NOW }),
+      );
+      return out.slice(out.indexOf(">Machines<")).match(/<dd[^>]*>([^<]*)</)![1];
+    };
+    // Under All: one spelling, the idle host in, the ended host out.
+    expect(dock({ kind: "person", person: "ana@x.test" }, shown)).toBe("metorite-home, and agents with no machine named");
+    expect(dock({ kind: "root", person: "" }, shown).split(", ").sort()).toEqual(["and agents with no machine named", "bens", "metorite-home"]);
+    expect(dock({ kind: "person", person: "ben@x.test" }, shown)).toBe("bens");
+    expect(dock({ kind: "person", person: "ben@x.test" }, [])).toBe("None");
+    // Under Active the map has no count: the sessions of the node, with the same helper.
+    expect(dock({ kind: "person", person: "ana@x.test" })).toContain("old-box");
+    expect(dock({ kind: "person", person: "ana@x.test" }).toLowerCase().split("metorite-home")).toHaveLength(2);
+  });
+  it("hands the sessions of the map to the details", () => {
+    const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
+    expect(source).toContain("mapSessions={shape?.sessions}");
+  });
+});
+
 describe("the Machines button (MCAP-3)", () => {
   it("shows with a count when the read is ready, and not when it answers 404", () => {
     const row = { connection_id: "c1", member_email: "ana@x.test", reported_at: "2026-11-26T11:59:00Z", offline: false };
     const ready = { kind: "ready" as const, data: { machines: [row as never], offline_after_s: 180, truncated: false } };
     expect(lenses({ machinesRead: ready })).toContain("Machines (1)");
     expect(lenses({ machinesRead: { kind: "off" } })).not.toContain("data-agent-machines-button");
+  });
+});
+
+describe("the Idle work half of the pill (IDLE-6c)", () => {
+  const row = (offline: boolean, idle_counts: Record<string, unknown>) =>
+    ({ connection_id: offline ? "c2" : "c1", member_email: "ana@x.test", reported_at: "2026-11-26T11:59:00Z", offline, idle_counts }) as never;
+  const read = (machines: never[]) => ({ kind: "ready" as const, data: { machines, offline_after_s: 180, truncated: false } });
+  it("draws the count beside the Ended pill, as no button", () => {
+    const out = lenses({ machinesRead: read([row(false, { S1: { did: 4, would: 3 } }), row(true, { S2: { did: 0, would: 9 } })]) });
+    expect(out).toContain("Idle work (3)");
+    expect(out).toMatch(/<span[^>]*data-agent-idle-work/);
+  });
+  it("draws no half on a 404, an empty read, an all-offline read, or a failed read, and never 0", () => {
+    for (const machinesRead of [{ kind: "off" }, { kind: "error" }, { kind: "loading" }, read([]), read([row(true, { S1: { did: 0, would: 5 } })]), read([row(false, {})])] as never[]) {
+      const out = lenses({ machinesRead });
+      expect(out).not.toContain("data-agent-idle-work");
+      expect(out).not.toContain("Idle work");
+    }
   });
 });
