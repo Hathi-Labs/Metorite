@@ -352,6 +352,8 @@ async def test_a_link_row_sends_its_display_facts_and_no_secret(monkeypatch) -> 
     blob = repr(rows["tally-office"].model_dump())
     assert "deadbeef" not in blob and "mlc_" not in blob and "credential" not in blob
     assert "machine" not in rows["fresh"].detail
+    # The domain and the kind stay in the row, and the console never gets them.
+    assert "domain" not in detail and "kind" not in detail and "notice_version" not in detail
 
 
 def test_the_server_row_keeps_only_the_named_connector_keys() -> None:

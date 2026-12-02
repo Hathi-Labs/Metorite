@@ -29,6 +29,7 @@ function approve(over: Partial<Parameters<typeof ApproveStep>[0]> = {}) {
     nowMs: Date.parse("2026-12-02T10:05:00Z"),
     noticeStale: false,
     ended: false,
+    rowsUnknown: false,
     teams: list,
     members: { ...list, options: [{ value: "dana@acme.in", label: "Dana", hint: "dana@acme.in" }] },
     query: "",
@@ -128,6 +129,11 @@ describe("the replace confirm, the countdown and the stale notice", () => {
     const html = approve({ nowMs: Date.parse("2026-12-02T10:11:00Z") });
     expect(html).toContain("The code ended. Ask for a new code.");
     expect(html).toContain('value="tally-office-pc"');
+    expect(html).toMatch(/<button disabled=""[^>]*>Approve<\/button>/);
+  });
+  it("says that the connection list could not be read, and disables Approve", () => {
+    const html = approve({ rowsUnknown: true });
+    expect(html).toContain("Could not read the connections. Try again.");
     expect(html).toMatch(/<button disabled=""[^>]*>Approve<\/button>/);
   });
   it("tells the admin to reload when the notice text is stale", () => {

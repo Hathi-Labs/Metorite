@@ -340,7 +340,16 @@ export function nameClash(name: string, rows: readonly Connection[]): NameClash 
 }
 
 export function replaceWarning(clash: { kind: "link"; machine: string }, name: string): string {
-  return `This replaces the connector on ${clash.machine || name}. The program there stops until you pair it again.`;
+  return (
+    `This replaces the connector on ${clash.machine || name}. The program there stops until you pair it again. ` +
+    "This form sets who may use it again."
+  );
+}
+
+/** A change of the form. A new name clears the replace tick, so it never carries over. */
+export function editForm(form: ApproveForm, patch: Partial<ApproveForm>): ApproveForm {
+  const renamed = patch.name !== undefined && patch.name !== form.name;
+  return { ...form, ...patch, ...(renamed ? { confirmReplace: false } : {}) };
 }
 
 export const URL_CLASH_TEXT = "A connection with this name exists. Use another name.";
@@ -370,6 +379,7 @@ export type ApproveBlock =
   | "name"
   | "name_url"
   | "replace"
+  | "rows_unknown"
   | "nobody"
   | "notice"
   | "other_domain";
@@ -379,6 +389,8 @@ export interface BlockContext {
   expired?: boolean;
   /** The server holds a newer notice than this page shows. */
   noticeStale?: boolean;
+  /** The connection list did not read, so a name clash is unknown. Fail closed. */
+  rowsUnknown?: boolean;
 }
 
 /** Why Approve stays off, or null when it may go. */
@@ -390,6 +402,7 @@ export function approveBlock(
 ): ApproveBlock | null {
   if (ctx.expired) return "expired";
   if (ctx.noticeStale) return "notice_stale";
+  if (ctx.rowsUnknown) return "rows_unknown";
   if (nameProblem(form.name)) return "name";
   if (ctx.clash?.kind === "url") return "name_url";
   if (ctx.clash?.kind === "link" && !form.confirmReplace) return "replace";

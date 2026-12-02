@@ -266,7 +266,7 @@ function IntegrationsPageInner() {
 
       {pairing && (
         <ConnectorPairModal
-          rows={list.data ?? []}
+          rows={list.data ?? null}
           onClose={() => setPairing(false)}
           onPaired={() => {
             invalidateConnections();

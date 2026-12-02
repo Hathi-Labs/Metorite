@@ -38,6 +38,7 @@ import {
   approveBody,
   countdown,
   defaultForm,
+  editForm,
   formatCode,
   isExpired,
   nameClash,
@@ -162,6 +163,7 @@ function when(iso: string | null): string | null {
 
 const BLOCK_NOTE: Record<ApproveBlock, string> = {
   expired: EXPIRED_TEXT,
+  rows_unknown: "Could not read the connections. Try again.",
   notice_stale: "Reload the page to read the new data notice.",
   name_url: URL_CLASH_TEXT,
   replace: "Confirm that you replace the connector.",
@@ -179,6 +181,7 @@ export function ApproveStep({
   nowMs,
   noticeStale,
   ended,
+  rowsUnknown,
   teams,
   members,
   query,
@@ -199,6 +202,8 @@ export function ApproveStep({
   noticeStale: boolean;
   /** The server said the code is wrong, used or expired. */
   ended: boolean;
+  /** The connection list did not read. Approve stays off. */
+  rowsUnknown: boolean;
   teams: PickList;
   members: PickList;
   query: string;
@@ -209,10 +214,10 @@ export function ApproveStep({
   onApprove: () => void;
   onBack: () => void;
 }) {
-  const set = (patch: Partial<ApproveForm>) => onForm({ ...form, ...patch });
+  const set = (patch: Partial<ApproveForm>) => onForm(editForm(form, patch));
   const expired = ended || isExpired(lookup, nowMs);
   const left = countdown(lookup, nowMs);
-  const block = approveBlock(form, lookup, access, { clash, expired, noticeStale });
+  const block = approveBlock(form, lookup, access, { clash, expired, noticeStale, rowsUnknown });
   const nameError = form.name ? nameProblem(form.name) : null;
   return (
     <div className="flex flex-col gap-4 p-4">
@@ -378,8 +383,8 @@ export default function ConnectorPairModal({
   onClose,
   onPaired,
 }: {
-  /** The connection rows, so a name that exists shows before the request. */
-  rows: readonly Connection[];
+  /** The connection rows, so a name that exists shows before the request. Null: the read failed. */
+  rows: readonly Connection[] | null;
   onClose: () => void;
   /** The connection list reads again after an approval. */
   onPaired: () => void;
@@ -438,8 +443,10 @@ export default function ConnectorPairModal({
 
   async function runApprove() {
     if (!lookup || !form || access === null) return;
-    const clash = nameClash(form.name, rows);
-    if (approveBlock(form, lookup, access, { clash, expired: ended || isExpired(lookup, Date.now()), noticeStale })) {
+    const clash = nameClash(form.name, rows ?? []);
+    if (approveBlock(form, lookup, access, {
+        clash, expired: ended || isExpired(lookup, Date.now()), noticeStale, rowsUnknown: rows === null,
+      })) {
       return;
     }
     setBusy(true);
@@ -505,7 +512,8 @@ export default function ConnectorPairModal({
           lookup={lookup}
           form={form}
           access={access}
-          clash={nameClash(form.name, rows)}
+          clash={nameClash(form.name, rows ?? [])}
+          rowsUnknown={rows === null}
           nowMs={nowMs}
           noticeStale={noticeStale}
           ended={ended}

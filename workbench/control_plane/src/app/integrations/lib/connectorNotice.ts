@@ -6,9 +6,10 @@
 //
 // The version must equal `DATA_NOTICE_VERSION` in
 // `packages/acb_auth/acb_auth/connector_pairing.py`. The approve route
-// refuses a version that differs (409 `notice_changed`), and the screen then
-// sends the version from that answer. `connectorPairing.test.ts` fences the
-// two values.
+// refuses a version that differs (409 `notice_changed`). The screen then
+// never sends the version of that answer. It asks the admin to reload the
+// page, so the admin reads the new text first. `connectorPairing.test.ts`
+// fences the two values.
 
 /** The version that the screen sends. It mirrors the server's constant. */
 export const CONNECTOR_NOTICE_VERSION = "lnk-q2-draft";

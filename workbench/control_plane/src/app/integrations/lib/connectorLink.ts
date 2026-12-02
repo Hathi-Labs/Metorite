@@ -4,9 +4,9 @@
 //
 // ⚠️ What the data allows today. `GET /integrations/connections` sends a link
 // row as an MCP row with `detail.transport = "link"`, the stored `status`
-// and `last_error`. It sends no machine, no version and no health read model
-// yet (LNK-3b, task 4852). The row detail does carry `machine`, `version` and
-// `notice_accepted_at` (the approval time). Each line below uses a field only
+// and `last_error`. The row detail also carries `machine`, `version` and
+// `notice_accepted_at` (the approval time). It sends no health read model
+// yet (LNK-3b, task 4852): no last call time and no link_* code. Each line below uses a field only
 // when the row carries it.
 
 import { relativeTime } from "@/lib/taskCard";

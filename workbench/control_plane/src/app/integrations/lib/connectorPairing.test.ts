@@ -16,6 +16,7 @@ import {
   linkFlagOf,
   approveBlock,
   countdown,
+  editForm,
   isExpired,
   nameClash,
   replaceWarning,
@@ -267,7 +268,8 @@ describe("a name that exists already", () => {
   });
   it("says what a replace does", () => {
     expect(replaceWarning({ kind: "link", machine: "OFFICE-PC" }, "tally-office")).toBe(
-      "This replaces the connector on OFFICE-PC. The program there stops until you pair it again.",
+      "This replaces the connector on OFFICE-PC. The program there stops until you pair it again. " +
+        "This form sets who may use it again.",
     );
     expect(replaceWarning({ kind: "link", machine: "" }, "tally-office")).toContain("on tally-office");
   });
@@ -318,5 +320,24 @@ describe("the two server signals", () => {
     expect(linkFlagOf({ connections: [], link_connectors: "true" })).toBe(false);
     expect(linkFlagOf({ connections: [] })).toBe(false);
     expect(linkFlagOf(null)).toBe(false);
+  });
+});
+
+describe("the replace tick", () => {
+  const base = { ...defaultForm("d@a.in", "PC", "on"), name: "tally-office", confirmReplace: true };
+  it("is cleared when the name changes", () => {
+    expect(editForm(base, { name: "tally-other" }).confirmReplace).toBe(false);
+  });
+  it("stays when another field changes", () => {
+    expect(editForm(base, { label: "Office" }).confirmReplace).toBe(true);
+    expect(editForm(base, { name: "tally-office" }).confirmReplace).toBe(true);
+  });
+});
+
+describe("a connection list that could not be read", () => {
+  it("blocks Approve, so a name clash cannot hide", () => {
+    const form = { ...defaultForm("d@a.in", "PC", "on"), name: "tally-pc", accepted: true };
+    expect(approveBlock(form, LOOKUP, "on", { rowsUnknown: true })).toBe("rows_unknown");
+    expect(approveBlock(form, LOOKUP, "on", {})).toBeNull();
   });
 });
