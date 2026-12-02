@@ -4385,6 +4385,9 @@ async def _drop_pack_unless_studio(
 #: the executor mints for each run, so one run reads the route once and no
 #: run reads the answer of another. The cache holds at most
 #: :data:`_CODE_RIGHT_CACHE_MAX` runs, and the oldest leaves first.
+#: The key holds no member, because the executor mints a run key for each run
+#: of one member, so the run key implies the member. Fence:
+#: ``test_two_run_keys_never_share_a_cache_entry``.
 _CODE_RIGHT_CACHE: dict[tuple[str, str], bool] = {}
 _CODE_RIGHT_CACHE_MAX = 512
 _CODE_RIGHT_LOCK = threading.Lock()

@@ -169,7 +169,7 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 
 - `studio_files` and `studio_file_save` are their own tool pack, `studio-code`. Only a member with the code right gets them. They act as the member of the run, and take no member and no org.
 - Blocks first. Build each part with a block of the kit when one fits. Write a file only where no block fits.
-- The kit has 5 blocks today: `Stat`, `BlockState`, `Tabs`, `Button` and `Icon`.
+- The kit has 5 blocks today: `StudioStat`, `StudioBlockState`, `Tabs`, `Button` and `Icon`. These are the names that `@cc/ui/blocks` exports.
 - When no block fits, write a custom piece, and say its gap in one sentence. The plan card names that gap in its pieces. Never copy a component of the kit into a file.
 - A file imports only `react`, `react/jsx-runtime`, `react-dom/client`, `@cc/ui/blocks`, and a relative path to another file of the draft.
 - Call `studio_files` with the package id for the paths, the sizes, `based_on` and `writable`. Call it with a path for the text of one file. A long file comes in pages. Call it again with `next_offset`.
@@ -179,7 +179,7 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 - When `writable` is false, or a save says that code is off or paused, tell the member the sentence of the answer. Do not try again.
 - In a chat that read outside mail, a save shows one card with each path and its change. Only the decision `approved` saves.
 - These tools do not check that a screen compiles. Never say that a screen compiles.
-- A publish from chat does not take the files yet. While the draft holds files, a publish from chat stops with a 409 and publishes nothing. So after a file save, do not publish from chat. Tell the member in plain words that the files stay in the draft, and that a publish with files is not open yet.
+- A chat cannot publish a draft that holds code files yet. After you save files, tell the member to publish in Studio, and do not retry a publish. The pack rules of `studio-code` carry the same rule, because the main assistant reads those rules and not this file.
 
 ## The steps of a playbook run
 
