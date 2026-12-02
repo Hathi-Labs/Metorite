@@ -34,6 +34,7 @@ is not a pass. ``tests/fences.json`` names this file in ``must_run``.
 4. 101 files, or jsonb text over 262144 bytes, gives 422 ``limit_exceeded``.
    The CHECK refuses a direct write over the cap.
 5. A body with a key shape gives 422, and the answer holds no file text.
+   Ordinary code with a word such as ``token`` saves (the key-shaped subset).
 6. A stale ``based_on`` gives 409 ``draft_changed``. Two saves on one hash
    write once.
 7. Two orgs under FORCE RLS: only the owner reads or writes the draft files.
@@ -353,6 +354,49 @@ def test_r8_each_refused_body_writes_nothing(world) -> None:
     secret_text = json.dumps(got["secret"].detail)
     assert key not in secret_text and "const k" not in secret_text and "door" not in secret_text
     assert _stored(world, pid) == (APP, _sha(APP))
+
+
+#: Ordinary TypeScript with a secret word. The file scan saves it (G8a fix round).
+ORDINARY = {
+    "screens/Login.tsx": "type Props = { password: string }\n",
+    "lib/session.ts": "interface Session { token: string }\nconst token = useToken();\n",
+    "lib/keys.ts": "const apiKey = props.apiKey;\n",
+}
+#: Real key shapes, from the samples of ``test_secret_shapes_one_list.py``.
+KEYS = {
+    "sk": "sk-" + "a" * 20,
+    "aws": "AKIA" + "A" * 16,
+    "jwt": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9P",
+    "pem": "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----",
+}
+
+
+def test_r8_ordinary_code_saves_and_a_real_key_is_refused(world) -> None:
+    """Acceptance 5 on the database. Code with ``{ token: string }`` and its
+    kin saves. A real key shape in a body or in a path is 422 with the one
+    sentence, and the answer holds no key, no path and no file text."""
+    ana = _user("ana", world.a)
+    cases = {name: {"lib/conf.ts": f"export const k = `{key}`\n"} for name, key in KEYS.items()}
+    cases["path"] = {f"lib/{KEYS['sk']}.ts": "export {}\n"}
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        saved = await _put(ana, pid, ORDINARY)
+        based_on = None if isinstance(saved, HTTPException) else saved["draft_files_sha256"]
+        got = {name: await _put(ana, pid, body, based_on=based_on)
+               for name, body in cases.items()}
+        return pid, saved, got
+
+    pid, saved, got = _run(world, go)
+    assert not isinstance(saved, HTTPException), saved.detail
+    assert saved["files"] == ORDINARY
+    for name, exc in got.items():
+        assert isinstance(exc, HTTPException) and exc.status_code == 422, name
+        detail = json.dumps(exc.detail)
+        assert store.FILE_SECRET_TEXT in detail, name
+        assert "conf" not in detail and "export" not in detail, name
+        assert all(key[:12] not in detail for key in KEYS.values()), name
+    assert _stored(world, pid) == (ORDINARY, _sha(ORDINARY))
 
 
 def test_r8_the_check_refuses_a_direct_write_over_the_cap(world, app_engine) -> None:  # noqa: F811

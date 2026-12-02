@@ -175,7 +175,8 @@ CHECK ``apps_draft_files`` holds the shape of 534 on the database.
 one reader. Only the owner reads and writes them. Each save locks the row,
 checks the hash, calls the code-right gate (``code_right.code_refusal``) in
 the same session before the write, then checks the paths, the limits and the
-secret shapes. ``_PACKAGE_COLUMNS`` does not name the files, so
+key shapes (:func:`holds_key_shape`, the key-shaped subset of the one list).
+``_PACKAGE_COLUMNS`` does not name the files, so
 :func:`get_package` and :func:`list_packages` never carry them, and
 :func:`update_manifest` never touches them. The draft and publish of a
 manifest never read the code right (J7a, acceptance 9). G8b copies the files
@@ -200,7 +201,12 @@ from datetime import datetime
 from typing import Any
 
 from acb_common.app_manifests import crm_objects
-from acb_common.secret_shapes import looks_like_secret
+from acb_common.secret_shapes import (
+    JWT_SHAPE,
+    KEY_SHAPES,
+    PRIVATE_KEY_SHAPE,
+    looks_like_secret,
+)
 from acb_common.studio_limits import LIMIT_EXCEEDED, check_source_size
 from acb_common.studio_manifest import ManifestError, manifest_hash, validate_manifest
 from sqlalchemy import text
@@ -222,6 +228,11 @@ MAX_FILE_PATH_CHARS = 200
 MAX_FILE_PATH_DEPTH = 8
 #: G8a. The extensions of a draft file. CE-3 widens the list in its own slice.
 FILE_EXTENSIONS = (".ts", ".tsx")
+#: G8a. The reserved names of a Windows disk. A path segment whose stem (the
+#: text before its first ``.``) is one of these, in any case, is refused.
+WINDOWS_RESERVED = frozenset({"CON", "PRN", "AUX", "NUL",
+                              *(f"COM{n}" for n in range(1, 10)),
+                              *(f"LPT{n}" for n in range(1, 10))})
 #: G8a. The kind of the limits of ``acb_common.studio_limits`` for a draft file.
 FILES_LIMIT_KIND = "browser"
 #: A float of this size or more is refused. See :func:`first_bad_value`.
@@ -1285,10 +1296,30 @@ def check_files(files: object) -> tuple[str, str]:
 
 _FILE_SEGMENT = re.compile(r"[A-Za-z0-9._-]+", re.ASCII)
 
-#: The refusal of a file body with the shape of a credential. It names no
-#: path and no file text.
-FILE_SECRET_TEXT = ("A file holds text with the shape of a key or a token. Remove it, and "
-                    "keep the secret in a connection.")
+#: G8a. The shapes of a key in code: the vendor keys, a JWT and a PEM private
+#: key block, from the one list (``acb_common.secret_shapes``). The bearer
+#: rule and the ``password=`` rule of ``looks_like_secret`` are left out on
+#: purpose, because ordinary TypeScript such as ``{ token: string }`` matches
+#: them. ``routes/apps/_conformance.py`` and ``routes/workflows/engine/graph.py``
+#: scan code the same way.
+_CODE_KEY_SHAPES = (*KEY_SHAPES, JWT_SHAPE, PRIVATE_KEY_SHAPE)
+
+
+def holds_key_shape(text: str) -> bool:
+    """True when *text* holds a key shape of :data:`_CODE_KEY_SHAPES` (G8a)."""
+    return any(rx.search(text) for rx in _CODE_KEY_SHAPES)
+
+
+def _paths_hold_key_shape(files: Mapping[Any, Any]) -> bool:
+    """True when a path holds a key shape (G8a). The scan reads the paths as
+    sent, one path to a line."""
+    return holds_key_shape("\n".join(str(p) for p in files))
+
+
+#: The refusal of a file body or a path with the shape of a credential. It
+#: names no path and no file text.
+FILE_SECRET_TEXT = ("A file or its path holds text with the shape of a key or a token. Remove "
+                    "it, and keep the secret in a connection.")
 
 
 class FilesLimitExceeded(Exception):
@@ -1328,6 +1359,19 @@ def _bad_path(message: str) -> PackageStoreError:
     return _bad_files("$.files", message)
 
 
+def _check_path_segment(segment: str) -> None:
+    """Refuse one segment of a draft file path (G8a). See :func:`check_file_paths`."""
+    if segment in ("", ".", ".."):
+        raise _bad_path("A path holds an empty, a . or a .. part.")
+    if not _FILE_SEGMENT.fullmatch(segment):
+        raise _bad_path("Each part of a path uses only A to Z, a to z, 0 to 9, ., _ and -.")
+    if segment.startswith("-") or segment.endswith((".", " ")):
+        raise _bad_path("A part of a path starts with - or ends with a . or a space.")
+    if segment.split(".", 1)[0].upper() in WINDOWS_RESERVED:
+        raise _bad_path("A part of a path is a reserved Windows name, such as CON or "
+                        "COM1. Rename it.")
+
+
 def check_file_paths(files: object) -> None:
     """Refuse a draft file path that is not safe (G8a). Raises
     :class:`PackageStoreError` at ``$.files``. The refusal names the rule,
@@ -1337,12 +1381,18 @@ def check_file_paths(files: object) -> None:
     and no segment is empty, ``.`` or ``..``. No leading ``/``, no ``\\``, no
     ``:`` and no control character. At most :data:`MAX_FILE_PATH_CHARS`
     characters and :data:`MAX_FILE_PATH_DEPTH` segments. The last segment
-    ends in one of :data:`FILE_EXTENSIONS`, with a name before it. Two paths
-    that differ only in case are refused, because a disk that folds case
-    holds one file for both."""
+    ends in one of :data:`FILE_EXTENSIONS`, with a name before it.
+
+    A disk that folds case, or a Windows disk, must hold the files too. So no
+    segment starts with ``-`` or ends with ``.`` or a space, and no segment
+    has the stem of a reserved Windows name (:data:`WINDOWS_RESERVED`, in any
+    case, with any extension). Two paths that differ only in case are
+    refused. A file and a folder of one name are refused, and so are two
+    folders whose names differ only in case."""
     if not isinstance(files, Mapping):
         raise _bad_path("The files are a JSON object of path to text.")
-    folded: set[str] = set()
+    folded_files: set[str] = set()
+    folders: dict[str, str] = {}  # the case-folded folder prefix -> the prefix as sent
     for path in files:
         if not isinstance(path, str) or not path:
             raise _bad_path("Each path must be text that is not empty.")
@@ -1356,18 +1406,22 @@ def check_file_paths(files: object) -> None:
         if len(segments) > MAX_FILE_PATH_DEPTH:
             raise _bad_path(f"A path has more than {MAX_FILE_PATH_DEPTH} folders and files.")
         for segment in segments:
-            if segment in ("", ".", ".."):
-                raise _bad_path("A path holds an empty, a . or a .. part.")
-            if not _FILE_SEGMENT.fullmatch(segment):
-                raise _bad_path("Each part of a path uses only A to Z, a to z, 0 to 9, ., _ and -.")
+            _check_path_segment(segment)
         name = segments[-1]
         ext = next((e for e in FILE_EXTENSIONS if name.endswith(e)), None)
         if ext is None or len(name) == len(ext):
             raise _bad_path("Each file is a .ts or a .tsx file with a name.")
         key = path.lower()  # ASCII only after the segment rule
-        if key in folded:
+        if key in folded_files:
             raise _bad_path("Two paths differ only in case. Rename one of them.")
-        folded.add(key)
+        folded_files.add(key)
+        for depth in range(1, len(segments)):
+            prefix = "/".join(segments[:depth])
+            seen = folders.setdefault(prefix.lower(), prefix)
+            if seen != prefix:
+                raise _bad_path("Two folders differ only in case. Rename one of them.")
+    if folded_files & folders.keys():
+        raise _bad_path("A file and a folder have the same name. Rename one of them.")
 
 
 def _files_size(files: Mapping[Any, Any]) -> int | None:
@@ -1418,8 +1472,8 @@ async def save_draft_files(db: Any, member: str, package_id: str, files: object,
     write: a refusal raises :class:`CodeRefused`. Then the path rules
     (:func:`check_file_paths`), the limits (``check_source_size`` of the
     ``browser`` kind on the jsonb text, :class:`FilesLimitExceeded`),
-    :func:`check_files`, and the secret shapes on each file body. Then the
-    write. An empty map clears both columns. Answers None, and writes
+    :func:`check_files`, and the key shapes (:func:`holds_key_shape`) on each
+    file body. Then the write. An empty map clears both columns. Answers None, and writes
     nothing, when the member owns no such package. The store computes the
     hash and never takes it from a caller."""
     m = _member(member)
@@ -1440,7 +1494,7 @@ async def save_draft_files(db: Any, member: str, package_id: str, files: object,
     if size is not None and check_source_size(size, len(files), FILES_LIMIT_KIND):
         raise FilesLimitExceeded(LIMIT_EXCEEDED)
     encoded, sha = check_files(files)
-    if any(looks_like_secret(body) for body in files.values()):
+    if any(holds_key_shape(body) for body in files.values()) or _paths_hold_key_shape(files):
         raise _bad_files("$.files", FILE_SECRET_TEXT)
     params: dict[str, Any] = {"m": m, "id": pid, "files": encoded, "sha": sha}
     if not files:

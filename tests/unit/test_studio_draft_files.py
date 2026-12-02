@@ -12,7 +12,10 @@ real CHECK and two orgs under FORCE RLS, is ``test_studio_draft_files_r8.py``.
 * The limits (acceptance 4): ``test_a_draft_over_100_files_is_refused`` and
   ``test_a_draft_over_256_kib_is_refused``. The jsonb text is the binding
   unit, and the refusal code is ``limit_exceeded``.
-* The secret shapes (acceptance 5): ``test_a_file_with_a_key_shape_is_refused``.
+* The key shapes (acceptance 5): ``test_a_file_with_a_key_shape_is_refused``,
+  ``test_each_real_key_shape_is_refused_with_no_leak`` and
+  ``test_a_key_in_a_path_is_refused_with_no_leak``. Ordinary code with a word
+  such as ``token`` saves: ``test_ordinary_code_with_a_secret_word_is_saved``.
 * The order of a save: the row lock and the hash first, then the gate, then
   the checks, then the write. A refusal writes nothing.
 * The reads of a package do not select the files (acceptance 8), and each
@@ -137,6 +140,53 @@ def test_two_paths_that_differ_only_in_case_are_refused(gate: dict[str, Any]) ->
     assert db.writes == []
 
 
+#: The rules of a disk that folds case, or of a Windows disk (G8a fix round).
+BAD_DISK_PATHS = [
+    "CON.ts", "con.tsx", "Con.d.ts", "PRN.ts", "aux/x.ts", "lib/NUL/x.ts", "nul.ts",
+    "COM1.ts", "com9/x.ts", "LPT1.tsx", "lpt9.d.ts", "screens/Com5.tsx",
+    "-x.ts", "lib/-a/x.ts", "a./x.ts", "lib/b../x.ts",
+]
+
+
+@pytest.mark.parametrize("path", BAD_DISK_PATHS)
+def test_a_path_that_a_disk_cannot_hold_is_refused(gate: dict[str, Any], path: str) -> None:
+    db = FakeDB()
+    with pytest.raises(store.PackageStoreError) as exc:
+        _save(db, {path: "export {}\n"})
+    assert exc.value.paths == ["$.files"]
+    assert path not in json.dumps([str(exc.value), [e.message for e in exc.value.errors]])
+    assert db.writes == []
+
+
+#: Two paths that one disk cannot hold side by side.
+COLLIDING_PATHS = [
+    ("a.ts", "a.ts/b.ts"),
+    ("lib/a.ts", "lib/a.ts/b.ts"),
+    ("A.ts", "a.ts/b.ts"),
+    ("A/x.ts", "a/y.ts"),
+    ("lib/Ui/x.ts", "lib/ui/y.ts"),
+    ("Lib/ui/x.ts", "lib/ui/y.ts"),
+]
+
+
+@pytest.mark.parametrize("pair", COLLIDING_PATHS)
+def test_a_file_and_a_folder_or_two_folders_of_one_name_are_refused(
+        gate: dict[str, Any], pair: tuple[str, str]) -> None:
+    for files in ({pair[0]: "a", pair[1]: "b"}, {pair[1]: "b", pair[0]: "a"}):
+        db = FakeDB()
+        with pytest.raises(store.PackageStoreError) as exc:
+            _save(db, files)
+        assert exc.value.paths == ["$.files"]
+        assert db.writes == []
+
+
+def test_names_near_a_reserved_name_pass(gate: dict[str, Any]) -> None:
+    files = {p: "export {}\n" for p in ("CONSOLE.ts", "com10.ts", "lpt0.ts", "auxiliary/x.ts",
+                                       "con-x.ts", "a-b/c.ts", "lib/ui/x.ts", "lib/ui/y.ts",
+                                       "lib/x.ts")}
+    assert _save(FakeDB(), files).files == files
+
+
 GOOD_PATHS = ["App.tsx", "screens/Scan.tsx", "lib/door.ts", "a-b_c.d.ts",
               "/".join(["a"] * 7) + "/App.tsx", "a" * 197 + ".ts"]
 
@@ -204,6 +254,76 @@ def test_a_file_with_a_key_shape_is_refused(gate: dict[str, Any]) -> None:
         _save(db, {"lib/door.ts": f"const k = '{key}'\n", "App.tsx": "export {}\n"})
     text = json.dumps([str(exc.value), [e.message for e in exc.value.errors]])
     assert key not in text and "const k" not in text and "door" not in text
+    assert exc.value.errors[0].message == store.FILE_SECRET_TEXT
+    assert db.writes == []
+
+
+#: Real key shapes, from the samples of ``test_secret_shapes_one_list.py``.
+KEY_SAMPLES = {
+    "sk": "sk-" + "a" * 20,
+    "stripe": "sk_live_" + "A1b2C3d4E5",
+    "aws": "AKIA" + "A" * 16,
+    "github": "ghp_" + "a" * 24,
+    "jwt": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9P",
+    "pem": "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----",
+}
+
+
+@pytest.mark.parametrize("name", sorted(KEY_SAMPLES))
+def test_each_real_key_shape_is_refused_with_no_leak(gate: dict[str, Any], name: str) -> None:
+    key = KEY_SAMPLES[name]
+    db = FakeDB()
+    with pytest.raises(store.PackageStoreError) as exc:
+        _save(db, {"lib/conf.ts": f"export const k = `{key}`\n"})
+    text = json.dumps([str(exc.value), [e.message for e in exc.value.errors]])
+    assert key[:12] not in text and "conf" not in text
+    assert exc.value.paths == ["$.files"]
+    assert exc.value.errors[0].message == store.FILE_SECRET_TEXT
+    assert db.writes == []
+
+
+#: Ordinary TypeScript that the bearer rule and the ``password=`` rule of
+#: ``looks_like_secret`` match. The file scan saves it.
+ORDINARY_CODE = [
+    "type Props = { password: string }\n",
+    "interface Session { token: string }\n",
+    "const token = useToken();\n",
+    "const apiKey = props.apiKey;\n",
+    "export function f(secret: SecretRef) { return secret }\n",
+    "const passwd = form.values.passwd;\n",
+]
+
+
+@pytest.mark.parametrize("body", ORDINARY_CODE)
+def test_ordinary_code_with_a_secret_word_is_saved(gate: dict[str, Any], body: str) -> None:
+    from acb_common.secret_shapes import looks_like_secret
+
+    db = FakeDB()
+    found = _save(db, {"screens/Login.tsx": body})
+    assert found.files == {"screens/Login.tsx": body} and len(db.writes) == 1
+    assert store.holds_key_shape(body) is False
+    # The full list matches most of these, which is why the file scan does not use it.
+    assert any(looks_like_secret(b) for b in ORDINARY_CODE)
+
+
+def test_the_file_scan_uses_the_key_shapes_of_the_one_list() -> None:
+    from acb_common import secret_shapes
+
+    expected = (*secret_shapes.KEY_SHAPES, secret_shapes.JWT_SHAPE,
+                secret_shapes.PRIVATE_KEY_SHAPE)
+    assert expected == store._CODE_KEY_SHAPES
+
+
+@pytest.mark.parametrize("name", ["sk", "aws", "jwt"])
+def test_a_key_in_a_path_is_refused_with_no_leak(gate: dict[str, Any], name: str) -> None:
+    key = KEY_SAMPLES[name]
+    path = f"lib/{key}.ts"
+    store.check_file_paths({path: "x"})  # the path rules alone take it
+    db = FakeDB()
+    with pytest.raises(store.PackageStoreError) as exc:
+        _save(db, {path: "export {}\n"})
+    text = json.dumps([str(exc.value), [e.message for e in exc.value.errors]])
+    assert key[:12] not in text
     assert exc.value.errors[0].message == store.FILE_SECRET_TEXT
     assert db.writes == []
 
