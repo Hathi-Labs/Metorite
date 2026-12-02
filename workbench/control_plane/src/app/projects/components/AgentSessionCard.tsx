@@ -21,11 +21,15 @@
  * AMR-20 (task 4374): the host chip of a map card is the machine. It shows the
  * kind icon and the host, or "Machine not named". With `onMachine`, it is a
  * button that opens the card of the machine.
+ *
+ * LIMIT-1c (task 4704): a session that waits on the Claude limit of its
+ * machine shows "Paused: limit" (`PausedLimitChip`), on every card form.
  */
 import type { ReactNode } from "react";
 import Icon from "@/components/Icon";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
+import { AGENT_PAUSED_LIMIT, agentPausedLimitChip } from "@/lib/statusAccent";
 import { relativeTime } from "@/lib/taskCard";
 
 import {
@@ -50,6 +54,7 @@ import {
 } from "../lib/agentLenses";
 import { JOB_ICON, openJobs as openJobCount } from "../lib/agentDownstream";
 import { hostKindWord } from "../lib/agentPlace";
+import { PAUSED_LIMIT_TEXT, type PausedLimit, pausedLimitTitle } from "../lib/agentRuns";
 import { machineChip } from "../lib/agentTree";
 import { roleChip } from "../lib/runRole";
 import { JobShort } from "./AgentJobs";
@@ -63,6 +68,21 @@ export function StatePill({ state }: { state: LensState }) {
     <span data-agent-lens-state={state} className={`${STATE_PILL} ${lensChip(state)}`}>
       <Icon name={lensIcon(state)} size={11} aria-hidden />
       {lensWord(state)}
+    </span>
+  );
+}
+
+/**
+ * LIMIT-1c. "Paused: limit": a run or a session that waits on the Claude limit
+ * of its machine. It stands beside the state and never replaces it. No limit
+ * draws nothing. The map, the outline, the dock and the run panel draw it.
+ */
+export function PausedLimitChip({ limit }: { limit: PausedLimit | null | undefined }) {
+  if (!limit) return null;
+  return (
+    <span data-agent-paused={limit} title={pausedLimitTitle(limit)} className={`${STATE_PILL} ${agentPausedLimitChip()}`}>
+      <Icon name={AGENT_PAUSED_LIMIT.icon} size={11} aria-hidden />
+      {PAUSED_LIMIT_TEXT}
     </span>
   );
 }
@@ -122,7 +142,8 @@ export function pressKeys(act: () => void) {
 export function sessionSpoken(s: LensSession, nowMs: number): string {
   // AMR-6: the sub-agents and the jobs, as the foot says them.
   const subs = downWords(s);
-  return `${s.name}. ${lensWord(s.state)}. ${sessionLine(s, nowMs)}. Machine ${machineWord(s)}.${subs ? ` ${subs}.` : ""}`;
+  const paused = s.pausedLimit ? ` ${PAUSED_LIMIT_TEXT}.` : "";
+  return `${s.name}. ${lensWord(s.state)}.${paused} ${sessionLine(s, nowMs)}. Machine ${machineWord(s)}.${subs ? ` ${subs}.` : ""}`;
 }
 
 /**
@@ -326,6 +347,11 @@ export function SessionCard({
           <span className="flex min-w-0 items-center gap-2">
             {hasZoomCue(session.state) ? (
               <ZoomCue state={session.state} />
+            ) : session.pausedLimit ? (
+              // LIMIT-1c: under 60 % zoom the chip has no room, so its glyph leads the name.
+              <span data-agent-paused={session.pausedLimit} title={PAUSED_LIMIT_TEXT} className="shrink-0 text-destructive">
+                <Icon name={AGENT_PAUSED_LIMIT.icon} size={18} aria-hidden />
+              </span>
             ) : (
               <Icon name={lensIcon(session.state)} size={18} className="shrink-0 text-muted-foreground" aria-hidden />
             )}
@@ -342,7 +368,12 @@ export function SessionCard({
                 <Icon name={lensIcon(session.state)} size={13} className="shrink-0 text-muted-foreground" aria-hidden />
               )}
               <span className="min-w-0 truncate text-sm font-semibold">{session.name}</span>
-              {age ? <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{age}</span> : null}
+              {session.pausedLimit || age ? (
+                <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                  <PausedLimitChip limit={session.pausedLimit} />
+                  {age ? <span className="text-[11px] text-muted-foreground">{age}</span> : null}
+                </span>
+              ) : null}
             </span>
             <span className="flex min-w-0 items-center gap-1.5">
               <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{sessionLine(session, nowMs)}</span>
@@ -448,9 +479,11 @@ function MapBody({
         <MachineChip session={session} onOpen={onMachine} />
       </span>
       <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
+        {/* LIMIT-1c: the chip takes the room of the role chip, so the foot never passes the card edge. */}
         <FootPills>
+          <PausedLimitChip limit={session.pausedLimit} />
           <CardFact session={session} nowMs={nowMs} inScope={inScope} />
-          <RoleChip role={session.role} />
+          {session.pausedLimit ? null : <RoleChip role={session.role} />}
         </FootPills>
         {down ? (
           <span

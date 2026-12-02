@@ -34,7 +34,7 @@ import {
   sortSessions,
 } from "./agentMap";
 import { NOT_REPORTED } from "./agentPlace";
-import { AGENT_ENDED_WORDS, AGENT_LANES, type AgentWaitingOn, agentPillText, waitingText } from "./agentRuns";
+import { AGENT_ENDED_WORDS, AGENT_LANES, type AgentWaitingOn, type PausedLimit, agentPillText, waitingText } from "./agentRuns";
 
 export type LensState = "you" | "failed" | "working" | "waiting" | "idle" | "done";
 
@@ -297,6 +297,8 @@ export interface LensSession {
    * child rows of the read. The summary read sends no row, so both read 0 there.
    */
   checks: { verifies: number; reviews: number };
+  /** LIMIT-1c: it waits on the Claude limit of its machine. Absent: it does not. */
+  pausedLimit?: PausedLimit;
 }
 
 /**
@@ -523,6 +525,7 @@ export function buildLensModel(
       role: s.role ?? null,
       topology: s.topology ?? null,
       checks: checksOf(map.children.filter((c) => c.session_id === s.id)),
+      ...(s.paused_limit ? { pausedLimit: s.paused_limit } : {}),
     };
   });
   const byId = new Map(sessions.map((s) => [s.id, s]));
