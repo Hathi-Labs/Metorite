@@ -370,6 +370,24 @@ def test_a_studio_deny_keeps_the_live_routes_of_a_publisher(
     assert _refused(r, "workflows:publish"), (method, path, r.status_code, r.text)
 
 
+@pytest.mark.parametrize("method,path", _routes_of(STOP))
+def test_with_the_stop_flag_off_a_stop_needs_workflows_publish(
+    monkeypatch: pytest.MonkeyPatch, reached: list[str], method: str, path: str,
+) -> None:
+    """STU-J3c-2. With the org off ``WORKFLOW_STOP_ORGS`` (the shipped
+    default), a member with ``feature:workflows`` and no ``workflows:publish``
+    gets 403 on ``/disable`` and ``/enable``, before any session. A publisher
+    gets past the gate to the session. Mutation: invert the condition of
+    ``publish._stop_gate`` -> red."""
+    monkeypatch.setattr(get_settings(), "workflow_stop_orgs", "", raising=False)
+    r = _call(_client(["feature:workflows"]), method, path)
+    assert _refused(r, "workflows:publish"), (method, path, r.status_code, r.text)
+    assert reached == [], "the gate runs before the session"
+    r = _call(_client(["feature:workflows", "workflows:publish"]), method, path)
+    assert r.status_code == 418, (method, path, r.status_code, r.text)
+    assert reached == ["gateway.routes.workflows.publish"]
+
+
 @pytest.mark.parametrize("grants", [["feature:*"], ["*"],
                                     ["feature:workflows", "feature:studio"]])
 @pytest.mark.parametrize("method,path", _routes_of(AUTHOR))
