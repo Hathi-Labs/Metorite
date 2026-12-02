@@ -1,0 +1,466 @@
+/**
+ * The browser compile of a custom screen (L1a D1 and D2, task 4785,
+ * `ai_studio_rows/L1.md`).
+ *
+ * A screen is a map of files, path to source. It compiles in the viewer's
+ * browser, in a Web Worker on the origin of the app (`screenCompile.worker.ts`),
+ * with `esbuild-wasm` 0.28.1 (L3). It never compiles on a server: no request goes
+ * to `/api/artifacts/compile`, and chat artifacts keep `lib/compileArtifact.ts`.
+ *
+ * This module holds three parts:
+ *
+ *  - the policy, which the worker and the node tests share: the limits of the
+ *    source (256 KiB in at most 100 files, `limits.ts`), the import plugin, and
+ *    the compile itself over an esbuild API ({@link compileWithEsbuild}). A screen
+ *    imports a relative file of its map, `react`, `react/jsx-runtime`,
+ *    `react-dom/client` or `@cc/ui/blocks`, and nothing else. The runtime in the
+ *    frame (`screenRuntime.ts`) serves those four from one global;
+ *  - the client: the worker, the 10 s limit, and the compile cache. The cache is
+ *    in memory only, an LRU of 8 entries, keyed by the SHA-256 of the canonical
+ *    file map, the compiler version and the runtime version (D1). It never
+ *    writes IndexedDB, `localStorage` or `sessionStorage` (AGENTS.md rule 9);
+ *  - the loader of the prebuilt runtime asset (D3) and the icon names.
+ *
+ * Each failure is one code of `codeErrors.ts` with its sentence (§19.10 rule 17).
+ * A compile error also carries the file, the line and the column, for the author.
+ * Fences: `screenCompile.test.ts` and `e2e/studio-custom-screen.spec.ts`.
+ */
+import type { BuildFailure, Message, Plugin, PluginBuild } from "esbuild";
+
+import { iconsUsedIn } from "@/lib/iconRefs";
+
+import { STUDIO_CODE_ERRORS, type StudioCodeError } from "./codeErrors";
+import { KIT_ICON_NAMES } from "./frameRuntime";
+import { STUDIO_LIMITS } from "./limits";
+
+/** A screen: each path, relative and posix, to its source. */
+export type ScreenFiles = Readonly<Record<string, string>>;
+
+/** The file whose default export is the screen. */
+export const SCREEN_ENTRY = "index.tsx";
+
+/** The global of the frame runtime. The bundle of a screen reads its imports from it. */
+export const SCREEN_RUNTIME_GLOBAL = "__ccScreen";
+
+/** The bare imports that a screen may name. Each other bare import is refused. */
+export const SCREEN_ALLOWED_IMPORTS: readonly string[] = Object.freeze([
+  "react",
+  "react/jsx-runtime",
+  "react-dom/client",
+  "@cc/ui/blocks",
+]);
+
+/** The compiler. Part of the cache key, so a new compiler never reads an old output. */
+export const COMPILER_VERSION = "esbuild-wasm@0.28.1";
+
+/** Where the build step writes the runtime, the CSS, the worker and the wasm (`scripts/build-screen-runtime.mjs`). */
+export const SCREEN_ASSET_BASE = "/studio/screen";
+
+/** The entries of the compile cache (D1). */
+export const COMPILE_CACHE_SIZE = 8;
+
+/** One problem of a compile, for the author: the file, the line and the column (1-based). */
+export interface CompileProblem {
+  file: string;
+  line: number;
+  column: number;
+  text: string;
+}
+
+/** A failure: one code, its sentence, and the problems of a compile. */
+export interface ScreenCodeError {
+  code: StudioCodeError;
+  message: string;
+  problems?: CompileProblem[];
+}
+
+export type CompileResult = { ok: true; js: string } | { ok: false; error: ScreenCodeError };
+
+export function codeError(code: StudioCodeError, problems?: CompileProblem[]): ScreenCodeError {
+  return problems && problems.length ? { code, message: STUDIO_CODE_ERRORS[code], problems } : { code, message: STUDIO_CODE_ERRORS[code] };
+}
+
+/** "index.tsx:3:8 The screen may not import …", for the author. */
+export function problemLine(p: CompileProblem): string {
+  return `${p.file}:${p.line}:${p.column} ${p.text}`;
+}
+
+// ─── the policy ────────────────────────────────────────────────────────────
+
+const PATH_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\.(?:tsx|ts|jsx|js)$/;
+
+/** The UTF-8 bytes of the source of a screen: each path and each file. */
+export function sourceBytes(files: ScreenFiles): number {
+  const enc = new TextEncoder();
+  let n = 0;
+  for (const [p, src] of Object.entries(files)) n += enc.encode(p).length + enc.encode(src).length;
+  return n;
+}
+
+/**
+ * A refusal of the source before any compile, or null. Over 256 KiB or over 100
+ * files is `limit_exceeded`. A path that is not relative and posix, or a map with
+ * no entry file, is `compile_failed` with the file.
+ */
+export function sourceRefusal(files: ScreenFiles): ScreenCodeError | null {
+  const paths = Object.keys(files);
+  const lim = STUDIO_LIMITS.browser;
+  if (paths.length > lim.source_files || sourceBytes(files) > lim.source_bytes) return codeError("limit_exceeded");
+  for (const p of paths) {
+    if (!PATH_RE.test(p) || p.split("/").some((seg) => seg === "." || seg === "..")) {
+      return codeError("compile_failed", [{ file: p, line: 1, column: 1, text: "A file of a screen has a relative path that ends in .tsx, .ts, .jsx or .js." }]);
+    }
+    if (typeof files[p] !== "string") {
+      return codeError("compile_failed", [{ file: p, line: 1, column: 1, text: "A file of a screen holds text." }]);
+    }
+  }
+  if (!Object.hasOwn(files, SCREEN_ENTRY)) {
+    return codeError("compile_failed", [{ file: SCREEN_ENTRY, line: 1, column: 1, text: `A screen has the file ${SCREEN_ENTRY}, and its default export is the screen.` }]);
+  }
+  return null;
+}
+
+/** posix `dirname` and `join` for the paths of a file map. */
+function joinPath(fromFile: string, spec: string): string | null {
+  const parts = fromFile.split("/").slice(0, -1);
+  for (const seg of spec.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      if (!parts.length) return null;
+      parts.pop();
+    } else parts.push(seg);
+  }
+  return parts.join("/");
+}
+
+const EXTENSIONS = ["", ".tsx", ".ts", ".jsx", ".js", "/index.tsx", "/index.ts"];
+
+/** Where an import of a screen goes: a file of the map, the runtime, or a refusal. */
+export type ScreenImport =
+  | { kind: "file"; path: string }
+  | { kind: "runtime"; spec: string }
+  | { kind: "refused"; why: string };
+
+export function resolveScreenImport(spec: string, importer: string, files: ScreenFiles): ScreenImport {
+  if (spec.startsWith("./") || spec.startsWith("../")) {
+    const base = joinPath(importer, spec);
+    if (base !== null) {
+      for (const ext of EXTENSIONS) {
+        const p = base + ext;
+        if (p && Object.hasOwn(files, p)) return { kind: "file", path: p };
+      }
+    }
+    return { kind: "refused", why: `The file "${spec}" is not a file of this screen.` };
+  }
+  if (SCREEN_ALLOWED_IMPORTS.includes(spec)) return { kind: "runtime", spec };
+  const hint = spec === "lucide-react" || spec.startsWith("lucide-react/") ? " Draw icons with Icon from @cc/ui/blocks." : "";
+  return {
+    kind: "refused",
+    why: `A screen may not import "${spec}". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client or @cc/ui/blocks.${hint}`,
+  };
+}
+
+const ENTRY_NS = "cc-screen-entry";
+const FILE_NS = "cc-screen";
+const RUNTIME_NS = "cc-runtime";
+
+function loaderOf(p: string): "tsx" | "ts" | "jsx" | "js" {
+  return p.endsWith(".tsx") ? "tsx" : p.endsWith(".ts") ? "ts" : p.endsWith(".jsx") ? "jsx" : "js";
+}
+
+/**
+ * The plugin of the compile. Every path resolves here, so esbuild never reads a
+ * disk or a network. The four runtime imports become a read of the frame global.
+ */
+export function screenImportPlugin(files: ScreenFiles): Plugin {
+  return {
+    name: "cc-screen-imports",
+    setup(b: PluginBuild) {
+      b.onResolve({ filter: /.*/ }, (args) => {
+        if (args.kind === "entry-point") return { path: "entry", namespace: ENTRY_NS };
+        const importer = args.namespace === FILE_NS ? args.importer : SCREEN_ENTRY;
+        const to = resolveScreenImport(args.path, importer, files);
+        if (to.kind === "file") return { path: to.path, namespace: FILE_NS };
+        if (to.kind === "runtime") return { path: to.spec, namespace: RUNTIME_NS };
+        return { errors: [{ text: to.why }] };
+      });
+      b.onLoad({ filter: /.*/, namespace: ENTRY_NS }, () => ({
+        contents:
+          `import Screen from "./${SCREEN_ENTRY}";\n` +
+          `globalThis.${SCREEN_RUNTIME_GLOBAL}.mount(Screen);\n`,
+        loader: "js",
+      }));
+      b.onLoad({ filter: /.*/, namespace: FILE_NS }, (args) => ({
+        contents: files[args.path],
+        loader: loaderOf(args.path),
+      }));
+      b.onLoad({ filter: /.*/, namespace: RUNTIME_NS }, (args) => ({
+        contents: `module.exports = globalThis.${SCREEN_RUNTIME_GLOBAL}.modules[${JSON.stringify(args.path)}];\n`,
+        loader: "js",
+      }));
+    },
+  };
+}
+
+/** What the compile needs of an esbuild API: node `esbuild` in a test, `esbuild-wasm` in the worker. */
+export interface EsbuildApi {
+  build(options: Record<string, unknown>): Promise<{ outputFiles?: { text: string }[] }>;
+}
+
+function problemOf(m: Message): CompileProblem {
+  const loc = m.location;
+  const file = (loc?.file ?? SCREEN_ENTRY).replace(new RegExp(`^(?:${FILE_NS}|${ENTRY_NS}):`), "");
+  return { file, line: loc?.line ?? 1, column: (loc?.column ?? 0) + 1, text: m.text };
+}
+
+/**
+ * Compile a screen to one IIFE that mounts its default export through the frame
+ * global. The output imports nothing: the runtime gives React and the kit.
+ */
+export async function compileWithEsbuild(esbuild: EsbuildApi, files: ScreenFiles): Promise<CompileResult> {
+  const refused = sourceRefusal(files);
+  if (refused) return { ok: false, error: refused };
+  try {
+    const out = await esbuild.build({
+      entryPoints: ["entry"],
+      bundle: true,
+      write: false,
+      format: "iife",
+      platform: "browser",
+      target: ["es2020"],
+      jsx: "automatic",
+      logLevel: "silent",
+      legalComments: "none",
+      define: { "process.env.NODE_ENV": '"production"' },
+      // Keep each import that has no `type` mark, so an unused import outside the
+      // standard set is refused too, and is never left out without a word.
+      tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true } },
+      plugins: [screenImportPlugin(files)],
+    });
+    return { ok: true, js: out.outputFiles?.[0]?.text ?? "" };
+  } catch (err) {
+    const errors = (err as Partial<BuildFailure> | null)?.errors;
+    const problems = Array.isArray(errors) && errors.length
+      ? errors.map(problemOf)
+      : [{ file: SCREEN_ENTRY, line: 1, column: 1, text: err instanceof Error ? err.message : String(err) }];
+    return { ok: false, error: codeError("compile_failed", problems) };
+  }
+}
+
+// ─── the cache ─────────────────────────────────────────────────────────────
+
+/** The file map as one text: the paths in order, each with its source. */
+export function canonicalFiles(files: ScreenFiles): string {
+  return JSON.stringify(Object.keys(files).sort().map((p) => [p, files[p]]));
+}
+
+/** The cache key (D1): SHA-256 of the canonical files, the compiler and the runtime version. */
+export async function compileKey(files: ScreenFiles, runtimeVersion: string): Promise<string> {
+  const text = `${canonicalFiles(files)}\u0000${COMPILER_VERSION}\u0000${runtimeVersion}`;
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** An LRU in memory. A read moves the entry to the newest end. */
+export class CompileCache<V> {
+  private readonly map = new Map<string, V>();
+  constructor(readonly size: number = COMPILE_CACHE_SIZE) {}
+  get(key: string): V | undefined {
+    if (!this.map.has(key)) return undefined;
+    const v = this.map.get(key) as V;
+    this.map.delete(key);
+    this.map.set(key, v);
+    return v;
+  }
+  set(key: string, value: V): void {
+    this.map.delete(key);
+    this.map.set(key, value);
+    while (this.map.size > this.size) {
+      const oldest = this.map.keys().next().value as string;
+      this.map.delete(oldest);
+    }
+  }
+  delete(key: string): void {
+    this.map.delete(key);
+  }
+  keys(): string[] {
+    return [...this.map.keys()];
+  }
+}
+
+// ─── the client ────────────────────────────────────────────────────────────
+
+/** What the client needs of a worker. A test gives a fake. */
+export interface WorkerLike {
+  postMessage(message: unknown): void;
+  terminate(): void;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  onerror: ((ev: unknown) => void) | null;
+}
+
+/** A request to the worker, and its answer. */
+export interface WorkerRequest {
+  id: number;
+  files: ScreenFiles;
+}
+export type WorkerAnswer = { id: number } & CompileResult;
+
+export interface ScreenCompilerOptions {
+  /** Makes the worker. Default: the classic worker of the runtime asset. */
+  workerFactory?: () => WorkerLike;
+  /** Default: 10 s (`limits.ts`). */
+  timeoutMs?: number;
+}
+
+export interface ScreenCompiler {
+  compile(files: ScreenFiles, runtimeVersion: string): Promise<CompileResult>;
+  /** The jobs that went to a worker, and the hits of the cache. */
+  stats(): { jobs: number; hits: number };
+  /** Stop the worker. The next compile starts a new one. */
+  dispose(): void;
+}
+
+function defaultWorker(): WorkerLike {
+  return new Worker(`${SCREEN_ASSET_BASE}/compile-worker.js`, { name: "cc-screen-compile" }) as unknown as WorkerLike;
+}
+
+/**
+ * A compiler with its own cache and one worker. A compile of files that are in
+ * the cache, or in flight, starts no worker job. A compile over the limit stops
+ * the worker, gives `timeout`, and is not kept.
+ */
+export function createScreenCompiler(opts: ScreenCompilerOptions = {}): ScreenCompiler {
+  const timeoutMs = opts.timeoutMs ?? STUDIO_LIMITS.browser.compile_seconds * 1000;
+  const make = opts.workerFactory ?? defaultWorker;
+  const cache = new CompileCache<Promise<CompileResult>>(COMPILE_CACHE_SIZE);
+  const pending = new Map<number, { resolve: (r: CompileResult) => void; timer: ReturnType<typeof setTimeout> }>();
+  let worker: WorkerLike | null = null;
+  let seq = 0;
+  let jobs = 0;
+  let hits = 0;
+
+  const settle = (id: number, r: CompileResult) => {
+    const p = pending.get(id);
+    if (!p) return;
+    pending.delete(id);
+    clearTimeout(p.timer);
+    p.resolve(r);
+  };
+  const stopWorker = (r: CompileResult) => {
+    worker?.terminate();
+    worker = null;
+    for (const id of [...pending.keys()]) settle(id, r);
+  };
+  const ensureWorker = (): WorkerLike => {
+    if (worker) return worker;
+    const w = make();
+    w.onmessage = (ev) => {
+      const a = ev.data as WorkerAnswer | null;
+      if (a && typeof a.id === "number") settle(a.id, a.ok ? { ok: true, js: a.js } : { ok: false, error: a.error });
+    };
+    w.onerror = () => stopWorker({
+      ok: false,
+      error: codeError("compile_failed", [{ file: SCREEN_ENTRY, line: 1, column: 1, text: "The compiler did not start. Reload the page." }]),
+    });
+    worker = w;
+    return w;
+  };
+  const run = (files: ScreenFiles): Promise<CompileResult> =>
+    new Promise((resolve) => {
+      const id = ++seq;
+      const timer = setTimeout(() => {
+        // The worker may hold other jobs. They stop with it, and each gives `timeout`.
+        stopWorker({ ok: false, error: codeError("timeout") });
+      }, timeoutMs);
+      pending.set(id, { resolve, timer });
+      jobs += 1;
+      ensureWorker().postMessage({ id, files } satisfies WorkerRequest);
+    });
+
+  return {
+    async compile(files, runtimeVersion) {
+      const refused = sourceRefusal(files);
+      if (refused) return { ok: false, error: refused };
+      const key = await compileKey(files, runtimeVersion);
+      const known = cache.get(key);
+      if (known) {
+        hits += 1;
+        return known;
+      }
+      const job = run(files);
+      cache.set(key, job);
+      const r = await job;
+      // A timeout is not a fact of the source, so it is not kept.
+      if (!r.ok && (r.error.code === "timeout" || r.error.problems?.[0]?.text.startsWith("The compiler did not start"))) {
+        cache.delete(key);
+      }
+      return r;
+    },
+    stats: () => ({ jobs, hits }),
+    dispose: () => stopWorker({ ok: false, error: codeError("timeout") }),
+  };
+}
+
+let shared: ScreenCompiler | null = null;
+
+/** The one compiler of the page: each cell of each screen shares its cache and its worker. */
+export function screenCompiler(): ScreenCompiler {
+  shared ??= createScreenCompiler();
+  return shared;
+}
+
+// ─── the runtime asset ─────────────────────────────────────────────────────
+
+/** What `manifest.json` of the runtime asset holds. */
+export interface ScreenRuntimeManifest {
+  version: string;
+  runtime: string;
+  css: string;
+}
+
+/** The runtime of the frame, its CSS, and its version. */
+export interface ScreenRuntimeAsset {
+  version: string;
+  js: string;
+  css: string;
+}
+
+let runtimeAsset: Promise<ScreenRuntimeAsset> | null = null;
+
+/**
+ * Read the prebuilt runtime asset from the origin of the app (D3), once for each
+ * page. The parent puts its text in the srcdoc, because the frame has no network.
+ */
+export function loadScreenRuntime(fetchImpl: typeof fetch = (...a) => fetch(...a)): Promise<ScreenRuntimeAsset> {
+  runtimeAsset ??= (async () => {
+    const text = async (path: string) => {
+      const res = await fetchImpl(`${SCREEN_ASSET_BASE}/${path}`, { credentials: "same-origin" });
+      if (!res.ok) throw new Error(`The screen runtime ${path} is missing (HTTP ${res.status}). Run npm run build:screen.`);
+      return res.text();
+    };
+    const manifest = JSON.parse(await text("manifest.json")) as ScreenRuntimeManifest;
+    const [js, css] = await Promise.all([text(`${manifest.runtime}?v=${manifest.version}`), text(`${manifest.css}?v=${manifest.version}`)]);
+    return { version: manifest.version, js, css };
+  })();
+  runtimeAsset.catch(() => { runtimeAsset = null; });
+  return runtimeAsset;
+}
+
+// ─── icons ─────────────────────────────────────────────────────────────────
+
+const ICON_PROP_RE = /\bicon\s*[:=]\s*\{?\s*["']([A-Z][A-Za-z0-9]*)["']/g;
+
+/**
+ * The icon names of a screen, for the icon map of the bridge (D3): each literal
+ * `<Icon name="X">`, `icon="X"` and `icon: "X"` of the source, then the names that
+ * the kit blocks draw by themselves. A name computed at run time is not seen.
+ */
+export function screenIconNames(files: ScreenFiles): string[] {
+  const out = new Set<string>();
+  for (const src of Object.values(files)) {
+    for (const n of iconsUsedIn(src)) out.add(n);
+    for (const m of src.matchAll(ICON_PROP_RE)) out.add(m[1]);
+  }
+  for (const n of KIT_ICON_NAMES) out.add(n);
+  return [...out];
+}
