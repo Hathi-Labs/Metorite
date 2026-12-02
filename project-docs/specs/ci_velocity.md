@@ -643,6 +643,11 @@ and `gitleaks detect` over the diff of the next refresh PR gives no finding.
   change, each worker would collect the whole tree.
 - The step keeps no `-x`, as before. One run reports every failure. The batch
   shards and deploy.yml do not change.
+- `scripts/ci_pc/steps.py` renders each pr-check job for the PC lane. A FULL
+  context now gets the outputs of a FULL `changes` job (`CHANGES_FULL`), and
+  `${{ a || 3 }}` takes the literal when `a` is empty. A later step reads the
+  output of an earlier step of its job from that step's own file. So
+  `test_ci_pc.py::test_every_job_renders[e2e]` passes again. It failed on main.
 - `scripts/ci_pc/run_suite.sh` replaces the flags with `-n 0`. A PC shard has a
   4 GB cap for one pytest process. So the PC lane is serial, and it cannot see
   a failure that only xdist shows.

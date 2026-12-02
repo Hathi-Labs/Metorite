@@ -49,6 +49,7 @@ NO_SCHEMA_NEEDED: dict[str, str] = {
     "test_db_engine_seam.py": "lists engine call sites, opens no database",
     "test_deploy_pipeline.py": "reads workflow text that names the variables",
     "test_green_pointer.py": "imports test_deploy_pipeline.py helpers, no database",
+    "test_lane_release.py": "a fake process env holds a DSN as text, it opens no database",
     "test_operator_role_matrix_source.py": "a source fence, its docstring names the gate",
     "test_signin_resolve_route.py": "a structural fence, its docstring names the gate",
     "test_sql_interval_shape.py": "a source fence, its docstring names the gate",
