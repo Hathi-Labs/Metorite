@@ -2701,6 +2701,12 @@ ANSWER_READ = "The agent already has your answer. Send a comment instead."
 #: SW-43b. The second step of a costly option on the run card (``agentRuns.ts``
 #: ``ARE_YOU_SURE``). A pin test holds the copy.
 ARE_YOU_SURE = "Are you sure?"
+#: SW-120. The tool text when the live answer is the answer of the person
+#: that the question named (``for``), not the member's.
+ANSWER_NOT_YOURS = (
+    "The answer on {name} came from the person that the question named, not from you."
+    " Only that person's answer stands."
+)
 #: The tool text when the new answer is the answer that already stands.
 ANSWER_SAME = "That is already your answer. Nothing was changed."
 #: The tool text when one call both takes the answer back and gives a new one.
@@ -2762,6 +2768,21 @@ def _option_list(options: list[dict[str, Any]]) -> str:
     return ", ".join(f"{data(o.get('label'))} (id {data(o.get('id'))})" for o in options)
 
 
+async def _answered_by_another(run: dict[str, Any], me: str) -> bool:
+    """SW-120. True when the live answer of *run* is a prompt of another
+    person: the person that the question named in ``for``. That answer is the
+    run's answer, and only its author's words stand, so the member's tool
+    says so and never says "the agent already has your answer"."""
+    rid = uuid_of(run.get("id"), "run_id")
+    aid = str((run.get("answer") or {}).get("id") or "").lower()
+    got = (await get(f"/projects/agent-runs/{rid}")) or {}
+    for act in got.get("activities") or []:
+        if isinstance(act, dict) and str(act.get("id")).lower() == aid:
+            by = str(act.get("actor") or "").strip().lower()
+            return bool(by) and by != me
+    return False
+
+
 async def _live_answer(task_id: str) -> _LiveAnswer | str:
     """The member's live answer on *task_id*, or the one sentence that says
     why no change can go. Every call here is a read, and a read of a member
@@ -2789,6 +2810,8 @@ async def _live_answer(task_id: str) -> _LiveAnswer | str:
         )
     run = next((r for r in mine if r["answer"].get("changeable") is True), None)
     if run is None:
+        if await _answered_by_another(mine[0], me):
+            return f"{REFUSED} {ANSWER_NOT_YOURS.format(name=name)} Nothing was changed."
         return f"{REFUSED} {ANSWER_READ} Nothing was changed."
     rid = uuid_of(run.get("id"), "run_id")
     aid = uuid_of(run["answer"].get("id"), "answer_id")

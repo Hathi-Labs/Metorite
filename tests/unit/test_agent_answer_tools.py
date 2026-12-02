@@ -336,6 +336,20 @@ async def test_an_answer_the_agent_read_gets_no_card(act: dict, monkeypatch) -> 
 
 
 @pytest.mark.parametrize("act", ACTS, ids=ACT_IDS)
+async def test_the_answer_of_the_addressee_is_not_called_yours(act: dict, monkeypatch) -> None:
+    """SW-120. The live answer is the addressee's (``changeable`` false). The
+    tool says whose answer it is, and never "the agent already has your
+    answer". Mutation: drop ``_answered_by_another`` and ANSWER_READ comes back."""
+    theirs = {**_answer(["no"], ["Not now"]), "actor": "Lead@Fracktal.in"}
+    calls = _gateway(monkeypatch, run=_run_row(changeable=False), answer=theirs)
+    asked = approve(monkeypatch)
+    said = await _change(**act)
+    assert said.startswith("Refused:") and "came from the person that the question named" in said
+    assert guarded.ANSWER_READ not in said
+    assert asked == [] and writes(calls) == []
+
+
+@pytest.mark.parametrize("act", ACTS, ids=ACT_IDS)
 async def test_the_run_of_another_member_gets_no_card(act: dict, monkeypatch) -> None:
     calls = _gateway(monkeypatch, run=_run_row(member="someone@else.test"))
     asked = approve(monkeypatch)
