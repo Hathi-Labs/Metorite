@@ -320,7 +320,7 @@ def test_r8_app_actions_audit_in_the_org_of_the_app(
     The storage read of the action is unbound too, so it sees no row: the
     action answers an empty list, and the audit row records ``ok`` True.
 
-    ⚠️ Before migration 594 (task 4420) that read raised 22P02 on a REUSED
+    ⚠️ Before migration 597 (task 4420) that read raised 22P02 on a REUSED
     connection (``app.tenant_id`` reads ``''`` there, and the policy cast
     ``''::uuid``), so the route answered 502 and the row said ``ok`` False.
     A new connection already gave the empty list. The policy now reads ``''``

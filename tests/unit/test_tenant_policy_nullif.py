@@ -1,7 +1,7 @@
 """AROH-1e (task 4420): every NEW tenant policy reads an empty setting as no tenant.
 
 The live policies read ``app.tenant_id`` as
-``NULLIF(current_setting('app.tenant_id', true), '')::uuid``. Migration 594
+``NULLIF(current_setting('app.tenant_id', true), '')::uuid``. Migration 597
 moved the old ones. These fences keep a new one from bringing the old form
 back:
 
@@ -9,9 +9,9 @@ back:
   NULL. ``''::uuid`` raises 22P02, so an old-form policy breaks an unbound read
   on a reused connection, and the whole R8 template build on Cloud SQL, where
   FORCE RLS binds the owner.
-* A file with a LOWER number than 594 that merges after it still runs after
-  594 on production (the runner's ledger applies each new file once). So the
-  fence is not "files above 594". It is "every file that is not on the frozen
+* A file with a LOWER number than 597 that merges after it still runs after
+  597 on production (the runner's ledger applies each new file once). So the
+  fence is not "files above 597". It is "every file that is not on the frozen
   list below".
 
 Hermetic: it reads files only. The R8 half is
@@ -53,10 +53,10 @@ _NAME = re.compile(
     r"(?:public\.)?\"?(\w+)", re.I)
 _LISTED = re.compile(r"acb_tenant_policy_nullif\('(\w+)', '(\w+)'\)")
 
-#: The files that held an old-form policy when 594 merged (2026-12-01). They
+#: The files that held an old-form policy when 597 merged (2026-12-01). They
 #: are history: the runner runs them again only when their checksum changes,
-#: and each one guards its policy, so a rerun keeps 594's form (the diff
-#: review re-ran all of them after 594). 594 moves what they made. Many tests
+#: and each one guards its policy, so a rerun keeps 597's form (the diff
+#: review re-ran all of them after 597). 597 moves what they made. Many tests
 #: pin their text, so they stay as they are. NEVER add a file here: write the
 #: new policy in the NULLIF form.
 _FROZEN_OLD_FORM = frozenset({
@@ -108,7 +108,7 @@ _FROZEN_OLD_FORM = frozenset({
     "557_pm_github_writeback.sql", "558_pm_alignment_findings.sql",
     "559_pm_agent_dispatches.sql", "560_pm_github_issues.sql",
     "562_wa_org_numbers_event_ledger.sql", "575_pm_agent_dispatch_runs.sql",
-    # Merged on main while PR 3359 waited (2026-12-02); 594 lists its policy.
+    # Merged on main while PR 3359 waited (2026-12-02); 597 lists its policy.
     "591_api_org_templates.sql",
 })
 
@@ -207,10 +207,10 @@ def test_the_generator_writes_the_nullif_form() -> None:
 
 
 def test_the_nullif_migration_lists_every_literal_old_form_policy() -> None:
-    """A policy that 594 does not name keeps the old form on production.
+    """A policy that 597 does not name keeps the old form on production.
 
     The policies that ``EXECUTE format(...)`` makes have no literal name. The
-    list of 594 came from a full build, so it holds them, and its last block
+    list of 597 came from a full build, so it holds them, and its last block
     WARNs about any that it missed.
     """
     listed = {(t, p) for t, p in _LISTED.findall(_NULLIF_MIGRATION.read_text(encoding="utf-8"))}

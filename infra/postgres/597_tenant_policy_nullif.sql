@@ -1,5 +1,5 @@
 -- ============================================================================
--- 594_tenant_policy_nullif.sql — an empty app.tenant_id never breaks a tenant
+-- 597_tenant_policy_nullif.sql — an empty app.tenant_id never breaks a tenant
 -- policy.
 --
 -- What: every tenant policy reads
@@ -398,7 +398,7 @@ BEGIN
         OR (coalesce(with_check, '') LIKE '%app.tenant_id%'
             AND coalesce(with_check, '') NOT LIKE '%NULLIF%');
     IF left_over IS NOT NULL THEN
-        RAISE WARNING '594: these policies still cast app.tenant_id without NULLIF: %',
+        RAISE WARNING '597: these policies still cast app.tenant_id without NULLIF: %',
             left_over;
     END IF;
 END

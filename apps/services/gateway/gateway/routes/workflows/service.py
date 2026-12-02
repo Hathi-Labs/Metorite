@@ -431,7 +431,7 @@ async def _workflow_organization(db: Any, workflow_id: str) -> str:
 
     ⚠️ **This is the old path (H-328).** A run that carries an organization
     never comes here. Under FORCE RLS an unbound session cannot read this join.
-    It reads zero rows, so this function raises. Before migration 594 (task
+    It reads zero rows, so this function raises. Before migration 597 (task
     4420) a used connection, which holds an empty ``app.tenant_id``, raised
     ``DBAPIError`` in the policy cast (``invalid input syntax for type uuid:
     ""``). Now the policy reads that as no tenant too. Either way, that run
@@ -803,8 +803,8 @@ async def _run_session(organization_id: str | None) -> Any:
 
     A run with no organization keeps the unbound ``_get_db()`` (the H4 note at
     the top of this module). Under FORCE RLS that read finds no row, on a fresh
-    connection and, since migration 594 (task 4420), on a used one too. Before
-    594 a used one raised ``DBAPIError`` (``invalid input syntax for type uuid:
+    connection and, since migration 597 (task 4420), on a used one too. Before
+    597 a used one raised ``DBAPIError`` (``invalid input syntax for type uuid:
     ""``). That write fails on both. Since H-328 part (c), each
     door passes an org, so no door reaches this path.
     """

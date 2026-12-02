@@ -64,7 +64,7 @@ role bypasses RLS, so the owner meets it.
 **The index.** The NULLIF form still uses the index on `organization_id`
 (Index Scan, measured on PG16).
 
-**The fences.** Migration 594 moved the live policies. The generator
+**The fences.** Migration 597 moved the live policies. The generator
 (`scripts/gen_tenant_migration.py`, `TENANT_PREDICATE_RHS`) writes the new
 form. `tests/unit/test_tenant_policy_nullif.py` fails when a new numbered file
 writes the old form. `tests/unit/test_tenant_policy_empty_setting_r8.py`
