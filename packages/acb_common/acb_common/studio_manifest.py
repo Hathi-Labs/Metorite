@@ -423,6 +423,58 @@ NavIconName = Literal[
 ]  # fmt: skip
 
 
+#: STU task 4848. The field types that a form of a logic action may declare as
+#: its own inputs. Each one has a control in the Form block and a plain JSON
+#: value. `manifest.ts` holds the same list as `FORM_INPUT_TYPES`.
+FORM_INPUT_TYPES: tuple[str, ...] = (
+    "text", "longText", "number", "money", "date", "datetime", "checkbox",
+    "select", "relation", "url", "email", "phone",
+)  # fmt: skip
+#: STU task 4848. The caps of a form of a logic action. `manifest.ts` holds the
+#: same numbers. The most lines is the write cap of one logic batch
+#: (`gateway.studio.logic.MAX_WRITES_PER_BATCH`).
+MAX_FORM_INPUTS = 16
+MAX_LINE_FIELDS = 12
+MAX_FORM_LINES = 50
+MAX_WHEN_VALUES = 16
+#: STU task 4848. The body key of the client idempotency key. No input and no
+#: lines group may take it.
+FORM_KEY = "key"
+
+
+class FormWhen(_Strict):
+    """STU task 4848. The input shows only when the select input ``field``
+    holds one of ``values``. `_check_form_inputs` holds the rules."""
+
+    field: str = Field(pattern=rf"^{_NAME}$")
+    values: list[str] = Field(min_length=1, max_length=MAX_WHEN_VALUES)
+
+
+class FormInputDef(_Strict):
+    """STU task 4848. One input that a form of a logic action declares itself.
+    `studio_fields.validate_field_spec` checks it as a field, so a select needs
+    its options and a relation names its target object."""
+
+    key: str = Field(pattern=rf"^{_NAME}$")
+    type: Literal[FORM_INPUT_TYPES]  # type: ignore[valid-type]
+    label: str | None = Field(default=None, max_length=MAX_LABEL_CHARS)
+    required: bool = False
+    options: list[str] | None = None
+    to: str | None = None
+    when: FormWhen | None = None
+
+
+class LinesDef(_Strict):
+    """STU task 4848. The lines group of a form of a logic action: a list of
+    rows with their own inputs. The body sends it as ``<key>: [{...}]``, at
+    most ``max`` rows."""
+
+    key: str = Field(default="lines", pattern=rf"^{_NAME}$")
+    label: str | None = Field(default=None, max_length=MAX_LABEL_CHARS)
+    fields: list[FormInputDef] = Field(min_length=1, max_length=MAX_LINE_FIELDS)
+    max: int = Field(ge=1, le=MAX_FORM_LINES)
+
+
 class ViewDef(_Strict):
     id: str = Field(pattern=rf"^{_DASHED}$")
     block: Literal[
@@ -446,6 +498,10 @@ class ViewDef(_Strict):
     icon: NavIconName | None = None
     #: STU-LOOK-2b: a target for a stat tile. The tile draws the share of it as a bar. A stat view only.
     target: float | None = Field(default=None, gt=0, le=1_000_000_000_000, strict=True)
+    #: STU task 4848. The own inputs and the lines group of a form whose `submit`
+    #: is a logic action. `_check_form_inputs` allows them on such a form only.
+    inputs: list[FormInputDef] = Field(default_factory=list, max_length=MAX_FORM_INPUTS)
+    lines: LinesDef | None = None
 
 
 #: The caps of the page shape (STU-D11a). `pageModel.ts` holds the same numbers, and
@@ -896,6 +952,29 @@ def _connection_union_error(loc: list[Any], typ: str, out: list[ManifestError]) 
     return False
 
 
+def _type_message(loc: list[Any], val: Any) -> tuple[str, int]:
+    """The refusal of an unknown ``type``, and its word cap. STU task 4848: an own
+    input of a logic form (``views[].inputs`` or ``views[].lines``) takes the
+    shorter list :data:`FORM_INPUT_TYPES`."""
+    if loc[:1] == ["views"] and ("inputs" in loc or "lines" in loc):
+        return (
+            "A form input takes one of these types: "
+            f"{', '.join(FORM_INPUT_TYPES[:-1])} or {FORM_INPUT_TYPES[-1]}.{_got(val)}",
+            25 + len(FORM_INPUT_TYPES),
+        )
+    if val == "formula":
+        return _FORMULA_TYPE_MESSAGE, 25
+    if val == "rollup":
+        return _ROLLUP_TYPE_MESSAGE, 25
+    if isinstance(val, str) and val in RESERVED_FIELD_TYPES:
+        return _reserved(val, RESERVED_FIELD_TYPES[val], "Field type "), 25
+    return (
+        "Field type is unknown. "
+        f"Use {', '.join(FIELD_TYPES[:-1])} or {FIELD_TYPES[-1]}.{_got(val)}",
+        25 + len(FIELD_TYPES),
+    )
+
+
 def _structure_errors(exc: ValidationError, skip: set[str]) -> list[ManifestError]:
     out: list[ManifestError] = []
     for e in exc.errors():
@@ -934,18 +1013,7 @@ def _structure_errors(exc: ValidationError, skip: set[str]) -> list[ManifestErro
         elif last == "icon" and typ == "literal_error":
             msg = f"Icon is not in the icon list. Use a name of `NAV_ICONS`.{_got(val)}"
         elif last == "type" and typ == "literal_error":
-            if val == "formula":
-                msg = _FORMULA_TYPE_MESSAGE
-            elif val == "rollup":
-                msg = _ROLLUP_TYPE_MESSAGE
-            elif isinstance(val, str) and val in RESERVED_FIELD_TYPES:
-                msg = _reserved(val, RESERVED_FIELD_TYPES[val], "Field type ")
-            else:
-                msg = (
-                    "Field type is unknown. "
-                    f"Use {', '.join(FIELD_TYPES[:-1])} or {FIELD_TYPES[-1]}.{_got(val)}"
-                )
-                limit = 25 + len(FIELD_TYPES)
+            msg, limit = _type_message(loc, val)
         elif typ == "too_long" and "max_length" in (e.get("ctx") or {}):
             msg = f"This list holds at most {e['ctx']['max_length']} items. Remove the extra ones."
         elif typ == "missing":
@@ -1057,6 +1125,86 @@ def _check_view(
             _undeclared(f"{p}.actions[{i}]", "Action", name, "`actions`", out)
 
 
+def _submits_logic(v: ViewDef, uses_by_id: Mapping[str, str]) -> bool:
+    """STU task 4848. True for a form whose ``submit`` is a declared action that
+    runs a logic module (``logic:<name>``)."""
+    if v.block != "form" or not v.submit:
+        return False
+    ref = parse_uses(uses_by_id.get(v.submit))
+    return ref is not None and ref.source == "logic"
+
+
+def _check_when(path: str, f: FormInputDef, own: Sequence[FormInputDef],
+                top: Sequence[FormInputDef], out: list[ManifestError]) -> None:
+    """STU task 4848. ``when`` names a select input other than *f*: of the same
+    group *own* first, else of the form *top*. Each value is an option of it."""
+    if f.when is None:
+        return
+    name = f.when.field
+    target = next((x for x in own if x.key == name), None) or next(
+        (x for x in top if x.key == name), None)
+    if target is None or target is f or target.type != "select":
+        out.append(_err(f"{path}.when.field",
+                        "A `when` names another select input of this form." + _got(name)))
+        return
+    options = set(target.options or [])
+    for i, value in enumerate(f.when.values):
+        if value not in options:
+            out.append(_err(f"{path}.when.values[{i}]",
+                            f"This value is not an option of `{_short(name)}`." + _got(value)))
+
+
+def _check_input_group(base: str, inputs: Sequence[FormInputDef], top: Sequence[FormInputDef],
+                       objects: dict[str, set[str]], out: list[ManifestError]) -> None:
+    """STU task 4848. One group of own inputs: the form, or its lines. Each input
+    is checked as a field by the one field parser of the store."""
+    _dupes([f.key for f in inputs], base, "input key", out)
+    for i, f in enumerate(inputs):
+        path = f"{base}[{i}]"
+        raw = f.model_dump(exclude={"when"}, exclude_none=True)
+        for problem in validate_field_spec(raw, objects=objects):
+            tail = "" if problem.got is None else _got(problem.got)
+            out.append(_err(f"{path}.{problem.path}", problem.message + tail))
+        if is_secret_field_key(f.key):
+            out.append(_err(f"{path}.key", SECRET_FIELD + _got(f.key)))
+        _check_when(path, f, inputs, top, out)
+
+
+def _check_form_inputs(vi: int, v: ViewDef, uses_by_id: Mapping[str, str],
+                       objects: dict[str, set[str]], out: list[ManifestError]) -> None:
+    """STU task 4848. A form whose ``submit`` runs a logic module declares its own
+    ``inputs`` and an optional ``lines`` group, and reads no object. Each other
+    view takes neither key. The body of a submit is the inputs, the rows of the
+    lines group and the client key ``key``, so no input takes that name."""
+    p = f"$.views[{vi}]"
+    if not _submits_logic(v, uses_by_id):
+        if v.inputs:
+            out.append(_err(f"{p}.inputs", "Own inputs sit on a form whose `submit` is a "
+                            "logic action. Remove them, or submit to a logic action."))
+        if v.lines is not None:
+            out.append(_err(f"{p}.lines", "A lines group sits on a form whose `submit` is a "
+                            "logic action. Remove it, or submit to a logic action."))
+        return
+    for attr in ("object", "source", "fields"):
+        if getattr(v, attr):
+            out.append(_err(f"{p}.{attr}", f"A form of a logic action reads no object. "
+                            f"Remove `{attr}`, and declare its own `inputs`."))
+    if not v.inputs and v.lines is None:
+        out.append(_err(p, "A form of a logic action needs its own `inputs`, a `lines` "
+                        "group, or both."))
+    _check_input_group(f"{p}.inputs", v.inputs, v.inputs, objects, out)
+    for i, f in enumerate(v.inputs):
+        if f.key == FORM_KEY:
+            out.append(_err(f"{p}.inputs[{i}].key", f"The body key `{FORM_KEY}` holds the "
+                            "client key of the submit. Use another input key."))
+    if v.lines is not None:
+        lk = v.lines.key
+        if lk == FORM_KEY or any(f.key == lk for f in v.inputs):
+            out.append(_err(f"{p}.lines.key", "A lines group key must differ from each input "
+                            f"key and from `{FORM_KEY}`." + _got(lk)))
+        _check_input_group(f"{p}.lines.fields", v.lines.fields, v.inputs, objects, out)
+
+
 def _check_view_source(
     vi: int,
     v: ViewDef,
@@ -1077,7 +1225,11 @@ def _check_view_source(
     ref = parse_uses(uses)
     if uses is None or ref is None:
         return
-    if ref.source == "object":
+    if ref.source == "logic":
+        # STU task 4848: a logic module writes, with or without a catalog. A form
+        # names it as its `submit`, and never as a source.
+        cls: str | None = None
+    elif ref.source == "object":
         cls = OBJECT_OP_CLASSES.get(str(ref.op))
     elif catalog is None or catalog.get(uses) not in set(CLASSES) - {"X"}:
         return
@@ -1664,6 +1816,7 @@ def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None,
     for vi, v in enumerate(m.views):
         _check_view(vi, v, objects, action_ids, out)
         _check_view_source(vi, v, uses_by_id, catalog, out)
+        _check_form_inputs(vi, v, uses_by_id, objects, out)
     _check_pages(m, {v.id for v in m.views}, out)
     _check_nav(m, out)
     _check_links(m, objects, catalog, out)

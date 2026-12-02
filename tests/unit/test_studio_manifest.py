@@ -2200,3 +2200,127 @@ def test_an_object_with_a_writer_takes_no_row_or_field_filter() -> None:
                                           access=access))
         assert [e.path for e in errs] == ["$.objects[0].access[0]"], errs
         assert "ops_post_stock" in errs[0].message and "slip" not in errs[0].message
+
+
+# --- STU task 4848: a form that submits to a logic action ---------------------
+
+
+def _logic_form(**view: object) -> dict:
+    """A stock app with one form that submits to the logic module."""
+    form = {
+        "id": "move", "block": "form", "submit": "post",
+        "inputs": [
+            {"key": "kind", "type": "select", "required": True,
+             "options": ["receipt", "issue", "transfer"]},
+            {"key": "source", "type": "text"},
+        ],
+        "lines": {
+            "label": "Lines", "max": 20,
+            "fields": [
+                {"key": "item", "type": "relation", "to": "item", "required": True},
+                {"key": "qty", "type": "number", "required": True},
+                {"key": "rate", "type": "money", "when": {"field": "kind", "values": ["receipt"]}},
+                {"key": "to_location", "type": "relation", "to": "item",
+                 "when": {"field": "kind", "values": ["transfer"]}},
+            ],
+        },
+    }
+    form.update(view)
+    return {"studio": 1, "id": "stock", "name": "Stock", "purpose": "Track stock.",
+            "objects": [{"name": "item", "fields": [{"key": "name", "type": "text"}]}],
+            "actions": [{"id": "items", "uses": "object:item.list"},
+                        {"id": "post", "uses": "logic:ops_post_stock"}],
+            "views": [form]}
+
+
+def _paths(d: dict, catalog=None) -> list[str]:
+    return [e.path for e in validate_manifest(d, catalog=catalog)]
+
+
+def test_a_form_that_submits_to_a_logic_action_takes_its_own_inputs_and_lines() -> None:
+    assert validate_manifest(_logic_form()) == []
+    assert validate_manifest(_logic_form(lines=None)) == []
+    no_when = _logic_form(inputs=[])
+    for f in no_when["views"][0]["lines"]["fields"]:
+        f.pop("when", None)
+    assert validate_manifest(no_when) == []
+    # The catalog check of the action still binds: a module the catalog does not
+    # serve is refused at the action, as before.
+    assert _paths(_logic_form(), catalog={}) == ["$.actions[1].uses"]
+    assert validate_manifest(_logic_form(), catalog={"logic:ops_post_stock": "B"}) == []
+
+
+def test_own_inputs_and_lines_sit_on_a_logic_form_only() -> None:
+    d = copy.deepcopy(EXAMPLE)
+    d["views"][2]["inputs"] = [{"key": "note", "type": "text"}]
+    d["views"][2]["lines"] = {"max": 2, "fields": [{"key": "x", "type": "text"}]}
+    one(d, "$.views[2].inputs", contains="logic action")
+    one(d, "$.views[2].lines", contains="logic action")
+    d = _logic_form()
+    d["views"][0]["block"] = "table"
+    assert sorted(_paths(d)) == ["$.views[0].inputs", "$.views[0].lines"]
+
+
+def test_a_logic_form_reads_no_object_and_needs_inputs() -> None:
+    one(_logic_form(object="item"), "$.views[0].object", contains="reads no object")
+    one(_logic_form(fields=["name"]), "$.views[0].fields", contains="reads no object")
+    one(_logic_form(inputs=[], lines=None), "$.views[0]", contains="needs its own")
+
+
+def test_an_input_is_checked_as_a_field() -> None:
+    bad = _logic_form(inputs=[{"key": "kind", "type": "select"}])
+    assert _paths(bad)[0].startswith("$.views[0].inputs[0].options")
+    bad = _logic_form()
+    bad["views"][0]["lines"]["fields"][0]["to"] = "nothing_here"
+    assert _paths(bad) == ["$.views[0].lines.fields[0].to"]
+    bad = _logic_form(inputs=[{"key": "kind", "type": "autonumber"}])
+    err = one(bad, "$.views[0].inputs[0].type", contains="A form input takes")
+    assert "autonumber" not in err.message.partition(" Got `")[0]
+    bad = _logic_form()
+    bad["views"][0]["lines"]["fields"][0]["type"] = "file"
+    one(bad, "$.views[0].lines.fields[0].type", contains="A form input takes")
+    dupe = _logic_form(inputs=[{"key": "a", "type": "text"}, {"key": "a", "type": "text"}])
+    one(dupe, "$.views[0].inputs[1]", contains="used twice")
+    one(_logic_form(inputs=[{"key": "api_key", "type": "text"}]), "$.views[0].inputs[0].key")
+
+
+def test_the_client_key_name_is_reserved() -> None:
+    one(_logic_form(inputs=[{"key": "key", "type": "text"}]), "$.views[0].inputs[0].key",
+        contains="client key")
+    d = _logic_form()
+    d["views"][0]["lines"]["key"] = "source"
+    one(d, "$.views[0].lines.key", contains="must differ")
+    d["views"][0]["lines"]["key"] = "key"
+    one(d, "$.views[0].lines.key", contains="must differ")
+
+
+def test_a_when_names_a_select_input_and_its_options() -> None:
+    d = _logic_form()
+    d["views"][0]["lines"]["fields"][2]["when"] = {"field": "source", "values": ["x"]}
+    one(d, "$.views[0].lines.fields[2].when.field", contains="select input")
+    d["views"][0]["lines"]["fields"][2]["when"] = {"field": "nope", "values": ["x"]}
+    one(d, "$.views[0].lines.fields[2].when.field", contains="select input")
+    d["views"][0]["lines"]["fields"][2]["when"] = {"field": "kind", "values": ["sale"]}
+    one(d, "$.views[0].lines.fields[2].when.values[0]", contains="not an option")
+    d = _logic_form()
+    d["views"][0]["inputs"][0]["when"] = {"field": "kind", "values": ["receipt"]}
+    one(d, "$.views[0].inputs[0].when.field", contains="another select")
+    d = _logic_form()
+    d["views"][0]["lines"]["fields"][2]["when"] = {"field": "kind", "values": []}
+    assert _paths(d), "an empty `values` list is refused"
+
+
+def test_the_lines_cap_is_required_and_bounded() -> None:
+    for cap in (0, 51):
+        d = _logic_form()
+        d["views"][0]["lines"]["max"] = cap
+        assert any(p.startswith("$.views[0].lines.max") for p in _paths(d)), cap
+    d = _logic_form()
+    del d["views"][0]["lines"]["max"]
+    assert any(p.startswith("$.views[0].lines") for p in _paths(d))
+
+
+def test_a_logic_action_is_never_a_view_source_even_with_no_catalog() -> None:
+    d = _logic_form()
+    d["views"].append({"id": "list", "block": "table", "source": {"action": "post"}})
+    one(d, "$.views[1].source.action", contains=SOURCE_NOT_A_READ)

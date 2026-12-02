@@ -14,6 +14,7 @@
 import type { FieldSpec } from "./fieldCheck";
 import { tableBlock } from "./blocks";
 import { chartViewBlock, statViewBlock } from "./aggregateModel";
+import { logicFormSpec, type LogicFormSpec } from "./formModel";
 import { computedKeys } from "./inlineEdit";
 import type { ViewDef } from "./manifest";
 import {
@@ -64,8 +65,15 @@ export interface ViewNode {
 export interface ViewForm {
   kind: "form";
   fields: FieldSpec[];
+  /** The typed action of the submit: `object:<name>.create`, or the id of a declared logic action. */
   action: string;
   title: string;
+  /**
+   * STU task 4848. Set for a form whose `submit` is a logic action: its own inputs, its lines
+   * group and their conditions. The form sends its own body with a client key. Absent for a
+   * record form, which behaves as before.
+   */
+  logic?: LogicFormSpec;
 }
 
 export interface ViewDetail {
@@ -179,6 +187,8 @@ const problem = (reason: string): ViewProblem => ({ kind: "problem", reason });
 /** The sentence for a calendar with no usable start field. */
 export const CALENDAR_START_SENTENCE = "This calendar needs a start field that is a date or datetime.";
 const WRITE_CREATE = /^object:[a-z][a-z0-9_]{0,47}\.create$/;
+/** STU task 4848. The `uses` of an action that runs a logic module. */
+const LOGIC_USES = /^logic:[a-z][a-z0-9_]{0,47}$/;
 
 /**
  * The block of one view, or `null` when its kind is not built. Never throws.
@@ -196,6 +206,16 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
   if (sourceAction && !ctx.actions.some((a) => a.id === sourceAction)) return problem(NOT_DECLARED_SENTENCE);
   if (view.block === "form" && view.submit && !ctx.actions.some((a) => a.id === view.submit)) {
     return problem(NOT_DECLARED_SENTENCE);
+  }
+
+  // STU task 4848: a form whose submit is a logic action reads no object. It draws its own inputs.
+  const submitUses = view.block === "form" && view.submit ? ctx.actions.find((a) => a.id === view.submit)?.uses : undefined;
+  if (view.submit && submitUses && LOGIC_USES.test(submitUses)) {
+    if (!ctx.owner) return problem(READ_ONLY_SENTENCE);
+    const logic = logicFormSpec(view);
+    // A2 refuses a logic form with no inputs and no lines. The renderer draws nothing for one.
+    if (logic.fields.length === 0 && !logic.lines) return null;
+    return { kind: "form", fields: logic.fields, action: view.submit, title: label, logic };
   }
 
   if (view.block === "chart" || view.block === "stat") {
