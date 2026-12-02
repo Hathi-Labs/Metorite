@@ -23,6 +23,8 @@ CIV-33e are BUILT.
 
 **CIV-4e-1 is BUILT on 2026-11-30** (task 4495, branch `civ4e-mt-58dbaa7c`).
 The daily timing refresh can land again. The section CIV-4e holds the plan.
+**CIV-4e-2 is BUILT on 2026-11-30** (task 4499, branch `civ4e2`). Each pr-check
+unit shard runs 4 pytest-xdist workers, and each worker has its own R8 databases.
 **CIV-4e-1c is BUILT on 2026-12-01** (task 4671, branch `refreshsrc-mt-092a981e`).
 The refresh reads only a run of a merged PR. The scanner budget follows the run speed, against a fixed anchor.
 **CIV-4e-5 is BUILT on 2026-11-30** (task 4501, branch `civ4e5-mt-58d0e879`).
@@ -526,6 +528,8 @@ test of the group must pass before the merge.
 ### CIV-4e · pr-check under 15 minutes (task 4495, HIGH)
 
 **Status: CIV-4e-1 is BUILT (2026-11-30).** Branch `civ4e-mt-58dbaa7c`, task 4495.
+**CIV-4e-2 is BUILT (2026-11-30).** Branch `civ4e2`, task 4499. The pr-check run
+of its pull request is the live test.
 **CIV-4e-1c is BUILT (2026-12-01).** Branch `refreshsrc-mt-092a981e`, task 4671.
 **CIV-4e-5 is BUILT (2026-11-30).** Branch `civ4e5-mt-58d0e879`, task 4501.
 The other slices are open. HIGH tier, because the slices touch the merge gate.
@@ -559,7 +563,7 @@ The other slices are open. HIGH tier, because the slices touch the merge gate.
 | Slice | Rung | Gate | What |
 |---|---|---|---|
 | 4e-1 | 0 | AGENT-SAFE | The timings land every day. This slice. The refresh records each new slow scanner. The fence reads the diff. gitleaks allows one fake value |
-| 4e-2 | 1 | AGENT-SAFE, HIGH | pytest-xdist in each shard, with one database for each worker. R8 work |
+| 4e-2 | 1 | AGENT-SAFE, HIGH | BUILT (task 4499). pytest-xdist in each shard, with one database for each worker. R8 work |
 | 4e-3 | 1 | AGENT-SAFE | CIV-9: one template database for the R8 files (the row above) |
 | 4e-4 | 2 | AGENT-SAFE | Each FULL shard gets its own file list. Collection goes from 3.3 min to 0.5 min |
 | 4e-5 | 2 | AGENT-SAFE | **BUILT 2026-11-30** (task 4501). A sharper selection. The CIV-32 repair works across a merge of main |
@@ -613,6 +617,227 @@ The other slices are open. HIGH tier, because the slices touch the merge gate.
 `tests/unit/test_refresh_test_durations.py`.
 **Verify:** `uv run pytest tests/unit/test_scanner_budget.py tests/unit/test_refresh_test_durations.py -q`,
 and `gitleaks detect` over the diff of the next refresh PR gives no finding.
+
+**CIV-4e-2 as built.**
+
+- The step "Run unit tests (this shard)" of pr-check adds `-n 4 --dist loadfile`.
+  The runner has 4 vCPU. `loadfile` keeps each file on one worker, in its order.
+- Every file runs under xdist. No file runs in a second, serial pass. The R8
+  files are about two thirds of the test time, so a serial pass would keep
+  most of the cost.
+- `tests/conftest.py` gives each worker its own pair of R8 databases. It runs
+  at import, before the launch snapshots and before a test module reads a DSN.
+- The worker database takes the base name plus the worker id, for example
+  `acb_tenant_gw0` and `cc_platform_gw0`. It is on the same server as the base.
+- The conftest creates a missing worker database and keeps one that exists.
+  A failed CREATE stops the worker. A worker never falls back to the shared pair.
+- A worker sees what a serial run of its own files sees. A dedicated database
+  of a suite takes its name from the worker database, so it is private too.
+- The worker also sets `_ACB_TENANT_LADDER_URL_AT_LAUNCH` to its own DSN. The
+  marker `_ACB_XDIST_WORKER_DATABASES` stops a second suffix in a subprocess.
+- The roles are global to the server. The audit found a separate role name in
+  each file, and each shared role is made in a block that catches a duplicate.
+  Each `pg_terminate_backend` names one database.
+- `scripts/pytest_only_selected.py` keeps its two variables in an xdist
+  controller. Each worker reads the list and then takes them out. Before this
+  change, each worker would collect the whole tree.
+- The step keeps no `-x`, as before. One run reports every failure. The batch
+  shards and deploy.yml do not change.
+- Run 46780912865 failed
+  `test_agent_limit_alerts_r8.py::TestOneBell::test_two_concurrent_first_reports_send_one_bell`
+  with "Connect call failed ('127.0.0.1', 5432)". The test sends two requests
+  with `asyncio.gather`, and each one opened its own `tenant_engine_scope`.
+  The first scope to end disposed the engine and took DATABASE_URL away. The
+  other request then built an engine from the default DSN. The race needs a
+  slow machine, so serial runs did not show it.
+- `tests/unit/_tenant_ladder.py`: a scope of the url of the newest open scope
+  now joins it, when another task opened that scope. A scope nested in the
+  same task, or in a task that the scope started, disposes the engine it finds,
+  as before. Each scope keeps its own record, and its exit ends exactly that
+  record. Only the newest record may change the engine and DATABASE_URL, so no
+  exit order can point an open scope at another database. Fence:
+  `test_tenant_engine_scope_joins.py`, with the exit order that the verifier
+  found.
+- `scripts/ci_pc/steps.py` renders each pr-check job for the PC lane. A FULL
+  context now gets the outputs of a FULL `changes` job (`CHANGES_FULL`), and
+  `${{ a || 3 }}` takes the literal when `a` is empty. A later step reads the
+  output of an earlier step of its job from that step's own file. So
+  `test_ci_pc.py::test_every_job_renders[e2e]` passes again. It failed on main.
+- `scripts/ci_pc/run_suite.sh` replaces the flags with `-n 0`. A PC shard has a
+  4 GB cap for one pytest process. So the PC lane is serial, and it cannot see
+  a failure that only xdist shows.
+- The first pr-check run of PR 3176 stopped four shards with "Different tests
+  were collected". Test ids held uuid4 values that each worker made again.
+- `tests/conftest.py` records each uuid1, uuid4, token_hex and token_urlsafe
+  value of a collection. The collection fails when a test id holds one.
+- A hex value matches as a whole, or as a prefix of 8 or more characters. The
+  match is exact on a run of hex text, so a fixed hash in an id cannot match
+  by chance. Text that the test file holds as a literal is a fixed value.
+- The check runs in a serial run too, so the PC lane and a local run catch a
+  random id. Its fence is `tests/unit/test_collection_ids_are_stable.py`.
+  It does not record `random`, `time` or `os.urandom`.
+- 19 affected files now give fixed values or fixed `ids=`. A full collection
+  with the check finds no other one.
+- Run 46686432616 met a new file of main, `test_wa_send_function.py`, with
+  random ids. The check found all six forms in a serial run, and the Sandbox
+  Docker job (serial) failed on it. Under xdist the log showed only "Different
+  tests were collected". pytest sends the ids of a worker after a raise in
+  `pytest_collection_modifyitems` too, so the mismatch hid the message.
+- So in a worker the check now names the n-th random id `[random-id-n]`, the
+  same in each worker, and that test fails with the message. A serial run still
+  stops at collection. The file now gives fixed `ids=`.
+- A `pytest_runtest_makereport` wrapper turns each skipped outcome of such a
+  test into a failure. It covers skip, skipif, xfail (strict or not, and
+  run=False) and a `pytest.skip()` in a fixture. A skip in setup then counts as
+  an error, and the shard still fails.
+- A lock probe names its own database. Under xdist another worker's database
+  is on the same server, and its lock waiter must not end the wait.
+- The same run failed 21 log capture tests on one worker. A gateway lifespan
+  turns on the structlog logger cache. A cached logger kept an old processor
+  list, so `capture_logs` saw nothing. The serial order hid it.
+- `tests/conftest.py` turns that cache off for every configure under test. Its
+  fence is `tests/unit/test_structlog_cache_off.py`.
+- `create_worker_database` reads the SQLSTATE from psycopg 3 or psycopg2.
+
+- `pytest-xdist>=3.6` joins the dev group, and `uv.lock` holds 3.8.0.
+- The probe of `test_crm_change_history.py` reads `pg_stat_activity` with
+  `datname = current_database()`. A row lock is a `transactionid` lock, and
+  `pg_locks` gives that lock no database.
+- Each worker database starts empty. Three Console files read the DSN and
+  built no schema, so they passed only after another file. They now apply the
+  ladder. `tests/unit/test_r8_files_build_their_schema.py` refuses a file that
+  reads an R8 DSN and builds no schema, unless an allowlist gives the reason.
+- pr-check puts `PYTHONHASHSEED=0` on the pytest command of the unit step, and
+  the PC lane renders that command too. The env of the step keeps `SHARD_`
+  names only. The id check records from the import of the conftest.
+- ADVISORY (R7), not fenced: a test id made from `random`, `os.urandom` or the
+  clock. The workers then collect different ids, and the run fails at once.
+- The unit step prints a `SHARD-MONITOR` line each 30 s with the load, the free
+  memory and the used swap. It changes no test.
+
+**The measurement (2026-11-30).** The step "Run unit tests (this shard)" of the
+serial FULL run 46448390047, and of the xdist run 46475024647 (head
+`57166d7a5b`). Both runs use the same `.test_durations`.
+
+| Shard | Serial | xdist | Gain |
+|---|---|---|---|
+| 1 | 40.1 min | 25.1 min | 1.6x |
+| 2 | 26.3 min | stalled | none (see below) |
+| 3 | 31.7 min | 14.0 min | 2.3x |
+| 4 | 23.2 min | 15.9 min | 1.5x |
+| 5 | 27.2 min | 12.4 min | 2.2x |
+| 6 | 31.8 min | 14.4 min | 2.2x |
+| 7 | 25.1 min | 12.7 min | 2.0x |
+| 8 | 18.0 min | 11.0 min, red | none (the schema fault above) |
+
+- The six shards that ended green take 179.1 min serial and 94.5 min under
+  xdist, a gain of 1.9x. The slowest shard sets the time of pr-check. It falls
+  from 40.1 min to 25.1 min, a gain of 1.6x. The target of about 3x is not met.
+- Each test runs slower under xdist. On shard 1 the sum of the test times
+  goes from 35.6 min to 69.9 min (1.96x). On shard 3 it goes from 27.8 min to
+  37.4 min (1.34x). The four workers and the two Postgres services share
+  4 vCPU, so 4 workers give about 2.8 workers of work on shard 1.
+- One file sets a floor. `test_agent_map_r8.py` takes 14.0 min on one worker
+  of shard 1 (7.2 min serial). `loadfile` cannot split a file.
+- Each worker collects the whole tree. The first test starts about 2.6 min
+  after the step starts.
+- Shard 2 stalled. All four workers stopped within 10 s, at 17:43:37, after
+  6 min of tests. No stack dump came in 50 min, although `faulthandler_timeout`
+  is 900 s. The cancel took 4 min, and the log gained no line. That points to
+  the runner and not to one test, for example a lack of memory. One collection
+  of the tree holds 1.3 GB or more on the box. It is not proven. The
+  `SHARD-MONITOR` lines of the next run give the evidence.
+- Run 46505998117 proved it. On shard 2 the free memory fell by about 1 GB a
+  minute, from 9.3 GB to 0.3 GB, and the swap filled. The log then stopped.
+- The cause is in `tests/unit/test_mcp_edge_authority.py`. Its `_gateway()`
+  built a new app for each request. Each app built the route contexts of the
+  whole Projects router again. One process of `test_board_stats_filters_r8.py`
+  grew from 0.3 GB to 4.3 GB in 5 min, and it did not end in 15 min.
+- `_gateway()` now builds the app once, and it sets the overrides again on each
+  call. The same file then holds 0.4 GB and passes in 150 s. The compact file
+  holds 0.4 GB and passes in 159 s. The fix costs no speed. It keeps `-n 4`.
+- The `SHARD-MONITOR` line also prints the tmpfs of the two Postgres services
+  (`shmem`) and the four largest processes (`top`).
+- `test_r8_files_build_their_schema.py` reads the tree, so it is a scanner. It
+  is in the `safety` list of `tests/fences.json`.
+- The structlog patch of `tests/conftest.py` skips when structlog is missing.
+  The Windows job of the Tally bridge installs the bridge and pytest only, and
+  it failed to load the conftest. `test_structlog_cache_off.py` imports the
+  conftest with structlog and sqlalchemy blocked.
+- `test_web_fetch_guard.py` measured one pause of 153 ms against its bound of
+  150 ms. The worst-case read now takes the best of three tries, as
+  `test_web_readers.py` does. The bound stays 150 ms. A read that stops the
+  loop stops it on each try. Rule C of `test_no_new_clock_flakes.py` refuses
+  a single try of `_longest_gap`. That file is a process fence, so it warns in
+  build.
+- Not chosen: `--dist loadgroup` runs each test with no group alone, so it
+  breaks the file order that `loadfile` keeps. A serial pass would add a second
+  pytest start to each shard.
+
+- Run 46546404375 failed one test on shard 5, after its rerun:
+  `test_mcp_edge_claim.py::TestTheClaimRaceWithRuns::test_a_claim_and_a_member_start_never_deadlock`
+  gave 409 "This idempotency_key started another run". The race keys were
+  fixed (`race-member-{n}`). pytest-rerunfailures runs the test again on the
+  same module database, so the rerun reused the key of the first try. A local
+  run of the race twice on one database gives the same 409 with the old keys,
+  and 2 passed with the new ones.
+- The three race tests of that class now take a new key for each call
+  (`_race_key`). The cause of the first failed try is not known. A rerun
+  hides its message, and 40 runs of each race on a loaded box passed.
+- ADVISORY (R7), not fenced: a fixed idempotency key in an R8 test. A fixed
+  key is safe on the first try. A rerun after a failure can meet it again,
+  and then it fails with a 409 that hides the first failure. No fence: a key
+  that a test replays on purpose looks the same as a key that it reuses by
+  chance. The 16 files with a fixed key on 2026-12-01, with the count:
+  `test_agent_claim_scope_r8.py` 1, `test_agent_client_stamp.py` 6,
+  `test_agent_label_fence.py` 9, `test_agent_run_wait_ref_r8.py` 2,
+  `test_app_requests_r8.py` 2, `test_mcp_edge_agent_runs.py` 15,
+  `test_mcp_edge_archive.py` 1, `test_mcp_edge_assignees.py` 1,
+  `test_mcp_edge_claim.py` 4, `test_mcp_edge_comment_edit_r8.py` 7,
+  `test_mcp_edge_comments.py` 16, `test_mcp_edge_outside_decision.py` 1,
+  `test_mcp_edge_task_writes.py` 4, `test_mcp_edge_write_clarity.py` 1,
+  `test_pm_project_updates_r8.py` 4 and `test_pm_templates_r8.py` 1.
+- `test_lock_probes_name_their_database.py` refuses a probe of `pg_locks` or
+  `pg_stat_activity` that names no database and no pid. `pid <>
+  pg_backend_pid()` is not a filter. `test_mcp_registry_r8.py` now names its
+  database. The allowlist holds `test_reach_push.py::_foreign_waiters`: it
+  counts waiters that it made itself, on keys of a fresh organization.
+- ADVISORY (R7), not fenced: a test helper must not build a new FastAPI app for
+  each request in a loop. Each app builds the route contexts of its routers
+  again, and one worker grew by 0.8 GB a minute. No fence: an app for each test
+  is fine and common, and a scan cannot tell a call per test from a call per
+  request. The `top` field of `SHARD-MONITOR` shows the next one.
+
+**The measurement of run 46541257528 (head `b681e8294e`).**
+
+| Shard | Serial | xdist | Gain |
+|---|---|---|---|
+| 1 | 40.1 min | 16.8 min | 2.4x |
+| 2 | 26.3 min | 10.1 min | 2.6x |
+| 3 | 31.7 min | 14.0 min | 2.3x |
+| 4 | 23.2 min | 13.3 min | 1.7x |
+| 5 | 27.2 min | 11.8 min | 2.3x |
+| 6 | 31.8 min | 18.0 min | 1.8x |
+| 7 | 25.1 min | 9.8 min | 2.6x |
+| 8 | 18.0 min | 13.5 min, one red test | 1.3x |
+
+The eight shards take 223.4 min serial and 107.3 min under xdist, a gain of
+2.1x. The slowest shard falls from 40.1 min to 18.0 min, a gain of 2.2x. The
+target of about 3x is not met.
+
+**Fences.** `tests/unit/test_xdist_worker_databases.py` (R8, in the `must_run`
+list), `tests/unit/test_collection_ids_are_stable.py`,
+`tests/unit/test_r8_files_build_their_schema.py`,
+`tests/unit/test_lock_probes_name_their_database.py`,
+`tests/unit/test_structlog_cache_off.py`,
+`tests/unit/test_pytest_only_selected.py`,
+`tests/unit/test_ci_unit_guard.py`, `tests/unit/test_ci_pc.py` and
+`tests/unit/test_deploy_pipeline.py`.
+**Verify:** run each of the nine files with `uv run pytest <file> -q`, with
+both R8 variables set. The live test is one FULL pr-check run of the pull
+request. Its shards must be green. The test steps of the eight shards must take
+about half of their serial sum or less, and the slowest shard must gain 1.6x or
+more. The target of about 3x stays a target. This slice does not meet it.
 
 **CIV-4e-1c as built (task 4671).**
 

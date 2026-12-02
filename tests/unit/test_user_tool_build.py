@@ -1076,6 +1076,10 @@ _INJECTED = frozenset({"build_tool", "run_tool"})
 
 
 INJECTION = "apps/services/orchestrator/orchestrator/_tool_injection.py"
+#: SBX-20b (§12.8 decision 1): the no-match path reads the one flag reader
+#: of the inline build, and nothing else of the engine.
+GAP_PATH = "apps/services/orchestrator/orchestrator/tool_gap_path.py"
+_GAP_PATH_NAMES = frozenset({"inline_on"})
 
 
 def _engine_imports(tree: Any) -> set[str]:
@@ -1147,18 +1151,20 @@ def _scan_engine(root: Path = REPO_ROOT) -> list[str]:
     import ast
 
     found = [f"{rel} uses the engine"
-             for rel in _callers_of(_ENTRY, frozenset({ENGINE, INJECTION}), root)]
-    injection = root / INJECTION
-    if injection.is_file():
-        names = _engine_imports(ast.parse(injection.read_text(encoding="utf-8")))
-        if names - _INJECTED:
-            found.append(f"{INJECTION} imports {sorted(names - _INJECTED)}")
-        tree = ast.parse(injection.read_text(encoding="utf-8"))
+             for rel in _callers_of(_ENTRY, frozenset({ENGINE, INJECTION, GAP_PATH}), root)]
+    for rel, allowed in ((INJECTION, _INJECTED), (GAP_PATH, _GAP_PATH_NAMES)):
+        module = root / rel
+        if not module.is_file():
+            continue
+        tree = ast.parse(module.read_text(encoding="utf-8"))
+        names = _engine_imports(tree)
+        if names - allowed:
+            found.append(f"{rel} imports {sorted(names - allowed)}")
         entries = ("start_build", "start_run", "acquire_tool")
         if any((isinstance(n, ast.Name) and n.id in entries)
                or (isinstance(n, ast.Attribute) and n.attr in entries)
                for n in ast.walk(tree)):
-            found.append(f"{INJECTION} names start_build, start_run or acquire_tool in code")
+            found.append(f"{rel} names start_build, start_run or acquire_tool in code")
     engine = root / ENGINE
     if engine.is_file():
         tree = ast.parse(engine.read_text(encoding="utf-8"))
@@ -1183,7 +1189,8 @@ def test_only_build_tool_starts_a_build_after_the_card() -> None:
     production module imports the engine, and ``_tool_injection.py``
     imports ``build_tool`` and ``run_tool`` (SBX-5b4) and nothing else of
     it. Only ``run_tool`` names ``start_run``. Only the engine reaches
-    ``acquire_tool``.
+    ``acquire_tool``. SBX-20b: ``tool_gap_path.py`` imports ``inline_on``,
+    the one flag reader of the inline build, and nothing else of it.
 
     Mutations: call ``start_build`` before the card, or drop the ``is not
     True`` return, or import ``start_build`` in ``_tool_injection.py``, or
@@ -1218,7 +1225,11 @@ def test_the_engine_scan_turns_red(tmp_path: Path) -> None:
         "    approved = await request_confirmation('t')\n"
         "    if approved is not True:\n        return 'no'\n"
         "async def other():\n    return start_build\n", encoding="utf-8")
+    gap_path = tmp_path / GAP_PATH
+    gap_path.write_text("from acb_skills.user_tool_build import inline_on, start_build\n",
+                        encoding="utf-8")
     found = _scan_engine(tmp_path)
+    assert any(f"{GAP_PATH} imports ['start_build']" in f for f in found), found
     assert any("imports ['start_build']" in f for f in found), found
     assert any("names start_build" in f for f in found), found
     eng_runs = tmp_path / "runs" / ENGINE

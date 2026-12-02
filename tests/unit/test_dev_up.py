@@ -159,7 +159,7 @@ class TestToolBuildSwitch:
     DEMO = "0c0c0c0c-0000-4000-8000-0000000004b2"
     NAMES = ("MAF_CODING_SCOPE", "SANDBOX_DOOR_ORGS", "SANDBOX_EGRESS_ENABLED",
              "SANDBOX_EGRESS_DOOR_UPSTREAM", "USER_TOOL_FIND_ENABLED", "TOOL_SEARCH_ORGS",
-             "SEAMLESS_TOOLS_ORGS")
+             "SEAMLESS_TOOLS_ORGS", "USER_TOOL_INLINE_ORGS")
 
     @needs_bash
     def test_the_tool_build_switch_is_opt_in(self, tmp_path):
@@ -186,6 +186,9 @@ class TestToolBuildSwitch:
         assert gw["SANDBOX_EGRESS_ENABLED"] == "true"
         assert gw["USER_TOOL_FIND_ENABLED"] == "true"
         assert gw["SANDBOX_EGRESS_DOOR_UPSTREAM"] == "172.17.0.1:8400"
+        # SBX-20b (§12.8 decision 9, done-when 18): the inline build, for the
+        # demo org only. Mutation: drop the line or name `*` -> red.
+        assert gw["USER_TOOL_INLINE_ORGS"] == self.DEMO
         assert "*" not in "".join(gw[n] for n in self.NAMES)
         for name in self.NAMES:
             assert name not in on["web"], name
