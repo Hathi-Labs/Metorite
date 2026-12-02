@@ -1214,12 +1214,17 @@ def docs_enabled(env: str) -> bool:
 
 _docs_enabled = docs_enabled(get_settings().acb_env)
 
+from gateway.routes.projects.run_gate import RUN_ALLOWED_ROUTES  # noqa: E402
+
 app = FastAPI(
     title="AI Company Brain — Gateway",
     version="0.0.1",
     description="Pull queries, push notifications, approvals. See project-docs/system_architecture.md §3.",
     lifespan=lifespan,
-    dependencies=[require_authenticated(public=PUBLIC_ROUTES)],
+    # H-444 gap 4: a dispatched run reaches only `RUN_ALLOWED_ROUTES`. The
+    # gate is this one dependency, so each route of the app passes it.
+    dependencies=[require_authenticated(
+        public=PUBLIC_ROUTES, run_allowed=RUN_ALLOWED_ROUTES)],
     docs_url="/docs" if _docs_enabled else None,
     redoc_url="/redoc" if _docs_enabled else None,
     openapi_url="/openapi.json" if _docs_enabled else None,
