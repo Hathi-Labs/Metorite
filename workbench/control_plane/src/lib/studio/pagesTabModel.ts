@@ -5,6 +5,7 @@
  * rule, as pure functions, so a test can run them with no DOM. An edit is NEVER written here. Each
  * act calls a function of `frameEdit.ts`, and `applyFrame` sends the result only when it differs.
  */
+import { codePointLength } from "./codePoints";
 import { countCanShow } from "./draftProblems";
 import { colsFloor, put } from "./frameEdit";
 import { LAYOUTS, MAX_NAV_ROWS, MAX_NAV_SECTIONS, PRESET_REGIONS, type LayoutName, type StudioManifest } from "./manifest";
@@ -370,7 +371,7 @@ export const countListNote = (name: string): string =>
 export function headerTextWhy(text: unknown): string | null {
   if (typeof text !== "string" || text.trim() === "") return HEADER_BLANK;
   if (CONTROL.test(text)) return HEADER_CONTROL;
-  if ([...text].length > PAGE_CAPS.headerText) return HEADER_LONG;
+  if (codePointLength(text) > PAGE_CAPS.headerText) return HEADER_LONG;
   return null;
 }
 
@@ -378,7 +379,7 @@ export function headerTextWhy(text: unknown): string | null {
 export function countLabelWhy(label: unknown): string | null {
   if (typeof label !== "string" || label.trim() === "") return null;
   if (CONTROL.test(label)) return HEADER_CONTROL;
-  if ([...label].length > PAGE_CAPS.countLabel) return COUNT_LABEL_LONG;
+  if (codePointLength(label) > PAGE_CAPS.countLabel) return COUNT_LABEL_LONG;
   return null;
 }
 
