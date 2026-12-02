@@ -13190,10 +13190,10 @@ review. A fence file below is new unless the row says so.
 | **CRM-UI-1** Operator editors | 3705 | STANDARD | The panel offers contains, starts with, not, one of, empty, number compare and date range | `crmUI1.test.ts` |
 | **CRM-UI-2** Filter sidebar | 3706 | STANDARD | The sidebar and the chips write one view state | `crmUI2.test.ts` |
 | **CRM-UI-4** Related lists ✅ built 2026-12-01 on `crm-ui4-mt-b17cb141`, not merged | 3708 | STANDARD | "View all" opens the filtered list, and the address keeps the filter | `crmUI4.test.ts` |
-| **CRM-UI-5** Timeline and related filters | 3709 | STANDARD | The builder first names the missing filter on the task. The type filter of the timeline is built (CRM-X4) | `crmUI5.test.ts` |
+| **CRM-UI-5** Timeline and related filters ✅ built 2026-12-02 on `crm-ui5-mt-56431465`, not merged | 3709 | STANDARD | The builder first names the missing filter on the task. The type filter of the timeline is built (CRM-X4). Built: the task state filter (§21.3a) | `crmUI5.test.ts` |
 | **CRM-U17b** One save mark | 1318 | STANDARD | §20.21 states it | §20.21 |
 | **CRM-X8b** Shape the board | 4602 | STANDARD | A member chooses card fields, folds a lane and sees one won and lost lane | `crmX8b.test.ts` |
-| **CRM-X10** Phone | 4603 | STANDARD | One lane with a picker, a stage move from the lane card with no drag, and "Log this call" with its composer in view | `crmX10.test.ts` |
+| **CRM-X10** Phone | 4603 (phone part X10a built 2026-12-02, not merged, §21.7) | STANDARD | One lane with a picker, a stage move from the lane card with no drag, and "Log this call" with its composer in view | `crmX10.test.ts` |
 
 **Order inside a step.** Build UX-1, UX-2 and UI-1a first, because they change
 no gateway code. Then build UI-3 and X9.
@@ -13287,6 +13287,30 @@ word.
 - CRM-X10: the phone list cards are built. X10 keeps the composer.
 - CRM-U4: UX-2 takes the empty state of the list. The skeletons stay in CRM-U4.
 
+### 21.3a CRM-UI-5 built note (2026-12-02, task 3709)
+
+**Built.** The Tasks filter of the record timeline takes a second row: Any
+state, Open and Done, each with its count. A filtered timeline shows "7 of 9
+entries hidden by the filter" with a "Clear filter" button that resets both
+rows. An empty filtered stream reads "No open tasks on this record", never
+"Nothing logged yet".
+
+**Why this filter.** CRM-X4 built the type filter (`Timeline.tsx`,
+`filterTimeline`). The gap was the state of a task, because a member who opens
+a deal asks what is still open.
+
+A filter by author or by date needs no gateway change either, but it helps less. Zoho maps the member email of an entry,
+so "Mine" would hide rows that the member owns. The related lists already hold
+counts, "Showing 50 of 73" and "View all" (CRM-UI-4). The "View all" list takes
+the filters of the list screen, so a related filter needs no second control.
+
+**Where.** `narrowTimeline`, `taskStateCounts`, `hiddenLine` and
+`filteredEmptyLine` in `app/crm/lib/timeline.ts`. `Timeline.tsx` draws them.
+The choice lives in the component and resets with the record. No browser
+storage, no gateway change, no migration and no flag. `page.tsx` does not change.
+
+**Open.** Filter by author and by date range. A saved timeline filter.
+
 ### 21.4 Rules for each slice
 
 1. Use the shared parts: `src/lib/savedViews/`, `ViewChips`, `filterModel`,
@@ -13330,3 +13354,22 @@ search result only. Each was read on 2026-11-30.
 **Not verified.** Empty states and onboarding in all three products. Mobile in
 Zoho and Odoo. The record page of Odoo. A second read of Z1 failed, so the Z1
 claims rest on one read.
+
+### 21.7 CRM-X10a built note (2026-12-02, task 4603)
+
+**Built, not merged.** The phone part of CRM-X10. The lane picker and the stage
+move from the lane card wait for CRM-X8b (PR 3374), which changes the board.
+
+- A tap on a phone number still dials. The link holds digits only, as before.
+- The tap also tells the record page. The page shows one line, "Called
+  <number>?", with a **Log this call** button and a dismiss button.
+- The button logs nothing. It opens the Timeline tab with the Call composer in
+  focus. The member writes the note and logs it with a second tap.
+- The composer scrolls into place after it takes focus, and again when the
+  visual viewport resizes (the keyboard of a phone).
+- The pending call lives in the state of the record page. No browser store
+  holds it, and it ends when the page closes.
+- A list cell has no record page around it, so its link only dials.
+- No gateway change and no migration.
+
+Fence: `src/app/crm/components/crmX10.test.ts`.

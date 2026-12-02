@@ -705,15 +705,15 @@ MANIFEST: tuple[Route, ...] = (
     # chat reads the same counts through a tool after EA-12e.
     Route("GET", "/projects/{project_id}/agent-summary", "agent_summary", "A"),
     # WS-AGA AGA-7 (agents_view.md §6): the member view of agents, dark behind
-    # AGENTS_VIEW_ORGS. A read, so class A. The chat tool comes with the pack
-    # `agents-overview` of AGA-11. It is in no door set (no MCP_ROUTES row).
+    # AGENTS_VIEW_ORGS. A read, so class A. AGA-11 (task 2125) built its chat
+    # tool `agents_list`. It is in no door set (no MCP_ROUTES row).
     # WS-MCP SW-102 adds `shape=map` (the map read, dark behind
     # AGENT_MAP_ORGS too) to the same route. The manifest keys on the method
     # and the path, so the map shares this class A row and its tool.
     Route("GET", "/projects/agents/overview", "agents_list", "A"),
     # WS-AGA AGA-9: the drill-down, the last 40 runs of one agent, dark behind
-    # the same flag. A read, so class A. Its tool is `agent_recent_runs` of the
-    # AGA-11 pack. It is in no door set.
+    # the same flag. A read, so class A. Its tool is `agent_recent_runs`
+    # (AGA-11, task 2125). It is in no door set.
     Route("GET", "/projects/agents/{agent_key}/runs", "agent_recent_runs", "A"),
     # ── needs_attention.py — Needs attention (WS-55 SW-11a, spec §12.7) ──────
     # Stalled runs, open runs of closed tasks and tasks blocked by parked work,
@@ -809,10 +809,8 @@ PLANNED: dict[str, str] = {
     # replace of SW-43a and SW-43b.
     # WS-55 EA-13e (2026-10-18) added the summary route for the board strip.
     "agent_summary": "WS-55, in-product chat parity, after EA-12e",
-    # WS-AGA AGA-7 (2026-11-11) added the member view of agents.
-    "agents_list": "WS-AGA AGA-11 (Metorite task 2114), the chat pack agents-overview",
-    # WS-AGA AGA-9 (2026-11-11) added the drill-down of one agent.
-    "agent_recent_runs": "WS-AGA AGA-11 (Metorite task 2114), the chat pack agents-overview",
+    # WS-AGA AGA-11 (task 2125) built `agents_list` and `agent_recent_runs`
+    # in the projects-authority pack.
     # WS-55 EA-6b (2026-10-15) added the claim route for an outside agent.
     # The chat assigns through `assign` and moves through `update_task`.
     "claim_task": "WS-55, in-product chat parity, after EA-12e",
@@ -1002,7 +1000,8 @@ READ_ONLY_POSTS: frozenset[tuple[str, str]] = frozenset(
 #: (R11, user_management_contract.md). The fence ignores these four and
 #: fails on any other header a dependency adds.
 IDENTITY_HEADERS: frozenset[str] = frozenset(
-    {"x-user-email", "x-user-role", "authorization", "x-actor-via"}
+    {"x-user-email", "x-user-role", "authorization", "x-actor-via", "x-run-agent",
+     "x-run-task"}
 )
 
 #: For each mapped route: request field -> the tool that sends it. The value is
@@ -1895,8 +1894,9 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     ("PUT", "/projects/agent-runs/{run_id}/plan"): {
         "topology": _AGENT_SESSION_REASON,
     },
-    # The read of the agents overview (AGA-7). The chat reads agents with the
-    # run tools. These fields shape the web section only.
+    # The read of the agents overview (AGA-7). The chat reads the plain list
+    # with `agents_list` (AGA-11), which sends no field. These fields shape the
+    # web section only.
     ("GET", "/projects/agents/overview"): {
         "project_id": _AGENT_OVERVIEW_REASON,
         "shape": _AGENT_OVERVIEW_REASON,
@@ -2196,7 +2196,11 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
         # each task itself.
         "with_task": "G23",
     },
-    ("GET", "/projects/agent-runs/{run_id}"): {"after": "G23", "wait_s": "G23"},
+    # SW-125: `order` (oldest or newest) is a read field like `after`. The
+    # MCP edge tool `get_agent_run` sends it. The chat has no run tool yet.
+    ("GET", "/projects/agent-runs/{run_id}"): {
+        "after": "G23", "wait_s": "G23", "order": "G23",
+    },
     ("POST", "/projects/tasks/{task_id}/agent-runs"): {
         "external_link": "G23", "idempotency_key": "G23",
         "connection_id": "G23", "body": "G23",
@@ -2415,6 +2419,12 @@ UI_ACTIONS: dict[str, str] = {
     "intakeApi.undoDuplicate": "triage_intake",
     # ── questionsApi (WS-55 EA-18b): Questions for me ────────────────────
     "questionsApi.list": "agent_questions",
+    # ── agentsOverviewApi · agentMapApi · agentRecentRunsApi (WS-AGA AGA-11) ─
+    # The Agents at work section, the Agents map and the Recent runs list.
+    # The map is `shape=map` of the overview route, so it shares its tool.
+    "agentsOverviewApi.read": "agents_list",
+    "agentMapApi.read": "agents_list",
+    "agentRecentRunsApi.read": "agent_recent_runs",
     # ── templatesApi (WS-39 TPL-1b): project templates ───────────────────
     "templatesApi.list": "list_templates",
     "templatesApi.save": "save_as_template",

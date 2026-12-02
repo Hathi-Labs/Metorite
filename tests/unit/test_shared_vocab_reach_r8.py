@@ -72,7 +72,7 @@ from fastapi import Request
 from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
-from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit._tenant_ladder import tenant_engine_scope, triggers_off
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     promoted,
@@ -206,8 +206,7 @@ def world(promoted):  # noqa: F811 — a fixture
     # Org B rows UNDER org A's space. Migration 161's trigger copies the org of
     # the parent, so a normal insert cannot make one. The superuser seed turns
     # the trigger off for this one transaction, so the rows keep org B.
-    with promoted.admin_engine.begin() as c:
-        c.execute(text("SET LOCAL session_replication_role = replica"))
+    with promoted.admin_engine.begin() as c, triggers_off(c, "pm_projects"):
         _project(c, b, "B INTRUDER", parent=ns.space)
         _project(c, b, "B OWNER", parent=ns.space, owns=True)
     with promoted.admin_engine.connect() as c:

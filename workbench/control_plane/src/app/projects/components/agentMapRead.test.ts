@@ -47,17 +47,19 @@ async function drive(want: MapDetail, read: Read, ticks: number, { fresh = true 
 }
 
 describe("one call for each refresh", () => {
-  it("reads the summary once per load and per tick under Active", async () => {
+  it("reads the tree once per load and per tick under Active, and never the summary (AMR-23)", async () => {
     const { read, queries } = seam();
-    await drive(mapDetail(true, "active"), read, 2);
-    expect(read).toHaveBeenCalledTimes(3);
-    expect(new Set(queries())).toEqual(new Set([`shape=map&project_id=${PID}&detail=summary`]));
-  });
-  it("reads the tree once per load and per tick under All, and never the summary", async () => {
-    const { read, queries } = seam();
-    await drive(mapDetail(true, "all"), read, 2);
+    await drive(mapDetail(true), read, 2);
     expect(read).toHaveBeenCalledTimes(3);
     expect(queries().every((q) => q.endsWith("detail=tree"))).toBe(true);
+  });
+  it("reads the tree once per load and per tick under All, and never the summary", async () => {
+    // AMR-23: the choice of Active or All is no longer an input of the read.
+    const { read, queries } = seam();
+    await drive(mapDetail(true), read, 2);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(queries().every((q) => q.endsWith("detail=tree"))).toBe(true);
+    expect(mapDetail(false)).toBe("plain");
   });
   it("makes no call with no load: a tick of a dark or failed read, or of a hidden page, reads nothing", () => {
     expect(tickReads("dark", true)).toBe(false);
