@@ -405,7 +405,7 @@ def gen_constraints(tables: list[str]) -> str:
 #: an UNSET setting read NULL. ``NULLIF(..., '')`` makes an EMPTY one read NULL
 #: too: a connection that bound a tenant once reads ``''`` after its commit, for
 #: the rest of its life, and ``''::uuid`` raises 22P02. Either way the policy
-#: matches no row. Migration 597 moves the live policies to this form, and
+#: matches no row. Migration 602 moves the live policies to this form, and
 #: ``tests/unit/test_tenant_policy_nullif.py`` holds every new policy to it.
 TENANT_PREDICATE_RHS = "NULLIF(current_setting('app.tenant_id', true), '')::uuid"
 
