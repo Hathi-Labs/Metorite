@@ -59,6 +59,7 @@ export function StartOverBody({
   onCancel: () => void;
 }) {
   const total = counts?.total ?? 0;
+  const salesforce = counts?.salesforce_records ?? 0;
   const at = STEPS.indexOf(state.step);
   return (
     <div className="flex flex-col gap-4 px-5 pb-5">
@@ -78,9 +79,9 @@ export function StartOverBody({
 
       {state.step === "counts" && (
         <>
-          <p className="text-xs text-muted-foreground">{countsSentence(total)}</p>
+          <p className="text-xs text-muted-foreground">{countsSentence(total, salesforce)}</p>
           <dl className="divide-y divide-border/60 rounded-lg border border-border">
-            {countLines(counts?.counts).map((line) => (
+            {countLines(counts?.counts, salesforce).map((line) => (
               <div key={line.key} className="flex items-center gap-3 px-3 py-1.5 text-xs">
                 <dt className="flex-1 text-muted-foreground">{line.label}</dt>
                 <dd className="tabular-nums text-foreground">{formatCount(line.count)}</dd>

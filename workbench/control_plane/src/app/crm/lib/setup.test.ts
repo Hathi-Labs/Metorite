@@ -48,3 +48,20 @@ describe("the setup hub's words", () => {
     );
   });
 });
+
+describe("the Salesforce line of the start-over dialog (MIR-1b)", () => {
+  it("adds no line for an org with no copy", () => {
+    expect(countLines({ deals: 3 }, 0)).toEqual(countLines({ deals: 3 }));
+    expect(countLines({ deals: 3 }).map((l) => l.key)).not.toContain("salesforce_records");
+  });
+
+  it("adds one labelled line at the end for a copy", () => {
+    const lines = countLines({ deals: 3 }, 12);
+    expect(lines).toHaveLength(7);
+    expect(lines[6]).toEqual({
+      key: "salesforce_records",
+      label: "Salesforce records (the copy)",
+      count: 12,
+    });
+  });
+});

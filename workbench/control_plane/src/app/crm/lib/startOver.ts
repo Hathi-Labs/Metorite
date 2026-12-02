@@ -89,7 +89,10 @@ export function confirmLabel(total: number): string {
 }
 
 /** The sentence of step 1. */
-export function countsSentence(total: number): string {
+export function countsSentence(total: number, salesforce = 0): string {
+  if (total === 0 && salesforce > 0) {
+    return "This CRM holds no records of its own. The change also deletes the Salesforce copy. You cannot undo it.";
+  }
   return total === 0
     ? "This CRM holds no records. The change removes the setup only."
     : "This change removes every record below. You cannot undo it.";
