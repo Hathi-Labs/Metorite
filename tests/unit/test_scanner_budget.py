@@ -88,7 +88,6 @@ OVER_BUDGET: dict[str, str] = {
     "tests/unit/test_service_identity_and_webhook_auth.py": "task 4037, dated 2026-11-26, 39 s",
     # Over the budget in the refresh of 2026-12-01 (CIV-4e-1).
     "tests/unit/test_aroh_sql_test_script.py": "task 4495, new in the refresh of 2026-12-01, 41 s",
-    "tests/unit/test_email_html_hot_only.py": "task 4495, new in the refresh of 2026-12-01, 32 s",
     "tests/unit/test_fold_keeps_frames_whole.py": "task 4495, new in the refresh of 2026-12-01, 43 s",
     "tests/unit/test_idle_work.py": "task 4495, new in the refresh of 2026-12-01, 42 s",
     "tests/unit/test_no_direct_ai_vendor_calls_web.py": "task 4495, new in the refresh of 2026-12-01, 39 s",
@@ -96,6 +95,9 @@ OVER_BUDGET: dict[str, str] = {
     "tests/unit/test_probe_present_tests.py": "task 4495, new in the refresh of 2026-12-01, 30 s",
     "tests/unit/test_projects_nudge_attach_r8.py": "task 4495, new in the refresh of 2026-12-01, 32 s",
     "tests/unit/test_task_refs_text_links.py": "task 4495, new in the refresh of 2026-12-01, 31 s",
+    # Over the budget in the refresh of 2026-12-02 (CIV-4e-1).
+    "tests/unit/test_background_ai_member.py": "task 4495, new in the refresh of 2026-12-02, 38 s",
+    "tests/unit/test_run_member_address.py": "task 4495, new in the refresh of 2026-12-02, 31 s",
 }
 
 
