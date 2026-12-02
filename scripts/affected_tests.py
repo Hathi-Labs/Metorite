@@ -391,6 +391,35 @@ def scanning_tests(tests: dict[str, str]) -> set[str]:
     return {t for t, body in tests.items() if _SCAN_IDIOM.search(body) and _is_scanner(body)}
 
 
+# CIV-34 (task 4885, 2026-12-02). The scanners above follow a Python change
+# only. A test that walks `workbench/` for `.ts` files did not run for a
+# TypeScript-only diff, and main went red twice that way (TOUCH_OUT, task 3559,
+# and KIT_FRAME_SHOTS, PR 3409, both in test_integrations_env_hardening.py). A
+# changed file with one of these suffixes now selects each test that uses a scan
+# idiom and holds a quoted literal of the suffix: ".ts", "*.ts", "**/*.spec.ts".
+# `.sql` stays out: 207 tests glob it to build a schema, and a migration has its
+# own rules. `.md` stays out: a docs diff selects no scanner (a fence below).
+SCANNED_SUFFIXES = ("ts", "tsx", "js", "mjs", "cjs", "sh", "yml", "yaml", "json", "css", "toml", "html")
+_SUFFIX_LITERAL = {
+    s: re.compile(r"""["'](?:[^"'\s]*\*[^"'\s/]*)?\.""" + s + r"""["']""") for s in SCANNED_SUFFIXES
+}
+
+
+def suffix_scanning_tests(changed: list[str], tests: dict[str, str]) -> set[str]:
+    """The scan-idiom tests that name the suffix of a changed file (CIV-34).
+
+    A false hit costs only time: about 18 tests for a `.ts` change."""
+    suffixes = {Path(c).suffix[1:] for c in changed} & set(SCANNED_SUFFIXES)
+    if not suffixes:
+        return set()
+    pats = [_SUFFIX_LITERAL[s] for s in sorted(suffixes)]
+    return {
+        t
+        for t, body in tests.items()
+        if _SCAN_IDIOM.search(body) and any(p.search(body) for p in pats)
+    }
+
+
 def _package_router_tests(
     dotted: str, src_users: dict[str, set[str]], test_users: dict[str, set[str]]
 ) -> set[str]:
@@ -464,6 +493,8 @@ def select(
 
     if scanners and any(c.endswith(".py") for c in changed):
         picked |= scanning_tests(tests)
+    if scanners:
+        picked |= suffix_scanning_tests(changed, tests)
 
     for path in changed:
         if path.startswith(FRONTEND_APPS) and not path.endswith(".md"):
@@ -1417,6 +1448,7 @@ def _gate(
     floor = set(_safety_fences(root))
     if any(c.endswith(".py") for c in changed):
         floor |= scanning_tests(tests)
+    floor |= suffix_scanning_tests(changed, tests)
     picked: set[str] = set(fence_tests)
     if needles is not None:
         # The two files stay out of `select`: their 150 importers are not
