@@ -1487,7 +1487,9 @@ slice, a slow tool ran with no word, or it failed at its cap.
    `{"on": false}`, and no other key. Inside the step, the timer of the call
    stops, as at a card. The step takes the "showing" place of rule 3 and sends
    no `progress` event. So a parallel slow call gets its line only after
-   "off". The step sends "off" on each exit path. Only
+   "off". The event marks the run. The first overlapping step sends "on",
+   and the last one sends "off". So a client with one boolean stays right.
+   The step sends "off" on each exit path. Only
    `user_tool_build.inline_on` opens it, so with `USER_TOOL_INLINE_ORGS`
    empty no run sends it. The fold and `executor._is_answer_event` drop it.
    Fence: `tests/unit/test_user_tool_progress_line.py`.

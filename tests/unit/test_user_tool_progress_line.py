@@ -301,6 +301,27 @@ async def test_quiet_step_holds_no_text(inline: Any) -> None:  # noqa: F811
     assert ran == ["x"]
 
 
+async def test_overlapping_quiet_steps_send_one_on_and_one_off() -> None:
+    """Review P2 of SBX-21a. The event marks the run, not the call: the first of
+    two overlapping steps sends ``on``, the last one sends ``off``, so a client
+    with one boolean stays right. A later step on the same queue starts again.
+
+    Mutation: send ``on`` and ``off`` for each step -> the exact list is red."""
+    with _bound(_RunQueue()) as queue:
+        a, b = pn.quiet_step(), pn.quiet_step()
+        await a.__aenter__()
+        await b.__aenter__()
+        await a.__aexit__(None, None, None)
+        assert [e["value"]["on"] for e in queue.seen if _is_quiet(e)] == [True], (
+            "the first off waits while a step still runs")
+        await b.__aexit__(None, None, None)
+        assert [e["value"]["on"] for e in queue.seen if _is_quiet(e)] == [True, False]
+        async with pn.quiet_step():
+            pass
+    assert [e["value"]["on"] for e in queue.seen if _is_quiet(e)] == [
+        True, False, True, False]
+
+
 # ── done-when 4: no second line ─────────────────────────────────────────────
 
 

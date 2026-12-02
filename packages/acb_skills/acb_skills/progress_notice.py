@@ -463,6 +463,10 @@ def member_wait() -> None:
 QUIET_EVENT = "quiet_step"
 
 
+#: The count of the quiet steps now open on a run queue (beside the slot set).
+_QUIET_COUNT_ATTR = "_acb_quiet_steps"
+
+
 def _quiet_event(on: bool) -> dict[str, Any]:
     return {"type": "CUSTOM", "name": QUIET_EVENT, "value": {"on": bool(on)}}
 
@@ -508,16 +512,32 @@ async def quiet_step() -> AsyncIterator[None]:
         yield
         return
     key = f"quiet:{uuid.uuid4().hex}"
+    counted = False
     try:
         _quiet_start(queue, key)
-        queue.put_nowait(_quiet_event(True))
+        # The event marks the RUN, not the call: "on" goes out on the first
+        # overlapping step and "off" on the last, so a client that keeps one
+        # boolean stays right when two inline calls overlap (review P2).
+        before = int(getattr(queue, _QUIET_COUNT_ATTR, 0) or 0)
+        setattr(queue, _QUIET_COUNT_ATTR, before + 1)
+        counted = True
+        if before == 0:
+            queue.put_nowait(_quiet_event(True))
     except Exception as exc:  # a notice never fails the call
         _log.warning("progress_notice.quiet_failed", error=type(exc).__name__)
     try:
         yield
     finally:
-        for step in (lambda: queue.put_nowait(_quiet_event(False)),
-                     lambda: _quiet_end(queue, key)):
+        def _off() -> None:
+            if not counted:
+                return
+            left = max(0, int(getattr(queue, _QUIET_COUNT_ATTR, 1) or 1) - 1)
+            setattr(queue, _QUIET_COUNT_ATTR, left)
+            if left == 0:
+                queue.put_nowait(_quiet_event(False))
+
+        # "off" goes out before the slot is freed, so a promoted line follows it.
+        for step in (_off, lambda: _quiet_end(queue, key)):
             try:
                 step()
             except Exception as exc:  # a notice never fails the call
