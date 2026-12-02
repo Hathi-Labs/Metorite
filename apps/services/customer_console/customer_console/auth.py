@@ -112,6 +112,7 @@ __all__ = [
     "ORGANIZATION_KEY_DEPENDENCIES",
     "PROVISION_CAPABILITY",
     "RESOLVE_CAPABILITY",
+    "SANDBOX_METER_CAPABILITY",
     "SEAT_ADMIN_CAPABILITY",
     "SERVE_CAPABILITY",
     "SHARED_TOKEN_ACTOR",
@@ -127,6 +128,7 @@ __all__ = [
     "PayingCaller",
     "ProvisionCaller",
     "ResolveCaller",
+    "SandboxMeterCaller",
     "SeatAdminCaller",
     "ServeReadCaller",
     "ServingCaller",
@@ -140,6 +142,7 @@ __all__ = [
     "razorpay_webhook_event",
     "require_internal",
     "require_operator",
+    "sandbox_meter_caller",
 ]
 
 _log = logging.getLogger("platform.auth")
@@ -266,6 +269,22 @@ BILLING_READ_CAPABILITY = "billing_read"
 #: workbench checked it for the organization key. The same three rules as the
 #: capabilities above apply: no migration, no granting route, a hand edit.
 BILLING_PURCHASE_CAPABILITY = "billing_purchase"
+
+#: **The EIGHTH capability: the gateway meters sandbox time** (SBX-7a,
+#: ``agent_sandbox.md`` §12.9 decision 1, confirmed by the owner 2026-12-02).
+#: It opens ``POST /sandbox/steps/admit`` and ``POST /sandbox/steps/record``.
+#:
+#: 🔴 **It goes on its OWN deployment key.** The Internal token and the
+#: ``serve`` key do not open these doors. A sandbox must not spend tokens, so
+#: the key that admits a sandbox step must not also reach the Router. The
+#: metered party never reports its own usage: the Console prices the step
+#: from its own card, and the gateway sends only seconds.
+#:
+#: ⚠️ **Same three rules as the capabilities above.** A capability is not a
+#: scheme. No migration carries this string. No HTTP route grants it, so the
+#: production key is minted by hand (O-b, §8 gate 7), and the doors ship
+#: dark until then.
+SANDBOX_METER_CAPABILITY = "sandbox_meter"
 
 
 @dataclass(frozen=True)
@@ -747,6 +766,41 @@ def organization_from_key_or_deployment(
             detail=f"deployment key lacks the {SERVE_CAPABILITY!r} capability",
         )
 
+    return _caller_for_member(
+        deployment_id=deployment_id,
+        prefix=prefix,
+        x_cc_member=x_cc_member,
+        x_cc_member_proven=x_cc_member_proven,
+        x_cc_agent=x_cc_agent,
+        x_cc_module=x_cc_module,
+        x_cc_run=x_cc_run,
+        x_cc_run_ceiling=x_cc_run_ceiling,
+    )
+
+
+def _caller_for_member(
+    *,
+    deployment_id: str,
+    prefix: str,
+    x_cc_member: str | None,
+    x_cc_member_proven: str | None,
+    x_cc_agent: str | None = None,
+    x_cc_module: str | None = None,
+    x_cc_run: str | None = None,
+    x_cc_run_ceiling: str | None = None,
+) -> Caller:
+    """The organization of a PROVEN member on this box, as a :class:`Caller`.
+
+    The member half of :func:`organization_from_key_or_deployment`, moved here
+    with no change so that two doors share it. The Router door calls it after
+    the ``serve`` check. The sandbox meter doors call it after the
+    ``sandbox_meter`` check (SBX-7a, :func:`sandbox_meter_caller`).
+
+    🔴 **One derivation, never two.** Placement ∩ membership, the app-box
+    seat rule, the 400, 403 and 409 refusals and the lifecycle gate live here
+    once. A second copy would let the two doors bill different tenants for one
+    member.
+    """
     member = (x_cc_member or "").strip()
     if not member:
         raise HTTPException(
@@ -1165,6 +1219,45 @@ _billing_purchase_dependency = deployment_or_operator(BILLING_PURCHASE_CAPABILIT
 #: plain two-arm closure, and its route refuses the operator arm.
 _serve_read_dependency = deployment_or_operator(SERVE_CAPABILITY)
 
+#: The sandbox meter's key check (SBX-7a). An EIGHTH closure from the same
+#: factory, registered in :data:`AUTHENTICATING_DEPENDENCIES` in the change
+#: that creates it. :func:`sandbox_meter_caller` refuses its operator arm.
+_sandbox_meter_dependency = deployment_or_operator(SANDBOX_METER_CAPABILITY)
+
+#: The refusal for an operator token at the sandbox meter. Written once.
+_SANDBOX_OPERATOR_REFUSAL = (
+    "this door serves the sandbox meter key of a box on behalf of a member; "
+    "the operator does not meter a sandbox step"
+)
+
+
+def sandbox_meter_caller(
+    deployment: Annotated[
+        DeploymentCaller | None, Depends(_sandbox_meter_dependency)
+    ],
+    x_cc_member: Annotated[str | None, Header()] = None,
+    x_cc_member_proven: Annotated[str | None, Header()] = None,
+) -> Caller:
+    """The organization a sandbox step bills, derived and never claimed (SBX-7a).
+
+    The key check is :func:`deployment_or_operator` with ``sandbox_meter``. So a
+    key without it is 403, and an org key or the Internal token is 401. The
+    operator arm is 403: staff do not run sandbox steps.
+
+    The member and the proof of the member are the same two headers the Router
+    door reads (``X-CC-Member``, ``X-CC-Member-Proven``). The organization is
+    then :func:`_caller_for_member`'s answer, the same derivation the Router
+    uses. The body can never name an organization (R11).
+    """
+    if deployment is None:
+        raise HTTPException(status_code=403, detail=_SANDBOX_OPERATOR_REFUSAL)
+    return _caller_for_member(
+        deployment_id=deployment.deployment_id,
+        prefix=deployment.key_prefix,
+        x_cc_member=x_cc_member,
+        x_cc_member_proven=x_cc_member_proven,
+    )
+
 #: ``None`` means *the operator arm*; a :class:`DeploymentCaller` means the
 #: deployment arm. The route reads the credential's identity, never the header.
 ResolveCaller = Annotated[DeploymentCaller | None, Depends(_resolve_dependency)]
@@ -1213,6 +1306,11 @@ ServeReadCaller = Annotated[
     DeploymentCaller | None, Depends(_serve_read_dependency)
 ]
 
+#: The sandbox meter doors (SBX-7a). A :class:`Caller` whose organization comes
+#: from the ``sandbox_meter`` key and the proven member. Never ``None``: the
+#: dependency refuses the operator arm itself.
+SandboxMeterCaller = Annotated[Caller, Depends(sandbox_meter_caller)]
+
 #: Every dependency in this module that authenticates somebody.
 #:
 #: This exists so CP-2b clause 1's fence
@@ -1242,6 +1340,7 @@ AUTHENTICATING_DEPENDENCIES: frozenset = frozenset({
     _billing_read_dependency,
     _billing_purchase_dependency,
     _serve_read_dependency,
+    _sandbox_meter_dependency,
 })
 
 #: The dependencies a CUSTOMER's own ``cc_live_`` key opens — all three.

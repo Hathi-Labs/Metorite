@@ -121,6 +121,7 @@ __all__ = [
     "set_provider_order_id",
     "try_assign_seat",
     "upsert_org_app",
+    "usage_billed",
     "write_redemption",
 ]
 
@@ -1280,6 +1281,27 @@ def record_usage(
     # unpriced path — every path today — writes no extra row.
     release_hold(conn, org_id=org_id, request_id=request_id)
     return True
+
+
+def usage_billed(conn: Connection, *, org_id: str, request_id: str) -> Decimal | None:
+    """The credits one usage row billed, or ``None`` when no row exists.
+
+    SBX-7a. A replayed sandbox record writes nothing, because
+    :func:`record_usage` is idempotent on ``(organization_id, request_id)``.
+    The door then answers the FIRST row's figure, so a retry of the gateway
+    reads the same number the first try drew.
+
+    Keyed on the org as well as the id, as migration 003 keys the uniqueness.
+    A bare ``request_id`` read would tell one tenant what another one billed.
+    """
+    billed = conn.execute(
+        text(
+            "SELECT billed_credits FROM usage_event "
+            "WHERE organization_id = CAST(:org AS uuid) AND request_id = :rid"
+        ),
+        {"org": org_id, "rid": request_id},
+    ).scalar_one_or_none()
+    return None if billed is None else Decimal(billed)
 
 
 # ── Spend reads (CP-7 slice 1 · D66) ────────────────────────────────────────
