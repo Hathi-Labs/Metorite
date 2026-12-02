@@ -300,7 +300,7 @@ def _make_draft(world: Any, email: str, manifest: dict[str, Any]) -> str:
         token = bind_tenant(world.a)
         try:
             async with packages._tenant_session() as db:
-                made = await packages.store.create_package(db, email, manifest)
+                made = await packages.store.create_package(db, email, manifest, author=packages.store.NO_HISTORY)
                 return str(made.id)
         finally:
             release_tenant(token)
@@ -312,7 +312,7 @@ def _put_manifest(world: Any, email: str, pid: str, manifest: dict[str, Any]) ->
         token = bind_tenant(world.a)
         try:
             async with packages._tenant_session() as db:
-                assert await packages.store.update_manifest(db, email, pid, manifest)
+                assert await packages.store.update_manifest(db, email, pid, manifest, author=packages.store.NO_HISTORY)
         finally:
             release_tenant(token)
     _run(world, go)

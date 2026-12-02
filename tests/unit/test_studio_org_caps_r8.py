@@ -156,7 +156,7 @@ def _run(w: Any, fn: Callable[[], Awaitable[Any]]) -> Any:
 
 async def _package(org: str, manifest: dict[str, Any]) -> tuple[str, store.StudioObject]:
     async with tenant_session(org) as db:
-        pid = (await packages_store.create_package(db, ANA, manifest)).id
+        pid = (await packages_store.create_package(db, ANA, manifest, author=packages_store.NO_HISTORY)).id
     async with tenant_session(org) as db:
         obj = await store.define_object(db, ANA, package_id=pid, name="thing", fields=FIELDS)
     assert obj is not None

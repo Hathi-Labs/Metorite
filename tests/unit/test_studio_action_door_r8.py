@@ -368,7 +368,7 @@ def _run(world: Any, fn: Callable[[], Awaitable[Any]]) -> Any:
 
 async def _package(org: str, member: str, manifest: dict[str, Any]) -> str:
     async with tenant_session(org) as db:
-        made = await packages_store.create_package(db, member, manifest)
+        made = await packages_store.create_package(db, member, manifest, author=packages_store.NO_HISTORY)
     return made.id
 
 
@@ -915,7 +915,7 @@ async def _set_action(world: Any, action: str, uses: str | None) -> None:
         manifest = dict(package.manifest)
         kept = [a for a in manifest["actions"] if a["id"] != action]
         manifest["actions"] = kept + ([{"id": action, "uses": uses}] if uses else [])
-        assert await packages_store.update_manifest(db, ANA, world.pkg, manifest) is not None
+        assert await packages_store.update_manifest(db, ANA, world.pkg, manifest, author=packages_store.NO_HISTORY) is not None
 
 
 async def _change(world: Any, change: str, action: str) -> None:
@@ -3076,7 +3076,7 @@ async def _rel_world(world: Any, reads_team: bool) -> SimpleNamespace:
             reads.append({"id": "see_team", "uses": "object:team.get"})
         manifest["actions"] = [a for a in manifest["actions"]
                                if a["id"] not in ("peek", "find")] + reads
-        assert await packages_store.update_manifest(db, ANA, world.pkg, manifest) is not None
+        assert await packages_store.update_manifest(db, ANA, world.pkg, manifest, author=packages_store.NO_HISTORY) is not None
     return SimpleNamespace(t1=t1.id, r1=r1.id, core=core, gone=gone)
 
 

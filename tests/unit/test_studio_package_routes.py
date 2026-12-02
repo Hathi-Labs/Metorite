@@ -159,7 +159,9 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
             live_version=r["live_version"], created_at=r["created"], updated_at=r["updated"],
             manifest_id=r["manifest"]["id"]) for r in rows]
 
-    async def create_package(db, member, manifest):
+    async def create_package(db, member, manifest, *, author):
+        # G17: the route names the session member as the author, never a body field.
+        assert author == store.member_author(member)
         store.check_manifest(manifest)
         pid = str(uuid.uuid4())
         now = tick()
@@ -169,7 +171,9 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
             "live_version": None, "created": now, "updated": now}
         return _package(w.packages[pid])
 
-    async def update_manifest(db, member, pid, manifest, *, expected_hash=None):
+    async def update_manifest(db, member, pid, manifest, *, author, expected_hash=None):
+        # G17: the route names the session member as the author, never a body field.
+        assert author == store.member_author(member)
         row = db.mine(member, pid)
         store.check_manifest(manifest)
         if row is None:

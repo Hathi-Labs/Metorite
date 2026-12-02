@@ -813,7 +813,9 @@ async def _create_checked(user: UserContext, manifest: dict[str, Any], *,
                     "code": PACKAGE_LIMIT,
                     "message": f"You hold {MAX_PACKAGES_PER_MEMBER} packages, the most "
                     "that one member holds."})
-            package = await store.create_package(db, user.email, manifest)
+            # The session member is the author (G17), never a body field (R5).
+            package = await store.create_package(db, user.email, manifest,
+                                                 author=store.member_author(user.email))
     await record_app_audit_bound(
         app_id=package.id, user_email=user.email, kind="action",
         detail={"op": "package.create",
@@ -978,7 +980,9 @@ async def save_draft(
     manifest, added, skipped = complete_record_actions(manifest)
     async with _tenant_session() as db:
         with _store_errors():
+            # The session member is the author (G17), never a body field (R5).
             package = await store.update_manifest(db, user.email, pid, manifest,
+                                                  author=store.member_author(user.email),
                                                   expected_hash=expected)
         if package is None:
             raise _not_found()

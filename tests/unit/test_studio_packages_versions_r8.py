@@ -132,7 +132,7 @@ def _go(world: Any, fn: Any) -> Any:
 
 async def _create(org: str, member: str = ANA, doc: dict[str, Any] | None = None) -> store.Package:
     async with tenant_session(org) as db:
-        return await store.create_package(db, member, doc or _manifest())
+        return await store.create_package(db, member, doc or _manifest(), author=store.NO_HISTORY)
 
 
 def _versions(world: Any, pid: str) -> list[tuple[Any, ...]]:
@@ -165,7 +165,7 @@ async def _publish(org: str, pid: str, notes: str = "", member: str = ANA,
 
 async def _edit(org: str, pid: str, doc: dict[str, Any]) -> None:
     async with tenant_session(org) as db:
-        assert await store.update_manifest(db, ANA, pid, doc) is not None
+        assert await store.update_manifest(db, ANA, pid, doc, author=store.NO_HISTORY) is not None
 
 
 # ── a. Publish ─────────────────────────────────────────────────────────────
@@ -251,7 +251,7 @@ def test_r8_a_rollback_to_v1_after_v2_makes_v3_and_restores_the_draft(world) -> 
         await _publish(a, pkg.id, "Two.")
         before = _versions(world, pkg.id)
         async with tenant_session(a) as db:
-            v3 = await store.rollback(db, ANA, pkg.id, 1, catalog=CATALOG)
+            v3 = await store.rollback(db, ANA, pkg.id, 1, catalog=CATALOG, author=store.NO_HISTORY)
         return pkg, before, v3
 
     pkg, before, v3 = _go(world, go)
@@ -281,11 +281,11 @@ def test_r8_a_publish_after_a_rollback_never_edits_an_old_row(world) -> None:
         await _edit(a, pkg.id, _manifest(name="Quotes two"))
         await _publish(a, pkg.id)
         async with tenant_session(a) as db:
-            await store.rollback(db, ANA, pkg.id, 1, catalog=CATALOG)
+            await store.rollback(db, ANA, pkg.id, 1, catalog=CATALOG, author=store.NO_HISTORY)
         before = _versions(world, pkg.id)
         await _publish(a, pkg.id, "Four.")
         async with tenant_session(a) as db:
-            await store.rollback(db, ANA, pkg.id, 2, catalog=CATALOG)
+            await store.rollback(db, ANA, pkg.id, 2, catalog=CATALOG, author=store.NO_HISTORY)
         return pkg, before
 
     pkg, before = _go(world, go)
@@ -305,10 +305,10 @@ def test_r8_a_rollback_to_the_live_version_or_a_missing_one_writes_nothing(world
         await _publish(a, pkg.id)
         out: dict[str, Any] = {"pkg": pkg}
         async with tenant_session(a) as db:
-            out["missing"] = await store.rollback(db, ANA, pkg.id, 9, catalog=CATALOG)
+            out["missing"] = await store.rollback(db, ANA, pkg.id, 9, catalog=CATALOG, author=store.NO_HISTORY)
         try:
             async with tenant_session(a) as db:
-                await store.rollback(db, ANA, pkg.id, 2, catalog=CATALOG)
+                await store.rollback(db, ANA, pkg.id, 2, catalog=CATALOG, author=store.NO_HISTORY)
         except store.PackageStoreError as exc:
             out["live"] = str(exc)
         return out
@@ -339,7 +339,7 @@ def test_r8_org_b_and_another_member_see_no_versions(world) -> None:
                     await store.list_versions(db, member, pkg.id),
                     await store.get_version(db, member, pkg.id, 1),
                     await store.publish_version(db, member, pkg.id, "x", catalog=CATALOG),
-                    await store.rollback(db, member, pkg.id, 1, catalog=CATALOG))
+                    await store.rollback(db, member, pkg.id, 1, catalog=CATALOG, author=store.NO_HISTORY))
         return out
 
     out = _go(world, go)
@@ -360,7 +360,7 @@ def test_r8_a_code_app_has_no_versions_through_the_package_store(world) -> None:
                 "RETURNING id::text"), {"s": f"old-{TAG}", "m": ANA})).one()
         async with tenant_session(a) as db:
             return (await store.publish_version(db, ANA, row[0], "", catalog=CATALOG),
-                    await store.rollback(db, ANA, row[0], 1, catalog=CATALOG),
+                    await store.rollback(db, ANA, row[0], 1, catalog=CATALOG, author=store.NO_HISTORY),
                     await store.list_versions(db, ANA, row[0]))
 
     assert _go(world, go) == (None, None, [])
@@ -455,7 +455,7 @@ def test_r8_a_failure_after_a_write_rolls_back_the_version_and_the_audit(world) 
         await _publish(a, pkg.id)
         with pytest.raises(RuntimeError):
             async with tenant_session(a) as db:
-                await store.rollback(db, ANA, pkg.id, 1, catalog=CATALOG)
+                await store.rollback(db, ANA, pkg.id, 1, catalog=CATALOG, author=store.NO_HISTORY)
                 raise RuntimeError("the caller fails after the store")
         return pkg
 
@@ -482,7 +482,7 @@ def test_r8_a_rollback_to_a_version_the_catalog_withdrew_writes_nothing(world) -
         before = (_versions(world, pkg.id), _app(world, pkg.id), _audit(world, pkg.id))
         with pytest.raises(store.PackageStoreError) as exc:
             async with tenant_session(a) as db:
-                await store.rollback(db, ANA, pkg.id, 1, catalog={})
+                await store.rollback(db, ANA, pkg.id, 1, catalog={}, author=store.NO_HISTORY)
         assert exc.value.errors
         return pkg, before
 

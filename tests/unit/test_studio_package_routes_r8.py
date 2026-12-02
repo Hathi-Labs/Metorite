@@ -1159,7 +1159,7 @@ def test_r8_a_member_holds_at_most_100_packages(world) -> None:
     async def go() -> tuple[tuple[int, Any], tuple[int, Any]]:
         async with tenant_session(world.a) as db:
             for _ in range(packages.MAX_PACKAGES_PER_MEMBER):
-                await packages_store.create_package(db, ANA, _manifest(_mid("cap")))
+                await packages_store.create_package(db, ANA, _manifest(_mid("cap")), author=packages_store.NO_HISTORY)
         full = await _call("create_package", world.a, ANA, payload=_manifest(_mid("cap")))
         other = await _call("create_package", world.a, BEN, payload=_manifest(_mid("cap")))
         return full, other

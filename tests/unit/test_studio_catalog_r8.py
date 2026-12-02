@@ -251,7 +251,7 @@ def pworld(promoted, monkeypatch):  # noqa: F811
     async def make(org, member, objects, n=0):
         async with tenant_session(org) as db:
             made = await packages_store.create_package(
-                db, member, _manifest(f"{w.mid}-{n}", wf["a"], wf["b"], objects))
+                db, member, _manifest(f"{w.mid}-{n}", wf["a"], wf["b"], objects), author=packages_store.NO_HISTORY)
         return made.id
 
     w.make = make
@@ -355,7 +355,7 @@ def test_r8_with_the_documents_flag_the_render_row_shows_for_that_org_only(pworl
 
     async def make():
         async with tenant_session(pworld.a) as db:
-            return (await packages_store.create_package(db, ANA, manifest)).id
+            return (await packages_store.create_package(db, ANA, manifest, author=packages_store.NO_HISTORY)).id
 
     pid = _go(pworld, make)
     off = {r["id"] for r in _list(pworld, pworld.a, ANA, app=pid)}

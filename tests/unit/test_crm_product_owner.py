@@ -139,7 +139,7 @@ class _NoSql:
 def test_a_member_with_the_reserved_prefix_makes_no_package(member: str) -> None:
     manifest = {"studio": 1, "id": "visits", "name": "Visits", "purpose": "p"}
     with pytest.raises(store.PackageStoreError, match="reserved"):
-        asyncio.run(store.create_package(_NoSql(), member, manifest))
+        asyncio.run(store.create_package(_NoSql(), member, manifest, author=store.NO_HISTORY))
 
 
 def test_a_member_manifest_of_kind_system_still_gets_a_member_slug() -> None:

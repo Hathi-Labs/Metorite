@@ -119,7 +119,7 @@ async def _package(org: str, mid: str) -> tuple[str, dict[str, str]]:
     """A draft package of Ana with the four objects, synced as a publish syncs."""
     manifest = _manifest(mid)
     async with tenant_session(org) as db:
-        made = await packages_store.create_package(db, ANA, manifest)
+        made = await packages_store.create_package(db, ANA, manifest, author=packages_store.NO_HISTORY)
         result = await objects_store.sync_objects(db, ANA, package_id=made.id,
                                                   objects=manifest["objects"])
         assert result is not None and set(result.options_set) == {"ledger", "journal", "entry", "slip"}

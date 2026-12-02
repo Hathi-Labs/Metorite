@@ -198,7 +198,7 @@ def _run(w: Any, fn: Callable[[], Awaitable[Any]]) -> Any:
 
 async def _package(org: str, manifest: dict[str, Any]) -> str:
     async with tenant_session(org) as db:
-        return (await packages_store.create_package(db, ANA, manifest)).id
+        return (await packages_store.create_package(db, ANA, manifest, author=packages_store.NO_HISTORY)).id
 
 
 async def _objects(org: str, pid: str) -> tuple[store.StudioObject, store.StudioObject]:

@@ -149,7 +149,7 @@ async def _make(org: str, member: str, name: str, *, publish: bool = True,
     False. Its object is defined, so the door can list it."""
     mid = f"{name.lower().replace(' ', '-')}-{TAG}"
     async with tenant_session(org) as db:
-        made = await packages_store.create_package(db, member, _manifest(mid, name, **skill))
+        made = await packages_store.create_package(db, member, _manifest(mid, name, **skill), author=packages_store.NO_HISTORY)
         if publish:
             assert await packages_store.publish_version(db, member, made.id, "v1", catalog={})
         await objects_store.define_object(db, member, package_id=made.id, name="claim",
@@ -330,7 +330,7 @@ def test_r8_a_paused_an_archived_and_an_unpublished_package_give_no_pack(
             changed = copy.deepcopy(pkg.manifest)
             changed["name"] = "Renamed claims"
             changed["skill"]["instructions"] = "The draft text must never load."
-            await packages_store.update_manifest(db, ANA, ids["live"], changed)
+            await packages_store.update_manifest(db, ANA, ids["live"], changed, author=packages_store.NO_HISTORY)
         return ids
 
     ids = _go(world, seed)

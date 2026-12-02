@@ -223,7 +223,7 @@ def world(promoted, monkeypatch):  # noqa: F811
     async def setup() -> None:
         for key, org in (("pkg", w.a), ("pkg2", w.a), ("pkg_b", w.b)):
             async with tenant_session(org) as db:
-                made = await packages_store.create_package(db, OWNER, _manifest(mid))
+                made = await packages_store.create_package(db, OWNER, _manifest(mid), author=packages_store.NO_HISTORY)
             setattr(w, key, made.id)
         w.site = await _define(w.a, w.pkg, "site", SITE_FIELDS, [SITE_TREE], SITE_ACCESS)
         w.lot = await _define(w.a, w.pkg, "lot", LOT_FIELDS, [SITE_TREE])
