@@ -164,15 +164,15 @@ def _writer_calls() -> list[tuple[str, str, str]]:
 
 
 def test_each_product_caller_names_an_author_and_only_persist_tool_is_exempt() -> None:
-    """G17 finding 1. The routes name the session member, never a body field
-    (R5). ``persist_tool`` is exempt, because a stored tool keeps no draft
+    """G17 finding 1. The routes name the author through ``_draft_author``:
+    the session member, or Mira on a ``chat:`` stamp, never a body field (R5). ``persist_tool`` is exempt, because a stored tool keeps no draft
     (D187). Mutation: drop ``author=`` at a route, or pass ``NO_HISTORY``
     from a route -> red."""
     calls = sorted(set(_writer_calls()))
     routes = "apps/services/gateway/gateway/routes/studio/packages.py"
     assert calls == sorted({
-        (routes, "_create_checked", "store.member_author(user.email)"),
-        (routes, "save_draft", "store.member_author(user.email)"),
+        (routes, "_create_checked", "_draft_author(user)"),
+        (routes, "save_draft", "_draft_author(user)"),
         ("apps/services/gateway/gateway/studio/packages_store.py", "persist_tool", "NO_HISTORY"),
     }), calls
 

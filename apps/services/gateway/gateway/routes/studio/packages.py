@@ -383,6 +383,7 @@ from gateway.package_host import resolve as host_resolve
 from gateway.package_host import store as host_store
 from gateway.package_host.flags import package_host_allowed
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
+from gateway.routes.projects.core import ACTOR_VIA, capture_actor_via
 from gateway.routes.studio import actions, flags, invoke  # noqa: F401  (tests patch actions)
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
@@ -778,6 +779,21 @@ def _package_exists(pid: str) -> HTTPException:
         "Save to it with PUT, or choose a new id."})
 
 
+def _draft_author(user: UserContext) -> store.Author:
+    """The author of a draft revision (G17), from the session and the bound stamp.
+
+    ``capture_actor_via`` of ``routes/projects/core.py`` binds ``X-Actor-Via``
+    for the request, bounded by ``ACTOR_VIA_PATTERN``, and a request of the
+    sandbox door binds its ticket stamp. That is the one copy of the rule. A
+    ``chat:`` stamp (Mira's ``studio_save`` sends ``chat:studio``) gives the
+    Mira author. No stamp, or a malformed one, gives the session member. The
+    store writes the session member as ``on_behalf_of`` in both cases, so the
+    header never picks a member (R5)."""
+    if ACTOR_VIA.get("").startswith("chat:"):
+        return store.MIRA_AUTHOR
+    return store.member_author(user.email)
+
+
 async def _create_checked(user: UserContext, manifest: dict[str, Any], *,
                           resume: bool = False) -> dict[str, Any]:
     """Create a private draft package of the caller from *manifest*. The create
@@ -813,9 +829,9 @@ async def _create_checked(user: UserContext, manifest: dict[str, Any], *,
                     "code": PACKAGE_LIMIT,
                     "message": f"You hold {MAX_PACKAGES_PER_MEMBER} packages, the most "
                     "that one member holds."})
-            # The session member is the author (G17), never a body field (R5).
+            # The author comes from the session and the bound stamp (G17, R5).
             package = await store.create_package(db, user.email, manifest,
-                                                 author=store.member_author(user.email))
+                                                 author=_draft_author(user))
     await record_app_audit_bound(
         app_id=package.id, user_email=user.email, kind="action",
         detail={"op": "package.create",
@@ -824,7 +840,7 @@ async def _create_checked(user: UserContext, manifest: dict[str, Any], *,
     return {"package": _package_out(package)}
 
 
-@router.post("/packages", status_code=201)
+@router.post("/packages", status_code=201, dependencies=[Depends(capture_actor_via)])
 async def create_package(
     request: Request,
     user: UserContext = Depends(get_current_user),
@@ -857,7 +873,8 @@ async def list_app_templates(user: UserContext = Depends(get_current_user)) -> d
                           if _template_served(t["id"], user.organization_id)]}
 
 
-@router.post("/packages/from-template", status_code=201)
+@router.post("/packages/from-template", status_code=201,
+             dependencies=[Depends(capture_actor_via)])
 async def create_from_template(
     request: Request,
     user: UserContext = Depends(get_current_user),
@@ -957,7 +974,7 @@ async def get_package(
     return {"package": _package_out(package), "objects": [_object_out(o) for o in objects]}
 
 
-@router.put("/packages/{package_id}/draft")
+@router.put("/packages/{package_id}/draft", dependencies=[Depends(capture_actor_via)])
 async def save_draft(
     package_id: str,
     request: Request,
@@ -980,9 +997,9 @@ async def save_draft(
     manifest, added, skipped = complete_record_actions(manifest)
     async with _tenant_session() as db:
         with _store_errors():
-            # The session member is the author (G17), never a body field (R5).
+            # The author comes from the session and the bound stamp (G17, R5).
             package = await store.update_manifest(db, user.email, pid, manifest,
-                                                  author=store.member_author(user.email),
+                                                  author=_draft_author(user),
                                                   expected_hash=expected)
         if package is None:
             raise _not_found()
