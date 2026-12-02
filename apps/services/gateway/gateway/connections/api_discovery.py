@@ -6,7 +6,8 @@ admin gives the https address of an OpenAPI document. The draft route
 ``routes/integrations_api_connect.py``) checks the address, spends the
 limits, and then calls this module. It fetches the document ONCE, and a
 child process parses it and converts it to a DRAFT in the wire shape of
-``api_org_templates.plan_connect``. Nothing is saved, and no model is called.
+``api_org_templates.plan_connect``. Nothing is saved. The document mode calls
+no model.
 
 **The fetch** (:func:`fetch_document`). One GET through
 ``outbound_guard.request_https`` with :data:`DOCUMENT_MAX_BYTES` and
@@ -27,6 +28,8 @@ a new temp dir as its cwd and a new session. It reads at most
 answer gives 422 ``document_too_costly``. At most :data:`MAX_DRAFT_CHILDREN`
 children live in one gateway process, and a caller that finds no slot in
 :data:`DRAFT_SLOT_WAIT_S` gets 503 ``busy``.
+
+The AI draft of S4b is ``api_discovery_ai.py``. This module calls no model.
 
 A refusal raises :class:`Refused`, whose code and extra keys hold no input
 value: no path, no query and no text of the document. This module reads no
@@ -75,6 +78,7 @@ from gateway.connections.api_document import (
     parse_document,
     scan_yaml,
 )
+from gateway.connections.api_org_rules import text_ok
 
 # ── The constants ───────────────────────────────────────────────────────────
 
@@ -103,6 +107,13 @@ _SLOT_POLL_S = 0.05
 
 _HTML_TYPES = frozenset({"text/html", "application/xhtml+xml"})
 
+#: The two modes of a draft body.
+MODE_DOCUMENT = "document"
+MODE_NAME = "name"
+#: The longest name of an API that the admin may type.
+MAX_NAME = 100
+
+
 #: The refusal codes that a child may send, with their status. Any other
 #: answer of a child is ``document_too_costly``.
 _CHILD_REFUSALS: dict[str, int] = {
@@ -119,19 +130,43 @@ _in_use = [0]
 # ── Step 1: the address ─────────────────────────────────────────────────────
 
 
-def read_body(raw: bytes) -> str:
-    """The checked ``document_url`` of a draft body. The body is JSON with
-    the one key ``document_url`` (S4b adds ``name``). A bad body is 422
-    ``bad_body``, and no 422 echoes a value."""
+def read_draft_body(raw: bytes) -> tuple[str, str]:
+    """The mode and the checked value of a draft body.
+
+    The body is JSON with exactly one key: ``document_url`` (S4a) or
+    ``name`` (S4b), never both. Each other body is 422 ``bad_body``. A bad
+    address is 400 ``bad_document_url``, and a bad name is 400 ``bad_name``.
+    No refusal echoes a value."""
     data: Any = None
     if len(raw) <= 4096:
         try:
             data = json.loads(raw) if raw else None
         except (ValueError, UnicodeDecodeError, RecursionError):
             data = None
-    if not isinstance(data, dict) or set(data) != {"document_url"}:
+    if not isinstance(data, dict) or set(data) not in ({"document_url"}, {"name"}):
         raise Refused(422, "bad_body")
-    return check_document_url(data["document_url"])
+    if "name" in data:
+        return MODE_NAME, check_name(data["name"])
+    return MODE_DOCUMENT, check_document_url(data["document_url"])
+
+
+def read_body(raw: bytes) -> str:
+    """The checked ``document_url`` of a body of the document mode. A body
+    of the name mode is 422 ``bad_body`` here."""
+    mode, value = read_draft_body(raw)
+    if mode != MODE_DOCUMENT:
+        raise Refused(422, "bad_body")
+    return value
+
+
+def check_name(value: object) -> str:
+    """The name of an API that the admin typed, stripped, or 400
+    ``bad_name``. It is 1 to :data:`MAX_NAME` characters and passes
+    ``text_ok``, so it holds no control or hidden character."""
+    name = value.strip() if isinstance(value, str) else ""
+    if not name or len(name) > MAX_NAME or not text_ok(name, MAX_NAME):
+        raise Refused(400, "bad_name")
+    return name
 
 
 # ── Step 2: the one fetch ───────────────────────────────────────────────────
@@ -342,12 +377,15 @@ __all__ = [
     "MAX_DEPTH",
     "MAX_DRAFT_CHILDREN",
     "MAX_DROPPED",
+    "MAX_NAME",
     "MAX_NODES",
     "MAX_OPERATIONS",
     "MAX_PATH_ITEMS",
     "MAX_REF_CHARS",
     "MAX_REF_RESOLUTIONS",
     "MAX_REF_STEPS",
+    "MODE_DOCUMENT",
+    "MODE_NAME",
     "PAGE_SIZE_NAMES",
     "UNSUPPORTED_KINDS",
     "Draft",
@@ -355,6 +393,7 @@ __all__ = [
     "_size",
     "build_draft",
     "check_document_url",
+    "check_name",
     "check_tree",
     "draft_from_document",
     "draft_in_child",
@@ -362,6 +401,7 @@ __all__ = [
     "json_node_count",
     "parse_document",
     "read_body",
+    "read_draft_body",
     "run_child",
     "scan_yaml",
 ]

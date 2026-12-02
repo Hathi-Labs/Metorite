@@ -4359,7 +4359,7 @@ async def _studio_member_open() -> bool:
 
 async def _drop_pack_unless_studio(
     tools: list[Any], dropped: list[str], *, held: bool = False, core: bool = True,
-    app: bool = False, viewer: bool = False,
+    app: bool = False, viewer: bool = False, run_ctx: Any = None,
 ) -> tuple[list[Any], list[str]]:
     """Build an empty ``studio`` pack for an org that ``STUDIO_ORGS`` lacks,
     and for a member without ``feature:studio`` (STU-G1 and J1-1,
@@ -4368,14 +4368,81 @@ async def _drop_pack_unless_studio(
     :func:`_drop_studio_more_unless_core` (F10b-1, *core*: the turn holds the
     ``studio`` core, *app*: an app skill of the turn brings ``studio-more``),
     then :func:`_keep_viewer_reads` (F10b-3, *viewer*: each app of the turn
-    is an install viewer app), and then :func:`_drop_studio_repair_unless_open`
-    (TOF-3a F12c)."""
+    is an install viewer app), then :func:`_drop_studio_repair_unless_open`
+    (TOF-3a F12c), and then :func:`_drop_studio_code_unless_writable` (G16a,
+    *run_ctx*: the run of the build, for the one read of each run)."""
     if await _studio_member_open():
         tools, dropped = await _drop_studio_writes_unless_requests(tools, dropped, held=held)
         tools, dropped = _drop_studio_more_unless_core(tools, dropped, core=core, app=app)
         tools, dropped = _keep_viewer_reads(tools, dropped, core=core, viewer=viewer)
-        return _drop_studio_repair_unless_open(tools, dropped)
+        tools, dropped = _drop_studio_repair_unless_open(tools, dropped)
+        return await _drop_studio_code_unless_writable(tools, dropped, run_ctx=run_ctx)
     return [], [*dropped, *(_tool_name(t) for t in tools)]
+
+
+#: WS-STU G16a. The answer of the code-right read, by run: ``(run key, org)``
+#: to True or False. The run key is ``tool_packs.PACK_RUN_KEY``, a value that
+#: the executor mints for each run, so one run reads the route once and no
+#: run reads the answer of another. The cache holds at most
+#: :data:`_CODE_RIGHT_CACHE_MAX` runs, and the oldest leaves first.
+#: The key holds no member, because the executor mints a run key for each run
+#: of one member, so the run key implies the member. Fence:
+#: ``test_two_run_keys_never_share_a_cache_entry``.
+_CODE_RIGHT_CACHE: dict[tuple[str, str], bool] = {}
+_CODE_RIGHT_CACHE_MAX = 512
+_CODE_RIGHT_LOCK = threading.Lock()
+
+
+async def _code_right_writable(run_ctx: Any) -> bool:
+    """True when ``GET /studio/settings/code/mine`` answers ``writable: true``
+    for the member of this run (WS-STU G16a). One read for each run, through
+    ``acb_skills.studio_tools.code_right_writable``, which acts as the run's
+    own member. The org and the run key come from the run binding, never
+    from input (R5). It fails closed: no run key, no org, a failed read or
+    any other answer read as False."""
+    from acb_skills import tool_packs
+
+    run_key = str((run_ctx or {}).get(tool_packs.PACK_RUN_KEY) or "") \
+        if isinstance(run_ctx, Mapping) else ""
+    org = str(_run_org_or_none() or "")
+    if not run_key or not org:
+        return False
+    key = (run_key, org)
+    with _CODE_RIGHT_LOCK:
+        if key in _CODE_RIGHT_CACHE:
+            return _CODE_RIGHT_CACHE[key]
+    try:
+        from acb_skills.studio_tools import code_right_writable
+
+        writable = bool(await code_right_writable())
+    except Exception as exc:  # fail closed
+        _log.info("executor.studio_code_right_unread", error_type=type(exc).__name__)
+        writable = False
+    with _CODE_RIGHT_LOCK:
+        while len(_CODE_RIGHT_CACHE) >= _CODE_RIGHT_CACHE_MAX:
+            _CODE_RIGHT_CACHE.pop(next(iter(_CODE_RIGHT_CACHE)))
+        _CODE_RIGHT_CACHE[key] = writable
+    return writable
+
+
+async def _drop_studio_code_unless_writable(
+    tools: list[Any], dropped: list[str], *, run_ctx: Any = None,
+) -> tuple[list[Any], list[str]]:
+    """Take BOTH code tools out of a ``studio-code`` pack unless the member
+    of the run may write code (WS-STU G16a, :func:`_code_right_writable`). A
+    pack with no code tool reads nothing. The names are
+    ``acb_skills.studio_tools.STUDIO_CODE_NAMES``, the one list. Fence:
+    ``tests/unit/test_studio_code_tools.py``."""
+    from acb_skills.studio_tools import STUDIO_CODE_NAMES
+
+    if not any(_tool_name(t) in STUDIO_CODE_NAMES for t in tools):
+        return tools, dropped
+    if await _code_right_writable(run_ctx):
+        return tools, dropped
+    kept = [t for t in tools if _tool_name(t) not in STUDIO_CODE_NAMES]
+    gone = [_tool_name(t) for t in tools if _tool_name(t) in STUDIO_CODE_NAMES]
+    _log.info("executor.studio_code_tools_dropped", tools=sorted(gone), source="pack")
+    return kept, [*dropped, *gone]
 
 
 #: WS-STU F10b-1. The key of the build context of layer (a) that holds the
@@ -4458,15 +4525,18 @@ def _turn_holds_an_app_skill(skills: Iterable[Any], named: Sequence[str]) -> boo
 def _owner_filter_facts(owner: str, run_ctx: Any, taken: Iterable[str]) -> dict[str, Any]:
     """The facts of the turn that the filter of *owner* takes, by keyword. Only
     the Studio filter takes them: ``core`` (:func:`_studio_core_held`),
-    ``app`` (the mark :data:`_APP_RECORDS_KEY` of the run context) and
-    ``viewer`` (the mark :data:`_APP_VIEWER_KEY`, F10b-3). Each other owner
+    ``app`` (the mark :data:`_APP_RECORDS_KEY` of the run context),
+    ``viewer`` (the mark :data:`_APP_VIEWER_KEY`, F10b-3) and ``run_ctx``
+    (G16a, :func:`_drop_studio_code_unless_writable`). Each other owner
     filter takes none, so its call does not change."""
     if owner != "studio-builder":
         return {}
     ctx = run_ctx if isinstance(run_ctx, Mapping) else {}
     return {"core": _studio_core_held(run_ctx, taken),
             "app": ctx.get(_APP_RECORDS_KEY) is True,
-            "viewer": ctx.get(_APP_VIEWER_KEY) is True}
+            "viewer": ctx.get(_APP_VIEWER_KEY) is True,
+            # G16a: the run, for the one code-right read of each run.
+            "run_ctx": run_ctx}
 
 
 def _studio_core_held(run_ctx: Any, taken: Iterable[str]) -> bool:
@@ -4802,6 +4872,7 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
         marks_chat,
         note_used,
         owner_scope,
+        pack_tool_done,
         pack_tool_runs,
         pack_write_refusal,
     )
@@ -4833,25 +4904,30 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
         if twice is not None:
             return twice
         pack_tool_runs(slug, ctx)  # RX-1, before any await: its pack stays
-        call_args = _call_args(fn, args, kwargs)
-        if marks_chat(owner, name, call_args):  # task 2492: only a call that can bring outside text
-            await _mark_pack_session(owner, ctx)
-        # TOF-3a F12b: a tool of a loaded skill notes its outcome on the run.
-        notes = _skill_notes_of(ctx, run_key, name)
-        _clear_card_outcome(notes)
         try:
-            with owner_scope(owner, held_now):
-                result = await gated(*args, **kwargs)
-        except Exception as exc:
-            _note_skill_call(notes, name, fn, args, kwargs, raised=exc)
-            raise
+            call_args = _call_args(fn, args, kwargs)
+            if marks_chat(owner, name, call_args):  # task 2492: only a call that can bring outside text
+                await _mark_pack_session(owner, ctx)
+            # TOF-3a F12b: a tool of a loaded skill notes its outcome on the run.
+            notes = _skill_notes_of(ctx, run_key, name)
+            _clear_card_outcome(notes)
+            try:
+                with owner_scope(owner, held_now):
+                    result = await gated(*args, **kwargs)
+            except Exception as exc:
+                _note_skill_call(notes, name, fn, args, kwargs, raised=exc)
+                raise
+            finally:
+                _close_pack_profile_writes()
+            _note_skill_call(notes, name, fn, args, kwargs, result=result)
+            await _record_pack_call(owner, ctx, name, call_args, result)
+            if slug:
+                await note_used(slug, ctx)
+            return result
         finally:
-            _close_pack_profile_writes()
-        _note_skill_call(notes, name, fn, args, kwargs, result=result)
-        await _record_pack_call(owner, ctx, name, call_args, result)
-        if slug:
-            await note_used(slug, ctx)
-        return result
+            # STL-4 (§11.5.4): the call ended, also by a raise. A card that
+            # waits blocks inside ``gated``, so its pack stays in flight.
+            pack_tool_done(slug, ctx)
 
     _pack_tool.__cc_gated__ = True  # type: ignore[attr-defined]
     setattr(_pack_tool, PACK_OWNER_ATTR, owner)
@@ -5921,7 +5997,10 @@ def _build_app_skill(app: Any) -> Any | None:
     F10b-3: for an install viewer app (``app.viewer``), the actions are cut to
     the ``list`` verb first (``skill_packs.viewer_skill``). When the skill
     named actions and none is left, it writes ``executor.skill_refused`` with
-    ``action_unserved`` and the viewer mark, and gives no pack."""
+    ``action_unserved`` and the viewer mark, and gives no pack.
+
+    F10b-2b: an owner app passes its declared actions (``app.actions``), so a
+    bare id of the skill maps to its record tool. A viewer app passes none."""
     from acb_skills import skill_packs, tool_packs
 
     viewer = getattr(app, "viewer", False) is True
@@ -5933,7 +6012,8 @@ def _build_app_skill(app: Any) -> Any | None:
             return None
         built = skill_packs.build_app(
             app.package_id, app.name, app.version, app.content_hash, skill, app.objects,
-            max_tools=tool_packs.MAX_PACK_TOOLS, viewer=viewer)
+            max_tools=tool_packs.MAX_PACK_TOOLS, viewer=viewer,
+            declared_actions=() if viewer else getattr(app, "actions", ()))
     except Exception as exc:  # the class only: the text can echo a value
         _log.info("studio.app_skill.skipped", package=str(getattr(app, "package_id", "")),
                   error_type=type(exc).__name__)
@@ -6662,8 +6742,8 @@ def _row_may_attach(srv: Any, agent_name: str, is_authorized: Any, *,
                     log_stdio: bool = False, parked: bool = False) -> bool:
     """THE one row rule of a lookahead on the registry metadata (CSY-4 §3.4,
     HRD-1d, task 3866): a row that is enabled, in scope for *agent_name*, not
-    stdio (D85), on an HTTP transport with a URL, and that the run's grant
-    allows. It is the filter that :func:`_inject_mcp_servers` applies through
+    stdio (D85), on an HTTP transport with a URL or a ``link`` row with a
+    verified member (LNK-3b, rule c), and that the run's grant allows. It is the filter that :func:`_inject_mcp_servers` applies through
     :func:`_keep_mcp_server` and :func:`_maf_servers`. Each ``enabled_meta``
     lookahead reads it through :func:`_attachable_rows`, and
     :func:`_reconnect_rows` reads it with *parked*. No other code repeats it.
@@ -6687,7 +6767,7 @@ def _row_may_attach(srv: Any, agent_name: str, is_authorized: Any, *,
             return False
     elif not _in_scope(list(srv.agent_scope), agent_name) or srv.transport == "stdio":
         return False
-    if srv.transport not in _MAF_HTTP_TRANSPORTS or not srv.url:
+    if not _has_target(srv) or not _link_member_present(srv, is_authorized):
         return False
     return is_authorized is None or bool(is_authorized(_maf_mcp.mcp_service(str(srv.name))))
 
@@ -7090,7 +7170,39 @@ def merge_mcp_servers(
 
 
 #: The transports that the MAF path connects with ``MCPStreamableHTTPTool``.
-_MAF_HTTP_TRANSPORTS = frozenset({"http-sse", "http"})
+#: LNK-3b: ``link``, a program on the customer's machine. It has no URL, and
+#: ``outbound_guard.client_for`` gives it the link transport (§3.8.3).
+_MAF_HTTP_TRANSPORTS = frozenset({"http-sse", "http", "link"})
+_LINK = "link"
+
+
+def _has_target(srv: Any) -> bool:
+    """True when *srv* is on a transport of :data:`_MAF_HTTP_TRANSPORTS` and
+    has somewhere to send: a URL, or the link of a ``link`` row (LNK-3b). A
+    ``link`` row needs no URL. A URL row with no URL stays out."""
+    if srv.transport not in _MAF_HTTP_TRANSPORTS:
+        return False
+    return srv.transport == _LINK or bool(srv.url)
+
+
+def _link_member_present(srv: Any, is_authorized: Any) -> bool:
+    """Rule c of ``integrations_console.md`` §3.8.7 (LNK-3b, LNK-Q7 safe
+    default): a ``link`` row reaches a run only with a VERIFIED member and a
+    grant check. A run with no member, such as a ``system:`` principal on the
+    stream path, gets no ``link`` tool. ``_integration_authorizer`` returns
+    ``None`` for such a run, so a ``None`` check refuses too. Every other row
+    passes here. A fault reads as no member. Fence:
+    ``tests/unit/test_connector_link_injection.py``."""
+    if srv.transport != _LINK:
+        return True
+    if is_authorized is None:
+        return False
+    try:
+        from orchestrator.executor import _verified_run_member
+
+        return bool(_verified_run_member())
+    except Exception:
+        return False
 
 
 def _str_map(raw: Any) -> dict[str, str]:
@@ -7288,11 +7400,19 @@ async def _inject_api_connections(
     ``orchestrator.api_tools.attach`` then reads the connections, applies the
     grant of the routes, adds the tools, installs the gate and writes the
     brief lines. A fault never blocks the run.
-    Fence: ``tests/unit/test_api_chat_tools.py``."""
+
+    MIR-4 (``crm_connectors.md`` §7.4): ``orchestrator.mirror_tools.attach``
+    runs after it, as a step of its own. So a fault or a refusal of the API
+    step, such as a changed Salesforce template, never blocks the mirror
+    tools. That step also needs ``SALESFORCE_MIRROR_ORGS``, and refuses a run
+    that refuses cards (a WhatsApp run).
+    Fences: ``tests/unit/test_api_chat_tools.py``,
+    ``tests/unit/test_mirror_chat_tools.py``."""
     try:
         from acb_skills import server_brief
 
         server_brief.set_api_attached([], [])  # no API line of an older run stays
+        server_brief.set_mirror_attached([])  # and no mirror line (MIR-4)
     except Exception as exc:  # the class only
         _log.warning("api.briefs_unavailable", error=type(exc).__name__)
     if no_egress or batch_thread or is_authorized is None:
@@ -7309,6 +7429,7 @@ async def _inject_api_connections(
     org = organization_id or _run_org_or_none()
     if not org:
         return
+    member = ""
     try:
         from orchestrator import _maf_mcp, api_tools
 
@@ -7331,6 +7452,14 @@ async def _inject_api_connections(
         await api_tools.attach(agent, org=str(org), member=member, has=has)
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("api.attach_failed", error=type(exc).__name__)
+        if not member:
+            return
+    try:
+        from orchestrator import mirror_tools
+
+        await mirror_tools.attach(agent, org=str(org), member=member, has=has)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("mirror.attach_failed", error=type(exc).__name__)
 
 
 async def _note_withheld_servers(
@@ -7577,7 +7706,8 @@ def _oauth_wanted(agent_name: str, native: bool, is_authorized: Any) -> Any:
     def _want(srv: Any) -> bool:
         if not native or not _in_scope(list(srv.agent_scope), agent_name):
             return False
-        if srv.transport not in _MAF_HTTP_TRANSPORTS or not srv.url:
+        # LNK-3b: a ``link`` row has no OAuth, so it is never refreshed.
+        if srv.transport == _LINK or not _has_target(srv):
             return False
         return is_authorized is None or bool(is_authorized(_maf_mcp.mcp_service(str(srv.name))))
 
@@ -7634,13 +7764,23 @@ def _keep_mcp_server(server: Any, agent_name: str) -> bool:
 
 
 def _maf_servers(servers: list[Any], is_authorized: Any) -> list[Any]:
-    """The ``http-sse`` servers that the run's authority allows, for MAF."""
+    """The ``http-sse`` servers that the run's authority allows, for MAF.
+
+    LNK-3b: a ``link`` row passes with no URL, and only with a verified
+    member and a grant check (rule c, :func:`_link_member_present`). The
+    registry read (``mcp.servers_for_org``) already left out a ``link`` row
+    whose program has not polled in 60 s, and each row of an org off
+    ``LINK_CONNECTOR_ORGS``."""
     from orchestrator import _maf_mcp
 
     out: list[Any] = []
     for srv in servers:
-        if srv.transport not in _MAF_HTTP_TRANSPORTS or not srv.url:
+        if not _has_target(srv):
             _log.info("mcp.transport_skipped", name=srv.name, transport=srv.transport)
+            continue
+        if not _link_member_present(srv, is_authorized):
+            # Rule c (LNK-3b): no verified member, no ``link`` tool.
+            _log.info("mcp.link_no_member", name=srv.name)
             continue
         if is_authorized is not None and not is_authorized(
             _maf_mcp.mcp_service(str(srv.name)),
@@ -7666,6 +7806,11 @@ def _maf_servers(servers: list[Any], is_authorized: Any) -> list[Any]:
             # CSY-1: the label and the admin's description, for the brief.
             label=str(getattr(srv, "label", "") or ""),
             description=str(getattr(srv, "description", "") or ""),
+            # LNK-3b: ``client_for`` picks the link transport by these, with
+            # the org and the connection of the registry row (R5).
+            transport=str(srv.transport),
+            connection_id=str(getattr(srv, "connection_id", "") or ""),
+            organization_id=str(getattr(srv, "organization_id", "") or ""),
         ))
     return out
 

@@ -978,15 +978,17 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Settings",
         "summary": (
             "Read and change your look, time zone, starred apps and number system, "
-            "read your assistant profile, your access and the AI tiers, and change the "
-            "default look and the logo."
+            "read your assistant profile, your access and the AI tiers, change the "
+            "default look and the logo, and read or change the agent guidance."
         ),
         "description": (
             "A tool pack: the tools that read the member's settings and assistant "
             "profile, for the main assistant to load when a turn asks about a "
             "setting. A change to the member's own setting acts at once and says "
             "how to undo it. A change to an organization default or to the logo "
-            "shows one card first, and only an admin can make it. A run loads a "
+            "shows one card first, and only an admin can make it. The pack also "
+            "reads the agent guidance nearest first, and saves a new version of one "
+            "scope after one card. A run loads a "
             "pack only where tool packs are on, so until then this switch has no "
             "effect."
         ),
@@ -1000,6 +1002,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "settings_set_org_appearance",
             "settings_set_logo_style",
             "settings_remove_logo",
+            # SW-31c (task 1531): the agent guidance of Settings, Agents.
+            "agent_guidance",
+            "set_agent_guidance",
         ),
         "owner": "settings-keeper",
         "core": False,
@@ -1245,6 +1250,33 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         ),
         "tools": (
             "studio_view_manage",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # WS-STU G16a (ai_studio_rows/G16.md, task 4787): the two tools that read and
+    # change the code files of the draft of an app. A pack of the same owner, before
+    # studio-share. It has no surface, and it is NOT in tool_packs.FOLLOWS: it ships
+    # dark, and only the owner's pack list turns it on. The orchestrator also drops
+    # both tools for a member without the code right (J7). Fence:
+    # test_studio_code_tools.py.
+    "studio-code": {
+        "label": "AI Studio code files",
+        "summary": (
+            "Read and change the TS and TSX code files of the draft of a Studio app."
+        ),
+        "description": (
+            "A tool pack: the two tools that read and change the code files of the draft "
+            "of an app, for the main assistant to load when a turn asks to write or fix "
+            "a custom screen. Only a member with the code right gets them. A save in a "
+            "chat that read outside mail shows one card first. A run loads a pack only "
+            "where tool packs are on, so until then this switch has no effect."
+        ),
+        "tools": (
+            "studio_files",
+            "studio_file_save",
         ),
         "owner": "studio-builder",
         "core": False,

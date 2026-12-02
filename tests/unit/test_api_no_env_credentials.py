@@ -78,7 +78,8 @@ def test_the_scan_sees_the_api_modules() -> None:
     assert {"template.py", "zoho_books.py", "connect.py", "call.py", "__init__.py",
             "integrations_api_connect.py", "api_connections.py",
             "api_egress.py", "api_org_read.py", "api_org_templates.py",
-            "api_discovery.py", "api_document.py", "api_document_child.py",
+            "api_discovery.py", "api_discovery_ai.py", "api_document.py",
+            "api_document_child.py",
             "api_org_rules.py"} <= names, names
 
 

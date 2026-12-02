@@ -9,6 +9,7 @@
  * A bad or missing manifest gives one error and never a throw.
  */
 import { FIELD_TYPE_LIST } from "./blocks";
+import { CORE_RELATION_TARGETS, CORE_TARGET_ALIASES, SYSTEM_OBJECT_TARGETS } from "./coreTargets";
 import { type DeclaredAction, verbMap } from "./realDoor";
 
 export type Severity = "error" | "warning";
@@ -31,15 +32,10 @@ const ID_RE = /^[a-z][a-z0-9_-]{0,47}$/;
 export const OTHER_APP_TARGET_RE = /^[a-z]{1,32}\.[a-z][a-z0-9_]{0,47}$/;
 /**
  * REL-R4a (`ai_studio.md` §3.1). The closed list of the core targets of a relation, the alias of a core
- * target, and the objects of a system package. They are the twins of `CORE_RELATION_TARGETS`,
- * `CORE_TARGET_ALIASES` and `SYSTEM_OBJECT_TARGETS` in `studio_fields.py`. Both sides hold their copy
- * equal to `tests/fixtures/studio_relation_target_cases.json`, and both run its cases.
+ * target, and the objects of a system package. Since REL-R4b they live in `coreTargets.ts`, a module
+ * with no import, so `blocks.ts` reads them with no cycle. This file re-exports them.
  */
-export const CORE_RELATION_TARGETS: readonly string[] = [
-  "crm.lead", "crm.contact", "crm.company", "crm.deal", "task", "project", "person",
-];
-export const CORE_TARGET_ALIASES: Readonly<Record<string, string>> = { "crm.account": "crm.company" };
-export const SYSTEM_OBJECT_TARGETS: readonly string[] = ["crm.product"];
+export { CORE_RELATION_TARGETS, CORE_TARGET_ALIASES, SYSTEM_OBJECT_TARGETS };
 const TAKEN_TARGETS = new Set([...CORE_RELATION_TARGETS, ...Object.keys(CORE_TARGET_ALIASES), ...SYSTEM_OBJECT_TARGETS]);
 
 /** True when a target has the dotted shape and no list takes it: A2 took it only before REL-R4a. */
