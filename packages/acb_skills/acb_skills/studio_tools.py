@@ -6361,7 +6361,7 @@ def _consent_inline(value: Any) -> str:
 def _human_key(key: str) -> str:
     """``sensitive_fields`` gives ``Sensitive fields`` (``installConsent.ts`` ``humanKey``)."""
     words = re.sub(r"[_-]+", " ", key).strip()
-    return words[:1].upper() + words[1:] if words else key
+    return words[0].upper() + words[1:] if words else key
 
 
 def _consent_lines(value: Any) -> list[str]:
