@@ -224,6 +224,7 @@ from datetime import datetime
 from typing import Any
 
 from acb_common.app_manifests import crm_objects
+from acb_common.brand import branded
 from acb_common.secret_shapes import (
     JWT_SHAPE,
     KEY_SHAPES,
@@ -1962,8 +1963,9 @@ SELF_APPROVAL = ("The member who published this version, or the owner of the pac
 #: G8b decision 5. The refusal of an approve of a version with TS files, until
 #: a reader shows its files to the approver (SBX-6c). The route answers 409
 #: ``review_conflict`` with it.
-SCREEN_REVIEW_WAITS = ("This version holds code files, and Metorite cannot show them to an "
-                       "approver yet. Nothing was written. Approve a version with no code files.")
+SCREEN_REVIEW_WAITS = branded(
+    "This version holds code files, and Metorite cannot show them to an "
+    "approver yet. Nothing was written. Approve a version with no code files.")
 
 
 class ApprovalConflict(Exception):
