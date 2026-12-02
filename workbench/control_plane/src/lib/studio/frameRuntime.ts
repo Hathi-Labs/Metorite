@@ -171,6 +171,10 @@ export const COLOUR_LITERAL = /#[0-9a-f]{3,8}\b|\b(?:hsla?|rgba?|oklch|oklab|lab
  * text such as `<!--<script>` never reaches the HTML parser, which would then
  * swallow the bridge script after the body (L1a S1). Do not escape `<!--` in the
  * text instead: `\!` is a syntax error in a regex with the `u` flag.
+ *
+ * The script removes its own element when it runs, before the load. So the DOM
+ * that the code of the screen reads holds no script of the frame (L1a fix round,
+ * P1-1). The screen SDK does the same, and it holds the nonce.
  */
 export function frameMarkup(js: string | readonly string[], css: string): string {
   const style = css.replace(/<\/(style)/gi, "<\\/$1");
@@ -178,9 +182,11 @@ export function frameMarkup(js: string | readonly string[], css: string): string
   return (
     `<style data-cc-kit="">${style}</style>\n` +
     '<div id="root"></div>\n' +
-    "<script>window.addEventListener(\"load\",function(){" +
+    "<script>(function(){" +
+    "var me=document.currentScript;if(me&&me.parentNode)me.parentNode.removeChild(me);me=null;" +
     `var s=${safeScriptJson(scripts)};` +
+    "window.addEventListener(\"load\",function(){" +
     "for(var i=0;i!==s.length;i++){(new Function(s[i]))();}" +
-    "});</script>"
+    "});})();</script>"
   );
 }

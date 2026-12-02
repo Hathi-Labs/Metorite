@@ -305,10 +305,16 @@ describe("S1: the code of a screen crosses as JSON text", () => {
     const body = html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>"));
     const box: Record<string, unknown> = {};
     let onLoad: (() => void) | null = null;
+    const removed: unknown[] = [];
+    const el = { parentNode: { removeChild: (x: unknown) => removed.push(x) } };
+    box.document = { currentScript: el };
     box.window = { addEventListener: (_: string, fn: () => void) => { onLoad = fn; } };
     box.Function = function (src: string) { return () => vm.runInNewContext(src, { window: box.window, String }); };
     vm.runInNewContext(body, box);
     expect(onLoad).not.toBeNull();
+    // L1a fix round, P1-1: the script left the DOM before the load, so screen code reads no script of the frame.
+    // Mutation: drop the removeChild from frameMarkup, and this line fails.
+    expect(removed).toEqual([el]);
     (onLoad as unknown as () => void)();
     const w = box.window as Record<string, unknown>;
     expect(w.__first).toEqual(["<!--<script>", "</script><!--<script>", "/<!--<script>/u"]);

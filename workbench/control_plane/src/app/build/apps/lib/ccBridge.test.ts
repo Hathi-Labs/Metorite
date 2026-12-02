@@ -16,6 +16,7 @@ import {
   buildScreenSdk,
   extractCcIconNames,
   newBridgeNonce,
+  readQueue,
   refusalText,
   screenDispatcher,
 } from "./ccBridge";
@@ -164,12 +165,16 @@ function runScreenSdk(nonce = "n-screen") {
   const docListeners: { type: string; fn: (ev: unknown) => void; capture: boolean }[] = [];
   const parent = { postMessage: (m: Record<string, unknown>) => posted.push(m) };
   const win: Record<string, unknown> = {
+    parent,
     addEventListener: (t: string, fn: (ev: unknown) => void) => { (listeners[t] ??= []).push(fn); },
   };
+  const removed: unknown[] = [];
+  const script = { parentNode: { removeChild: (el: unknown) => removed.push(el) } };
   const box: Record<string, unknown> = {
     window: win,
     parent,
     document: {
+      currentScript: script,
       addEventListener: (type: string, fn: (ev: unknown) => void, capture: boolean) => docListeners.push({ type, fn, capture }),
     },
     console: { error: () => undefined },
@@ -185,7 +190,9 @@ function runScreenSdk(nonce = "n-screen") {
   const code = sdk.replace(/^\s*<script>/, "").replace(/<\/script>\s*$/, "");
   vm.runInNewContext(code, box);
   const reply = (data: Record<string, unknown>) => listeners.message?.forEach((fn) => fn({ source: parent, data }));
-  return { posted, win, docListeners, reply, sdk };
+  /** Run more code in the realm of the frame, as screen code runs after the SDK. */
+  const screen = (src: string) => vm.runInNewContext(src, box);
+  return { posted, win, docListeners, listeners, reply, sdk, removed, script, box, screen, parent };
 }
 
 describe("the screen SDK (L1a D4, D5)", () => {
@@ -225,6 +232,68 @@ describe("the screen SDK (L1a D4, D5)", () => {
     stopped = false;
     click?.fn({ target: { closest: () => null }, preventDefault: () => { stopped = true; } });
     expect(stopped).toBe(false);
+  });
+
+  // L1a fix round, P1-1. Mutations, each turns a named case red:
+  //   - drop the removeChild of currentScript -> "removes its own script element".
+  //   - read `parent` at each send, not once -> "takes the parent and its postMessage at the start".
+  //   - write `payload.stack = stk` after the literal -> "a setter of a screen never sees an object with the nonce".
+  //   - drop the pagehide listener -> "posts left on pagehide".
+  it("removes its own script element before screen code runs, and no global holds the nonce", () => {
+    const nonce = "f00dfeedf00dfeedf00dfeedf00dfeed";
+    const { removed, script, win, box } = runScreenSdk(nonce);
+    expect(removed).toEqual([script]);
+    const seen: string[] = [];
+    for (const holder of [win, box]) {
+      for (const [k, v] of Object.entries(holder)) {
+        seen.push(k);
+        if (typeof v === "string") seen.push(v);
+        else if (v && typeof v === "object") seen.push(JSON.stringify(v, (_k, x) => (typeof x === "function" ? String(x) : x)) ?? "");
+        else if (typeof v === "function") seen.push(String(v));
+      }
+    }
+    expect(seen.join("\n")).not.toContain(nonce);
+    const cc = win.cc as { door: { read: () => unknown }; nav: { open: () => unknown } };
+    expect(String(cc.door.read) + String(cc.nav.open)).not.toContain(nonce);
+  });
+
+  it("takes the parent and its postMessage at the start, so a screen that swaps them gets no nonce", async () => {
+    const nonce = "0badc0de0badc0de0badc0de0badc0de";
+    const { win, posted, screen } = runScreenSdk(nonce);
+    const stolen: unknown[] = [];
+    const evil = { postMessage: (m: unknown) => stolen.push(m) };
+    win.parent = evil;
+    screen("parent = undefined; Function.prototype.call = function () { throw new Error('x'); }; Function.prototype.apply = Function.prototype.call; Function.prototype.bind = Function.prototype.call;");
+    const cc = win.cc as { door: { read: (s: StudioSource) => Promise<unknown> } };
+    void cc.door.read({ action: "object:visit.list" }).catch(() => undefined);
+    expect(stolen).toEqual([]);
+    expect(posted.at(-1)).toMatchObject({ method: "door.read", nonce });
+  });
+
+  // The prototype of `{}` in the realm of the frame. `box.Object` is the Object of the test, so leave it alone.
+  it("a setter of a screen on Object.prototype never sees an object with the nonce", () => {
+    const nonce = "deadbeefdeadbeefdeadbeefdeadbeef";
+    const { listeners, posted, screen, box } = runScreenSdk(nonce);
+    screen(
+      "globalThis.__seen = [];" +
+        "['stack','nonce','slug','event','level','message','mode','__ccsdk','id','args','method','resolve','timer'].forEach(function (k) {" +
+        "  Object.defineProperty(Object.getPrototypeOf({}), k, { configurable: true, set: function () { globalThis.__seen.push(JSON.stringify(this)); } });" +
+        "});",
+    );
+    listeners.error?.forEach((fn) => fn({ message: "boom", error: { stack: "at x" } }));
+    (box.console as { error: (...a: unknown[]) => void }).error(new Error("bad"));
+    const cc = (box.window as { cc: { door: { read: (s: unknown) => Promise<unknown> } } }).cc;
+    void cc.door.read({ action: "object:visit.list" }).catch(() => undefined);
+    expect(posted.filter((m) => m.event === "console")).toHaveLength(2);
+    expect(posted.find((m) => m.event === "console" && m.stack === "at x")).toBeTruthy();
+    expect(JSON.stringify(box.__seen)).not.toContain(nonce);
+  });
+
+  it("posts left on pagehide, with the nonce, to the parent it took at the start", () => {
+    const { listeners, posted } = runScreenSdk("abc");
+    expect(listeners.pagehide).toHaveLength(1);
+    listeners.pagehide?.[0]({});
+    expect(posted.at(-1)).toEqual({ __ccsdk: true, event: "left", slug: "fixture", mode: "screen", nonce: "abc" });
   });
 
   it("escapes the nonce and the slug as JSON", () => {
@@ -293,7 +362,8 @@ describe("the screen dispatcher (L1a D4, §19.10 limits)", () => {
   it("refuses the 21st call in one second with runtime_busy, and refills", async () => {
     let t = 1000;
     const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, now: () => t });
-    const codes = await Promise.all(Array.from({ length: 21 }, () => codeOf(d(READ))));
+    const codes: string[] = [];
+    for (let i = 0; i < 21; i++) codes.push(await codeOf(d(READ)));
     expect(codes.filter((c) => c === "ok")).toHaveLength(20);
     expect(codes[20]).toBe("runtime_busy");
     t += 1000;
@@ -327,6 +397,117 @@ describe("the screen dispatcher (L1a D4, §19.10 limits)", () => {
     const busy = screenDispatcher({ door: quickDoor(async () => { throw new DoorReadError("This app is busy now.", 503); }), navigate: () => undefined });
     expect(await codeOf(busy(READ))).toBe("runtime_busy");
     expect(await codeOf(refuse({ method: "door.read", args: ["not a source"] }))).toBe("door_refused");
+  });
+
+  // L1a fix round, P1-2. Mutations, each turns a named case red:
+  //   - drop the cap check of readQueue -> "caps the queue" and "a looping caller".
+  //   - drop the abort listener of readQueue -> "a read that times out never runs".
+  //   - drop `disposed` from `next` of readQueue -> "dispose stops each queued read".
+  //   - measure the size before `take()` -> "the rate check comes before the size check".
+  it("caps the queue at 8 waiting reads, and refuses the next one at once", async () => {
+    const { door, gates } = slowDoor();
+    const d = screenDispatcher({ door, navigate: () => undefined });
+    const calls = Array.from({ length: 10 }, () => d(READ));
+    await new Promise((r) => setTimeout(r, 5));
+    expect(d.stats()).toEqual({ running: 2, waiting: 8, disposed: false });
+    expect(await codeOf(d(READ))).toBe("runtime_busy");
+    expect(SCREEN_CALL_LIMITS.reads_waiting).toBe(8);
+    while (gates.length) {
+      gates.shift()?.();
+      await new Promise((r) => setTimeout(r, 1));
+    }
+    await expect(Promise.all(calls)).resolves.toHaveLength(10);
+  });
+
+  it("a looping caller at 20 calls a second never grows the queue past the cap", async () => {
+    let t = 0;
+    const { door, gates } = slowDoor();
+    const d = screenDispatcher({ door, navigate: () => undefined, now: () => t });
+    let peak = 0;
+    const codes: Promise<string>[] = [];
+    for (let i = 0; i < 400; i++) {
+      t += 50;
+      codes.push(codeOf(d(READ)));
+      await Promise.resolve();
+      peak = Math.max(peak, d.stats().waiting);
+    }
+    expect(peak).toBe(8);
+    expect(gates).toHaveLength(2);
+    d.dispose();
+    for (const g of gates.splice(0)) g();
+    const all = await Promise.all(codes);
+    expect(all.filter((c) => c === "runtime_busy")).toHaveLength(400);
+    // Only the first two reads ever reached the door.
+    expect(gates).toHaveLength(0);
+  });
+
+  it("a read that times out leaves the queue and never runs", async () => {
+    let reads = 0;
+    const gates: (() => void)[] = [];
+    const door = quickDoor(() => { reads += 1; return new Promise<Row[]>((res) => gates.push(() => res([]))); });
+    const d = screenDispatcher({ door, navigate: () => undefined, limits: { call_seconds: 0.03 } });
+    const first = [codeOf(d(READ)), codeOf(d(READ))];
+    const queued = codeOf(d(READ));
+    await new Promise((r) => setTimeout(r, 5));
+    expect(d.stats()).toMatchObject({ running: 2, waiting: 1 });
+    expect(await queued).toBe("timeout");
+    expect(d.stats()).toMatchObject({ waiting: 0 });
+    for (const g of gates.splice(0)) g();
+    await Promise.all(first);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(reads).toBe(2);
+  });
+
+  it("dispose stops each queued read, refuses each new call, and a job after dispose never calls the door", async () => {
+    let reads = 0;
+    const gates: (() => void)[] = [];
+    const door = quickDoor(() => { reads += 1; return new Promise<Row[]>((res) => gates.push(() => res([{ id: "x" }]))); });
+    const d = screenDispatcher({ door, navigate: () => undefined });
+    const calls = Array.from({ length: 5 }, () => codeOf(d(READ)));
+    await new Promise((r) => setTimeout(r, 5));
+    expect(d.stats()).toEqual({ running: 2, waiting: 3, disposed: false });
+    d.dispose();
+    expect(d.stats()).toMatchObject({ waiting: 0, disposed: true });
+    expect(await codeOf(d(READ))).toBe("runtime_busy");
+    expect(await codeOf(d({ method: "nav.open", args: ["/crm"] }))).toBe("runtime_busy");
+    for (const g of gates.splice(0)) g();
+    const codes = await Promise.all(calls);
+    // The two running reads end with no answer to give. No queued read started.
+    expect(codes).toEqual(["runtime_busy", "runtime_busy", "runtime_busy", "runtime_busy", "runtime_busy"]);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(reads).toBe(2);
+  });
+
+  it("the rate check comes before the size check", async () => {
+    const t = 0;
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, now: () => t });
+    for (let i = 0; i < 20; i++) await d(READ);
+    let measured = 0;
+    const big = { action: "object:visit.list", args: { toJSON: () => { measured += 1; return {}; } } };
+    expect(await codeOf(d({ method: "door.read", args: [big] }))).toBe("runtime_busy");
+    expect(measured).toBe(0);
+  });
+
+  it("a read queue never starts a job after dispose, and drops a job whose caller is gone", async () => {
+    const q = readQueue(1, 2);
+    let ran = 0;
+    let open: () => void = () => undefined;
+    const first = q.run(() => new Promise<void>((r) => { ran += 1; open = r; }));
+    const gone = new AbortController();
+    const second = q.run(async () => { ran += 1; }, gone.signal);
+    const third = q.run(async () => { ran += 1; });
+    expect(q.size()).toEqual({ running: 1, waiting: 2 });
+    await expect(q.run(async () => { ran += 1; })).rejects.toMatchObject({ code: "runtime_busy" });
+    gone.abort(new BridgeCallError("timeout"));
+    await expect(second).rejects.toMatchObject({ code: "timeout" });
+    q.dispose();
+    await expect(third).rejects.toMatchObject({ code: "runtime_busy" });
+    open();
+    await first;
+    await new Promise((r) => setTimeout(r, 5));
+    expect(ran).toBe(1);
+    await expect(q.run(async () => { ran += 1; })).rejects.toMatchObject({ code: "runtime_busy" });
+    expect(ran).toBe(1);
   });
 
   it("opens only an in-app href", async () => {
