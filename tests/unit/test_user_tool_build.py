@@ -1506,15 +1506,19 @@ async def test_the_card_waits_the_setting_and_checks_again(chat: Any, change: st
         assert told.startswith("build_tool refused: the gap"), told
 
 
-@pytest.mark.parametrize("off", ["scope", "other_org", "door", "find", "egress", "delegated",
-                                 "whatsapp", "agent", "no_agent", "none"])
+@pytest.mark.parametrize("off", ["scope", "other_org", "disabled", "disabled_all", "door",
+                                 "find", "egress", "delegated", "whatsapp", "agent",
+                                 "no_agent", "none"])
 async def test_build_tool_checks_the_gate_on_each_call(
         chat: Any, off: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """SBX-F7 at the call (decision 12). The tool reads the four switches and
     the turn again on each call, so a flip, a delegated run (no pack run
     key), a WhatsApp run or another agent gets the fixed refusal and no read.
+    SBX-6a (§12.7 done-when 4): so does an org in ``user_tool_disabled_orgs``,
+    and every org when that list holds ``*``.
 
-    Mutation: drop ``build_tool_open`` or ``_chat_turn`` from the tool -> red."""
+    Mutation: drop ``build_tool_open`` or ``_chat_turn`` from the tool, or
+    ask the scope in place of ``tools_enabled`` -> red."""
     from acb_skills import whatsapp_ui
     from acb_skills.tool_packs import PACK_RUN_KEY
     from acb_skills.write_artifact import derive_artifact_context
@@ -1525,6 +1529,10 @@ async def test_build_tool_checks_the_gate_on_each_call(
         monkeypatch.setattr(s, "maf_coding_scope", "")
     elif off == "other_org":
         monkeypatch.setattr(s, "maf_coding_scope", "tools:bbbbbbbb-0000-4000-8000-000000000001")
+    elif off == "disabled":
+        monkeypatch.setattr(s, "user_tool_disabled_orgs", ENGINE_ORG.upper())
+    elif off == "disabled_all":
+        monkeypatch.setattr(s, "user_tool_disabled_orgs", "*")
     elif off == "door":
         monkeypatch.setattr(s, "sandbox_door_orgs", "")
     elif off == "find":

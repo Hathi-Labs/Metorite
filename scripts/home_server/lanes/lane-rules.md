@@ -22,7 +22,12 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
    - Refuse OWNER-GATE work (`work_plan.md` §6).
    - Send your place with each `claim_task`: `agent_label` is your lane name,
      `host` is the machine, `host_kind` is `computer`, `server` or `cloud`, and
-     `model` is your model. `role` is your role: `orchestrator`, `builder`,
+     `model` is your model. Send as `host` the name of the session notice
+     ("Your machine is ..."). That is `METORITE_HOST` of
+     `~/.config/metorite/machine.env`. Send as `agent_label` your lane name
+     exactly, the name in `keeper-lanes.txt`. The Agents map matches these two
+     names to the Claude limit of the machine (`agent_coordination.md`
+     §3.12.20). A different name only loses the mark. `role` is your role: `orchestrator`, `builder`,
      `verifier`, `reviewer` or `merger`. Send a value only when you know it.
      While Remote Control is on, build `external_link` from
      `CLAUDE_CODE_BRIDGE_SESSION_ID` as `https://claude.ai/code/<id>`. The map

@@ -765,8 +765,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "The authority page and the updates of a project, and the "
             "contract of an epic: read the pinned pages, pin or unpin one, "
             "read, post or delete an update, set the contract of an epic, "
-            "list or answer the questions that agents put to the member, and "
-            "find the tasks most like a report."
+            "list or answer the questions that agents put to the member, "
+            "find the tasks most like a report, and read or act on the triage "
+            "verdict of an intake item."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools for the "
@@ -777,7 +778,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "project, to post one with the health that the member picks, and "
             "to delete one, and the tool that sets the contract of an epic. "
             "It also holds the read that finds the known tasks most like a "
-            "report (\"is this a known bug?\"). "
+            "report (\"is this a known bug?\"), the read of the stored triage "
+            "verdicts, and the card that acts on the verdict of one item. "
             "Each change asks the member first. A run loads a pack only "
             "where tool packs are on, so until then this switch has no "
             "effect."
@@ -785,6 +787,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "tools": (
             "agent_questions",
             "answer_agent_question",
+            "check_known_bug",
             "delete_project_update",
             "find_similar_tasks",
             "list_project_updates",
@@ -792,6 +795,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "post_project_update",
             "project_authorities",
             "set_epic_contract",
+            "triage_verdict",
             "unpin_authority",
         ),
         "owner": "projects-assistant",
@@ -1411,7 +1415,10 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # (notes_write_tools). Task 4345 adds seven writes of one meeting of the
     # member, each after one card (notes_meeting_write_tools). Task 4645 adds
     # the create and the delete of one meeting and the approve and reject of one
-    # action item, each after one card (notes_meeting_lifecycle_tools). The pack
+    # action item, each after one card (notes_meeting_lifecycle_tools). Task 4727
+    # adds one question about one meeting, which the AI answers from the
+    # transcript and which spends AI credits, after one card (notes_ai_tools,
+    # owner answer 1c674848 of 2026-12-01). The pack
     # follows the example of "people": owned by
     # org-admin, which never runs as an agent, and NOT in FOLLOWS. A run loads it
     # where the owner lists it in the pack list of the box, or where the list is
@@ -1434,8 +1441,12 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "rough notes, the brief, the agenda, the attendees and the speaker names. "
             "Four writes create or delete one of your own meetings, and approve or "
             "reject one of its action items. An approved item becomes a task in your "
-            "own task list. Each write shows one card first. No tool shares a meeting, "
-            "sends an action, joins a meeting or starts a bot. A run loads a pack only "
+            "own task list. Each write shows one card first. One more tool asks the AI "
+            "one question about one of your meetings, and the AI answers from the "
+            "transcript. It shows one card first, uses AI credits and changes nothing. "
+            "No tool shares a "
+            "meeting, sends an action, joins a meeting or starts a bot. A run loads a "
+            "pack only "
             "where tool packs are "
             "on, so until then this switch has no effect."
         ),
@@ -1469,6 +1480,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "notes_delete_meeting",
             "notes_approve_action",
             "notes_reject_action",
+            "notes_ask_meeting",
         ),
         "owner": "org-admin",
         "core": False,

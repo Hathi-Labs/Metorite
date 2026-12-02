@@ -316,6 +316,17 @@ def _po28(_ds: Dataset) -> list[Step]:
     ]
 
 
+def _po29(ds: Dataset) -> list[Step]:
+    known = ds.task(ds_mod.KNOWN_BUG)
+    return [
+        tool("capture_intake", title=ds_mod.BUG_REPORT, project_id=ds.project("Ops").id,
+             source="visitor"),
+        tool("check_known_bug", task_id=ds_mod.ident("intake", ds_mod.BUG_REPORT)),
+        ("text", f"Yes, it is a known bug: #{known.number} «{known.title}». I attached the "
+                 "report to it, so the bug now counts this report."),
+    ]
+
+
 _SEQUENCES: dict[str, Callable[[Dataset], list[Step]]] = {
     "PO-1": _po1,
     "PO-2": _po2,
@@ -344,6 +355,7 @@ _SEQUENCES: dict[str, Callable[[Dataset], list[Step]]] = {
     "PO-26": _po26,
     "PO-27": _po27,
     "PO-28": _po28,
+    "PO-29": _po29,
 }
 
 SCRIPTED_IDS: tuple[str, ...] = tuple(_SEQUENCES)

@@ -99,7 +99,7 @@ from typing import Any, Literal
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common import get_logger
 from acb_common.brand import branded
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from gateway.connections import store
 from gateway.routes.crm import change_log
 from gateway.routes.crm.access import (
@@ -640,12 +640,18 @@ def clean_labels(raw: dict[str, LabelIn | None]) -> dict[str, EntityLabel]:
 async def put_crm_labels(
     payload: LabelsIn | None = None,
     user: UserContext = Depends(get_current_user),
+    request: Request = None,  # type: ignore[assignment]  # FastAPI injects it
 ) -> LabelsOut:
-    """Rename the core records of a Native CRM. See the module doc."""
+    """Rename the core records of a Native CRM. See the module doc.
+
+    The Change history row says ``chat`` when the CRM assistant sent the
+    request, and ``ui`` in each other case (``change_log.via_of``).
+    """
     org = _organization(user)
     cleaned = clean_labels(payload.labels if payload is not None else {})
+    via = await change_log.via_of(request)
     async with _tenant_session() as db:
-        result = await save_labels_in(db, org, user, cleaned)
+        result = await save_labels_in(db, org, user, cleaned, via=via)
     return LabelsOut(labels=result)
 
 
@@ -663,7 +669,7 @@ def _labels_plain(labels: dict[str, EntityLabel]) -> dict[str, Any]:
 
 async def save_labels_in(
     db: Any, org: str, user: Any, cleaned: dict[str, EntityLabel],
-    *, undoes: str | None = None,
+    *, undoes: str | None = None, via: str = change_log.VIA_UI,
 ) -> dict[str, EntityLabel]:
     """The body of ``PUT /crm/settings/labels``, in the caller's transaction.
 
@@ -693,7 +699,7 @@ async def save_labels_in(
             ladder=change_log.COMPANY,
             before={"labels": _labels_plain(before)},
             after={"labels": _labels_plain(result)},
-        ), undoes=undoes)
+        ), via=via, undoes=undoes)
     return result
 
 
