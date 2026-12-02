@@ -32,7 +32,7 @@
 # The head SHA pins the merge: the bot merges that commit and no other.
 # The bot does not read the worktree field. A "-" there means a hand-over by
 # PR number: lane-merge makes its own worktree for it.
-# The old ~/lanes/merge-queue.tsv stays as history. Nothing reads it now.
+# ~/lanes/merge-queue.tsv is the HIGH queue: the merger lane reads its REQUEUE lines (engineering_practice.md section 7b.5).
 #   1. the worktree is clean, and its HEAD is the head of the PR (worktree mode);
 #   2. a line of the PR body starts with "VERIFY: PASS" (the verifier passed).
 #      The PR body has a "Visual review:" line when the diff touches

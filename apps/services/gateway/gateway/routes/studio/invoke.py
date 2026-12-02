@@ -293,8 +293,9 @@ The render is in no executor set, so a workflow write never reaches it.
   ``objects_store.ANY_READER``. A hidden title field gives the record id as
   the title. Session B answers 409 ``app_changed`` when a publish came
   between the two sessions. The serve route adds the other half: a viewer
-  reads a file only at the live version, and only a file no older than its
-  publish (``routes/studio/files.py``).
+  reads a file only at the live version, and only a file whose row holds that
+  version (``app_version``, D13c-3, ``routes/studio/files.py``). A row with
+  no version is closed to each viewer.
 
 Fences: ``test_studio_document_render.py``, ``test_studio_document_render_r8.py``
 and ``test_studio_document_render_logs.py``.
@@ -3483,7 +3484,9 @@ async def _render_store(db: Any, member: str, package: packages_store.Package,
     """The lock, the compare and the one SAVEPOINT of the file, the field and
     the sweep. D13c-3: after the write of the field, the sweep deletes each
     older file row of the same record and field. So the new row, the field
-    and the sweep commit together, or nothing does."""
+    and the sweep commit together, or nothing does. The new row holds the
+    live version of the compare (``app_version``), and the serve route gives
+    a viewer the file only at that version."""
     try:
         rec = await objects_store.lock_record(
             db, obj.id, read.record.id, package_id=package.id, viewer=_row_viewer(member),
@@ -3513,9 +3516,12 @@ async def _render_store(db: Any, member: str, package: packages_store.Package,
     try:
         async with db.begin_nested():
             # The file first: D13b-2 refuses a file id with no file row.
+            # D13c-3: the row holds the version that the check above found
+            # live under the apps row lock, so the serve route compares it.
             fid = await files_store.put_file(
                 db, member, package_id=package.id, object_id=obj.id, record_id=rec.id,
-                field_key=read.field, name=name, mime="application/pdf", content=pdf)
+                field_key=read.field, name=name, mime="application/pdf", content=pdf,
+                app_version=read.version)
             body = json.dumps({"id": rec.id, "data": {read.field: {"id": fid}}}).encode("utf-8")
             await _do_object_write(db, member, package, update, body, out)
             if not _wrote(out):

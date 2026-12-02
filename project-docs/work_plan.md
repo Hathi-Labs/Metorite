@@ -6864,6 +6864,8 @@ The owner wrote: "I don't want any feeling of limitation for what the chat can d
 4. **Nothing about tools reaches the member.** No note tells the model to send the member to a later message. An org on the flag gets no "Switched to" line, and this reverses the WT-4 approval of 2026-11-27 for that org.
 5. **The order of the reach.** A held tool, then a pack of the index, then `find_tools`, then a built tool (D187, D224, D225), then one plain sentence for a real limit only.
 6. **It ships dark.** The flag is `SEAMLESS_TOOLS_ORGS`, empty by default. The flip is owner-only (§6 D4).
+7. **No integration filter in the index (L3, the STL-3 audit, 2026-12-01).** The index holds each allowed pack. A missing account is met at the call, in the words of the work.
+8. **One budget for packs and found tools (the STL-2 audit, 2026-12-01).** With the flag on, packs and found tools share one budget of 32,000 tokens. The base tools do not count. This amends D222 decision 7 for an org on the flag only.
 
 **Revisit.** Only the owner confirms or reopens this.
 

@@ -139,7 +139,7 @@
         "src/app/artifacts/", "src/app/apps/", "src/app/api/artifacts/", "src/app/api/apps/",
         "src/components/Artifact", "src/lib/artifact", "src/lib/compile"
       ],
-      "specs": ["react-artifact.spec.ts", "untrusted-html.spec.ts", "custom-app-bridge.spec.ts", "sandbox-theming.spec.ts", "theming.spec.ts", "session-picker-strip.spec.ts", "studio-kit-frame.spec.ts"]
+      "specs": ["react-artifact.spec.ts", "untrusted-html.spec.ts", "custom-app-bridge.spec.ts", "sandbox-theming.spec.ts", "theming.spec.ts", "session-picker-strip.spec.ts", "studio-kit-frame.spec.ts", "studio-custom-screen.spec.ts"]
     },
     "other-apps": {
       "paths": [
@@ -156,7 +156,7 @@
       "specs": [
         "shell-presets.spec.ts", "rail-rows.spec.ts", "untrusted-html.spec.ts",
         "agent-questions-doors.spec.ts", "app-title-bar.spec.ts", "studio-app-rail.spec.ts",
-        "workflow-card-height.spec.ts"
+        "workflow-card-height.spec.ts", "studio-custom-screen.spec.ts", "studio-build-files.spec.ts"
       ]
     }
   }

@@ -101,7 +101,9 @@ import {
   type RequireableField,
 } from "./lib/board";
 import { railOpenFor, readBoardRail, writeBoardRail } from "./lib/boardRail";
-import { readShowEmpty, showEmptyStages, visibleLanes, writeShowEmpty } from "./lib/emptyStages";
+import { readShowEmpty, showEmptyStages, writeShowEmpty } from "./lib/emptyStages";
+import { shownLanes } from "./lib/boardShape";
+import { useBoardShape } from "./lib/useBoardShape";
 import { readCardSort, writeCardSort, type CardSort } from "./lib/nextActivity";
 import { chatScope } from "@/lib/sessions";
 import { chipsFor } from "./lib/filters";
@@ -621,10 +623,17 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     ctx.mode,
     pickedEmpty && pickedEmpty.scope === memberScope ? pickedEmpty.show : savedEmpty
   );
+  // CRM-X8b: card fields, folded lanes and the won and lost lane.
+  const boardShape = useBoardShape(memberScope, view.tab === "leads" ? "leads" : "deals");
   // The one column order, for this mode (lib/board.ts `orderLanes`, D137).
   // The places come from the pipeline on screen, or from the default one when
   // the board sends no `pipeline_id`. CRM settings orders its list the same way.
-  const dealLanes = visibleLanes(orderLanes(store.lanes, ctx.mode, places), showEmpty);
+  const dealLanes = shownLanes(
+    orderLanes(store.lanes, ctx.mode, places),
+    showEmpty,
+    // A merged board where a card moves keeps each won and lost stage, to drop on.
+    boardShape.shape.mergeClosed && ctx.mode !== "mirror",
+  );
   const dealBoard = boardOn && view.tab === "deals";
   // CRM-UX-3: on the Deals board the rail starts folded at every width, and
   // the member's call is kept per member. Off the board `rail` rules as before.
@@ -1059,6 +1068,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                       }
                     : null
                 }
+                shape={boardOn ? boardShape : null}
+                cardDefs={filterDefs}
                 onColumns={
                   listEntity && columnChoices > 0 ? () => setChoosingColumns(true) : null
                 }
@@ -1177,6 +1188,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               }}
               onMore={(id) => void store.loadLaneMore(id)}
               moreLane={store.moreLane}
+              shape={boardShape}
+              fieldDefs={filterDefs}
               failed={store.error !== null}
             />
           ) : view.tab === "module" && view.module ? (

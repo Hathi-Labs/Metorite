@@ -3503,7 +3503,9 @@ _RUN_SCHEMA = _object({
     # false, because it holds nothing. Read this, never state, for the lease.
     "holder_free": {"type": ["boolean", "null"]},
 })
-#: SW-43. The answer of the member that may still change. It is OPTIONAL: the
+#: SW-43. The live answer: of the member, or SW-120 of the person the question
+#: named in ``for``. ``changeable`` is true only for the member's own answer
+#: that may still change. It is OPTIONAL: the
 #: key is there only while ``agent_answer_change_enabled`` is on, so it is not
 #: in ``required`` and not in ``RUN_KEYS``.
 _RUN_SCHEMA["properties"]["answer"] = {"anyOf": [_object({
@@ -6870,8 +6872,11 @@ MY_WORK = Tool(
         "Find your next work, in one call. Call it at the start of each"
         " session. The rows come in this order. First, the agent runs of this"
         " connection that wait: reason run_queued (a member queued work for"
-        " you), run_answered (a member answered a question, and the answer is"
-        " yours only when yours is true) or run_stopping"
+        " you), run_answered (an activity that no agent wrote came after the"
+        " newest agent activity: a member's answer, a chat line, a review wake"
+        " or a line of the server. Read the run with get_agent_run to see which. If"
+        " it is an answer, the answer is yours only when yours is true) or"
+        " run_stopping"
         " (a member asked you to stop). Then, when the organization turned on"
         " the land rule, your open pull requests older than 24 hours"
         " (land_your_pr), with pr_number, pr_url and age_hours: land each one"
@@ -12576,7 +12581,8 @@ GET_AGENT_RUN = Tool(
         " the task. Read it for the lease, and never read state for it. A run"
         " that has ended holds nothing, and its holder_free is false. The state is"
         " answered until your next activity, which tells the member that you"
-        " have the answer. Before you act on the answer, post a thought that"
+        " have the answer. With no activity for five minutes, an answered run"
+        " reads stale, and the answer still waits for you. Before you act on the answer, post a thought that"
         " names its id. If the state is stopping, a person asked you to"
         " stop. Stop the work at once. Call finish_agent_run with a summary of"
         " what you did and what is left, and post no activity before it. An"

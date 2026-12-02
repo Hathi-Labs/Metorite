@@ -235,6 +235,13 @@ def _current_user_email() -> str:
     except Exception:
         return ""
 
+#: The ``X-Actor-Via`` stamp of a draft write of the Studio chat (G17). The
+#: create, save and template routes read it through ``capture_actor_via`` of
+#: ``routes/projects/core.py``, and a ``chat:`` stamp makes Mira the author of
+#: the draft revision. The member stays the session member.
+ACTOR_VIA = "chat:studio"
+
+
 class _Refused(Exception):
     """A refusal that is an answer: its text goes to the model."""
 
@@ -1851,13 +1858,17 @@ class _Reply:
 
 
 async def _send(method: str, path: str, body: Any, act: str = "", miss: str = "",
-                timeout: float = 15.0) -> _Reply:
+                timeout: float = 15.0, *, via: str = "") -> _Reply:
     """One request as the member. *act* names a write (save, publish, resume
     or pause), and a read gives none. Raise :class:`_Refused` with a sentence
     when the member is missing or the network fails. *miss* is that sentence
     for a package route (STU-G1c), and a skill route gives none. *timeout* is the
-    client limit in seconds."""
+    client limit in seconds. *via* is the ``X-Actor-Via`` stamp, or "" for no
+    header. A write of a draft sends :data:`ACTOR_VIA`, so the save history
+    names Mira as the author (G17)."""
     headers = _headers()
+    if via:
+        headers["X-Actor-Via"] = via
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.request(
@@ -4154,7 +4165,7 @@ async def _create(doc: dict[str, Any]) -> dict[str, Any]:
         held = await _held_create(doc)
         if held is not None:
             return held
-    reply = await _send("POST", PACKAGES_PATH, doc, "save", _PKG_MAYBE_SAVED)
+    reply = await _send("POST", PACKAGES_PATH, doc, "save", _PKG_MAYBE_SAVED, via=ACTOR_VIA)
     if reply.status == 409 and _code(reply) == _PACKAGE_EXISTS:
         found = _detail(reply).get("package_id")
         pid = _skill_path(found) if found else None
@@ -4258,7 +4269,7 @@ async def _save_draft(pid: str, doc: dict[str, Any], based_on: str) -> dict[str,
     # save that lands after the read gives 409, and nothing is lost.
     # The path starts with a literal, so the chat-parity reader can read the route (STU-G3c).
     reply = await _send("PUT", f"/studio/packages/{pid}/draft?based_on={digest}", doc, "save",
-                        _PKG_MAYBE_SAVED)
+                        _PKG_MAYBE_SAVED, via=ACTOR_VIA)
     if reply.status == 409 and _code(reply) == _DRAFT_CHANGED:
         return _refusal(_PKG_RACED_SAVE, status=409, code=_DRAFT_CHANGED, package_id=pid)
     if not reply.ok:
@@ -4961,7 +4972,7 @@ async def studio_create_from_template(template: str) -> dict[str, Any]:
             return _pkg_not_done("Nothing was created.", decision, context, shown)
         # The path is a literal, so the chat-parity fence reads the route (STU-K1d).
         reply = await _send("POST", "/studio/packages/from-template", {"template": template},
-                            "create", _TPL_MAYBE)
+                            "create", _TPL_MAYBE, via=ACTOR_VIA)
     except _Refused as exc:
         return _refusal(str(exc))
     name = _title_name(found["name"])

@@ -711,15 +711,22 @@ def test_the_store_imports_the_one_groups_query_and_never_load_org_setting() -> 
 #: function, ``Class.method``, a class body (``Class``) or ``<module>``. So
 #: only the two store functions call the gate, only the two file routes call
 #: them, and no draft save and no publish reaches the gate through them.
+#:
+#: G8b (task 4858) widens the store on purpose: ``publish_version`` asks the
+#: gate again for a draft that holds files, and ``rollback`` asks it for a
+#: target with TS files. No other function of the store, no helper and no
+#: route names the gate. A manifest publish never reaches it, because the
+#: store asks only when the draft holds files (the R8 half of acceptance 9).
 _GATE = frozenset({"code_right", "code_refusal"})
 _DRAFT_FILES = frozenset({"get_draft_files", "save_draft_files"})
+_PUBLISH_GATE = frozenset({"publish_version", "rollback"})
 _PACKAGES = "apps/services/gateway/gateway/routes/studio/packages.py"
 _PACKAGES_STORE = "apps/services/gateway/gateway/studio/packages_store.py"
 _OBJECTS_STORE = "apps/services/gateway/gateway/studio/objects_store.py"
 _SCAN: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     # (the scopes that name the gate, the scopes that name a draft-files function)
     _PACKAGES: (frozenset(), _DRAFT_FILES),
-    _PACKAGES_STORE: (_DRAFT_FILES, frozenset()),
+    _PACKAGES_STORE: (_DRAFT_FILES | _PUBLISH_GATE, frozenset()),
     _OBJECTS_STORE: (frozenset(), frozenset()),
 }
 #: The ONE import of the gate in the three files: ``(file, module, name,
@@ -871,6 +878,39 @@ def test_a_class_method_or_module_code_that_reads_the_gate_fails_the_scan() -> N
     assert "_Probe2" in code_right_readers(body)
     module = base + "\n_GATE = code_right.code_refusal\n"
     assert "<module>" in code_right_readers(module)
+
+
+def test_the_g8b_widening_is_exact_and_each_other_store_function_still_fails() -> None:
+    """Non-vacuity of the G8b widening. The store names the gate in exactly
+    four scopes. A call of the gate in another store function (the helper of
+    the version INSERT, ``persist_tool``, ``approve_version`` or the shared
+    file check) is a reader that the scan names. A gate dropped from
+    ``publish_version`` or ``rollback`` also changes the set, so the scan
+    names that too."""
+    src = _store_src()
+    assert code_right_readers(src) == set(_DRAFT_FILES | _PUBLISH_GATE)
+    for fn, anchor in (
+            ("_append_version", "    params: dict[str, Any] = {\n        \"id\": pid, \"manifest\""),
+            ("persist_tool", "    m = _member(member)\n    known = _catalog(catalog)\n"),
+            ("approve_version", "    a = _member(approver)\n"),
+            ("check_draft_files", "    check_file_paths(files)\n")):
+        assert src.count(anchor) == 1, fn
+        mutated = src.replace(anchor, "    code_right.code_refusal\n" + anchor, 1)
+        assert fn in code_right_readers(mutated), fn
+    # The gate dropped from publish_version: the set changes, and the scan fails.
+    call = "            refusal = await code_right.code_refusal(db, m, studio_held=studio_held)\n"
+    assert src.count(call) == 1, "publish_version holds the one deeper call"
+    dropped = src.replace(call, "            refusal = None\n", 1)
+    assert "publish_version" not in code_right_readers(dropped)
+    # A route that names the gate fails: the routes file names it nowhere.
+    routes = (_ROOT / _PACKAGES).read_text(encoding="utf-8")
+    probe = routes.replace("    held = await _studio_held(user)\n    async with _tenant_session() as db:\n"
+                           "        with _store_errors():\n            if first_of",
+                           "    held = await _studio_held(user)\n    _g = store.code_right\n"
+                           "    async with _tenant_session() as db:\n"
+                           "        with _store_errors():\n            if first_of", 1)
+    assert probe != routes
+    assert "_publish_draft" in code_right_readers(probe)
 
 
 def test_a_manifest_save_through_get_draft_files_fails_the_scan() -> None:
