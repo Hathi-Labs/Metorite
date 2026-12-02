@@ -236,6 +236,14 @@ _MARK_SYNCED_SQL = (
     "AND status <> 'disconnected'"
 )
 
+#: LNK-3b (D9): the time of the last poll of a local connector, which the
+#: gateway reads from the health key. The status stays as it is.
+_MARK_SYNCED_AT_SQL = (
+    "UPDATE integration_connections SET last_sync_at = :at "
+    "WHERE id = CAST(:id AS uuid) AND organization_id = CAST(:org AS uuid) "
+    "AND status <> 'disconnected'"
+)
+
 #: What the sync learned about the account. A new consent or a disconnect drops
 #: it, because the next connection may be another Zoho org (CRM-Q1 review).
 _DISCOVERED_KEYS = ("domain_name", "edition", "tabs")
@@ -992,6 +1000,14 @@ async def disconnect(db: Any, org: str, connection_id: str) -> Connection | None
 async def mark_synced(db: Any, org: str, connection_id: str) -> None:
     """Set ``last_sync_at`` to now. The sync engine calls it after a good run."""
     await db.execute(text(_MARK_SYNCED_SQL), {"id": str(connection_id), "org": str(org)})
+
+
+async def mark_synced_at(db: Any, org: str, connection_id: str, at: datetime) -> None:
+    """Set ``last_sync_at`` to *at*. The row write of a local connector calls
+    it with the time of the last poll (WS-LNK LNK-3b, D9). It changes no
+    status, so it clears no ask."""
+    await db.execute(text(_MARK_SYNCED_AT_SQL),
+                     {"id": str(connection_id), "org": str(org), "at": at})
 
 
 # ── The static-header family (WS-54 IN-4) ───────────────────────────────────

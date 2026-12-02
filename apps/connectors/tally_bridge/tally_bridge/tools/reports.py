@@ -118,7 +118,10 @@ def _balances(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
                 envelope.report("Profit and Loss", company=name, from_date=first, to_date=last)
             )
             lines = records.profit_and_loss(root)
-            net = _from_signed(sum((_signed(x.amount) for x in lines), Decimal(0)))
+            # Group rows only: a detail row is already inside its group row.
+            net = _from_signed(
+                sum((_signed(x.amount) for x in lines if not x.detail), Decimal(0))
+            )
             shown, cut = _rows(lines, cap)
             return {
                 "company": name,
@@ -126,7 +129,10 @@ def _balances(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
                 "to": last.isoformat(),
                 "row_count": len(shown),
                 "truncated": cut,
-                "groups": [{"name": x.name, **amount(x.amount)} for x in shown],
+                "groups": [
+                    {"name": x.name, "level": "detail" if x.detail else "group", **amount(x.amount)}
+                    for x in shown
+                ],
                 # Credit over debit is a profit. The sign rule is not proven yet.
                 "net": {
                     **amount(net),
@@ -225,6 +231,7 @@ def _ledgers(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
                         "party": b.party,
                         "due": iso(b.due),
                         "age_days": _age(b.due or b.on, on),
+                        "overdue_days": b.overdue_days,
                         **amount(b.amount),
                     }
                     for b in bills
@@ -256,9 +263,7 @@ def _vouchers(
             first, last = day_range(from_date, to_date, VOUCHER_DAYS)
             name = pick_company(settings, company)
             root, snap = await tally_or_copy(
-                lambda: reader.post(
-                    envelope.report("Day Book", company=name, from_date=first, to_date=last)
-                ),
+                lambda: reader.post(envelope.vouchers_in_range(first, last, company=name)),
                 copy,
                 name,
                 settings.copy_max_age_days,
@@ -408,7 +413,12 @@ def _stock(mcp: FastMCP, reader: TallyReader, settings: Settings) -> None:
 def _listed(root: Any, snap: Any, first: date, last: date) -> list[Any]:
     """The vouchers of [first, last], from TallyPrime or from the local copy."""
     if root is not None:
-        return records.vouchers(root)
+        # The period of the request bounds the answer. A voucher outside it
+        # never reaches the member, whatever a Tally sends.
+        return sorted(
+            (v for v in records.vouchers(root) if v.on is None or first <= v.on <= last),
+            key=lambda v: (v.on or first, v.number),
+        )
     return sorted(
         (v for v in snap.vouchers.values() if v.on and first <= v.on <= last),
         key=lambda v: (v.on, v.number),

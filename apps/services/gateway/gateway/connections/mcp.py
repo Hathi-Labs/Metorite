@@ -63,6 +63,14 @@ and §7.3. The shape follows :mod:`gateway.connections.github`.
   row raises :class:`LinkNameTaken`. Both writers take the name lock
   (:data:`_NAME_LOCK_SQL`) before the row lock, so a name that holds no row
   yet still gets one kind of row. Fence: ``test_connector_link_shape.py``.
+* **A local connector at run time (WS-LNK LNK-3b, §3.8.3, §3.8.6, D9).**
+  :func:`servers_for_org` keeps a ``link`` row only when it is ``connected``,
+  its org is on ``LINK_CONNECTOR_ORGS``, and its program polled in the last
+  60 s (the health key of ``acb_auth.connector_link``). On a change of state
+  it writes the row through the store (:func:`_write_link_state`). The first
+  poll moves a waiting row to ``connected``, and a revoke moves it back.
+  :func:`remove` deletes the link keys after the commit (D12). Fences:
+  ``test_connector_link_transport.py``, ``test_connector_link_transport_r8.py``.
 """
 
 from __future__ import annotations
@@ -218,6 +226,11 @@ class StoredServer:
     #: keys of :data:`LINK_CONNECTOR_KEYS` only). Empty for a URL row. It holds
     #: no credential and no hash: ``save_link`` refuses any other key.
     connector: dict[str, str] = field(default_factory=dict, compare=False)
+    #: LNK-3b (§3.8.3): the id of the registry row and its org. The link
+    #: transport of a ``link`` row sends with them (``outbound_guard.client_for``).
+    #: They come from the row, never from a request input (R5).
+    connection_id: str = field(default="", compare=False)
+    organization_id: str = field(default="", compare=False)
 
 
 def provider_for(name: str) -> str:
@@ -318,7 +331,9 @@ def _server(
         name=name,
         label=str(meta.get("label") or name),
         description=str(meta.get("description") or ""),
-        transport=str(meta.get("transport") or "http-sse"),
+        # LNK-3b: the one reading of a ``link`` row, whatever its case and
+        # spaces, so every filter and ``client_for`` agree on it.
+        transport=LINK_TRANSPORT if _is_link(conn) else str(meta.get("transport") or "http-sse"),
         url=str(meta.get("url") or ""),
         agent_scope=_scope(meta.get("agent_scope")),
         enabled=conn.status == store.STATUS_CONNECTED,
@@ -333,6 +348,8 @@ def _server(
         status=conn.status,
         last_error=conn.last_error,
         connector=_connector_facts(meta),
+        connection_id=str(conn.id or ""),
+        organization_id=str(conn.organization_id or ""),
     )
 
 
@@ -897,6 +914,9 @@ async def _read(
     # IN-8b: after the read commits. A due row refreshes in its own session,
     # under its own row lock, before any connect.
     tokens.update(await _oauth_refresh_due(org, due))
+    if enabled_only:
+        # LNK-3b (D9): the row write of a ``link`` row, and the 60 s filter.
+        conns = await _link_pass(org, conns)
     out: list[StoredServer] = []
     for conn in conns:
         if enabled_only and conn.status != store.STATUS_CONNECTED:
@@ -923,6 +943,146 @@ async def _read(
             sealed = {}
         out.append(_server(conn, sealed, with_headers=with_headers))
     return out
+
+
+# ── A local connector at run time (WS-LNK LNK-3b, §3.8.3, §3.8.6, D9) ────────
+
+#: The ``last_error`` codes of a ``link`` row (§3.8.6). The status check of
+#: migration 245 stays as it is: these are codes, not statuses.
+LINK_SOURCE_DOWN = "link_source_down"
+LINK_NO_POLL = "link_no_poll"
+LINK_REVOKED = "link_revoked"
+
+
+def _link_code(health: Any, now: float) -> str | None:
+    """The ``last_error`` of a ``connected`` link row for *health*: ``None``
+    for a fresh poll with Tally up, :data:`LINK_SOURCE_DOWN` for a fresh poll
+    with Tally down, and :data:`LINK_NO_POLL` for no poll in 60 s."""
+    if health is None or not health.fresh(now):
+        return LINK_NO_POLL
+    return None if health.tally == "up" else LINK_SOURCE_DOWN
+
+
+def _link_write_wanted(conn: store.Connection, health: Any, now: float) -> bool:
+    """True when the state of *conn* may have changed (§3.8.6). Each case
+    reads Redis only. The write then checks the credential under a row lock.
+
+    * ``needs_reconnect`` and a fresh poll: the first poll after an approval.
+    * ``connected`` and a code that differs from the stored one: Tally went up
+      or down, or the program stopped polling. A stop may be a revoke, so the
+      write reads the credential.
+    """
+    if conn.status == store.STATUS_NEEDS_RECONNECT:
+        return health is not None and health.fresh(now)
+    if conn.status == store.STATUS_CONNECTED:
+        return _link_code(health, now) != (conn.last_error or None)
+    return False
+
+
+def _poll_time(at: float) -> datetime:
+    return datetime.fromtimestamp(float(at), tz=UTC)
+
+
+async def _write_link_state(org: str, conn: store.Connection, health: Any,
+                            now: float) -> store.Connection | None:
+    """The row write of D9 for one ``link`` row, through the store, on a
+    change of state only. The decision of the orchestrator, 2026-12-02: the
+    door writes the health key, and the gateway writes the row.
+
+    One ``tenant_session(org)``. It locks the row (``FOR NO KEY UPDATE``), so
+    a re-pair (``save_link``) and a Disconnect (``remove``) wait or win, and
+    it reads the status again under the lock. Then the live credential:
+
+    * none: the program revoked it, an admin replaced it, or the idle clock
+      ended it. A ``connected`` row moves to ``needs_reconnect`` with
+      :data:`LINK_REVOKED`. A waiting row stays.
+    * a credential claimed AFTER the last poll: that poll came from the
+      credential before it, so a waiting row stays.
+    * else a waiting row with a fresh poll moves to ``connected``, and a
+      ``connected`` row takes the code of :func:`_link_code`.
+
+    ``last_sync_at`` takes the time of the last poll. The row that the
+    statement returned, or ``None`` when nothing changed."""
+    from acb_auth import connector_pairing
+
+    async with tenant_session(org) as db:
+        row = await store.lock_by_id(db, org, conn.id)
+        if row is None or not _is_link(row) or row.status != conn.status:
+            return None
+        since = await connector_pairing.live_credential_at(db, org, conn.id)
+        if since is None:
+            if row.status != store.STATUS_CONNECTED:
+                return None
+            status, code = store.STATUS_NEEDS_RECONNECT, LINK_REVOKED
+        elif health is None or since.timestamp() > float(health.at):
+            if row.status != store.STATUS_CONNECTED:
+                return None
+            status, code = store.STATUS_CONNECTED, LINK_NO_POLL
+        elif row.status == store.STATUS_NEEDS_RECONNECT:
+            if not health.fresh(now):
+                return None
+            status, code = store.STATUS_CONNECTED, _link_code(health, now)
+        else:
+            status, code = store.STATUS_CONNECTED, _link_code(health, now)
+        if status == row.status and code == (row.last_error or None):
+            return None
+        written = await store.set_status(db, org, conn.id, status, code)
+        if written is not None and health is not None:
+            await store.mark_synced_at(db, org, conn.id, _poll_time(health.at))
+            written = replace(written, last_sync_at=_poll_time(health.at))
+    if written is not None:
+        _log.info("mcp.link_state", name=conn.provider[len(PREFIX):], status=status,
+                  code=code or "none")
+    return written
+
+
+async def _link_pass(org: str, conns: list[store.Connection]) -> list[store.Connection]:
+    """The ``link`` rows of a run read (§3.8.3, §3.8.6, D9). Every other row
+    passes as it is.
+
+    * An org off ``LINK_CONNECTOR_ORGS`` gets no ``link`` row (dark).
+    * Each ``link`` row reads its health key. A change of state writes the
+      row (:func:`_write_link_state`).
+    * A ``link`` row stays only when it is ``connected`` and its program
+      polled in the last 60 s. So a closed machine never costs a turn its
+      connect budget. A Redis fault drops every ``link`` row and writes none.
+    """
+    links = [c for c in conns if _is_link(c)]
+    if not links:
+        return conns
+    from acb_auth import connector_link, connector_pairing
+
+    keep = {c.id for c in conns if not _is_link(c)}
+    if not connector_pairing.link_connector_allowed(org):
+        return [c for c in conns if c.id in keep]
+    now = time.time()
+    changed: dict[str, store.Connection] = {}
+    from gateway.connections.link_transport import redis_slots
+
+    for conn in links:
+        try:
+            async with redis_slots():
+                health = await connector_link.read_health(org, conn.id)
+        except Exception as exc:  # the class only: a message can echo a value
+            _log.warning("mcp.link_health_unavailable", name=conn.provider[len(PREFIX):],
+                         error=type(exc).__name__)
+            continue
+        if _link_write_wanted(conn, health, now):
+            try:
+                written = await _write_link_state(org, conn, health, now)
+            except Exception as exc:  # the read goes on with the stored row
+                _log.warning("mcp.link_state_failed", name=conn.provider[len(PREFIX):],
+                             error=type(exc).__name__)
+                written = None
+            if written is not None:
+                changed[conn.id] = written
+        row = changed.get(conn.id, conn)
+        if row.status == store.STATUS_CONNECTED and health is not None and health.fresh(now):
+            keep.add(conn.id)
+        else:
+            _log.info("mcp.link_left_out", name=conn.provider[len(PREFIX):],
+                      why="no_poll" if row.status == store.STATUS_CONNECTED else row.status)
+    return [changed.get(c.id, c) for c in conns if c.id in keep]
 
 
 async def servers_for_org(
@@ -1222,6 +1382,7 @@ async def remove(org: str, name: str) -> bool:
 
     The cascade of migration 582 deletes each link credential and each
     pairing record of a deleted ``link`` row, so the credential ends with it.
+    After the commit, :func:`_forget_link` deletes its link keys (D12).
     ⚠️ So the delete takes the pairing form lock of the org FIRST
     (``connector_pairing.lock_org``), as the approval and a claiming poll
     do. Without it, a poll that holds a pairing record and waits for the key
@@ -1245,13 +1406,38 @@ async def remove(org: str, name: str) -> bool:
         except Exception as exc:  # a missing old table removes nothing more
             _log.warning("mcp.legacy_delete_failed", error=type(exc).__name__)
         locked = await store.lock_row(db, org, provider_for(name), OWNING_APP)
+        link_id = None
         if locked is not None:
             credential = locked[1]
+            if _is_link(locked[0]):
+                link_id = str(locked[0].id)
         if await store.delete(db, org, provider_for(name), OWNING_APP):
             removed = True
+        else:
+            link_id = None
     if removed and credential is not None:
         await _revoke_after_delete(name, credential)
+    if link_id is not None:
+        await _forget_link(org, name, link_id)
     return removed
+
+
+async def _forget_link(org: str, name: str, connection_id: str) -> None:
+    """D12 (LNK-3b): after the delete commits, delete the link keys of the
+    row: the queue, the health, the pending markers and the replies. Best
+    effort: each key ends at its TTL anyway, and a fault never fails the
+    delete. A request that waits then fails at its 30 s deadline."""
+    from acb_auth import connector_link
+
+    from gateway.connections.link_transport import redis_slots
+
+    try:
+        async with redis_slots():
+            count = await connector_link.forget(org, connection_id)
+    except Exception as exc:  # the class only: a message can echo a value
+        _log.warning("mcp.link_forget_failed", name=name, error=type(exc).__name__)
+        return
+    _log.info("mcp.link_forgotten", name=name, keys=count)
 
 
 async def _revoke_after_delete(name: str, credential: Any) -> None:

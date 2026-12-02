@@ -16,8 +16,9 @@ because a service never imports another service.
   ``stale: true`` says that a list is older than :data:`FRESH_S` or missing.
 
 **The one network path** is :func:`_sdk_list`. It takes the client of
-``outbound_guard.mcp_client`` (the SSRF guard, the address pin, one origin,
-no redirect). The headers come from ``mcp.servers_for_org``, which decrypts
+``outbound_guard.client_for``: ``mcp_client`` for a URL row (the SSRF guard,
+the address pin, one origin, no redirect), and the link transport for a
+``link`` row (LNK-3b, ``integrations_console.md`` §3.8.3). The headers come from ``mcp.servers_for_org``, which decrypts
 the stored blob and refreshes an OAuth token inside its own seam. This
 module stores no credential and writes no credential. It gives the headers
 to the pinned client as an argument, and never logs them or returns them.
@@ -407,7 +408,10 @@ async def _pinned(server: Any, work_of: Callable[[Any, str], Awaitable[Any]], *,
     from gateway import outbound_guard
 
     budget = outbound_guard.AnswerBudget(per_answer=MAX_ANSWER_BYTES, total=total)
-    client = await outbound_guard.mcp_client(server.url, budget=budget)
+    # LNK-3b: the one branch. A URL row gets the pinned URL client, and a
+    # ``link`` row the link transport with the fixed link URL (§3.8.3).
+    url = outbound_guard.url_for(server)
+    client = await outbound_guard.client_for(server, budget=budget)
     try:
         # The pinned transport sends to the one origin of the URL only, so
         # the headers of the server can never reach another host.
@@ -415,7 +419,7 @@ async def _pinned(server: Any, work_of: Callable[[Any, str], Awaitable[Any]], *,
         # Set AFTER the stored headers, so a stored header cannot ask for a
         # coded answer. The transport sets it on each request too.
         client.headers["Accept-Encoding"] = "identity"
-        work = asyncio.ensure_future(work_of(client, server.url))
+        work = asyncio.ensure_future(work_of(client, url))
         trip = asyncio.ensure_future(budget.tripped.wait())
         try:
             await asyncio.wait({work, trip}, return_when=asyncio.FIRST_COMPLETED)
@@ -426,7 +430,7 @@ async def _pinned(server: Any, work_of: Callable[[Any, str], Awaitable[Any]], *,
             # this read itself still reaches the caller.
             await asyncio.gather(work, trip, return_exceptions=True)
         if budget.tripped.is_set():
-            raise outbound_guard.AnswerTooLarge(_host(server.url), "too large")
+            raise outbound_guard.AnswerTooLarge(_host(url), "too large")
         return work.result()
     finally:
         await client.aclose()
