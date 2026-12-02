@@ -36,8 +36,12 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
 - **API-8a S3a is built (task 4738).** The sign-in `none`, the presets, the
   org rules (`template.validate_org`) with `ORG_KEY_HEADERS`, the branch of
   `ready` for `none` and `key_header`, and `api_egress.test_read`. No route,
-  table or flag reaches it yet. S3b (the store, the loader and the connect
-  route) is not built.
+  table or flag reaches it yet.
+- **API-8a S3b is built dark (task 4833).** The table `api_org_templates`
+  (migration 591), the loader `connections/api_org_templates.py`, the call
+  sites, `closed_list`, `POST /integrations/api/org/connect`, the org
+  disconnect and the flag `API_DISCOVERY_ORGS`. The flag is empty, and its
+  flip is owner-only. No live call ran with a real key.
 
 Zoho Books is an owner priority and the first template. Verified
 against the code on 2026-11-18 (`origin/main` at `7ec269e82`). §8 records each
@@ -1016,6 +1020,10 @@ contract migration (R6).
 - `template_id`, which fits `TEMPLATE_ID_PATTERN`. The primary key is the
   tenant column and `template_id`.
 - `version`, `body` (JSON of the approved template only) and `ops_hash`.
+- `body_hash`: the hash of the template id, the host and the body. It covers
+  the sign-in, the label and the host, and `ops_hash` does not. So a body
+  that another writer changed does not load. The connect route is the only
+  writer of `body`.
 - `source` (`openapi` or `ai`), `source_url`, `host` (the confirmed bare host),
   `approved_by`, `approved_at`, `created_at` and `updated_at`.
 
@@ -1039,7 +1047,9 @@ does no I/O (the purity fence of `test_api_templates.py`).
    the org rules below. A row that fails answers None, and the log line
    `api.template_invalid` names the id only.
 4. The loader answers None when `ops_hash` of the body differs from the
-   `ops_hash` column.
+   `ops_hash` column. It also answers None when the hash of the id, the host
+   and the body differs from `body_hash`. `ops_hash` stays as it is for a T1
+   template. Never use it to find a change of the host or the sign-in.
 5. A loaded org template is never `is_first_party`. So the chat frames its
    text (§2.4), and API-4 needs no change for it.
 
@@ -1055,7 +1065,10 @@ version, no id and no hosts. The loader builds them:
   `call.DEFAULT_DAILY_BUDGET` (500, `call.py` line 57).
 - `label` and `summary` come from the draft.
 
-A body that holds `limits`, `version`, `id` or `hosts` fails the load.
+A body that holds `limits`, `version`, `id` or `hosts` fails the load. So
+does a body with any other key outside the draft shape, such as a pattern,
+`answer_cap`, `paging` or `secret_fields`. The loader builds each op only
+through `template.preset_operation`, from the preset names.
 
 | Call site | Today | S3 |
 |---|---|---|
@@ -1070,8 +1083,11 @@ A body that holds `limits`, `version`, `id` or `hosts` fails the load.
 | `routes/admin/my_integrations.py` `_api_rows` (line 163) | Reads the row of each `api` service of the list that it gets | It follows `closed_list` |
 | `routes/integrations_connections.py` `_registry_label` (line 227) | The label of the connector-list row | No change. An org row reads "Api:<Id>" until S5 |
 
-The disconnect needs no change. `_disconnect_registry` sends an `api:` row
-that it does not name to `store.disconnect`, which drops the blob.
+**The disconnect.** `_disconnect_registry` sends an `api:<id>` row whose id
+is not a T1 id to `integrations_api_connect.disconnect_org_template`. Under
+the connect lock `api.connect:<org>:api:<id>`, in one tenant transaction, it
+deletes the template row and runs `store.disconnect`, which drops the sealed
+key. A T1 row keeps its own path.
 
 #### The org rules
 
@@ -1215,9 +1231,17 @@ OWNER-GATE (`enforcement-flip`).
 4. Keep the approved ops. Expand the presets. Run `validate` and the org
    rules.
 5. Run the test read with the template in memory and the key.
-6. Under the advisory lock `api.connect:<org>:api:<id>`, in one tenant
-   transaction, write the template row and the connection row. The connection
-   row is provider `api:<id>`, scope `org`, `grant = admin`.
+6. Take the org lock `api.org_templates:<org>` first, and then the advisory
+   lock `api.connect:<org>:api:<id>`. The disconnect takes the two locks in
+   the same order. Count the org templates under the org lock. Then, in one
+   tenant transaction, write the template row and the connection row. The
+   connection row is provider `api:<id>`, scope `org`, `grant = admin`.
+   `store.save_credential` seals `provider_meta.api_domain`, and it is equal
+   to the plain column.
+
+The route spends one call of the limiter before the test read. A failed test
+read answers `test_read_failed` and the upstream status only, and the log
+line names no reason of the refusal.
 
 The draft comes in the body, so S3 works with no discovery. S4 makes the
 draft, and S6 sends a pinned draft.
@@ -1245,9 +1269,15 @@ three slices:
 - The body is at most 64 KiB. A draft holds at most 50 ops, and an op at most
   10 query keys.
 - An org holds at most 25 org templates. One more gets 409
-  `too_many_templates`.
+  `too_many_templates`. The count runs under the org lock, so two connects
+  of two ids cannot both pass it. `org_ids` lists each row, also a row past
+  the cap.
 - Each text is at most `MAX_TEXT` long, equals `strip_hidden(text)`, and holds
   no control character.
+- `source_url` starts with exactly `https://`, and it holds no space. The
+  route stores the value that it checked. The body size is measured as
+  Postgres writes `body::text`. So no draft that the plan accepts can break
+  a CHECK of the table.
 - The connect spends one call of `mcp_tools._spend`, in the API namespace,
   before the test read.
 
@@ -1298,13 +1328,14 @@ a console model call. The audit of S4 names that path.
 | OT19 | The presets use the patterns of the table above. A `page_size` key refuses 0 and 50 | S3a | `test_api_templates.py` (extended) |
 | OT20 | A header outside `ORG_KEY_HEADERS`, or a scheme off its list, fails the org rules as `sign_in` | S3a | `test_api_templates.py` (extended) |
 | OT21 | A reconnect with no `key` gets 400 and sends nothing. A new host never gets the old sealed key | S3b | `test_api_org_templates.py` |
-| OT22 | Each cap of "The caps" refuses with a code that holds no input value | S3b | `test_api_org_templates.py` |
+| OT22 | Each cap of "The caps" refuses with a code that holds no input value. Two connects of two ids at 24 rows end with 25 rows and one 409. No accepted draft breaks a CHECK of the table | S3b | `test_api_org_templates.py`, `test_api_org_templates_r8.py` |
 | OT23 | The loader sets the limits from `ORG_TEMPLATE_LIMITS`. A body with `limits`, `version`, `id` or `hosts` fails the load | S3b | `test_api_org_templates.py` |
 | OT24 | With `API_DISCOVERY_ORGS` off, the loader and `closed_list` ignore the org rows. An `ops_hash` that differs from the column loads as None | S3b | `test_api_org_templates.py` |
 | OT25 | After a disconnect, `fresh_credential` gives None, the route answers 404, and nothing goes out | S3b | `test_api_org_templates_r8.py` |
 | OT26 | Sign-in `none` sends no sign-in header and never refreshes. A sealed `key_header` key shorter than 8 characters gets 503 `credential_unusable` | S3a | `test_api_call_egress.py` (extended) |
 | OT27 | The flag fences pass: the registry order, the reload, the sorted doc, and `env_guard` operator-only | S3b | `test_flag_registry.py`, `test_flag_reload.py`, `test_flag_doc_sorted.py` |
 | OT28 | `api_egress.test_read` sends one request through `fetch`, answers a bool, and gives the upstream status but never the body. It sends nothing for a host off the template, a short key, or a key for `none` | S3a | `test_api_call_egress.py` (extended) |
+| OT29 | A connect of kind `none` with a `key` gets 400 and sends nothing. A stored body with a changed `sign_in.header` does not load until an admin connects again | S3b | `test_api_org_templates.py`, `test_api_org_templates_r8.py` |
 
 #### Verify
 
@@ -1332,7 +1363,7 @@ chat reads from it.
 | Slice | What | Tier | Lane | Task |
 |---|---|---|---|---|
 | S3a | Pure code, no migration and no route: the sign-in `none`, the presets and the org rules in `template.py` with `ORG_KEY_HEADERS`, the branch of `ready`, `refresher` and `auth_headers` for `none` and `key_header`, and `api_egress.test_read`. Nothing can reach it yet. Fences: OT5, OT6, OT8 (the check in `ready`), OT19, OT20, OT26 and OT28 | HIGH (egress, a credential) | gateway | 4738 |
-| S3b | The migration and the generated files, the loader, the call sites, `closed_list`, `POST /integrations/api/org/connect` and the flag `API_DISCOVERY_ORGS`. Fences: each other OT row of S3b | HIGH (a migration, tenancy, egress, a credential) | gateway | task 4833 |
+| S3b | Built dark. The migration and the generated files, the loader, the call sites, `closed_list`, `POST /integrations/api/org/connect` and the flag `API_DISCOVERY_ORGS`. Fences: each other OT row of S3b | HIGH (a migration, tenancy, egress, a credential) | gateway | task 4833 |
 | S4 | Discovery drafts a template from the OpenAPI document or by the model, GET only. The one fetch with its own cap | HIGH (egress to a host that a model picked) | gateway | 4739 |
 | S5 | The review screen: the host to confirm, a tick for each op, the key and the result | STANDARD (UI, an owner preview) | gcp-intux | 4740 |
 | S6 | The walk on `dev_up`: a pinned draft against `https://jsonplaceholder.typicode.com`, with no model call. The live model path runs on production | LOW | gateway | 4741 |
