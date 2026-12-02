@@ -19,6 +19,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import Button from "@/components/ui/Button";
+import Checkbox from "@/components/ui/Checkbox";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { productName } from "@/lib/brand";
 import { flowStateChip } from "@/lib/statusAccent";
@@ -30,8 +31,14 @@ import {
   deleteFlow,
   deleteMirror,
   getMirrorState,
+  includeBody,
+  includeFlow,
+  initialPicked,
+  NO_DISCOVERED,
   READ_FAILED,
   runVisual,
+  saveInclude,
+  saveLocked,
   startMirrorSync,
   syncFlow,
   type MirrorMessage,
@@ -54,16 +61,18 @@ function when(iso: string | null, now?: number): string {
 export interface MirrorPanelProps {
   state: MirrorState;
   /** Which act is on its way, if any. */
-  busy: "sync" | "delete" | null;
+  busy: "sync" | "delete" | "include" | null;
   message: MirrorMessage | null;
   now?: number;
+  /** MIR-2c: the boxes of the include list. Absent, the list does not draw. */
+  include?: { picked: string[]; onToggle: (name: string) => void; onSave: () => void };
   onSync: () => void;
   /** Opens the confirm. It sends no request. */
   onAskDelete: () => void;
 }
 
 /** The section as a pure view of one state (S2). */
-export function MirrorPanel({ state, busy, message, now, onSync, onAskDelete }: MirrorPanelProps) {
+export function MirrorPanel({ state, busy, message, now, include, onSync, onAskDelete }: MirrorPanelProps) {
   const locked = actionsLocked(state, busy !== null);
   const run = state.run;
   const visual = run ? runVisual(run.status) : null;
@@ -161,6 +170,57 @@ export function MirrorPanel({ state, busy, message, now, onSync, onAskDelete }: 
         </div>
       ) : null}
 
+      {include ? (
+        <div className="flex flex-col gap-2" data-mirror-include="">
+          <span className="text-xs text-muted-foreground">Objects to include</span>
+          {state.discovered === null ? (
+            <p className="text-xs text-muted-foreground" data-mirror-include-empty="">
+              {NO_DISCOVERED}
+            </p>
+          ) : state.discovered.length === 0 ? (
+            <p className="text-xs text-muted-foreground" data-mirror-include-empty="">
+              The last sync found no object to include.
+            </p>
+          ) : (
+            <>
+              <ul className="flex flex-col gap-1 text-sm">
+                {state.discovered.map((name) => (
+                  <li key={name} data-mirror-include-object={name}>
+                    <label className="flex min-w-0 cursor-pointer items-center gap-2">
+                      <Checkbox
+                        size="sm"
+                        checked={include.picked.includes(name)}
+                        disabled={busy !== null}
+                        onChange={() => include.onToggle(name)}
+                        aria-label={`Include ${name}`}
+                      />
+                      <span className="min-w-0 break-words text-foreground [overflow-wrap:anywhere]">{name}</span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-xs text-muted-foreground">
+                {include.picked.length === 0
+                  ? "Choose at least one object."
+                  : "A sync reads only the objects with a check. When every box has a check, a sync reads every object."}
+              </p>
+              <div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={busy === "include"}
+                  disabled={saveLocked(include.picked, state, busy !== null)}
+                  onClick={include.onSave}
+                  data-mirror-include-save=""
+                >
+                  Save
+                </Button>
+              </div>
+            </>
+          )}
+        </div>
+      ) : null}
+
       <div role="status" aria-live="polite">
         {message ? (
           <p
@@ -210,16 +270,26 @@ export function MirrorPanel({ state, busy, message, now, onSync, onAskDelete }: 
 export default function SalesforceMirror({ now }: { now?: number }) {
   const [state, setState] = useState<MirrorState | null>(null);
   const [hidden, setHidden] = useState(false);
-  const [busy, setBusy] = useState<"sync" | "delete" | null>(null);
+  const [busy, setBusy] = useState<"sync" | "delete" | "include" | null>(null);
+  const [picked, setPicked] = useState<string[]>([]);
   const [message, setMessage] = useState<MirrorMessage | null>(null);
   const [confirming, setConfirming] = useState(false);
   const live = useRef(true);
   const acting = useRef(false);
+  const saved = useRef<string | null>(null);
 
   const applyState = useCallback((next: MirrorState | null) => {
     if (!live.current) return;
     setHidden(next === null);
     setState(next);
+    // Reset the boxes only when the saved list moves, so a poll keeps an edit.
+    if (next) {
+      const key = JSON.stringify([next.include, next.discovered]);
+      if (key !== saved.current) {
+        saved.current = key;
+        setPicked(initialPicked(next));
+      }
+    }
   }, []);
   // Never the raw error: one plain sentence for each failed read.
   const applyError = useCallback(() => {
@@ -245,7 +315,7 @@ export default function SalesforceMirror({ now }: { now?: number }) {
     return () => clearTimeout(timer);
   }, [state, reread]);
 
-  async function act(kind: "sync" | "delete", run: () => Promise<MirrorMessage>) {
+  async function act(kind: "sync" | "delete" | "include", run: () => Promise<MirrorMessage>) {
     if (acting.current) return; // M3: one request for each press.
     acting.current = true;
     setBusy(kind);
@@ -268,6 +338,14 @@ export default function SalesforceMirror({ now }: { now?: number }) {
         busy={busy}
         message={message}
         now={now}
+        include={{
+          picked,
+          onToggle: (name) => setPicked((p) => (p.includes(name) ? p.filter((n) => n !== name) : [...p, name])),
+          onSave: () =>
+            void act("include", () =>
+              includeFlow({ save: () => saveInclude(includeBody(picked, state).objects), reread }),
+            ),
+        }}
         onSync={() => void act("sync", () => syncFlow({ start: startMirrorSync, reread }))}
         onAskDelete={() => setConfirming(true)}
       />

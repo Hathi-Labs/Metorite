@@ -5997,7 +5997,10 @@ def _build_app_skill(app: Any) -> Any | None:
     F10b-3: for an install viewer app (``app.viewer``), the actions are cut to
     the ``list`` verb first (``skill_packs.viewer_skill``). When the skill
     named actions and none is left, it writes ``executor.skill_refused`` with
-    ``action_unserved`` and the viewer mark, and gives no pack."""
+    ``action_unserved`` and the viewer mark, and gives no pack.
+
+    F10b-2b: an owner app passes its declared actions (``app.actions``), so a
+    bare id of the skill maps to its record tool. A viewer app passes none."""
     from acb_skills import skill_packs, tool_packs
 
     viewer = getattr(app, "viewer", False) is True
@@ -6009,7 +6012,8 @@ def _build_app_skill(app: Any) -> Any | None:
             return None
         built = skill_packs.build_app(
             app.package_id, app.name, app.version, app.content_hash, skill, app.objects,
-            max_tools=tool_packs.MAX_PACK_TOOLS, viewer=viewer)
+            max_tools=tool_packs.MAX_PACK_TOOLS, viewer=viewer,
+            declared_actions=() if viewer else getattr(app, "actions", ()))
     except Exception as exc:  # the class only: the text can echo a value
         _log.info("studio.app_skill.skipped", package=str(getattr(app, "package_id", "")),
                   error_type=type(exc).__name__)
@@ -6738,8 +6742,8 @@ def _row_may_attach(srv: Any, agent_name: str, is_authorized: Any, *,
                     log_stdio: bool = False, parked: bool = False) -> bool:
     """THE one row rule of a lookahead on the registry metadata (CSY-4 §3.4,
     HRD-1d, task 3866): a row that is enabled, in scope for *agent_name*, not
-    stdio (D85), on an HTTP transport with a URL, and that the run's grant
-    allows. It is the filter that :func:`_inject_mcp_servers` applies through
+    stdio (D85), on an HTTP transport with a URL or a ``link`` row with a
+    verified member (LNK-3b, rule c), and that the run's grant allows. It is the filter that :func:`_inject_mcp_servers` applies through
     :func:`_keep_mcp_server` and :func:`_maf_servers`. Each ``enabled_meta``
     lookahead reads it through :func:`_attachable_rows`, and
     :func:`_reconnect_rows` reads it with *parked*. No other code repeats it.
@@ -6763,7 +6767,7 @@ def _row_may_attach(srv: Any, agent_name: str, is_authorized: Any, *,
             return False
     elif not _in_scope(list(srv.agent_scope), agent_name) or srv.transport == "stdio":
         return False
-    if srv.transport not in _MAF_HTTP_TRANSPORTS or not srv.url:
+    if not _has_target(srv) or not _link_member_present(srv, is_authorized):
         return False
     return is_authorized is None or bool(is_authorized(_maf_mcp.mcp_service(str(srv.name))))
 
@@ -7166,7 +7170,39 @@ def merge_mcp_servers(
 
 
 #: The transports that the MAF path connects with ``MCPStreamableHTTPTool``.
-_MAF_HTTP_TRANSPORTS = frozenset({"http-sse", "http"})
+#: LNK-3b: ``link``, a program on the customer's machine. It has no URL, and
+#: ``outbound_guard.client_for`` gives it the link transport (§3.8.3).
+_MAF_HTTP_TRANSPORTS = frozenset({"http-sse", "http", "link"})
+_LINK = "link"
+
+
+def _has_target(srv: Any) -> bool:
+    """True when *srv* is on a transport of :data:`_MAF_HTTP_TRANSPORTS` and
+    has somewhere to send: a URL, or the link of a ``link`` row (LNK-3b). A
+    ``link`` row needs no URL. A URL row with no URL stays out."""
+    if srv.transport not in _MAF_HTTP_TRANSPORTS:
+        return False
+    return srv.transport == _LINK or bool(srv.url)
+
+
+def _link_member_present(srv: Any, is_authorized: Any) -> bool:
+    """Rule c of ``integrations_console.md`` §3.8.7 (LNK-3b, LNK-Q7 safe
+    default): a ``link`` row reaches a run only with a VERIFIED member and a
+    grant check. A run with no member, such as a ``system:`` principal on the
+    stream path, gets no ``link`` tool. ``_integration_authorizer`` returns
+    ``None`` for such a run, so a ``None`` check refuses too. Every other row
+    passes here. A fault reads as no member. Fence:
+    ``tests/unit/test_connector_link_injection.py``."""
+    if srv.transport != _LINK:
+        return True
+    if is_authorized is None:
+        return False
+    try:
+        from orchestrator.executor import _verified_run_member
+
+        return bool(_verified_run_member())
+    except Exception:
+        return False
 
 
 def _str_map(raw: Any) -> dict[str, str]:
@@ -7670,7 +7706,8 @@ def _oauth_wanted(agent_name: str, native: bool, is_authorized: Any) -> Any:
     def _want(srv: Any) -> bool:
         if not native or not _in_scope(list(srv.agent_scope), agent_name):
             return False
-        if srv.transport not in _MAF_HTTP_TRANSPORTS or not srv.url:
+        # LNK-3b: a ``link`` row has no OAuth, so it is never refreshed.
+        if srv.transport == _LINK or not _has_target(srv):
             return False
         return is_authorized is None or bool(is_authorized(_maf_mcp.mcp_service(str(srv.name))))
 
@@ -7727,13 +7764,23 @@ def _keep_mcp_server(server: Any, agent_name: str) -> bool:
 
 
 def _maf_servers(servers: list[Any], is_authorized: Any) -> list[Any]:
-    """The ``http-sse`` servers that the run's authority allows, for MAF."""
+    """The ``http-sse`` servers that the run's authority allows, for MAF.
+
+    LNK-3b: a ``link`` row passes with no URL, and only with a verified
+    member and a grant check (rule c, :func:`_link_member_present`). The
+    registry read (``mcp.servers_for_org``) already left out a ``link`` row
+    whose program has not polled in 60 s, and each row of an org off
+    ``LINK_CONNECTOR_ORGS``."""
     from orchestrator import _maf_mcp
 
     out: list[Any] = []
     for srv in servers:
-        if srv.transport not in _MAF_HTTP_TRANSPORTS or not srv.url:
+        if not _has_target(srv):
             _log.info("mcp.transport_skipped", name=srv.name, transport=srv.transport)
+            continue
+        if not _link_member_present(srv, is_authorized):
+            # Rule c (LNK-3b): no verified member, no ``link`` tool.
+            _log.info("mcp.link_no_member", name=srv.name)
             continue
         if is_authorized is not None and not is_authorized(
             _maf_mcp.mcp_service(str(srv.name)),
@@ -7759,6 +7806,11 @@ def _maf_servers(servers: list[Any], is_authorized: Any) -> list[Any]:
             # CSY-1: the label and the admin's description, for the brief.
             label=str(getattr(srv, "label", "") or ""),
             description=str(getattr(srv, "description", "") or ""),
+            # LNK-3b: ``client_for`` picks the link transport by these, with
+            # the org and the connection of the registry row (R5).
+            transport=str(srv.transport),
+            connection_id=str(getattr(srv, "connection_id", "") or ""),
+            organization_id=str(getattr(srv, "organization_id", "") or ""),
         ))
     return out
 

@@ -30,7 +30,7 @@ Salesforce connection sheet, dark behind the same flag.
 
 MIR-2b is BUILT for the backend (task 4880, §7.7), dark. A fourth route, PUT
 `include`, stores the objects to include, and a run reads only those objects.
-The screen for the list is MIR-2c (task 4908). The neutral `Shape` moves to MIR-3.
+The screen for the list is MIR-2c (task 4908), BUILT, dark (§7.8). The neutral `Shape` moves to MIR-3.
 
 MIR-1c (rung 2) is BUILT (task 4707), dark: the schedule
 (`crm_sync/salesforce_scheduler.py`), the delete feed and the id walk (§7.5).
@@ -639,6 +639,20 @@ a key in `crm_sync_cursors`, so the slice adds no migration.
 
 R8: SD1 to SD9 run against a real database, with no skip. OWNER-GATE: no value in
 `SALESFORCE_MIRROR_ORGS` on any box, and no live Salesforce call.
+
+### 7.8 Done when, MIR-2c
+
+MIR-2c adds the include list to the mirror section of the connection sheet. It has no new
+nav entry and no new control. The state read of MIR-2b gives the data.
+
+| # | Done when | Fence |
+|---|---|---|
+| S2c1 | The sheet lists `discovered`, one checkbox for each object. An empty `include` checks every box. With `discovered` null, one plain line says that a first Sync must run, and no list shows | `SalesforceMirror.test.tsx` |
+| S2c2 | Save sends the PUT through the BFF relay. Every box checked sends `[]`. Save is off while nothing changed, while no box is checked, and while a request runs. Success reads the state again | `include/route.test.ts` and the component test |
+| S2c3 | A 422 `bad_body`, a 422 `unknown_object` and a 409 `run_first` each show one plain message, with no raw code and no echo of the input | The component test |
+| S2c4 | The new UI request has a DEBT row in `chat_parity.py`, paid by a task of the P-8 wave | `tests/unit/test_chat_parity.py` |
+
+The flip of `SALESFORCE_MIRROR_ORGS` stays an owner act, and the owner preview gates it.
 
 ## 8. Owner acts and open points
 

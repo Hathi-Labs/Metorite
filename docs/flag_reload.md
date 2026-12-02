@@ -1265,6 +1265,17 @@ bound tenant only, and a fault reads as off. A reload applies a change.
 The flip stays OWNER-GATE (`enforcement-flip`). Do not turn it on before
 SBX-21 merges.
 
+`USER_TOOL_SHARE_ORGS` is the share switch of the stored user tools
+(`agent_sandbox.md` §12.7 decision 6, SBX-6b). It is an allow list. The
+default is empty, and then only the owner of a tool runs it. For a listed
+org, a member runs the version that their own private install or the widest
+install that reaches them gives, when that version is approved.
+
+While `SELF_SERVE_SIGNUP_ENABLED` is true, a `*` entry reads as off, and only
+an explicit org entry opens an org. The one reader is
+`gateway.studio.packages_store.tool_share_open`. A reload applies a change.
+The flip is OWNER-ONLY (gate SBX-G7).
+
 `WAITING_ORGS` opens `GET /shell/waiting` and `GET /shell/waiting/count`
 (`waiting_on_me.md` §7.3). Its one reader is
 `gateway.routes.shell.waiting.waiting_allowed`. A reload applies a change. The

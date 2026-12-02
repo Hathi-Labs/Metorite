@@ -2,7 +2,7 @@
 
 Tier: HIGH for R4c-1 and R4c-2, STD with the UI gate for R4c-3
 
-Gate: AGENT-SAFE. After REL-R4a (PR 3392). The owner turns on `STUDIO_CORE_NAMES_ORGS`. **Status: R4c-1 (task 4777) and R4c-2 (task 4874) built dark 2026-12-02, and R4c-3 open.** No migration
+Gate: AGENT-SAFE. After REL-R4a (PR 3392). R4c-3 comes after REL-R4b. The owner turns on `STUDIO_CORE_NAMES_ORGS`. **Status: R4c-1 (task 4777) and R4c-2 (task 4874) built dark, on main since 2026-12-02. R4c-3 (task 4875) is built, and its PR 3439 waits for merge.** No migration
 
 ## What
 
@@ -31,7 +31,7 @@ Gate: AGENT-SAFE. After REL-R4a (PR 3392). The owner turns on `STUDIO_CORE_NAMES
 - `get_person` opens a person of any status, but the open reader keeps active people only. So an alumni person reads "Restricted".
 - `names` is one flat map keyed by id. A person id stored in a task field shows the person name. That is a wrong label, not a leak, because the caller can open the person.
 
-**UI.** No client change. The render already reads `names[id]` for a bare name. The form still opens an id box for these targets until R4c-3 (task 4875).
+**UI.** No client change. The render already reads `names[id]` for a bare name. The picker of R4c-3 (task 4875) replaces the id box of the form for these targets.
 
 ### R4c-2 (task 4874, HIGH): the names of a project
 
@@ -75,6 +75,35 @@ The form gets a picker in place of the id box. It uses `GET /projects/search`, `
 
 **Files.** `apps/services/gateway/gateway/routes/studio/invoke.py` (R4c-1 and R4c-2). `routes/projects/search.py` and `retrieval/sources.py` (R4c-2). The Studio form in `workbench/control_plane` (R4c-3).
 
+🔨 **BUILT (2026-12-02, task 4875).** Client only: no server route, no backend change and no client flag.
+
+1. `coreKindOf` in `src/lib/studio/coreTargets.ts` is the twin of `studio_fields.core_kind_of`. A bare `task`, `project` or `person` is the core target only when the app declares no object of that name.
+2. The twin reads the names of ALL the objects that the manifest declares, and not `targets`. `targets` holds only the objects with a list verb. `getPackage` gives the names as `PackageDetail.objectNames`, from the objects of the manifest. That is the rule of `_declared_objects` in `invoke.py`: the draft for the owner, the installed version for a viewer.
+3. The package preview page, the app frame, the record page and the New button pass `declared` to `StudioForm`. `pickTarget(f, targets, declared)` then gives a related pick target, and `PickedControl` opens the one `SearchPicker`. The create form and Change both open it. No control asks for an id, and the id hint does not show.
+4. A pick writes `{ id }`, or a list of `{ id }` for a field of many links. `exclude` drops the ids that the field holds.
+
+**The searches** (`src/lib/studio/relatedPick.ts`, as the signed-in member):
+
+- A task calls `GET /projects/search?q=` through `projectsApi.search`. The hit is the task title and the `pm_tasks.id`. The search sends only a query that `isSearchableQuery` passes: 3 characters, or a task number. A shorter query sends nothing and shows "Type 3 or more characters to search tasks."
+- A person calls `GET /people?q=&status=active` through `peopleApi.directory`. The name is the preferred name, else the name. The client keeps 10 rows. The hit is the `people.id`, never an email and never an `app_user` id.
+- A project calls `GET /projects/tree` through `projectsApi.tree`, once for the life of the picker. The client flattens `rows` and `personal`, skips a folder, filters the names and keeps 10. The hit is the `pm_projects.id`.
+- A 403 and a 404 give fixed words: "You cannot search tasks.", "You cannot search people." or "You cannot search projects." Each other failure gives "The search failed. Try again." The message of the server never shows.
+- An empty name and a name that only repeats the id read "(untitled)". The search drops a hit with no id.
+
+**Known gaps (R4c-3).**
+
+- The directory matches `q` against the name and not the preferred name. So a search by the preferred name alone can miss a person.
+- A task query needs 3 characters, or a task number.
+- A member without the rights of Projects or People sees the refusal words and cannot pick. So a required field of such a target blocks the save of that member.
+- The search leaves out an archived and a triage task. A stored archived or triage task reads "Restricted".
+- The workflow write form and the step player pass no `targets` and no declared names. So they keep the REL-R2 control and its id box. A form with no declared names keeps the id box too.
+- With `STUDIO_CORE_NAMES_ORGS` off, the door gives no name to these targets. A picked task then reads "Restricted" or "Linked record". Ship R4c-3 with the flag on for the pilot org.
+- The picker shows the stored name of the personal root of the member, and not the word "Personal" of the Projects tree.
+
+**Files (R4c-3).** `workbench/control_plane/src/lib/studio/relatedPick.ts` (new), `coreTargets.ts`, `corePick.ts` (`hitNameOf`), `relationPick.ts`, `realDoor.ts` (`objectNames`), `src/components/studio/StudioForm.tsx`, `StudioRecord.tsx` and `StudioNewButton.tsx`, and `src/app/studio/package-preview/page.tsx` and `AppFrame.tsx`.
+
+**Fences (R4c-3).** `src/lib/studio/relatedPick.test.ts`, `src/components/studio/relationPick.test.ts`, and the `core_kind_cases` of `tests/fixtures/studio_relation_target_cases.json`. `tests/unit/test_studio_core_names.py` and `src/lib/studio/draftProblems.test.ts` run those cases.
+
 **Rung and demo.** One rung after REL-R4b. The demo: a Studio app with a relation to `task` shows the task title to a member who can open the task. A member who cannot open the task sees "Restricted".
 
 ## Done when
@@ -91,11 +120,13 @@ R4c-1 and R4c-2:
 - A failure of one source gives `null` to its own ids only. A timeout gives `null`, and the page answers 200.
 - The door holds one pool connection at a time. No `REGISTRY` source has the kind `project`.
 
-R4c-3: the picker stores the id of each target, and the owner approves the look.
+R4c-3: for a bare `task`, `person` and `project` that the app does not declare, the create form and Change open the search picker. No control asks for an id. A pick saves `{ id }`. The owner approves the look. Captures: light, dark, compact density, a changed accent, at 1440 px and at 390 px.
 
 Verify R4c-1 and R4c-2 against a real database, with 0 skipped in each `_r8` file:
 
     export METORITE_SCRATCH_SLOT=16 && bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
     uv run pytest -rs tests/unit/test_studio_core_names.py tests/unit/test_studio_core_names_r8.py tests/unit/test_studio_core_names_r4c_r8.py tests/unit/test_studio_relation_names.py tests/unit/test_studio_relation_names_r8.py tests/unit/test_studio_action_door_r8.py tests/unit/test_flag_reload.py tests/unit/test_ci_unit_guard.py tests/unit/test_doc_names_resolve.py
+
+Verify R4c-3: `cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/studio src/components/studio src/components/ui/SearchPicker.test.ts`, and `uv run pytest tests/unit/test_studio_core_names.py`.
 
 Fence: `tests/unit/test_studio_core_names_r4c_r8.py`, in `tests/fences.json` `r8.must_run`.

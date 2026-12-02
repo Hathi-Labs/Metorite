@@ -67,8 +67,7 @@ WHEN = {
     # so the line says "read and change". STB-6a adds the workflow reads.
     # WS-67 TS-1b: the core builds an app, and studio-more holds the rest.
     "studio": (
-        "Load for AI Studio: build an app from a brief (manifest, actions), check it, "
-        "show the plan card, save and publish it."),
+        "Load for AI Studio, or a new tracker, register, log or approval flow: offer a small app first, then build and publish it."),
     "studio-more": (
         "Load for AI Studio: manage skills, ready apps, delete an app, read workflows, "
         "or read and change the records of a package."),
@@ -90,10 +89,10 @@ WHEN = {
         "Load to share a skill with the organization, end its share, or approve or reject "
         "a skill share."),
     # PAR-5 (task 3108): the member's settings, of the pack-only owner settings-keeper.
-    # Task 4662: the read of my access and of the AI tiers.
+    # SW-31c (task 1531): the agent guidance joined the settings pack. Task 4662: the read of my access and of the AI tiers.
     "settings": (
-        "Load to read or change your look, time zone, starred apps, number system, profile "
-        "or logo, or to read your access or the AI tiers."),
+        "Load to read or change your look, time zone, starred apps, number system, "
+        "profile, logo, access, AI tiers or agent guidance."),
     # PAR-9 (task 3950): the small pack of the Custom Apps, of the studio owner.
     "studio-apps": (
         "Load to read, change, publish, share or pin a Custom App of the App Workshop, its "

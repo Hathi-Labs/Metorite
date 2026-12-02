@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/ai_studio_rows/G8.md``, section G8b (task 4858).
 Code: ``gateway/studio/packages_store.py`` (``publish_version``, ``rollback``,
-``is_tool_version``, ``holds_screen_files``, ``live_tool_files`` and
+``is_tool_version``, ``holds_screen_files``, ``runnable_tool_files`` and
 ``approve_version``) and ``_publish_draft`` of
 ``gateway/routes/studio/packages.py``. The R8 half, with the real gate, the
 real trigger of 534 and two orgs under FORCE RLS, is
@@ -310,7 +310,7 @@ def test_is_tool_version_is_the_one_predicate() -> None:
         store.check_file_paths({"tool.json": "{}"})
 
 
-def test_live_tool_files_ignores_a_version_that_is_not_a_tool() -> None:
+def test_runnable_tool_files_ignores_a_version_that_is_not_a_tool() -> None:
     class LiveDB:
         def __init__(self, files: Any) -> None:
             self.files = files
@@ -321,10 +321,10 @@ def test_live_tool_files_ignores_a_version_that_is_not_a_tool() -> None:
             sha = None if self.files is None else _sha(self.files)
             return _Result([(PID, "live", False, 2, doc, sha)])
 
-    screen = asyncio.run(store.live_tool_files(LiveDB(SCREEN), ANA, PID))
+    screen = asyncio.run(store.runnable_tool_files(LiveDB(SCREEN), ANA, PID))
     assert screen is not None and screen.version == 2
     assert (screen.files, screen.files_sha256) == (None, None)
-    tool = asyncio.run(store.live_tool_files(LiveDB(TOOL), ANA, PID))
+    tool = asyncio.run(store.runnable_tool_files(LiveDB(TOOL), ANA, PID))
     assert tool is not None and tool.files == TOOL and tool.files_sha256 == _sha(TOOL)
 
 

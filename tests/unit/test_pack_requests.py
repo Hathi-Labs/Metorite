@@ -564,6 +564,10 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "settings_set_org_appearance": ("set the default look of the company to light mode",),
     "settings_set_logo_style": ("show the logo in dark mode on a plate",),
     "settings_remove_logo": ("remove the logo of our company",),
+    # SW-31c (task 1531): the agent guidance of Settings, Agents.
+    "agent_guidance": ("show the agent guidance of the Website project",
+                       "what are the rules for agents in Marketing?"),
+    "set_agent_guidance": ("change the agent guidance of the company to: ship small PRs",),
     # P-1b (task 3922): a task from a mail, or from a reply that the member sent.
     "my_tasks_draft_from_mail": ("make a task from this email", "draft a task from my reply"),
     "my_tasks_capture_from_mail": ("turn this email into a task",

@@ -8,6 +8,8 @@
 
 **SW-34b (the read-only door `/mcp/readonly`) is built, 2026-11-07.**
 
+**SW-31c (the chat tools of agent guidance, task 1531) is built and dark in the `settings` pack, 2026-12-01, not merged.**
+
 **SW-115 (kinds of lines and the topology record, task 4154) is merged and dark behind `AGENT_MAP_ORGS`, 2026-11-29 (PR 3039). Migration 531. `topology` and `to` on `dispatch_task` are a later row, and `set_run_plan` already sets the topology.**
 
 **SW-108b-1 (the dispatch record, task 4152) is merged and dark behind `AGENT_DISPATCH_RECORD_ORGS` (and `AGENT_MAP_ORGS`), 2026-11-30 (PR 3200, `7b64e7cb0b`). `AGENT_MAP_ORGS` is `*` on production, so a flag of its own keeps the slice dark. Migration 559 adds `pm_agent_dispatches`. The route `POST /projects/agent-runs/{run_id}/dispatches` and the edge tool `dispatch_task` write a row. SW-108b-2 (task 4579, the claim reads the record) is merged and dark behind the same two flags, 2026-12-01 (PR 3235, `1c924ff2b1`). It adds no migration. SW-108c point 3 (the prompt text) is built in SW-108c-3 (task 4643), 2026-12-01, not merged.**
@@ -2217,7 +2219,7 @@ The playbook (`orchestration_playbook.md` §7) runs beside this list. PB-1 first
 
 #### SW-31 · Agent guidance
 
-- **Status.** **SW-31a and SW-31b are built, dark**, behind `AGENT_GUIDANCE_ORGS`. SW-31a is the backend and the MCP return. SW-31b is the Settings → Agents screen at `/settings/agents`. It waits for the D145 owner preview before the merge. The chat tool is SW-31c (task 1531).
+- **Status.** **SW-31a and SW-31b are built, dark**, behind `AGENT_GUIDANCE_ORGS`. SW-31a is the backend and the MCP return. SW-31b is the Settings → Agents screen at `/settings/agents`. It waits for the D145 owner preview before the merge. **SW-31c (task 1531, the chat tools) is built, dark, 2026-12-01, not merged.**
 - **Split.** SW-31a: items 1, 3, 4 and 5 below, the routes `/agent-guidance`, and the flag. SW-31b: item 2, the Settings → Agents screen at the new route `/settings/agents`.
 - **Gate for SW-31b.** D145 owner preview. It is a new route and a new screen, so the owner approves the preview before the merge.
 - **Scope.**
@@ -2243,6 +2245,7 @@ The playbook (`orchestration_playbook.md` §7) runs beside this list. PB-1 first
   - **Dark.** A 404 with the detail "Not Found" draws "Agent guidance is not turned on for this organization". A hidden project gets its own words.
   - **The BFF.** `api/agent-guidance/route.ts` (POST) and `api/agent-guidance/history/route.ts` (GET) forward through `proxyToGateway`. The POST answers 422 for a `project_id` that is not a project id or null. The pure decisions are in `guidance.ts`, and `guidance.test.ts` holds them.
   - **Parity.** `chat_parity.py` holds the save and the history read as P-8 debt, and SW-31c pays it. The settings ceiling went from 26 to 28.
+- **As built (SW-31c).** The tools are in `acb_skills/guidance_tools.py`, in the dark pack `settings` of PAR-5. The brief named `projects-bulk`, but two more tools there break the cap of 110 tools in a measured turn. `agent_guidance` reads the blocks nearest first, for a task or for a project, or the versions of one scope. `set_agent_guidance` shows one card that names the scope and shows the whole text. A held chat drops it. Fence: `tests/unit/test_guidance_chat_tools.py`.
 
 #### SW-32 · A plan on each run
 
