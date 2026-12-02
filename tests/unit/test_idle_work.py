@@ -240,19 +240,38 @@ def test_on_a_persons_machine_s4_only_reports(machine):
     assert "idle-keep.txt: never stopped" in s4["lane-keep"]
 
 
-def test_s5_reports_a_stale_run_of_this_machine_whose_session_is_gone(machine):
+def test_s5_reports_a_free_run_of_this_machine_whose_session_is_gone(machine):
     runs = [
-        {"id": "r-gone", "task_id": "t1", "state": "stale", "stranded": None,
+        {"id": "r-gone", "task_id": "t1", "state": "stale", "holder_free": True, "stranded": None,
          "agent_host": {"untrusted_text": "metorite-home"}, "agent_label": {"untrusted_text": "lane-old"}},
-        {"id": "r-live", "task_id": "t2", "state": "stale", "stranded": None,
+        {"id": "r-live", "task_id": "t2", "state": "stale", "holder_free": True, "stranded": None,
          "agent_host": {"untrusted_text": "metorite-home"}, "agent_label": {"untrusted_text": "lane-idle"}},
-        {"id": "r-other", "task_id": "t3", "state": "stale", "stranded": None,
+        {"id": "r-other", "task_id": "t3", "state": "stale", "holder_free": True, "stranded": None,
          "agent_host": {"untrusted_text": "vj-pc"}, "agent_label": {"untrusted_text": "pc-x"}},
-        {"id": "r-working", "task_id": "t4", "state": "working", "stranded": None,
+        {"id": "r-working", "task_id": "t4", "state": "working", "holder_free": False, "stranded": None,
          "agent_host": {"untrusted_text": "metorite-home"}, "agent_label": {"untrusted_text": "lane-old"}},
     ]
     s5 = [t for st, t, _, _ in finder(machine, runs_reader=lambda: runs).scan() if st == "S5"]
     assert s5 == ["r-gone"]
+
+
+def test_s5_reads_holder_free_and_never_state(machine):
+    """SW-124, FM 10. ``stale`` means five quiet minutes, not a lost lease.
+    S5 selects a run when ``stranded`` is set or ``holder_free`` is true.
+    ``holder_free`` null (a gateway before SW-123) selects nothing."""
+    def run(rid, **kw):
+        return {"id": rid, "task_id": "t-" + rid, "stranded": None, **kw,
+                "agent_host": {"untrusted_text": "metorite-home"},
+                "agent_label": {"untrusted_text": "lane-gone"}}
+    runs = [
+        run("quiet-but-held", state="stale", holder_free=False),
+        run("quiet-unknown", state="stale", holder_free=None),
+        run("quiet-no-key", state="stale"),
+        run("lease-ended", state="answered", holder_free=True),
+        run("stranded", state="working", holder_free=False, stranded={"reason": "agent_quiet"}),
+    ]
+    s5 = [t for st, t, _, _ in finder(machine, runs_reader=lambda: runs).scan() if st == "S5"]
+    assert s5 == ["lease-ended", "stranded"]
 
 
 def test_s5_with_no_token_says_so(machine):

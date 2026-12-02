@@ -424,7 +424,11 @@ class Finder:
         for r in runs:
             if plain(r.get("agent_host")) != self.machine:
                 continue
-            if not (r.get("stranded") or r.get("state") == "stale"):
+            # SW-124 (FM 10): read the lease from holder_free, never from
+            # state. ``stale`` means five quiet minutes, and a live agent
+            # can be quiet. A gateway before SW-123 sends no holder_free,
+            # so only a stranded run is selected then.
+            if not (r.get("stranded") or r.get("holder_free") is True):
                 continue
             label = plain(r.get("agent_label"))
             if label and label in live:
