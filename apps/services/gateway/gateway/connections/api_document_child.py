@@ -15,7 +15,9 @@ an input that nobody has thought of. The earlier guards stay: this process is
 the last line of defence, not a replacement.
 
 **What it imports.** The standard library, PyYAML and the pure module
-``gateway.connections.api_document`` with its two pure imports. ``-I``
+``gateway.connections.api_document``. That module loads ``api/template.py``
+and ``api_org_rules``, and ``api_org_rules`` loads ``acb_skills.hidden_text``
+and, through it, ``reply_card``. ``-I``
 ignores ``PYTHONPATH`` and the user site. The package ``__init__`` files of
 ``gateway``, ``acb_common`` and ``acb_skills`` would load the settings, the
 database driver and the whole tool set, so :func:`_stub_packages` puts empty
@@ -31,8 +33,9 @@ one JSON object to stdout and exits 0:
 * ``{"draft": {...}}``: the fields of ``api_document.Draft``.
 * ``{"refused": {"status": int, "code": str, "extra": {...}}}``: a refusal of
   the parse or the converter.
-* ``{"fault": "memory"}`` at the memory cap, ``{"fault": "failed"}`` for each
-  other fault.
+* ``{"fault": "memory"}`` at the memory cap, ``{"fault": "unavailable"}``
+  when the confinement cannot apply, ``{"fault": "failed"}`` for each other
+  fault.
 
 ``acb_skills.hidden_text`` loads ``reply_card`` for its table of hidden
 characters, and that module asks ``acb_common`` for a logger. The empty
@@ -41,17 +44,30 @@ no settings load. :func:`_warm` runs each import before the closing limits.
 
 **The limits**, in the order of :func:`run`: close each inherited descriptor,
 then cap the address space (:data:`MEMORY_BYTES`), the CPU time
-(:data:`CPU_SECONDS`) and the core file. After the imports: no fork, no new
-thread, no file growth and at most :data:`OPEN_FILES` descriptors. Only then
-does it read stdin. The parent also kills it at its wall-clock limit.
+(:data:`CPU_SECONDS`) and the core file, and lower the priority
+(``os.nice(10)``). Then the imports and :func:`_warm`. Then
+``confine.confine(1)``: Landlock (read of the Python and library dirs only,
+no write) and the seccomp filter (no socket, no signal to another process).
+The child has one thread here, and :func:`_warm` has run each import, so no
+later step reads a file of the repo. After that: no fork, no new thread, no
+file growth and at most :data:`OPEN_FILES` descriptors. Only then does it
+read stdin. The parent also kills it at its wall-clock limit.
 
-Fence: ``tests/unit/test_api_discovery_draft.py`` (the ``r3_4`` tests).
+**Fail closed** (task 4900). A kernel with no Landlock, or a filter that
+does not install, raises ``confine.Refused``. The child then reads no byte
+of the document and answers ``{"fault": "unavailable"}``, and the parent
+answers 503 ``draft_unavailable``. No test hook turns this off.
+
+Fences: ``tests/unit/test_api_discovery_draft.py`` (the ``r3_4`` and
+``s4af`` tests).
 """
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
+import os
 import sys
 import types
 from collections.abc import Callable
@@ -106,6 +122,14 @@ def _limit_self() -> None:
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY_BYTES, MEMORY_BYTES))
     resource.setrlimit(resource.RLIMIT_CPU, (CPU_SECONDS, CPU_SECONDS))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def _lower_priority() -> None:
+    """A lower priority, as each confined child of the platform sets it. It
+    runs before :func:`run` confines the child, because the filter refuses
+    ``setpriority``."""
+    with contextlib.suppress(OSError, AttributeError):  # AttributeError: no ``nice``
+        os.nice(10)
 
 
 def _close_files() -> None:
@@ -186,12 +210,30 @@ def _answer(work: Callable[[Any, dict[str, Any], bytes], dict[str, Any]], doc: A
         return {"fault": "failed"}
 
 
+def _confined(confine: Any) -> bool:
+    """``confine.confine(1)``, or False when it cannot apply. Any fault here
+    comes before the first byte of the document, so it is a fault of the
+    box, never of the document. The child then FAILS CLOSED."""
+    try:
+        confine.confine(1)
+    except Exception:  # confine.Refused, or a fault of a step: the box
+        return False
+    return True
+
+
 def run(work: Callable[[Any, dict[str, Any], bytes], dict[str, Any]]) -> None:
-    """The order of the child: the descriptors, the limits, the imports, the
-    closing limits, then stdin, *work* and ONE line of JSON on stdout."""
+    """The order of the child: the descriptors, the limits, the priority,
+    the imports, the confinement, the closing limits, then stdin, *work* and
+    ONE line of JSON on stdout."""
     confine = _load_confine()
-    confine.close_inherited_fds()
+    try:
+        confine.close_inherited_fds()
+    except confine.Refused:
+        sys.stdout.write(json.dumps({"fault": "unavailable"}))
+        sys.stdout.flush()
+        return
     _limit_self()
+    _lower_priority()
     try:
         _stub_packages()
         from gateway.connections import api_document as doc
@@ -202,9 +244,12 @@ def run(work: Callable[[Any, dict[str, Any], bytes], dict[str, Any]]) -> None:
     except Exception:  # the class only
         out = {"fault": "failed"}
     else:
-        confine.close_limits()
-        _close_files()
-        out = _answer(work, doc)
+        if not _confined(confine):
+            out = {"fault": "unavailable"}
+        else:
+            confine.close_limits()
+            _close_files()
+            out = _answer(work, doc)
     sys.stdout.write(json.dumps(out, separators=(",", ":")))
     sys.stdout.flush()
 

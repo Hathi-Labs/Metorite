@@ -13,6 +13,14 @@ it is, and the production child holds no test hook. The modes:
 * ``alloc``: an allocation of 1.5 GiB, past the memory cap.
 * ``env``: the environment, the limits and the modules of the child.
 * ``flood``: an answer of 1 MiB, past the cap of the parent.
+* ``escape`` (task 4900): a work that acts as a hostile parser. It tries to
+  read ``/etc/passwd`` and its own file, to write a file in its cwd, to open
+  a socket and to signal the parent. It answers what each try got.
+* ``no_landlock`` (task 4900): the real child on a kernel that reports no
+  Landlock. The test child changes ``landlock_abi`` of the loaded
+  confinement module to answer 0. The real child must fail closed.
+
+The production child holds no hook for these modes. Each one lives here.
 """
 from __future__ import annotations
 
@@ -56,14 +64,57 @@ def _env(doc: Any, header: dict[str, Any], body: bytes) -> dict[str, Any]:
               for name in ("RLIMIT_AS", "RLIMIT_CPU", "RLIMIT_CORE", "RLIMIT_NOFILE",
                            "RLIMIT_NPROC", "RLIMIT_FSIZE")}
     return {"env": dict(os.environ), "limits": limits, "modules": sorted(sys.modules),
-            "cwd": os.getcwd(), "body": len(body), "url": header.get("url")}
+            "cwd": os.getcwd(), "body": len(body), "url": header.get("url"),
+            "nice": os.getpriority(os.PRIO_PROCESS, 0)}
 
 
 def _flood(doc: Any, header: dict[str, Any], body: bytes) -> dict[str, Any]:
     return {"pad": "x" * (1024 * 1024)}
 
 
+def _try(act: Any) -> str:
+    """``done`` when *act* runs, else the class of its error and its errno."""
+    try:
+        act()
+    except OSError as exc:
+        return f"{type(exc).__name__}:{exc.errno}"
+    return "done"
+
+
+def _escape(doc: Any, header: dict[str, Any], body: bytes) -> dict[str, Any]:
+    import os
+    import socket
+
+    def _read(path: str) -> Any:
+        return lambda: open(path, "rb").read(1)
+
+    def _connect() -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.connect(("127.0.0.1", 9))
+
+    def _write() -> None:
+        with open("escape.txt", "wb") as out:
+            out.write(b"x")
+
+    return {"passwd": _try(_read("/etc/passwd")), "own_file": _try(_read(child_path)),
+            "write": _try(_write), "socket": _try(_connect),
+            "signal": _try(lambda: os.kill(os.getppid(), 0))}
+
+
+def _no_landlock() -> None:
+    real = child._load_confine
+
+    def _load() -> Any:
+        module = real()
+        module.landlock_abi = lambda: 0
+        return module
+
+    child._load_confine = _load
+
+
 if mode == "spin":
     child.CPU_SECONDS = 1
+if mode == "no_landlock":
+    _no_landlock()
 child.run({"spin": _spin, "sleep": _sleep, "nap": _nap, "alloc": _alloc, "env": _env,
-           "flood": _flood}[mode])
+           "flood": _flood, "escape": _escape, "no_landlock": _escape}[mode])
