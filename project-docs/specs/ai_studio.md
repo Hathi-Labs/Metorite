@@ -440,7 +440,7 @@ A page is a grid of blocks, with tabs and an optional side panel. At 390 px the 
 Some needs no block covers: a custom chart, a scanner, a bespoke calculator, a 3D scene. **A custom screen** covers them. It is TypeScript or TSX code that a member writes in the IDE (G8), from the Metorite UI kit (L4). The owner chose this on 2026-11-08 (D202.2 and D202.4).
 
 - **The kit.** The code frame gets the same Board, Table, List, Tabs, Form, Detail and chart components that the app uses. They come from the same source files, with the same tokens and with TypeScript types. L4 grows the kit that exists, `@cc/ui` (`lib/artifactUi.tsx`), and adds no second kit.
-- **The standard set.** React, the UI kit, the icons (`lucide-react`) and three.js (L5). A screen imports nothing else. A screen gets no package list. B8 packages serve server code only, after SBX-9.
+- **The standard set.** React, the UI kit and three.js (L5). A screen takes its icons through the kit `Icon`, not from `lucide-react` (L4 pin 6). A screen imports nothing else. A screen gets no package list. B8 packages serve server code only, after SBX-9.
 - **Where it runs.** The viewer's browser runs it in the sandboxed frame of `SandboxedHtml`: `allow-scripts`, `connect-src 'none'` (§19.3, kind `browser`). The frame reaches data only through the `window.cc` bridge (`src/app/build/apps/lib/ccBridge.ts`). Each call goes through the catalog door as the viewer.
 - **Where it compiles.** In the browser, never on the production box (D127.2, D202.4). Today chat artifacts compile on the server (`lib/compileArtifact.ts`, `app/api/artifacts/compile/route.ts`). The Studio path does not use that route for member code. L3 must prove the browser compile first. If it fails, custom screens wait for SBX-9.
 - **Source only.** The server stores the source of a version, never a bundle that a browser sent. Each viewer's browser compiles the approved source, and keeps the output by the hash of the source. So the code that runs is the code that the reviewer read (§19.10 rule 15).
@@ -1366,7 +1366,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **G5** | 🔨 BUILT, dark (2026-11-07, task 1190) | STD | AGENT-SAFE | [row](ai_studio_rows/G5.md) |
 | **G6** | open | STD | OWNER-GATE | [row](ai_studio_rows/G6.md) |
 | **G7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G7.md) |
-| **G8** | 🔨 G8a and G8b-1 BUILT, dark (2026-12-02, tasks 4857 and 4858). G8c and G8d are open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G8.md) |
+| **G8** | 🔨 G8a, G8b-1 and G8c BUILT, dark (2026-12-02, tasks 4857, 4858 and 4859). G8d is open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G8.md) |
 | **G9** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G9.md) |
 | **G10** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G10.md) |
 | **G11** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G11.md) |
@@ -1375,7 +1375,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **G14** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G14.md) |
 | **G15** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G15.md) |
 | **G16** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G16.md) |
-| **G17** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17.md) |
+| **G17** | 🔨 BUILT, dark (2026-12-02, task 2390) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17.md) |
 | **G18** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G18.md) |
 | **G19** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G19.md) |
 | **G20** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G20.md) |
@@ -1418,7 +1418,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **I8b-1a** | 🔨 BUILT, dark (2026-11-14), task 3215 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I8b-1a.md) |
 | **I8b-1b** | 🔨 BUILT, dark (2026-12-01), task 3276 | HIGH | AGENT-SAFE | [row](ai_studio_rows/I8b-1b.md) |
 | **I8b-2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I8b-2.md) |
-| **I8c** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I8c.md) |
+| **I8c** | ✅ MERGED, dark (2026-11-14), PR 2313, task 3216 | STD | AGENT-SAFE | [row](ai_studio_rows/I8c.md) |
 | **I8d** | 🔨 BUILT, dark (2026-11-14), task 3217 | STD | AGENT-SAFE | [row](ai_studio_rows/I8d.md) |
 | **I8e** | open | HIGH | see row | [row](ai_studio_rows/I8e.md) |
 | **I8f** | open | STD | AGENT-SAFE | [row](ai_studio_rows/I8f.md) |
@@ -1499,7 +1499,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **K9** | open | STD | AGENT-SAFE | [row](ai_studio_rows/K9.md) |
 | **K9a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K9a.md) |
 | **K10** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/K10.md) |
-| **L1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
+| **L1** | 🔨 L1a BUILT, dark (2026-12-02, task 4785). L1b to L1d open | HIGH | AGENT-SAFE | [row](ai_studio_rows/L1.md) |
 | **L2** | open | STD | AGENT-SAFE | [row](ai_studio_rows/L2.md) |
 | **L3** | ✅ DONE: PASS (2026-12-01, task 4783) | LOW | AGENT-SAFE | [row](ai_studio_rows/L3.md) |
 | **L4** | 🔨 L4a BUILT, dark (2026-12-02, task 4784). L4b to L4d open | STD | AGENT-SAFE | [row](ai_studio_rows/L4.md) |

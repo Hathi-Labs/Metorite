@@ -133,6 +133,9 @@ def test_cancel_run_refuses_a_run_of_another_org(fake_redis):  # noqa: F811
     assert not stream, "a refused cancel pushed a terminal event"
     assert not any(k.startswith("cc:steer") for k in fake_redis.store), \
         "a refused cancel marked the thread stopped"
+    # Task 4348: the Stop mark is ``cc:<org>:steer-stopped:<thread>`` now.
+    assert not any("steer-stopped" in k for k in fake_redis.store), \
+        "a refused cancel marked the thread stopped under an org"
 
 
 def test_cancel_run_stops_a_run_of_the_callers_org(fake_redis):  # noqa: F811
@@ -147,7 +150,11 @@ def test_cancel_run_stops_a_run_of_the_callers_org(fake_redis):  # noqa: F811
     assert asyncio.run(_go()) == (True, True, False)
 
 
-def test_cancel_run_with_no_org_given_acts_as_before(fake_redis):  # noqa: F811
+def test_cancel_run_with_the_default_org_runs_no_check_and_writes_no_mark(
+    fake_redis,  # noqa: F811
+):
+    """The default ``_ORG_UNCHECKED`` stops the run with no run check, as
+    before task 4831. Since task 4348 it writes no Stop mark."""
     held: list = []
 
     async def _go():
@@ -157,6 +164,192 @@ def test_cancel_run_with_no_org_given_acts_as_before(fake_redis):  # noqa: F811
         return stopped, task.done()
 
     assert asyncio.run(_go()) == (True, True)
+    # Task 4348: the default is no org, so no Stop mark is written.
+    assert not any("steer-stopped" in k for k in fake_redis.store)
+
+
+def _stop_mark_key(org: str) -> str:
+    return f"cc:{org}:steer-stopped:{_TID}"
+
+
+def _spy_verdicts(monkeypatch) -> list[str]:
+    """Each answer of the REAL ``run_control_verdict``, in call order.
+
+    ``fake_redis`` (``test_chat_deploy_recovery``) holds ``hget`` and the
+    hashes, so the run record and the org's live-run index are both read.
+    A case that asserts ``own`` here proves the check passed on ``own``, not
+    on ``unknown``, which ``cancel_run`` lets through.
+    """
+    seen: list[str] = []
+    real = run_liveness.run_control_verdict
+
+    async def _spy(thread_id, organization_id):
+        verdict = await real(thread_id, organization_id)
+        seen.append(verdict)
+        return verdict
+
+    monkeypatch.setattr(run_liveness, "run_control_verdict", _spy)
+    return seen
+
+
+def _bare_stop(org):
+    """The REAL bare-stop branch (ABORT) of ``_apply_turn_decision``."""
+    from gateway.routes import agent
+    from orchestrator.steer import Route, TurnDecision
+
+    return agent._apply_turn_decision(
+        TurnDecision(Route.ABORT, "bare_stop"),
+        SimpleNamespace(thread_id=_TID, payload={}),
+        "orchestrator", "alice@a.test", None,
+        organization_id=org,
+    )
+
+
+def test_cancel_run_union_a_stop_of_the_callers_org_marks_it_under_that_org(
+    fake_redis, monkeypatch,  # noqa: F811
+):
+    """Task 4348 on task 4831, through the cancel route. ONE org argument
+    passes the run check AND keys the Stop mark. Red when the mark drops the
+    org (no key), and red when the route sends no org (no key)."""
+    from acb_auth import UserContext
+    from acb_auth.roles import UserRole
+    from gateway.routes import agent
+
+    # A thread with no row, so the gateway guard runs too and passes it.
+    monkeypatch.setattr(agent, "_thread_room", lambda *_a: _room(unknown_session=True))
+    user = UserContext(email="alice@a.test", role=UserRole.EMPLOYEE, organization_id=_ORG_A)
+    held: list = []
+    verdicts = _spy_verdicts(monkeypatch)
+
+    async def _go():
+        await _live(fake_redis, record={"org": _ORG_A})
+        task = _local_task(held)
+        answer = await agent.cancel_agent_run(_TID, user=user)
+        return answer, task.done()
+
+    answer, done = asyncio.run(_go())
+    assert answer == {"ok": True, "cancelled": True, "threadId": _TID}
+    assert done is True
+    assert fake_redis.store.get(_stop_mark_key(_ORG_A)) == "1"
+    assert [k for k in fake_redis.store if "steer-stopped" in k] == [_stop_mark_key(_ORG_A)]
+    # The gateway guard and ``cancel_run`` each read ``own``.
+    assert verdicts == [run_liveness.RUN_OWN, run_liveness.RUN_OWN]
+
+
+def test_cancel_run_union_a_stop_of_another_orgs_run_is_refused_with_no_mark(
+    fake_redis, monkeypatch,  # noqa: F811
+):
+    """A saved room passes the gateway guard, so ``cancel_run``'s own run
+    check is the fence here. A run of org A, a Stop from org B: False, the
+    task runs on, and no Stop mark exists under either org. Red when the
+    run check of ``cancel_run`` is dropped."""
+    from acb_auth import UserContext
+    from acb_auth.roles import UserRole
+    from gateway.routes import agent
+
+    monkeypatch.setattr(agent, "_thread_room", lambda *_a: _room(unknown_session=False))
+    user = UserContext(email="carol@b.test", role=UserRole.EMPLOYEE, organization_id=_ORG_B)
+    held: list = []
+
+    async def _go():
+        await _live(fake_redis, record={"org": _ORG_A})
+        task = _local_task(held)
+        answer = await agent.cancel_agent_run(_TID, user=user)
+        direct = await stream_relay.cancel_run(_TID, organization_id=_ORG_B)
+        out = (answer, direct, task.done(), await stream_relay.is_active(_TID))
+        task.cancel()
+        return out
+
+    answer, direct, done, active = asyncio.run(_go())
+    assert answer == {"ok": True, "cancelled": False, "threadId": _TID}
+    assert direct is False
+    assert done is False
+    assert active is True
+    assert not any("steer-stopped" in k for k in fake_redis.store), \
+        "a refused Stop wrote a Stop mark"
+    assert not fake_redis.store.get(stream_relay._stream_key(_TID)), \
+        "a refused Stop pushed a terminal event"
+
+
+def test_cancel_run_union_none_is_checked_and_refuses_a_live_run(
+    fake_redis, monkeypatch,  # noqa: F811
+):
+    """(a) An explicit ``None`` is not the default. It runs the check, and a
+    live run of org A reads ``foreign``: False, nothing cancelled, no Stop
+    mark, no terminal event. Red when ``None`` is read as the default."""
+    held: list = []
+    verdicts = _spy_verdicts(monkeypatch)
+
+    async def _go():
+        await _live(fake_redis, record={"org": _ORG_A})
+        task = _local_task(held)
+        stopped = await stream_relay.cancel_run(_TID, organization_id=None)
+        await asyncio.sleep(0)
+        out = (stopped, task.done(), await stream_relay.is_active(_TID))
+        task.cancel()
+        return out
+
+    assert asyncio.run(_go()) == (False, False, True)
+    assert verdicts == [run_liveness.RUN_FOREIGN]
+    assert not any("steer-stopped" in k for k in fake_redis.store)
+    assert not fake_redis.store.get(stream_relay._stream_key(_TID))
+
+
+def test_cancel_run_union_a_bare_stop_of_the_callers_org_marks_it_under_that_org(
+    fake_redis, monkeypatch,  # noqa: F811
+):
+    """(b) The bare stop (ABORT) of org A on a run of org A. The run has no
+    record that names an org, so the org's live-run index (``hget``) places
+    it: the verdict reads ``own``. The run stops, and the Stop mark is under
+    org A. Red when the ABORT call drops the org."""
+    held: list = []
+    verdicts = _spy_verdicts(monkeypatch)
+
+    async def _go():
+        await _live(fake_redis, record=None)
+        await stream_relay.register_live_run(
+            _TID, organization_id=_ORG_A, actor="alice@a.test", token="tok",
+        )
+        task = _local_task(held)
+        answer = await _bare_stop(_ORG_A)
+        return answer, task.done(), await stream_relay.is_active(_TID)
+
+    answer, done, active = asyncio.run(_go())
+    body = json.loads(answer.body)
+    assert answer.status_code == 202
+    assert (body["aborted"], body["confirmed"]) == (True, True)
+    assert verdicts == [run_liveness.RUN_OWN]
+    assert (done, active) == (True, False)
+    assert [k for k in fake_redis.store if "steer-stopped" in k] == [_stop_mark_key(_ORG_A)]
+
+
+def test_cancel_run_union_a_bare_stop_of_another_org_is_refused_with_no_mark(
+    fake_redis, monkeypatch,  # noqa: F811
+):
+    """(c) The bare stop of org B on a run of org A, in a saved room. The
+    stream door's guard passes a saved room, so the check of ``cancel_run``
+    is the fence: ``confirmed`` False, the run goes on, no Stop mark and no
+    terminal event. Red when the run check of ``cancel_run`` is dropped."""
+    held: list = []
+    verdicts = _spy_verdicts(monkeypatch)
+
+    async def _go():
+        await _live(fake_redis, record={"org": _ORG_A})
+        task = _local_task(held)
+        answer = await _bare_stop(_ORG_B)
+        await asyncio.sleep(0)
+        out = (answer, task.done(), await stream_relay.is_active(_TID))
+        task.cancel()
+        return out
+
+    answer, done, active = asyncio.run(_go())
+    body = json.loads(answer.body)
+    assert answer.status_code == 202
+    assert (body["aborted"], body["confirmed"]) == (True, False)
+    assert verdicts == [run_liveness.RUN_FOREIGN]
+    assert (done, active) == (False, True)
+    assert not any("steer-stopped" in k for k in fake_redis.store)
+    assert not fake_redis.store.get(stream_relay._stream_key(_TID))
 
 
 # ---------------------------------------------------------------------------

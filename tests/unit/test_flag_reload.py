@@ -222,7 +222,7 @@ _READERS = {
     "NOTES_AUTO_DISPATCH_ORGS": ("gateway.routes.notes.dispatch", "auto_dispatch_allowed"),
     "OPS_APPS_ORGS": ("gateway.routes.studio.flags", "ops_apps_allowed"),
     "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),
-    "SEAMLESS_TOOLS_ORGS": ("acb_skills.tool_packs", "seamless_on"),
+    "SEAMLESS_TOOLS_ORGS": ("acb_common.seamless_tools_flag", "seamless_tools_on"),
     "SIMILAR_TASKS_ORGS": ("gateway.routes.projects.flags", "similar_tasks_allowed"),
     "STUDIO_APP_SKILL_VIEWER_ORGS": ("gateway.routes.studio.flags", "app_skill_viewer_allowed"),
     "STUDIO_CORE_NAMES_ORGS": ("gateway.routes.studio.flags", "core_names_allowed"),

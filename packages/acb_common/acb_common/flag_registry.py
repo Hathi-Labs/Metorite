@@ -1614,8 +1614,10 @@ class FlagRegistry(BaseSettings):
     # loads tool packs with no count of packs and a guard of 128 tools
     # (`one_assistant_context.md` §11), or `*` for each one. Empty means off,
     # and each run counts as before: at most 3 packs and 110 tools. The one
-    # reader is `acb_skills.tool_packs.seamless_on`, and it fails closed. It
-    # acts only where the tool pack flags give a pack. A SIGHUP reload
+    # reader is `acb_common.seamless_tools_flag.seamless_tools_on`, and it
+    # fails closed. Its callers: `acb_skills.tool_packs.seamless_on` (the
+    # packs, the loader texts and the stream, where the tool pack flags give a
+    # pack) and `skill_projects.writes.card_note` (STL-7). A SIGHUP reload
     # applies a change (docs/flag_reload.md).
     #
     # 🔴 OWNER-ONLY on a box: any value other than empty (`work_plan.md` §6
