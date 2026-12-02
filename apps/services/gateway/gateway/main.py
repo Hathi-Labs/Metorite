@@ -397,6 +397,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.wa_handover_consumer_skipped", error=str(exc))
 
+    # WS-WB WB-1d-1: the media fetch of the org numbers (whatsapp_bots.md
+    # §14.3). Every 30 s it binds each org of WHATSAPP_BOTS_ORGS in turn. With
+    # the flag empty, a pass reads nothing and calls no driver.
+    try:
+        from gateway.routes.whatsapp.org_media import (
+            start_fetch as start_wa_media_fetch,
+        )
+        await start_wa_media_fetch()
+    except Exception as exc:
+        _log.warning("gateway.wa_media_fetch_skipped", error=str(exc))
+
     # Workflow scheduling subsystem — the orphan-run reconcile sweep and the
     # cron schedule scanner. Both carry a default-ON launch-defang kill-switch
     # (WORKFLOW_SCHEDULER_ENABLED) INSIDE their own functions (WS-29); one flag
@@ -826,6 +837,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             stop_consumer as stop_wa_handover_consumer,
         )
         await stop_wa_handover_consumer()
+    except Exception:
+        pass
+
+    # WS-WB WB-1d-1: stop the media fetch of the org numbers. Bounded to
+    # `FETCH_STOP_S` (0.2 s), and the restart gap counts it
+    # (test_gateway_drain.py). A row that the stop cut stays open, and the
+    # next start fetches it again.
+    try:
+        from gateway.routes.whatsapp.org_media import (
+            stop_fetch as stop_wa_media_fetch,
+        )
+        await stop_wa_media_fetch()
     except Exception:
         pass
 
