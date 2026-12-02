@@ -160,13 +160,20 @@ async def test_ot23_a_body_key_outside_the_draft_shape_fails_the_load(monkeypatc
 async def test_c3_an_op_with_a_pattern_or_an_extra_key_fails_the_load(monkeypatch, op_change) -> None:
     world = f.org_world(monkeypatch)
     body = _body()
-    op = dict(body["operations"][1 if "path_keys" in op_change else 0])
-    op.update(op_change)
-    body["operations"] = [op]
+    plain = dict(body["operations"][1 if "path_keys" in op_change else 0])
+    # The hashes of the op with no change, so only the shape rule can refuse.
+    clean = {**body, "operations": [plain]}
+    ops_hash = connect.ops_hash(aot.template_from_body(TID, 1, f.ORG_HOST_BARE, clean))
+    body["operations"] = [{**plain, **op_change}]
     world.templates.rows[(f.ORG_A, TID)] = aot.Stored(
-        template_id=TID, version=1, body=body, ops_hash="sha256:any",
+        template_id=TID, version=1, body=body, ops_hash=ops_hash,
         body_hash=aot.body_hash(TID, f.ORG_HOST_BARE, body), host=f.ORG_HOST_BARE)
     assert await aot.load(object(), f.ORG_A, TID) is None
+    # The same row with no change loads, so the change alone refuses it.
+    world.templates.rows[(f.ORG_A, TID)] = aot.Stored(
+        template_id=TID, version=1, body=clean, ops_hash=ops_hash,
+        body_hash=aot.body_hash(TID, f.ORG_HOST_BARE, clean), host=f.ORG_HOST_BARE)
+    assert await aot.load(object(), f.ORG_A, TID) is not None
 
 
 async def test_ot24_an_ops_hash_that_differs_from_the_column_loads_as_none(monkeypatch) -> None:

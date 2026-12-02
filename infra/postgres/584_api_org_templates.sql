@@ -86,8 +86,8 @@ $rls$;
 COMMENT ON TABLE api_org_templates IS
     'API-8a S3b: one row for each API template that an admin of the org '
     'approved. The key is sealed in integration_connections, never here. '
-    'Only gateway/routes/integrations_api_connect.py writes it, and '
-    'gateway/connections/api_org_templates.py reads it. '
+    'Only gateway/connections/api_org_templates.py holds its SQL, and the '
+    'connect route and the org disconnect are its only writers. '
     'api_connections.md §2.14.';
 
 COMMIT;
