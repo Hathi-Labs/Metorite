@@ -167,7 +167,8 @@ async def test_approve_records_the_task_in_dispatch_ref(
     assert "dispatch_ref=:tid" in sql
     assert "resulting_task_id" not in sql, (
         "resulting_task_id FKs the legacy task table and refuses a pm id")
-    assert params == {"tid": "task-1", "id": "a-1"}
+    # Task 4829: the write never takes a held repeat.
+    assert params == {"tid": "task-1", "id": "a-1", **actions.HELD_PARAMS}
 
 
 async def test_approve_twice_returns_the_same_task(monkeypatch, source) -> None:

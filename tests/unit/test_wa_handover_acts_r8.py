@@ -513,6 +513,83 @@ def test_a_task_that_another_session_holds_gives_409_busy(world):
     _wrote_nothing(world, chat, task, state="pending")
 
 
+def _held_act(world: W, task: str, chat: str, **kw: Any) -> httpx.Response:
+    """One act while another real connection holds *task* ``FOR UPDATE``."""
+    holder = world.p.admin_engine.connect()
+    tx = holder.begin()
+    try:
+        holder.execute(text("SELECT 1 FROM pm_tasks WHERE id = CAST(:t AS uuid) FOR UPDATE"),
+                       {"t": task})
+        return _act(world, "take", chat, **kw)
+    finally:
+        tx.rollback()
+        holder.close()
+
+
+def _same_answer(a: httpx.Response, b: httpx.Response) -> None:
+    keep = lambda r: {k: v for k, v in r.headers.items() if k not in ("date",)}  # noqa: E731
+    assert (a.status_code, a.content, keep(a)) == (b.status_code, b.content, keep(b))
+
+
+@pytest.mark.parametrize("shape", ["plain", "merged_target"])
+def test_a_hidden_task_gives_the_same_404_held_or_free(world, shape):
+    """wa-act-visible-first. A member who cannot open the task gets the same
+    404 while another connection holds the task ``FOR UPDATE``, and while it is
+    free. The check runs before the lock, so a held task never gives 409."""
+    chat, _, task = _thread(world, "pending")
+    locked = task
+    if shape == "merged_target":
+        other_root, lanes = g.seed_project(world.p, world.org, _HIDDEN)
+        locked = g.seed_task(world.p, world.org, _HIDDEN, project=other_root, lanes=lanes)
+        _merge(world.p, task, locked)
+    free = _act(world, "take", chat, who=_HIDDEN)
+    held = _held_act(world, locked, chat, who=_HIDDEN)
+    assert free.status_code == 404 and free.json()["detail"] == "Thread not found"
+    _same_answer(free, held)
+    # A task that does not exist gives the very same answer.
+    _exec(world.p, "UPDATE wa_chats SET handover_task_id = NULL WHERE id = CAST(:c AS uuid)",
+          c=chat)
+    _same_answer(free, _act(world, "take", chat, who=_HIDDEN))
+    _exec(world.p, "UPDATE wa_chats SET handover_task_id = CAST(:t AS uuid) "
+          "WHERE id = CAST(:c AS uuid)", t=task, c=chat)
+    _wrote_nothing(world, chat, task, state="pending")
+
+
+def test_a_task_the_member_can_open_and_another_holds_still_gives_409(world):
+    chat, _, task = _thread(world, "pending")
+    resp = _held_act(world, task, chat)
+    assert resp.status_code == 409 and resp.json()["detail"]["code"] == "busy", resp.text
+
+
+# ── The second guards of the acts ───────────────────────────────────────────
+# The suite role cannot show them: RLS and the row lock make them true. The
+# admin connection of the suite bypasses RLS and takes no lock, so it runs
+# the SQL of the act as the one guard that is left.
+
+
+def test_the_chat_read_names_the_bound_org_by_itself(world):
+    from gateway.routes.whatsapp import org_handover
+
+    chat, _, _task = _thread(world, "pending")
+    with world.p.admin_engine.begin() as c:  # a superuser: RLS does not apply
+        for org, rows in ((world.org, 1), (world.p.org_b, 0)):
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
+            got = c.execute(text(org_handover._ACT_CHAT_SQL), {"chat": chat}).fetchall()
+            assert len(got) == rows
+
+
+def test_the_update_guards_the_version_by_itself(world):
+    from gateway.routes.whatsapp import org_handover
+
+    chat, _, task = _thread(world, "pending")
+    with world.p.admin_engine.begin() as c:
+        for version, rows in ((2, 0), (3, 1)):
+            got = c.execute(text(org_handover._ACT_SQL), {
+                "to": "open", "t": task, "chat": chat, "v": version,
+                "froms": ["pending"]}).fetchall()
+            assert len(got) == rows
+
+
 def test_a_task_delete_during_an_act_never_deadlocks(world, monkeypatch):
     """The act holds the chat row. A delete of the task then holds the task
     row and waits for the chat row (``ON DELETE SET NULL``). The act does not

@@ -1587,4 +1587,9 @@ UNREAD_CEILING: dict[str, int] = {
     # one of `reminderReceipt.ts`.
     "lib/reminderReceipt.ts": 1,
     "lib/shell/reminderOpen.ts": 8,
+    # STU-L1a (task 4785): the browser compile of a custom screen reads its own
+    # static files from `/studio/screen/` (the runtime, the CSS, the compiler
+    # worker and the wasm). They are assets of the app, not actions of a
+    # member, so no chat tool can stand for them.
+    "lib/studio/screenCompile.ts": 3,
 }
