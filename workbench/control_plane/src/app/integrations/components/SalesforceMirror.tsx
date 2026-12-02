@@ -202,7 +202,7 @@ export function MirrorPanel({ state, busy, message, now, include, onSync, onAskD
               <p className="text-xs text-muted-foreground">
                 {include.picked.length === 0
                   ? "Choose at least one object."
-                  : "A sync reads only the objects with a check. Each box checked means every object."}
+                  : "A sync reads only the objects with a check. When every box has a check, a sync reads every object."}
               </p>
               <div>
                 <Button
