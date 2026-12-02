@@ -17,6 +17,8 @@ export type CardLabelInput = {
   detail?: string | null;
   /** The next-activity chip (`lib/nextActivity.ts`), or null. */
   next?: MetaChip | null;
+  /** The lines of the fields that the member added to a card (CRM-X8b). */
+  facts?: readonly string[];
   /** The next step is late. The card wears the red edge. */
   overdue?: boolean;
   /** A move to Lost will ask for a reason. */
@@ -48,6 +50,7 @@ export function cardLabel(input: CardLabelInput): string {
     nextLabel,
     // The chip of an overdue step already starts with "Overdue". Say it once.
     input.overdue && !/^overdue\b/i.test(nextLabel ?? "") ? "Overdue" : null,
+    ...(input.facts ?? []),
     spokenAge(input.stageAge),
     input.rot === "over" ? "Stalled" : input.rot === "warn" ? "Stalling" : null,
     input.needsReason ? "Needs a lost reason" : null,

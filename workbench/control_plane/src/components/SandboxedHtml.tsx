@@ -47,7 +47,7 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 import { buildIconMap } from "@/lib/iconSvg";
 import { appTokenMap } from "@/lib/theme/app-tokens";
 import { useDocumentLook } from "@/lib/theme/glassTokens";
-import { BRIDGE, buildSrcDoc } from "@/lib/theme/sandbox-frame";
+import { BRIDGE, buildSrcDoc, type FrameKind } from "@/lib/theme/sandbox-frame";
 import { THEME } from "@/lib/theme/themes";
 import { useMode } from "@/lib/theme/surfaces";
 
@@ -72,6 +72,16 @@ interface SandboxedHtmlProps {
   /** Receives the `<iframe>` element, for a broker that must know which
    *  window is THIS frame (the Custom App bridge, task 2433). */
   iframeRef?: RefObject<HTMLIFrameElement | null>;
+  /** What runs in the frame (`buildSrcDoc`). `screen` is a custom screen from
+   *  the UI kit (L1a, `components/studio/CustomScreen.tsx`): it gets the
+   *  `--cc-*` tokens without the artifact styles, no chrome, and the height of
+   *  its content. The sandbox, the CSP and the bridge stay the same. */
+  kind?: FrameKind;
+  /** Each `load` event of the `<iframe>`. A srcdoc frame loads once. A second
+   *  load means the frame moved to another document, and `CustomScreen` then
+   *  marks it dead (L1a fix round, P1-1). React binds the listener when it
+   *  makes the element, so the first load is never missed. */
+  onFrameLoad?: (frame: HTMLIFrameElement) => void;
 }
 
 function describeSubmit(payload: unknown): string {
@@ -104,6 +114,8 @@ export default function SandboxedHtml({
   iconNames,
   chromeless = false,
   iframeRef,
+  kind = "artifact",
+  onFrameLoad,
 }: SandboxedHtmlProps): React.ReactElement {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const [autoHeight, setAutoHeight] = useState<number>(height ?? 120);
@@ -137,7 +149,7 @@ export default function SandboxedHtml({
   // paint reads them here; every change after that arrives as a patch in the
   // effect below.
   const srcDoc = useMemo(
-    () => buildSrcDoc(html, THEME, mode, icons, look),
+    () => buildSrcDoc(html, THEME, mode, icons, look, kind),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [html],
   );
@@ -186,16 +198,23 @@ export default function SandboxedHtml({
   }, [onAction, height]);
 
   // Chrome-less: fill the container (side-panel report pane), no header/frame.
-  if (chromeless) {
+  // A custom screen is chrome-less too, and takes the height of its content.
+  if (chromeless || kind === "screen") {
     return (
       <iframe
         ref={attachFrame}
         sandbox="allow-scripts"
         allow=""
         referrerPolicy="no-referrer"
-        title="Generated document"
+        title={kind === "screen" ? "Custom screen" : "Generated document"}
         srcDoc={srcDoc}
-        style={{ width: "100%", height: height ?? "100%", border: "0", display: "block" }}
+        onLoad={(e) => onFrameLoad?.(e.currentTarget)}
+        style={{
+          width: "100%",
+          height: height ?? (kind === "screen" ? autoHeight : "100%"),
+          border: "0",
+          display: "block",
+        }}
       />
     );
   }
@@ -217,6 +236,7 @@ export default function SandboxedHtml({
         referrerPolicy="no-referrer"
         title="Generated UI"
         srcDoc={srcDoc}
+        onLoad={(e) => onFrameLoad?.(e.currentTarget)}
         style={{ width: "100%", height: height ?? autoHeight, border: "0", display: "block" }}
       />
     </div>

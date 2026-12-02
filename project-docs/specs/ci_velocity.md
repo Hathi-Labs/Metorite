@@ -30,6 +30,9 @@ The refresh reads only a run of a merged PR. The scanner budget follows the run 
 **CIV-4e-5 is BUILT on 2026-11-30** (task 4501, branch `civ4e5-mt-58d0e879`).
 The CIV-32 repair round now works across a merge of main.
 
+**CIV-4e-4 is BUILT on 2026-12-02** (task 4500, branch `civ4e4-shard-files`).
+Each shard of a FULL pr-check run collects only its own test files.
+
 **CIV-30 is BUILT on 2026-11-13** (task 3055, branch
 `civ30-green-pointer-mt-b1b2dd41`). HIGH tier. When the batch of a push
 passes, it moves `green/main`. Each release slot ships that commit. §8.7
@@ -532,6 +535,19 @@ test of the group must pass before the merge.
 of its pull request is the live test.
 **CIV-4e-1c is BUILT (2026-12-01).** Branch `refreshsrc-mt-092a981e`, task 4671.
 **CIV-4e-5 is BUILT (2026-11-30).** Branch `civ4e5-mt-58d0e879`, task 4501.
+
+**CIV-4e-4 is BUILT (2026-12-02).** Branch `civ4e4-shard-files`, task 4500.
+The command `ci_unit_guard.py select --group N` cuts the files of tests/unit
+into 8 groups of equal measured time. The pick step gives each FULL shard its
+group. The shard collects only those files through `pytest_only_selected.py`.
+pytest-split stays out.
+
+On the box, one group collects in 36 s. Before, each shard collected the whole
+tree in about 3.3 minutes. With no `.test_durations`, or with an empty group, every
+shard keeps the old split. The PC lane passes empty paths, so it keeps the old
+split too.
+Fence: `test_ci_unit_guard.py`.
+
 The other slices are open. HIGH tier, because the slices touch the merge gate.
 
 **The measurement (2026-11-30).** The audit read the jobs API for 25 pr-check runs.

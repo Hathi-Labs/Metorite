@@ -50,6 +50,7 @@ export function ModeSwitch<Id extends string>({
   label = "View mode",
   iconOnly = false,
   labelClass,
+  buttonClass,
 }: {
   modes: readonly ModeOption<Id>[];
   /**
@@ -71,6 +72,8 @@ export function ModeSwitch<Id extends string>({
    * width of its own box. Use a class that keeps them for a screen reader.
    */
   labelClass?: string;
+  /** Layout classes for each button, such as a narrower padding in a tight toolbar. Never a colour. */
+  buttonClass?: string;
 }) {
   const sheet = layout === "sheet";
   return (
@@ -92,6 +95,7 @@ export function ModeSwitch<Id extends string>({
           // menu in the drawer (the Spaces tree, the Menu). Button centres its
           // content by default, which suits a toolbar and not a list.
           layout={sheet ? "flex w-full items-center justify-start gap-2.5" : undefined}
+          className={buttonClass}
           onClick={() => onPick(entry.id)}
         >
           {iconOnly && !sheet ? null : labelClass ? (
