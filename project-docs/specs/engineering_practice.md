@@ -1336,7 +1336,7 @@ right after its act.
      the title (`(HIGH`, `(STANDARD` or `(LOW`). With neither, the tier is
      HIGH, on purpose: most PRs name no tier, and HIGH goes to a person.
      HIGH is always `REQUEUE`.
-   - When the newest hand-over row of N has the current head, and the bot
+   - For LOW and STANDARD: when the newest hand-over row of N has the current head, and the bot
      sent it back, a new hand-over loops. Then the PR gets `LAND` with reason
      `the bot sent this head back: <reason>`. Two BACK reasons are transient,
      and the PR can get `HANDOVER` again: `main moved during premerge` and
@@ -1374,7 +1374,7 @@ pushes, never force-pushes, never merges and never edits a PR.
 |---|---|
 | `UPDATE` | `gh api -X PUT repos/{owner}/{repo}/pulls/N/update-branch -f expected_head_sha=<head>`. The head is the one that the sweeper read, so GitHub refuses a head that moved. GitHub merges main into the head. At most 4 calls in a run (decision 2). The fifth gets no call, and its reason says that the budget is used |
 | `REQUEUE` | One line in `~/lanes/merge-queue.tsv`: `REQUEUE<TAB>N<TAB><task><TAB>landing-sweeper<TAB><reason>`. The format of rule 2. The task is the task of the newest hand-over row of N, else `task <number>` in the title or the body, else `-` |
-| `HANDOVER` | `bash scripts/hand_over.sh N <task> <tier> "landing sweeper: <reason>"`, with `HAND_OVER_LANE=landing-sweeper`. The task comes from the earlier hand-over row of rule 5. Right before the call, one read, `gh pr view N --json headRefOid,commits`, pins the head. A head that moved, or a last commit younger than 24 hours, gives no call. `hand_over.sh` and `lane_handover.sh` make every other check. The sweeper copies none of them |
+| `HANDOVER` | `bash scripts/hand_over.sh N <task> <tier> "landing sweeper: <reason>"`, with `HAND_OVER_LANE=landing-sweeper`. The task comes from the earlier hand-over row of rule 5. Right before the call, one read, `gh pr view N --json headRefOid,commits`, checks the head again. A head that moved, or a last commit younger than 24 hours, gives no call. This makes the window small, but it is not a pin. A push in the next few seconds still reaches `lane_handover.sh`. A real pin needs an expected-sha argument in `lane_handover.sh --pr`, a later slice. `hand_over.sh` and `lane_handover.sh` make every other check. The sweeper copies none of them |
 | `LAND` | One NOTE in `~/lanes/merge-queue.log`: `NOTE<TAB>landing-sweeper<TAB><HH:MM> UTC: FOR metorite-78: LAND PR N (<title>): <reason>`. The form of `lane-orch.md` |
 | `ASK` | One NOTE in `~/lanes/merge-queue.log`: `NOTE<TAB>landing-sweeper<TAB><HH:MM> UTC: FOR metorite-78: ASK PR N (<title>): <reason>` |
 | `CLOSE` | No call. The line ends with `(not done: report only, LBB-3d)` |
