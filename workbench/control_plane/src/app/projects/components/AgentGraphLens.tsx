@@ -27,6 +27,10 @@
  * A line between two cards says its SW-115 kind: hands off to, verifies,
  * reviews or merges.
  *
+ * LIMIT-1c (task 4704): a paused session says "Paused: limit", and a machine
+ * node of a machine with a Claude limit shows the red badge of
+ * `MachineLimitBadges`.
+ *
  * ⚠️ **Read only.** Nothing drags, connects or edits. A click selects a node,
  * and the details open beside the map.
  */
@@ -58,7 +62,7 @@ import Icon from "@/components/Icon";
 import { PersonAvatar } from "@/components/room/Identity";
 import Button from "@/components/ui/Button";
 import { TOKEN_FLOW_THROUGH } from "@/app/workflows/lib/canvasLook";
-import { agentLineStroke } from "@/lib/statusAccent";
+import { AGENT_PAUSED_LIMIT, agentLineStroke } from "@/lib/statusAccent";
 import { TYPE } from "@/lib/typeScale";
 import { relativeTime } from "@/lib/taskCard";
 
@@ -85,6 +89,8 @@ import {
   relatedNodes,
 } from "../lib/agentGraph";
 import { type Pt, arrowHead, nodeHandles, roundedPath } from "../lib/agentLines";
+import { limitSpoken } from "../lib/agentMachines";
+import { PAUSED_LIMIT_TEXT } from "../lib/agentRuns";
 import {
   type LensModel,
   type LensSession,
@@ -117,7 +123,8 @@ import { agentRollupParts, isNeedsYou, machinesTip, rollupParts, rollupText } fr
 import { teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
-import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, HeadAge, MachineChip, RoleChip, STATE_PILL, SessionCard, WORK_LINE_CLASS, ZoomCue, hasZoomCue, pressKeys } from "./AgentSessionCard";
+import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, HeadAge, MachineChip, PausedLimitChip, RoleChip, STATE_PILL, SessionCard, WORK_LINE_CLASS, ZoomCue, hasZoomCue, pressKeys } from "./AgentSessionCard";
+import { MachineLimitBadges } from "./MachineLimit";
 import { BucketRow, Square, Squares, TileCounts } from "./AgentSquares";
 
 export const GRAPH_LABEL = "Map of people, orchestrators and agents";
@@ -484,13 +491,15 @@ export function GraphCard({ data }: { data: NodeData }) {
     const kind = hostKindWord(node.place.kind);
     const source = hostSourceWord(node.place.source);
     const rollup = rollupText(node.sessions);
+    // LIMIT-1c: the limits of the machine, in words for a screen reader.
+    const limited = (node.limits ?? []).map((limit) => ` ${limitSpoken(limit, nowMs)}.`).join("");
     return (
       <div className="relative h-full">
         <div
           role="button"
           tabIndex={0}
           aria-pressed={selected}
-          aria-label={`Machine ${node.label}${node.place.kind ? `, ${kind}` : ""}${source ? `, ${source}` : ""}. ${rollup}.`}
+          aria-label={`Machine ${node.label}${node.place.kind ? `, ${kind}` : ""}${source ? `, ${source}` : ""}. ${rollup}.${limited}`}
           onClick={pick}
           onKeyDown={pressKeys(pick)}
           data-agent-graph-machine={node.folded ? "folded" : "open"}
@@ -512,6 +521,7 @@ export function GraphCard({ data }: { data: NodeData }) {
               {rollup}
             </span>
           )}
+          <MachineLimitBadges limits={node.limits} nowMs={nowMs} />
         </div>
         {node.canFold ? <Chevron folded={node.folded} name={`machine ${node.label}`} onClick={fold} foldId={node.id} /> : null}
       </div>
@@ -566,7 +576,7 @@ export function GraphCard({ data }: { data: NodeData }) {
           role="button"
           tabIndex={0}
           aria-pressed={selected}
-          aria-label={`Orchestrator ${s.name}. ${lensWord(s.state)}.${fact ? ` ${fact}.` : ""} ${workLine(s, nowMs)}. Machine ${place}.${node.folded ? ` ${folded}.` : ""}`}
+          aria-label={`Orchestrator ${s.name}. ${lensWord(s.state)}.${s.pausedLimit ? ` ${PAUSED_LIMIT_TEXT}.` : ""}${fact ? ` ${fact}.` : ""} ${workLine(s, nowMs)}. Machine ${place}.${node.folded ? ` ${folded}.` : ""}`}
           onClick={pick}
           onKeyDown={pressKeys(pick)}
           className={CARD_FACE}
@@ -575,6 +585,11 @@ export function GraphCard({ data }: { data: NodeData }) {
           <span className="flex min-w-0 items-center gap-1.5 pr-7">
             {namesOnly && hasZoomCue(s.state) ? (
               <ZoomCue state={s.state} />
+            ) : namesOnly && s.pausedLimit ? (
+              // LIMIT-1c: under 60 % zoom the chip has no room, so its glyph leads the name.
+              <span data-agent-paused={s.pausedLimit} title={PAUSED_LIMIT_TEXT} className="shrink-0 text-destructive">
+                <Icon name={AGENT_PAUSED_LIMIT.icon} size={18} aria-hidden />
+              </span>
             ) : (
               <Icon name="Bot" size={13} className="shrink-0 text-muted-foreground" aria-hidden />
             )}
@@ -607,8 +622,9 @@ export function GraphCard({ data }: { data: NodeData }) {
                 )}
               </span>
               <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
+                <PausedLimitChip limit={s.pausedLimit} />
                 <CardFact session={s} nowMs={nowMs} inScope={data.reach} />
-                <RoleChip role={s.role} />
+                {s.pausedLimit ? null : <RoleChip role={s.role} />}
                 {/* Holds the room of the count button, which sits above the card. */}
                 {unfolds ? (
                   <span aria-hidden className={`${CHIP} invisible ml-auto`}>
