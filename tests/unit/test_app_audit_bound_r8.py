@@ -32,6 +32,9 @@ e. A read-only tool and a destructive tool (``tools.py``).
 f. An app action from a request, and from an agent run with no bound tenant
    (``actions.py``). The row goes to the org of the app row.
 g. The source fence (R7): no unbound ``record_app_audit(`` call remains.
+h. (STU-J3c-2) A disable and an enable of a workflow, with the org on
+   ``WORKFLOW_STOP_ORGS``, each write one ``action`` row in the org of the
+   workflow.
 
 **The mutation (R8).** On 2026-11-11 the old ``_common.py`` and the old
 callers from ``origin/main`` ran against this suite. Groups a to f went red:
@@ -350,6 +353,53 @@ def test_r8_app_actions_audit_in_the_org_of_the_app(
     _assert_in_own_org(world, [("action", "list_notes"), ("action", "list_notes")])
     for app in world.apps.values():
         assert [d["ok"] for _, _, d, _ in _audit(world, app.id)] == [True, True]
+
+
+# ── h. The stop of a workflow (STU-J3c-2) ─────────────────────────────────
+
+
+@_DB_GATE
+def test_r8_a_workflow_stop_audits_in_its_own_org(world, monkeypatch) -> None:
+    """With the org on ``WORKFLOW_STOP_ORGS``, the owner of a workflow
+    disables and enables it. Each move writes one ``action`` row in the org
+    of the workflow (``record_app_audit_in``), and the other org reads none.
+    Mutation: write the row with ``record_app_audit_bound`` after the session
+    of the move -> the rollback cases of ``test_workflows_lifecycle_rls_r8.py``
+    go red."""
+    from acb_auth import build_access
+    from gateway.routes.workflows import publish as wf_publish
+
+    monkeypatch.setattr(get_settings(), "workflow_stop_orgs", f"{world.a},{world.b}",
+                        raising=False)
+    wids: dict[str, str] = {}
+    with world.p.admin_engine.begin() as c:
+        for org, app in world.apps.items():
+            wids[org] = str(uuid.uuid4())
+            c.execute(text(
+                "INSERT INTO workflows (id, name, description, owner_email, status, "
+                "latest_version, organization_id) VALUES (:id, :n, '', :o, 'published', "
+                "1, :org)"), {"id": wids[org], "n": f"Stop {TAG}", "o": app.member, "org": org})
+    try:
+        for org, app in world.apps.items():
+            user = UserContext(email=app.member, role=UserRole.EMPLOYEE, organization_id=org,
+                               access=build_access(["feature:workflows"]))
+            _run(world, org, lambda w=wids[org], u=user: wf_publish.disable_workflow(w, user=u))
+            _run(world, org, lambda w=wids[org], u=user: wf_publish.enable_workflow(w, user=u))
+        for org, wid in wids.items():
+            other = world.b if org == world.a else world.a
+            rows = _audit(world, wid)
+            assert [(o, k, d["op"], d["subject"]) for o, k, d, _ in rows] == [
+                (org, "action", "workflow.disable", "workflow"),
+                (org, "action", "workflow.enable", "workflow")]
+            assert _visible_to(world, org, wid) == 2
+            assert _visible_to(world, other, wid) == 0
+    finally:
+        with world.p.admin_engine.begin() as c:
+            ids = list(wids.values())
+            c.execute(text("DELETE FROM app_audit WHERE app_id = ANY(CAST(:ids AS uuid[]))"),
+                      {"ids": ids})
+            c.execute(text("DELETE FROM workflows WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                      {"ids": ids})
 
 
 # ── g. The source fence (R7) ──────────────────────────────────────────────

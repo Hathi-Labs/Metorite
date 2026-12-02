@@ -348,6 +348,9 @@ _BASE: dict[str, dict[str, Any]] = {
     # WS-SF SF-5b: the verdict read of one item, and the card of its verdict.
     "triage_verdict": {"task_id": UUID},
     "check_known_bug": {"task_id": UUID},
+    # WS-AGA AGA-11: the agents at work, and the runs of one agent.
+    "agents_list": {},
+    "agent_recent_runs": {"agent_key": "external:mcp:abc"},
     "fit_for_task": {"title": "Weld the frame"},
     "intake_queue": {},
     "link_tasks": {"task_id": UUID, "other_task_id": OTHER},

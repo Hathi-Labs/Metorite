@@ -1161,13 +1161,13 @@ The orchestrator metorite-78 wrote the binding brief as comment 315078ad on the 
 
 **The ask.** On 2026-11-28 the owner asked for a fully open map under All. It shows every agent, sub-agent and orchestrator, the people who run them, and their machines. The member can fold any part of it. On `main`, a deeper click takes the other branches off the map.
 
-Where this section and §3.12.8 or §3.12.9 differ, this section wins under All. Under Active, §3.12.8 and §3.12.9 do not change.
+Where this section and §3.12.8 or §3.12.9 differ, this section wins under All. *Amended by AMR-23 (task 4782, owner, 2026-12-01).* Active draws this same map with the live agents only, so this section wins under Active too. The state boxes of §3.12.8 and §3.12.9 ("N idle or done") no longer draw on the desktop. The phone keeps its level view under Active.
 
 **The causes on `main`.** The People choice re-roots the map (`options.person` in `layoutGraph`). The sub-agent rows load for one agent at a time (`OpenSubs`, `session=`, `SUB_ROWS_MAX` = 8). `CARDS_MAX` = 40 folds the other cards. No machine level exists.
 
 **The rules.**
 
-1. **All opens the whole tree.** Under All, the canvas draws each level open: scope, person, orchestrator, agent and sub-agent. The machine level draws only with "Group by machine" (rule 2, amended by AMR-20). *Amended by the owner, 2026-11-30 (AMR-20d, task 4597).* The switch is on by default. So the machine level draws by default. An idle or done agent draws too, at 60 % opacity. Active keeps the summary view of §3.12.8.
+1. **All opens the whole tree.** Under All, the canvas draws each level open: scope, person, orchestrator, agent and sub-agent. The machine level draws only with "Group by machine" (rule 2, amended by AMR-20). *Amended by the owner, 2026-11-30 (AMR-20d, task 4597).* The switch is on by default. So the machine level draws by default. An idle or done agent draws too, at 60 % opacity. *Amended by AMR-23.* Active draws the same map with the live agents only (needs you, failed, working and waiting). It reads the tree too. The "Ended" pill shows under All only, because Active draws no ended agent.
 2. **The machine level.** *Amended by the owner, 2026-11-30 (AMR-20d, task 4597). This reverses the default of AMR-20.* By default the tree has the machine level: person, machine, orchestrator, agent and sub-agent. The owner wants the machine card on the map. Then a member sees which agents run on which machine. With "Group by machine" off, the tree has no machine level, as AMR-20 drew it. The host chip on each card names the machine in both (§3.12.18).
    - **Group by machine** (SW-106) stays. AMR-20d: it is on by default, and the choice stays for each account (§3.12.18 rule 5). With it on, the machine level stands between the person and the orchestrator, as before. It shows the host name and a kind icon: computer, server or cloud. Both come from `host` and `host_kind` of the session. A session with no host goes under "Machine not named". The level reuses THE machine grouping (`groupMachines` in `lib/agentMap.ts`). AMR-20c: here one machine is one host name (rule 3).
    - **Each agent stands under the machine of its own host.** *Owner amendment, 2026-11-30 (task 4597).* Before it, a lane hung from its orchestrator, under the machine of the orchestrator. The verifier found the fault. One orchestrator ran on Ingenuity, and six of its lanes ran on other hosts. The node "Ingenuity, 7 agents" then stood beside the Ingenuity card with 2 agents. So the map put agents under machines that they do not run on. Now the tree is person, machine, then the agents of that host (`hostUnits` in `lib/agentTree.ts`).
@@ -1341,7 +1341,17 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 6. **The labels** (review D3). The lines of one kind into one SIDE of a card draw ONE label with a count. Lines on three sides draw three labels, such as "reviews ×4" at the left and "reviews" at the top. The counts add up to the lines. Joined lines put the label just before the join, or beside the one shared run. Lines with their own ends put it on their runs behind the heads. A label never covers a head (§3.12.16 rule 5).
 7. **The handles (task 4340).** Each node declares its size and its handles (`flowNodeFrame`, `nodeHandles`). React Flow then never drops them when the list of nodes changes. So a line always has its two ends, and Fit counts every node, also the ones off screen.
 
-**Not in this slice.** The bounded map of Active keeps its lines, and a line in one column there still enters the right edge.
+8. **One routing for every line (AMR-23, task 4782, owner, 2026-12-01).** `routeCards` routes every line of the map.
+   - **Every kind.** A tree line, a dispatch line, a baton, a trunk line and a line to a sub-agent row all route. No line keeps the curve of React Flow.
+   - **The head.** Every line ends in the one head, a tree line too. A baton into a trunk node draws none.
+   - **The end.** A line enters the LEFT side of its card, level, with the head outside the card. A lone end stands on the middle of that side. Ends that share a card spread from 20 to 80 % (rule 5), never at a corner.
+   - **The exception.** A line between two cards of one column enters the top. So does a line of a row or a ring of a team.
+   - **The start.** A line from the root, a person or a machine leaves the right side of that card. The tree lines that leave one node are one bus, so they may share a run.
+   - **No crossing.** A route through a card weighs more than any count of runs beside other lines. A route that runs out of the cards it saw routes again with every box of the map.
+   - **Room.** The gap after the person card is 48, so these lines have room to turn.
+   - **Fences.** `lib/agentActiveMap.test.ts` and `lib/agentLines.test.ts`.
+
+**Not in this slice.** The old map of SW-106 keeps its lines.
 
 #### 3.12.18 No machine level by default (AMR-20, task 4374, 2026-11-29)
 
@@ -3633,6 +3643,16 @@ They keep their own gates.
 - **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-20c, AMR-21.
 - **Built, 2026-11-30.** The rules are built, client only. The amendment for each agent's own host is built too, client only. Verify round 2 added five repairs. A team with no frame shows its chip, and a folded machine draws no line. The head says its spread, a machine pick lights its agents, and each machine name wraps.
 
+#### AMR-23 · Active is the whole map with the live agents
+
+- **Metorite task.** 4782. Decision: the owner, 2026-12-01 ("Yes, Active uses the All layout"). The owner also asked for one routing of every arrow.
+- **Scope.** §3.12.13 rule 1, §3.12.17 rule 8, and the Active parts of §3.12.8 and §3.12.9. Active draws the map of All with the live agents only. It reads the tree (`mapDetail(lenses)` has one argument). It holds Map and List, the folds, "Group by machine" and the scale group. The "Ended" pill is of All. The state boxes are gone from the desktop. The phone keeps its levels. All lines use one routing.
+- **Non-goals.** No read change on the server, no flag, no migration. No change to the phone view.
+- **Done when.** Vitest runs on a fleet of 20 agents on 3 machines. It runs under Active and under All, with "Group by machine" on and off. It pins that every line is routed and enters the left side. A lone end stands on the middle. Shared ends stay between 20 and 80 %. No two heads are closer than one head, and no head stands under a card. No route crosses a card. Each line of the root starts on the root card. Each line into the stage column enters from the left, level. The source of every line is the right parent (person, machine of its own host, or orchestrator). Render captures at 1440 and 1280, light and dark, compact and with a changed accent, show no crossed bundle.
+- **Fence.** `lib/agentActiveMap.test.ts`, `lib/agentLines.test.ts`, `components/AgentLenses.test.ts`, `components/AgentLensesLayout.test.ts`, `components/agentMapRead.test.ts`.
+- **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-20d, AMR-21.
+- **Built, 2026-12-01.** Built, client only. The owner preview is open.
+
 #### SW-39 · Child runs
 
 - **Metorite task.** 3799. The id SW-39 is older (§3.11.9). It had no row and no task until 2026-11-19.
@@ -4424,6 +4444,7 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-29, no machine level by default.** Task 4374, a delegated decision of metorite-78 (owner delegation, 2026-11-27). It adds §3.12.18, the row AMR-20 and its verify row. It amends §3.12.13 rules 1 to 5 and rule 10. The slice is built, client only, and dark.
 - **2026-11-30, the machine count.** Task 4418, a delegated decision of metorite-78. It adds the row AMR-20c and its verify row. It amends §3.12.13 rules 3 and 5 and §3.12.18 rules 3, 4 and 7: the count is the distinct named hosts. One name is one machine. The slice is built, client only, and dark.
 - **2026-11-30, the machine level by default again.** Task 4597, an amendment by the owner. It reverses the default of AMR-20. It adds the row AMR-20d and its verify row. It amends §3.12.13 rules 1, 2, 3, 5 and 10 and §3.12.18 rules 1, 2, 5, 6 and 8, and adds rule 9. The slice is built, client only, and dark.
+- **2026-12-01, Active is the whole map, and one routing.** Task 4782 (AMR-23), an owner report and decision. Active draws the map of All with the live agents only. One routing draws every line, and each line enters the left side of its card. It amends §3.12.8, §3.12.9, §3.12.13 rule 1 and §3.12.17 (rule 8), and adds the row AMR-23. Built, client only.
 - **2026-11-30, each agent under its own host.** Task 4597, a second amendment by the owner. The verifier found that a lane stood under the machine of its orchestrator. It amends §3.12.13 rules 2, 3 and 4, §3.12.18 rules 1 and 9, §3.12.20 rule 7 and the AMR-20d row. Built, client only, and dark.
 - **2026-11-30, one of each in the project toolbar.** Task 4379, a delegated decision of metorite-78 (owner delegation, 2026-11-27). It adds §3.12.22, the row AMR-21 and its verify row. It amends §3.12.13 rule 10. The slice is built, client only, and List is dark. The lens button keeps the rule of HDR-Q1.
 - **2026-11-29, teams on the map.** Task 4209. It adds §3.12.16, the row AMR-8 and its verify row. The slice is built, client only, and dark. It reuses the SW-115 write and adds none.

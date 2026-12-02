@@ -1057,6 +1057,17 @@ Since I9b-1, a need that names `scopes` also fails closed when the connected row
 
 Before a flip, count five things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows. Count the connected rows of each provider whose `scopes` is empty. Count the versions whose `connections` name `scopes`, with the scope names of each.
 
+`STUDIO_CORE_NAMES_ORGS` lets the Studio action door name a relation to a CRM
+record (`ai_studio_rows/REL-R4a.md`). For each listed org, a get or a list
+answers the title of each `crm.lead`, `crm.contact`, `crm.company` and
+`crm.deal` id in `names`. The door reads it through the open reader of the
+CRM, as the caller, after its own session closes. `*` lists every org, and the
+default is empty. Empty means the door answer stays the same as before REL-R4a.
+
+Its one reader is `gateway.routes.studio.flags.core_names_allowed`, and each
+request asks it. The door also needs `STUDIO_ORGS`. A reload applies a change,
+and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
 (`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
 action makes a PDF of one record and puts it in a `file` field of that record.

@@ -48,6 +48,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import branded
 
 _log = get_logger("orchestrator.api_tools")
 
@@ -89,7 +90,7 @@ UPSTREAM_TEXT = "The API answered with an error{status}. Say so, and do not gues
 NOT_EXACT_TEXT = ("The gateway cannot add up this total exactly. Say so, and do not add "
                   "the numbers yourself.")
 MIXED_TEXT = "The pages hold more than one currency, so there is no one total. Say so."
-NOT_GATED_TEXT = "api_read did not run: Metorite could not check this call."
+NOT_GATED_TEXT = branded("api_read did not run: Metorite could not check this call.")
 FAILED_TEXT = "The call failed. Say so, and do not guess its data."
 
 #: The codes of a refusal that mean "the connection cannot serve now".
@@ -100,9 +101,9 @@ _UNAVAILABLE = frozenset({
 _KEY = re.compile(r"[a-z][a-z0-9_]{0,31}")
 #: The note of the text of a template that is not T1.
 _DOCUMENT_WHAT = (
-    "The answer below comes from the template of an API connection that an admin "
+    branded("The answer below comes from the template of an API connection that an admin "
     "added. Its names and texts come from the API's own document, and Metorite did "
-    "not write them."
+    "not write them.")
 )
 
 

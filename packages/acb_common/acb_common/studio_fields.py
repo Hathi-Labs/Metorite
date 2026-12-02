@@ -8,8 +8,9 @@ manifest validator (``studio_manifest.py``, A2) and the object store
 ``tests/unit/test_studio_fields.py`` fails when a second list appears.
 
 **Pure.** No gateway import and no I/O, so A2, the store and PKG-13 can each
-import it. ``app_manifests.base`` is the one other import, for the app id
-pattern of a relation target.
+import it. ``app_manifests.base`` is one other import, for the app id
+pattern of a relation target. ``app_manifests.crm_objects`` is the last, for
+the objects of a system package that a relation may name. Both are pure data.
 
 **Two checks.**
 
@@ -44,9 +45,11 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal, localcontext
+from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlsplit
 
+from acb_common.app_manifests import crm_objects
 from acb_common.app_manifests.base import APP_ID_PATTERN
 
 #: The field types of §3.1 and of C14, in camelCase as the genUI node types are.
@@ -88,8 +91,35 @@ HOT_TYPES: tuple[str, ...] = (
 
 #: A field key and an object name: lower-case, a letter first, at most 48.
 NAME_PATTERN = r"[a-z][a-z0-9_]{0,47}"
-#: A relation to an object of another app: ``<app>.<object>``.
+#: A relation to an object of another app: ``<app>.<object>``. Since REL-R4a a
+#: target of this shape passes A2 only when it is a core target, an alias, an
+#: object of a system package, or a held target (see :func:`off_list_target`).
 RELATION_TO_PATTERN = rf"{APP_ID_PATTERN}\.{NAME_PATTERN}"
+
+#: REL-R4a (``ai_studio.md`` §3.1, owner answer of 2026-11-15 on task 3385). The
+#: four CRM core targets. They equal the CRM kinds of
+#: ``studio_manifest.HOST_RECORD_KINDS``. That module imports this one, so the
+#: list cannot be built from it here, and
+#: ``test_studio_core_names.py::test_the_crm_targets_equal_the_crm_host_kinds`` holds the
+#: two equal.
+CORE_CRM_TARGETS: tuple[str, ...] = ("crm.lead", "crm.contact", "crm.company", "crm.deal")
+#: The bare core names. They keep the spelling of the owner. A bare name that
+#: matches a declared object of the same app means that object (see :func:`core_kind_of`).
+CORE_BARE_TARGETS: tuple[str, ...] = ("task", "project", "person")
+#: The closed list of the core targets of a relation. A2 refuses every other
+#: dotted target.
+CORE_RELATION_TARGETS: tuple[str, ...] = (*CORE_CRM_TARGETS, *CORE_BARE_TARGETS)
+#: A read-time alias of a core target. No migration changes a stored ``to`` (R6),
+#: so an old draft that holds ``crm.account`` saves, publishes and reads as a company.
+CORE_TARGET_ALIASES: Mapping[str, str] = MappingProxyType({"crm.account": "crm.company"})
+#: WS-OPS OPM-1 (``operations_apps.md`` §5.1, OPS-Q4). A relation may also name a
+#: Studio object of a system package, as ``crm.product``. It is no core target:
+#: :func:`core_kind_of` gives None for it, so the door gives it no CRM name. The
+#: list comes from the system manifest, and
+#: ``test_studio_core_names.py::test_the_system_objects_equal_the_system_manifests``
+#: holds it equal to ``packages_store.SYSTEM_MANIFESTS``.
+SYSTEM_OBJECT_TARGETS: tuple[str, ...] = tuple(
+    f"{crm_objects.PACKAGE}.{o['name']}" for o in crm_objects.MANIFEST["objects"])
 
 # --- the caps ---------------------------------------------------------------
 
@@ -380,7 +410,7 @@ def _check_options(kind: str, options: Any, out: list[SpecProblem]) -> None:
 
 
 def _check_to(kind: str, to: Any, objects: Collection[str] | None,
-              out: list[SpecProblem]) -> None:
+              out: list[SpecProblem], held: str | None = None) -> None:
     if kind != "relation":
         if to is not None:
             out.append(SpecProblem("to", "Only a relation field takes `to`."))
@@ -392,8 +422,48 @@ def _check_to(kind: str, to: Any, objects: Collection[str] | None,
         out.append(SpecProblem("to", "A relation target is text."))
         return
     bare = _NAME_RE.fullmatch(to) is not None and (objects is None or to in objects)
-    if not bare and not _RELATION_TO_RE.fullmatch(to):
-        out.append(SpecProblem("to", "Not a declared object or an <app>.<object> target.", to))
+    if bare or core_kind_of(to) is not None or to in SYSTEM_OBJECT_TARGETS:
+        return
+    if held is not None and to == held and off_list_target(to):
+        return  # REL-R4a: the stored field holds this target from before the closed list
+    # REL-R4a: the list of core targets is closed. Each other dotted target is
+    # refused, but an object of a system package (OPM-1) passes.
+    out.append(SpecProblem("to", TARGET_REFUSED, to))
+
+
+#: The A2 refusal of a relation target (REL-R4a). It names each target that A2 takes.
+TARGET_REFUSED = (
+    "Not a declared object or a core target ("
+    + ", ".join((*CORE_RELATION_TARGETS, *CORE_TARGET_ALIASES, *SYSTEM_OBJECT_TARGETS))
+    + ").")
+
+
+def off_list_target(to: Any) -> bool:
+    """REL-R4a. True when *to* has the ``<app>.<object>`` shape and A2 takes it
+    for no other reason: no core target, no alias and no object of a system
+    package. Before REL-R4a, A2 took each such target. A stored app can still
+    hold one, so A2 takes it again at the same field when the caller says that
+    the stored app holds it (the *held* argument of :func:`validate_field_spec`).
+    Pure: it reads no store."""
+    return (isinstance(to, str) and _RELATION_TO_RE.fullmatch(to) is not None
+            and core_kind_of(to) is None and to not in SYSTEM_OBJECT_TARGETS)
+
+
+def core_kind_of(to: Any, objects: Collection[str] | None = None) -> str | None:
+    """REL-R4a. The core target that the relation target *to* names, or None.
+
+    An alias gives its target, so ``crm.account`` gives ``crm.company``. A bare
+    name of :data:`CORE_BARE_TARGETS` that is in *objects* (the declared objects of
+    the same app) means that object, so it gives None. Else it is the core target.
+    Each other value gives None. Pure: it reads no store."""
+    if not isinstance(to, str):
+        return None
+    target = CORE_TARGET_ALIASES.get(to, to)
+    if target not in CORE_RELATION_TARGETS:
+        return None
+    if target in CORE_BARE_TARGETS and objects is not None and target in objects:
+        return None
+    return target
 
 
 def _int(v: Any) -> bool:
@@ -643,11 +713,20 @@ def check_can_be_hot(field: FieldSpec) -> None:
 
 
 def validate_field_spec(spec: Mapping[str, Any], *,
-                        objects: Collection[str] | None = None) -> list[SpecProblem]:
+                        objects: Collection[str] | None = None,
+                        held: str | None = None) -> list[SpecProblem]:
     """Every problem of one field spec. An empty list means the spec is valid.
 
     *objects* is the set of object names that a bare ``to`` may name. With
-    None, a bare name passes on its shape alone.
+    None, a bare name passes on its shape alone. A core target of
+    :data:`CORE_RELATION_TARGETS`, an alias of :data:`CORE_TARGET_ALIASES` and
+    an object of :data:`SYSTEM_OBJECT_TARGETS` always pass. Each other dotted
+    ``to`` is refused (REL-R4a).
+
+    *held* is the ``to`` that the stored app holds at the same field, or None.
+    A ``to`` equal to it passes when :func:`off_list_target` holds for it. So
+    an app that was stored before the closed list can be saved and published
+    again, and a new field or a changed ``to`` still gets the refusal.
     """
     out: list[SpecProblem] = []
     if not isinstance(spec, Mapping):
@@ -667,7 +746,7 @@ def validate_field_spec(spec: Mapping[str, Any], *,
                               or not storable_text(label)):
         out.append(SpecProblem("label", f"A label is text of at most {MAX_LABEL_CHARS} characters."))
     _check_options(kind, spec.get("options"), out)
-    _check_to(kind, spec.get("to"), objects, out)
+    _check_to(kind, spec.get("to"), objects, out, held)
     _check_extras(kind, spec, out)
     _check_flags(kind, spec, out)
     _check_lines(kind, spec, out)
@@ -680,10 +759,11 @@ def _safe_key(key: Any) -> str:
 
 
 def parse_field_spec(spec: Mapping[str, Any], *,
-                     objects: Collection[str] | None = None) -> FieldSpec:
+                     objects: Collection[str] | None = None,
+                     held: str | None = None) -> FieldSpec:
     """One field spec as a :class:`FieldSpec`. Raises :class:`FieldError` on the
-    first problem of :func:`validate_field_spec`."""
-    problems = validate_field_spec(spec, objects=objects)
+    first problem of :func:`validate_field_spec`. *held* is as there."""
+    problems = validate_field_spec(spec, objects=objects, held=held)
     if problems:
         key = _safe_key(spec.get("key") if isinstance(spec, Mapping) else None)
         p = problems[0]
