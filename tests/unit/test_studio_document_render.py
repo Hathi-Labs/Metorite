@@ -32,7 +32,7 @@ g. D13c-3 (``ai_studio_rows/D13c-3.md``). The sweep of the older rows of the
    field runs in the SAVEPOINT, after the write, and names only the field of
    the render. A refusal after the render runs no sweep. No live version, and
    a live version without the object, are 409 ``not_published`` with no
-   render.
+   render. Slice 4771b: the file row holds the live version of the render.
 
 **The mutations (R7, run by the builder on 2026-12-01, each restored after).**
 
@@ -876,6 +876,17 @@ def test_a_publish_between_the_sessions_is_409_and_puts_no_file(rw) -> None:
     assert rw.puts == [] and rw.writes == [] and "drop" not in rw.log
     order = [x for x in rw.log if x in ("lock_record", "live")]
     assert order == ["live", "lock_record", "live"]
+
+
+def test_the_file_row_holds_the_live_version_of_the_render(rw) -> None:
+    """D13c-3, slice 4771b. The file row holds the version that session A
+    read and session B found live under the ``apps`` row lock. The serve
+    route compares it with the live version. Mutation: pass no version, or
+    None, to ``put_file``, and this goes red."""
+    rw.versions = [7, 7]
+    assert _render(rw).status_code == 200
+    (put,) = rw.puts
+    assert put["app_version"] == 7
 
 
 def test_record_layout_leaves_out_each_hidden_key_and_hides_the_title() -> None:
