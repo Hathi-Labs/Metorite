@@ -2,7 +2,7 @@
 
 /**
  * The Salesforce copy on the connection sheet of `api:salesforce` (MIR-2a,
- * `project-docs/specs/crm_connectors.md` §7.3).
+ * `project-docs/specs/crm_connectors.md` §7.5).
  *
  * An admin opens the sheet and reads the last run, the count of each object,
  * each skipped object with its code, and the API calls of 24 hours. Sync

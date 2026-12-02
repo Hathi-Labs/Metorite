@@ -1,4 +1,4 @@
-// The BFF relays of the Salesforce mirror (MIR-2a, crm_connectors.md §7.3).
+// The BFF relays of the Salesforce mirror (MIR-2a, crm_connectors.md §7.5).
 // These cases RUN each handler: who may call it, what goes upstream, and that
 // a refusal carries only a short code. S1: a 404 of a dark org passes on.
 import { NextRequest, NextResponse } from "next/server";

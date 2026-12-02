@@ -47,6 +47,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import create_engine, text
@@ -451,9 +453,8 @@ def _emulate_cloud_sql_owner(admin: Any, database: str) -> None:
         c.execute(text(
             f"DO $$ BEGIN CREATE ROLE {_OWNER} LOGIN; "
             f"EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;"))
-        c.execute(text(
-            f"ALTER ROLE {_OWNER} WITH LOGIN PASSWORD '{_OWNER_PW}' "
-            f"NOSUPERUSER NOBYPASSRLS NOREPLICATION CREATEROLE"))
+        alter_role(c, f"ALTER ROLE {_OWNER} WITH LOGIN PASSWORD '{_OWNER_PW}' "
+            f"NOSUPERUSER NOBYPASSRLS NOREPLICATION CREATEROLE")
         c.execute(text(f'ALTER DATABASE "{database}" OWNER TO {_OWNER}'))
         c.execute(text(f"ALTER SCHEMA public OWNER TO {_OWNER}"))
         c.execute(text(f"""
@@ -509,9 +510,8 @@ def cloudsql(catalog) -> Iterator[SimpleNamespace]:
             c.execute(text(
                 f"DO $$ BEGIN CREATE ROLE {_OWNER2} LOGIN; "
                 f"EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;"))
-            c.execute(text(
-                f"ALTER ROLE {_OWNER2} WITH LOGIN PASSWORD '{_OWNER2_PW}' "
-                f"NOSUPERUSER NOBYPASSRLS NOREPLICATION CREATEROLE"))
+            alter_role(c, f"ALTER ROLE {_OWNER2} WITH LOGIN PASSWORD '{_OWNER2_PW}' "
+                f"NOSUPERUSER NOBYPASSRLS NOREPLICATION CREATEROLE")
             c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_OWNER2}'))
             c.execute(text(
                 f"DO $$ BEGIN CREATE ROLE {_PROBE} NOLOGIN; "

@@ -27,7 +27,7 @@ import re
 from typing import Any
 
 from acb_common import get_logger
-from acb_common.brand import product_name
+from acb_common.brand import BRANDS, product_name
 from orchestrator.pending_ask import KIND_BY_EVENT as _KIND_BY_EVENT
 
 _log = get_logger("gateway.chat_recovery")
@@ -48,9 +48,13 @@ _RESUME_TAIL_CHARS = 1200
 _QUOTE_OPEN = "<<<earlier-reply>>>"
 _QUOTE_CLOSE = "<<<end-earlier-reply>>>"
 
+#: The platform tag of each brand (AROH-3d, task 4272). A forged "[Aroh" tag
+#: breaks in each brand, as a forged "[Metorite" tag does.
+_BRAND_TAGS = "|".join(sorted(re.escape(b.product_name.lower()) for b in BRANDS.values()))
+
 #: Text inside the quote that could pose as the platform or close the fence.
 _NEUTRALISE = re.compile(
-    r"<<<\s*(?:end-)?earlier-reply\s*>>>|\[\s*(?:platform note|metorite|steer from)",
+    r"<<<\s*(?:end-)?earlier-reply\s*>>>|\[\s*(?:platform note|" + _BRAND_TAGS + r"|steer from)",
     re.IGNORECASE,
 )
 
@@ -110,7 +114,7 @@ _ASKED_CLOSE = "<<<end-asked-question>>>"
 #: fence, or forge the member's answer.
 _NEUTRALISE_QUESTION = re.compile(
     r"<<<\s*(?:end-)?(?:earlier-reply|asked-question)\s*>>>"
-    r"|\[\s*(?:platform note|metorite|steer from)"
+    r"|\[\s*(?:platform note|" + _BRAND_TAGS + r"|steer from)"
     r"|\bmy\s+answer\s*:",
     re.IGNORECASE,
 )
