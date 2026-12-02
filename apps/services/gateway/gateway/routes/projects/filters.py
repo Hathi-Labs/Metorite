@@ -892,11 +892,33 @@ async def attach_parent_context(
         }
         for r in found
     }
+    # H-444 gap 4: for a dispatched run, a hidden parent also drops its id.
+    # The run reads only its tree, and an id is a fact about another task.
+    agent = getattr(vis, "agent", None)
+    run = agent is not None and bool(getattr(agent, "run_task", ""))
     for row in rows:
         parent = row.get("parent_task_id")
         if parent:
             row["parent"] = seen.get(str(parent), {"hidden": True})
+            if run and str(parent) not in seen:
+                row["parent_task_id"] = None
     return rows
+
+async def hide_run_parents(
+    db: Any, vis: Any, rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """For a dispatched run, :func:`attach_parent_context`. Else nothing.
+
+    H-444 gap 4. A read that returns a task row with no parent context (the
+    single read, the PATCH answer) calls this. For a run, a parent out of the
+    run's reach then drops its id. For any other caller the rows do not
+    change, so the answer is as before.
+    """
+    agent = getattr(vis, "agent", None)
+    if agent is None or not getattr(agent, "run_task", ""):
+        return rows
+    return await attach_parent_context(db, vis, rows)
+
 
 def open_block_sql(link: str, blocker_status: str) -> str:
     """The ONE SQL text of an open ``blocks`` link: the link *link* is a

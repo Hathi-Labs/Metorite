@@ -253,8 +253,8 @@ ANSWER_CELLS = [
     _cell("server", "state", "working"),
     _cell("server", "needs_agent", None),
     _cell("server", "wake", False),
-    # SW-123 (task 4826, PR 3355) fixed FM 9. It merged three minutes before
-    # this matrix, so the cell flips here, with SW-120.
+    # SW-123 (task 4826, PR 3355) fixed FM 9. It merged nine minutes after
+    # this matrix, so the strict xfail turned main red. The cell passes now.
     _cell("server", "author", "system"),
 ]
 
