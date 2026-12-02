@@ -137,6 +137,13 @@ function classicTokens(theme: Theme, mode: ThemeMode): [string, string][] {
     ["--cc-warning-fg", c.warningForeground],
     ["--cc-danger", c.destructive],
     ["--cc-danger-fg", c.destructiveForeground],
+    // The two status hues that `statusAccent.ts` reads besides the three above
+    // (L4a, task 4784). The frame of a custom screen aliases `--info` and
+    // `--violet` to them, so a status stays off the member's accent there too.
+    ["--cc-info", c.info],
+    ["--cc-info-fg", c.infoForeground],
+    ["--cc-violet", c.violet],
+    ["--cc-violet-fg", c.violetForeground],
 
     // ── Typography ───────────────────────────────────────────────────────
     // `--cc-font`/`--cc-mono` were REFERENCED by the sandbox stylesheet and by

@@ -121,6 +121,21 @@ describe("a folded row that holds a selected agent takes the marker (AMR-21b)", 
     expect(person).toContain(heldWords(2));
   });
 
+  it("puts the lead in the count cell of a folded machine row, the named and the unnamed one (AMR-22 cells)", () => {
+    const mtree = wholeTree(model, { person: "", ended: { ids: new Set(), open: true }, me: "ana@x.test", byMachine: true });
+    const machineIds = outlineRows(mtree, OPEN_TREE, { find: "", nameOf, subs: null })
+      .filter((r) => r.kind === "machine")
+      .map((r) => r.id);
+    expect(machineIds.length).toBeGreaterThan(0);
+    const folded = machineIds.reduce((f, id) => toggleFold(f, mtree, id, false), OPEN_TREE);
+    const held = selectionHolders(mtree, folded, lit);
+    expect(held.size).toBeGreaterThan(0);
+    const out = outline({ tree: mtree, folds: folded });
+    const n = [...held.values()][0];
+    expect(out).toContain(`data-agent-outline-holds="${n}"`);
+    expect(out).toContain(`${heldWords(n)} · `);
+  });
+
   it("marks nothing when the row of a selected agent is drawn", () => {
     expect(count(outline(), "data-agent-outline-holds")).toBe(0);
   });

@@ -105,7 +105,13 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
     WS-STU B1b-3 adds one reader of another right: `approve_mcp_tool` reads
     `integrations:manage` (`routes/integrations.MANAGE_PERMISSION`), the right
     that connects and edits an MCP server. It reads no share verb. The test
-    takes out its one entry first."""
+    takes out its one entry first.
+
+    WS-STU J7a adds one reader of another right: `_admin_gate` of
+    `code_settings.py` reads `admin:access:manage` (`CODE_ADMIN_RIGHT`), the
+    right of `routes/crm/access.py` `ADMIN_PERMISSION`. Each of the four
+    admin routes of the code right calls it. It reads no share verb. The
+    test takes out its one entry first."""
     import ast
 
     from gateway.routes.studio import packages
@@ -162,6 +168,10 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
                     "user.has_permission(_integrations.MANAGE_PERMISSION)")
     assert calls.count(approve_call) == 1, calls
     calls.remove(approve_call)
+    # WS-STU J7a: the admin routes of the code right read the access right once.
+    code_call = ("code_settings.py", "_admin_gate", "user.has_permission(CODE_ADMIN_RIGHT)")
+    assert calls.count(code_call) == 1, calls
+    calls.remove(code_call)
 
     assert verbs == [("packages.py", "<module>", "constant")], verbs
     assert sorted(names) == [("packages.py", "<module>", "Store"),
