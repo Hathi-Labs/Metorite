@@ -749,9 +749,9 @@ def test_publish_and_rollback_run_check_manifest_on_the_stored_manifest(
     seen: list[str] = []
     real = store.check_manifest
 
-    def spy(doc: object) -> str:
+    def spy(doc: object, **kw: Any) -> str:
         seen.append(str(doc.get("name") if isinstance(doc, dict) else doc))
-        return real(doc)
+        return real(doc, **kw)
 
     monkeypatch.setattr(store, "check_manifest", spy)
     doc = _manifest(name="Stored")

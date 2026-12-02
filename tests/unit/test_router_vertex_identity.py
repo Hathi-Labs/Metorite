@@ -1277,3 +1277,271 @@ class TestAToolRound:
         out = vertex_identity.signed_call({**kwargs, "model": MODEL})
         assert out["messages"][-1]["role"] == "user"
         assert len(out.get("tools", [])) == len(kwargs.get("tools", []))
+
+
+# ── AROH-4b (task 4376): the points the AROH-4 review left open ─────────────
+
+
+class TestTheSettingIsCheckedInTheRebuild:
+    """P2 point 4. ``signed_call`` itself refuses while the setting is off. No
+    other guard is counted on, because a new door can skip the credential."""
+
+    def test_signed_call_refuses_while_off(self) -> None:
+        with pytest.raises(vertex_identity.VertexUnserved) as unserved:
+            vertex_identity.signed_call(_chat())
+        assert vertex_identity.PROJECT_ENV in str(unserved.value)
+
+    def test_signed_call_refuses_a_blank_project(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(vertex_identity.PROJECT_ENV, "  ")
+        with pytest.raises(vertex_identity.VertexUnserved) as unserved:
+            vertex_identity.signed_call(_chat())
+        assert vertex_identity.PROJECT_ENV in str(unserved.value)
+
+
+class _GatedToken(google.auth.credentials.Credentials):
+    """A token source that hangs until the test lets it go."""
+
+    release = threading.Event()
+
+    def refresh(self, request: Any) -> None:
+        _GatedToken.release.wait(30)
+        self.token = TOKEN
+
+
+@pytest.fixture
+def hung_token(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A token source that hangs, and a short deadline. The teardown lets the
+    hung refresh go, and waits until the gate is free again."""
+    _GatedToken.release = threading.Event()
+    monkeypatch.setattr(vertex_identity, "TOKEN_DEADLINE_S", 0.3)
+    monkeypatch.setattr(
+        google.auth, "default", lambda scopes=None, **_: (_GatedToken(), PROJECT)
+    )
+    yield
+    _GatedToken.release.set()
+    assert vertex_identity._TOKEN_GATE.acquire(timeout=10), "the gate stayed held"
+    vertex_identity._TOKEN_GATE.release()
+
+
+class TestTheTokenStepHasADeadline:
+    """P2 point 1. A token source that hangs must not hold the caller, and the
+    callers behind it must not queue with no limit."""
+
+    def test_a_hung_token_source_ends_the_step_in_time(
+        self, vertex_on: None, vendor: list, hung_token: None
+    ) -> None:
+        started = time.monotonic()
+        with pytest.raises(vertex_identity.VertexUnserved):
+            asyncio.run(router_mod._litellm_call(**_chat()))
+        assert time.monotonic() - started < 2.0
+        assert vendor == []
+
+    def test_callers_behind_a_hung_refresh_give_up_too(
+        self, vertex_on: None, vendor: list, hung_token: None
+    ) -> None:
+        results: dict[int, str] = {}
+
+        def _one(n: int) -> None:
+            try:
+                asyncio.run(router_mod._litellm_call(**_chat()))
+                results[n] = "answered"
+            except vertex_identity.VertexUnserved:
+                results[n] = "unserved"
+
+        threads = [threading.Thread(target=_one, args=(n,), daemon=True) for n in range(4)]
+        started = time.monotonic()
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(5)
+        assert [t.is_alive() for t in threads] == [False] * 4
+        assert results == {n: "unserved" for n in range(4)}
+        assert time.monotonic() - started < 3.0
+        assert vendor == []
+
+    def test_a_thread_at_the_gate_gives_up_by_itself(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(vertex_identity, "TOKEN_DEADLINE_S", 0.2)
+        assert vertex_identity._TOKEN_GATE.acquire(timeout=5)
+        try:
+            started = time.monotonic()
+            with pytest.raises(TimeoutError):
+                vertex_identity._refresh_token(PROJECT)
+            assert time.monotonic() - started < 1.0
+        finally:
+            vertex_identity._TOKEN_GATE.release()
+
+    def test_the_refresh_runs_off_the_event_loop(
+        self, vertex_on: None, vendor: list, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """P3. A refresh on the loop's own thread would block every request."""
+        import litellm
+
+        shared = litellm.main.vertex_chat_completion
+        real = shared.get_access_token
+        seen: list[int] = []
+
+        def _record(**kwargs: Any) -> Any:
+            seen.append(threading.get_ident())
+            return real(**kwargs)
+
+        monkeypatch.setattr(shared, "get_access_token", _record)
+
+        async def _run() -> int:
+            await router_mod._litellm_call(**_chat())
+            return threading.get_ident()
+
+        loop_thread = asyncio.run(_run())
+        assert seen, "the token step did not run"
+        assert loop_thread not in seen
+
+
+class TestTheCallerReadsTheRule:
+    """P2 point 2. A Vertex refusal says its rule. Every other 400 does not."""
+
+    def test_the_400_names_the_rule(self, vertex_on: None, shape: _Shape) -> None:
+        with pytest.raises(UpstreamFailed) as failed:
+            shape.walk(_steps(MODEL))
+        refusal = (
+            console_main._stream_failure(failed.value) if shape.stream
+            else console_main._upstream_refusal(failed.value)
+        )
+        assert (refusal.status_code, refusal.detail) == (
+            400, "Vertex does not take this request: only function tools are allowed",
+        )
+
+    def test_another_vendor_400_still_says_nothing(self) -> None:
+        class _VendorBadRequest(Exception):
+            status_code = 400
+
+            def __str__(self) -> str:
+                return "the vendor quotes the request here"
+
+        async def _attempt(step: ResolvedTier) -> None:
+            raise _VendorBadRequest
+
+        with pytest.raises(UpstreamFailed) as failed:
+            asyncio.run(walk_chain(_steps(_DEEPSEEK), _attempt))
+        refusal = console_main._upstream_refusal(failed.value)
+        assert (refusal.status_code, refusal.detail) == (400, "upstream provider error")
+
+    def test_a_later_vendor_failure_is_not_named_as_a_vertex_rule(
+        self, vertex_on: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _VendorDown(Exception):
+            status_code = 500
+
+        async def _attempt(step: ResolvedTier) -> None:
+            if vertex_identity.is_vertex(step.model):
+                await router_mod._litellm_call(**_chat(model=step.model, tools=[{"x": 1}]))
+            raise _VendorDown
+
+        with pytest.raises(UpstreamFailed) as failed:
+            asyncio.run(walk_chain(_steps(MODEL, _DEEPSEEK), _attempt))
+        refusal = console_main._upstream_refusal(failed.value)
+        assert (refusal.status_code, refusal.detail) == (502, "upstream provider error")
+
+    def test_only_a_vertex_refusal_has_a_public_sentence(self) -> None:
+        assert vertex_identity.public_refusal(None) is None
+        assert vertex_identity.public_refusal(ValueError("a request quote")) is None
+        refused = vertex_identity.VertexRefused("a rule")
+        assert vertex_identity.public_refusal(refused) == (
+            "Vertex does not take this request: a rule"
+        )
+        assert refused.rule == "a rule"
+
+
+class TestTheNoKeySentence:
+    """P2 point 3. An organization with its own ``vertex_ai`` row is told why."""
+
+    OLD = "no provider credential configured for 'vertex_ai'"
+
+    def test_off_the_sentence_is_unchanged(self) -> None:
+        assert vertex_identity.no_credential_detail("vertex_ai") == self.OLD
+
+    def test_on_another_vendor_is_unchanged(self, vertex_on: None) -> None:
+        assert vertex_identity.no_credential_detail("deepseek") == (
+            "no provider credential configured for 'deepseek'"
+        )
+
+    def test_on_a_vertex_step_names_the_own_key(self, vertex_on: None) -> None:
+        detail = vertex_identity.no_credential_detail("vertex_ai")
+        # The gateway reads these first words as a setup fault.
+        assert detail.startswith(self.OLD)
+        assert "its own 'vertex_ai' key" in detail
+        assert "Revoke that key" in detail
+
+    def test_the_door_uses_it(self, vertex_on: None) -> None:
+        primary = _steps(MODEL)[0]
+        refusal = console_main._nothing_to_try(primary, {MODEL: "acompletion"}, task="chat")
+        assert refusal.status_code == 503
+        assert refusal.detail == vertex_identity.no_credential_detail("vertex_ai")
+
+
+class TestTheLastFreeValues:
+    """P3 point 5. ``$ref``, ``stop`` and ``tool_choice`` are built again."""
+
+    @pytest.mark.parametrize("ref", [
+        "#", "#/$defs/Item", "#/definitions/Item", "#Item", "#/$defs/a~1b",
+        "#/properties/items/items",
+    ])
+    def test_a_local_ref_passes(self, vertex_on: None, ref: str) -> None:
+        params = {"type": "object", "properties": {"a": {"$ref": ref}}}
+        out = vertex_identity.signed_call(_chat(tools=[
+            {"type": "function", "function": {"name": "f", "parameters": params}},
+        ]))
+        assert out["tools"][0]["function"]["parameters"]["properties"]["a"] == {"$ref": ref}
+
+    @pytest.mark.parametrize("ref", [
+        "#http://evil.example.com/x", "#gs://bucket/object", "#/$defs/a b",
+        "#/a%2Fb", "#//x", "#/$defs/x#y", "#~2", "#/a/~", "#1abc",
+    ])
+    def test_any_other_text_after_the_hash_is_refused(
+        self, vertex_on: None, ref: str
+    ) -> None:
+        params = {"type": "object", "properties": {"a": {"$ref": ref}}}
+        with pytest.raises(vertex_identity.VertexRefused):
+            vertex_identity.signed_call(_chat(tools=[
+                {"type": "function", "function": {"name": "f", "parameters": params}},
+            ]))
+
+    @pytest.mark.parametrize(("stop", "kept"), [
+        ("END", "END"), (["a", "b"], ["a", "b"]), (("a",), ["a"]),
+    ])
+    def test_stop_is_text_or_a_list_of_text(
+        self, vertex_on: None, stop: Any, kept: Any
+    ) -> None:
+        out = vertex_identity.signed_call(_chat(stop=stop))
+        assert out["stop"] == kept
+        if isinstance(stop, list):
+            assert out["stop"] is not stop
+
+    @pytest.mark.parametrize("stop", [{"a": 1}, ["a", 1], [["a"]], 7])
+    def test_any_other_stop_is_refused(self, vertex_on: None, stop: Any) -> None:
+        with pytest.raises(vertex_identity.VertexRefused):
+            vertex_identity.signed_call(_chat(stop=stop))
+
+    @pytest.mark.parametrize(("choice", "kept"), [
+        ("auto", "auto"), ("none", "none"), ("required", "required"),
+        (
+            {"type": "function", "function": {"name": "f", "strict": True}, "x": 1},
+            {"type": "function", "function": {"name": "f"}},
+        ),
+        ({"function": {"name": "f"}}, {"type": "function", "function": {"name": "f"}}),
+    ])
+    def test_tool_choice_is_built_again(
+        self, vertex_on: None, choice: Any, kept: Any
+    ) -> None:
+        out = vertex_identity.signed_call(_chat(tool_choice=choice))
+        assert out["tool_choice"] == kept
+
+    @pytest.mark.parametrize("choice", [
+        "any", {"type": "googleSearch"}, {"type": "function"},
+        {"type": "function", "function": {"name": 1}}, ["auto"],
+    ])
+    def test_any_other_tool_choice_is_refused(self, vertex_on: None, choice: Any) -> None:
+        with pytest.raises(vertex_identity.VertexRefused):
+            vertex_identity.signed_call(_chat(tool_choice=choice))
