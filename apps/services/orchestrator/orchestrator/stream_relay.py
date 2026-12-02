@@ -1807,6 +1807,52 @@ def get_detached_task(thread_id: str) -> asyncio.Task[None] | None:
     return task
 
 
+async def _refuse_start_over_another_org(
+    thread_id: str, organization_id: str, actor: str | None,
+) -> None:
+    """DESIGN G (task 4348 slice 2b-1, owner answer 70025e60): one live run per
+    thread id across the deployment. Raise :class:`SupersedeRefused` when a
+    live run of another org holds *thread_id*.
+
+    It holds even when ``run_liveness.run_control_verdict`` reads ``idle``,
+    which is the state after slice 2b-2 moves the run keys under the org.
+    Two reads decide:
+
+    * another process: the holder ``cc:runowner`` (a raw class ``b`` key)
+      and the ``"org"`` of its process record. A record with no org counts
+      as the caller's only when the caller's live-run index lists the
+      thread. A holder whose process died refuses too, until the sweep
+      closes its run. A Redis fault skips this read: the start's own writes
+      fail next, and the local read below still runs;
+    * this process: the org of the local task (``_DETACHED_ORGS``), read
+      after the last await of this check.
+
+    ⚠️ The holder read and the holder write of ``mark_active`` are two steps,
+    so two starts of two orgs in two processes at the same moment can both
+    pass. Fence: ``tests/unit/test_run_org_guard_design_g.py``.
+    """
+    from orchestrator.run_liveness import _dead_run_snapshot
+
+    holder_org: str | None = None
+    try:
+        snap = await _dead_run_snapshot(thread_id, field="org", live_too=True)
+        if snap and snap[0]:
+            holder_org = snap[1]
+            if not holder_org and await live_run_listed(organization_id, thread_id):
+                holder_org = organization_id
+    except Exception:  # see the docstring
+        _log.warning("stream_relay.holder_read_failed", thread_id=thread_id[:12])
+        holder_org = None
+    local_org = _local_run_org(thread_id)
+    for other in (holder_org, local_org):
+        if other is not None and other != organization_id:
+            _log.warning(
+                "stream_relay.supersede_refused_other_org",
+                thread_id=thread_id[:12],
+            )
+            raise SupersedeRefused(thread_id, "a run of another organization", actor or "")
+
+
 async def run_detached(
     thread_id: str,
     gen: AsyncIterator[str],
@@ -1990,6 +2036,10 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
         if _busy or (_prev is not None and not _prev.done()):
             _log.info("stream_relay.exclusive_refused", thread_id=thread_id[:12])
             raise SupersedeRefused(thread_id, "a run in flight", actor or "")
+
+    # DESIGN G (task 4348, answer 70025e60): one live run per thread id across
+    # the deployment. A run of another org is never superseded.
+    await _refuse_start_over_another_org(thread_id, organization_id, actor)
 
     # Task 4838: from here this start holds the thread for the org mark.
     _run_token = object()
