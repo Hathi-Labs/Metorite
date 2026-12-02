@@ -297,14 +297,24 @@ def test_health_says_up():
 # --- The reader -----------------------------------------------------------------
 
 
-def test_reader_reads_a_200_as_up_and_a_500_as_down():
-    def handler(status: int):
-        return httpx.MockTransport(lambda _req: httpx.Response(status, text="x"))
+# The body of recorded R01 (TallyPrime 7.1, 2026-12-02): a GET on port 9000.
+RUNNING = "<RESPONSE>TallyPrime Server is Running</RESPONSE>"
 
-    up = TallyClient("http://127.0.0.1:9000", 1, transport=handler(200))
-    down = TallyClient("http://127.0.0.1:9000", 1, transport=handler(500))
-    assert asyncio.run(up.is_up()) is True
-    assert asyncio.run(down.is_up()) is False
+
+@pytest.mark.parametrize(
+    ("status", "text", "up"),
+    [
+        (200, RUNNING, True),
+        (200, "<RESPONSE>Tally.ERP 9 Server is Running</RESPONSE>", True),
+        (500, RUNNING, False),
+        # Another program on the port that answers 200 is not TallyPrime.
+        (200, "x", False),
+        (200, "<html>Welcome</html>", False),
+    ],
+)
+def test_reader_reads_only_the_tally_answer_as_up(status, text, up):
+    t = httpx.MockTransport(lambda _req: httpx.Response(status, text=text))
+    assert asyncio.run(TallyClient("http://127.0.0.1:9000", 1, transport=t).is_up()) is up
 
 
 # --- Settings (security rule 1) and tokens (rule 2) --------------------------------

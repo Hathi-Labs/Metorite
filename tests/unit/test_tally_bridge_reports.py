@@ -39,8 +39,10 @@ ONE = Settings(allowed_companies=("Alpha Co",))
 
 
 class FakeReader:
-    def __init__(self) -> None:
+    def __init__(self, filters: bool = True) -> None:
         self.sent: list = []
+        # False: a Tally that ignores the filter of the request.
+        self.filters = filters
 
     async def is_up(self) -> bool:
         return True
@@ -49,9 +51,14 @@ class FakeReader:
         req = SafeET.fromstring(envelope)
         self.sent.append(req)
         kind = req.find("HEADER/TYPE").text
-        if kind == "Object":
-            return _one_voucher(req.find("HEADER/ID").text)
+        if req.find("HEADER/ID").text == "BridgeVoucherByGuid":
+            guid = req.find("BODY/DESC/STATICVARIABLES/BridgeVchGuid").text
+            return _one_voucher(guid) if self.filters else _all_vouchers()
         return parse_answer((SYNTHETIC / ANSWERS[req.find("HEADER/ID").text]).read_bytes())
+
+
+def _all_vouchers():
+    return parse_answer((SYNTHETIC / "SYNTHETIC_day_book.xml").read_bytes())
 
 
 def _one_voucher(guid: str):
@@ -280,11 +287,22 @@ def test_list_vouchers_cursor_moves_the_page(monkeypatch):
     assert [v["number"] for v in second["vouchers"]] == ["3"] and "next_cursor" not in second
 
 
+def test_get_voucher_by_guid_answers_one_voucher_when_tally_ignores_the_filter():
+    body = ok(call("get_voucher", {"guid": GUID}, reader=FakeReader(filters=False)))
+    assert body["guid"] == GUID and body["number"] == "101"
+
+
 def test_get_voucher_by_guid():
     reader = FakeReader()
     body = ok(call("get_voucher", {"guid": GUID}, reader=reader))
-    header = reader.sent[0].find("HEADER")
-    assert (header.find("TYPE").text, header.find("ID").get("TYPE")) == ("Object", "GUID")
+    req = reader.sent[0]
+    # R11, the object export by GUID, failed on a real Tally. The request is
+    # now a collection with the GUID as a variable value only.
+    assert (req.find("HEADER/TYPE").text, req.find("HEADER/ID").text) == (
+        "Collection",
+        "BridgeVoucherByGuid",
+    )
+    assert req.find("BODY/DESC/STATICVARIABLES/BridgeVchGuid").text == GUID
     assert body["number"] == "101" and body["party"] == "Alpha Traders"
     assert body["ledger_entries"][1] == {"ledger": "Sales", "amount": "10000.00", "side": "Cr"}
     assert body["stock_entries"] == [
@@ -472,3 +490,28 @@ def test_two_vouchers_with_one_number_ask_for_the_guid():
 
     text = err(call("get_voucher", {"voucher_type": "Sales", "number": "101"}, reader=Twice()))
     assert text == "2 vouchers have that type and number. Ask with the GUID from list_vouchers."
+
+
+# --- TLR-3: a refusal of TallyPrime is one plain sentence in every tool -------------------
+
+NOT_FOUND = ROOT / "fixtures" / "recorded" / "RECORDED_SCRUBBED_R11_voucher_not_found.xml"
+
+
+class RefusingReader(FakeReader):
+    """Every request gets the recorded R11 answer: ERRORMSG with RESPSTATUS 0."""
+
+    def __init__(self, resp_status: str | None) -> None:
+        super().__init__()
+        self.resp_status = resp_status
+
+    async def post(self, envelope: bytes):
+        self.sent.append(envelope)
+        return parse_answer(NOT_FOUND.read_bytes(), "text/xml; charset=utf-8", self.resp_status)
+
+
+@pytest.mark.parametrize("resp_status", ["0", None])
+@pytest.mark.parametrize("tool,args", CALLS)
+def test_each_tool_answers_errormsg_as_one_plain_sentence(tool, args, resp_status):
+    text = err(call(tool, args, reader=RefusingReader(resp_status)))
+    assert text == "TallyPrime has no record that matches."
+    assert "Voucher:" not in text and "74ccd082" not in text

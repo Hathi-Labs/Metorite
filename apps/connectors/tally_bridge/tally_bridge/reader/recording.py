@@ -87,8 +87,9 @@ RECORDINGS: tuple[Recording, ...] = (
         lambda c, led: envelope.report("Stock Summary", company=c, to_date=_FY_TO),
     ),
     Recording(
-        "R11_one_voucher.xml",
-        "get_voucher: put the GUID of one voucher from R09 in place of the zeros",
+        "R11b_voucher_by_guid.xml",
+        "get_voucher by GUID as a collection (R11, the object export, failed): "
+        "put the GUID of one voucher from R09 in place of the zeros",
         lambda c, led: envelope.voucher(_SAMPLE_GUID, company=c),
     ),
     Recording(

@@ -10,12 +10,13 @@ It knows nothing of MCP or of the transport. The tools call it through the
 """
 
 from tally_bridge.reader.client import TallyClient, TallyDown, TallyReader, TallyTimeout
-from tally_bridge.reader.parse import TallyAnswerError, TallyRefused
+from tally_bridge.reader.parse import TallyAnswerError, TallyNotFound, TallyRefused
 
 __all__ = [
     "TallyAnswerError",
     "TallyClient",
     "TallyDown",
+    "TallyNotFound",
     "TallyReader",
     "TallyRefused",
     "TallyTimeout",

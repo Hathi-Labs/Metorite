@@ -25,6 +25,7 @@ from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from tally_bridge.reader import (
     TallyAnswerError,
     TallyDown,
+    TallyNotFound,
     TallyRefused,
     TallyTimeout,
 )
@@ -153,6 +154,9 @@ async def guarded(
         return _coded("tally_down", refuse(TALLY_DOWN))
     except (TallyTimeout, TimeoutError):
         return _coded("timeout", refuse(timeout_sentence(settings.call_deadline_s)))
+    except TallyNotFound as exc:
+        log.warning("tally found nothing for %s: %s", tool, exc.detail)
+        return _coded("not_found", refuse("TallyPrime has no record that matches."))
     except TallyRefused as exc:
         log.warning("tally refused %s: %s", tool, exc.detail)
         where = f" Check that the company '{company}' is open in TallyPrime." if company else ""

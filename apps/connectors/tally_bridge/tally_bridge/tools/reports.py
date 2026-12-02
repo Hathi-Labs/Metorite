@@ -420,7 +420,12 @@ def _found(
 ) -> list[Any]:
     """The vouchers that match, from TallyPrime or from the local copy."""
     if root is not None:
-        return records.vouchers(root)
+        found = records.vouchers(root)
+        # The filter runs in Tally. If a Tally ever ignores it, the bridge
+        # still answers the one voucher asked for, never the whole book.
+        if guid is not None:
+            return [v for v in found if v.guid.lower() == guid.lower()]
+        return found
     if guid is not None:
         return [snap.vouchers[guid]] if guid in snap.vouchers else []
     return [
