@@ -1596,8 +1596,12 @@ class TestCalendarRolloverBindUnderForceRls:
         async with tenant_engine_scope(self._app_dsn(promoted)):
             try:
                 await _rollover_one_user(_Row(), promoted.org_a)
-                with promoted.admin_engine.connect() as a:
+                # Each read is bound to the org that owns the row (no bypass).
+                with promoted.admin_engine.connect() as a, a.begin():
+                    _bind_org(a, promoted.org_a)
                     a_cleared = self._block(a, ia, ua)
+                with promoted.admin_engine.connect() as a, a.begin():
+                    _bind_org(a, promoted.org_b)
                     b_still = self._block(a, ib, ub)
                 assert a_cleared is None, "the bound org-A rollover did not run"
                 assert b_still is not None, (
