@@ -112,6 +112,7 @@ __all__ = [
     "MCP_LOADER_KEY",
     "NO_EGRESS_KEY",
     "PACK_CALL_KEY",
+    "RUN_MARK_MAX",
     "STORE_WRITES",
     "UNTRUSTED_INPUT_AGENTS",
     "ChatHoldProvider",
@@ -137,6 +138,7 @@ __all__ = [
     "is_held_chat_off",
     "is_held_off_pack_write",
     "is_held_off_write",
+    "mark_run_outside_text",
     "mark_untrusted_answer",
     "mark_untrusted_session",
     "marked_sessions",
@@ -145,6 +147,7 @@ __all__ = [
     "offer_continue",
     "read_untrusted_answer",
     "run_holds_mail",
+    "run_read_outside_text",
     "session_is_known_marked",
     "session_is_marked",
     "session_mark_state",
@@ -469,6 +472,71 @@ async def session_is_marked(ctx: Mapping[str, Any] | None = None) -> bool:
     and also when the state is unknown. It FAILS CLOSED, so the call asks
     the member's card. It never removes a tool."""
     return await session_mark_state(ctx) != MARK_CLEAR
+
+
+# ── The run that read outside text (SBX-20c, agent_sandbox.md §12.8, O4) ────
+#
+# The owner answer of 2026-12-02 (call O4): a run that reads outside text
+# gets a mark for that run only. Three sites set it, and no other: a framed
+# page of ``fetch_page`` (``web_tools.frame_page``), an answer or an error
+# text that the MCP gate frames (``_maf_mcp``), and a page of an untrusted
+# spill entry (``tool_result_spill.read_tool_result``). ``build_tool`` reads
+# it beside the session mark, so such a run shows the build card. The mark
+# does not hook ``UntrustedFrame.wrap``. The CRM, people and home tools frame
+# member data too, and a mark there would turn inline off for most turns.
+#
+# The key is the bound tenant and the bound run id, never a tool argument
+# (R5). The store is a bounded process set, as ``user_tool_build._INLINE_RUNS``
+# is: a run lives in one process. A new turn is a new run, so the mark ends
+# with the run. A delegated run has its own run id, so its mark does not
+# reach the run that called it. Fence: ``tests/unit/test_user_tool_inline_build.py``.
+
+#: The most runs that the process keeps with the mark. The oldest goes first.
+RUN_MARK_MAX = 16384
+
+_OUTSIDE_RUNS = _PositiveLRU(RUN_MARK_MAX)
+_RUN_MARK_LOCK = threading.Lock()
+
+
+def _run_key() -> tuple[str, str] | None:
+    """``(org, run)`` of the run on this frame, or None when either is
+    missing. Both come from the run binding, never from input (R5)."""
+    from acb_common.db import current_tenant
+
+    org = str(current_tenant() or "").strip().lower()
+    run = str(_bound_context().get("run_id") or "").strip()
+    return (org, run) if org and run else None
+
+
+def mark_run_outside_text() -> bool:
+    """Mark the run on this frame: it read outside text (SBX-20c). Returns
+    False when the frame names no tenant or no run, so nothing is kept.
+    It is sync and never awaits, so a caller marks before it returns."""
+    try:
+        key = _run_key()
+    except Exception as exc:  # the class only
+        _log.warning("egress.outside_run_unmarked", error=type(exc).__name__)
+        return False
+    if key is None:
+        return False
+    with _RUN_MARK_LOCK:
+        _OUTSIDE_RUNS.add(key)
+    return True
+
+
+def run_read_outside_text() -> bool:
+    """True when the run on this frame holds the mark of
+    :func:`mark_run_outside_text`. A fault reads as True, so the caller
+    fails closed. A frame with no tenant or no run reads as False."""
+    try:
+        key = _run_key()
+    except Exception as exc:  # the class only
+        _log.warning("egress.outside_run_read_failed", error=type(exc).__name__)
+        return True
+    if key is None:
+        return False
+    with _RUN_MARK_LOCK:
+        return key in _OUTSIDE_RUNS
 
 
 async def session_is_known_marked(ctx: Mapping[str, Any] | None = None) -> bool:

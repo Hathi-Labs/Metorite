@@ -24,7 +24,8 @@ Rules that bind:
    stranger text, or when the session is marked. A failed check counts as
    marked. The preview closes an open frame with that frame's own END line.
    A read of an untrusted entry marks the session first, then frames each page
-   in a NEW :class:`UntrustedFrame`.
+   in a NEW :class:`UntrustedFrame`. It marks the run too (SBX-20c,
+   ``egress.mark_run_outside_text``).
 4. **The number check sees the full text.** The provider goes first in the
    provider list, so this middleware is outermost. ``RecordToolResults`` reads
    the full result inside it, and only then does the spill replace it.
@@ -54,6 +55,7 @@ from acb_skills.egress import (
     UNTRUSTED_INPUT_AGENTS,
     _from_mcp,
     is_delegation_tool,
+    mark_run_outside_text,
     mark_untrusted_answer,
     session_is_marked,
 )
@@ -662,6 +664,8 @@ async def read_tool_result(ref: str, offset: int = 0) -> str:
     if not entry.untrusted:
         return f"{page}\n{footer}"
     # Stranger text: hold the chat first, then frame the page afresh.
+    # SBX-20c (owner call O4): mark the run too, so build_tool shows its card.
+    mark_run_outside_text()
     await mark_untrusted_answer()
     frame = UntrustedFrame.new()
     note = frame.note(branded("This page of a stored tool result comes from outside Metorite."))

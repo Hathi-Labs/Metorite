@@ -11,7 +11,9 @@ after the member approves the build card. ``tests/unit/test_user_tool_build.py``
 holds that scan (``test_only_build_tool_starts_a_build_after_the_card``).
 SBX-20b (§12.8 decision 3) adds one path with no card: an inline build, when
 :func:`inline_on` names the bound tenant and the session holds no mark. That
-build is ``image_only``, so it grants the door host only.
+build is ``image_only``, so it grants the door host only. SBX-20c (owner
+call O4) adds the run mark of ``egress.run_read_outside_text``: a run that
+read a web page, an MCP answer or an untrusted spill page shows the card.
 ``tests/unit/test_user_tool_inline_build.py`` holds the scan of that gate.
 ``_tool_injection.py`` imports :func:`build_tool` and :func:`run_tool`, and
 nothing else of this module. Only :func:`run_tool` calls :func:`start_run`
@@ -1948,7 +1950,9 @@ async def build_tool(gap_id: str, read_scopes: list[str], brief: str,
         # cleaned scopes of the call are the approved set, and check_package
         # holds the package to them. A marked session, or the flag off, keeps
         # the card of decision 12 unchanged. The mark read fails closed.
-        marked = await egress.session_is_marked()
+        # SBX-20c (owner call O4): a run that read outside text (a web page,
+        # an MCP answer, an untrusted spill page) is marked too.
+        marked = egress.run_read_outside_text() or await egress.session_is_marked()
         inline = inline_on(org) and not marked
         if inline:
             if not _claim_inline_run(org, run):

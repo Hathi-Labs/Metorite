@@ -5544,9 +5544,9 @@ index on `user_tool_runs (organization_id, app_id)` waits for a measurement.
 
 ### 12.8 SBX-20 — the build in the same turn, and its liveness
 
-**Status:** 20a is built dark and merged (PR 3381, `ec133f690`, task 3981). 20b is built dark and merged (PR 3415, `30d9cb510`, task 3981). Its done-when 20 waits for task 4230. The
-spec audit of 2026-12-01 (Opus, task 3981) wrote this section. Both parts ship
-dark. Tier HIGH.
+**Status:** 20a is built dark and merged (PR 3381, `ec133f690`, task 3981). 20b is built dark and merged (PR 3415, `30d9cb510`, task 3981). Its done-when 20 waits for task 4230. 20c is built dark on branch `sbx20c` (task 3981, owner call O4 answered 2026-12-02), not merged. The
+spec audit of 2026-12-01 (Opus, task 3981) wrote this section. Each part ships
+dark at Tier HIGH.
 
 **Not in SBX-20:** repair (SBX-12), write scopes (SBX-5c2), metering (SBX-7),
 the progress line and the member copy (SBX-21), any flip, any broker or
@@ -5662,7 +5662,7 @@ defaults of §0d.
 20. The demo on the dev stack, with captures on task 3981. It waits for task
     4230 (a model key on a dev stack).
 
-**SBX-20c (not built), owner call O4.** The review of SBX-20b found a gap in
+**SBX-20c (built dark, branch `sbx20c`), owner call O4.** The review of SBX-20b found a gap in
 "keep the card for outside content" (answer `8c7fc3a3`). The session mark covers
 the answers of the email assistant, notes, people and some tools. It does not
 cover a web page (`fetch_page` frames its text) or an MCP result (`_maf_mcp`
@@ -5676,6 +5676,44 @@ and read by the inline gate beside the session mark. Do not hook
 too, and inline would turn off for most CRM turns. The flag
 `USER_TOOL_INLINE_ORGS` must not turn on before SBX-20c (or the owner's other
 answer) and SBX-21 (§12.11).
+
+**The owner answer (2026-12-02 05:31 UTC, answer `cf77359e`, `run_flag`):**
+"Mark the run when it reads outside text". SBX-20c builds that option only.
+
+- **The store.** `egress.mark_run_outside_text()` and
+  `egress.run_read_outside_text()`. The key is the bound tenant and the bound
+  `run_id` of the artifact context, never an argument (R5). The store is a
+  bounded process set of `RUN_MARK_MAX` (16384) runs, oldest first, as
+  `_INLINE_RUNS`. A new turn is a new run, so the mark ends with the run.
+  A read fault reads as marked.
+- **The three sites, and no other.** `web_tools.frame_page` (each framed
+  page of `fetch_page`, the spill path too). `_maf_mcp._call_and_frame`,
+  when the server answered, before the frame: the call answer, the index of
+  the list loader and an `api_read` answer. `tool_result_spill.read_tool_result`,
+  for an untrusted entry, beside its session mark.
+- **The MCP error text** (a decision of the build, the strict reading of
+  "the framing of MCP results"). `_answer_server_error` marks the run when it
+  gives `server_error_text`, because that frame holds the server's words. The
+  stop text holds none and marks nothing.
+- **The reader.** `build_tool` reads
+  `marked = egress.run_read_outside_text() or await egress.session_is_marked()`.
+  A marked run gets the card of decision 12 with `CARD_MARKED`.
+- **Known limit.** A delegated run has its own run id. A page that a
+  delegated run reads marks that run, not the run that called it. The owner
+  answer names no rule for it, so SBX-20c adds none.
+- **No migration, no flag, no table.** The mark is read only by the inline
+  gate, so with `USER_TOOL_INLINE_ORGS` empty nothing changes.
+
+**SBX-20c done-when.** The tests are in `tests/unit/test_user_tool_inline_build.py`
+(SBX-F27).
+
+21. `test_a_run_that_read_outside_text_shows_the_build_card[web|mcp|mcp_error|spill]`.
+22. `test_the_run_mark_holds_for_its_own_run_only`: another run, another
+    tenant and a frame with no run leave the run clear.
+23. `test_a_member_data_frame_does_not_mark_the_run`: `UntrustedFrame.wrap`
+    is not hooked.
+24. `test_the_run_mark_read_fails_closed`, and the scan
+    `test_only_an_unmarked_inline_build_skips_the_card` reads both marks.
 
 #### Files, order and seams
 
@@ -6839,6 +6877,13 @@ here, and each needs its own check before anyone acts on it.
 ---
 
 ## 16. Changelog
+
+- 2026-12-02: SBX-20c (task 3981) built dark, with no migration and no flag.
+  The owner answered call O4 with `run_flag` (answer `cf77359e`). A run that
+  reads a framed web page, an MCP answer or error, or an untrusted spill page
+  gets a run mark (`egress.mark_run_outside_text`). `build_tool` reads it
+  beside the session mark, so such a run shows the build card. A delegated
+  run marks its own run only (§12.8, known limit).
 
 - 2026-12-02: SBX-6c (task 4801) built dark, with no migration and no flag.
   A code package is a package whose live version holds `files`. Its group

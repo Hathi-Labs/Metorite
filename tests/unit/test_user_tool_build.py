@@ -1367,6 +1367,8 @@ def chat(engine: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(tool_gaps, "set_gap_outcome", set_gap_outcome)
     monkeypatch.setattr(ask_tools, "request_confirmation", request_confirmation)
     monkeypatch.setattr(egress, "session_is_marked", session_is_marked)
+    # SBX-20c: an empty store of run marks, so no other test marks this run.
+    monkeypatch.setattr(egress, "_OUTSIDE_RUNS", egress._PositiveLRU(egress.RUN_MARK_MAX))
     monkeypatch.setattr(ute, "_build_session", session)
     token = bind_tenant(ENGINE_ORG)
     try:
