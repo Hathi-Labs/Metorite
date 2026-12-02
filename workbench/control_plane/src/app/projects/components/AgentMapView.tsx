@@ -14,6 +14,12 @@
  * each sub-agent draws to the right of its task, with its state, its own
  * model and its age. The phone outline lists them under their task.
  *
+ * LIMIT-1c (task 4704): a session that waits on the Claude limit of its
+ * machine says "Paused: limit". With "Group by machine", a machine node reads
+ * the machine record and shows the red badge of its limit. No field from the
+ * server draws neither. The record reads only when a session of the map has the
+ * `paused_limit` key, so a dark organization gets no extra request.
+ *
  * ⚠️ **Read only.** Nothing drags, connects or edits. A click on a node opens
  * a side sheet with its facts. The sheet opens a task, and nothing else acts.
  *
@@ -54,6 +60,7 @@ import {
   MAP_ERROR_COPY,
   MAP_TRUNCATED_COPY,
   type MapNode,
+  type MapSession,
   NODE_H,
   OPEN_TASK_LABEL,
   OUTLINE_LABEL,
@@ -78,6 +85,9 @@ import {
   sessionStateWord,
 } from "../lib/agentMap";
 import { arrowHead } from "../lib/agentLines";
+import { type MachineLimit, limitSpoken, limitsOfSessions } from "../lib/agentMachines";
+import { PAUSED_LIMIT_TEXT } from "../lib/agentRuns";
+import { type MachinesRead, useAgentMachines } from "../lib/useAgentMachines";
 import {
   MODEL_ICON,
   NOT_REPORTED,
@@ -88,6 +98,8 @@ import {
   hostSourceWord,
   placeSentence,
 } from "../lib/agentPlace";
+import { PausedLimitChip } from "./AgentSessionCard";
+import { MachineLimitBadges } from "./MachineLimit";
 
 const CHIP = "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium";
 
@@ -97,11 +109,16 @@ function taskHref(taskId: string): string {
 
 /* ── The canvas ─────────────────────────────────────────────────────────── */
 
+/** LIMIT-1c. The limits of the machine of the sessions of one machine node. */
+type LimitsOf = (sessions: readonly MapSession[]) => MachineLimit[];
+
 interface NodeData extends Record<string, unknown> {
   node: MapNode;
   onPick: (id: string) => void;
   /** SW-110. Open or close the sub-agents of a session. */
   onToggle: (sessionId: string) => void;
+  /** LIMIT-1c. The clock of the reset time of a limit badge. */
+  nowMs: number;
 }
 
 /**
@@ -205,7 +222,7 @@ function PlaceLines({ place }: { place: Place }) {
   );
 }
 
-function nodeLabel(node: MapNode): string {
+function nodeLabel(node: MapNode, nowMs: number): string {
   const place = node.place;
   if (node.kind === "child") {
     const parts = [childSpokenName(node.label), childStateWord({ state: node.runState ?? "" })];
@@ -213,9 +230,13 @@ function nodeLabel(node: MapNode): string {
     if (node.detail) parts.push(node.detail);
     return `${parts.join(". ")}.`;
   }
-  if (node.kind === "session" && place) return `${node.label}. ${node.detail}. ${placeSentence(place)}`.trim();
+  if (node.kind === "session" && place) {
+    const paused = node.pausedLimit ? `${PAUSED_LIMIT_TEXT}. ` : "";
+    return `${node.label}. ${paused}${node.detail}. ${placeSentence(place)}`.trim();
+  }
   if (node.kind === "machine" && place) {
-    return `Machine ${node.label}. ${hostKindWord(place.kind)}. ${node.detail}.`;
+    const limited = (node.limits ?? []).map((limit) => ` ${limitSpoken(limit, nowMs)}.`).join("");
+    return `Machine ${node.label}. ${hostKindWord(place.kind)}. ${node.detail}.${limited}`;
   }
   return `${node.label}. ${node.detail}`.trim();
 }
@@ -239,14 +260,14 @@ function ChildLine({ model, age }: { model: string | null | undefined; age: stri
   );
 }
 
-function MapNodeCard({ data }: NodeProps<Node<NodeData>>) {
-  const { node, onPick, onToggle } = data;
+export function MapNodeCard({ data }: Pick<NodeProps<Node<NodeData>>, "data">) {
+  const { node, onPick, onToggle, nowMs } = data;
   const toggle = node.kind === "session" && (node.childCount ?? 0) > 0;
   const card = (
     <button
       type="button"
       data-map-node={node.kind}
-      aria-label={nodeLabel(node)}
+      aria-label={nodeLabel(node, nowMs)}
       onClick={() => onPick(node.id)}
       style={{ width: node.w, height: toggle ? NODE_H.session : node.h }}
       className={`pointer-events-auto flex flex-col justify-center gap-0.5 overflow-hidden rounded-md border border-border bg-card px-3 py-1 text-left text-foreground hover:bg-secondary ${
@@ -258,6 +279,7 @@ function MapNodeCard({ data }: NodeProps<Node<NodeData>>) {
           <span className="truncate text-sm font-medium">{node.label}</span>
           <span className="flex items-center gap-2">
             <StateChip node={node} />
+            <PausedLimitChip limit={node.pausedLimit} />
             {node.detail ? (
               <span className="min-w-0 truncate text-xs text-muted-foreground" title={node.detail}>
                 {node.detail}
@@ -290,6 +312,7 @@ function MapNodeCard({ data }: NodeProps<Node<NodeData>>) {
               </span>
             ) : null}
           </span>
+          <MachineLimitBadges limits={node.limits} nowMs={nowMs} />
         </>
       ) : (
         <>
@@ -381,6 +404,7 @@ function Canvas({
   nowMs,
   byMachine,
   expanded,
+  limitsOf,
 }: {
   map: AgentMap;
   onPick: (id: string) => void;
@@ -388,13 +412,14 @@ function Canvas({
   nowMs: number;
   byMachine: boolean;
   expanded: ReadonlySet<string>;
+  limitsOf: LimitsOf | undefined;
 }) {
   const { resolvedTheme } = useTheme();
   const box = useRef<HTMLDivElement | null>(null);
   const moved = useRef(false);
   const layout = useMemo(
-    () => layoutAgentMap(map, nowMs, { groupByMachine: byMachine, expanded }),
-    [map, nowMs, byMachine, expanded],
+    () => layoutAgentMap(map, nowMs, { groupByMachine: byMachine, expanded, limitsOf }),
+    [map, nowMs, byMachine, expanded, limitsOf],
   );
   const width = useMemo(() => layout.nodes.reduce((m, n) => Math.max(m, n.x + n.w), 0), [layout]);
   const nodes: Node<NodeData>[] = useMemo(
@@ -405,13 +430,13 @@ function Canvas({
         position: { x: node.x, y: node.y },
         width: node.w,
         height: node.h,
-        data: { node, onPick, onToggle },
+        data: { node, onPick, onToggle, nowMs },
         draggable: false,
         connectable: false,
         selectable: false,
         focusable: false,
       })),
-    [layout, onPick, onToggle],
+    [layout, onPick, onToggle, nowMs],
   );
   const edges: Edge[] = useMemo(
     () =>
@@ -502,6 +527,7 @@ function Outline({
                       <Icon name={sessionStateIcon(session.state, session.quietWait)} size={12} />
                       {session.word}
                     </span>
+                    <PausedLimitChip limit={session.pausedLimit} />
                   </div>
                   <p className="text-xs text-muted-foreground">
                     {session.lastEvent ? `${session.client} \u00b7 ${session.lastEvent}` : session.client}
@@ -635,6 +661,11 @@ function NodeFacts({
           <Fact term="Client">{session.client}</Fact>
           <PlaceFacts place={sessionPlace(session)} />
           <Fact term="State">{sessionStateWord(session.state, dispatch.waiting.has(session.id))}</Fact>
+          {session.paused_limit ? (
+            <Fact term="Limit">
+              <PausedLimitChip limit={session.paused_limit} />
+            </Fact>
+          ) : null}
           <Fact term="Last active">{relativeTime(session.last_at, nowMs) || "Unknown"}</Fact>
           {dispatchedBy.length > 0 ? <Fact term={DISPATCHED_BY_LABEL}>{dispatchedBy.join(", ")}</Fact> : null}
           {lanes > 0 ? <Fact term={DISPATCHED_LABEL}>{lanes === 1 ? "1 session" : `${lanes} sessions`}</Fact> : null}
@@ -716,6 +747,10 @@ export interface AgentMapViewProps {
   nowMs?: number;
   /** SW-112: the empty-state copy. A project map says no agent works on it. */
   emptyCopy?: string;
+  /** LIMIT-1c: a test gives the machine read. Without it the view reads `/api/agent-machines`. */
+  machinesRead?: MachinesRead;
+  /** LIMIT-1c: "Group by machine" on first draw. A test gives it. */
+  initialByMachine?: boolean;
 }
 
 /** How often the view reads the clock again. The map itself reads the server every 30 seconds. */
@@ -744,11 +779,13 @@ export function AgentMapView({
   onOpenTask,
   nowMs: nowGiven,
   emptyCopy = MAP_EMPTY_COPY,
+  machinesRead,
+  initialByMachine = false,
 }: AgentMapViewProps) {
   const nowMs = useNowMs(nowGiven);
   const [pickedId, setPickedId] = useState<string | null>(null);
   // The switch is local: it is a view of the map, not a setting that persists.
-  const [byMachine, setByMachine] = useState(false);
+  const [byMachine, setByMachine] = useState(initialByMachine);
   // SW-110. The sessions whose sub-agents show. Local to the view: no store and no URL.
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const root = useRef<HTMLDivElement | null>(null);
@@ -764,9 +801,19 @@ export function AgentMapView({
     });
   }, []);
   const map = read.kind === "ready" ? read.map : null;
+  // LIMIT-1c: only a machine node shows a limit, so the record reads only while
+  // the canvas groups by machine. With the flag off, no session has the key.
+  const limitsOn = map?.sessions.some((s) => "paused_limit" in s) ?? false;
+  const own = useAgentMachines(machinesRead === undefined && byMachine && !phone && limitsOn, limitsOn);
+  const machines = machinesRead ?? own.read;
+  const records = machines.kind === "ready" ? machines.data.machines : null;
+  const limitsOf = useMemo<LimitsOf | undefined>(
+    () => (records ? (sessions) => limitsOfSessions(records, sessions) : undefined),
+    [records],
+  );
   const layout = useMemo(
-    () => (map ? layoutAgentMap(map, nowMs, { groupByMachine: byMachine, expanded }) : null),
-    [map, nowMs, byMachine, expanded],
+    () => (map ? layoutAgentMap(map, nowMs, { groupByMachine: byMachine, expanded, limitsOf }) : null),
+    [map, nowMs, byMachine, expanded, limitsOf],
   );
   const picked = layout?.nodes.find((n) => n.id === pickedId) ?? null;
   // A pick whose node left the map (a poll, or "Show quiet runs" switched off) closes at once. React runs this reset
@@ -835,6 +882,7 @@ export function AgentMapView({
             nowMs={nowMs}
             byMachine={byMachine}
             expanded={expanded}
+            limitsOf={limitsOf}
           />
         )
       ) : (

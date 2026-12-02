@@ -592,7 +592,7 @@ LANE-LIFE adds no new loop and no new MCP client. It joins pieces that exist.
 | `reaper.py` (CIV-14j, CIV-16) | The merged-worktree test, the stack test, `stop_process`, which checks the pid start time | `lane_release.sh` calls them for the paths of one lane only |
 | `scripts/worktree.sh remove` | Refuses a worktree with uncommitted or untracked work (LD-6) | Each removal goes through it, never with `--force` |
 | `dev_up.sh --down`, `dev_db.sh --down` | Remove a dev stack, or one scratch set | `lane_release.sh` calls them |
-| `answer_watcher.py` (task 4062) | An answer on a run of a box lane goes to `orch-events.log`, and lane-orch resumes the lane | No change. It restarts a lane that LANE-LIFE stopped while it waited on a member |
+| `answer_watcher.py` (task 4062) | An answer on a run of a box lane goes to `orch-events.log`, and lane-orch resumes the lane | No change. It restarts a lane that LANE-LIFE stopped while it waited on a member. Task 4411: a run in `answer_unread` with no activity for 2 hours has no live session. The watcher then appends one `NOTE answer-watcher FOR metorite-78` line to `merge-queue.log`. It keeps the answer ids in `notified-answers.txt` in its state directory, so each answer gives one NOTE. It posts on no run |
 
 IDLE-0 rule 4 says that `idle_work.py` never stops a lane on
 `keeper-lanes.txt`. LANE-LIFE is the keeper's own path for those lanes. So the
@@ -1007,7 +1007,8 @@ callback address that waits too long expires.
 The per-box token of task 1819 (MCP-G17) replaces this procedure when it
 ships. `docs/box_connect.md` holds the box-token steps. A lane does not load
 `~/.config/metorite/box.env`. The user entry gets its header from the helper
-`~/.local/bin/metorite-box-headers`, so `box.sh start` needs no change. The
+`~/.local/bin/mcp-box-headers`, or the old name `metorite-box-headers`, so
+`box.sh start` needs no change. The
 OWNER STEP about the project entry of `.mcp.json` (`docs/box_connect.md` §4)
 still applies.
 

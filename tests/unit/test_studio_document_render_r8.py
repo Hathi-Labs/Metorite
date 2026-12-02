@@ -24,6 +24,12 @@ b. The flag off writes nothing.
 c. A refusal after the render leaves no file row: a record that changed
    between the two sessions (409), and an object that turned append-only
    between them (422 ``access_denied`` from the store, after the file).
+c2. D13c-3. A second render of a field replaces the row of that field, and
+   the old file is 404 for the owner too. The row of another field stays. A
+   refused second render (``record_changed``, ``app_changed``, append-only)
+   keeps the old row and adds none. Org B deletes no row of org A. No live
+   version, and a live version without the object, give 409
+   ``not_published`` with no render.
 d. A render write and a publish of the same package never deadlock. One test
    holds the ``apps`` row as a publish does and takes the org lock while the
    render waits. Another runs renders and publishes at once.
@@ -62,6 +68,15 @@ not a pass.
   ``test_r8_a_later_publish_that_adds_a_hide_closes_an_older_file``.
 * Mm4. ``files._read``: drop the check of the live version. Red:
   ``test_r8_a_viewer_of_an_older_version_reads_no_file``.
+* D13c-3, run 2026-12-01. Drop the call of ``drop_replaced``, or the field
+  filter of ``_DROP_SQL``: red
+  ``test_r8_a_second_render_replaces_the_row_of_its_field``. Drop ``id <>``:
+  red that test and eight more, because each render deletes its own row.
+  Drop ``_BOUND_ORG`` from ``_DROP_SQL``: this suite stays green, because RLS
+  binds the org too. The hermetic
+  ``test_studio_record_files.py::test_the_drop_sql_names_the_bound_org_and_the_field``
+  is red. Give ``object_missing`` again for each of the two ``not_published``
+  cases: red the R8 test of that case.
 """
 
 from __future__ import annotations
@@ -84,7 +99,7 @@ from acb_common.studio_access import Viewer
 from fastapi import HTTPException, Response
 from gateway import pdf_render
 from gateway.routes.studio import files, invoke, packages
-from gateway.studio import objects_store, packages_store, record_document
+from gateway.studio import files_store, objects_store, packages_store, record_document
 from sqlalchemy import text
 
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -230,7 +245,11 @@ def world(promoted, monkeypatch):  # noqa: F811
             w.rendered.set()
         if w.between is not None:
             # Between session A and session B: no session of the door is open.
-            await asyncio.to_thread(w.between)
+            # An async step (a publish) runs in this loop, on the same engine.
+            if asyncio.iscoroutinefunction(w.between):
+                await w.between()
+            else:
+                await asyncio.to_thread(w.between)
         return pdf
 
     monkeypatch.setattr(pdf_render, "render_pdf", _hooked)
@@ -302,19 +321,49 @@ def test_r8_a_render_writes_the_file_and_the_field_and_the_route_serves_it(world
     assert "INV 7" not in json.dumps(detail) and "12345" not in json.dumps(detail)
 
 
-def test_r8_a_second_render_adds_a_row_and_moves_the_field(world) -> None:
+def test_r8_a_second_render_replaces_the_row_of_its_field(world) -> None:
+    """D13c-3. The third render replaces the row of ``pdf`` and keeps the row
+    of ``other``. The first file is 404 for the owner too. Mutations: drop the
+    call of ``drop_replaced`` (3 rows), drop the field filter (the row of
+    ``other`` goes), drop ``id <>`` (the new row goes): each turns this red."""
     async def go() -> Any:
         first = await _render(world.a, OWEN, world.pid, world.r1)
         second = await _render(world.a, OWEN, world.pid, world.r1, field="other")
         third = await _render(world.a, OWEN, world.pid, world.r1)
-        return first, second, third
+        gone = await _get(world.a, OWEN, world.pid, world.r1, first[1]["file"]["id"])
+        kept = await _get(world.a, OWEN, world.pid, world.r1, second[1]["file"]["id"])
+        new = await _get(world.a, OWEN, world.pid, world.r1, third[1]["file"]["id"])
+        return first, second, third, gone, kept, new
 
-    (s1, g1), (s2, g2), (s3, g3) = _run(world, go)
+    (s1, g1), (s2, g2), (s3, g3), gone, kept, new = _run(world, go)
     assert (s1, s2, s3) == (200, 200, 200)
-    assert len(_files(world, world.r1)) == 3
+    rows = {(r[1], r[0]) for r in _files(world, world.r1)}
+    assert rows == {("pdf", g3["file"]["id"]), ("other", g2["file"]["id"])}
     data = _data(world, world.r1)
     assert data["pdf"] == {"id": g3["file"]["id"]} and data["other"] == {"id": g2["file"]["id"]}
     assert g1["file"]["id"] != g3["file"]["id"]
+    assert gone[0] == 404 and kept[0] == 200 and new[0] == 200
+    # The audit row of each render counts the rows that it deleted.
+    assert [a.get("replaced") for a in _audits(world, world.pid)[-3:]] == [0, 0, 1]
+
+
+def test_r8_org_b_cannot_delete_a_file_row_of_org_a(world) -> None:
+    """The sweep runs as the app role with org B bound, and names each id of
+    a row of org A. RLS and the bound org leave the row, and the count is 0."""
+    async def go() -> Any:
+        status, got = await _render(world.a, OWEN, world.pid, world.r1)
+        assert status == 200, got
+        (oid,) = _admin(world, "SELECT object_id::text FROM studio_records "
+                               "WHERE id = CAST(:r AS uuid)", r=world.r1)[0]
+        async with tenant_session(world.b) as db:
+            dropped = await files_store.drop_replaced(
+                db, package_id=world.pid, object_id=oid, record_id=world.r1,
+                field_key="pdf", keep_id=str(uuid.uuid4()))
+        return got, dropped
+
+    got, dropped = _run(world, go)
+    assert dropped == 0
+    assert [r[0] for r in _files(world, world.r1)] == [got["file"]["id"]]
 
 
 # ── b. The flag off ────────────────────────────────────────────────────────
@@ -354,6 +403,110 @@ def test_r8_a_refusal_after_the_render_leaves_no_file_row(world, case) -> None:
     assert "pdf" not in _data(world, world.r1)
     last = _audits(world, world.pid)[-1]
     assert last["outcome"] == "refused" and "file_id" not in last
+
+
+@pytest.mark.parametrize("case", ["changed", "app_changed", "append_only"])
+def test_r8_a_refused_render_keeps_the_old_file(world, case) -> None:
+    """D13c-3. A first render writes a file. A second render is refused after
+    its PDF: the record changed, the app was published, or the object turned
+    append-only. The old row, the field and the serve of the old file stay,
+    and the refusal adds no row."""
+    async def between() -> None:
+        if case == "changed":
+            await asyncio.to_thread(
+                _admin, world, "UPDATE studio_records SET data = data || "
+                "'{\"title\": \"Edited\"}', updated_at = now() WHERE id = CAST(:r AS uuid)",
+                r=world.r1)
+        elif case == "app_changed":
+            status, got = await _route("publish", world.a, OWEN, world.pid, payload={})
+            assert status == 200, got
+        else:
+            await asyncio.to_thread(
+                _admin, world, "UPDATE studio_objects SET append_only = true "
+                "WHERE package_id = CAST(:p AS uuid)", p=world.pid)
+
+    async def go() -> Any:
+        first = await _render(world.a, OWEN, world.pid, world.r1)
+        world.between = between
+        second = await _render(world.a, OWEN, world.pid, world.r1)
+        world.between = None
+        old = await _get(world.a, OWEN, world.pid, world.r1, first[1]["file"]["id"])
+        return first, second, old
+
+    (s1, g1), (status, detail), old = _run(world, go)
+    assert s1 == 200, g1
+    want = {"changed": (409, "record_changed"), "app_changed": (409, "app_changed"),
+            "append_only": (422, "access_denied")}[case]
+    assert (status, detail["code"]) == want, detail
+    assert [r[0] for r in _files(world, world.r1)] == [g1["file"]["id"]]
+    assert _data(world, world.r1)["pdf"] == {"id": g1["file"]["id"]}
+    assert old[0] == 200
+    last = _audits(world, world.pid)[-1]
+    assert last["outcome"] == "refused" and "file_id" not in last and "replaced" not in last
+
+
+# ── D13c-3. A render needs a live version that holds the object ───────────
+
+
+async def _draft_record(org: str, pid: str) -> str:
+    """Define ``invoice`` in the draft of *pid*, and add one record."""
+    async with tenant_session(org) as db:
+        obj = await objects_store.define_object(
+            db, OWEN, package_id=pid, name="invoice",
+            fields=[{"key": "title", "type": "text"}, {"key": "pdf", "type": "file"}])
+        assert obj is not None
+    return await _record(org, OWEN, pid, {"title": "Draft"})
+
+
+def test_r8_a_render_with_no_live_version_is_409_not_published(world) -> None:
+    """A package that was never published: no reader reads it, so no PDF."""
+    async def go() -> Any:
+        status, got = await _route("create_package", world.a, OWEN,
+                                   payload=_manifest(f"d13c{TAG}-draft"))
+        assert status == 200, got
+        pid = str(got["package"]["id"])
+        rid = await _draft_record(world.a, pid)
+        world.rendered = asyncio.Event()
+        return pid, rid, await _render(world.a, OWEN, pid, rid)
+
+    pid, rid, (status, detail) = _run(world, go)
+    assert (status, detail["code"]) == (409, "not_published"), detail
+    assert detail["message"] == invoke.NO_LIVE_VERSION_TEXT
+    assert not world.rendered.is_set() and _files(world, rid) == []
+    last = _audits(world, pid)[-1]
+    assert (last["outcome"], last["reason"]) == ("refused", "not_published")
+
+
+def test_r8_a_live_version_without_the_object_is_409_not_published(world) -> None:
+    """Version 1 holds ``memo`` only. The draft adds ``invoice`` and the
+    render action, and no publish follows."""
+    def memo(mid: str, *, invoice: bool) -> dict[str, Any]:
+        m = _manifest(mid)
+        objects = [{"name": "memo", "fields": [{"key": "title", "type": "text"}]}]
+        actions = [{"id": "note", "uses": "object:memo.get"}]
+        m["objects"] = objects + (m["objects"] if invoice else [])
+        m["actions"] = actions + (m["actions"] if invoice else [])
+        return m
+
+    async def go() -> Any:
+        mid = f"d13c{TAG}-memo"
+        status, got = await _route("create_package", world.a, OWEN,
+                                   payload=memo(mid, invoice=False))
+        assert status == 200, got
+        pid = str(got["package"]["id"])
+        assert (await _route("publish", world.a, OWEN, pid, payload={}))[0] == 200
+        status, got = await _route("save_draft", world.a, OWEN, pid,
+                                   payload=memo(mid, invoice=True))
+        assert status == 200, got
+        rid = await _draft_record(world.a, pid)
+        world.rendered = asyncio.Event()
+        return pid, rid, await _render(world.a, OWEN, pid, rid)
+
+    pid, rid, (status, detail) = _run(world, go)
+    assert (status, detail["code"]) == (409, "not_published"), detail
+    assert detail["message"] == invoke.NO_LIVE_OBJECT_TEXT
+    assert not world.rendered.is_set() and _files(world, rid) == []
+    assert _audits(world, pid)[-1]["reason"] == "not_published"
 
 
 # ── d. A render and a publish never deadlock ───────────────────────────────
@@ -396,19 +549,19 @@ def test_r8_renders_and_publishes_of_one_package_never_deadlock(world) -> None:
     package, at once, on real connections. A racer may get 503
     ``store_busy``, and none raises 40P01 or answers 500."""
     async def go() -> list[list[Any]]:
-        r2 = await _record(world.a, OWEN, world.pid, {"title": "INV 8"})
+        world.r2 = await _record(world.a, OWEN, world.pid, {"title": "INV 8"})
         rounds = []
         for i in range(6):
             calls = [_render(world.a, OWEN, world.pid, world.r1),
                      _route("publish", world.a, OWEN, world.pid, payload={}),
-                     _render(world.a, OWEN, world.pid, r2)]
+                     _render(world.a, OWEN, world.pid, world.r2)]
             if i % 2:
                 calls.reverse()
             rounds.append(list(await asyncio.gather(*calls, return_exceptions=True)))
         return rounds
 
     rounds = _run(world, go)
-    ran = 0
+    ran: set[str] = set()
     for got in rounds:
         for answer in got:
             assert not isinstance(answer, BaseException), repr(answer)
@@ -421,11 +574,15 @@ def test_r8_renders_and_publishes_of_one_package_never_deadlock(world) -> None:
                 assert detail["code"] == "app_changed", detail
             if status == 503:
                 assert detail["code"] in ("store_busy", "render_failed"), detail
-            ran += status == 200 and isinstance(detail, dict) and "file" in detail
-    # Each render that answered 200 left one file row, and no other render did.
-    rows = _admin(world, "SELECT count(*) FROM studio_record_files "
-                         "WHERE package_id = CAST(:p AS uuid)", p=world.pid)[0][0]
-    assert rows == ran
+            if status == 200 and isinstance(detail, dict) and "file" in detail:
+                ran.add(detail["record"]["id"])
+    # D13c-3: each record that a render answered 200 for holds one file row,
+    # the row that its field names. No other render left a row.
+    rows = _admin(world, "SELECT record_id::text, id::text FROM studio_record_files "
+                         "WHERE package_id = CAST(:p AS uuid)", p=world.pid)
+    assert sorted(r[0] for r in rows) == sorted(ran)
+    for rid, fid in rows:
+        assert _data(world, rid)["pdf"] == {"id": fid}
 
 
 # ── e. Round 2 (P0): a viewer reads no value of the PDF that it may not see ─

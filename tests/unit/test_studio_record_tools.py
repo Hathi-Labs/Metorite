@@ -225,7 +225,8 @@ async def test_a_package_with_no_object_says_to_publish(gw) -> None:
     assert "Publish" in out["note"]
 
 
-@pytest.mark.parametrize("bad", ["x", "123", "../etc", PID + "/x", "{}"])
+@pytest.mark.parametrize("bad", ["x", "123", "../etc", PID + "/x", "{}"],
+                         ids=["x", "123", "../etc", "pid/x", "{}"])
 async def test_a_package_id_that_is_no_uuid_sends_nothing(gw, bad) -> None:
     for tool_call in (st.studio_package_get(bad), st.studio_record_list(bad, "visit")):
         out = await tool_call

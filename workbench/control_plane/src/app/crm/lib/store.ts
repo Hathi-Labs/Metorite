@@ -25,7 +25,9 @@ import {
   type DealMove,
   type LeadLane,
 } from "./board";
+import { recountAfterListRead } from "@/lib/savedViews/counts";
 import { MIRROR_REFUSALS } from "./connect";
+import { VIEW_COUNT_PREFIX } from "./viewCountPrefix";
 import { NO_RELATED, RELATED_PAGE, type RelatedLists } from "./related";
 import {
   LIST_PAGE_SIZE,
@@ -446,7 +448,11 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       // would be wrong under the banner. A failed re-read of the same view keeps them.
       set(sameView ? { error: message(err) } : { lanes: [], error: message(err) });
     } finally {
-      if (mine === latestBoard) set({ loading: false });
+      if (mine === latestBoard) {
+        set({ loading: false });
+        // CRM-UI-3: the chips count again after each read of the board.
+        recountAfterListRead(VIEW_COUNT_PREFIX);
+      }
     }
   },
 
@@ -522,6 +528,8 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       set({ error: message(err), leadLanes: [] });
     } finally {
       set({ loading: false });
+      // CRM-UI-3: one round for the board, after the read of each lane.
+      recountAfterListRead(VIEW_COUNT_PREFIX);
     }
   },
 
@@ -597,7 +605,11 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       if (asked !== latestList) return;
       set({ error: message(err), rows: [], total: 0, page: 1, hasMore: false });
     } finally {
-      if (asked === latestList) set({ loading: false });
+      if (asked === latestList) {
+        set({ loading: false });
+        // CRM-UI-3: the chips count again after each read of the list.
+        recountAfterListRead(VIEW_COUNT_PREFIX);
+      }
     }
   },
 
@@ -622,7 +634,11 @@ export const useCrmStore = create<CrmState>((set, get) => ({
       if (asked !== latestList) return;
       set({ error: message(err) });
     } finally {
-      if (asked === latestList) set({ loadingMore: false });
+      if (asked === latestList) {
+        set({ loadingMore: false });
+        // CRM-UI-3: Load more shows the total of its own read, so the chips follow it.
+        recountAfterListRead(VIEW_COUNT_PREFIX);
+      }
     }
   },
 

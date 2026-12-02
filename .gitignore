@@ -172,3 +172,7 @@ evals/email_to_projects/results/
 
 # scripts/dev_up.sh: per-worktree state, logs and the local token
 .dev_up/
+
+# AROH-3d (task 4272): build.ps1 -Brand writes this file and removes it.
+# A stale copy must never reach a commit.
+apps/connectors/tally_bridge/tally_bridge/brand_default.txt

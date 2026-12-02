@@ -102,6 +102,7 @@ from urllib.parse import quote
 
 import httpx
 from acb_common import get_logger
+from acb_common.brand import branded
 from acb_common.card_body import one_line
 from acb_common.paging import paged, prefix_limit, prefix_page
 from acb_common.secret_shapes import (
@@ -221,10 +222,10 @@ _PLAIN_VALUE = re.compile(r"^(?:-?\d{1,20}(?:\.\d{1,20})?|true|false|True|False|
                           r"\"\"|''|\{|\[)?$")
 _REMOVED = "<secret removed>"
 
-_ON_WHATSAPP = ("Nothing was done. The Agent Registry belongs to the Metorite web app. Open "
-                "the assistant there to use it.")
-_NO_MEMBER = ("Nothing was done. Metorite could not confirm who asked in this chat. Use the "
-              "Agent Registry page.")
+_ON_WHATSAPP = (branded("Nothing was done. The Agent Registry belongs to the Metorite web app. Open "
+                "the assistant there to use it."))
+_NO_MEMBER = (branded("Nothing was done. Metorite could not confirm who asked in this chat. Use the "
+              "Agent Registry page."))
 _SHARED_ROOM = ("Nothing was done. Each person in a shared chat sees the answer. Ask in your "
                 "own chat.")
 _BAD_AGENT = ("Send the name of an agent as agent_registry_list shows it. Nothing was "
@@ -242,7 +243,7 @@ _CHANGED = ("The avatar of the agent changed after the card showed, so nothing w
             "Read the avatars again, then ask again.")
 _UNREACHED = "The Agent Registry did not answer. Nothing was done. Try again."
 _SHAPE = "The Agent Registry answered in a shape that this tool cannot read. Nothing was done."
-_SIGNED_OUT = "Metorite could not confirm your account, so nothing was done."
+_SIGNED_OUT = branded("Metorite could not confirm your account, so nothing was done.")
 _NO_RIGHT = ("You do not hold the right that this needs in your organization, so nothing "
              "was done. Ask an admin of your organization.")
 _NO_ANSWER = "The Agent Registry did not answer. Nothing was done. Try again."
@@ -268,7 +269,7 @@ _SKILLS_NOTE = "The block holds the skill switches of the agent. An admin wrote 
 _NO_FEATURE = ("You do not have the {page} page in your organization, so nothing was done. "
                "Ask an admin of your organization.")
 _FEATURE_PAGES = {REGISTRY_FEATURE: "Agent Registry", OFFICE_FEATURE: "Live Activity"}
-_RIGHTS_UNREAD = ("Metorite could not read your rights, so nothing was done. Try again.")
+_RIGHTS_UNREAD = (branded("Metorite could not read your rights, so nothing was done. Try again."))
 _RELOAD = " The Agent Registry shows the change after you reload the page."
 
 _CARD_TITLE = "Change the avatar of this agent?"
@@ -758,7 +759,7 @@ async def agent_registry_config(repo: str) -> dict[str, Any]:
     status, body = await _send("GET", CONFIG_PATH, member, params={"repo": slug})
     if status == 404:
         return {"ok": True, "found": False, "repo": slug,
-                "answer": "The repository has no config.json that Metorite can read."}
+                "answer": branded("The repository has no config.json that Metorite can read.")}
     if status != 200:
         return _fail(status, body, member)
     if not isinstance(body, dict):

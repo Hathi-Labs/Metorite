@@ -13,7 +13,7 @@ import { chatScope } from "@/lib/sessions";
 
 import { buildLensModel } from "../lib/agentLenses";
 import { BEN, fleet } from "../lib/agentLensesFixtures";
-import { layoutKey } from "../lib/agentMapLayout";
+import { byMachineKey, layoutKey } from "../lib/agentMapLayout";
 import { FOLDED_TREE, OPEN_TREE, outlineRows, wholeTree } from "../lib/agentTree";
 import { type OutlineRow } from "../lib/agentTree";
 import { AgentLenses, type AgentLensesProps, FIND_LABEL, LAYOUT_SWITCH_LABEL, LAYOUT_WORD } from "./AgentLenses";
@@ -41,15 +41,17 @@ afterEach(() => {
 });
 
 describe("Map | List on the desktop (AMR-21)", () => {
-  it("sits beside Active and All, under All only, and starts on Map", () => {
+  it("sits beside Active and All, under Active and under All, and starts on Map (AMR-23)", () => {
     const all = toolbar(lenses({ initialMode: "all" }));
     expect(all).toContain(`aria-label="${LAYOUT_SWITCH_LABEL}"`);
     expect(all).toContain('data-agent-layout-switch="map"');
     expect(all.indexOf(LAYOUT_SWITCH_LABEL)).toBeGreaterThan(all.indexOf('aria-label="Agents shown"'));
     expect(all.indexOf(LAYOUT_SWITCH_LABEL)).toBeLessThan(all.indexOf('aria-label="Collapse all"'));
-    // Under Active the map is the summary, and no outline of it exists.
-    expect(toolbar(lenses())).not.toContain(LAYOUT_SWITCH_LABEL);
-    expect(toolbar(lenses({ initialLayout: "list" }))).not.toContain(LAYOUT_SWITCH_LABEL);
+    // AMR-23: Active draws the same map of the live agents, so it holds the same switch.
+    const active = toolbar(lenses());
+    expect(active).toContain(`aria-label="${LAYOUT_SWITCH_LABEL}"`);
+    expect(active).toContain('data-agent-layout-switch="map"');
+    expect(toolbar(lenses({ initialLayout: "list" }))).toContain('data-agent-layout-switch="list"');
   });
 
   it("uses the shared ModeSwitch, so it is the control of Active and All", () => {
@@ -111,8 +113,10 @@ describe("Map | List on the desktop (AMR-21)", () => {
     expect(out).not.toContain("data-agent-outline-group-machine");
     // The program strip, the scale group and the ended pill stay: they filter the list too.
     expect(out).toContain('data-agent-program="map"');
-    // Under Active, List changes nothing: the summary map draws.
-    expect(lenses({ initialLayout: "list" })).toContain('data-agent-graph=""');
+    // AMR-23: Active draws the same outline, over the live agents only.
+    const active = lenses({ initialLayout: "list" });
+    expect(active).toContain('data-agent-outline=""');
+    expect(active).not.toContain('data-agent-graph=""');
   });
 
   it("gives the list the folds, Find, Group by machine and details of the canvas", () => {
@@ -181,6 +185,33 @@ describe("Map | List on the desktop (AMR-21)", () => {
     expect(other).not.toContain('data-agent-outline=""');
     expect(other).toContain('data-agent-graph=""');
   });
+
+  it("shows the machine level by default on Map and List, and a kept OFF of the account wins (AMR-20d)", () => {
+    // No kept choice: the switch is on, and the List draws the machine rows.
+    // A static render draws no node of the canvas, so the switch stands for it.
+    const on = /data-agent-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="true"/;
+    expect(toolbar(lenses({ initialMode: "all", initialLayout: "map" }))).toMatch(on);
+    expect(lenses({ initialMode: "all", initialLayout: "list" })).toContain('data-agent-outline-row="machine"');
+    const data = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (k: string) => data.get(k) ?? null,
+        setItem: (k: string, v: string) => void data.set(k, v),
+      },
+    });
+    data.set(byMachineKey(chatScope(BEN.email, null)) as string, "off");
+    const map = lenses({ initialMode: "all", initialLayout: "map" });
+    expect(toolbar(map)).toMatch(/data-agent-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="false"/);
+    expect(lenses({ initialMode: "all", initialLayout: "list" })).not.toContain('data-agent-outline-row="machine"');
+    // Another account on the same browser keeps the default.
+    expect(toolbar(lenses({ initialMode: "all", initialLayout: "map", viewerEmail: "ana@x.test" }))).toMatch(on);
+    expect(lenses({ initialMode: "all", initialLayout: "list", viewerEmail: "ana@x.test" })).toContain('data-agent-outline-row="machine"');
+    // The switch and "N machines" keep the choice through the account key.
+    const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
+    expect(source).toContain("writeByMachine(accountScope, next)");
+    expect(source).toContain("<Switch checked={byMachine} onChange={pickByMachine} label={GROUP_BY_MACHINE_LABEL} />");
+    expect(source).toContain("onByMachine={pickByMachine}");
+  });
 });
 
 const model = () => buildLensModel(fleet(), new Map(), BEN);
@@ -237,11 +268,14 @@ describe("a person or a machine row on the desktop List (AMR-21)", () => {
     expect(list).toContain("selectedIds={selectionNodeIds(model, selection, machinesOpen, pickedMachine)}");
   });
 
-  it("gives the list the dock of the canvas for a person: a machine row opens its person", () => {
+  it("gives the list the dock of the canvas: a person row opens its person, a machine row its machine card (AMR-20d)", () => {
     const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
     const row = source.slice(source.indexOf("const onOutlineRow = useCallback"), source.indexOf("/** AMR-20: the host chip"));
     expect(row).toContain('setSelection({ kind: "person", person: row.person })');
-    expect(row).toContain('setSelection({ kind: "person", person: row.sessions[0].person })');
+    expect(row).toContain("setSelection(machineNodeSelection(row.sessions[0].person, row.sessions))");
+    // The canvas does the same for a machine node.
+    const pick = source.slice(source.indexOf("const onPick = useCallback"), source.indexOf("const onOutlineFold"));
+    expect(pick).toContain("setSelection(machineNodeSelection(node.person, node.sessions))");
     const list = source.slice(source.indexOf(") : listOn && shape ? ("), source.indexOf("<AgentGraphLens"));
     expect(list).toContain("onOpenRow={onOutlineRow}");
     expect(list).toContain("selectedId={selectionNodeId(selection)}");
