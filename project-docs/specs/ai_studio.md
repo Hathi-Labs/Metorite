@@ -1445,7 +1445,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J3c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J3c.md) |
 | **J4** | 🔨 BUILT, dark (2026-11-11, task 1202) | STD | AGENT-SAFE | [row](ai_studio_rows/J4.md) |
 | **J6** | J6a model, J6b-1 route and J6b-2 screen built (dark) | STD | AGENT-SAFE | [row](ai_studio_rows/J6.md) |
-| **J7** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J7.md) |
+| **J7** | 🔨 J7a BUILT, dark (2026-12-01, task 4805). The rest is open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J7.md) |
 | **J8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J8.md) |
 | **J9** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J9.md) |
 | **J10** | 🔨 FLAG AND REGISTRY BUILT (2026-11-11) | HIGH | OWNER-GATE | [row](ai_studio_rows/J10.md) |
