@@ -94,7 +94,9 @@ def _seed_meeting(admin, org: str, owner: str) -> dict[str, str]:
             "confidence, status, kind, payload) VALUES (CAST(:a AS uuid), "
             "CAST(:m AS uuid), CAST(:o AS uuid), 'Send Dev the price list', 0.95, "
             "'draft', 'email', CAST(:p AS jsonb))"),
-            {"a": aid, "m": mid, "o": org, "p": json.dumps({"email_to": "Dev"})})
+            {"a": aid, "m": mid, "o": org, "p": json.dumps({"email_to": "Dev",
+                                          # Task 4829: a first-generate row.
+                                          "regen": False})})
     return {"meeting": mid, "action": aid}
 
 

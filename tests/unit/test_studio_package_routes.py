@@ -126,7 +126,7 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
     w = SimpleNamespace(
         packages={}, versions=[], objects={}, org=None, log=[], sessions=0, audits=[],
         sync_calls=[], sync_error=None, catalog_fail=False, catalog_ids=["x"],
-        publish_catalogs=[], version_reads=[], expected=[],
+        publish_catalogs=[], version_reads=[], expected=[], held=[], held_asks=[],
         clock=datetime(2026, 11, 3, tzinfo=UTC))
 
     def tick() -> datetime:
@@ -182,10 +182,12 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
         row["updated"] = tick()
         return _package(row)
 
-    async def publish_version(db, member, pid, notes, *, catalog, expected_hash=None):
+    async def publish_version(db, member, pid, notes, *, catalog, expected_hash=None,
+                              files_expected_hash=None, studio_held=None):
         w.log.append("publish")
         w.publish_catalogs.append(dict(catalog))
         w.expected.append(expected_hash)
+        w.held.append((files_expected_hash, studio_held))
         row = db.mine(member, pid)
         if row is None:
             return None
@@ -243,8 +245,16 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
     async def audit(**kw: Any) -> None:
         w.audits.append(kw)
 
+    async def holding(members: Any, org: str) -> dict[str, bool]:
+        # G8b: the publish asks the resolver before its session (J7a).
+        w.log.append("held")
+        asked = [str(m).strip().lower() for m in members]
+        w.held_asks.append((asked, org, w.sessions))
+        return {who: True for who in asked}
+
     monkeypatch.setattr(packages, "_tenant_session", _session)
     monkeypatch.setattr(packages, "record_app_audit_bound", audit)
+    monkeypatch.setattr(packages, "members_holding_studio", holding)
     monkeypatch.setattr(actions, "catalog_rows", catalog_rows)
     for name, fn in (("get_package", get_package), ("list_summaries", list_summaries),
                      ("create_package", create_package), ("update_manifest", update_manifest),
@@ -667,9 +677,35 @@ def test_a_publish_runs_the_publish_and_the_sync_in_one_session(world):
     pid = _create(c)
     world.log.clear()
     assert c.post(f"/studio/packages/{pid}/versions", json={}).status_code == 201
-    # owner read, catalog read, then ONE store session with both calls in it.
-    assert world.log == ["store-open", "store-close", "catalog",
+    # owner read, catalog read, the resolver of J7a outside any session (G8b),
+    # then ONE store session with both calls in it.
+    assert world.log == ["store-open", "store-close", "catalog", "held",
                          "store-open", "publish", "sync", "store-close"]
+
+
+def test_a_publish_passes_studio_held_and_files_based_on_to_the_store(world):
+    """G8b: ``_publish_draft`` asks the resolver for the caller BEFORE it opens
+    its session, and passes the answer as ``studio_held``. The body key
+    ``files_based_on`` reaches the store as ``files_expected_hash``. A value
+    that is not 64 hex digits is 422 at ``$.files_based_on``, before any
+    session. Mutation: drop either keyword in the call -> red."""
+    c = _client(world)
+    pid = _create(c)
+    sha = "c" * 64
+    assert c.post(f"/studio/packages/{pid}/versions",
+                  json={"files_based_on": sha.upper()}).status_code == 201
+    assert world.held[-1] == (sha, True)
+    assert world.held_asks[-1][:2] == ([ANA.lower()], ORG)
+    # The ask comes after the owner read closed and before the store session.
+    tail = world.log[world.log.index("held") - 1:world.log.index("held") + 2]
+    assert tail == ["catalog", "held", "store-open"]
+    assert c.post(f"/studio/packages/{pid}/versions", json={}).status_code == 201
+    assert world.held[-1] == (None, True)
+    before = list(world.log)
+    bad = c.post(f"/studio/packages/{pid}/versions", json={"files_based_on": "nope"})
+    assert bad.status_code == 422
+    assert bad.json()["detail"]["errors"][0]["path"] == "$.files_based_on"
+    assert "publish" not in world.log[len(before):]
 
 
 def test_the_catalog_is_passed_to_the_publish(world):
