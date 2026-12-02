@@ -2238,7 +2238,8 @@ constructed without one **refuses to run** rather than defaulting.
 >
 > **`cancel_run` with the run check of task 4831.** One `organization_id` keyword has two
 > jobs. Task 4831 (`projects_ai_chat.md` §21.19) uses it as the caller's org of the run
-> check. Its default `_ORG_UNCHECKED` means "the caller checked the run itself". Every
+> check. Its default `_ORG_UNCHECKED` runs no run check and writes no Stop mark. No
+> production caller passes it. Every
 > other value runs the check, `None` too, and the check refuses a `foreign` run. A refused run
 > gets no Stop mark, no cancel and no terminal event.
 >

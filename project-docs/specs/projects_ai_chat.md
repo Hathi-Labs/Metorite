@@ -5169,7 +5169,10 @@ live run, or the run record of the live run names the caller's org.
    not refuse `unknown`. The guard refuses `unknown` first for a thread
    with no row. The database names the members of a saved room. So when
    Redis is down, a Stop there still cancels the local task. A call that gives
-   no org acts as before.
+   no org runs no check, as before. This holds only for the default
+   `_ORG_UNCHECKED`, and since task 4348 that call writes no Stop mark. An
+   explicit `None` runs the check, and a live run then reads `foreign`. Item 7
+   holds the full rule.
 6. The org always comes from `UserContext.organization_id` (R5).
 7. The Stop mark uses the same org (task 4348 slice 2a,
    `saas_multitenancy.md` MT-1e). `cancel_run` writes the mark as

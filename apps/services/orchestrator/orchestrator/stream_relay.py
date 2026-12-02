@@ -2121,10 +2121,11 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
     return task
 
 
-#: The default of ``cancel_run(organization_id=...)``: the caller checked
-#: the run itself, or acts for no member. Every gateway caller gives the
-#: session's org (task 4831, task 4348), so the run check runs and the Stop
-#: mark has its org. The default writes no Stop mark.
+#: The default of ``cancel_run(organization_id=...)``: unchecked. It runs no
+#: run check, and it writes NO Stop mark (task 4348). It is for a caller that
+#: checked the run itself, or that acts for no member. No production caller
+#: passes it: every gateway caller gives the session's org (task 4831, task
+#: 4348), so the run check runs and the Stop mark has its org.
 _ORG_UNCHECKED: Any = object()
 
 
@@ -2148,18 +2149,28 @@ async def cancel_run(thread_id: str, *, organization_id: Any = _ORG_UNCHECKED) -
     routes answer 503 first for a thread with no row
     (``gateway.rooms.refuse_run_of_another_org``). A saved room has a member
     that the database names, so its Stop still cancels the local task when
-    Redis is down. With no *organization_id*, the function acts as before.
+    Redis is down. With no *organization_id* (the default ``_ORG_UNCHECKED``),
+    the function runs no run check, as before task 4831. Since task 4348 it
+    also writes no Stop mark. An explicit ``None`` is not the default: see
+    the rule of the two meanings below.
 
     *organization_id* is the org of the session that asks for the Stop, never
     a request field. The Stop mark is keyed by it (task 4348). With none, no
     mark is written, and ``steer`` logs it.
 
-    The rule of the two meanings (task 4348 on task 4831): the run check runs
-    for every value except the default ``_ORG_UNCHECKED``. ``None`` is
-    checked too, and a live run then reads ``foreign``. The Stop mark and the
-    terminal event's steer give-back take the org only when it is a ``str``.
-    The default and ``None`` write NO Stop mark, and ``steer`` logs
-    ``steer.no_org``. Then the give-back reads the bound tenant, as
+    The rule of the two meanings (task 4348 on task 4831):
+
+    * the default ``_ORG_UNCHECKED``: no run check, and NO Stop mark. No
+      production caller passes it;
+    * ``None``: checked. A live run reads ``foreign``, so the call returns
+      False, cancels nothing and writes no mark and no terminal event. With
+      no live run it goes on, and writes no mark;
+    * a ``str``: checked. A run that is not ``foreign`` is stopped, and the
+      Stop mark is ``cc:<org>:steer-stopped:<thread>``.
+
+    The Stop mark and the terminal event's steer give-back take the org only
+    when it is a ``str``. With the default or ``None``, ``steer`` logs
+    ``steer.no_org``, and the give-back reads the bound tenant, as
     ``push_event`` does with no org. A refused run gets no mark, no cancel
     and no terminal event. Fence: ``tests/unit/test_run_control_tenant.py``
     (``test_cancel_run_union_*``).
