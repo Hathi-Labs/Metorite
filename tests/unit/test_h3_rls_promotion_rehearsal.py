@@ -215,7 +215,7 @@ def _build_template(c, admin_url, template: str) -> None:
 def promoted():
     """A dedicated, fully phase-4-promoted scratch catalog + the acb_app role.
 
-    Yields a namespace carrying an admin (superuser) engine to the dedicated
+    Yields a namespace carrying an admin (owner) engine to the dedicated
     database and the ``acb_app`` (non-privileged) DSN the assertions connect
     through. Torn down by dropping the dedicated database, so nothing this suite
     promotes ever touches the shared ladder DB.
@@ -244,31 +244,45 @@ def promoted():
         c.execute(text("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public "
                        f"TO {_APP_ROLE}"))
 
-    # ── Seed two organizations + rows, as the SUPERUSER admin (bypasses RLS) ────
-    #    Seeding here rather than through acb_app is deliberate: the admin escapes
-    #    the very policies under test, so the seed can stamp org B directly and
-    #    the WITH-CHECK assertion below is then the FIRST thing acb_app tries.
+    # ── Seed two organizations + rows, as the owner, binding each org first ─────
+    #    The owner of a managed database (Cloud SQL) is neither a superuser nor
+    #    BYPASSRLS, so FORCE RLS applies to the seed too. Each org's rows are
+    #    therefore written in a transaction that binds that org with
+    #    ``set_config('app.tenant_id', ...)`` first. For a superuser the bind
+    #    changes nothing. The seed still stamps org B directly, so the
+    #    WITH-CHECK assertion below is the FIRST thing acb_app tries.
     org_a = str(uuid.uuid4())
     org_b = str(uuid.uuid4())
     owner_email = "owner@h3rls.test"
-    with eng.begin() as conn:
-        for oid, slug in ((org_a, "h3rls-a"), (org_b, "h3rls-b")):
+
+    def _bind(conn, oid):
+        conn.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
+                     {"o": oid})
+
+    # apps: 2 rows for org A, 3 for org B, all marked 'h3rls'.
+    app_orgs = [org_a, org_a, org_b, org_b, org_b]
+    for oid, slug in ((org_a, "h3rls-a"), (org_b, "h3rls-b")):
+        with eng.begin() as conn:
+            _bind(conn, oid)
             conn.execute(text(
                 "INSERT INTO organization (id, slug, display_name) "
                 "VALUES (:id, :slug, :name)"),
                 {"id": oid, "slug": slug, "name": slug})
-        # apps: 2 rows for org A, 3 for org B, all marked 'h3rls'.
-        for i, oid in enumerate([org_a, org_a, org_b, org_b, org_b]):
-            conn.execute(text(
-                "INSERT INTO apps (slug, name, owner_email, workspace_path, "
-                "organization_id) VALUES (:slug, 'h3rls', :oe, :wp, :org)"),
-                {"slug": f"h3rls-app-{i}", "oe": owner_email,
-                 "wp": f"/tmp/h3rls-{i}", "org": oid})
-        # one app_user for the brick: the owner, in org A.
-        conn.execute(text(
-            "INSERT INTO app_user (email, display_name, role, status, "
-            "organization_id) VALUES (:e, :e, 'executive', 'active', :org)"),
-            {"e": owner_email, "org": org_a})
+            for i, aoid in enumerate(app_orgs):
+                if aoid != oid:
+                    continue
+                conn.execute(text(
+                    "INSERT INTO apps (slug, name, owner_email, workspace_path, "
+                    "organization_id) VALUES (:slug, 'h3rls', :oe, :wp, :org)"),
+                    {"slug": f"h3rls-app-{i}", "oe": owner_email,
+                     "wp": f"/tmp/h3rls-{i}", "org": oid})
+            if oid == org_a:
+                # one app_user for the brick: the owner, in org A.
+                conn.execute(text(
+                    "INSERT INTO app_user (email, display_name, role, status, "
+                    "organization_id) VALUES (:e, :e, 'executive', 'active', "
+                    ":org)"),
+                    {"e": owner_email, "org": org_a})
 
     app_url = admin_url.set(
         database=dedicated, username=_APP_ROLE, password=_APP_PW)
@@ -663,9 +677,16 @@ async def _purge_shadow_rows(factory, email: str) -> None:
         await s.commit()
 
 
+def _bind_org(conn, org_id: str) -> None:
+    """Bind ``org_id`` for this transaction, so the seed also works for an owner
+    that is neither a superuser nor BYPASSRLS (Cloud SQL)."""
+    conn.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
+                 {"o": org_id})
+
+
 def _seed_active_member(admin_engine, *, org_id: str, email: str,
                         role_slug: str) -> None:
-    """Seed (as the RLS-BYPASSING superuser admin) an ACTIVE ``app_user`` in
+    """Seed (as the owner, binding the org) an ACTIVE ``app_user`` in
     ``org_id`` holding a real ``org_role`` — so the BOUND role leg resolves
     is_active=True WITH a role. Every INSERT stamps ``organization_id``
     explicitly: the phase-1 DEFAULT reads the unset GUC as NULL and these role
@@ -673,6 +694,7 @@ def _seed_active_member(admin_engine, *, org_id: str, email: str,
     uid = str(uuid.uuid4())
     role_id = str(uuid.uuid4())
     with admin_engine.begin() as conn:
+        _bind_org(conn, org_id)
         conn.execute(text(
             "INSERT INTO org_role (id, organization_id, slug, display_name, "
             "is_system, rank) VALUES (:rid, :org, :slug, :slug, false, 100)"),
@@ -694,6 +716,7 @@ def _seed_active_member(admin_engine, *, org_id: str, email: str,
 def _unseed_member(admin_engine, *, email: str, role_slug: str,
                    org_id: str) -> None:
     with admin_engine.begin() as conn:
+        _bind_org(conn, org_id)
         # ``app_user`` delete cascades ``user_role``; ``org_role`` delete
         # cascades ``org_role_permission``.
         conn.execute(text("DELETE FROM app_user WHERE lower(email) = lower(:e)"),
@@ -706,7 +729,7 @@ def _unseed_member(admin_engine, *, email: str, role_slug: str,
 def _seed_shared_room(admin_engine, *, org_id: str, actor_email: str,
                       member_email: str, actor_role: str, member_role: str,
                       group_slug: str, session_id: str) -> None:
-    """Seed (as the RLS-BYPASSING superuser admin) a TWO-member shared session in
+    """Seed (as the owner, binding the org) a TWO-member shared session in
     ``org_id``: an actor (owner participant) and a second member reached through a
     ``group:<slug>`` subject — so ``resolve_session_access``'s expansion touches
     ``chat_session_participant`` (the participant read), ``org_group_member`` and
@@ -722,6 +745,7 @@ def _seed_shared_room(admin_engine, *, org_id: str, actor_email: str,
                         role_slug=member_role)
     gid = str(uuid.uuid4())
     with admin_engine.begin() as conn:
+        _bind_org(conn, org_id)
         conn.execute(text(
             "INSERT INTO org_group (id, organization_id, slug, display_name) "
             "VALUES (:gid, :org, :slug, :slug)"),
@@ -751,6 +775,7 @@ def _unseed_shared_room(admin_engine, *, org_id: str, actor_email: str,
                         member_email: str, actor_role: str, member_role: str,
                         group_slug: str, session_id: str) -> None:
     with admin_engine.begin() as conn:
+        _bind_org(conn, org_id)
         # ``chat_session`` delete cascades its participants; ``org_group`` delete
         # cascades ``org_group_member``.
         conn.execute(text("DELETE FROM chat_session WHERE id = :sid"),
