@@ -67,6 +67,7 @@ Fences: ``tests/unit/test_agent_oauth_server.py``,
 from __future__ import annotations
 
 import base64
+import datetime as _dt
 import functools
 import hashlib
 import hmac
@@ -821,6 +822,25 @@ def box_health_allowed(organization_id: object) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def limit_alerts_allowed(organization_id: object) -> bool:
+    """True when ``agent_limit_alerts_orgs`` allows *organization_id*
+    (LIMIT-1b, ``agent_coordination.md`` §3.12.20 rule 9).
+
+    The ONE reader of ``AGENT_LIMIT_ALERTS_ORGS``. It gates the limit state
+    of the machine record, the field ``paused_limit``, the sweep skip and
+    the limit bell. ``AGENT_BOX_HEALTH_ORGS`` still gates the whole route.
+    Only the gateway reads it, at each call, so a reload applies a change.
+    The shape and the parser are those of ``agent_box_health_orgs``, and the
+    default is empty. The caller passes the organization of the session,
+    never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _parse_orgs(str(get_settings().agent_limit_alerts_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
 def dispatch_record_allowed(organization_id: object) -> bool:
     """True when ``agent_dispatch_record_orgs`` allows *organization_id*
     (SW-108b-1).
@@ -927,6 +947,70 @@ BOX_MACHINES_ROUTE = "/agent-machines"
 BOX_OFFLINE_AFTER_S = 180
 #: SW-77b. The most rows that one read returns. ``truncated`` says the rest.
 BOX_MACHINES_MAX = 500
+
+# ── The limit of a box (LIMIT-1b, agent_coordination.md §3.12.20) ───────────
+#
+# ``limits`` of a report: the Claude capacity that a machine ran out of. Each
+# value is untrusted display data of the box. The route checks each rule
+# (422), the edge offers them in the input schema of ``report_box_health``,
+# and the CHECK of the LIMIT-1b migration holds the shape of the column.
+
+#: The closed kinds of a limit. ``subscription`` is a usage or rate limit of
+#: the coding subscription. ``api_credits`` is an empty API balance or a
+#: reached API spend limit (rule 2).
+BOX_LIMIT_KINDS: tuple[str, ...] = ("subscription", "api_credits")
+#: The wire word of a paused run for each kind (``paused_limit``, rule 4).
+BOX_LIMIT_PAUSE_WORDS: Mapping[str, str] = MappingProxyType({
+    "subscription": "usage_limit", "api_credits": "credits_out"})
+#: The keys of one limit item. ``kind``, ``since`` and ``lanes`` are needed.
+BOX_LIMIT_KEYS: tuple[str, ...] = ("kind", "since", "resets_at", "account_masked", "lanes")
+#: At most this many items, each with a distinct kind.
+BOX_LIMITS_MAX = 2
+#: At most this many lanes in one item, each of 1 to this many characters.
+#: A lane takes the rule of ``host_label`` (:func:`box_text_refused`).
+BOX_LIMIT_LANES_MAX = 32
+BOX_LIMIT_LANE_MAX = 40
+#: A lane name also refuses each of these characters. An ``@`` could carry
+#: an address out of the machine (rule 3), so the route and the edge refuse
+#: it, and the reporter drops such a lane.
+BOX_LIMIT_LANE_REFUSED = "@"
+
+
+def box_lane_refused(value: str) -> bool:
+    """True when the lane name *value* breaks the rule of a lane: a control
+    or format character (:func:`box_text_refused`), or a character of
+    :data:`BOX_LIMIT_LANE_REFUSED`. The one rule for the route and the edge."""
+    return box_text_refused(value) or any(c in value for c in BOX_LIMIT_LANE_REFUSED)
+
+#: ``since`` and ``resets_at``: an ISO time with a zone. The route also
+#: parses it, so a time that the pattern takes and the calendar refuses
+#: (month 13) is a 422 too. The pattern reads the same in Python and in
+#: ECMAScript.
+BOX_LIMIT_TIME_PATTERN = (
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?"
+    r"(?:Z|[+-][0-9]{2}:[0-9]{2})")
+_BOX_LIMIT_TIME = re.compile(BOX_LIMIT_TIME_PATTERN)
+
+
+def box_limit_time(value: str) -> _dt.datetime:
+    """LIMIT-1b. The limit time *value* in UTC, else ``ValueError``. The shape
+    of :data:`BOX_LIMIT_TIME_PATTERN` and a real date. A time near the edge
+    of the calendar (``0001-01-01T00:00:00+01:00``) has no UTC time, and it
+    is a ``ValueError`` too, never an ``OverflowError``. The one rule for the
+    route and the edge."""
+    if not _BOX_LIMIT_TIME.fullmatch(value):
+        raise ValueError("a limit time is not an ISO time with a zone")
+    try:
+        return _dt.datetime.fromisoformat(value).astimezone(_dt.UTC)
+    except OverflowError as exc:
+        raise ValueError("a limit time is outside the calendar") from exc
+#: ``account_masked``: one character, then ``***@``, then a domain (rule 3).
+#: ASCII only, so it reads the same in Python and in ECMAScript.
+BOX_ACCOUNT_MASKED_PATTERN = (
+    r"[A-Za-z0-9._%+-][*]{3}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
+#: Rule 6. A stored limit counts only while ``limits_at`` is at most this
+#: many seconds old (30 minutes).
+BOX_LIMIT_FRESH_S = 1800
 
 
 #: SW-27c1. The ``detail`` of the 404 of the mark route while
