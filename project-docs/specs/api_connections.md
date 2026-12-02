@@ -42,6 +42,12 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   sites, `closed_list`, `POST /integrations/api/org/connect`, the org
   disconnect and the flag `API_DISCOVERY_ORGS`. The flag is empty, and its
   flip is owner-only. No live call ran with a real key.
+- **API-8a S4a is built dark (task 4739).** `POST /integrations/api/org/draft`
+  with `document_url`, and `connections/api_discovery.py`: the one fetch, the
+  safe parse and the converter. It also holds the limits, the cap fence and
+  the `_source_url` rule of S3c (task 4876). The route answers 404 while
+  `API_DISCOVERY_ORGS` does not hold the org. No live fetch ran. S4b (task
+  4891) is not built.
 
 Zoho Books is an owner priority and the first template. Verified
 against the code on 2026-11-18 (`origin/main` at `7ec269e82`). §8 records each
@@ -116,7 +122,7 @@ month?" The chat answers from Zoho Books and names the source.
 | 4 | No chat or agent code reads the keys of Apollo, Google Maps, Instantly, Apify, Anymailfinder, Google Sheets or SMTP | `tests/unit/test_connector_chat_reach.py` names each as `gap` |
 | 5 | An org MCP server attaches as tools of a native run. The gate decides a card from the tool hints, "always confirm", the read-only key and the member fact (MCP-NC1) | `orchestrator/_maf_mcp.py` `attach_mcp_tools` and `_McpPermissionGate`. `acb_skills/permission_policy.py` `decide` |
 | 6 | The MCP client refuses a non-public address and an address local to the host. So a run cannot reach an MCP endpoint that the gateway serves on the same box | `gateway/outbound_guard.py` `check_mcp_url`, `check_url` |
-| 7 | `outbound_guard.request` pins the DNS answer, refuses a redirect, and caps an answer at 64 KiB and 10 s. It allows http on any port. `request_https` adds two rules: https only, on port 443 only | `outbound_guard.py` `MAX_ANSWER_BYTES`, `request`, `request_https` |
+| 7 | `outbound_guard.request` pins the DNS answer, refuses a redirect, and caps an answer at 64 KiB and 10 s. It allows http on any port. `request_https` adds two rules: https only, on port 443 only. MIR-1a adds `max_bytes` and `total_s` for one call, up to 8 MiB and 150 seconds. `test_outbound_guard_cap.py` names each file that may pass them. | `outbound_guard.py` `MAX_ANSWER_BYTES`, `request`, `request_https` |
 | 8 | `integration_connections` seals a token or a header map with Fernet. One module names the sealed column | `connections/store.py`. `infra/postgres/245_integration_connections.sql` |
 | 9 | A gateway reader loads a credential in the tenant session, with no environment read | `connections/github.py` `token_for_org`. `connections/shared_token.py` `fresh_credential` |
 | 10 | The CRM holds one Zoho OAuth client for eight data centres: consent, code exchange and refresh. The caller passes the scopes | `crm_sources/zoho/auth.py` `ZOHO_DATA_CENTRES`, `consent_url` |
@@ -980,8 +986,7 @@ The R8 files must show no skip.
 > the code of main `e05f21cfe` (PR 3284 merged as `143942858`). The S3 audit
 > (2026-12-01) said GO-NARROWED, and it split S3 into S3a and S3b.
 
-> **Open point for the S4 audit.** Check the usage row of the discovery model
-> call before IN-D15 closes.
+> **The S4 audit (2026-12-02)** said GO-NARROWED. It split S4 into S4a and S4b, and it answered the open points of the S3 audit in "Discovery (S4)".
 
 **The interaction.** An admin types the name of an API in "Connect an API".
 Discovery shows a draft: the bare host, the sign-in and a list of read
@@ -1274,8 +1279,9 @@ three slices:
   the cap.
 - Each text is at most `MAX_TEXT` long, equals `strip_hidden(text)`, and holds
   no control character.
-- `source_url` starts with exactly `https://`, and it holds no space. The
-  route stores the value that it checked. The body size is measured as
+- `source_url` starts with exactly `https://`, and it holds no space. It
+  holds no user name, no port, no query and no fragment (S3c, task 4876).
+  The route stores the value that it checked. The body size is measured as
   Postgres writes `body::text`. So no draft that the plan accepts can break
   a CHECK of the table.
 - The connect spends one call of `mcp_tools._spend`, in the API namespace,
@@ -1283,25 +1289,112 @@ three slices:
 
 #### Discovery (S4)
 
-S4 extends `discover_api` (`routes/integrations.py` line 1416). It adds no
-second discovery route. Today the route gives `env_vars` only. Behind
-`API_DISCOVERY_ORGS`, it also gives a `draft`.
+S4 makes a draft and saves nothing. It has two halves, and each half is one pull request.
 
-1. The model names the API, its bare host, and the address of its OpenAPI
-   document when the API has one.
-2. With an address, the gateway fetches the document once, through
-   `outbound_guard.request_https`. That one fetch gets its own named cap.
-   `MAX_ANSWER_BYTES` stays at 64 KiB for every other call. The plugin
-   converter `_openapi_to_tool_defs` (`routes/integrations.py` line 2886)
-   reads the document, and S4 keeps the GET ops only.
-3. With no address, the model drafts GET ops from the docs of the API (T3).
-   Each op of the answer must fit a closed JSON schema. The schema holds a
-   name, a path, the keys with their presets, and one line.
-4. Each op passes the path grammar and the presets, or it leaves the draft.
-5. The route saves nothing. The draft goes to the console.
+- **S4a, the document draft.** The admin gives the https address of an OpenAPI document. The gateway fetches it once and converts it. No model call runs.
+- **S4b, the AI draft.** The admin types the name of an API. The model drafts GET operations from its own knowledge. The call spends the credits of the org.
 
-S4 also closes IN-D15. The discovery call spends credits through the meter of
-a console model call. The audit of S4 names that path.
+**The route.** `POST /integrations/api/org/draft`, in `routes/integrations_api_connect.py`, beside the connect route. With `API_DISCOVERY_ORGS` off for the org, it answers 404 before the permission. It needs `integrations:manage`. The body is `{document_url}` for S4a or `{name}` for S4b, never both.
+
+`discover_api` stays the route that lists candidates. It does not fetch, and it does not draft. `discover_api` is live for each org with no flag, and it answers up to six candidates. A draft is for one API, and each fetch goes to an address that the admin sent.
+
+**The fetch (S4a).** The fetch, the parse and the converter live in a new module, `connections/api_discovery.py`.
+
+1. `document_url` starts with exactly `https://`. It holds no user name, no port, no query and no fragment. An `@` in the path, as in `/npm/x@1.2/openapi.yaml`, is allowed. It is at most 500 characters and passes `text_ok`. Else the route answers 400 `bad_document_url`, and no lookup runs.
+2. The gateway sends one GET through `outbound_guard.request_https`, with `max_bytes=DOCUMENT_MAX_BYTES` (4 MiB) and `total_s=DOCUMENT_TOTAL_S` (20 seconds). The request holds `Accept` only. It holds no sign-in header, no cookie and no key.
+3. A refusal of the guard answers 400 `untrusted_document_host`. A host name that does not resolve answers 502 `document_unreachable` with no status. A 3xx answers 400 `document_redirects`. Another status that is not 2xx answers 502 `document_unreachable` with the status only. A cut answer gets 413 `document_too_large`.
+4. A `Content-Encoding` other than `identity` answers 415 `bad_document_type`, and so does `text/html`. The guard reads raw bytes, so it decompresses no answer.
+5. JSON goes through `json.loads`. YAML goes first through the C event parser of PyYAML, and an anchor or an alias answers 422 `document_unsafe`. Then `CSafeLoader` loads it.
+   - The scan also refuses a scalar of more than 64 characters that the loader would build as a number or a time, with `document_unsafe`. The constructor of PyYAML is quadratic for a base-60 number such as `1:1:1`. The scan reads a tag as the composer does: no tag, or the tag `!`, resolves the value in any style, so `! "1:1"` counts too.
+   - The JSON text gets its node count before `json.loads` builds a tree. So a document of 200,001 nodes costs no tree in memory. The string pattern of the count has no backtracking, and an unterminated string takes the rest of the text.
+   - **The process bound.** The scan, the parse and the converter run in a child process, `connections/api_document_child.py`, never in the gateway process. The child imports only the pure module `api_document`, PyYAML and the standard library. It gets the allowlisted env of `child_env`, a new temp dir and a new session. It caps its CPU time at 5 seconds, its memory at 768 MiB and its descriptors at 16. It writes no core file, starts no process and grows no file.
+   - The parent kills the child after 10 seconds, or when its answer passes 256 KiB. A child that ends any other way than with one valid answer gives 422 `document_too_costly`. At most 2 children live in one gateway process. A caller that finds no slot in 3 seconds gets 503 `busy`. A child that does not start gives 503 `draft_unavailable`. A YAML document near the node cap costs about 2 seconds and a little over 100 MB in the child, inside these caps.
+6. The parsed tree has a depth of at most 64 and at most 200,000 nodes. Else the route answers 422 `document_unsafe`.
+7. The document is OpenAPI 3.0, OpenAPI 3.1 or Swagger 2.0. Else the route answers 422 `not_openapi`.
+
+**The conversion (S4a).** A new pure converter, `draft_from_document`, makes the draft. `_openapi_to_tool_defs` takes each method, copies third-party text and has no cap. So S4 does not use it, and it stays for the plugin store until that store retires.
+
+- The converter reads `get` operations only. It stops after 2,000 path items or 5,000 operations, and the answer then says `truncated`.
+- A `$ref` resolves only as a local pointer that starts with `#/`, in at most 8 steps. An external `$ref` or a loop removes the op. No `$ref` causes a request.
+- A `$ref` longer than 256 characters, or with more than 64 parts, is `bad_ref` before the split. One document spends at most 20,000 `$ref` steps. Past that, the walk stops and the answer says `truncated`.
+- The path of an op is the base path of the server plus the path in the document. A placeholder name goes to snake case. A segment that fails the segment rule of `template.py` removes the op. A path that ends in `/` removes the op.
+- Each parameter maps to a preset by the table below. A required parameter that fits no preset removes the op. An optional query parameter that fits no preset leaves the draft, and the op stays. A required header or cookie parameter removes the op. An op keeps at most 10 query keys, the required keys first.
+- The op name is `operationId` in snake case, or `get_` plus the path segments. A second op with the same name takes `_2`, `_3` and so on.
+- The title is `summary` when it passes `text_ok` and the plain-field rule of `validate`. Else the converter makes the title from the op name. The converter never reads a `description`.
+- Each op passes `template.preset_operation` and `validate_org` alone, or it leaves the draft. The answer gives the code of each removal.
+- A test candidate is an op with no path key and no required query key, because the test read sends no argument. The draft does not hold the required mark, so `OP_KEYS` stays closed.
+- The draft keeps at most 50 ops, in the order of the document. When none of them is a test candidate and a later op is one, the first such op takes the place of the 50th.
+- A draft with no test candidate answers 422 `no_test_op`, because `plan_connect` could never accept it.
+
+| Parameter | Preset |
+|---|---|
+| Path, integer | `number` |
+| Path, string | `id` |
+| Query, integer, named `limit`, `per_page`, `page_size`, `pageSize` or `count` | `page_size` |
+| Query, other integer | `number` |
+| Query, string of format `date` | `date` |
+| Query, enum whose values each fit `[a-z_]{1,32}` | `word` |
+| Query, boolean | `word` |
+| Query, other string | `search_word` |
+
+**The host (S4a).** The admin confirms the host at the connect. S4 never puts the host of the document in place of the host of the server without a word.
+
+- The draft host is the host of the first usable entry of `servers`. For Swagger 2 it is `host`, when `schemes` holds `https`. A usable entry is https, with no port, no user name, no template variable, no IP and no label that starts `xn--`. Its origin passes `_check_origin`.
+- A relative server URL, or no `servers` entry, gives the host of the document.
+- With no usable entry, the route answers 422 `no_usable_server`.
+- The answer holds `document_host` and `host_differs`. S5 shows the two hosts when they differ.
+
+**The sign-in (S4a).** An `apiKey` in a header of `ORG_KEY_HEADERS` gives `key_header` with no scheme. An http `bearer` scheme gives `Authorization` with `Bearer`. No scheme gives `none`. Each other scheme answers 422 `sign_in_unsupported`, with a `kind` of `key_query`, `basic`, `oauth2`, `openid`, `header` or `undefined`. A requirement name with no scheme definition is `undefined`.
+
+- An op with its own `security` uses it. Each other op uses the top-level `security`, or each defined scheme when the document has none. The converter reads at most 50 requirements and 20 scheme names of one list.
+- After the walk, the first kept op that signs in sets the sign-in of the draft. Each kept op with another sign-in then leaves the draft as `sign_in_differs`. A swap of the 50th op cannot leave a stale sign-in.
+- An op whose requirement fits no draft sign-in leaves the draft as `sign_in_unsupported`. When no op stays and one left for this reason, the route answers 422 `sign_in_unsupported` with the `kind` of the first such op.
+
+**The id (S4a).** `service_id` comes from `info.title`. When `template_id_of` gives no id, the id is `api_` plus the first label of the host. A T1 id answers 409 `id_reserved`, so S5 can point to the built-in connector. `replaces_existing` is True when the org holds a template of that id.
+
+**The AI draft (S4b).**
+
+1. It runs only while `routed.routing_is_on()`. Else it answers 503 `ai_unavailable`, and no call runs.
+2. The one meter path is `acb_llm.context.acompletion_with_fallback`, as `routes/project_rules_propose.py` calls it. The call passes `source="integrations"`, `feature="integrations.discover"`, a `client_ref`, JSON mode, no thinking and no tools. The Console Router bills the org and writes the usage row. A 402 of the Router answers 402 `no_credits`. After 40 seconds the route answers 504. No call is tried again.
+3. The prompt holds the name that the admin typed, in the untrusted frame of `acb_skills.untrusted`. It holds no document text and no web search result.
+4. The answer fits a closed JSON shape: the draft keys and `openapi_url`. Each op goes through the checks of S4a. The draft has `source` `ai` and no `source_url`.
+5. A valid `openapi_url` goes back as `suggested_document_url`. The gateway never fetches it. The admin can send it as `document_url`.
+6. `guessed` is True. S5 tells the admin that each op is a guess of the model, and that the test read checks one op only.
+
+**The limits (S4a and S4b).** Each draft spends one call of `mcp_tools._spend` in the namespace `api-discover`. It also spends one call of `api_egress.spend_day` in that namespace, with the counter `org` and the cap `DISCOVER_DAILY_CAP` (30). Both run before the fetch or the model call. Over a limit, the route answers 429 with `Retry-After`. When the cache does not answer, the route answers 503, and nothing goes out.
+
+**The answer, the contract of S5.**
+
+```text
+{draft: {DRAFT_KEYS}, test_op_candidates: [op name],
+ document_host: str | null, host_differs: bool, guessed: bool,
+ dropped: [{op: str | null, reason: code}], truncated: bool,
+ counts: {seen, kept, dropped}, replaces_existing: bool,
+ suggested_document_url: str | null}
+```
+
+- `draft` holds the keys of `DRAFT_KEYS` only, and S5 sends it back unchanged. A draft of S4a holds the checked `document_url` as `source_url`.
+- `test_op_candidates` holds at least one name: each op with no path key and no required query key.
+- With each op approved, the first candidate as `test_op` and the host confirmed, `plan_connect` accepts the draft.
+- The refusals: 400 `bad_document_url`, `untrusted_document_host`, `document_redirects`. 413 `document_too_large`. 415 `bad_document_type`. 409 `id_reserved`. 422 `bad_body`, `document_unsafe`, `document_too_costly`, `not_openapi`, `no_usable_server`, `sign_in_unsupported` (with `kind`), and `no_operations` and `no_test_op` (each with `dropped`). 429 `rate_limit` or `discover_daily_cap`, with `Retry-After`. 502 `document_unreachable` (with `status` when the host answered). 503 `limiter_unavailable`, `budget_unavailable`, `busy` or `draft_unavailable`.
+- `dropped` holds at most 50 entries. `op` is a name that fits the op pattern, or null. No field outside the draft holds text of the document or of the model.
+
+**The log.** One line, `api.discover_draft`: the mode, the draft host and the counts. It never holds the path or the query of `document_url`, the document or the answer of the model.
+
+**`discover_api` (S4b).** With `API_DISCOVERY_ORGS` off, its answer does not change. With the flag on, each result also has `host` (a bare host, else empty) and `openapi_url` (an address that passes rule 1 of the fetch, else empty). It fetches nothing. For each org, it names the app `integrations` and the feature `integrations.discover` on the meter. It answers 402 `no_credits` for a 402 of the Router.
+
+**Built (S4a, 2026-12-02).** The code adds these rules where the text above is silent:
+
+- A timeout of the fetch, a host name that does not resolve, or a fault of the transport answers 502 `document_unreachable` with no status.
+- A body other than `{document_url}` answers 422 `bad_body`. S4b adds `name`.
+- A draft with no op answers 422 `no_operations`, because `plan_connect` needs one op.
+- A path longer than `MAX_TEXT` (200 characters) removes its op, because `plan_connect` holds each text to that length.
+- The draft is at most 48 KiB (`DRAFT_MAX_BYTES`), so the connect body fits 64 KiB. An op past that size leaves the draft as `too_large`.
+- A server host with a private last label (`PRIVATE_SUFFIXES`) is not usable.
+
+The first scheme of a requirement list that maps wins, and an empty requirement allows `none`. The codes of `dropped` are `bad_path`, `no_preset`, `header_param`, `too_many_query_keys`, `external_ref`, `ref_loop`, `bad_ref`, `sign_in_unsupported`, `sign_in_differs`, `too_many_ops`, `too_large`, and `rule_` plus a rule of `validate_org`.
+
+**IN-D15.** The Console already meters the discovery call. Task 2449 A6 sent it through `acb_llm.client.complete` to the Console Router, which bills the org and answers 402 at the hard cap (D19.3). S4b adds the names, the 402 answer and the limits. The usage row is a row of the Console, so S4 needs no migration.
 
 #### Acceptance
 
@@ -1321,8 +1414,8 @@ a console model call. The audit of S4 names that path.
 | OT12 | No new path reads a `custom:` key row or `os.getenv`. No answer, log line or `provider_meta` holds the key | S3b | `test_api_no_env_credentials.py` (extended), sentinel cases |
 | OT13 | Find, describe and the brief frame the text of an org template | S3b | `test_api_chat_tools.py` (extended) |
 | OT14 | With either flag off, the connect route answers 404 before the permission | S3b | `test_api_org_templates.py` |
-| OT15 | Discovery gives a draft of GET ops only. An op with an argument that fits no preset leaves the draft. The route writes no row | S4 | `test_api_discovery_draft.py` (new) |
-| OT16 | Only the OpenAPI fetch has the larger cap. `MAX_ANSWER_BYTES` stays 64 KiB | S4 | `test_api_discovery_draft.py`, `test_mcp_oauth_guard.py` |
+| OT15 | The draft route gives a draft of GET ops only. An op with a required argument that fits no preset leaves the draft. The route writes no row | S4a | `test_api_discovery_draft.py` (new), `test_api_discovery_r8.py` (new, R8) |
+| OT16 | Only `connections/api_discovery.py` and `crm_sources/salesforce/` pass a cap to the guard. `MAX_ANSWER_BYTES` stays 64 KiB | S4a | `test_outbound_guard_cap.py` (extended) |
 | OT17 | The review screen shows the bare host with no default tick, and sends `confirmed_host` | S5 | A vitest under `src/app/integrations` |
 | OT18 | On `dev_up`, a pinned draft of JSONPlaceholder connects with sign-in `none` and no model call. The read route of the connection gives the posts. With `API_CHAT_ORGS` and `CONNECTED_SYSTEMS_ORGS` set for the seeded org, the chat reads them too | S6 | The walk record and its captures on the task |
 | OT19 | The presets use the patterns of the table above. A `page_size` key refuses 0 and 50 | S3a | `test_api_templates.py` (extended) |
@@ -1336,6 +1429,36 @@ a console model call. The audit of S4 names that path.
 | OT27 | The flag fences pass: the registry order, the reload, the sorted doc, and `env_guard` operator-only | S3b | `test_flag_registry.py`, `test_flag_reload.py`, `test_flag_doc_sorted.py` |
 | OT28 | `api_egress.test_read` sends one request through `fetch`, answers a bool, and gives the upstream status but never the body. It sends nothing for a host off the template, a short key, or a key for `none` | S3a | `test_api_call_egress.py` (extended) |
 | OT29 | A connect of kind `none` with a `key` gets 400 and sends nothing. A stored body with a changed `sign_in.header` does not load until an admin connects again | S3b | `test_api_org_templates.py`, `test_api_org_templates_r8.py` |
+| OT30 | With `API_DISCOVERY_ORGS` off, the draft route answers 404 before the permission. Without `integrations:manage`, it answers 403. Neither case sends a request | S4a | `test_api_discovery_draft.py`, `test_api_discovery_r8.py` (R8) |
+| OT31 | Each of these values of `document_url` answers 400 `bad_document_url`, and no DNS lookup runs: http, a user name, port 8443, a query, a fragment, a control character, 501 characters | S4a | `test_api_discovery_draft.py` |
+| OT32 | The route makes exactly one call of `outbound_guard.request_https`, with `max_bytes=DOCUMENT_MAX_BYTES` (4 MiB) and `total_s=DOCUMENT_TOTAL_S` (20). The headers hold `Accept` only, with no sign-in header, no cookie and no key | S4a | `test_api_discovery_draft.py` |
+| OT33 | A 3xx gives 400 `document_redirects`. A refusal of the guard gives 400 `untrusted_document_host`. A cut answer gives 413 `document_too_large`. A status that is not 2xx gives 502 `document_unreachable` with the status only. A `Content-Encoding` that is not identity, or `text/html`, gives 415 `bad_document_type`. No case gives a draft | S4a | `test_api_discovery_draft.py` |
+| OT34 | A YAML anchor or alias (a billion-laughs document), a depth of 65 (a list or a map), more than 200,000 nodes, and JSON nested past the recursion limit each answer 422 `document_unsafe` in under 2 seconds. The YAML scan refuses 200,001 nodes before the loader runs | S4a | `test_api_discovery_draft.py` |
+| OT35 | A document that is not OpenAPI 3.0, OpenAPI 3.1 or Swagger 2.0 answers 422 `not_openapi` | S4a | `test_api_discovery_draft.py` |
+| OT36 | A `$ref` resolves only as a local `#/` pointer, in at most 8 steps. An external `$ref` removes its op, and so does a loop, and so does a ref of more than 256 characters or 64 parts. The whole route makes one network call | S4a | `test_api_discovery_draft.py` |
+| OT37 | The hostile document (instructions in descriptions, a server of `https://169.254.169.254` and of `http://localhost`, the paths `/a%2Fb` and `/x/../y`, 10,000 paths) gives no draft text from a description and no private host. The bad paths are in `dropped`, `truncated` is true, the answer is under 64 KiB, and the run takes under 5 seconds | S4a | `test_api_discovery_draft.py` |
+| OT38 | Each row of the preset table maps as the table says. A required parameter that fits no preset removes its op. An optional query parameter that fits no preset leaves the draft, and the op stays. A required header or cookie parameter removes its op. An op keeps at most 10 query keys, the required keys first | S4a | `test_api_discovery_draft.py` |
+| OT39 | Each op that the draft keeps passes `preset_operation` and `validate_org` alone, and an op that fails `validate_org` leaves with its `rule_` code. The op name and its `_2` suffix, the snake case of a placeholder, the trailing `/` and the rule of the 50th op hold | S4a | `test_api_discovery_draft.py` |
+| OT40 | The host rule: a relative server or no `servers` entry gives the document host. An entry with http, a port, a template variable, an IP, a user name or an `xn--` label is skipped. With no usable entry, the route answers 422 `no_usable_server`. `host_differs` is true when the hosts differ | S4a | `test_api_discovery_draft.py` |
+| OT41 | The sign-in rule: `key_header` for an `apiKey` in a header of `ORG_KEY_HEADERS`, `Authorization` with `Bearer` for http `bearer`, and `none` for no scheme. Each other scheme answers 422 `sign_in_unsupported` with a `kind` of the closed list. A name with no definition is `undefined` | S4a | `test_api_discovery_draft.py` |
+| OT42 | A T1 id answers 409 `id_reserved`. `replaces_existing` is true for a template that this org holds, and false when only org B holds the id (R8, no skip) | S4a | `test_api_discovery_draft.py`, `test_api_discovery_r8.py` (R8) |
+| OT43 | One call of `mcp_tools._spend` in `api-discover`, and one call of `api_egress.spend_day` with the counter `org` and `DISCOVER_DAILY_CAP` (30), run before the fetch. Over a limit, the route answers 429 with `Retry-After`. A cache that does not answer gives 503. Nothing goes out in either case | S4a | `test_api_discovery_draft.py` |
+| OT44 | No answer or log line holds the path or query of the document address, any document text, or the body, outside `draft`. A sentinel case proves it | S4a | `test_api_discovery_draft.py` |
+| OT45 | The fences: only `connections/api_discovery.py` and `crm_sources/salesforce/` pass a cap. `MAX_ANSWER_BYTES` stays 64 KiB. `api_org_templates` calls no egress step. `api_discovery.py` reads no `os.environ` and imports no `acb_skills.integrations` | S4a | `test_outbound_guard_cap.py`, `test_api_call_egress.py`, `test_api_no_env_credentials.py` |
+| OT46 | S3c (task 4876): `_source_url` refuses a user name, a port, a query and a fragment with 400 `bad_source_url` | S4a | `test_api_org_templates.py` |
+| OT47 | With `routing_is_on()` false, the AI draft answers 503 `ai_unavailable`, and no call runs | S4b | `test_api_discovery_ai.py` (new) |
+| OT48 | The AI draft makes exactly one call of `acb_llm.context.acompletion_with_fallback`, with `source="integrations"`, `feature="integrations.discover"`, a `client_ref`, JSON mode, thinking off and no tools. A timeout of 40 seconds gives 504. A 402 of the Router gives 402 `no_credits`. Each other refusal gives 503. No call is tried again | S4b | `test_api_discovery_ai.py` (new) |
+| OT49 | The prompt holds the name that the admin typed, in the frame of `acb_skills.untrusted`, and no document text or web result. In this mode, neither `httpx` nor `request_https` is called | S4b | `test_api_discovery_ai.py` (new) |
+| OT50 | Each key outside the closed answer shape is dropped. Each op goes through the checks of OT39. The draft has `source` `ai` and no `source_url`. `guessed` is true. `suggested_document_url` passes rule 1 of the fetch and is never fetched | S4b | `test_api_discovery_ai.py` (new) |
+| OT51 | `discover_api`: with the flag off, its answer does not change. With the flag on, each result also has `host` and `openapi_url`. It answers 402 `no_credits` for a 402 of the Router, and it names its app and its feature on the meter | S4b | `test_integrations_discover_routed.py`, `test_api_discovery_ai.py` (new) |
+| OT52 | A test candidate has no path key and no required query key. A draft with no candidate (path keys only, a dropped required list argument, a required search key) answers 422 `no_test_op` with `dropped`. A fuzz of 400 documents gives no 200 draft that `plan_connect` refuses | S4a | `test_api_discovery_draft.py` |
+| OT53 | The work is bounded, each case under 2 seconds through the route: a base-60 YAML number of 160k, 1M and 4 MiB parts, a tagged number, a long time, 30,000 scheme names behind one long ref, 2,000 path items behind it, and 60,000 requirements. 4 MiB of `[{},{},...]` peaks under 100 MB, and the count on the text equals the tree count | S4a | `test_api_discovery_draft.py` |
+| OT54 | The sign-in of an op: its own `security` wins over the top-level one. An op with an unsupported scheme leaves as `sign_in_unsupported`, and an op with another scheme leaves as `sign_in_differs` | S4a | `test_api_discovery_draft.py` |
+| OT55 | An `@` in the path of `document_url` or `source_url` is allowed, and an `@` in the authority is refused. A host name that does not resolve answers 502 `document_unreachable` | S4a | `test_api_discovery_draft.py`, `test_api_org_templates.py` |
+| OT56 | A scalar with the tag `!` in each style (`! "..."`, `! '...'`, `! |`) that resolves as a long number answers `document_unsafe` in under 2 seconds, at 128 KiB, 256 KiB and 4 MiB. An unterminated JSON string of 4 MiB answers in under 2 seconds, and 80 KB costs at most three times 40 KB | S4a | `test_api_discovery_draft.py` |
+| OT57 | The sign-in of the draft comes from the kept ops after the walk. A swap of the 50th op leaves no stale sign-in and refuses no later op | S4a | `test_api_discovery_draft.py` |
+| OT58 | The child process: a CPU cap and the wall-clock kill end a slow child with 422 `document_too_costly`. A child past its memory cap fails. A third child waits, then gets 503 `busy`. Ten documents give the same answer through the child and in the process. The child gets no secret, runs with its caps in a temp dir and loads no store, model or settings module. An answer past 256 KiB or off its shape is `document_too_costly` | S4a | `test_api_discovery_draft.py` |
+| OT59 | A fuzz of 400 documents of 1 to 70 ops, with a sign-in on the document and on each op, gives no 200 draft that `plan_connect` refuses. The test op has no path key and no required query key, and each kept op that signs in carries the sign-in of the draft. The caps of 50 requirements, 20 scheme names, 64 ref parts and 20,000 ref steps each have a test | S4a | `test_api_discovery_draft.py` |
 
 #### Verify
 
@@ -1344,7 +1467,7 @@ export METORITE_SCRATCH_SLOT=6 && bash scripts/dev_db.sh && eval "$(bash scripts
 uv run python scripts/gen_tenant_migration.py && git diff --stat infra/postgres/generated
 timeout 900 uv run pytest -p no:xdist -rs tests/unit/test_api_org_templates.py tests/unit/test_api_org_templates_r8.py tests/unit/test_api_templates.py tests/unit/test_api_call_egress.py tests/unit/test_api_org_read.py tests/unit/test_api_no_env_credentials.py tests/unit/test_api_chat_tools.py tests/unit/test_api_connections_r8.py tests/unit/test_api_connect_r8.py tests/unit/test_api_call_limits.py tests/unit/test_api_connect_import_order.py
 timeout 900 uv run pytest -p no:xdist -rs tests/unit/test_tenant_coverage.py tests/unit/test_tenancy_boundary.py tests/unit/test_org_purge_tenant.py tests/unit/test_integration_access_rules.py tests/unit/test_integration_access_r8.py tests/unit/test_auth_me_integrations.py tests/unit/test_auth_me_integrations_r8.py tests/unit/test_connector_list.py tests/unit/test_connector_chat_reach.py tests/unit/test_flag_registry.py tests/unit/test_flag_reload.py tests/unit/test_flag_doc_sorted.py
-uv run pytest -p no:xdist -rs tests/unit/test_api_discovery_draft.py tests/unit/test_integrations_discover_routed.py tests/unit/test_mcp_oauth_guard.py
+timeout 900 uv run pytest -p no:xdist -rs tests/unit/test_api_discovery_draft.py tests/unit/test_api_discovery_r8.py tests/unit/test_integrations_discover_routed.py tests/unit/test_outbound_guard_cap.py tests/unit/test_mcp_oauth_guard.py tests/unit/test_email_webhook_guard.py tests/unit/test_mcp_outbound_pin.py
 uv run ruff check apps/services/gateway/gateway/connections apps/services/gateway/gateway/routes
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/integrations
 ```
@@ -1364,11 +1487,12 @@ chat reads from it.
 |---|---|---|---|---|
 | S3a | Pure code, no migration and no route: the sign-in `none`, the presets and the org rules in `template.py` with `ORG_KEY_HEADERS`, the branch of `ready`, `refresher` and `auth_headers` for `none` and `key_header`, and `api_egress.test_read`. Nothing can reach it yet. Fences: OT5, OT6, OT8 (the check in `ready`), OT19, OT20, OT26 and OT28 | HIGH (egress, a credential) | gateway | 4738 |
 | S3b | Built dark. The migration and the generated files, the loader, the call sites, `closed_list`, `POST /integrations/api/org/connect` and the flag `API_DISCOVERY_ORGS`. Fences: each other OT row of S3b | HIGH (a migration, tenancy, egress, a credential) | gateway | task 4833 |
-| S4 | Discovery drafts a template from the OpenAPI document or by the model, GET only. The one fetch with its own cap | HIGH (egress to a host that a model picked) | gateway | 4739 |
+| S4a | The document draft: `POST /integrations/api/org/draft` with `document_url`, `connections/api_discovery.py` (the one fetch, the safe parse and the converter), the limits and the cap fence. The first commit holds the `_source_url` rule of task 4876. No model call | HIGH (egress to a host that an admin gives, a third-party document) | gateway | 4739 |
+| S4b | The AI draft: `name` mode of the same route, the meter path, `suggested_document_url` and the two new fields of `discover_api` | HIGH (a model call that spends credits) | gateway | 4891 |
 | S5 | The review screen: the host to confirm, a tick for each op, the key and the result | STANDARD (UI, an owner preview) | gcp-intux | 4740 |
 | S6 | The walk on `dev_up`: a pinned draft against `https://jsonplaceholder.typicode.com`, with no model call. The live model path runs on production | LOW | gateway | 4741 |
 
-S3a comes first, then S3b. S4 and S5 need S3b. S6 needs S3b and S5. The flip of
+S3a comes first, then S3b. S4a needs S3b. S4b needs S4a. S5 needs S4a. S6 needs S3b and S5. The flip of
 `API_DISCOVERY_ORGS` waits for the owner's preview of S6 (D218).
 
 ## 3. Options not taken
@@ -1531,7 +1655,7 @@ The R8 files must show no skip.
 | API-8a S3a: `none` sends no sign-in header and `key_header` sends the sealed key, with no refresh. The sealed host equals the plain host. `test_read` gives a bool and never the body (§2.14, OT5, OT8, OT26, OT28) | `tests/unit/test_api_call_egress.py` (extended) |
 | API-8a S3b: the table, its cascade and its tenant bucket. The flag `API_DISCOVERY_ORGS`. The new module sends through the one egress seam (§2.14) | `test_tenant_coverage.py`, `test_tenancy_boundary.py`, `test_org_purge_tenant.py`, `test_flag_registry.py`, `test_flag_reload.py`, `test_flag_doc_sorted.py`, `test_api_call_egress.py::test_the_route_and_org_read_share_one_egress_seam` |
 | API-8a S3b: `closed_list`, the member view and the chat list read the org rows only through the loader (§2.14) | `test_integration_access_rules.py`, `test_integration_access_r8.py` (R8), `test_auth_me_integrations.py`, `test_auth_me_integrations_r8.py` (R8), `test_api_chat_tools.py` |
-| API-8a: discovery gives GET ops only, and only the OpenAPI fetch has the larger cap (§2.14, OT15 and OT16) | `tests/unit/test_api_discovery_draft.py` (new) |
+| API-8a S4a: the draft route gives GET ops only, and only `connections/api_discovery.py` and `crm_sources/salesforce/` pass a cap (§2.14, OT15, OT16, OT30 to OT46, OT52 to OT59) | `tests/unit/test_api_discovery_draft.py`, `tests/unit/test_api_discovery_r8.py`, `tests/unit/test_outbound_guard_cap.py` |
 | Each `gap` row of G6 becomes a path or a written reason | `tests/unit/test_connector_chat_reach.py`, `test_integration_kinds_chat_reach.py` |
 
 ## 6. Seams that other specs own
