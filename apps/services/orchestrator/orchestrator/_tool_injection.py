@@ -2157,7 +2157,8 @@ def _build_gate_open(
     run, a WhatsApp turn, a chat turn with no pack and a run with no chat
     never pass. The run is not ``no_egress`` (H-236), because the tools
     reach PyPI. And the four switches of decision 12 are on for the org of
-    the binding: ``MAF_CODING_SCOPE`` names ``tools:<org>``,
+    the binding: ``sandbox_broker.tools_enabled`` is true (the scope names
+    ``tools:<org>`` and ``user_tool_disabled_orgs`` does not, SBX-6a),
     ``user_tool_find_enabled`` is on, ``SANDBOX_DOOR_ORGS`` names the org,
     and ``sandbox_egress_enabled`` is on. A fault reads as closed.
     """
@@ -2174,7 +2175,7 @@ def _build_gate_open(
         doors = door_orgs()
         return bool(
             org and bool(getattr(settings, "user_tool_find_enabled", False))
-            and sb.maf_coding_scope_allows(sb.TOOLS_TARGET, org)
+            and sb.tools_enabled(org)
             and (org in doors or "*" in doors) and sb.egress_enabled(settings))
     except Exception:
         return False

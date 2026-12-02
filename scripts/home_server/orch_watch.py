@@ -6,7 +6,7 @@ the owner's PC. When the PC shut down, nothing watched the lanes. This file
 is ONE pass of the same rules. ``metorite-orch-watch.timer`` runs it every 5
 minutes on the box, so it has no loop and no sleep.
 
-**The rules.** One pass looks for three events:
+**The rules.** One pass looks for four events:
 
 - (a) ``idle``: a listed lane is idle, and its transcript is older than
   :data:`IDLE_MIN` minutes. Or it is active, and its transcript is older than
@@ -26,12 +26,20 @@ minutes on the box, so it has no loop and no sleep.
   minutes. Activity is a new NOTE line of lane-merge in the queue log, or a
   write to the transcript of lane-merge. A NOTE line is of lane-merge when its
   second field starts with ``lane-merge`` (``lane-merge``, ``lane-merge-1126``).
+- (d) ``dead``: a lane has the state ``dead`` in ``~/lanes/state.tsv``
+  (LANE-LIFE-4, task 4632, ``docs/home_box.md`` §3.11.7). Only the keeper
+  writes that file. Only in ``KEEPER_LIFE_MODE`` ``on`` (:func:`keeper_mode`).
+  The signature is the ``since`` of the row plus the end of the recovery in
+  ``keeper-state.json`` (``done``, ``unfinished`` or ``refused``). So a dead
+  spell makes two events at most: one at the start, and one after the NOTE
+  of the keeper. In mode ``on``, rule (a) leaves out a dead lane, because the
+  keeper recovers it.
 
 **The output.** One line for each new event goes to ``~/lanes/orch-events.log``::
 
     EVENT\\t<kind>\\t<HH:MM> UTC\\t<subject>\\t<detail>
 
-**No repeat.** An event of rule (a) or (c) is a condition with a signature.
+**No repeat.** An event of rule (a), (c) or (d) is a condition with a signature.
 The watch writes it once, and keeps the signature in
 ``~/.local/state/metorite/orch_watch.json``. While the signature stays the
 same, it writes nothing. When the condition clears, the key goes. When the
@@ -71,7 +79,17 @@ from pathlib import Path
 # Reuse the pure readers of the lane keeper. The timer runs an installed copy,
 # and orch_watch.sh installs lane_keeper.py beside this file.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lane_keeper import has_shell_child, idle_state, last_kind, newest_per_lane, read_tail
+from lane_keeper import (
+    has_shell_child,
+    idle_state,
+    last_kind,
+    life_mode,
+    newest_per_lane,
+    read_states,
+    read_tail,
+    resting_names,
+    rests,
+)
 
 HOME = Path(os.environ.get("HOME", "~")).expanduser()
 LANES_DIR = Path(os.environ.get("KEEPER_LANES_DIR", HOME / "lanes"))
@@ -101,7 +119,7 @@ def _shape_files() -> list[Path]:
     return [
         here / "secret_shapes.py",
         here.parents[1] / _SHAPES_REL,
-        HOME / "Metorite" / _SHAPES_REL,
+        Path(os.environ.get("METORITE_REPO") or HOME / "Metorite") / _SHAPES_REL,
     ]
 
 
@@ -175,21 +193,9 @@ def listed_lanes() -> set[str]:
 
 
 def resting() -> set[str]:
-    """The first word of each line of orch_resting.txt: a lane name or a session id start."""
-    try:
-        text = (LANES_DIR / "orch_resting.txt").read_text(encoding="utf-8")
-    except OSError:
-        return set()
-    out = set()
-    for ln in text.splitlines():
-        words = ln.split()
-        if words and not words[0].startswith("#"):
-            out.add(words[0])
-    return out
-
-
-def rests(name: str, sid: str, rest: set[str]) -> bool:
-    return name in rest or any(len(r) >= 8 and sid.startswith(r) for r in rest)
+    """The first word of each line of orch_resting.txt. The keeper's take reads
+    the same file, through the same function (LANE-LIFE-3)."""
+    return resting_names(LANES_DIR / "orch_resting.txt")
 
 
 def transcript(sid: str) -> Path | None:
@@ -212,12 +218,14 @@ def idle_conditions(
     rest: set[str],
     now: float,
     child: Callable[[int | None], bool] = has_shell_child,
+    dead: set[str] = frozenset(),  # type: ignore[assignment]
 ) -> dict[str, tuple[str, str, str]]:
-    """Rule (a). key -> (signature, subject, detail)."""
+    """Rule (a). key -> (signature, subject, detail). A lane in ``dead`` makes
+    no ``idle`` event: in mode ``on`` the keeper recovers it (LANE-LIFE-4)."""
     out: dict[str, tuple[str, str, str]] = {}
     for name, a in sorted(newest_per_lane(agents).items()):
         sid = a.get("sessionId") or ""
-        if name not in lanes or name == ORCH_LANE or not sid or rests(name, sid, rest):
+        if name not in lanes or name == ORCH_LANE or not sid or rests(name, sid, rest) or name in dead:
             continue
         path = transcript(sid)
         if path is None:
@@ -234,6 +242,65 @@ def idle_conditions(
         detail = f"{state} {age_min} min, session {sid[:8]}"
         out[f"idle:{name}"] = (f"{sid}:{int(mtime)}", name, detail)
     return out
+
+
+def dead_conditions() -> dict[str, tuple[str, str, str]]:
+    """Rule (d). key -> (signature, subject, detail), from the full rows of
+    ``state.tsv`` and the recovery records of ``keeper-state.json``. No file,
+    or a mode that is not ``on``, means no condition."""
+    if keeper_mode() != "on":
+        return {}
+    keeper = _load_json(LANES_DIR / "keeper-state.json") or {}
+    book = keeper.get("_life_on") if isinstance(keeper.get("_life_on"), dict) else {}
+    recs = book.get("dead") if isinstance(book.get("dead"), dict) else {}
+    try:
+        text = (LANES_DIR / "state.tsv").read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    out: dict[str, tuple[str, str, str]] = {}
+    for lane, (state, _on, since) in sorted(read_states(text).items()):
+        if state != "dead":
+            continue
+        row = next((ln.split("\t") for ln in text.splitlines() if ln.startswith(lane + "\t")), [])
+        tasks, prs, evidence = (row[6], row[7], row[8]) if len(row) == 9 else ("-", "-", "-")
+        rec = recs.get(lane) if isinstance(recs.get(lane), dict) else {}
+        end = rec.get("recovery") if rec.get("since") == since and rec.get("recovery") in DEAD_ENDS else ""
+        detail = f"since {since}, tasks {tasks}, PRs {prs}: {evidence}"
+        if end:
+            detail = f"recovery {end}, see the NOTE of lane-keeper. {detail}"
+        out[f"dead:{lane}"] = (f"{since}|{end}", lane, detail)
+    return out
+
+
+KEEPER_ENV = HOME / ".config" / "metorite-lane-keeper.env"
+DEAD_ENDS = ("done", "unfinished", "refused")
+
+
+def keeper_mode() -> str:
+    """The ``KEEPER_LIFE_MODE`` of the keeper. The env wins. Else the line
+    ``KEEPER_LIFE_MODE=`` of ``~/.config/metorite-lane-keeper.env``, the file of
+    the keeper unit. It reads only that one line. :func:`lane_keeper.life_mode`
+    gives the value: ``off``, ``dry`` or ``on``."""
+    v = os.environ.get("KEEPER_LIFE_MODE")
+    if v is None:
+        try:
+            lines = KEEPER_ENV.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        for ln in lines:
+            k, sep, val = ln.strip().partition("=")
+            if sep and k.strip() == "KEEPER_LIFE_MODE":
+                v = val.strip().strip("'\"")
+    return life_mode("off" if v is None else v)
+
+
+def dead_lanes() -> set[str]:
+    """The lanes with the state ``dead`` in ``state.tsv``."""
+    try:
+        text = (LANES_DIR / "state.tsv").read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    return {lane for lane, (state, _, _) in read_states(text).items() if state == "dead"}
 
 
 def _mark(f, offset: int) -> str:
@@ -369,11 +436,16 @@ def run_pass(
         if merger_note(lines):
             state["merge_seen"] = now
     else:
-        conds = idle_conditions(agents, listed_lanes(), resting(), now, child)
+        dead_now = dead_lanes() if keeper_mode() == "on" else set()
+        conds = idle_conditions(agents, listed_lanes(), resting(), now, child, dead_now)
         conds |= merger_condition(agents, state, now, merger_note(lines))
         new_keys = {k for k, (sig, _, _) in conds.items() if active.get(k) != sig}
+    # Rule (d) reads state.tsv, not the list of sessions, so it runs in each case.
+    dead = dead_conditions()
+    conds = {k: v for k, v in conds.items() if not k.startswith("dead:")} | dead
+    new_keys |= {k for k, (sig, _, _) in dead.items() if active.get(k) != sig}
     for key in sorted(new_keys):
-        kind = "idle" if key.startswith("idle:") else key
+        kind = key.split(":", 1)[0] if key.startswith(("idle:", "dead:")) else key
         _, subject, detail = conds[key]
         events.append((kind, scrub(subject), scrub(detail)))
     if events:
