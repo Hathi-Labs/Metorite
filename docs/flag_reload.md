@@ -141,6 +141,16 @@ change.
 Production holds `*` (owner, 2026-12-01). So the chat tools of API-4 need
 `API_CHAT_ORGS` too. A flip stays OWNER-GATE (`enforcement-flip`).
 
+`API_DISCOVERY_ORGS` lets the admins of an org connect an API template of
+their own (`api_connections.md` §2.14, API-8a). The connect route
+`POST /integrations/api/org/connect` also needs `API_CONNECTIONS_ORGS`. `*`
+lists every org, and the default is empty. Empty is the kill switch: the
+route answers 404, and the loader and `closed_list` read no org row. Its one
+reader is `acb_common.api_connections_flag.api_discovery_allowed`.
+
+A reload applies a change to `API_DISCOVERY_ORGS`. The flip is owner-only
+until the owner approves the walk of S6 (D218).
+
 `APP_LEAD_RUNS_ORGS` lets the lead of a project, or of a project above it,
 Release and Resume an agent run on that project (`agent_coordination.md`
 §3.10.2, SW-48). Its one reader is
