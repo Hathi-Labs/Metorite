@@ -2393,7 +2393,7 @@ async def test_a_source_host_change_stops_the_run_before_a_delete(
 
     _assert_non_priv(app_engine)
     monkeypatch.setattr(salesforce_mirror, "WALK_EVERY", timedelta(0))
-    monkeypatch.setattr(salesforce_mirror, "_same_host", lambda refresh, host: refresh)
+    monkeypatch.setattr(salesforce_mirror, "_same_host", lambda refresh, host, **_k: refresh)
     await _connect(sf, sf.org_a)
     o = sf.sf
     assert await _run(sf, sf.org_a) == "ok"
