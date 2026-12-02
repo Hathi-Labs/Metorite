@@ -21,6 +21,10 @@ class Ledger:
     group: str
     opening: Amount
     closing: Amount
+    # False when Tally sent CLOSINGBALANCE empty. R03 (2026-12-02, no period
+    # in the request) sent it empty for 3,390 of 4,012 ledgers, so an empty
+    # text is "not given", never a proven zero (TLR-6).
+    closing_given: bool = True
 
 
 def _text(el: ET.Element, tag: str) -> str:
@@ -30,6 +34,23 @@ def _text(el: ET.Element, tag: str) -> str:
 
 def _name(el: ET.Element) -> str:
     return _text(el, "NAME") or (el.get("NAME") or "").strip()
+
+
+def object_count(root: ET.Element, tag: str) -> int | None:
+    """The count of *tag* objects that ``CMPINFO`` gives, or None.
+
+    Recorded R13 (2026-12-02) came back with an empty collection, while its
+    ``CMPINFO`` said ``<VOUCHER>342</VOUCHER>``. The local copy reads this
+    count to tell an empty book from a request that read nothing.
+    """
+    for info in root.iter("CMPINFO"):
+        el = info.find(tag)
+        if el is not None:
+            try:
+                return int((el.text or "").strip())
+            except ValueError:
+                return None
+    return None
 
 
 def _objects(root: ET.Element, tag: str) -> list[ET.Element]:
@@ -61,7 +82,8 @@ def ledgers(root: ET.Element) -> list[Ledger]:
             closing = parse_amount(_text(el, "CLOSINGBALANCE"))
         except ValueError as exc:
             raise TallyAnswerError(f"A balance of ledger {name!r} is not an amount.") from exc
-        out.append(Ledger(name, _text(el, "PARENT"), opening, closing))
+        given = bool(_text(el, "CLOSINGBALANCE"))
+        out.append(Ledger(name, _text(el, "PARENT"), opening, closing, given))
     return out
 
 
