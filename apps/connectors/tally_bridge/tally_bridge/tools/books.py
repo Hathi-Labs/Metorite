@@ -10,8 +10,11 @@ module first:
    read. The earlier year is in another company.
 2. A range that starts before the books start is clamped to BOOKSFROM, and
    the answer carries a note that says so.
-3. When the company list cannot be read, the range stays as it is. The tool
-   then fails or answers as it did before.
+3. When Tally answers the company list with an error, the range stays as it
+   is. When Tally is down or slow, ``TallyDown`` or ``TallyTimeout`` goes up
+   at once: the tool must not wait twice. On Windows a closed port waits for
+   the whole timeout, and a second wait would pass the call deadline before
+   the local copy can answer.
 
 The company list (``BridgeCompanies``, about 2 KB) is kept for ``TTL_S``.
 """
@@ -22,14 +25,7 @@ import time
 from dataclasses import dataclass
 from datetime import date
 
-from tally_bridge.reader import (
-    TallyAnswerError,
-    TallyDown,
-    TallyReader,
-    TallyTimeout,
-    envelope,
-    records,
-)
+from tally_bridge.reader import TallyAnswerError, TallyReader, envelope, records
 from tally_bridge.settings import Settings
 from tally_bridge.tools.common import Refusal
 
@@ -54,7 +50,7 @@ class Books:
             return self._held[1]
         try:
             root = await self._reader.post(envelope.collection("BridgeCompanies", company=None))
-        except (TallyDown, TallyTimeout, TallyAnswerError):
+        except TallyAnswerError:
             return None
         starts = {c.name: c.books_from for c in records.companies(root)}
         self._held = (time.monotonic(), starts)

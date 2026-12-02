@@ -15,6 +15,7 @@ on the to-date, and the opening of the range is the closing less the movement.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, Any
@@ -24,7 +25,7 @@ from mcp.types import CallToolResult
 from pydantic import Field
 
 from tally_bridge.localcopy.store import CopyStore
-from tally_bridge.reader import TallyReader, envelope, records
+from tally_bridge.reader import TallyDown, TallyReader, envelope, records
 from tally_bridge.reader.values import Amount
 from tally_bridge.settings import Settings
 from tally_bridge.tools.books import Books, Window
@@ -79,6 +80,32 @@ def register_report_tools(
     _ledgers(mcp, reader, settings, books)
     _vouchers(mcp, reader, settings, books, copy)
     _stock(mcp, reader, settings, books)
+
+
+async def _window_or_down(
+    books: Books, company: str, first: date, last: date
+) -> tuple[Window, bool]:
+    """The window, and True when Tally was found closed while reading it.
+
+    A tool with a local copy goes to the copy at once then. On Windows a
+    closed port waits for the whole timeout, so a second request would pass
+    the call deadline before the copy answers (TLR-7).
+    """
+    try:
+        return await books.window(company, first, last), False
+    except TallyDown:
+        return Window(first, last), True
+
+
+def _read_unless_down(
+    down: bool, read: Callable[[], Awaitable[Any]]
+) -> Callable[[], Awaitable[Any]]:
+    async def run() -> Any:
+        if down:
+            raise TallyDown
+        return await read()
+
+    return run
 
 
 def _noted(body: dict[str, Any], w: Window) -> dict[str, Any]:
@@ -316,10 +343,12 @@ def _vouchers(
             start = _cursor(cursor)
             first, last = day_range(from_date, to_date, VOUCHER_DAYS)
             name = pick_company(settings, company)
-            w = await books.window(name, first, last)
+            w, down = await _window_or_down(books, name, first, last)
             first, last = w.first, w.last
             root, snap = await tally_or_copy(
-                lambda: reader.post(envelope.vouchers_in_range(first, last, company=name)),
+                _read_unless_down(
+                    down, lambda: reader.post(envelope.vouchers_in_range(first, last, company=name))
+                ),
                 copy,
                 name,
                 settings.copy_max_age_days,
