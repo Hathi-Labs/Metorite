@@ -320,3 +320,67 @@ def test_a_continuation_reads_the_task_again_after_the_design_g_check(relay, mon
     assert kept is True
     assert starting == {}
     assert ran == []
+
+
+def test_a_continuation_refuses_while_another_start_of_this_process_holds_a_reservation(
+    relay, monkeypatch,
+):
+    """Review N1 of 0fabe326b3: the fence of the ``_others`` rule. During the
+    continuation's design G check, a same-org send passes its own check and
+    holds ONLY a reservation: it waits in ``mark_active`` and has no task
+    yet. The continuation must refuse. The send then runs, and no
+    reservation is left. A lone continuation, with only its own key, still
+    starts. Red when the rule ``or _others`` is gone."""
+    real_snapshot = run_liveness._dead_run_snapshot
+    real_mark_active = stream_relay.mark_active
+    gate = asyncio.Event()
+    held: dict[str, Any] = {}
+
+    async def _gated_mark_active(*a: Any, **kw: Any) -> None:
+        # Only the send's call waits. Without the rule, the continuation's
+        # call goes on at once, so the test fails fast and never hangs.
+        if "send_waits" not in held:
+            held["send_waits"] = True
+            await gate.wait()
+        await real_mark_active(*a, **kw)
+
+    async def _send_starts_during_the_check(thread_id: str, **kw: Any):
+        if "send" not in held:
+            held["send"] = asyncio.get_running_loop().create_task(
+                _start(_ORG_A, asyncio.Event(), held.setdefault("ran", []), "send", _BOTH))
+            while "send_waits" not in held:
+                await asyncio.sleep(0)
+        return await real_snapshot(thread_id, **kw)
+
+    async def _go():
+        monkeypatch.setattr(stream_relay, "mark_active", _gated_mark_active)
+        monkeypatch.setattr(run_liveness, "_dead_run_snapshot", _send_starts_during_the_check)
+        with pytest.raises(stream_relay.SupersedeRefused):
+            await stream_relay.start_detached(
+                _TID, _gen(asyncio.Event(), [], "continuation"), actor=_BOTH,
+                organization_id=_ORG_A, exclusive=True,
+            )
+        refused_with = {k: (v[0], len(v[1])) for k, v in stream_relay._STARTING_ORGS.items()}
+        gate.set()
+        send_task = await held["send"]
+        await asyncio.sleep(0.05)
+        send_alive = not send_task.done()
+        send_task.cancel()
+        await asyncio.gather(send_task, return_exceptions=True)
+        await asyncio.sleep(0)
+        after_send = dict(stream_relay._STARTING_ORGS)
+        # A lone continuation: only its own key, so it starts.
+        monkeypatch.setattr(stream_relay, "mark_active", real_mark_active)
+        monkeypatch.setattr(run_liveness, "_dead_run_snapshot", real_snapshot)
+        lone = await stream_relay.start_detached(
+            _TID, _gen(asyncio.Event(), [], "lone"), actor=_BOTH,
+            organization_id=_ORG_A, exclusive=True,
+        )
+        lone.cancel()
+        await asyncio.gather(lone, return_exceptions=True)
+        return refused_with, send_alive, after_send, held["ran"], dict(stream_relay._STARTING_ORGS)
+
+    refused_with, send_alive, after_send, ran, at_end = asyncio.run(_go())
+    assert refused_with == {_TID: (_ORG_A, 1)}, "the send held a reservation when the continuation refused"
+    assert send_alive is True and ran == ["send"], "the send did not run after the refusal"
+    assert after_send == {} and at_end == {}, "a reservation was left"
