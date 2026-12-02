@@ -127,7 +127,22 @@ describe("readFeed", () => {
   });
 
   it("puts approvals right after the overdue rows", () => {
-    expect(KIND_ORDER.slice(3, 8)).toEqual(["overdue", "approval", "due_today", "notification", "needs_reply"]);
+    expect(KIND_ORDER.slice(3, 9)).toEqual(["overdue", "approval", "connection_ask", "due_today", "notification", "needs_reply"]);
+  });
+
+  // WS-STU I8b-2. Mutation: take `connection_ask` out of KIND_ORDER, and `isItem` drops the row while the
+  // bell badge still counts it (trap 1 of I8b-1b). The server sorts it after `approval` (`needs.py`).
+  it("keeps a connection ask row, after the approvals, and maps its app to Integrations", () => {
+    const ask = item({
+      id: "integrations:ask:zoho", app: "integrations", kind: "connection_ask", title: "Connect Zoho CRM",
+      detail: "1 member asked for this connection.", href: "/crm", act: null, act_ref: null,
+    });
+    const feed = readFeed({ count: 1, items: [ask], sources: { integrations: "ok" }, totals: { integrations: 1 } });
+    expect(feed.items).toEqual([ask]);
+    expect(KIND_ORDER.indexOf("connection_ask")).toBe(KIND_ORDER.indexOf("approval") + 1);
+    expect(NEEDS_SOURCE_APP.integrations).toBe("integrations");
+    expect(NEEDS_APP_HREF.integrations).toBe("/integrations");
+    expect(countsByApp(feed, feed.items, false)).toEqual({ integrations: 1 });
   });
 
   // AO-2. Mutation: take `provider_alert` out of KIND_ORDER, and `isItem`

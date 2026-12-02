@@ -40,11 +40,11 @@ describe("AppConnectCard", () => {
     expect(html).toContain("is connected.");
   });
 
-  it("a member who may not connect reads the sentence and gets no button", () => {
+  it("a member who may not connect reads the sentence and gets Ask an admin and no Connect (I8b-2)", () => {
     const lines = connectLines([row({ canConnect: false })], PKG, previewHref(PKG));
     const html = renderToStaticMarkup(createElement(ConnectLines, { lines }));
     expect(html).toContain("An admin must connect Zoho CRM.");
-    expect(html).not.toContain("<button");
+    expect(html).not.toContain(">Connect<");
   });
 
   it("a 404 gives no rows, so nothing draws", async () => {

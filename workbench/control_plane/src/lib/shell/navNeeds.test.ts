@@ -93,6 +93,7 @@ describe("the one map from a source to its app's row", () => {
       projects: "/projects",
       email: "/email",
       calendar: "/calendar",
+      integrations: "/integrations",
     });
   });
 
