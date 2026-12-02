@@ -6,9 +6,16 @@ import { type ReactElement, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
+import { limitsOfSessions, parseAgentMachines } from "../lib/agentMachines";
 import { type GraphNode, layoutGraph } from "../lib/agentGraph";
-import { buildLensModel } from "../lib/agentLenses";
-import { mapOf, session, splitFleet } from "../lib/agentLensesFixtures";
+import { type LensSession, buildLensModel } from "../lib/agentLenses";
+import { mapOf, run, session, splitFleet } from "../lib/agentLensesFixtures";
+import { MACHINE_LIMIT_H, NODE_H, type MapSession, agentMapOutline, layoutAgentMap, machineLimitsHeight } from "../lib/agentMap";
+import { pausedLimitOf } from "../lib/agentRuns";
+import { AgentMapView, MapNodeCard } from "./AgentMapView";
+import { AgentsOutline } from "./AgentsOutline";
+import { SessionCard } from "./AgentSessionCard";
+import { ReactFlowProvider } from "@xyflow/react";
 import { batonBoard } from "../lib/agentBaton";
 import { programStrip } from "../lib/agentProgram";
 import { NEW_VIEW, foldView } from "../lib/agentScale";
@@ -355,6 +362,228 @@ describe("the host chip shows its whole text when the row has room (AMR-20 revie
     expect(out).toContain("max-w-[75%]");
     expect(out).toContain(`title="${NO_MACHINE_WORD}"`);
     expect(out).toContain(`aria-label="${machineChipLabel(NO_MACHINE_WORD)}"`);
+  });
+});
+
+/* ── LIMIT-1c (task 4704, §3.12.20) ─────────────────────────────────────── */
+
+const PAUSED = "Paused: limit";
+/** The server sends no `paused_limit` key at all. */
+const NO_FIELD = Symbol("no field");
+/** An orchestrator and its lane that wait on the limit of VJ PC, and a session on another machine. */
+const limited = (paused: unknown = "usage_limit") => {
+  const box = { host: "VJ PC", host_kind: "computer", host_source: "reported" };
+  const extra = paused === NO_FIELD ? {} : { paused_limit: paused };
+  return mapOf(
+    [
+      session("chief", { ...box, ...extra }),
+      session("worker", { ...box, ...extra }),
+      session("away", { host: "gcp-box", host_kind: "computer", host_source: "reported" }),
+    ],
+    [run("l1", "chief"), run("l2", "worker"), run("l3", "away")],
+    [{ from: "chief", to: "worker" }],
+  );
+};
+const RECORDS = parseAgentMachines({
+  machines: [
+    {
+      connection_id: "c1",
+      member_email: "ana@x.test",
+      reported_at: "2026-11-26T11:59:00Z",
+      offline: false,
+      host_label: "vj pc",
+      limits: [
+        { kind: "subscription", since: "2026-11-26T11:00:00Z", resets_at: null, account_masked: "a***@example.com", lanes: ["chief"] },
+        { kind: "api_credits", since: "2026-11-26T11:00:00Z", resets_at: null, account_masked: "a***@example.com", lanes: ["chief"] },
+      ],
+    },
+  ],
+})!.machines;
+const limitsOf = (on: readonly (LensSession | MapSession)[]) => limitsOfSessions(RECORDS, on);
+const whole = (map: ReturnType<typeof limited>, withLimits: boolean) =>
+  layoutGraph(buildLensModel(map, new Map(), { email: "ana@x.test" }), {
+    ...NEW_VIEW, mode: "all", person: "", find: "", pin: null, unit: 1, nameOf: (e: string) => e,
+    whole: { folds: OPEN_TREE, subs: null, byMachine: true },
+    ...(withLimits ? { limitsOf } : {}),
+  });
+const card = (node: GraphNode, over: Partial<Data> = {}) =>
+  renderToStaticMarkup(createElement(GraphCard, { data: data(node, over) }));
+const everyCard = (g: ReturnType<typeof whole>, over: Partial<Data> = {}) =>
+  g.nodes.filter((n) => ["root", "person", "machine", "orch", "session"].includes(n.kind)).map((n) => card(n, over)).join("");
+const machines = (g: ReturnType<typeof whole>) =>
+  g.nodes.filter((n): n is Extract<GraphNode, { kind: "machine" }> => n.kind === "machine");
+
+describe("a paused session on the whole map (LIMIT-1c)", () => {
+  const g = whole(limited(), true);
+  const of = (id: string) => g.nodes.find((n) => n.id === `s:${id}`)!;
+
+  it("says 'Paused: limit' on the orchestrator card and on the session card", () => {
+    for (const id of ["chief", "worker"]) {
+      const out = card(of(id));
+      expect(text(out), id).toContain(PAUSED);
+      expect(out, id).toContain('data-agent-paused="usage_limit"');
+      expect(out, id).toContain("bg-destructive/10 text-destructive");
+      expect(out, id).toMatch(/aria-label="[^"]*Paused: limit\./);
+    }
+    expect(card(of("away"))).not.toContain("data-agent-paused");
+  });
+  it("leads the name with the paused glyph under 60 % zoom", () => {
+    for (const id of ["chief", "worker"]) {
+      const out = card(of(id), { namesOnly: true });
+      expect(out, id).toContain('data-agent-paused="usage_limit"');
+      expect(out, id).toContain('title="Paused: limit"');
+    }
+  });
+  it("says it on the phone card of two lines, and names the kind in the tip", () => {
+    const s = buildLensModel(limited("credits_out")).byId.get("worker")!;
+    const out = renderToStaticMarkup(createElement(SessionCard, { session: s, nowMs: NOW, onOpen: () => {} }));
+    expect(text(out)).toContain(PAUSED);
+    expect(out).toContain('title="The API credits of this machine ran out."');
+  });
+  it("says it on the outline of the phone and in the details", () => {
+    const model = buildLensModel(limited(), new Map(), { email: "ana@x.test" });
+    const outline = renderToStaticMarkup(
+      createElement(AgentsOutline, {
+        tree: wholeTree(model, { person: "", ended: { ids: new Set(), open: true } }), folds: OPEN_TREE, subs: null, find: "",
+        onFind: () => {}, onFold: () => {}, onCollapseAll: () => {}, onExpandAll: () => {}, onOpenSession: () => {}, nameOf: (e: string) => e,
+      }),
+    );
+    expect(outline.split('data-agent-paused="usage_limit"').length - 1).toBe(2);
+    const details = renderToStaticMarkup(
+      createElement(AgentDetails, {
+        model, selection: { kind: "session", id: "worker" }, onSelect: () => {}, onOpenTask: () => {}, nameOf: (e: string) => e, nowMs: NOW,
+      }),
+    );
+    expect(text(details)).toContain(PAUSED);
+  });
+  it("draws no chip with no field, a null or an unknown word", () => {
+    for (const value of [NO_FIELD, null, "other", 1, ""]) {
+      const map = limited(value);
+      expect(everyCard(whole(map, false)), String(value)).not.toContain("data-agent-paused");
+    }
+    expect("paused_limit" in limited(NO_FIELD).sessions[0]).toBe(false);
+    expect(limited("other").sessions[0].paused_limit).toBeNull();
+    expect([pausedLimitOf("usage_limit"), pausedLimitOf("credits_out"), pausedLimitOf("USAGE_LIMIT")]).toEqual(["usage_limit", "credits_out", null]);
+  });
+});
+
+describe("a machine node of the whole map with a Claude limit (LIMIT-1c)", () => {
+  const g = whole(limited(), true);
+  const plain = whole(limited(), false);
+  const vj = machines(g).find((n) => n.label === "VJ PC")!;
+  const other = machines(g).find((n) => n.label === "gcp-box")!;
+
+  it("shows both badges and the masked account on the machine of the record only", () => {
+    const out = card(vj);
+    expect(text(out)).toContain("API credits out");
+    expect(text(out)).toContain("Claude limit reached");
+    expect(text(out)).toContain("a***@example.com");
+    expect(out).toContain('aria-label="Machine VJ PC');
+    expect(out).toContain("API credits out, account a***@example.com.");
+    expect(card(other)).not.toContain("data-machine-limit");
+  });
+  it("grows the card by one row for each limit, and keeps the badge under 60 % zoom", () => {
+    const before = machines(plain).find((n) => n.label === "VJ PC")!;
+    expect(vj.h).toBe(before.h + 2 * MACHINE_LIMIT_H);
+    expect(other.h).toBe(before.h);
+    expect(card(vj, { namesOnly: true })).toContain('data-machine-limit="subscription"');
+  });
+  it("overlaps no other machine node", () => {
+    const list = machines(g).sort((a, b) => a.y - b.y);
+    for (let i = 1; i < list.length; i++) expect(list[i].y).toBeGreaterThanOrEqual(list[i - 1].y + list[i - 1].h);
+  });
+  it("gives a machine node no limit of the machine of a lane that hangs under it", () => {
+    // The lane runs on gcp-box, under the orchestrator on VJ PC. Its limit is not the limit of VJ PC.
+    const on = (host: string) => ({ host, host_kind: "computer", host_source: "reported" });
+    const map = mapOf(
+      [session("chief", on("vj pc")), session("far", on("gcp-box"))],
+      [run("l1", "chief"), run("l2", "far")],
+      [{ from: "chief", to: "far" }],
+    );
+    const gcp = parseAgentMachines({
+      machines: [
+        {
+          connection_id: "c2",
+          member_email: "ana@x.test",
+          reported_at: "2026-11-26T11:59:00Z",
+          offline: false,
+          host_label: "gcp-box",
+          limits: [{ kind: "api_credits", since: null, resets_at: null, account_masked: "o***@example.com", lanes: ["far"] }],
+        },
+      ],
+    })!.machines;
+    const graph = layoutGraph(buildLensModel(map, new Map(), { email: "ana@x.test" }), {
+      ...NEW_VIEW, mode: "all", person: "", find: "", pin: null, unit: 1, nameOf: (e: string) => e,
+      whole: { folds: OPEN_TREE, subs: null, byMachine: true },
+      limitsOf: (list) => limitsOfSessions(gcp, list),
+    });
+    const only = machines(graph);
+    expect(only.map((n) => n.label.toLowerCase())).toEqual(["vj pc"]);
+    expect(card(only[0])).not.toContain("data-machine-limit");
+  });
+  it("shows no badge with no machine read", () => {
+    expect(everyCard(plain)).not.toContain("data-machine-limit");
+  });
+});
+
+describe("the SW-103 map with a Claude limit (LIMIT-1c)", () => {
+  const draw103 = (map: ReturnType<typeof limited>, options: Parameters<typeof layoutAgentMap>[2]) => {
+    const layout = layoutAgentMap(map, NOW, options);
+    const html = (id: string) =>
+      renderToStaticMarkup(
+        createElement(ReactFlowProvider, null, createElement(MapNodeCard, {
+          data: { node: layout.nodes.find((n) => n.id === id)!, onPick: () => {}, onToggle: () => {}, nowMs: NOW },
+        })),
+      );
+    return { layout, html };
+  };
+  const machineIds = (l: { nodes: { id: string; kind: string; label: string }[] }) =>
+    Object.fromEntries(l.nodes.filter((n) => n.kind === "machine").map((n) => [n.label, n.id]));
+
+  it("shows the badge on the machine node, in a taller card that overlaps no node", () => {
+    const { layout, html } = draw103(limited(), { groupByMachine: true, limitsOf });
+    const ids = machineIds(layout);
+    const out = html(ids["VJ PC"]);
+    expect(text(out)).toContain("API credits out");
+    expect(text(out)).toContain("Claude limit reached");
+    expect(text(out)).toContain("a***@example.com");
+    expect(out).toMatch(/aria-label="Machine VJ PC\.[^"]*API credits out, account a\*\*\*@example\.com\./);
+    expect(html(ids["gcp-box"])).not.toContain("data-machine-limit");
+    const column = layout.nodes.filter((n) => n.kind === "machine").sort((a, b) => a.y - b.y);
+    expect(column.find((n) => n.id === ids["VJ PC"])!.h).toBe(NODE_H.machine + 2 * MACHINE_LIMIT_H);
+    for (let i = 1; i < column.length; i++) expect(column[i].y).toBeGreaterThanOrEqual(column[i - 1].y + column[i - 1].h);
+  });
+  it("makes room under a machine card that is taller than its one session", () => {
+    const tall = (): ReturnType<typeof limitsOf> =>
+      limitsOf(limited().sessions.slice(0, 1)).map((l) => ({ ...l, resets_at: "2026-11-26T15:00:00Z" }));
+    const map = mapOf([
+      session("one", { host: "a-box", host_kind: "computer", host_source: "reported" }),
+      session("two", { host: "b-box", host_kind: "computer", host_source: "reported" }),
+    ]);
+    const { nodes } = layoutAgentMap(map, NOW, { groupByMachine: true, limitsOf: tall });
+    const column = nodes.filter((n) => n.kind === "machine").sort((a, b) => a.y - b.y);
+    expect(column[0].h).toBe(NODE_H.machine + machineLimitsHeight(column[0].limits!));
+    expect(column[0].h).toBeGreaterThan(NODE_H.session);
+    expect(column[1].y).toBeGreaterThanOrEqual(column[0].y + column[0].h);
+  });
+  it("says 'Paused: limit' on the session node and in the phone outline", () => {
+    const { html } = draw103(limited(), {});
+    expect(text(html("s:worker"))).toContain(PAUSED);
+    expect(html("s:worker")).toMatch(/aria-label="worker\. Paused: limit\./);
+    expect(html("s:away")).not.toContain("data-agent-paused");
+    const phone = renderToStaticMarkup(
+      createElement(AgentMapView, { read: { kind: "ready", map: limited() }, showQuiet: false, onShowQuiet: () => {}, phone: true, nowMs: NOW }),
+    );
+    expect(phone.split('data-agent-paused="usage_limit"').length - 1).toBe(2);
+    expect(agentMapOutline(limited(), NOW)[0].sessions.filter((s) => s.pausedLimit)).toHaveLength(2);
+  });
+  it("shows no badge and no chip with no field from the server", () => {
+    const { layout, html } = draw103(limited(NO_FIELD), { groupByMachine: true });
+    const all = layout.nodes.map((n) => html(n.id)).join("");
+    expect(all).not.toContain("data-machine-limit");
+    expect(all).not.toContain("data-agent-paused");
+    expect(layout.nodes.filter((n) => n.kind === "machine").every((n) => n.h === NODE_H.machine)).toBe(true);
+    expect("pausedLimit" in layout.nodes.find((n) => n.id === "s:worker")!).toBe(false);
   });
 });
 

@@ -587,6 +587,7 @@
       "tests/unit/test_user_settings_per_org_r8.py",
       "tests/unit/test_user_tool_build.py",
       "tests/unit/test_user_tool_registry.py",
+      "tests/unit/test_wa_handover_setting_r8.py",
       "tests/unit/test_whatsapp_snooze_mention_r8.py",
       "tests/unit/test_workflow_stop_r8.py",
       "tests/unit/test_workflows_author_gate_r8.py",
