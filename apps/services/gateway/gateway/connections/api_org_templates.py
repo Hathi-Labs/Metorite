@@ -133,6 +133,9 @@ _CONTROL: frozenset[str] = frozenset({"Cc", "Zl", "Zp", "Cs"})
 
 _ID = re.compile(TEMPLATE_ID_PATTERN)
 _NOT_ID = re.compile(r"[^a-z0-9_]")
+#: The host part of a document address: ASCII letters, digits, dots and
+#: hyphens, with no user name and no port.
+_NETLOC = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})")
 
 _READ_SQL = (
     "SELECT template_id, version, body, ops_hash, body_hash, host "
@@ -441,25 +444,38 @@ def template_id_of(service_id: object) -> str | None:
     return candidate if _ID.fullmatch(candidate) else None
 
 
-def _source_url(value: object) -> str | None:
-    """The ``source_url`` of a draft, exactly as it is stored, or ``None``.
+def plain_https_url(value: object, most: int = MAX_SOURCE_URL) -> bool:
+    """True for the address of a document: the ONE rule of ``source_url``
+    and of the ``document_url`` of the draft route (§2.14, S3c and S4a).
 
     It starts with exactly ``https://`` (the CHECK of the column is a LIKE
-    that sees case), holds no space and no control character, and is at
-    most :data:`MAX_SOURCE_URL` characters. ``urlsplit`` alone lower-cases
-    the scheme and strips a leading space, so it is only the last check.
+    that sees case). It holds no space, no control character, no backslash,
+    no user name, no port, no query and no fragment, and it is at most
+    *most* characters. The host is ASCII letters, digits, dots and hyphens
+    only. ``urlsplit`` alone lower-cases the scheme and strips a leading
+    space, so it is only the last check. A key in an address hides in a user
+    name, a query or a fragment, so the rule refuses all three.
     """
-    if value is None:
-        return None
-    if (not isinstance(value, str) or not text_ok(value, MAX_SOURCE_URL)
+    if (not isinstance(value, str) or not text_ok(value, most)
             or not value.startswith("https://") or not value.isprintable()
-            or any(ch.isspace() for ch in value)):
-        raise Refused(400, "bad_source_url")
+            or any(ch.isspace() for ch in value)
+            or any(ch in value for ch in "\\?#@")):
+        return False
     try:
         parts = urlsplit(value)
     except ValueError:
-        raise Refused(400, "bad_source_url") from None
-    if parts.scheme != "https" or not parts.hostname:
+        return False
+    return (parts.scheme == "https" and bool(parts.hostname) and not parts.query
+            and not parts.fragment and _NETLOC.fullmatch(parts.netloc) is not None)
+
+
+def _source_url(value: object) -> str | None:
+    """The ``source_url`` of a draft, exactly as it is stored, or ``None``.
+    A value off :func:`plain_https_url` is 400 ``bad_source_url`` (S3c,
+    task 4876). The route stores the value that it checked, unchanged."""
+    if value is None:
+        return None
+    if not plain_https_url(value):
         raise Refused(400, "bad_source_url")
     return value
 
@@ -607,6 +623,7 @@ __all__ = [
     "load",
     "org_ids",
     "org_lock_key",
+    "plain_https_url",
     "plan_connect",
     "save",
     "stored_size",

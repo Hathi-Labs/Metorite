@@ -1273,8 +1273,9 @@ three slices:
   the cap.
 - Each text is at most `MAX_TEXT` long, equals `strip_hidden(text)`, and holds
   no control character.
-- `source_url` starts with exactly `https://`, and it holds no space. The
-  route stores the value that it checked. The body size is measured as
+- `source_url` starts with exactly `https://`, and it holds no space. It
+  holds no user name, no port, no query and no fragment (S3c, task 4876).
+  The route stores the value that it checked. The body size is measured as
   Postgres writes `body::text`. So no draft that the plan accepts can break
   a CHECK of the table.
 - The connect spends one call of `mcp_tools._spend`, in the API namespace,

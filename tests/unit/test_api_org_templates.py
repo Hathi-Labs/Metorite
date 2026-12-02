@@ -33,6 +33,7 @@ test failed.
 | M17 | ``_source_url`` takes any scheme case or a space (review P2-1) | ``test_p2_1_a_source_url_off_the_check_is_refused_before_anything_goes`` |
 | M18 | the connect or the disconnect skips the org lock, or takes it second (review P2-2) | ``test_p2_2_the_org_lock_comes_before_the_provider_lock`` |
 | M19 | the size rule drops ``stored_size`` (review P2-1) | ``test_p2_1_the_size_rule_uses_the_stored_size`` |
+| M20 | ``plain_https_url`` drops the test of ``\\?#@`` and the tests of the netloc, the query and the fragment (S3c, task 4876) | ``test_s3c_a_source_url_with_a_user_name_a_port_a_query_or_a_fragment_is_400`` |
 """
 
 from __future__ import annotations
@@ -675,7 +676,7 @@ async def test_p2_1_a_source_url_off_the_check_is_refused_before_anything_goes(
 
 
 def test_p2_1_the_plan_keeps_the_source_url_it_checked() -> None:
-    url = "https://example.com/openapi.json?v=2"
+    url = "https://example.com/v2/openapi.json"
     plan = aot.plan_connect(json.dumps(f.connect_body(f.org_draft(source_url=url))).encode())
     assert plan.source_url == url
     longest = "https://a.example/" + "x" * (aot.MAX_SOURCE_URL - len("https://a.example/"))
@@ -726,3 +727,47 @@ def test_p2_1_the_size_rule_uses_the_stored_size(monkeypatch) -> None:
     assert caught.value.rule == "over_cap"
     monkeypatch.setattr(aot, "MAX_BODY_BYTES", stored)
     assert aot.template_from_body(TID, 1, f.ORG_HOST_BARE, body).id == TID
+
+
+# ── S3c (task 4876): no user name, no port, no query, no fragment ────────────
+
+
+@pytest.mark.parametrize("source_url", [
+    "https://user@example.com/openapi.json",
+    "https://user:SENTINEL-PW@example.com/openapi.json",
+    "https://@example.com/openapi.json",
+    "https://example.com:8443/openapi.json",
+    "https://example.com:443/openapi.json",
+    "https://example.com:/openapi.json",
+    "https://example.com/openapi.json?key=SENTINEL-Q",
+    "https://example.com/openapi.json?",
+    "https://example.com/openapi.json#SENTINEL-F",
+    "https://example.com/openapi.json#",
+    "https://example.com\\@evil.example/openapi.json",
+    "https://[::1]/openapi.json",
+    "https://ex\u00e4mple.com/openapi.json",
+], ids=["user", "user_pw", "empty_user", "port_8443", "port_443", "empty_port", "query",
+        "empty_query", "fragment", "empty_fragment", "backslash", "ipv6", "idn"])
+async def test_s3c_a_source_url_with_a_user_name_a_port_a_query_or_a_fragment_is_400(
+        monkeypatch, source_url) -> None:
+    """Acceptance 19 of the S4 audit (OT46): a key in an address hides in a
+    user name, a query or a fragment, and a port names another service. The
+    plan refuses each one with 400 ``bad_source_url``, and nothing goes out.
+    Mutation M20: drop the test of the four characters and the tests of the
+    netloc, the query and the fragment, and each case here fails."""
+    world = f.org_world(monkeypatch)
+    r = await f.call_connect(_admin(), f.connect_body(f.org_draft(source_url=source_url)))
+    assert r.status_code == 400 and r.json()["detail"] == {"code": "bad_source_url"}, r.text
+    assert "SENTINEL" not in r.text
+    assert world.wire.sent == [] and world.redis.data == {} and world.templates.rows == {}
+    assert aot.plain_https_url(source_url) is False
+
+
+def test_s3c_the_plan_stores_exactly_the_value_it_checked() -> None:
+    """The plan keeps the checked value unchanged: no case change, no
+    trailing slash, no normal form."""
+    for url in ("https://Example.COM/Docs/OpenAPI.json", "https://api.example.com",
+                "https://api.example.com/", "https://a-b.example.com/x/y%20z.yaml"):
+        plan = aot.plan_connect(json.dumps(f.connect_body(f.org_draft(source_url=url))).encode())
+        assert plan.source_url == url
+        assert aot.plain_https_url(url) is True
