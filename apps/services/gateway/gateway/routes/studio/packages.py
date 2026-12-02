@@ -1095,7 +1095,9 @@ async def save_draft_files(
     runs under the row lock: 403 ``code_off`` or ``code_paused``. A bad path,
     a file with a key shape or a bad body is 422, and a draft over the limits
     is 422 ``limit_exceeded``. Each refusal writes nothing. A manifest save
-    (``PUT .../draft``) never touches the files."""
+    (``PUT .../draft``) never touches the files. A save writes a draft
+    revision that holds the manifest and the files, with the author of
+    ``_draft_author`` (G17b)."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
@@ -1105,6 +1107,7 @@ async def save_draft_files(
     async with _tenant_session() as db:
         with _store_errors():
             found = await store.save_draft_files(db, user.email, pid, files,
+                                                 author=_draft_author(user),
                                                  expected_hash=expected, studio_held=held)
         if found is None:
             raise _not_found()

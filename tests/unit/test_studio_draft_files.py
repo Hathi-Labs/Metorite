@@ -77,7 +77,9 @@ class FakeDB:
         p = params or {}
         if sql == store._DRAFT_FILES_LOCK_SQL:
             self.log.append("lock")
-            return _Result([(self.sha,)] if self.owned else [])
+            # G17b: the lock reads the manifest and the files too.
+            doc = None if self.files is None else json.dumps(self.files)
+            return _Result([(self.sha, "{}", doc)] if self.owned else [])
         if sql == store._DRAFT_FILES_SQL:
             self.log.append("read")
             doc = None if self.files is None else json.dumps(self.files)
@@ -107,8 +109,10 @@ def gate(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 def _save(db: FakeDB, files: Any, *, expected: str | None = None,
           held: bool | None = True) -> Any:
-    return asyncio.run(store.save_draft_files(db, ANA, PID, files, expected_hash=expected,
-                                              studio_held=held))
+    # Not a test of the history: test_studio_draft_revisions.py holds the
+    # revision of a file save (G17b).
+    return asyncio.run(store.save_draft_files(db, ANA, PID, files, author=store.NO_HISTORY,
+                                              expected_hash=expected, studio_held=held))
 
 
 # ── The path rules (acceptance 3) ──────────────────────────────────────────

@@ -717,9 +717,12 @@ def test_the_store_imports_the_one_groups_query_and_never_load_org_setting() -> 
 #: target with TS files. No other function of the store, no helper and no
 #: route names the gate. A manifest publish never reaches it, because the
 #: store asks only when the draft holds files (the R8 half of acceptance 9).
+#:
+#: G17b (task 4866) widens it once more: ``revert_to_revision`` restores the
+#: files of a revision, so it asks the gate when the restored map is not empty.
 _GATE = frozenset({"code_right", "code_refusal"})
 _DRAFT_FILES = frozenset({"get_draft_files", "save_draft_files"})
-_PUBLISH_GATE = frozenset({"publish_version", "rollback"})
+_PUBLISH_GATE = frozenset({"publish_version", "rollback", "revert_to_revision"})
 _PACKAGES = "apps/services/gateway/gateway/routes/studio/packages.py"
 _PACKAGES_STORE = "apps/services/gateway/gateway/studio/packages_store.py"
 _OBJECTS_STORE = "apps/services/gateway/gateway/studio/objects_store.py"
@@ -882,7 +885,7 @@ def test_a_class_method_or_module_code_that_reads_the_gate_fails_the_scan() -> N
 
 def test_the_g8b_widening_is_exact_and_each_other_store_function_still_fails() -> None:
     """Non-vacuity of the G8b widening. The store names the gate in exactly
-    four scopes. A call of the gate in another store function (the helper of
+    five scopes (G17b adds ``revert_to_revision``). A call of the gate in another store function (the helper of
     the version INSERT, ``persist_tool``, ``approve_version`` or the shared
     file check) is a reader that the scan names. A gate dropped from
     ``publish_version`` or ``rollback`` also changes the set, so the scan

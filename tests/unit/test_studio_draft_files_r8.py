@@ -497,6 +497,7 @@ def test_r8_a_save_waits_for_the_row_lock_and_then_sees_the_new_hash(world) -> N
         base = first["draft_files_sha256"]
         async with tenant_session(world.a) as one:
             await store.save_draft_files(one, ana.email, pid, {"App.tsx": "left"},
+                                         author=store.member_author(ana.email),
                                          expected_hash=base, studio_held=True)
             second = asyncio.create_task(_put(ana, pid, {"App.tsx": "right"}, based_on=base))
             await asyncio.sleep(1.0)
