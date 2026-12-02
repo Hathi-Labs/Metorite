@@ -123,6 +123,8 @@ import {
   bucketView,
   endedIds,
   foldView,
+  idleWorkText,
+  idleWorkTotal,
   isActive,
   personNodeId,
   questionStops,
@@ -967,6 +969,7 @@ export function AgentLenses({
     machines.read.kind === "ready" ? (machines.read.data.machines.find((m) => m.connection_id === machineId) ?? null) : null;
   const machinesShown = machines.read.kind === "ready" || machines.read.kind === "error";
   const machinesCount = machines.read.kind === "ready" ? machines.read.data.machines.length : null;
+  const idleWork = machines.read.kind === "ready" ? idleWorkTotal(machines.read.data.machines) : null;
   const pickMachine = (m: AgentMachine) => {
     setMachineId(m.connection_id);
     const on = sessionsOfMachine(model.sessions, m);
@@ -1178,17 +1181,28 @@ export function AgentLenses({
                 aria-label={FIND_LABEL}
               />
             </div>
-            {endedSet.size > 0 ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={endedOpen ? "ChevronDown" : "ChevronRight"}
-                selected={endedOpen}
-                data-agent-ended-fold={endedOpen ? "open" : "folded"}
-                onClick={toggleEnded}
-              >
-                {endedPillText(endedSet.size)}
-              </Button>
+            {endedSet.size > 0 || idleWork !== null ? (
+              // IDLE-6c: the two halves of the pill stay together, so a wrap moves both.
+              <div className="flex shrink-0 items-center gap-2" data-agent-pill="">
+                {endedSet.size > 0 ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={endedOpen ? "ChevronDown" : "ChevronRight"}
+                    selected={endedOpen}
+                    data-agent-ended-fold={endedOpen ? "open" : "folded"}
+                    onClick={toggleEnded}
+                  >
+                    {endedPillText(endedSet.size)}
+                  </Button>
+                ) : null}
+                {idleWork === null ? null : (
+                  // A count, not a button. Plain text, so it never reads as a field or a control. The item detail stays in the report on the box.
+                  <span className="whitespace-nowrap px-1 text-xs text-muted-foreground" data-agent-idle-work="">
+                    {idleWorkText(idleWork)}
+                  </span>
+                )}
+              </div>
             ) : null}
             {only && station ? (
               <Button
