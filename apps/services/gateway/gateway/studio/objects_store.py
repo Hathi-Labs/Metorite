@@ -171,6 +171,30 @@ the writes. A record of another package or another org is not found, so the
 line is refused. :func:`_find_lines` reads the relations after the org lock,
 and a relation that no longer fits its line object refuses the batch.
 
+**The cross-package relations (OPM-1f).** A relation field is covered when its
+``to`` is ``<app>.<object>`` and ``packages_store.SYSTEM_MANIFESTS[<app>]``
+declares ``<object>``. Today that is ``crm.product`` only. Each other target
+(``crm.company``, ``crm.account``, a member package) and a relation inside one
+package are not checked: REL-R4 (task 3385) owns them. After the writes,
+:func:`_check_cross_relations` checks each new id of a covered field, under the
+one deadline of the batch. A create checks each id. An update checks only an
+id that the record did not hold before the batch, so an old dangling id never
+blocks another edit. A delete, a null value and a derived write check nothing.
+``studio_fields.relation_key`` normalizes each id, and an id that is not a
+UUID refuses before any statement. One statement finds the anchor row
+``system:<app>`` with the predicates of ``packages_store._SYSTEM_GET_SQL``, and
+the target object. It never calls ``ensure_system_package``, because that call
+writes and takes the ``apps`` row lock after the org lock. A missing anchor
+row refuses. One more statement for each target object reads the ids as the
+email of the viewer with NO roles, through the row rule of the target. A role
+belongs to the source package, and the owner shortcut of the source package
+does not apply. With no roles, the scope is open or reads nothing. So a row
+rule of the target object does not bind row by row here, and the scoped read
+cannot run. Any ``access`` on the target refuses every writer until REL-R4
+(task 3385). A missing, hidden, deleted, malformed or other-org id gives
+one :class:`~acb_common.studio_fields.FieldError` text that never holds the
+id. A batch with no covered id runs no statement for it.
+
 **The hierarchy (C18).** A rule of kind ``hierarchy`` makes the records of one
 object a tree, through one hot relation field that points to the same object.
 After the writes of a batch, :func:`_check_trees` walks up and down from each
@@ -669,6 +693,21 @@ _ACCESS_ROW_SQL = (
 #: C8a. A parent of a line that the viewer can read. A parent that the viewer
 #: cannot read is not found, so the refusal is the one of a parent that is gone.
 _LINE_PARENTS_SCOPED_SQL = f"{_LINE_PARENTS_SQL} AND {_ACCESS_ROW_SQL}"
+
+#: OPM-1f. The objects of the system packages that the covered relations of a
+#: batch name: the owner of the anchor row, the object name, the package id,
+#: the object id, the grants and the rules. The anchor row has the predicates of
+#: ``packages_store._SYSTEM_GET_SQL``: ``format = 'manifest'`` and the owner and
+#: the slug are both ``system:<app>``. A target that the org does not hold gives
+#: no row, and each of its values then refuses. One statement for each batch.
+_CROSS_TARGETS_SQL = (
+    "SELECT a.owner_email, o.name, a.id::text, o.id::text, o.access, o.constraints "
+    "FROM apps a "
+    f"JOIN studio_objects o ON o.organization_id = {_BOUND_ORG} AND a.id = o.package_id "
+    "AND o.name = ANY(CAST(:names AS text[])) "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND a.format = 'manifest' "
+    "AND a.owner_email = ANY(CAST(:owners AS text[])) AND a.slug = a.owner_email"
+)
 
 #: Every object of one package, and then every field of those objects. The
 #: caller (``sync_objects``) holds the org lock, so the two reads agree.
@@ -4511,6 +4550,134 @@ async def _check_line_parents(db: Any, batch: _Batch, deadline: float) -> None:
                     raise _no_parent(link)
 
 
+# --- the cross-package relations (OPM-1f) ---------------------------------------
+#
+# A relation field whose `to` is `<app>.<object>`, where `<object>` is an object
+# of `packages_store.SYSTEM_MANIFESTS[<app>]`, is covered. Today that is
+# `crm.product` only. Each other target stays unchecked: a core CRM target and
+# a member package wait for REL-R4 (task 3385).
+#
+#   4b. `_check_cross_relations` runs after the writes, beside the check of the
+#       line parents, under the one deadline of the batch. Each new id of a
+#       covered field must name a record of the target object that the member
+#       can read. A missing, hidden, deleted, malformed or other-org id gets one
+#       text, so a refusal tells nothing more.
+
+
+def _covered_fields(held: _Held, manifests: Mapping[str, Mapping[str, Any]]
+                    ) -> list[tuple[FieldSpec, str, str]]:
+    """OPM-1f. Each covered relation field of *held*, with its app and its
+    target object. *manifests* is ``packages_store.SYSTEM_MANIFESTS``. Runs no
+    statement."""
+    out: list[tuple[FieldSpec, str, str]] = []
+    for field in held.fields:
+        if field.type != "relation" or field.lines is not None or not isinstance(field.to, str):
+            continue
+        app, dot, name = field.to.partition(".")
+        objects = (manifests.get(app) or {}).get("objects") if dot else None
+        if isinstance(objects, list) and any(
+                isinstance(o, Mapping) and o.get("name") == name for o in objects):
+            out.append((field, app, name))
+    return out
+
+
+def _relation_ids(field: FieldSpec, value: Any) -> list[str]:
+    """The ids that a checked value of the relation *field* holds."""
+    values = value if field.many and isinstance(value, list) else [value]
+    return [str(v["id"]) for v in values if isinstance(v, Mapping) and isinstance(v.get("id"), str)]
+
+
+def _cross_place(batch: _Batch, oid: str, rid: str, key: str, first: int) -> int:
+    """The place of the last write of the batch that sent *key* for the record
+    *rid*, or *first* when no write sent it."""
+    place = first
+    for i, step in enumerate(batch.steps):
+        if step.object_id != oid or step.op == "delete" or not isinstance(step.data, Mapping):
+            continue
+        target = batch.made.get(i) if step.op == "create" else step.record_id
+        if target == rid and key in step.data:
+            place = i
+    return place
+
+
+def _no_target(key: str, app: str, name: str) -> FieldError:
+    """OPM-1f. The one text of a covered id that names no record that the
+    member can read. It never holds the id."""
+    return FieldError(key, f"Field `{key}` names no `{app}.{name}` record that you can read.")
+
+
+def _cross_wanted(batch: _Batch, manifests: Mapping[str, Mapping[str, Any]]
+                  ) -> dict[tuple[str, str], dict[str, tuple[int, str]]]:
+    """OPM-1f. The new ids of the covered fields of the batch, by target, each
+    with the place of its write and the field key. A create names each id. An
+    update names only an id that the record did not hold before the batch, so
+    an old dangling id never blocks another edit. A delete and a null name
+    none. An id that is not a UUID refuses here, before any statement."""
+    covered = {oid: found for oid, held in batch.objects.items()
+               if (found := _covered_fields(held, manifests))}
+    out: dict[tuple[str, str], dict[str, tuple[int, str]]] = {}
+    if not covered:
+        return out
+    for (oid, rid), mark in sorted(batch.marks.items(), key=lambda kv: kv[1].index):
+        fields = covered.get(oid)
+        if fields is None or mark.after is None or mark.derived:
+            continue
+        for field, app, name in fields:
+            before = {relation_key(i) for i in _relation_ids(
+                field, (mark.before or {}).get(field.key))}
+            for raw in _relation_ids(field, mark.after.get(field.key)):
+                key = relation_key(raw)
+                if key in before:
+                    continue
+                index = _cross_place(batch, oid, rid, field.key, mark.index)
+                if not _plain_id(key):
+                    batch.index = index
+                    raise _no_target(field.key, app, name)
+                out.setdefault((app, name), {}).setdefault(key, (index, field.key))
+    return out
+
+
+async def _check_cross_relations(db: Any, batch: _Batch, deadline: float) -> None:
+    """Step 4b (OPM-1f). Each new id of a covered relation names a record of the
+    target object of the system package that the member can read.
+
+    The member reads as ``Viewer(email)`` with NO roles, because a role belongs
+    to the source package. The target rule binds through ``scope_for``. The
+    check never takes the owner shortcut of the source package. A batch with no
+    covered id runs no statement. Any other batch runs one resolve statement
+    and one read for each target object, under the one deadline of the batch.
+
+    The import is local, because ``packages_store`` imports this module. The
+    check never calls ``ensure_system_package``: that call writes, and it takes
+    the ``apps`` row lock after the org lock. A missing anchor row refuses."""
+    from gateway.studio import packages_store
+
+    wanted = _cross_wanted(batch, packages_store.SYSTEM_MANIFESTS)
+    if not wanted:
+        return
+    owner_of = {app: packages_store.system_owner(app) for app, _ in wanted}
+    binds: dict[str, Any] = {"owners": sorted(set(owner_of.values())),
+                             "names": sorted({name for _, name in wanted})}
+    reader = Viewer(batch.viewer.email)
+    async with _time_limit(db, deadline, _RULE_TIMEOUT_MESSAGE) as timed:
+        rows = (await timed.execute(text(_CROSS_TARGETS_SQL), binds)).all()
+        targets = {(str(r[0]), str(r[1])): r for r in rows}
+        for (app, name), ids in sorted(wanted.items()):
+            row = targets.get((owner_of[app], name))
+            found: set[str] = set()
+            if row is not None:
+                scope = scope_for(stored_access(_json(row[4])), reader, owner=False,
+                                  rules=stored_rules(_json(row[5])))
+                if scope.reads:
+                    read = {"oid": str(row[3]), "pid": str(row[2]), "ids": sorted(ids)}
+                    sql = _scoped(_LINE_PARENTS_SQL, _LINE_PARENTS_SCOPED_SQL, scope, read)
+                    found = {str(r[0]) for r in (await timed.execute(text(sql), read)).all()}
+            for rid, (index, key) in sorted(ids.items(), key=lambda kv: kv[1][0]):
+                if rid not in found:
+                    batch.index = index
+                    raise _no_target(key, app, name)
+
+
 def _refuse_hidden_write(held: _Held, data: Any, *, create: bool = False) -> None:
     """C8a. A write that names a key hidden from the viewer is refused: the
     viewer cannot read the value back, and a refusal of it would show it.
@@ -5294,10 +5461,11 @@ async def _run_steps(db: Any, batch: _Batch) -> list[Record | bool]:
         batch.index = i
         answers.append(await _apply_write(db, batch, step))
     # One deadline (C1b) for every read after the writes: the parents of the
-    # lines (C13), the aggregates and the derived writes of the roll-ups (C7b),
-    # then the key checks.
+    # lines (C13), the targets of the cross-package relations (OPM-1f), the
+    # aggregates and the derived writes of the roll-ups (C7b), then the key checks.
     deadline = _clock() + studio_query.TIMEOUT_MS / 1000
     await _check_line_parents(db, batch, deadline)
+    await _check_cross_relations(db, batch, deadline)
     await _recompute_parents(db, batch, deadline)
     _check_org_caps(batch, usage, await _org_usage(db))
     keys = _check_records(batch)
@@ -5404,6 +5572,14 @@ async def apply_writes(db: Any, actor: str, *, package_id: str,
     object whose ``writer`` is another module, or that has a ``writer`` while
     *logic_module* is None, gives :class:`WriterOnly`. An update or a delete
     of a record of an append-only object gives :class:`AppendOnly`.
+
+    OPM-1f: a batch also reads past its own package for one check. Each new id
+    of a relation to an object of a system package (today ``crm.product``) must
+    name a record of that object in the bound org. The read runs as the email
+    of *viewer* with no roles, through the row rule of the target object. An id
+    that is missing, hidden, deleted, of another form or of another org gives
+    :class:`~acb_common.studio_fields.FieldError` with one text for the key. A
+    relation to any other target is not checked.
     """
     who = _actor(actor)
     seen = _check_viewer(viewer)

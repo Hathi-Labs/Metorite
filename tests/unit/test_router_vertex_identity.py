@@ -948,6 +948,16 @@ class TestTheRebuiltShape:
         with pytest.raises(vertex_identity.VertexRefused):
             vertex_identity.signed_call(_chat(response_format=response_format))
 
+    def test_the_rebuild_does_not_count_the_schema(self, vertex_on: None) -> None:
+        """Task 4367, review P1. ``signed_call`` runs on the event loop for a
+        stream, so it must not count. ``main.chat_completions`` counts each
+        schema once, on a worker thread, before any provider work
+        (``test_router_schema_budget.py::TestTheCountRunsOnce``)."""
+        from tests.unit.test_router_schema_budget import chain_bomb
+
+        for extra in _schema_positions(chain_bomb(30)):
+            vertex_identity.signed_call(_chat(**extra))
+
     @pytest.mark.parametrize("name", ["pydantic", "zod", "mcp"])
     def test_a_normal_schema_still_works(self, vertex_on: None, name: str) -> None:
         schema, rebuilt = _NORMAL_SCHEMAS[name]

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import hashlib
 import json
 import re
 import uuid
@@ -96,8 +97,25 @@ def _rev_row(seq: int, manifest: dict[str, Any], kind: str = "member",
             ANA, None, datetime.now(UTC))
 
 
-def _latest(seq: int, manifest: dict[str, Any]) -> tuple[Any, ...]:
-    return (seq, json.dumps(manifest), manifest_hash(manifest))
+def _full_rev(seq: int, manifest: dict[str, Any],
+              files: dict[str, str] | None) -> tuple[Any, ...]:
+    """A revision of ``get_revision`` with its manifest. *files* of None is a
+    revision from before G17b."""
+    return (str(uuid.uuid4()), seq, json.dumps(manifest), manifest_hash(manifest), "", "m",
+            "member", ANA, ANA, None, datetime.now(UTC),
+            None if files is None else json.dumps(files),
+            None if files is None else _fsha(files))
+
+
+def _latest(seq: int, manifest: dict[str, Any],
+            files: dict[str, str] | None = None) -> tuple[Any, ...]:
+    """The newest revision (G17b: with its files). *files* of None is ``{}``."""
+    doc = files or {}
+    return (seq, json.dumps(manifest), manifest_hash(manifest), json.dumps(doc), _fsha(doc))
+
+
+def _fsha(files: dict[str, str]) -> str:
+    return hashlib.sha256(store.files_text(files).encode("utf-8")).hexdigest()
 
 
 def _run(coro: Any) -> Any:
@@ -114,7 +132,7 @@ def _verbs(db: _FakeDb) -> list[str]:
 
 _GATEWAY = _ROOT / "apps" / "services" / "gateway" / "gateway"
 #: Each writer of a draft whose ``author`` is required (G17 finding 1).
-_DRAFT_WRITERS = ("create_package", "update_manifest", "rollback")
+_DRAFT_WRITERS = ("create_package", "update_manifest", "rollback", "save_draft_files")
 
 
 @pytest.mark.parametrize("name", _DRAFT_WRITERS)
@@ -173,6 +191,7 @@ def test_each_product_caller_names_an_author_and_only_persist_tool_is_exempt() -
     assert calls == sorted({
         (routes, "_create_checked", "_draft_author(user)"),
         (routes, "save_draft", "_draft_author(user)"),
+        (routes, "save_draft_files", "_draft_author(user)"),
         ("apps/services/gateway/gateway/studio/packages_store.py", "persist_tool", "NO_HISTORY"),
     }), calls
 
@@ -250,24 +269,28 @@ def test_a_rollback_writes_a_revision_and_its_version_names_it() -> None:
     """G17 finding 1. A rollback of A4 overwrites the draft. It now keeps the
     draft it overwrites and writes the copy as a new revision first."""
     now, older = _manifest(name="Now"), _manifest(name="Older")
-    db = _FakeDb(_pkg_row(now, live=2), _ver(older, 1), _NO_PATHS,
+    db = _FakeDb(_pkg_row(now, live=2), _ver(older, 1), _NO_PATHS, _NO_DRAFT, _NO_DRAFT,
                  _latest(5, now), _rev_row(6, older), _ver(older, 6))
     got = _run(store.rollback(db, ANA, str(uuid.uuid4()), 1, catalog={},
                               author=store.member_author(ANA)))
     assert got is not None and got.draft_revision == 6
     # The gate read of G8b-1 (the file paths of the target) runs before the
     # revision, and the draft files follow the target after the pointer.
+    # G17b: an authored rollback reads the draft files and the files of its
+    # target before the revision.
     assert _verbs(db) == ["SELECT id::text, slug,", "SELECT v.app_id::text, v.version,",
-                          "SELECT CASE WHEN", "SELECT seq, manifest,",
+                          "SELECT CASE WHEN", "SELECT draft_files, draft_files_sha256",
+                          "SELECT v.files, v.files_sha256", "SELECT seq, manifest,",
                           "INSERT INTO studio_draft_revisions", "INSERT INTO app_versions",
                           "UPDATE apps SET", "UPDATE apps SET", "INSERT INTO app_audit"]
-    rev = db.calls[4][1]
+    rev = db.calls[6][1]
     assert (rev["kind"], rev["author"], rev["message"]) == (
         "member", ANA, "Rolled back to version 1.")
     assert rev["hash"] == manifest_hash(older)
-    assert db.calls[5][0] == store._VERSION_COPY_SQL and db.calls[5][1]["rev"] == 6
-    assert db.calls[7][0] == store._DRAFT_FILES_ROLLBACK_SQL
-    assert json.loads(db.calls[8][1]["detail"])["draft_revision"] == 6
+    assert (rev["files"], rev["files_sha"]) == ("{}", store.EMPTY_FILES_SHA)
+    assert db.calls[7][0] == store._VERSION_COPY_SQL and db.calls[7][1]["rev"] == 6
+    assert db.calls[9][0] == store._DRAFT_FILES_ROLLBACK_SQL
+    assert json.loads(db.calls[10][1]["detail"])["draft_revision"] == 6
 
 
 def test_a_version_row_from_before_g17_reads_no_revision() -> None:
@@ -281,15 +304,17 @@ def test_a_version_row_from_before_g17_reads_no_revision() -> None:
 
 def test_a_save_with_an_author_appends_one_revision_after_the_update() -> None:
     old, new = _manifest(), _manifest(name="Two")
-    db = _FakeDb(_pkg_row(old), _pkg_row(new), _latest(1, old), _rev_row(2, new))
+    db = _FakeDb(_pkg_row(old), _pkg_row(new), _NO_DRAFT, _latest(1, old), _rev_row(2, new))
     got = _run(store.update_manifest(db, "Ana@X.test", str(uuid.uuid4()), new,
                                      author=store.member_author("Ana@X.test"),
                                      message="Renamed."))
     assert got is not None
     assert _verbs(db) == ["SELECT id::text, slug,", "UPDATE apps SET",
+                          "SELECT draft_files, draft_files_sha256",
                           "SELECT seq, manifest,", "INSERT INTO studio_draft_revisions"]
     assert db.calls[0][0].endswith(" FOR UPDATE")
-    params = db.calls[3][1]
+    params = db.calls[4][1]
+    assert (params["files"], params["files_sha"]) == ("{}", store.EMPTY_FILES_SHA)
     assert (params["kind"], params["author"], params["m"]) == ("member", ANA, ANA)
     assert params["message"] == "Renamed." and params["restores"] is None
     assert params["hash"] == manifest_hash(new)
@@ -299,17 +324,18 @@ def test_a_save_with_an_author_appends_one_revision_after_the_update() -> None:
 
 def test_a_save_by_mira_names_mira_and_the_member() -> None:
     old, new = _manifest(), _manifest(name="Two")
-    db = _FakeDb(_pkg_row(old), _pkg_row(new), _latest(1, old), _rev_row(2, new, "mira", "mira"))
+    db = _FakeDb(_pkg_row(old), _pkg_row(new), _NO_DRAFT, _latest(1, old),
+                 _rev_row(2, new, "mira", "mira"))
     _run(store.update_manifest(db, ANA, str(uuid.uuid4()), new, author=store.MIRA_AUTHOR))
-    params = db.calls[3][1]
+    params = db.calls[4][1]
     assert (params["kind"], params["author"], params["m"]) == ("mira", "mira", ANA)
     assert params["message"] == store.SAVED_TEXT
 
 
 def test_a_draft_that_no_revision_holds_is_kept_first_as_system() -> None:
     old, new = _manifest(), _manifest(name="Two")
-    db = _FakeDb(_pkg_row(old), _pkg_row(new), None, _rev_row(1, old, "system", "metorite"),
-                 _rev_row(2, new))
+    db = _FakeDb(_pkg_row(old), _pkg_row(new), _NO_DRAFT, None,
+                 _rev_row(1, old, "system", "metorite"), _rev_row(2, new))
     _run(store.update_manifest(db, ANA, str(uuid.uuid4()), new,
                                author=store.member_author(ANA)))
     inserts = [c[1] for c in db.calls if c[0].startswith("INSERT INTO studio_draft_revisions")]
@@ -321,7 +347,7 @@ def test_a_draft_that_no_revision_holds_is_kept_first_as_system() -> None:
 
 def test_a_save_that_changes_nothing_appends_no_revision() -> None:
     doc = _manifest()
-    db = _FakeDb(_pkg_row(doc), _pkg_row(doc), _latest(3, doc))
+    db = _FakeDb(_pkg_row(doc), _pkg_row(doc), _NO_DRAFT, _latest(3, doc))
     _run(store.update_manifest(db, ANA, str(uuid.uuid4()), doc, author=store.member_author(ANA)))
     assert not any(c[0].startswith("INSERT") for c in db.calls)
 
@@ -333,22 +359,24 @@ def test_a_create_with_an_author_writes_revision_1() -> None:
     assert _verbs(db)[1] == "INSERT INTO studio_draft_revisions"
     params = db.calls[1][1]
     assert params["message"] == store.CREATED_TEXT and params["diff"] == ""
+    assert (params["files"], params["files_sha"]) == ("{}", store.EMPTY_FILES_SHA)
 
 
 def test_a_revert_appends_a_new_revision_that_names_the_one_it_copied() -> None:
     one, now = _manifest(), _manifest(name="Two")
-    full = (str(uuid.uuid4()), 1, json.dumps(one), manifest_hash(one), "", "m", "member", ANA,
-            ANA, None, datetime.now(UTC))
-    db = _FakeDb(_pkg_row(now), full, _pkg_row(one), _latest(2, now), _rev_row(3, one))
+    full = _full_rev(1, one, {})
+    db = _FakeDb(_pkg_row(now), full, _NO_DRAFT, _pkg_row(one), _latest(2, now),
+                 _rev_row(3, one))
     got = _run(store.revert_to_revision(db, ANA, str(uuid.uuid4()), 1,
                                         author=store.member_author(ANA)))
     assert got is not None
     _pkg, revision = got
     assert revision.seq == 3
     assert _verbs(db) == ["SELECT id::text, slug,", "SELECT r.app_id::text, r.seq,",
+                          "SELECT draft_files, draft_files_sha256",
                           "UPDATE apps SET", "SELECT seq, manifest,",
                           "INSERT INTO studio_draft_revisions"]
-    params = db.calls[4][1]
+    params = db.calls[5][1]
     assert params["restores"] == 1 and params["message"] == "Reverted to revision 1."
     assert params["hash"] == manifest_hash(one)
 
@@ -363,6 +391,209 @@ def test_a_revert_to_the_draft_it_holds_writes_nothing() -> None:
                                       author=store.member_author(ANA)))
     assert str(exc.value) == store.REVERT_SAME
     assert not any(c[0].split()[0] in {"UPDATE", "INSERT"} for c in db.calls)
+
+
+# ── g. G17b: a revision holds the files ────────────────────────────────────
+
+APP = {"screens/App.tsx": "export default function App() { return null }\n"}
+APP2 = {"screens/App.tsx": "export default function App() { return 1 }\n"}
+
+
+@pytest.fixture
+def gate(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The answer of the code-right gate, and the count of its calls."""
+    from gateway.studio import code_right
+
+    state: dict[str, Any] = {"answer": None, "calls": 0}
+
+    async def fake(db: Any, member: Any, *, studio_held: bool | None) -> Any:
+        state["calls"] += 1
+        return state["answer"]
+
+    monkeypatch.setattr(code_right, "code_refusal", fake)
+    return state
+
+
+def _lock_row(manifest: dict[str, Any], files: dict[str, str] | None) -> tuple[Any, ...]:
+    return (None if files is None else _fsha(files), json.dumps(manifest),
+            None if files is None else json.dumps(files))
+
+
+def _inserts(db: _FakeDb) -> list[dict[str, Any]]:
+    return [c[1] for c in db.calls if c[0].startswith("INSERT INTO studio_draft_revisions")]
+
+
+def test_a_files_only_save_writes_a_revision_with_the_files(gate: dict[str, Any]) -> None:
+    doc = _manifest()
+    db = _FakeDb(_lock_row(doc, None), (_fsha(APP),), _latest(1, doc), _rev_row(2, doc))
+    got = _run(store.save_draft_files(db, ANA, str(uuid.uuid4()), APP,
+                                      author=store.member_author(ANA), expected_hash=None,
+                                      studio_held=True))
+    assert got is not None and got.sha256 == _fsha(APP)
+    assert _verbs(db) == ["SELECT draft_files_sha256, manifest,", "UPDATE apps SET",
+                          "SELECT seq, manifest,", "INSERT INTO studio_draft_revisions"]
+    (params,) = _inserts(db)
+    assert json.loads(params["files"]) == APP and params["files_sha"] == _fsha(APP)
+    assert params["hash"] == manifest_hash(doc) and params["message"] == store.FILES_SAVED_TEXT
+    assert "+++ revision 2/screens/App.tsx" in params["diff"]
+    assert "--- /dev/null" in params["diff"]
+
+
+def test_a_clear_writes_a_revision_of_no_files(gate: dict[str, Any]) -> None:
+    doc = _manifest()
+    db = _FakeDb(_lock_row(doc, APP), (None,), _latest(2, doc, APP), _rev_row(3, doc))
+    _run(store.save_draft_files(db, ANA, str(uuid.uuid4()), {},
+                                author=store.member_author(ANA), expected_hash=_fsha(APP),
+                                studio_held=True))
+    (params,) = _inserts(db)
+    assert (params["files"], params["files_sha"]) == ("{}", store.EMPTY_FILES_SHA)
+    assert params["message"] == store.FILES_CLEARED_TEXT
+    assert "+++ /dev/null" in params["diff"]
+    assert gate["calls"] == 0
+
+
+def test_a_file_save_with_no_history_writes_no_revision(gate: dict[str, Any]) -> None:
+    db = _FakeDb(_lock_row(_manifest(), None), (_fsha(APP),))
+    _run(store.save_draft_files(db, ANA, str(uuid.uuid4()), APP, author=store.NO_HISTORY,
+                                expected_hash=None, studio_held=True))
+    assert not any("studio_draft_revisions" in c[0] for c in db.calls)
+
+
+def test_a_file_save_whose_draft_no_revision_holds_keeps_it_first(gate: dict[str, Any]) -> None:
+    """The newest revision holds the manifest but not the stored files (a
+    revision from before G17b), so the save keeps the stored pair first."""
+    doc = _manifest()
+    old_style = (1, json.dumps(doc), manifest_hash(doc), None, None)
+    db = _FakeDb(_lock_row(doc, APP), (_fsha(APP2),), old_style,
+                 _rev_row(2, doc, "system", store.SYSTEM_AUTHOR), _rev_row(3, doc))
+    _run(store.save_draft_files(db, ANA, str(uuid.uuid4()), APP2,
+                                author=store.member_author(ANA), expected_hash=_fsha(APP),
+                                studio_held=True))
+    kept, saved = _inserts(db)
+    assert (kept["kind"], kept["files_sha"]) == ("system", _fsha(APP))
+    assert (saved["kind"], saved["files_sha"]) == ("member", _fsha(APP2))
+
+
+def test_each_writer_of_files_takes_a_required_author() -> None:
+    db = _FakeDb()
+    with pytest.raises(TypeError):
+        _run(store.save_draft_files(db, ANA, str(uuid.uuid4()), APP, expected_hash=None,
+                                    studio_held=True))
+    with pytest.raises(store.PackageStoreError):
+        _run(store.save_draft_files(db, ANA, str(uuid.uuid4()), APP, author=None,
+                                    expected_hash=None, studio_held=True))
+    assert db.calls == []
+
+
+def test_a_publish_after_a_files_only_save_writes_a_system_revision(gate: dict[str, Any]) -> None:
+    """The pair decides. The newest revision holds the manifest, but the draft
+    files changed with no history, so the publish keeps the draft first."""
+    doc = _manifest()
+    db = _FakeDb(_pkg_row(doc), (json.dumps(APP), _fsha(APP)), _latest(4, doc),
+                 _rev_row(5, doc, "system", store.SYSTEM_AUTHOR), _ver(doc, 5))
+    got = _run(store.publish_version(db, ANA, str(uuid.uuid4()), "", catalog={},
+                                     files_expected_hash=_fsha(APP), studio_held=True))
+    assert got is not None and got.draft_revision == 5
+    (kept,) = _inserts(db)
+    assert kept["files_sha"] == _fsha(APP) and json.loads(kept["files"]) == APP
+
+
+def test_a_revert_restores_the_files_of_the_revision(gate: dict[str, Any]) -> None:
+    one, now = _manifest(), _manifest(name="Two")
+    db = _FakeDb(_pkg_row(now), _full_rev(1, one, APP), (json.dumps(APP2), _fsha(APP2)),
+                 _pkg_row(one), None, _latest(2, now, APP2), _rev_row(3, one))
+    got = _run(store.revert_to_revision(db, ANA, str(uuid.uuid4()), 1,
+                                        author=store.member_author(ANA), studio_held=True))
+    assert got is not None and gate["calls"] == 1
+    write = next(c for c in db.calls if c[0] == store._DRAFT_FILES_UPDATE_SQL)
+    assert json.loads(write[1]["files"]) == APP and write[1]["sha"] == _fsha(APP)
+    (params,) = _inserts(db)
+    assert params["files_sha"] == _fsha(APP) and params["restores"] == 1
+
+
+def test_a_revert_of_files_only_is_not_revert_same(gate: dict[str, Any]) -> None:
+    """REVERT_SAME compares the pair: the same manifest with other files reverts."""
+    doc = _manifest()
+    db = _FakeDb(_pkg_row(doc), _full_rev(1, doc, APP), (json.dumps(APP2), _fsha(APP2)),
+                 _pkg_row(doc), None, _latest(2, doc, APP2), _rev_row(3, doc))
+    got = _run(store.revert_to_revision(db, ANA, str(uuid.uuid4()), 1,
+                                        author=store.member_author(ANA), studio_held=True))
+    assert got is not None and _inserts(db)[0]["files_sha"] == _fsha(APP)
+
+
+@pytest.mark.parametrize("code", ["code_off", "code_paused"])
+def test_a_revert_to_files_that_the_gate_refuses_writes_nothing(
+        gate: dict[str, Any], code: str) -> None:
+    gate["answer"] = code
+    db = _FakeDb(_pkg_row(_manifest(name="Two")), _full_rev(1, _manifest(), APP), _NO_DRAFT)
+    with pytest.raises(store.CodeRefused) as exc:
+        _run(store.revert_to_revision(db, ANA, str(uuid.uuid4()), 1,
+                                      author=store.member_author(ANA), studio_held=True))
+    assert exc.value.code == code
+    assert not any(c[0].split()[0] in {"UPDATE", "INSERT"} for c in db.calls)
+
+
+def test_a_revert_to_files_over_the_limit_writes_nothing(gate: dict[str, Any]) -> None:
+    many = {f"f{i}.ts": "x" for i in range(101)}
+    db = _FakeDb(_pkg_row(_manifest(name="Two")), _full_rev(1, _manifest(), many), _NO_DRAFT)
+    with pytest.raises(store.FilesLimitExceeded):
+        _run(store.revert_to_revision(db, ANA, str(uuid.uuid4()), 1,
+                                      author=store.member_author(ANA), studio_held=True))
+    assert not any(c[0].split()[0] in {"UPDATE", "INSERT"} for c in db.calls)
+
+
+def test_a_revert_to_a_revision_from_before_g17b_keeps_the_draft_files(
+        gate: dict[str, Any]) -> None:
+    one, now = _manifest(), _manifest(name="Two")
+    db = _FakeDb(_pkg_row(now), _full_rev(1, one, None), (json.dumps(APP), _fsha(APP)),
+                 _pkg_row(one), _latest(2, now, APP), _rev_row(3, one))
+    got = _run(store.revert_to_revision(db, ANA, str(uuid.uuid4()), 1,
+                                        author=store.member_author(ANA), studio_held=True))
+    assert got is not None
+    assert not any(c[0] == store._DRAFT_FILES_UPDATE_SQL for c in db.calls)
+    (params,) = _inserts(db)
+    assert params["files_sha"] == _fsha(APP)
+
+
+def test_an_authored_rollback_revision_holds_the_files_of_its_target(
+        gate: dict[str, Any]) -> None:
+    now, older = _manifest(name="Now"), _manifest(name="Older")
+    db = _FakeDb(_pkg_row(now, live=2), _ver(older, 1), (list(APP),), _NO_DRAFT,
+                 (json.dumps(APP), _fsha(APP)), _latest(5, now), _rev_row(6, older),
+                 _ver(older, 6))
+    got = _run(store.rollback(db, ANA, str(uuid.uuid4()), 1, catalog={},
+                              author=store.member_author(ANA), studio_held=True))
+    assert got is not None and got.draft_revision == 6 and gate["calls"] == 1
+    (params,) = _inserts(db)
+    assert json.loads(params["files"]) == APP and params["files_sha"] == _fsha(APP)
+
+
+def test_a_rollback_to_a_tool_version_keeps_the_draft_files_in_its_revision(
+        gate: dict[str, Any]) -> None:
+    now, older = _manifest(name="Now"), _manifest(name="Older")
+    db = _FakeDb(_pkg_row(now, live=2), _ver(older, 1), (["tool.json", "main.py"],),
+                 (json.dumps(APP), _fsha(APP)), _latest(5, now, APP), _rev_row(6, older),
+                 _ver(older, 6))
+    _run(store.rollback(db, ANA, str(uuid.uuid4()), 1, catalog={},
+                        author=store.member_author(ANA), studio_held=True))
+    assert not any(c[0] == store._ROLLBACK_TARGET_FILES_SQL for c in db.calls)
+    (params,) = _inserts(db)
+    assert params["files_sha"] == _fsha(APP)
+
+
+def test_the_diff_names_each_changed_file_under_the_one_cap() -> None:
+    doc = _manifest()
+    out = store.revision_diff(doc, doc, 3, before_files={"a.ts": "1\n", "b.ts": "same"},
+                              after_files={"a.ts": "2\n", "b.ts": "same", "c.ts": "new"})
+    assert "--- revision 3/a.ts" in out and "+++ revision 4/a.ts" in out
+    assert "+++ revision 4/c.ts" in out and "b.ts" not in out
+    assert not out.startswith("--- revision 3\n")  # the manifest did not change
+    big = {"a.ts": "x\n" * (store.MAX_DIFF_BYTES // 2 + 10)}
+    assert store.revision_diff(doc, doc, 1, before_files={}, after_files=big) == \
+        store.DIFF_TOO_LARGE
+    ends = store.revision_diff(doc, doc, 1, before_files={"a.ts": "x"},
+                               after_files={"a.ts": "x\n"})
+    assert "a.ts" in ends
 
 
 # ── c. Tenancy and the member ──────────────────────────────────────────────
@@ -469,3 +700,46 @@ def test_the_migration_is_expand_only_with_force_rls() -> None:
 
 def test_the_r8_twin_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_studio_draft_revisions_r8.py" in r8_lists.must_run()
+    assert "tests/unit/test_studio_draft_revisions_files_r8.py" in r8_lists.must_run()
+
+
+#: G17b. Found by content, never by number (R1).
+_FILES_MIGRATION = next(
+    p for p in (_ROOT / "infra" / "postgres").glob("*.sql")
+    if "COMMENT ON COLUMN studio_draft_revisions.files IS" in p.read_text(encoding="utf-8"))
+
+
+def test_the_files_migration_is_expand_only_with_the_cap_of_the_store() -> None:
+    sql = _FILES_MIGRATION.read_text(encoding="utf-8")
+    body = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
+    assert "ADD COLUMN IF NOT EXISTS files JSONB NULL" in body
+    assert "ADD COLUMN IF NOT EXISTS files_sha256 TEXT NULL" in body
+    assert f"octet_length(files::text) <= {store.MAX_FILES_BYTES}" in body
+    assert "(files IS NULL) = (files_sha256 IS NULL)" in body
+    assert not re.search(r"\bDROP\s+(TABLE|COLUMN)\b|\bRENAME\b|\bUPDATE\s+\w|TRIGGER",
+                         body, re.I)
+    assert _fsha({}) == store.EMPTY_FILES_SHA
+
+
+def test_the_store_binds_each_module_constant_once():
+    """G17b fence. Two branches once each added ``_VERSION_FILES_SQL`` to the
+    store, and git merged them with no conflict. The second binding replaced
+    the first when the module loaded, and the rollback ran the wrong query.
+    Ruff does not report a rebound module constant, so this test does."""
+    from pathlib import Path
+
+    src = Path(store.__file__).read_text(encoding="utf-8")
+    seen: dict[str, int] = {}
+    twice: list[str] = []
+    for node in ast.parse(src).body:
+        targets = []
+        if isinstance(node, ast.Assign):
+            targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            targets = [node.target.id]
+        for name in targets:
+            if name.isupper():
+                if name in seen:
+                    twice.append(f"{name} at lines {seen[name]} and {node.lineno}")
+                seen.setdefault(name, node.lineno)
+    assert not twice, "a module constant is bound twice: " + "; ".join(twice)

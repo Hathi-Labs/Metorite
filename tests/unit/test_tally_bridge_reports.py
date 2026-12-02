@@ -33,6 +33,9 @@ ANSWERS = {
     "Bills Receivable": SYNTHETIC / "SYNTHETIC_bills_receivable.xml",
     "Bills Payable": SYNTHETIC / "SYNTHETIC_bills_receivable.xml",
     "Day Book": SYNTHETIC / "SYNTHETIC_day_book.xml",
+    "BridgeVouchersInRange": SYNTHETIC / "SYNTHETIC_day_book.xml",
+    "BridgeLedgerVouchers": SYNTHETIC / "SYNTHETIC_day_book.xml",
+    "BridgeOneLedger": SYNTHETIC / "SYNTHETIC_ledgers.xml",
     "Stock Summary": SYNTHETIC / "SYNTHETIC_stock_summary.xml",
 }
 GUID = "a1b2c3d4-0000-1111-2222-333344445555-00000065"
@@ -158,7 +161,15 @@ def test_ledger_statement_rows():
             reader=reader,
         )
     )
-    assert _statics(reader.sent[0])["LEDGERNAME"] == "Alpha Traders"
+    # TLR-5: the ledger with its balance on the to-date, then its vouchers.
+    # The name is a variable value, never TDL text.
+    assert [r.findtext("HEADER/ID") for r in reader.sent] == [
+        "BridgeOneLedger",
+        "BridgeLedgerVouchers",
+    ]
+    for r in reader.sent:
+        assert _statics(r)["BridgeLedgerName"] == "Alpha Traders"
+        assert (_statics(r)["SVFROMDATE"], _statics(r)["SVTODATE"]) == ("20260101", "20260131")
     assert body["rows"] == [
         {
             "date": "2026-01-03",
@@ -179,8 +190,55 @@ def test_ledger_statement_rows():
             "side": "Cr",
         },
     ]
-    # Not proven yet: Tally's opening and closing wait for recording R06.
-    assert body["opening"] is None and body["closing"] is None
+    # The closing is Tally's balance on the to-date (Dr 12500.50). The month
+    # moved Dr 11800.00 and Cr 10000.00, so the opening is Dr 10700.50.
+    assert body["closing"] == {"amount": "12500.50", "side": "Dr"}
+    assert body["opening"] == {"amount": "10700.50", "side": "Dr"}
+    assert "note" not in body
+
+
+def test_ledger_statement_of_a_quiet_month_says_no_entries():
+    body = ok(
+        call(
+            "ledger_statement",
+            {"ledger": "Beta & Sons", "from_date": "2026-01-01", "to_date": "2026-01-31"},
+        )
+    )
+    assert body["rows"] == [] and body["note"] == "No entries in this range."
+    # No movement, so the opening equals the closing.
+    assert body["opening"] == body["closing"] == {"amount": "7300.00", "side": "Cr"}
+
+
+def test_ledger_statement_of_an_empty_answer_says_no_entries():
+    # R06 answered <ENVELOPE></ENVELOPE>. For a ledger that exists, that is
+    # a range with no entries, not a parse error.
+    class Empty(FakeReader):
+        async def post(self, envelope: bytes):
+            req = SafeET.fromstring(envelope)
+            if req.findtext("HEADER/ID") == "BridgeLedgerVouchers":
+                self.sent.append(req)
+                return parse_answer(b"<ENVELOPE></ENVELOPE>")
+            return await super().post(envelope)
+
+    body = ok(
+        call(
+            "ledger_statement",
+            {"ledger": "Cash", "from_date": "2026-01-01", "to_date": "2026-01-31"},
+            reader=Empty(),
+        )
+    )
+    assert body["rows"] == [] and body["note"] == "No entries in this range."
+    assert body["opening"] == body["closing"] == {"amount": "1250.75", "side": "Dr"}
+
+
+def test_ledger_statement_names_a_ledger_that_does_not_exist():
+    text = err(
+        call(
+            "ledger_statement",
+            {"ledger": "Nobody", "from_date": "2026-01-01", "to_date": "2026-01-31"},
+        )
+    )
+    assert text == "The company 'Alpha Co' has no ledger named 'Nobody'."
 
 
 def test_brief_test_9_a_range_of_120_days_is_refused_by_name():
@@ -251,6 +309,53 @@ def test_outstanding_refuses_another_side():
 
 
 # --- list_vouchers and get_voucher --------------------------------------------------------
+
+
+def test_list_vouchers_sends_a_voucher_collection_with_the_period_and_named_fields():
+    reader = FakeReader()
+    ok(call("list_vouchers", {"from_date": "2026-01-10", "to_date": "2026-01-31"}, reader=reader))
+    req = reader.sent[0]
+    # R09, the Day Book report, ignored the range on a real Tally.
+    assert (req.find("HEADER/TYPE").text, req.find("HEADER/ID").text) == (
+        "Collection",
+        "BridgeVouchersInRange",
+    )
+    sv = req.find("BODY/DESC/STATICVARIABLES")
+    assert (sv.findtext("SVFROMDATE"), sv.findtext("SVTODATE")) == ("20260110", "20260131")
+    fetch = [f.strip() for f in req.find(".//COLLECTION/FETCH").text.split(",")]
+    assert "AllLedgerEntries" not in fetch and "AllLedgerEntries.Amount" in fetch
+
+
+def test_list_vouchers_drops_a_voucher_outside_the_range_whatever_tally_sends():
+    # The synthetic answer holds 3, 15 and 20 January. Ask from the 10th.
+    body = ok(call("list_vouchers", {"from_date": "2026-01-10", "to_date": "2026-01-31"}))
+    assert [v["date"] for v in body["vouchers"]] == ["2026-01-15", "2026-01-20"]
+
+
+class CountingReader(FakeReader):
+    """Answers a voucher collection as a real Tally does: DESC/CMPINFO with a
+    <VOUCHER> count first (recorded R13, 2026-12-02), then the vouchers."""
+
+    async def post(self, envelope: bytes):
+        self.sent.append(SafeET.fromstring(envelope))
+        body = (SYNTHETIC / "SYNTHETIC_day_book.xml").read_text(encoding="utf-8")
+        body = body.replace(
+            "<BODY>", "<BODY><DESC><CMPINFO><VOUCHER>342</VOUCHER></CMPINFO></DESC>", 1
+        )
+        assert "CMPINFO" in body
+        return parse_answer(body.encode())
+
+
+def test_list_vouchers_never_answers_the_cmpinfo_count_as_a_voucher():
+    body = ok(
+        call(
+            "list_vouchers",
+            {"from_date": "2026-01-01", "to_date": "2026-01-31"},
+            reader=CountingReader(),
+        )
+    )
+    assert [v["number"] for v in body["vouchers"]] == ["101", "7", "3"]
+    assert body["row_count"] == 3
 
 
 def test_list_vouchers_filters_and_pages():
