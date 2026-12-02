@@ -194,6 +194,28 @@ def test_ledger_statement_of_a_quiet_month_says_no_entries():
     assert body["opening"] == body["closing"] == {"amount": "7300.00", "side": "Cr"}
 
 
+def test_ledger_statement_of_an_empty_answer_says_no_entries():
+    # R06 answered <ENVELOPE></ENVELOPE>. For a ledger that exists, that is
+    # a range with no entries, not a parse error.
+    class Empty(FakeReader):
+        async def post(self, envelope: bytes):
+            req = SafeET.fromstring(envelope)
+            if req.findtext("HEADER/ID") == "BridgeLedgerVouchers":
+                self.sent.append(req)
+                return parse_answer(b"<ENVELOPE></ENVELOPE>")
+            return await super().post(envelope)
+
+    body = ok(
+        call(
+            "ledger_statement",
+            {"ledger": "Cash", "from_date": "2026-01-01", "to_date": "2026-01-31"},
+            reader=Empty(),
+        )
+    )
+    assert body["rows"] == [] and body["note"] == "No entries in this range."
+    assert body["opening"] == body["closing"] == {"amount": "1250.75", "side": "Dr"}
+
+
 def test_ledger_statement_names_a_ledger_that_does_not_exist():
     text = err(
         call(

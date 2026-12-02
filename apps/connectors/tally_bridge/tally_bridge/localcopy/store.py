@@ -99,13 +99,26 @@ def to_json(s: Snapshot) -> bytes:
             "copied_at": s.copied_at.isoformat(),
             "max_alter_id": s.max_alter_id,
             "ledgers": [
-                [x.name, x.group, _amount(x.opening), _amount(x.closing)] for x in s.ledgers
+                # A closing that Tally did not give is null, never a zero (TLR-6).
+                [
+                    x.name,
+                    x.group,
+                    _amount(x.opening),
+                    _amount(x.closing) if x.closing_given else None,
+                ]
+                for x in s.ledgers
             ],
             "vouchers": [_voucher_out(v) for v in s.vouchers.values()],
         },
         separators=(",", ":"),
         ensure_ascii=False,
     ).encode("utf-8")
+
+
+def _ledger_in(x: list) -> Ledger:
+    if x[3] is None:
+        return Ledger(x[0], x[1], _amount_of(x[2]), Amount(Decimal(0), None), closing_given=False)
+    return Ledger(x[0], x[1], _amount_of(x[2]), _amount_of(x[3]))
 
 
 def from_json(raw: bytes) -> Snapshot:
@@ -115,7 +128,7 @@ def from_json(raw: bytes) -> Snapshot:
         company=d["company"],
         copied_at=datetime.fromisoformat(d["copied_at"]),
         max_alter_id=int(d["max_alter_id"]),
-        ledgers=[Ledger(x[0], x[1], _amount_of(x[2]), _amount_of(x[3])) for x in d["ledgers"]],
+        ledgers=[_ledger_in(x) for x in d["ledgers"]],
         vouchers={v.guid: v for v in vouchers},
     )
 
