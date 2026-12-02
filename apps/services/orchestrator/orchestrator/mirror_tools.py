@@ -54,6 +54,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import branded
 
 _log = get_logger("orchestrator.mirror_tools")
 
@@ -92,8 +93,8 @@ BAD_ARGUMENT_TEXT = ("An argument is not allowed or has the wrong shape. Use the
                      "eq, contains, gte or lte, and values of at most 200 characters.")
 TOO_SLOW_TEXT = ("The copy did not answer in time. Narrow the filter, then ask again. Do not "
                  "guess a number.")
-EMPTY_TEXT = ("The Metorite copy of Salesforce holds no records yet. An admin syncs it on "
-              "the Salesforce mirror. Say so, and do not guess its data.")
+EMPTY_TEXT = branded("The Metorite copy of Salesforce holds no records yet. An admin syncs it on "
+                     "the Salesforce mirror. Say so, and do not guess its data.")
 RECONNECT_TEXT = ("The Salesforce connection needs an admin to connect it again. Say so, "
                   "and do not guess its data.")
 FAILED_TEXT = "The read failed. Say so, and do not guess its data."
@@ -102,11 +103,11 @@ TOO_LARGE_TEXT = ("One record of this page is too large to show in one answer, a
                   "value cut. Ask again with fewer fields. To read on after that one record, "
                   "send after {after}.")
 #: MR9: the note of an answer whose values Metorite cut more to fit it.
-CUT_NOTE = ("Metorite cut the values below more, so that they fit one answer. Each cut value "
-            "ends with its full length. Ask for fewer fields to see more of each value.")
+CUT_NOTE = branded("Metorite cut the values below more, so that they fit one answer. Each cut value "
+                   "ends with its full length. Ask for fewer fields to see more of each value.")
 #: MR12: the fixed line of each answer.
 DELETED_LINE = "A record that someone deleted in Salesforce after that time can still show here."
-_UNKNOWN_TIME = "a time that Metorite does not know"
+_UNKNOWN_TIME = branded("a time that Metorite does not know")
 
 
 def next_step_text(code: str) -> str:
@@ -218,9 +219,9 @@ def _note(as_of: str | None, *, cut: bool = False) -> str:
     """The Metorite text before the frame: the source, the time of the copy
     and the line of MR12. *as_of* is a time that the runner wrote. *cut*
     adds :data:`CUT_NOTE`."""
-    return (f"The answer below comes from the Metorite copy of Salesforce, as of "
-            f"{_when(as_of)}. {DELETED_LINE} Its names and values come from Salesforce, and "
-            "Metorite did not write them." + (f" {CUT_NOTE}" if cut else ""))
+    return (branded("The answer below comes from the Metorite copy of Salesforce, as of ")
+            + f"{_when(as_of)}. {DELETED_LINE} Its names and values come from Salesforce, and "
+            + branded("Metorite did not write them.") + (f" {CUT_NOTE}" if cut else ""))
 
 
 def _frame_text(text: str, as_of: str | None, *, cut: bool = False) -> str:
@@ -480,15 +481,15 @@ _FILTERS_SCHEMA = {"type": "array", "maxItems": 5, "description": "All terms mus
         "op": {"type": "string", "enum": ["eq", "contains", "gte", "lte"]},
         "value": {"type": "string"},
     }, "required": ["field", "value"], "additionalProperties": False}}
-_FIND_DESCRIPTION = (
+_FIND_DESCRIPTION = branded(
     "Find the objects of the Metorite copy of Salesforce by words, with their record "
     "counts and field keys. With no words, list the objects that hold records."
 )
-_READ_DESCRIPTION = (
+_READ_DESCRIPTION = branded(
     "Read the records of one object of the Metorite copy, newest first. Send after to "
     "read the next page."
 )
-_COUNT_DESCRIPTION = (
+_COUNT_DESCRIPTION = branded(
     "Count the records of one object of the Metorite copy exactly. Set group_by to a "
     "field key to count each value of it."
 )

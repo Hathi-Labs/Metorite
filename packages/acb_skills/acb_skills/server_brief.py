@@ -224,9 +224,10 @@ def api_brief(label: str, name: str, summary: str = "", ops: Iterable[str] = (),
 #: MIR-4 (MR15): the one line of the Metorite copy of Salesforce. Metorite
 #: wrote it. It names no object, no host and no count. A pinned text.
 MIRROR_LINE = (
-    "- Salesforce copy (Metorite mirror)\n"
-    f"  {METORITE_HEADER} Metorite keeps a read-only copy of the Salesforce records of "
-    "this organization. Call mirror_find_objects with source salesforce to find an object "
+    branded("- Salesforce copy (Metorite mirror)\n  ")
+    + METORITE_HEADER
+    + branded(" Metorite keeps a read-only copy of the Salesforce records of this organization. ")
+    + "Call mirror_find_objects with source salesforce to find an object "
     "and its field keys. Then read its records with mirror_read_records, or count them "
     "with mirror_count_records. Each answer says how old the copy is."
 )
