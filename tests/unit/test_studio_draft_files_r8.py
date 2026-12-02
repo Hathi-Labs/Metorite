@@ -310,8 +310,8 @@ def test_a_paused_org_refuses_a_file_save(world) -> None:
         mid = (await _call(ana, packages.get_package, package_id=pid))["package"]["manifest"]["id"]
         manifest_saved = await _call(ana, packages.save_draft, package_id=pid,
                                      request=_Request(_manifest(mid)))
-        published = await _call(ana, packages.publish, package_id=pid,
-                                request=_Request({"notes": ""}))
+        published = await _call(ana, packages.publish, package_id=pid, request=_Request(
+            {"notes": "", "files_based_on": first["draft_files_sha256"]}))
         return pid, refused, read, manifest_saved, published
 
     pid, refused, read, manifest_saved, published = _run(world, go)
@@ -321,7 +321,7 @@ def test_a_paused_org_refuses_a_file_save(world) -> None:
     assert read["files"] == APP
     assert _stored(world, pid) == (APP, _sha(APP))
     assert not isinstance(manifest_saved, HTTPException), manifest_saved.detail
-    # G8b (task 4858): the draft holds files, so the publish asks the gate again.
+    # G8b (task 4858): the publish names the draft files, so it asks the gate again.
     assert isinstance(published, HTTPException) and published.status_code == 403
     assert published.detail["code"] == "code_paused"
 
