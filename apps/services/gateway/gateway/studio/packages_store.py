@@ -780,6 +780,13 @@ class DraftChanged(Exception):
     (STU-G1c review round 1). The route answers 409 ``draft_changed``."""
 
 
+class DraftFilesUnnamed(DraftChanged):
+    """A publish of a draft that holds files named no ``files_based_on``
+    (G8b review, P2). It is a :class:`DraftChanged`, so the route still
+    answers 409 ``draft_changed``. Its body adds ``reason: files_unnamed``,
+    so a chat tool can tell it from a race (G16a, task 4887)."""
+
+
 def _expect(manifest: dict[str, Any], expected_hash: str | None) -> None:
     """Raise :class:`DraftChanged` when *expected_hash* is given and is not
     the canonical hash of *manifest* (``studio_manifest.manifest_hash``, the
@@ -1764,7 +1771,7 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
         if draft_sha is not None and files_expected_hash is None:
             # The strict rule of the save: a publish that names no hash of the
             # draft files never copies them (G8b review, P2).
-            raise DraftChanged(DRAFT_FILES_UNNAMED_TEXT)
+            raise DraftFilesUnnamed(DRAFT_FILES_UNNAMED_TEXT)
         if draft_sha is not None:
             refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
             if refusal is not None:
