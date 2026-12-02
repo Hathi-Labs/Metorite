@@ -1673,7 +1673,12 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 **Status.** The owner accepted the seven decisions on 2026-12-01 (task 4221,
 answer 7e7947a7), and IDLE-6b is its own slice. IDLE-6b, the sender, is
 BUILT (task 4496). It sends nothing until the owner mints a `box:runner`
-token for the box. IDLE-6c and IDLE-6d are not built.
+token for the box. IDLE-6c, the pill, is in PR 3398.
+
+IDLE-6d, the My Day card, is BUILT (task 4498, 2026-12-02). It is dark
+behind `AGENT_BOX_HEALTH_ORGS` and `MY_DAY_PROVIDERS`. The gateway sums M
+from the read `list_agent_machines` (`box_health.idle_would`). The card opens
+Projects, because no link opens the Agents map directly.
 
 **What it is.** The owner sees how much idle work the machines hold, without
 a second store. The view adds two things:
