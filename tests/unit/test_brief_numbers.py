@@ -194,7 +194,7 @@ def gather_run(monkeypatch, cards, *, capped=frozenset(), compose=False, answer=
     from gateway.brief import flags, phrase
     from gateway.jobs import queue
 
-    seen = SimpleNamespace(claims=[], prompts=[], model_lead=None)
+    seen = SimpleNamespace(claims=[], prompts=[], model_lead=None, template_lead=None)
 
     async def snapshot(org, user, now=None):
         return loop.Snapshot(list(cards), now, None, True, True, capped=capped)
@@ -221,6 +221,8 @@ def gather_run(monkeypatch, cards, *, capped=frozenset(), compose=False, answer=
     async def set_lead(db, member, run_id, lead, *, source, claim_ids=()):
         if source == "model":
             seen.model_lead = lead
+        else:
+            seen.template_lead = lead
 
     async def ask(member, messages, ref):
         seen.prompts.append(messages)
@@ -283,3 +285,33 @@ def test_the_model_never_gets_a_count(monkeypatch):
     assert "[c7]" in prompt and "[c8]" not in prompt
     assert "threads wait for your reply" not in prompt and "value:" not in prompt
     assert seen.model_lead is None
+
+
+def test_nine_claimable_cards_store_a_lead_of_seven(monkeypatch):
+    """BR-4f. Catches a lead from ``plan.brief_parts``: it counts the 9 items
+    ("9 things need you."), and the member reads 7 lines. The stored turn
+    shows no "more" note."""
+    seen = gather_run(monkeypatch, waiting(9))
+    assert seen.template_lead.endswith("7 things need you.")
+    lines = gather.line_claims(seen.claims)
+    assert len(lines) == 7
+    stored = [store.Claim(id=f"id{c.position}", run_id="r", position=c.position,
+                          section=c.section, text=c.text, source_app=c.source_app,
+                          source_kind=c.source_kind, source_id=c.source_id,
+                          source_ids=c.source_ids, href=c.href, value=c.value,
+                          value_path=c.value_path, fingerprint=c.fingerprint)
+              for c in seen.claims]
+    _, parts = chat_brief.stored_parts(_run_row(seen.template_lead), stored)
+    assert parts.rest == 0
+    assert not chat_brief.brief_card(parts)["props"]["data"].get("note")
+
+
+def test_a_card_with_an_href_that_is_not_in_app_adds_no_line_to_the_lead(monkeypatch):
+    """BR-4f. Catches a lead from ``plan.brief_parts``: the card with an
+    outside href makes no claim row, and the lead still counts it."""
+    cards = [*waiting(1), card("email:acc:t9", href="https://x.test/a",
+                               facts=waiting(1)[0]["facts"], why="W", at=None,
+                               fingerprint="fp000002")]
+    seen = gather_run(monkeypatch, cards)
+    assert len(gather.line_claims(seen.claims)) == 1
+    assert seen.template_lead.endswith("1 thing needs you.")

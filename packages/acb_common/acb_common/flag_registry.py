@@ -132,6 +132,20 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_auth_me_shell_r8.py.
     agent_lenses_orgs: str = ""
 
+    # ── Agents: the Claude limit of a machine (LIMIT-1b, agent_coordination.md §3.12.20) ──
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, the machine record keeps the limit that a box reports,
+    # `GET /agent-machines` returns it as `limits`, a run that matches it reads
+    # `paused_limit`, the sweep of SW-10a sends no `agent_quiet` nudge for that
+    # run, and one bell goes out for each incident. Off, each write sets the
+    # three limit columns to NULL, and each field is absent or null. The route
+    # still needs AGENT_BOX_HEALTH_ORGS. The one reader is
+    # `acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads
+    # it. A SIGHUP reload applies a change. A flip is OWNER-GATE
+    # (`enforcement-flip`). Fence: tests/unit/test_agent_limit_alerts_r8.py.
+    agent_limit_alerts_orgs: str = ""
+
     # ── Agents: the map read (WS-MCP SW-102, agent_coordination.md §5.12) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -1261,6 +1275,23 @@ class FlagRegistry(BaseSettings):
 
     knowledge_orgs: str = ""
 
+    # ── Local connectors: the pairing (WS-LNK LNK-2, integrations_console.md §3.8.4) ──
+    #
+    # LINK_CONNECTOR_ORGS: a comma list of organization ids, or `*` for each
+    # one. Empty means off, the default. Off for an org, the approve and
+    # lookup routes of `routes/integrations_connectors.py` answer 404 for its
+    # admins. With the list empty, the two public routes of the agent edge
+    # (`/connectors/pair/start` and `/connectors/pair/poll`) answer 404 too.
+    # `acb_auth.connector_pairing.link_connector_allowed` and
+    # `link_connector_any` are the one readers. The gateway and the edge both
+    # read it, so both units need the same value. It is in `EDGE_FLAGS` of
+    # `scripts/flag_flip.py`: a flip writes both env files, sends SIGHUP to
+    # the gateway and restarts the edge (`docs/flag_reload.md`). A pairing gives a program
+    # on a customer's machine read access to the books, and its answers go to
+    # the model vendors, so only the owner flips it (LNK-Q2). Fences:
+    # tests/unit/test_connector_pairing.py, tests/unit/test_flag_flip.py.
+    link_connector_orgs: str = ""
+
     # ── MCP servers on native MAF agents (WS-8c, agent_architecture.md §12.2) ─
     #
     # `MAF_MCP_ORGS` lists the organization ids whose native MAF agents get
@@ -1852,6 +1883,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_alignment_findings_r8.py.
     triage_verdict_orgs: str = ""
 
+    # ── The off switch of the user tools (SBX-6a, agent_sandbox.md §12.7) ──
+    #
+    # A DENY list: the organization ids whose `tools` target is off, or `*`
+    # for each one. Empty, the default, disables nothing. It opens nothing:
+    # the tools target still needs `tools:<org>` in MAF_CODING_SCOPE. Both
+    # sides compare in lower case. Listed, `build_tool` and `run_tool` refuse
+    # each new step, and the reaper stops an idle tools container. A running
+    # step finishes. The one reader is
+    # `orchestrator.sandbox_broker.tools_enabled`. A SIGHUP reload applies a
+    # change (`docs/flag_reload.md`). 🔴 A change on a box is gate
+    # `enforcement-flip`. Fences: tests/unit/test_sandbox_scope_all_orgs.py,
+    # tests/unit/test_sandbox_broker_tools.py and tests/unit/test_flag_reload.py.
+    user_tool_disabled_orgs: str = ""
+
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -1963,6 +2008,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     home_tools_orgs
     image_analysis_orgs
     integration_access_orgs
+    link_connector_orgs
     integrations_catalog_orgs
     mcp_mail_precedence_orgs
     mcp_oauth_own_client_orgs

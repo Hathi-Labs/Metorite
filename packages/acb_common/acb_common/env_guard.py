@@ -273,6 +273,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # can use each integration. It opens an access-control route for the org,
     # so only the operator writes it.
     "INTEGRATION_ACCESS_ORGS",
+    # integrations_console.md §3.8.4 LNK-2: the orgs whose admins may approve
+    # the pairing of a program on a customer's machine. It opens a credential
+    # path for the org, so only the owner writes it.
+    "LINK_CONNECTOR_ORGS",
     # Task 4701: the orgs whose console draws the new integrations catalog.
     # It changes what each member of the org sees, so only the operator writes
     # it.
@@ -474,6 +478,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # On, a box token with box:runner writes the health of its box, so only
     # the owner writes it.
     "AGENT_BOX_HEALTH_ORGS",
+    # WS-MCP LIMIT-1b: AGENT_LIMIT_ALERTS_ORGS keeps the Claude limit of a
+    # machine and sends a bell to the members and the admins of an org, so
+    # only the owner writes it.
+    "AGENT_LIMIT_ALERTS_ORGS",
     # WS-MCP SW-108b-1: AGENT_DISPATCH_RECORD_ORGS lets an orchestrator write a
     # dispatch record for an org. A tenant must not open it for another org,
     # so only the owner writes it.
@@ -560,6 +568,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "METORITE_ALARM_STATE",
     # BOX-RES (task 4235): the slice that the lane keeper starts lanes in.
     "KEEPER_LANE_SLICE",
+    # IDLE-6b (task 4496): the record sender of box_health.sh and its test
+    # seams (the idle report, the header helper, the curl). A tenant must never save these.
+    "BOX_HEALTH_IDLE_REPORT", "BOX_HEALTH_HELPER", "BOX_HEALTH_CURL",
     # task 4578: the name prefixes that make a session a lane. A tenant must
     # never save it.
     "KEEPER_LANE_PREFIXES",
@@ -569,6 +580,18 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # LANE-LIFE-1 (task 4629): the lane keeper's life mode (off, dry or on).
     # It moves only by an enforcement-flip. A tenant must never save it.
     "KEEPER_LIFE_MODE",
+    # LANE-LIFE-3 (task 4631): the most live lanes on one machine for the take
+    # of a queue row (decision 5). A tenant must never save it.
+    "KEEPER_LANE_CAP",
+    # LANE-LIFE-2 (task 4630): the worktree root of scripts/worktree.sh, which
+    # lane_release.py reads to find the slug of a worktree. A tenant must
+    # never save it.
+    "METORITE_WT_ROOT",
+    # LANE-LIFE-2: the session id of the caller, which exempts only that one
+    # session in a self-release of its lane. A tenant must never save it.
+    "CLAUDE_CODE_SESSION_ID",
+    # LANE-LIFE-2: the folder of the slot leases of dev_db.sh.
+    "METORITE_SCRATCH_LEASE_DIR",
     # CIV-LIVE (task 4060): the stop log that the weekly review reads, and a
     # fixed time for its test (delivery_review.sh). A tenant must never save these.
     "LANE_STOPS", "LANE_STOPS_NOW",
@@ -613,6 +636,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # member's machine, never on a box. The match upper-cases a name, so the
     # reporter's SystemDrive is listed as SYSTEMDRIVE.
     "APPDATA", "LOCALAPPDATA", "SYSTEMDRIVE",
+    # LIMIT-1b (task 4703): the same reporter finds machine.env on Windows
+    # from the profile folder.
+    "USERPROFILE",
     # The process environment: shell, Python, Go, linker, TLS, resolver.
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "TEMP",
     "TMP", "LANG", "LANGUAGE", "TZ", "IFS", "ENV", "PS1", "PS2", "PS3",

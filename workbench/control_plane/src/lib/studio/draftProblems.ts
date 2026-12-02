@@ -134,6 +134,15 @@ export function checkDraft(manifest: unknown): Problem[] {
 }
 
 /**
+ * True when the door takes `object:<name>.list` from these actions (`verbMap`), so a header count of
+ * that object shows. The Pages tab reads the same rule (task 4365), so the two never disagree.
+ */
+export function countCanShow(actions: unknown, name: string): boolean {
+  const list = Array.isArray(actions) ? actions : [];
+  return !!verbMap(list as unknown as DeclaredAction[])[`object:${name}.list`];
+}
+
+/**
  * STU-AF7b. A header count reads `object:<name>.list` through the door. With no action that the door
  * takes for that verb (`verbMap`), the page draws no count and says nothing. A2 does not refuse it,
  * so this warning tells the author. An object that the app does not have is the refusal of A2.
@@ -144,12 +153,11 @@ function checkHeaderCounts(
   actions: Record<string, unknown>[],
   warn: (path: string, message: string) => void,
 ): void {
-  const verbs = verbMap(actions as unknown as DeclaredAction[]);
   const pages = Array.isArray(manifest.pages) ? manifest.pages : [];
   pages.forEach((p, i) => {
     if (!isObject(p) || !isObject(p.header) || !isObject(p.header.count)) return;
     const name = text(p.header.count.object);
-    if (!names.has(name) || verbs[`object:${name}.list`]) return;
+    if (!names.has(name) || countCanShow(actions, name)) return;
     warn(`$.pages[${i}].header.count.object`,
       `The header count of the ${text(p.id) || "unnamed"} page does not show. Add an action that uses object:${name}.list.`);
   });

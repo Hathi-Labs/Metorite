@@ -1,9 +1,9 @@
 {
-  "email": 8528,
+  "email": 8573,
   "email-setup": 8198,
   "crm-records": 3889,
-  "projects": 7793,
-  "projects-plan": 6887,
+  "projects": 7864,
+  "projects-plan": 6967,
   "projects-structure": 6671,
   "projects-bulk": 5964,
   "projects-reminders": 4781,
@@ -26,7 +26,7 @@
   "org-admin": 3158,
   "people": 1951,
   "calendar-connections": 366,
-  "notes": 4001,
+  "notes": 4303,
   "chat-threads": 1910,
   "chat-files": 834,
   "agent-registry": 1173

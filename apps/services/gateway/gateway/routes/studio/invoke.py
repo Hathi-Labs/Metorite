@@ -278,6 +278,11 @@ The render is in no executor set, so a workflow write never reaches it.
   (:func:`_do_object_write`) run in ONE SAVEPOINT, and each refusal rolls the
   file row back. The audit row holds ``file_id`` and ``size_bytes``, and no
   value. The C3 event of the update goes out once, after the commit.
+* D13c-3: in the same SAVEPOINT, after the update, ``files_store.drop_replaced``
+  deletes each older file row of the same record and field. So a field holds
+  one file row, and a refused render keeps the old row. The audit row holds
+  the count as ``replaced``. A render needs a live version that holds the
+  object: else 409 ``not_published``, in session A, before any child process.
 * An append-only object and an object with a ``writer`` get 422
   ``access_denied`` in session A, before any child process starts.
 * A failed render answers the status of the renderer with ``render_failed``.
@@ -810,6 +815,14 @@ RECORD_CHANGED_TEXT = "This record changed while its PDF was made, so make the P
 #: Round 2 (P0). A publish of the package came between the read and the write.
 APP_CHANGED = "app_changed"
 APP_CHANGED_TEXT = "This app was published while the PDF was made, so make the PDF again."
+#: D13c-3. A render needs a live version that holds its object. The code and
+#: the status are those of ``routes/studio/packages.py`` (``NOT_PUBLISHED``).
+NOT_PUBLISHED = "not_published"
+NO_LIVE_VERSION_TEXT = (
+    "This app has no published version, so publish it first, then make the PDF again.")
+NO_LIVE_OBJECT_TEXT = (
+    "The published version of this app does not hold this object, so publish the app again, "
+    "then make the PDF again.")
 
 #: C13. The codes and the sentences of a refused list of lines.
 TOO_MANY_LINES = "too_many_lines"
@@ -923,6 +936,9 @@ class _Outcome:
     #: row and the log. Set only after the file and the field are written.
     file_id: str | None = None
     file_size: int | None = None
+    #: D13c-3. The count of the older file rows of the same field that a
+    #: render deleted. Set only after the file and the field are written.
+    replaced: int | None = None
     #: D13c. The answer of a render that wrote: ``{file, record}``.
     rendered: dict[str, Any] | None = None
 
@@ -3019,12 +3035,23 @@ def _render_field(obj: objects_store.StudioObject, key: str) -> _Fail | None:
     return _refused(FIELD_INVALID, RENDER_FIELD_TEXT.format(key=safe), field=safe)
 
 
+def _not_published(message: str) -> _Fail:
+    """D13c-3. 409 ``not_published`` with *message*: a render with no live
+    version, or with a live version that does not hold the object."""
+    return _Fail("refused", NOT_PUBLISHED, HTTPException(status_code=409, detail={
+        "code": NOT_PUBLISHED, "message": message}))
+
+
 def _held_render(package: _App, ref: UsesRef | None, out: _Outcome,
                  uses: str | None) -> packages_store.Package | None:
     """The package of the owner when a later check still finds the render
     *uses* of the first check, else None. A refusal of the check stays. Else
-    another ``uses`` gets ``source_not_open``, and a viewer gets
-    ``read_only``."""
+    another ``uses`` gets ``source_not_open``.
+
+    The type guard fails closed and no path reaches it today. ``refusal_for``
+    gives a viewer ``read_only`` in the check, so *out* holds a refusal
+    first. A package that went is a 404 of ``_check`` before this runs. The
+    guard stays, so an app that is not the owner's package never writes."""
     if out.refusal is not None or ref is None:
         return None
     if ref.source != "object" or ref.op != RENDER_OP or out.uses != uses:
@@ -3072,10 +3099,18 @@ async def _render_read(db: Any, member: str, package: packages_store.Package, re
     # Round 2 (P0): the PDF is at most as wide as the narrowest reader. Each
     # reader of the file reads the live version, so the PDF reads it too.
     live = await _resolve.live_version(db, app_id=package.id)
-    app = None if live is None else _viewer.version_app(package.id, live.version, live.manifest)
+    if live is None:
+        # D13c-3: no reader reads an app with no live version.
+        out.fail = _not_published(NO_LIVE_VERSION_TEXT)
+        return None
+    app = _viewer.version_app(package.id, live.version, live.manifest)
     hidden = await objects_store.reader_hidden_keys(db, package_id=package.id, object_id=obj.id)
-    if live is None or app is None or hidden is None or obj.name not in app.object_names:
+    if app is None or hidden is None:
         out.object_missing = True
+        return None
+    if obj.name not in app.object_names:
+        # D13c-3: the draft holds the object, and the live version does not.
+        out.fail = _not_published(NO_LIVE_OBJECT_TEXT)
         return None
     shown = app.project_record(obj.name, rec)
     # Relation titles as the narrowest reader: a title of a record that some
@@ -3137,7 +3172,10 @@ async def _render_write(db: Any, member: str, package: packages_store.Package, r
 async def _render_store(db: Any, member: str, package: packages_store.Package,
                         obj: objects_store.StudioObject, read: _RenderRead, title: str,
                         pdf: bytes, out: _Outcome) -> None:
-    """The lock, the compare and the one SAVEPOINT of the file and the field."""
+    """The lock, the compare and the one SAVEPOINT of the file, the field and
+    the sweep. D13c-3: after the write of the field, the sweep deletes each
+    older file row of the same record and field. So the new row, the field
+    and the sweep commit together, or nothing does."""
     try:
         rec = await objects_store.lock_record(
             db, obj.id, read.record.id, package_id=package.id, viewer=_row_viewer(member),
@@ -3163,6 +3201,7 @@ async def _render_store(db: Any, member: str, package: packages_store.Package,
     name = record_document.file_name(title)
     update = UsesRef(source="object", object=obj.name, op="update")
     fid: str | None = None
+    replaced = 0
     try:
         async with db.begin_nested():
             # The file first: D13b-2 refuses a file id with no file row.
@@ -3175,6 +3214,11 @@ async def _render_store(db: Any, member: str, package: packages_store.Package,
                 # _do_object_write sets out and never raises, so the door
                 # raises here and the file row goes with the SAVEPOINT.
                 raise _Undo
+            # D13c-3: the field names the new file now, so each older row of
+            # the same field goes, in this SAVEPOINT.
+            replaced = await files_store.drop_replaced(
+                db, package_id=package.id, object_id=obj.id, record_id=rec.id,
+                field_key=read.field, keep_id=fid)
     except _Undo:
         fid = None
     except files_store.FileStoreError as exc:
@@ -3182,7 +3226,7 @@ async def _render_store(db: Any, member: str, package: packages_store.Package,
         out.fail = _refused(FILE_REFUSED, str(exc))
     if fid is None:
         return
-    out.file_id, out.file_size = fid, len(pdf)
+    out.file_id, out.file_size, out.replaced = fid, len(pdf), replaced
     out.rendered = {"file": {"id": fid, "name": name, "size_bytes": len(pdf)},
                     "record": {"id": rec.id}}
 
@@ -3216,11 +3260,18 @@ async def _run_render(request: Request, user: UserContext, pid: str, action: str
     member = str(user.email)
     org = str(user.organization_id or "")
     first_uses = out.uses
+    raised: int | None = None
     try:
         await _render_steps(request, member, org, pid, action, out, first_uses)
+    except HTTPException as exc:
+        # A later ``_check`` raises 404 for a package that went. The log
+        # line names that status, not the status of *out*.
+        raised = exc.status_code
+        raise
     finally:
         _log.info("studio.invoke.render", app_id=pid, record_id=out.record_id,
-                  file_id=out.file_id, size_bytes=out.file_size, status=_render_status(out),
+                  file_id=out.file_id, size_bytes=out.file_size,
+                  status=_render_status(out) if raised is None else raised,
                   duration_ms=int((time.monotonic() - started) * 1000))
 
 
@@ -3367,6 +3418,9 @@ def _audit_detail(out: _Outcome) -> dict[str, Any]:
         # D13c: the PDF that a render wrote, by its id and its size only.
         detail["file_id"] = out.file_id
         detail["size_bytes"] = out.file_size
+    if out.replaced is not None:
+        # D13c-3: the count of the older file rows that the render deleted.
+        detail["replaced"] = out.replaced
     if out.viewer:
         # J2a: the row of a viewer names the installed version that it read.
         detail["viewer"] = True
