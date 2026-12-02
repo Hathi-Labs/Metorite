@@ -384,6 +384,16 @@ async def load(db: Any, org: str, name: object) -> Template | None:
     return from_stored(stored) if stored is not None else None
 
 
+async def holds(db: Any, org: str, template_id: str) -> bool:
+    """True when *org* holds a template row of *template_id*, in the
+    caller's tenant session. The draft route (S4a) sets
+    ``replaces_existing`` from it. It reads the row only and builds nothing,
+    so a row that fails a rule still counts."""
+    if not isinstance(template_id, str) or not _ID.fullmatch(template_id):
+        return False
+    return await _read(db, org, template_id) is not None
+
+
 async def org_ids(db: Any, org: str) -> list[str]:
     """The ids of the org templates of *org*, in id order, and no T1 id.
     Empty, with no read, while ``API_DISCOVERY_ORGS`` does not hold *org*."""
@@ -620,6 +630,7 @@ __all__ = [
     "delete",
     "from_stored",
     "has_room",
+    "holds",
     "load",
     "org_ids",
     "org_lock_key",

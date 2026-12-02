@@ -77,7 +77,8 @@ def test_the_scan_sees_the_api_modules() -> None:
     names = {p.name for p in _api_modules()}
     assert {"template.py", "zoho_books.py", "connect.py", "call.py", "__init__.py",
             "integrations_api_connect.py", "api_connections.py",
-            "api_egress.py", "api_org_read.py", "api_org_templates.py"} <= names, names
+            "api_egress.py", "api_org_read.py", "api_org_templates.py",
+            "api_discovery.py"} <= names, names
 
 
 @pytest.mark.parametrize("path", _api_modules(), ids=lambda p: p.name)
