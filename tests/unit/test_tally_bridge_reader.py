@@ -15,6 +15,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
+import re
 import sys
 import time
 from datetime import date
@@ -38,7 +39,14 @@ from tally_bridge.reader import (  # noqa: E402
     envelope,
 )
 from tally_bridge.reader.parse import clean, parse_answer  # noqa: E402
-from tally_bridge.reader.recording import RECORDINGS, write_requests  # noqa: E402
+from tally_bridge.reader.recording import (  # noqa: E402
+    DATE_TOKENS,
+    RECORDINGS,
+    SAMPLE_GUID,
+    Dates,
+    placeholder_requests,
+    write_requests,
+)
 from tally_bridge.reader.values import (  # noqa: E402
     from_tally_date,
     parse_amount,
@@ -160,11 +168,48 @@ def test_the_last_step_of_every_builder_refuses_a_request_that_is_not_an_export(
         envelope._bytes(env)
 
 
-def test_the_committed_requests_match_the_builders(tmp_path):
-    written = write_requests(tmp_path, "COMPANY NAME", "LEDGER NAME")
-    assert [p.name for p in written] == [r.file for r in RECORDINGS]
-    for p in written:
-        assert (REQUESTS / p.name).read_bytes() == p.read_bytes(), p.name
+def test_the_committed_requests_match_the_builders():
+    # TLR-9: the committed files hold placeholders, never a real date or name.
+    built = placeholder_requests()
+    assert list(built) == [r.file for r in RECORDINGS]
+    on_disk = sorted(p.name for p in REQUESTS.iterdir())
+    assert on_disk == sorted(built), "a request file with no builder, or a builder with no file"
+    for name, body in built.items():
+        assert (REQUESTS / name).read_bytes() == body, name
+        text = body.decode("utf-8")
+        assert not re.search(r"(19|20)[0-9]{6}", text), name
+        assert "COMPANY NAME" in text or name.startswith("R02"), name
+
+
+def test_each_request_that_rerecord_names_has_a_builder():
+    text = (ROOT / "RERECORD.md").read_text(encoding="utf-8")
+    named = set(re.findall(r"`(R[0-9]{2}[a-z]?_[a-z_]+\.xml)`", text))
+    assert named, "RERECORD.md names no request file"
+    assert named <= {r.file for r in RECORDINGS}, named - {r.file for r in RECORDINGS}
+
+
+def test_the_recorder_fills_each_token_that_the_requests_hold():
+    script = (ROOT / "recorder" / "record.ps1").read_text(encoding="utf-8")
+    for token in (*DATE_TOKENS.values(), "COMPANY NAME", "LEDGER NAME", "VOUCHER TYPE"):
+        assert f"'{token}'" in script, token
+    assert SAMPLE_GUID in script
+
+
+def test_write_requests_puts_the_given_dates_in(tmp_path):
+    dates = Dates(date(2026, 4, 1), date(2026, 11, 30), date(2026, 11, 1), date(2026, 11, 30))
+    written = write_requests(tmp_path, "Alpha Co", "Cash", dates)
+    tb = next(p for p in written if p.name == "R04_trial_balance.xml").read_text(encoding="utf-8")
+    assert "<SVFROMDATE>20260401</SVFROMDATE>" in tb and "<SVTODATE>20261130</SVTODATE>" in tb
+
+
+def test_write_requests_refuses_dates_out_of_order(tmp_path):
+    with pytest.raises(ValueError):
+        write_requests(
+            tmp_path,
+            "Alpha Co",
+            "Cash",
+            Dates(date(2026, 4, 1), date(2026, 3, 31), date(2026, 11, 1), date(2026, 11, 30)),
+        )
 
 
 # --- The parser ----------------------------------------------------------------

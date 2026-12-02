@@ -3,7 +3,8 @@
     python -m tally_bridge new-token   # print a new read token and its hash, once
     python -m tally_bridge serve       # address mode on BIND_HOST:BIND_PORT
     python -m tally_bridge setup-link  # a new setup key, and the address that opens the page
-    python -m tally_bridge record-requests <folder> --company "<name>" --ledger "<name>"
+    python -m tally_bridge record-requests <folder> --company "<name>" --ledger "<name>" \
+        --year-from YYYY-MM-DD --as-of YYYY-MM-DD --month-from YYYY-MM-DD --month-to YYYY-MM-DD
     python -m tally_bridge delete-copy # delete every local copy (TLY-4)
     python -m tally_bridge apply-windows --windows      # TLY-5: sign-in task, firewall
     python -m tally_bridge uninstall-windows --windows  # TLY-5: undo every change
@@ -81,6 +82,13 @@ def main(argv: list[str] | None = None) -> int:
         "--dev-link-file", help="pair, serve: DEV ONLY, a file that holds the link credential"
     )
     parser.add_argument("--ledger", help="record-requests: a busy ledger with a known Dr balance")
+    for flag, what in (
+        ("--year-from", "the first day of the books"),
+        ("--as-of", "the as-of date"),
+        ("--month-from", "the first day of a month with vouchers"),
+        ("--month-to", "the last day of that month"),
+    ):
+        parser.add_argument(flag, help=f"record-requests: {what}, YYYY-MM-DD")
     parser.add_argument("--settings-file", help="serve, setup-link: the settings file (JSON)")
     parser.add_argument(
         "--dev-secret-file", help="serve, setup-link: DEV ONLY, a file that holds the hashes"
@@ -132,14 +140,26 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _record(args: argparse.Namespace) -> int:
+    from datetime import date
     from pathlib import Path
 
-    from tally_bridge.reader.recording import write_requests
+    from tally_bridge.reader.recording import Dates, write_requests
 
-    if not (args.folder and args.company and args.ledger):
-        print("record-requests needs a folder, --company and --ledger.", file=sys.stderr)
+    need = (args.year_from, args.as_of, args.month_from, args.month_to)
+    if not (args.folder and args.company and args.ledger and all(need)):
+        print(
+            "record-requests needs a folder, --company, --ledger, --year-from, --as-of,"
+            " --month-from and --month-to.",
+            file=sys.stderr,
+        )
         return 2
-    for path in write_requests(Path(args.folder), args.company, args.ledger):
+    try:
+        dates = Dates(*(date.fromisoformat(x) for x in need))
+        written = write_requests(Path(args.folder), args.company, args.ledger, dates)
+    except ValueError as exc:
+        print(f"record-requests: {exc}", file=sys.stderr)
+        return 2
+    for path in written:
         print(path)
     return 0
 
