@@ -123,9 +123,10 @@ The rules:
     a Copilot agent's repo ``.mcp.json`` server and the gateway's own MCP client
     (``gateway.connections.mcp_tools``) are not framed here. The gate frames
     only when the remote call answered (:func:`_note_server_answer`). The frame changes no card and marks no
-    session: MCP-NC1 stays as it is. It marks the bound RUN, before the
-    frame (SBX-20c, ``agent_sandbox.md`` §12.8, owner call O4), so
-    ``build_tool`` shows its card in that run. A fault of the frame gives
+    session: MCP-NC1 stays as it is. A ``link`` row is the one exception (rule 15).
+    The frame marks the bound RUN, before it frames (SBX-20c,
+    ``agent_sandbox.md`` §12.8, owner call O4), so ``build_tool`` shows its
+    card in that run. A fault of the frame gives
     :data:`RESULT_UNFRAMED_TEXT`, never the raw answer. Fence:
     ``tests/unit/test_mcp_result_untrusted_frame.py``.
 13. **The error of a server is data too** (task 3896, ``chat_connected_systems.md``
@@ -149,8 +150,9 @@ The rules:
     asks the map of ``failure_log.mcp_error_code`` first. So a timeout, a
     closed or lost session, an HTTP status and a connect fault still raise,
     and the attach path (rule 9) does not change. The text marks no session,
-    as an answer marks none. It marks the bound run, as an answer does
-    (SBX-20c). Fence: ``tests/unit/test_mcp_tool_error_text.py``.
+    as an answer marks none, except for a ``link`` row (rule 15). It marks the
+    bound run, as an answer does (SBX-20c). Fence:
+    ``tests/unit/test_mcp_tool_error_text.py``.
 14. **A listed tool loads when the model calls it** (task 3924,
     ``chat_connected_systems.md`` §3.5). The model can call a tool of a server
     before ``load_tool``. MAF then answers "not found" and runs no middleware,
@@ -168,6 +170,20 @@ The rules:
     the unknown-tool answer. :func:`attach_mcp_tools` puts the middleware FIRST,
     so it reads the run's live list before a provider middleware copies it.
     Fence: ``tests/unit/test_mcp_tool_autoload.py``.
+15. **An answer of a local connector marks the session** (LNK-3c, rule d of
+    ``integrations_console.md`` §3.8.7). The attach marks the tool of a
+    ``link`` row (:func:`server_is_link`). Rules 12 and 13 frame its answer,
+    its server-side error and the index of its list loader, as for a URL
+    row. Then the gate marks the chat session with
+    ``egress.mark_untrusted_answer`` (:func:`_mark_link_answer`). So each
+    later MCP call of the session asks the card, a read of the same
+    connector too. The answer shows only when the mark is durable (a Redis
+    write, or a session that a batch run minted). Else the gate shows
+    :data:`LINK_UNMARKED_TEXT`. The one ``egress-mark`` key is the mark of
+    an email answer too, so the chat then also takes each effect of that
+    mark (``integrations_console.md`` §3.8.12 row (m)). A URL row marks no session: that gap is a
+    finding of its own (§3.8.12). Fence:
+    ``tests/unit/test_connector_link_injection.py``.
 
 Fences: ``tests/unit/test_maf_mcp_injection.py``,
 ``tests/unit/test_maf_mcp_org_scope_r8.py``,
@@ -740,6 +756,9 @@ _ACTS_AS_KEY = "_in8c_acts_as"
 #: CSY-6: the key that holds the ``instructions`` of the server's ``initialize``
 #: answer, the raw string or None. Third-party text: only the brief reads it.
 _INSTRUCTIONS_KEY = "_csy6_instructions"
+#: LNK-3c: the key that holds True for the tool of a ``link`` row (rule d of
+#: ``integrations_console.md`` §3.8.7). Only the attach writes it.
+_LINK_KEY = "_lnk3c_link"
 
 
 def server_acts_as(tool: Any) -> tuple[str, str] | None:
@@ -761,6 +780,15 @@ def server_always_confirms(tool: Any) -> bool:
     The attach writes the flag from the registry row. A tool with no flag
     reads as false, as a row with no key does."""
     return getattr(tool, "__dict__", {}).get(_ALWAYS_CONFIRM_KEY) is True
+
+
+def server_is_link(tool: Any) -> bool:
+    """True when the server of *tool* is a ``link`` row (LNK-3c, rule d).
+
+    The attach writes the flag from ``outbound_guard.is_link_server``. A tool
+    with no flag, or a value that is not a real ``True``, reads as a URL row,
+    so its answer marks no session, as before."""
+    return getattr(tool, "__dict__", {}).get(_LINK_KEY) is True
 
 
 def server_instructions(tool: Any) -> str | None:
@@ -1318,6 +1346,8 @@ async def attach_mcp_tools(
             tool.__dict__[_ALWAYS_CONFIRM_KEY] = server.always_confirm is True
             # MCP-C2: the admin's read-only key, as the registry parsed it.
             tool.__dict__[_READ_ONLY_KEY_KEY] = server.read_only_key is True
+            # LNK-3c, rule d: each answer of a ``link`` row marks the session.
+            tool.__dict__[_LINK_KEY] = outbound_guard.is_link_server(server)
             # IN-8c (D98): the card names the admin that an OAuth row acts as.
             if server.oauth and server.acts_as and host:
                 tool.__dict__[_ACTS_AS_KEY] = (str(server.acts_as), host)
@@ -1470,6 +1500,13 @@ UNREADABLE_ARGUMENTS_TEXT = (
 RESULT_UNFRAMED_TEXT = (
     branded("[not shown: Metorite could not mark the answer of {tool} as data, so the "
     "answer is not shown. Do not call the tool again for it.]")
+)
+#: What the model reads when Metorite cannot mark the chat after the answer of
+#: a local connector (LNK-3c, rule d). The answer of the program is not shown.
+LINK_UNMARKED_TEXT = (
+    branded("[not shown: Metorite could not mark this chat after the answer of {tool}, "
+    "a tool of a local connector, so the answer is not shown. Do not call the "
+    "tool again for it.]")
 )
 
 # ── Task 1444: the answer of an MCP server reaches the model as data ────────
@@ -1641,15 +1678,50 @@ def frame_mcp_result(result: Any, what: str, *, label: str = RESULT_LABEL,
         return RESULT_UNFRAMED_TEXT.format(tool=tool or "the tool")
 
 
+async def _mark_link_answer(context: Any, tool: str) -> None:
+    """Rule d of ``integrations_console.md`` §3.8.7 (LNK-3c): the program of a
+    ``link`` row answered, so the chat session takes the mark.
+
+    The mark is ``egress.mark_untrusted_answer``, the one mark of an
+    untrusted answer. Each later MCP call of the session then asks the card
+    (step 3a of ``decide()``, read through ``egress.session_is_marked``), a
+    read of the same connector too.
+
+    The answer shows only when the mark is durable: ``mark_untrusted_answer``
+    returns True. That is a Redis write, or the process store of a session
+    that a batch run minted, which no other process reads. A Redis write
+    fault marks only the cache of this process, and a restart or a cache drop
+    loses that mark while the answer stays in the history. So a False, a
+    frame with no session and a fault each hide the answer: the result
+    becomes :data:`LINK_UNMARKED_TEXT` (repair round 1). The log line holds
+    the tool and the reason, never a word of the answer. Never raises, except
+    a cancel. Fence: ``tests/unit/test_connector_link_injection.py``."""
+    from acb_skills import egress
+
+    try:
+        if await egress.mark_untrusted_answer():
+            return
+        reason = "no_durable_mark"
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # the class only: no text of the answer
+        reason = type(exc).__name__
+    _log.warning("mcp.link_answer_unmarked", tool=tool, reason=reason)
+    context.result = LINK_UNMARKED_TEXT.format(tool=tool or "the tool")
+
+
 async def _call_and_frame(context: Any, call_next: Callable[[], Any], *,
-                          what: str, label: str, tool: str) -> None:
+                          what: str, label: str, tool: str, link: bool = False) -> None:
     """Run *call_next*, then frame ``context.result`` when the server answered.
 
     An inner step that answers for the tool (a held chat, the turn budget)
     writes Metorite's text and calls no server, so its text stays outside
     the frame. The spill runs inside the gate. ``recording_spill`` keeps
     the ref that it wrote in THIS call, so only that footer leaves the
-    block (task 3849)."""
+    block (task 3849).
+
+    *link* is True for a tool of a ``link`` row. Then an answer of the
+    program also marks the session (:func:`_mark_link_answer`, LNK-3c)."""
     from acb_skills.tool_result_spill import recording_spill
 
     flag = [False]
@@ -1669,6 +1741,8 @@ async def _call_and_frame(context: Any, call_next: Callable[[], Any], *,
         context.result = frame_mcp_result(
             getattr(context, "result", None), what, label=label, tool=tool,
             spill_ref=spilled[-1] if spilled else "")
+        if link:
+            await _mark_link_answer(context, tool)
 
 
 # ── Task 3896: the error of an MCP server reaches the model as data ─────────
@@ -1992,15 +2066,24 @@ async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
 
     A server-side error answers as text (task 3896,
     :func:`_answer_server_error`), and the ``mcp.call`` line of the gate
-    keeps ``outcome=error``. Any other fault raises as before. The capture
-    site C5 wraps *call_next*, so it records the failure first."""
+    keeps ``outcome=error``. Any other fault raises as before, and MAF then
+    shows the model only "Error: Function failed.". The capture site C5
+    wraps *call_next*, so it records the failure first.
+
+    LNK-3c, rule d: for a tool of a ``link`` row (:func:`server_is_link`),
+    an answer and a server-side error each mark the session
+    (:func:`_mark_link_answer`). A URL row marks none, as before."""
+    link = server_is_link(owner)
     try:
-        await _call_and_frame(context, call_next, what=what, label=RESULT_LABEL, tool=shown)
+        await _call_and_frame(context, call_next, what=what, label=RESULT_LABEL,
+                              tool=shown, link=link)
     except Exception as exc:
         if not _answer_server_error(context, exc, server=server, remote=remote,
                                     shown=shown, owner=owner, errors=errors):
             raise
         rec["outcome"] = "error"
+        if link:
+            await _mark_link_answer(context, shown)
 
 #: The value that takes the place of a sensitive argument on the card.
 REDACTED = "[redacted]"
@@ -2444,8 +2527,11 @@ async def _pass_or_refuse_loader(tools: list[Any], context: Any, function: Any,
             # Task 1444: the index holds the server's names and descriptions.
             # Load and unload answer with MAF's own words and the local names.
             server = _local_name(found[0])
+            # LNK-3c, rule d: the program of a ``link`` row wrote the index.
+            link = any(server_is_link(t) for t in tools
+                       if any(f is function for f in _loader_functions(t)))
             await _call_and_frame(context, call_next, what=_INDEX_WHAT.format(server=server),
-                                  label=INDEX_LABEL, tool=f"{server} list")
+                                  label=INDEX_LABEL, tool=f"{server} list", link=link)
             return
         await call_next()
         return
