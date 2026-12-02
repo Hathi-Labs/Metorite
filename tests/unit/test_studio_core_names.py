@@ -100,8 +100,9 @@ def test_each_crm_target_is_a_ref_kind_of_the_crm_source() -> None:
 
 
 def test_the_lists_equal_the_shared_table() -> None:
-    """The browser twin (``draftProblems.ts``) holds its own copy of the three
-    lists. Both sides hold their copy equal to the shared table."""
+    """The browser twin (``coreTargets.ts``, which ``draftProblems.ts``
+    re-exports) holds its own copy of the three lists. Both sides hold their
+    copy equal to the shared table."""
     targets = _TARGETS["targets"]
     assert list(sf.CORE_RELATION_TARGETS) == targets["core"]
     assert dict(sf.CORE_TARGET_ALIASES) == targets["aliases"]
