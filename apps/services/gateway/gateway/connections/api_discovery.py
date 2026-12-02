@@ -29,9 +29,10 @@ answer gives 422 ``document_too_costly``. At most :data:`MAX_DRAFT_CHILDREN`
 children live in one gateway process, and a caller that finds no slot in
 :data:`DRAFT_SLOT_WAIT_S` gets 503 ``busy``.
 
-**The child confines itself** (task 4900) with Landlock and the seccomp
-filter of ``acb_skills/child_confine.py``. On a box where that cannot apply,
-it reads no byte and answers the fault ``unavailable``, and the route
+**The child confines itself on Linux** (task 4900) with Landlock and the
+seccomp filter of ``acb_skills/child_confine.py``. Off Linux, on a box where
+that cannot apply, or after any other fault before the first byte of stdin,
+it reads no byte and answers the fault ``unavailable``. The route then
 answers 503 ``draft_unavailable``: it FAILS CLOSED.
 
 **The parent trusts no field of the answer** (task 4900). It computes
@@ -325,7 +326,7 @@ async def run_child(payload: bytes, argv: list[str]) -> dict[str, Any] | str:
         return "crash"
     try:
         item = json.loads(bytes(answer.raw))
-    except ValueError:
+    except (ValueError, RecursionError):  # a forged deep answer is no 500
         return "bad_answer"
     return item if isinstance(item, dict) else "bad_answer"
 
@@ -364,8 +365,10 @@ def _check_draft(found: Draft, document_url: str) -> str:
     ``api_document.public_host``, the closed draft shape and the text rule of
     ``api_org_templates`` (``DRAFT_KEYS``, ``OP_KEYS``, ``text_ok``), and the
     ONE builder ``template_from_body``, which runs ``validate_org`` (the key
-    header of ``ORG_KEY_HEADERS``, the presets and the caps). At most 50 ops,
-    so the cost is near zero."""
+    header of ``ORG_KEY_HEADERS``, the presets and the caps). Last, the test
+    candidates are distinct op names with no path key, and the counts agree
+    with the ops and with ``dropped``. At most 50 ops, so the cost is near
+    zero."""
     draft = found.draft
     if found.document_host != (urlsplit(document_url).hostname or "").lower():
         return "document_host"
@@ -393,10 +396,13 @@ def _check_draft(found: Draft, document_url: str) -> str:
             KeyError, TypeError, ValueError):
         return "template"
     by_name = {op["name"]: op for op in ops}
-    if any(name not in by_name or by_name[name].get("path_keys")
-           for name in found.test_op_candidates):
+    candidates = found.test_op_candidates
+    if len(set(candidates)) != len(candidates) or any(
+            name not in by_name or by_name[name].get("path_keys") for name in candidates):
         return "test_op"
-    if found.kept != len(ops):
+    if (found.kept != len(ops) or found.seen < found.kept
+            or len(found.dropped) != min(found.dropped_count, MAX_DROPPED)
+            or not isinstance(found.truncated, bool)):
         return "counts"
     return ""
 
