@@ -31,8 +31,10 @@ export const GLASS_CC_SOURCE: Readonly<Record<string, string>> = {
   "--cc-muted": "--muted-foreground",
   "--cc-border": "--border",
   "--cc-secondary": "--secondary",
+  // A sandbox uses `--cc-primary` as link text and as a fill, so it keeps the
+  // raw tint, with the ink that reads on that tint (task 4788).
   "--cc-primary": "--primary",
-  "--cc-primary-fg": "--primary-foreground",
+  "--cc-primary-fg": "--primary-tint-foreground",
   // `--accent` IS the tint in glass (`--accent: var(--primary)`).
   "--cc-accent": "--primary",
   "--cc-success": "--success",
