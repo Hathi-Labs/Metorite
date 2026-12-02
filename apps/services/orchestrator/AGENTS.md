@@ -39,6 +39,13 @@ A bare test file name is under `tests/unit/`, and a bare spec name is under
    - Each store function takes `organization_id` as a required keyword. The caller reads it from the server side: the session, the run's argument, the bound tenant of the run, or the process record of the sweep. Never from a request field.
    - With no org, a function touches no key, logs `steer.no_org`, and never raises. A terminal event with no org keeps the unread notes for `end_of_run`.
    - The discard callback of `_forget_durable` gets the org by value. It runs later on the owner's loop, where no tenant need be bound. Fences: `test_steer_tenant.py`, `test_tenant_keys_real_redis.py` (a private real Redis).
+5c. **A detached run has an org, and its local task keeps it** (task 4922, MT-1e slice 2b-1). The run keys do not move in this slice.
+   - The FIRST statement of `stream_relay.start_detached` refuses a start with no org (`RunOrgMissing`, a `SupersedeRefused`). Do not put a read or a write above it.
+   - `_DETACHED_ORGS` holds the org of each task of `_DETACHED_TASKS`. Set them together, and remove them together through `_forget_task`.
+   - `cancel_run` and `_apply_control_local` refuse a run of another org, even when `run_control_verdict` reads `idle`. Each control applier registers with its run's org. Each `dispatch_control` and `publish_control` gives the caller's org.
+   - Design G (owner answer 70025e60): one live run per thread id across the deployment. A start of another org refuses while the run lives. `cc:runowner` stays a raw process key.
+   - `_keep_run_alive` refreshes `cc:active` and `cc:runowner` together. Do not refresh one without the other.
+   - Fences: `test_run_org_guard.py`, `test_run_org_guard_design_g.py`, `test_redis_key_sites.py`.
 6. All agents must go through MAF. No raw Copilot SDK path for business execution.
 7. mutation_runner.py runs inside the Docker sandbox and uses the Copilot SDK directly (by design).
 8. workflow_tools.py gives published workflows to every agent as a trio: `list_workflows`, `run_workflow` and `get_workflow_run` (spec `workflows_app.md` F13). The gated `_tool_injection` pipeline injects it.

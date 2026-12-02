@@ -1988,7 +1988,10 @@ if _HAS_MAF:
                     get_detached_task,
                     run_detached,
                 )
-                from orchestrator.stream_relay import SupersedeRefused
+                from orchestrator.stream_relay import (
+                    RunOrgMissing,
+                    SupersedeRefused,
+                )
                 try:
                     # `actor` is not decoration: run_detached's reset DELETES the
                     # thread's event log, and without a recorded owner this
@@ -2008,6 +2011,20 @@ if _HAS_MAF:
                         organization_id=_organization_id,
                     ):
                         yield f"data: {_json.dumps(evt)}\n\n"
+                except RunOrgMissing:
+                    # Task 4348 slice 2b-1: the session has no org. The start
+                    # refused before any state changed, and the generator
+                    # never ran. A refusal, never the direct stream below.
+                    _log.warning("copilot_chat.run_org_missing")
+                    yield "data: " + _json.dumps({
+                        "type": "RUN_ERROR",
+                        "code": "run_org_missing",
+                        "message": (
+                            "This session has no organization, so the "
+                            "assistant cannot run here."
+                        ),
+                    }) + "\n\n"
+                    return
                 except SupersedeRefused:
                     _log.warning("copilot_chat.supersede_refused")
                     yield "data: " + _json.dumps({

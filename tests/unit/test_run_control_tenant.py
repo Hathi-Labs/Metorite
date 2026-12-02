@@ -103,12 +103,15 @@ def test_an_unreadable_redis_is_unknown(monkeypatch):
 # stream_relay.cancel_run(organization_id=...)
 # ---------------------------------------------------------------------------
 
-def _local_task(loop_holder: list) -> asyncio.Task:
+def _local_task(loop_holder: list, org: str = _ORG_A) -> asyncio.Task:
+    """A local run task of *org*, set with its org as ``start_detached``
+    sets them (task 4348 slice 2b-1)."""
     async def _forever():
         await asyncio.Event().wait()
 
     task = asyncio.get_running_loop().create_task(_forever())
     stream_relay._DETACHED_TASKS[_TID] = task
+    stream_relay._DETACHED_ORGS[_TID] = org
     loop_holder.append(task)
     return task
 
