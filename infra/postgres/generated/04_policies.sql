@@ -89,8 +89,8 @@ ALTER TABLE api_org_templates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE api_org_templates FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS api_org_templates_tenant_isolation ON api_org_templates;
 CREATE POLICY api_org_templates_tenant_isolation ON api_org_templates
-    USING      (organization_id = current_setting('app.tenant_id', true)::uuid)
-    WITH CHECK (organization_id = current_setting('app.tenant_id', true)::uuid);
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
 ALTER TABLE app_audit ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app_audit FORCE  ROW LEVEL SECURITY;
