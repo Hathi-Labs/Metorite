@@ -460,6 +460,20 @@ def test_par9b_the_install_post_is_covered_by_its_chat_tool() -> None:
     assert 4816 in cp.WAVES["P-9"][2]
 
 
+def test_i8b2_the_ask_and_the_withdraw_are_covered_by_their_chat_tool() -> None:
+    """STU-I8b-2 (task 3298): Ask an admin and Withdraw on the connect line
+    name ``studio_connection_ask``, whose source sends each verb on the ask
+    route. The studio debt stays at 0. Mutation: point the tool at another
+    path -> red."""
+    acts, _ = _read()
+    for verb in ("POST", "DELETE"):
+        key = f"{verb} /api/studio/packages/{{}}/connections/ask"
+        assert key in acts, key
+        assert cp.COVERED[key] == "studio_connection_ask" and key not in cp.DEBT, key
+        assert r.reaches("studio_connection_ask", verb, "/studio/packages/{}/connections/ask"), key
+    assert cp.DEBT_CEILING["studio"] == 2  # G8c (task 4859) holds both rows. I8b-2 adds no debt.
+
+
 #: PAR-8a: each Workflows row whose UI path fits ``/api/workflows/hooks/{}`` by
 #: its shape, and the gateway route that Next.js really reaches (the catch-all).
 _HOOK_SHAPED = {

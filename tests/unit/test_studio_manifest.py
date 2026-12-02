@@ -733,6 +733,42 @@ def test_with_no_catalog_a_source_of_another_kind_is_checked_at_publish():
     assert validate_manifest(_sourced("integration:whatsapp.send_template")) == []
 
 
+# STU-J2b-3c: `action_class` is the one rule of the class of a `uses`.
+_CLASS_CASES = [
+    ("object:visit.list", {}, "A"),
+    ("object:visit.create", {}, "B"),
+    ("object:visit.delete", {"object:visit.delete": "A"}, "C"),  # the catalog never wins
+    ("integration:whatsapp.send_template", {"integration:whatsapp.send_template": "B"}, "B"),
+    ("crm.list_accounts", {"crm.list_accounts": "A"}, "A"),
+    ("mcp:tally.post_voucher", {"mcp:tally.post_voucher": "C"}, "C"),
+    ("mcp:tally.post_voucher", {"mcp:tally.post_voucher": "X"}, "X"),
+    ("mcp:tally.post_voucher", {}, None),  # the catalog does not hold it
+    ("logic:post_stock", {"logic:post_stock": ""}, None),  # an empty class is no class
+    ("logic:post_stock", {"logic:post_stock": "Z"}, None),  # not a class letter
+    ("not a uses", {"not a uses": "A"}, None),  # outside the A2 grammar
+    (None, {}, None),
+]
+
+
+@pytest.mark.parametrize("uses,catalog,want", _CLASS_CASES)
+def test_action_class_reads_the_object_op_and_else_the_catalog(uses, catalog, want):
+    """Mutation: read the catalog first for an object op, or keep a class
+    that is not a letter of CLASSES -> red."""
+    from acb_common.studio_manifest import action_class
+
+    assert action_class(uses, catalog) == want
+
+
+@pytest.mark.parametrize("uses,catalog,want", [c for c in _CLASS_CASES
+                                               if isinstance(c[0], str) and c[0] != "not a uses"])
+def test_action_class_agrees_with_the_view_source_check(uses, catalog, want):
+    """`_check_view_source` keeps its own shape of the rule. With a catalog, a
+    view source is refused exactly when `action_class` gives B or C."""
+    refused = any(e.message.startswith(SOURCE_NOT_A_READ)
+                  for e in validate_manifest(_sourced(uses), catalog={**CATALOG, **catalog}))
+    assert refused == (want in ("B", "C")), (uses, catalog, want)
+
+
 @pytest.mark.parametrize(
     "path,value",
     [
