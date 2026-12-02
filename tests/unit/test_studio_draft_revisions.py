@@ -576,7 +576,7 @@ def test_a_rollback_to_a_tool_version_keeps_the_draft_files_in_its_revision(
                  _ver(older, 6))
     _run(store.rollback(db, ANA, str(uuid.uuid4()), 1, catalog={},
                         author=store.member_author(ANA), studio_held=True))
-    assert not any(c[0] == store._VERSION_FILES_SQL for c in db.calls)
+    assert not any(c[0] == store._ROLLBACK_TARGET_FILES_SQL for c in db.calls)
     (params,) = _inserts(db)
     assert params["files_sha"] == _fsha(APP)
 
@@ -719,3 +719,27 @@ def test_the_files_migration_is_expand_only_with_the_cap_of_the_store() -> None:
     assert not re.search(r"\bDROP\s+(TABLE|COLUMN)\b|\bRENAME\b|\bUPDATE\s+\w|TRIGGER",
                          body, re.I)
     assert _fsha({}) == store.EMPTY_FILES_SHA
+
+
+def test_the_store_binds_each_module_constant_once():
+    """G17b fence. Two branches once each added ``_VERSION_FILES_SQL`` to the
+    store, and git merged them with no conflict. The second binding replaced
+    the first when the module loaded, and the rollback ran the wrong query.
+    Ruff does not report a rebound module constant, so this test does."""
+    from pathlib import Path
+
+    src = Path(store.__file__).read_text(encoding="utf-8")
+    seen: dict[str, int] = {}
+    twice: list[str] = []
+    for node in ast.parse(src).body:
+        targets = []
+        if isinstance(node, ast.Assign):
+            targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            targets = [node.target.id]
+        for name in targets:
+            if name.isupper():
+                if name in seen:
+                    twice.append(f"{name} at lines {seen[name]} and {node.lineno}")
+                seen.setdefault(name, node.lineno)
+    assert not twice, "a module constant is bound twice: " + "; ".join(twice)

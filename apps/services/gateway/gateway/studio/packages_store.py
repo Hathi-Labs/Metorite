@@ -481,7 +481,7 @@ _VERSION_FILE_PATHS_SQL = (
 #: hash, or NULL for no files. An authored rollback reads its target, so the
 #: draft revision of the rollback holds the files that it restores. The
 #: caller holds the package row lock. No row reads as no files.
-_VERSION_FILES_SQL = (
+_ROLLBACK_TARGET_FILES_SQL = (
     "SELECT v.files, v.files_sha256 "
     "FROM app_versions v JOIN apps a ON a.id = v.app_id "
     f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
@@ -1968,7 +1968,7 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
     draft that it overwrites stays in the history. The new version names
     that revision. :data:`NO_HISTORY` writes no revision, and the version
     names none. G17b: the revision holds the files that the rollback
-    restores (``_VERSION_FILES_SQL``, read before the revision). A target
+    restores (``_ROLLBACK_TARGET_FILES_SQL``, read before the revision). A target
     tool version keeps the draft files, and the revision holds those.
 
     **The draft files (G8b).** The draft files follow the target, in SQL
@@ -2009,7 +2009,7 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
         if is_tool_version(paths):
             back_files = now_files  # G8b decision 3: a tool keeps the draft files
         else:
-            got = (await db.execute(text(_VERSION_FILES_SQL), {
+            got = (await db.execute(text(_ROLLBACK_TARGET_FILES_SQL), {
                 "m": m, "id": pid, "v": version})).first()
             back_files = (_NO_FILES if got is None
                           else _draft_snap(got[0], None if got[1] is None else str(got[1])))
