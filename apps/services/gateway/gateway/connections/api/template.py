@@ -60,6 +60,25 @@ credential. :func:`validate` is a pure function. It raises
 * ``shape_read``: a shape read is not a class A read with no required
   argument.
 * ``route``: the door's ``Route`` refuses the row.
+
+**The org rules (API-8a, §2.14).** :func:`validate_org` runs
+:func:`validate`, then the rules of a template of one org. It uses these
+rule names too:
+
+* ``sign_in``: the kind is not ``none`` or ``key_header``, or the header is
+  not of :data:`ORG_KEY_HEADERS`, or the scheme is not of
+  :data:`ORG_KEY_SCHEMES`.
+* ``foreign_host``: the template names a client.
+* ``http_host``: the template does not name exactly one host, or it names a
+  host suffix.
+* ``context``: the template names a context key.
+* ``method``: an op is not a GET of class A.
+* ``preset``: a shape is not a preset of :data:`SHAPE_PRESETS` for its
+  place, or the bounds are not the bounds of the ``page_size`` keys.
+* ``org_op``: an op has paging, a total, a shape read, ``always_confirm`` or
+  secret fields. S3 has none of these.
+* ``over_cap``: the template has more than :data:`MAX_ORG_OPS` ops, or an op
+  has more than :data:`MAX_ORG_QUERY_KEYS` query keys.
 """
 
 from __future__ import annotations
@@ -68,6 +87,7 @@ import functools
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -94,10 +114,53 @@ TEMPLATE_ID_PATTERN = r"[a-z][a-z0-9_]{0,31}"
 OP_CLASSES: tuple[str, ...] = ("A", "B", "C")
 
 #: The closed list of sign-in kinds (§2.1): OAuth with a code grant, an API
-#: key in a header, an API key in the query, basic, or OAuth client
-#: credentials with the customer's own app (API-11, §2.13).
+#: key in a header, an API key in the query, basic, OAuth client credentials
+#: with the customer's own app (API-11, §2.13), or ``none`` for a public API
+#: (API-8a, §2.14). A template of kind ``none`` names no header, no scheme,
+#: no client, no query key and no token path.
 SIGN_INS: tuple[str, ...] = (
-    "oauth_code", "key_header", "key_query", "basic", "client_credentials")
+    "oauth_code", "key_header", "key_query", "basic", "client_credentials", "none")
+
+# ── The org rules (API-8a, §2.14) ───────────────────────────────────────────
+
+#: The sign-ins of a template of one org. ``basic`` and ``key_query`` wait
+#: for a later slice, and an org template never names a client.
+ORG_SIGN_INS: tuple[str, ...] = ("none", "key_header")
+
+#: The closed list of headers of an org ``key_header`` template. The grammar
+#: ``_HEADER`` alone lets in ``Host``, ``Transfer-Encoding`` and
+#: ``Content-Length``, so the org rules take only these names.
+ORG_KEY_HEADERS: tuple[str, ...] = ("Authorization", "X-API-Key", "Api-Key")
+
+#: The closed list of schemes of an org ``key_header`` template. The empty
+#: scheme sends the key alone.
+ORG_KEY_SCHEMES: tuple[str, ...] = ("", "Bearer", "Token")
+
+#: The shape presets of an org template, by name. A draft and a stored body
+#: name a preset, never a pattern, and the code holds each pattern. The
+#: hyphen is ``\-``, because the closed grammar refuses a bare hyphen in a
+#: class. ``page_size`` is ``salesforce._COUNT``: it takes 0 to 49 by its
+#: shape, and its bound (:data:`PAGE_SIZE_MOST`) refuses 0 at the builder.
+SHAPE_PRESETS: Mapping[str, str] = MappingProxyType({
+    "id": r"[A-Za-z0-9_\-]{1,64}",
+    "number": r"[0-9]{1,9}",
+    "page_size": r"[1-4]{0,1}[0-9]{1}",
+    "word": r"[a-z_]{1,32}",
+    "search_word": r"[A-Za-z0-9_\-]{2,64}",
+    "date": r"[0-9]{4}-[0-9]{2}-[0-9]{2}",
+})
+
+#: The presets that a path key may name. Each preset may be a query key.
+PATH_PRESETS: frozenset[str] = frozenset({"id", "number"})
+
+#: The largest value of a ``page_size`` key. The org rules need the bound
+#: ``(key, PAGE_SIZE_MOST)`` on each ``page_size`` key, so the builder
+#: refuses 0.
+PAGE_SIZE_MOST = 49
+
+#: The most ops of an org template, and the most query keys of one op.
+MAX_ORG_OPS = 50
+MAX_ORG_QUERY_KEYS = 10
 
 #: The host suffixes that the code allows (API-11, §2.13). A template that
 #: names ``host_suffix`` takes one of these, and a template cannot add one.
@@ -401,6 +464,8 @@ def _check_sign_in(where: str, sign_in: SignIn, client_hosts: ClientHosts) -> No
         raise TemplateError("sign_in", where, "only key_query names a query key")
     if kind == "basic" and (sign_in.header or sign_in.scheme):
         raise TemplateError("sign_in", where, "basic names no header and no scheme")
+    if kind == "none" and (sign_in.header or sign_in.scheme):
+        raise TemplateError("sign_in", where, "none names no header and no scheme")
     if sign_in.client:
         if sign_in.client not in client_hosts:
             raise TemplateError("foreign_host", where, branded("the client is not one that Metorite holds"))
@@ -655,6 +720,98 @@ def validate(template: Template, client_hosts: ClientHosts) -> None:
         _check_op(template, op)
 
 
+# ── The org rules (API-8a, §2.14) ───────────────────────────────────────────
+
+
+def preset_operation(name: str, path: str, title: str, path_keys: Mapping[str, str],
+                     query_keys: Mapping[str, str]) -> Operation:
+    """The op of a draft: a GET of class A, with the pattern of each preset.
+
+    *path_keys* and *query_keys* map each key to a preset name of
+    :data:`SHAPE_PRESETS`. A path key takes a preset of
+    :data:`PATH_PRESETS` only. Each ``page_size`` key gets the bound
+    :data:`PAGE_SIZE_MOST`. The keys go in sorted order, so one draft gives one
+    ``connect.ops_hash``. Raises :class:`TemplateError` ``preset`` for a name
+    that is not a preset of its place. The error names no key and no value.
+    :func:`validate_org` checks the rest.
+    """
+    if not isinstance(path_keys, Mapping) or not isinstance(query_keys, Mapping):
+        raise TemplateError("preset", "op", "the keys are a map of a key to a preset")
+    path_shapes: list[tuple[str, str]] = []
+    for key, preset in sorted(path_keys.items(), key=lambda kv: str(kv[0])):
+        if not isinstance(preset, str) or preset not in PATH_PRESETS:
+            raise TemplateError("preset", "op", "a path key names a preset of the path")
+        path_shapes.append((key, SHAPE_PRESETS[preset]))
+    query: list[tuple[str, str]] = []
+    bounds: list[tuple[str, int]] = []
+    for key, preset in sorted(query_keys.items(), key=lambda kv: str(kv[0])):
+        if not isinstance(preset, str) or preset not in SHAPE_PRESETS:
+            raise TemplateError("preset", "op", "a query key names a preset")
+        query.append((key, SHAPE_PRESETS[preset]))
+        if preset == "page_size":
+            bounds.append((key, PAGE_SIZE_MOST))
+    return Operation(name=name, method="GET", path=path, cls="A", title=title,
+                     path_shapes=tuple(path_shapes), query=tuple(query), bounds=tuple(bounds))
+
+
+def _check_org_sign_in(template: Template) -> None:
+    where = f"{template.id}.sign_in"
+    sign_in = template.sign_in
+    if sign_in.kind not in ORG_SIGN_INS:
+        raise TemplateError("sign_in", where, f"an org template signs in with one of {ORG_SIGN_INS}")
+    if sign_in.client:
+        raise TemplateError("foreign_host", where, "an org template names no client")
+    if sign_in.kind == "key_header" and (
+            sign_in.header not in ORG_KEY_HEADERS or sign_in.scheme not in ORG_KEY_SCHEMES):
+        raise TemplateError("sign_in", where, "the header and the scheme are of the closed lists")
+
+
+def _check_org_op(template: Template, op: Operation) -> None:
+    where = f"{template.id}.{op.name}"
+    if op.method != "GET" or op.cls != "A":
+        raise TemplateError("method", where, "an op of an org template is a GET of class A")
+    if (op.paging is not None or op.total is not None or op.shape_read or op.always_confirm
+            or op.secret_fields):
+        raise TemplateError("org_op", where, "an op of an org template has no paging, total, "
+                            "shape read, confirm or secret field")
+    if len(op.query) > MAX_ORG_QUERY_KEYS:
+        raise TemplateError("over_cap", where, f"an op has at most {MAX_ORG_QUERY_KEYS} query keys")
+    path_patterns = {SHAPE_PRESETS[name] for name in PATH_PRESETS}
+    if any(pattern not in path_patterns for _, pattern in op.path_shapes):
+        raise TemplateError("preset", where, "a path shape is a preset of the path")
+    presets = set(SHAPE_PRESETS.values())
+    if any(pattern not in presets for _, pattern in op.query):
+        raise TemplateError("preset", where, "a query shape is a preset")
+    page_keys = {key for key, pattern in op.query if pattern == SHAPE_PRESETS["page_size"]}
+    if len(op.bounds) != len(page_keys) or set(op.bounds) != {
+            (key, PAGE_SIZE_MOST) for key in page_keys}:
+        raise TemplateError("preset", where, "each page_size key has its bound, and no other key")
+
+
+def validate_org(template: Template, client_hosts: ClientHosts) -> None:
+    """Refuse a template of one org that breaks :func:`validate` or the org
+    rules of §2.14.
+
+    The org rules: the sign-in is ``none`` or ``key_header``, with a header of
+    :data:`ORG_KEY_HEADERS` and a scheme of :data:`ORG_KEY_SCHEMES`. No
+    client, one host and no host suffix, no context key. Each op is a GET of
+    class A, and each shape is a preset of its place. Raises
+    :class:`TemplateError`. The ``where`` of an error can name the template
+    id or an op name, so a route answers with ``rule`` only.
+    """
+    validate(template, client_hosts)
+    _check_org_sign_in(template)
+    where = f"{template.id}.hosts"
+    if template.host_suffix or len(template.hosts) != 1:
+        raise TemplateError("http_host", where, "an org template names one host")
+    if template.context:
+        raise TemplateError("context", f"{template.id}.context", "an org template names no context key")
+    if len(template.operations) > MAX_ORG_OPS:
+        raise TemplateError("over_cap", template.id, f"an org template has at most {MAX_ORG_OPS} ops")
+    for op in template.operations:
+        _check_org_op(template, op)
+
+
 # ── The call ────────────────────────────────────────────────────────────────
 
 
@@ -701,10 +858,18 @@ __all__ = [
     "HOST_PARTITIONS",
     "HOST_SUFFIXES",
     "MAX_ANSWER_CAP",
+    "MAX_ORG_OPS",
+    "MAX_ORG_QUERY_KEYS",
     "MAX_PAGE_SIZE",
     "MAX_TOTAL_PAGES",
     "OP_CLASSES",
+    "ORG_KEY_HEADERS",
+    "ORG_KEY_SCHEMES",
+    "ORG_SIGN_INS",
+    "PAGE_SIZE_MOST",
+    "PATH_PRESETS",
     "PATH_PROBES",
+    "SHAPE_PRESETS",
     "SIGN_INS",
     "TEMPLATE_ID_PATTERN",
     "ClientHosts",
@@ -717,6 +882,8 @@ __all__ = [
     "Total",
     "build",
     "path_shape_is_closed",
+    "preset_operation",
     "suffix_host",
     "validate",
+    "validate_org",
 ]

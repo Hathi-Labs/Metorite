@@ -107,6 +107,25 @@ names *are* the theme.
 **Never:** `#0ea5e9`, `rgb(…)`, `hsl(…)`, `bg-[#1a1b1e]`, or `style={{ color:
 "…" }}` with a literal.
 
+**A filled accent surface pairs a fill and an ink** (task 4788). `bg-primary`,
+`bg-accent` and `bg-sidebar-primary` paint `--primary-fill`, and the text on it
+takes `text-primary-foreground`. `accentFill()` (`lib/theme/contrast.ts`) sets
+both for a member's accent. It draws white on a blue or a deeper accent, and it
+darkens the fill when white needs it. A light accent keeps black ink. `text-primary`
+and rings keep `--primary`. Never paint accent text with
+`background: var(--primary)`. Fence: `e2e/accent-ink.spec.ts`, and
+`e2e/sidebar-row-counts.spec.ts` for the count pills on the rail.
+
+The hover of a filled control is `hover:bg-primary-hover`. It darkens the fill
+only. Do not use `hover:opacity-90`, `hover:brightness-90` or
+`hover:bg-primary/90` there. Each one lowers the contrast of the text. A control
+that keeps the page text colour takes `hover:bg-muted`, never `hover:bg-accent`.
+Fence: `src/lib/theme/contrast.test.ts`.
+
+A count or a label on a filled accent takes the ink at full strength. Do not
+fade it with `opacity-*` or with an ink that has an alpha. Do not use
+`text-white` there. Fence: `src/lib/theme/contrast.test.ts`.
+
 **Text on a coloured fill takes the `-foreground` partner**, not white.
 `text-white` on `bg-warning` is invisible on a theme with a pale warning colour —
 which is not hypothetical, it was a real bug in the sandbox stylesheet.

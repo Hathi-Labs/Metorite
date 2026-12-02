@@ -311,7 +311,7 @@ class TestTheSwitch:
     def test_no_org_gets_404_even_with_star(self, world):
         assert _client(world, org=None).get("/studio/skills").status_code == 404
 
-    @pytest.mark.parametrize("listed", ["*", f"{OTHER}, {ORG.upper()}"])
+    @pytest.mark.parametrize("listed", ["*", f"{OTHER}, {ORG.upper()}"], ids=["star", "two-orgs"])
     def test_a_listed_org_and_star_get_200_or_201(self, monkeypatch, world, listed):
         _open(monkeypatch, listed)
         c = _client(world)
@@ -366,7 +366,8 @@ class TestTheOrgAndTheMember:
                                params={"organization_id": OTHER, "owner_email": BEN})
         assert [s["id"] for s in r.json()["skills"]] == [mine]
 
-    @pytest.mark.parametrize("org,email", [(ORG, BEN), (OTHER, ANA)])
+    @pytest.mark.parametrize("org,email", [(ORG, BEN), (OTHER, ANA)],
+                             ids=["same-org-other-member", "other-org"])
     def test_a_skill_of_another_member_or_org_is_not_found(self, world, org, email):
         theirs = _create(_client(world, org=org, email=email), body=_body())["skill"]["id"]
         before = copy.deepcopy(world.tables.skills[theirs])

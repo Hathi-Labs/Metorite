@@ -67,6 +67,7 @@ import threading
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import branded
 
 _log = get_logger("acb_skills.permission_policy")
 
@@ -564,7 +565,7 @@ def binary_file_note(path: str, root: str) -> str | None:
 def _binary_read_result(note: str) -> Any:
     """The SDK refusal for a read of a binary file. No person approves it."""
     from copilot.generated.rpc import PermissionDecisionReject
-    return PermissionDecisionReject(feedback="Blocked by Metorite: " + note)
+    return PermissionDecisionReject(feedback=branded("Blocked by Metorite: ") + note)
 
 
 # ── Per-tool call-context builders (BO-7 cheap win 1/3) ──────────────────────
@@ -646,7 +647,7 @@ def _denied_result(reason: str) -> Any:
     from copilot.generated.rpc import PermissionDecisionReject
     return PermissionDecisionReject(
         feedback=(
-            "Blocked by Metorite's permission policy: " + reason +
+            branded("Blocked by Metorite's permission policy: ") + reason +
             ". If you need this, ask the user to approve it explicitly."
         ),
     )
@@ -714,7 +715,7 @@ def _shell_withheld_result() -> Any:
     from copilot.generated.rpc import PermissionDecisionReject
     return PermissionDecisionReject(
         feedback=(
-            "Blocked by Metorite: " + SHELL_WITHHELD_REASON + ". Do not try "
+            branded("Blocked by Metorite: ") + SHELL_WITHHELD_REASON + ". Do not try "
             "the shell again in this chat. Use your own tools."
         ),
     )
@@ -857,7 +858,7 @@ def _agent_push_withheld_result() -> Any:
     """The SDK refusal for a push that the member may not make."""
     from copilot.generated.rpc import PermissionDecisionReject
     return PermissionDecisionReject(
-        feedback="Blocked by Metorite: " + AGENT_PUSH_WITHHELD_REASON + ".",
+        feedback=branded("Blocked by Metorite: ") + AGENT_PUSH_WITHHELD_REASON + ".",
     )
 
 
@@ -927,7 +928,7 @@ def _egress_withheld_result() -> Any:
     reason = EGRESS_WITHHELD_MAIL_REASON if hold_is_for_mail() else EGRESS_WITHHELD_REASON
     return PermissionDecisionReject(
         feedback=(
-            "Blocked by Metorite: " + reason + ". Read and "
+            branded("Blocked by Metorite: ") + reason + ". Read and "
             "compute with your own tools, and give the answer back."
         ),
     )
