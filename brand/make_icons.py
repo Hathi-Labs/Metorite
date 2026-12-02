@@ -140,7 +140,7 @@ AROH_MASTER = ROOT / "brand" / "aroh-logo.png"
 AROH_SVG = ROOT / "brand" / "aroh-logo.svg"
 AROH_OUT = APP / "public" / "brand" / "aroh"
 EVERGREEN = (31, 110, 75, 255)  # #1F6E4B, aroh-web --primary
-AROH_INK = "#0b2519"  # Evergreen Ink, aroh-web --ink: the design forbids pure black
+AROH_INK = "#1f6e4b"  # Evergreen, aroh-web --evergreen: the mark is never black or near-black (Ishaan, 2026-12-02)
 
 
 def aroh_svg(dot: str | None = None) -> str:

@@ -61,12 +61,12 @@ describe("the figure is the brand master's, once", () => {
 });
 
 describe("the fill follows the colour mode", () => {
-  it("takes each master's fill: Evergreen Ink in light mode, white in dark mode", () => {
-    expect(fillOf(master("aroh-logo.svg"))).toBe("#0b2519");
+  it("takes each master's fill: Evergreen in light mode, white in dark mode", () => {
+    expect(fillOf(master("aroh-logo.svg"))).toBe("#1f6e4b");
     expect(fillOf(master("aroh-logo-dark.svg"))).toBe("#ffffff");
-    expect(pathClass(html({ mode: "light" }))).toBe("[fill:#0b2519]");
+    expect(pathClass(html({ mode: "light" }))).toBe("[fill:#1f6e4b]");
     expect(pathClass(html({ mode: "dark" }))).toBe("[fill:#ffffff]");
-    expect(pathClass(html())).toBe("[fill:#ffffff] [.light_&]:[fill:#0b2519]");
+    expect(pathClass(html())).toBe("[fill:#ffffff] [.light_&]:[fill:#1f6e4b]");
   });
 
   it("is decorative unless a label names it", () => {

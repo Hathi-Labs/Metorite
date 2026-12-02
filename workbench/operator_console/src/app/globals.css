@@ -272,11 +272,12 @@ a:hover {
   font-weight: 800;
   box-shadow: 0 4px 14px -4px var(--accent-line);
 }
-/* AROH-3e (task 4689): the Aroh figure takes the text colour, on no tile. */
+/* AROH-3e (task 4689): the Aroh figure takes the accent (Living Leaf in dark,
+   Evergreen in light), on no tile. The mark is never black (Ishaan, 2026-12-02). */
 .brand .mark.figure {
   background: none;
   box-shadow: none;
-  color: var(--text);
+  color: var(--accent);
 }
 .brand .brandname span {
   display: block;

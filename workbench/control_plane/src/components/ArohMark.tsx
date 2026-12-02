@@ -12,8 +12,9 @@
  * the path into a second file.
  *
  * The fills are literals on purpose, as in `MetoriteMark`. A brand mark keeps
- * its colours under every accent. Light mode takes Evergreen Ink `#0b2519`,
- * because the Aroh design forbids pure black. Dark mode takes white. The
+ * its colours under every accent. Light mode takes Evergreen `#1f6e4b`,
+ * because the mark is never black or near-black (Ishaan, 2026-12-02). Dark
+ * mode takes white. The
  * argument is in `src/lib/theme/conformance.test.ts` (`COLOR_EXCEPTIONS`).
  *
  * The figure is portrait. The viewBox pads it to a square, so the mark fits
@@ -37,8 +38,8 @@ export const AROH_MARK_VIEWBOX = "-44.5 0 289 289";
  * only when the source spells it whole.
  */
 const FILL = {
-  auto: "[fill:#ffffff] [.light_&]:[fill:#0b2519]",
-  light: "[fill:#0b2519]",
+  auto: "[fill:#ffffff] [.light_&]:[fill:#1f6e4b]",
+  light: "[fill:#1f6e4b]",
   dark: "[fill:#ffffff]",
 } as const;
 

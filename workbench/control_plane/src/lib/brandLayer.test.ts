@@ -114,9 +114,17 @@ describe("the brand layer holds the brand colours", () => {
   });
 
   it("1. no brand colour appears outside the two brand blocks", () => {
+    // The one exception: the Aroh mark draws in Evergreen in light mode. A
+    // logo keeps its colour under every accent, so it cannot read a token.
+    // Only this value, and only in the mark and its test, is exempt.
+    const MARK = { files: ["components/ArohMark.tsx", "components/arohMark.test.ts"], hex: "#1f6e4b" };
     const hits: string[] = [];
     for (const { path, text } of scanned()) {
-      for (const p of PATTERNS) if (p.test(text)) hits.push(`${path}: ${p.source}`);
+      const isMark = MARK.files.some((f) => path.replaceAll("\\", "/").endsWith(f));
+      for (const p of PATTERNS) {
+        if (isMark && p.test(MARK.hex) && !p.test(text.replaceAll(MARK.hex, ""))) continue;
+        if (p.test(text)) hits.push(`${path}: ${p.source}`);
+      }
     }
     expect(hits).toEqual([]);
   });
