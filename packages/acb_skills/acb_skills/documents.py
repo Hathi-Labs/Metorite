@@ -27,6 +27,8 @@ import re
 from datetime import date
 from typing import Any
 
+from acb_common.brand import product_name
+
 #: The formats. A deck is 16:9 slides, a report is A4 pages.
 FORMATS = ("deck", "report")
 #: DOC-6: the format of ``make_document`` that makes an Excel file
@@ -73,7 +75,7 @@ def _scan(value: Any, path: str, depth: int = 0) -> None:
             if str(key).strip().lower() in _REFUSED_KEYS:
                 raise DocumentError(
                     f'{path}.{key}: a document takes text and numbers only. '
-                    "Metorite draws every visual itself, from a \"visual\" spec")
+                    f"{product_name()} draws every visual itself, from a \"visual\" spec")
             _scan(inner, f"{path}.{key}", depth + 1)
     elif isinstance(value, list):
         for i, inner in enumerate(value):
