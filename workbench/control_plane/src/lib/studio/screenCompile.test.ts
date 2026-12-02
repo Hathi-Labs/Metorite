@@ -20,7 +20,8 @@ import * as esbuild from "esbuild";
 import { describe, expect, it } from "vitest";
 
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
-import { KIT_ICON_NAMES } from "./frameRuntime";
+import { buildScreenCompileWorker } from "./frameBuild";
+import { KIT_ICON_NAMES, screenIconNames } from "./frameRuntime";
 import { STUDIO_LIMITS } from "./limits";
 import {
   COMPILE_CACHE_SIZE,
@@ -30,7 +31,6 @@ import {
   compileWithEsbuild,
   createScreenCompiler,
   resolveScreenImport,
-  screenIconNames,
   sourceRefusal,
   type ScreenFiles,
   type WorkerLike,
@@ -254,4 +254,22 @@ describe("the icon names of a screen", () => {
     for (const n of ["MapPin", "Wallet", "RefreshCw", "Rocket", ...KIT_ICON_NAMES]) expect(names).toContain(n);
     expect(names.indexOf("Rocket")).toBeLessThan(names.indexOf("Loader2"));
   });
+});
+
+// Mutation: import `frameRuntime.ts` (and so the theme tokens and the brand) into
+// screenCompile.ts -> "loads in a bare worker scope" fails on the `--cc-*` text.
+// With the `process.env` define of `buildScreenCompileWorker` dropped too, it
+// fails on `process` as well.
+describe("the worker bundle", () => {
+  it("loads in a bare worker scope, with no window, no document and no process", async () => {
+    const js = await buildScreenCompileWorker(ROOT);
+    const box: Record<string, unknown> = {};
+    box.self = box;
+    vm.runInNewContext(js, box);
+    expect(typeof box.onmessage).toBe("function");
+    expect(js).not.toMatch(/localStorage|sessionStorage|indexedDB/);
+    // The worker holds the compile only: no theme tokens, no brand, no React.
+    expect(js).not.toMatch(/--cc-|NEXT_PUBLIC_BRAND|useSyncExternalStore/);
+    expect(js).toContain("esbuild.wasm");
+  }, 60_000);
 });

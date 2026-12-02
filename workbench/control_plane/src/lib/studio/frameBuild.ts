@@ -232,6 +232,8 @@ export async function buildScreenCompileWorker(root: string = ROOT): Promise<str
     logLevel: "silent",
     legalComments: "none",
     tsconfig: path.join(root, "tsconfig.json"),
+    // A worker has no `process`.
+    define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" },
     // The worker never reads the types of node esbuild at run time.
     external: ["esbuild"],
   });

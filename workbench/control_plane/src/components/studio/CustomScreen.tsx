@@ -40,7 +40,7 @@ import {
   useCcBridge,
 } from "@/app/build/apps/lib/ccBridge";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
-import { frameMarkup } from "@/lib/studio/frameRuntime";
+import { frameMarkup, screenIconNames } from "@/lib/studio/frameRuntime";
 import type { ScreenCodeError, ScreenFiles } from "@/lib/studio/screenCompile";
 
 export interface CustomScreenProps {
@@ -154,7 +154,7 @@ export default function CustomScreen({ screenId, files, door, onNavigate, author
         return;
       }
       const html = buildScreenSdk({ slug: screenId, nonce }) + frameMarkup([runtime.js, result.js], runtime.css);
-      setState({ phase: "ready", html, icons: mod.screenIconNames(files) });
+      setState({ phase: "ready", html, icons: screenIconNames(files) });
     })();
     return () => {
       live = false;

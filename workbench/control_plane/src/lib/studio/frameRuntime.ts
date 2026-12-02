@@ -22,6 +22,7 @@
  * Fence: `frameRuntime.test.ts`.
  */
 
+import { iconsUsedIn } from "../iconRefs";
 import { safeScriptJson } from "../theme/sandbox-frame";
 
 /** The bare specifier of the kit entry for a custom screen. */
@@ -49,6 +50,24 @@ export const KIT_ICON_SHIM = "src/lib/studio/kitIcon.tsx";
 export const KIT_ICON_NAMES: readonly string[] = Object.freeze([
   "Loader2", "ArrowUp", "ArrowDown", "CircleCheck", "CalendarX", "Inbox", "SearchX", "Lock", "TriangleAlert",
 ]);
+
+const ICON_PROP_RE = /\bicon\s*[:=]\s*\{?\s*["']([A-Z][A-Za-z0-9]*)["']/g;
+
+/**
+ * The icon names of a screen, for the icon map of the bridge (L1a D3): each
+ * literal `<Icon name="X">`, `icon="X"` and `icon: "X"` of the source, then the
+ * names that the kit blocks draw by themselves. A name computed at run time is
+ * not seen. `files` maps each path of the screen to its source.
+ */
+export function screenIconNames(files: Readonly<Record<string, string>>): string[] {
+  const out = new Set<string>();
+  for (const src of Object.values(files)) {
+    for (const n of iconsUsedIn(src)) out.add(n);
+    for (const m of src.matchAll(ICON_PROP_RE)) out.add(m[1]);
+  }
+  for (const n of KIT_ICON_NAMES) out.add(n);
+  return [...out];
+}
 
 /**
  * Text that a file of the kit closure may not hold. The frame has no network

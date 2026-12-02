@@ -19,7 +19,7 @@
  *    in memory only, an LRU of 8 entries, keyed by the SHA-256 of the canonical
  *    file map, the compiler version and the runtime version (D1). It never
  *    writes IndexedDB, `localStorage` or `sessionStorage` (AGENTS.md rule 9);
- *  - the loader of the prebuilt runtime asset (D3) and the icon names.
+ *  - the loader of the prebuilt runtime asset (D3).
  *
  * Each failure is one code of `codeErrors.ts` with its sentence (§19.10 rule 17).
  * A compile error also carries the file, the line and the column, for the author.
@@ -27,10 +27,7 @@
  */
 import type { BuildFailure, Message, Plugin, PluginBuild } from "esbuild";
 
-import { iconsUsedIn } from "@/lib/iconRefs";
-
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "./codeErrors";
-import { KIT_ICON_NAMES } from "./frameRuntime";
 import { STUDIO_LIMITS } from "./limits";
 
 /** A screen: each path, relative and posix, to its source. */
@@ -381,6 +378,13 @@ export function createScreenCompiler(opts: ScreenCompilerOptions = {}): ScreenCo
     async compile(files, runtimeVersion) {
       const refused = sourceRefusal(files);
       if (refused) return { ok: false, error: refused };
+      // The browser gives SHA-256 only on a secure origin: https, or localhost in development.
+      if (!globalThis.crypto?.subtle) {
+        return {
+          ok: false,
+          error: codeError("compile_failed", [{ file: SCREEN_ENTRY, line: 1, column: 1, text: "This page is not on a secure origin, so the screen cannot compile. Open the app over https." }]),
+        };
+      }
       const key = await compileKey(files, runtimeVersion);
       const known = cache.get(key);
       if (known) {
@@ -444,23 +448,4 @@ export function loadScreenRuntime(fetchImpl: typeof fetch = (...a) => fetch(...a
   })();
   runtimeAsset.catch(() => { runtimeAsset = null; });
   return runtimeAsset;
-}
-
-// ─── icons ─────────────────────────────────────────────────────────────────
-
-const ICON_PROP_RE = /\bicon\s*[:=]\s*\{?\s*["']([A-Z][A-Za-z0-9]*)["']/g;
-
-/**
- * The icon names of a screen, for the icon map of the bridge (D3): each literal
- * `<Icon name="X">`, `icon="X"` and `icon: "X"` of the source, then the names that
- * the kit blocks draw by themselves. A name computed at run time is not seen.
- */
-export function screenIconNames(files: ScreenFiles): string[] {
-  const out = new Set<string>();
-  for (const src of Object.values(files)) {
-    for (const n of iconsUsedIn(src)) out.add(n);
-    for (const m of src.matchAll(ICON_PROP_RE)) out.add(m[1]);
-  }
-  for (const n of KIT_ICON_NAMES) out.add(n);
-  return [...out];
 }
