@@ -1,0 +1,299 @@
+// No jsdom in this package (vitest runs in node), so a minimal fake DOM stands
+// in. The script is read from disk and run unchanged with `new Function`.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const PATH = resolve(__dirname, "../../../../../public/embed/form.js");
+const SRC = readFileSync(PATH, "utf-8");
+const ORIGIN = "https://forms.example.com";
+
+type Listener = (e: unknown) => void;
+interface FakeEl {
+  tag: string;
+  attrs: Record<string, string>;
+  style: { cssText: string; height?: string };
+  parentNode: FakeEl | null;
+  children: FakeEl[];
+  contentWindow: object;
+  href?: string;
+  protocol?: string;
+  host?: string;
+  src?: string;
+  getAttribute(k: string): string | null;
+  setAttribute(k: string, v: string): void;
+  insertBefore(n: FakeEl, ref: FakeEl | null): void;
+}
+
+function makeEl(tag: string): FakeEl {
+  const el: FakeEl = {
+    tag,
+    attrs: {},
+    style: { cssText: "" },
+    parentNode: null,
+    children: [],
+    contentWindow: {},
+    getAttribute(k) {
+      return k in el.attrs ? el.attrs[k] : null;
+    },
+    setAttribute(k, v) {
+      el.attrs[k] = v;
+    },
+    insertBefore(n, ref) {
+      n.parentNode = el;
+      const i = ref ? el.children.indexOf(ref) : -1;
+      if (i < 0) el.children.push(n);
+      else el.children.splice(i, 0, n);
+    },
+  };
+  return el;
+}
+
+function applyStyle(el: FakeEl) {
+  const m = /height:(\d+(?:\.\d+)?px)/.exec(el.style.cssText);
+  if (m && el.style.height === undefined) el.style.height = m[1];
+}
+
+function makePage(search = "", referrer = "") {
+  const body = makeEl("body");
+  const listeners: Record<string, Listener[]> = {};
+  const fired: { type: string; detail: unknown }[] = [];
+  const doc = {
+    currentScript: null as FakeEl | null,
+    referrer,
+    createElement(tag: string) {
+      const el = makeEl(tag);
+      if (tag === "a") {
+        Object.defineProperty(el, "href", {
+          set(v: string) {
+            const u = new URL(v);
+            el.protocol = u.protocol;
+            el.host = u.host;
+          },
+          get: () => "",
+        });
+      }
+      return el;
+    },
+    getElementsByTagName(tag: string): FakeEl[] {
+      return body.children.filter((c) => c.tag === tag);
+    },
+  };
+  const win = {
+    location: { href: "https://customer.example.org/page" + search, search },
+    addEventListener(t: string, fn: Listener) {
+      (listeners[t] ||= []).push(fn);
+    },
+    dispatchEvent(ev: { type: string; detail: unknown }) {
+      fired.push({ type: ev.type, detail: ev.detail });
+      return true;
+    },
+  };
+  class CustomEventFake {
+    type: string;
+    detail: unknown;
+    constructor(type: string, init: { detail: unknown }) {
+      this.type = type;
+      this.detail = init.detail;
+    }
+  }
+  function addScript(token: string | null, extra: Record<string, string> = {}, src = ORIGIN + "/embed/form.js") {
+    const s = makeEl("script");
+    s.src = src;
+    if (token !== null) s.attrs["data-form"] = token;
+    Object.assign(s.attrs, extra);
+    body.insertBefore(s, null);
+    return s;
+  }
+  function run(script: FakeEl, current = true) {
+    doc.currentScript = current ? script : null;
+    new Function("document", "window", "CustomEvent", SRC)(doc, win, CustomEventFake);
+    body.children.filter((c) => c.tag === "iframe").forEach(applyStyle);
+  }
+  const frames = () => body.children.filter((c) => c.tag === "iframe");
+  function post(data: unknown, origin: string, source: unknown) {
+    (listeners.message || []).forEach((l) => l({ data, origin, source }));
+  }
+  return { addScript, run, frames, post, fired, listeners };
+}
+
+function query(src: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  new URL(src).searchParams.forEach((v, k) => (out[k] = v));
+  return out;
+}
+
+const TOKEN = "tok_demoABC123";
+
+describe("form.js source", () => {
+  it("is small", () => {
+    expect(Buffer.byteLength(SRC, "utf-8")).toBeLessThan(3072);
+  });
+  it.each([/cookie/i, /localStorage/, /sessionStorage/, /eval/, /innerHTML/, /document\.write/, /metorite/i, /fetch/, /XMLHttpRequest/, /sendBeacon/, /WebSocket/])(
+    "does not contain %s",
+    (re) => {
+      expect(SRC).not.toMatch(re);
+    },
+  );
+  it("is one IIFE with no global", () => {
+    expect(SRC.startsWith("(function () {")).toBe(true);
+    expect(SRC.trimEnd().endsWith("})();")).toBe(true);
+    expect(SRC).not.toMatch(/window\.\w+\s*=/);
+  });
+});
+
+describe("form.js iframe", () => {
+  it("builds the src with page, ref and the five utm tags", () => {
+    const p = makePage("?utm_source=a&utm_medium=b&utm_campaign=c&utm_term=d&utm_content=e&x=1", "https://ref.example/");
+    p.run(p.addScript(TOKEN));
+    const [f] = p.frames();
+    expect(f.attrs["src"] ?? (f as unknown as { src: string }).src).toBeTruthy();
+    const src = (f as unknown as { src: string }).src;
+    expect(src.startsWith(`${ORIGIN}/f/${TOKEN}?`)).toBe(true);
+    const q = query(src);
+    expect(q.page).toBe("https://customer.example.org/page?utm_source=a&utm_medium=b&utm_campaign=c&utm_term=d&utm_content=e&x=1");
+    expect(q.ref).toBe("https://ref.example/");
+    expect([q.utm_source, q.utm_medium, q.utm_campaign, q.utm_term, q.utm_content]).toEqual(["a", "b", "c", "d", "e"]);
+    expect(q.x).toBeUndefined();
+  });
+  it("skips an empty tag and an empty referrer", () => {
+    const p = makePage("?utm_source=&utm_medium=m");
+    p.run(p.addScript(TOKEN));
+    const q = query((p.frames()[0] as unknown as { src: string }).src);
+    expect(q.utm_source).toBeUndefined();
+    expect(q.utm_medium).toBe("m");
+    expect(q.ref).toBeUndefined();
+  });
+  it("cuts a value at 500 chars and encodes it", () => {
+    const p = makePage("?utm_source=" + "a".repeat(900) + "&utm_term=a%26b%20c");
+    p.run(p.addScript(TOKEN));
+    const q = query((p.frames()[0] as unknown as { src: string }).src);
+    expect(q.utm_source).toHaveLength(500);
+    expect(q.utm_term).toBe("a&b c");
+  });
+  it("sets width, border, display, first height, title and marker", () => {
+    const p = makePage();
+    p.run(p.addScript(TOKEN, { "data-title": "<b>Hi</b>" }));
+    const [f] = p.frames();
+    expect(f.style.cssText).toBe("width:100%;border:0;display:block;height:420px");
+    expect(f.attrs["title"]).toBe("<b>Hi</b>");
+    expect(f.attrs["loading"]).toBe("lazy");
+    expect(f.attrs["data-form-frame"]).toBe(TOKEN);
+  });
+  it("places the iframe right after the script", () => {
+    const p = makePage();
+    const s = p.addScript(TOKEN);
+    p.run(s);
+    const kids = s.parentNode!.children;
+    expect(kids[kids.indexOf(s) + 1].tag).toBe("iframe");
+  });
+  it("uses a valid data-page-path and ignores a bad one", () => {
+    const ok = makePage();
+    ok.run(ok.addScript(TOKEN, { "data-page-path": "/forms/v2" }));
+    expect((ok.frames()[0] as unknown as { src: string }).src.startsWith(`${ORIGIN}/forms/v2/${TOKEN}`)).toBe(true);
+    const bad = makePage();
+    bad.run(bad.addScript(TOKEN, { "data-page-path": "//evil.example" }));
+    expect((bad.frames()[0] as unknown as { src: string }).src.startsWith(`${ORIGIN}/f/${TOKEN}`)).toBe(true);
+  });
+  it("takes the origin from its own src", () => {
+    const p = makePage();
+    p.run(p.addScript(TOKEN, {}, "http://localhost:4001/embed/form.js"));
+    expect((p.frames()[0] as unknown as { src: string }).src.startsWith(`http://localhost:4001/f/${TOKEN}`)).toBe(true);
+  });
+  it("finds the last script with data-form when currentScript is null (late add)", () => {
+    const p = makePage();
+    p.addScript(null);
+    const s = p.addScript(TOKEN);
+    p.run(s, false);
+    expect(p.frames()).toHaveLength(1);
+  });
+});
+
+describe("form.js token check", () => {
+  it.each([null, "", "short", "has space123", "a/b/c/d/e/f/g", "x".repeat(65)])("does nothing for %j", (t) => {
+    const p = makePage();
+    p.run(p.addScript(t));
+    expect(p.frames()).toHaveLength(0);
+    expect(p.listeners.message).toBeUndefined();
+  });
+});
+
+describe("form.js messages", () => {
+  function setup() {
+    const p = makePage();
+    p.run(p.addScript(TOKEN));
+    const f = p.frames()[0];
+    return { p, f, h: () => f.style.height };
+  }
+  it("applies a resize from the right origin and window", () => {
+    const { p, f, h } = setup();
+    p.post({ type: "form:resize", token: TOKEN, height: 900 }, ORIGIN, f.contentWindow);
+    expect(h()).toBe("900px");
+  });
+  it("ignores another origin", () => {
+    const { p, f, h } = setup();
+    p.post({ type: "form:resize", token: TOKEN, height: 900 }, "https://evil.example.com", f.contentWindow);
+    expect(h()).toBe("420px");
+  });
+  it("ignores another source window", () => {
+    const { p, h } = setup();
+    p.post({ type: "form:resize", token: TOKEN, height: 900 }, ORIGIN, {});
+    expect(h()).toBe("420px");
+  });
+  it("ignores another token", () => {
+    const { p, f, h } = setup();
+    p.post({ type: "form:resize", token: "other_token_1", height: 900 }, ORIGIN, f.contentWindow);
+    expect(h()).toBe("420px");
+  });
+  it.each([null, "str", 5, undefined])("ignores data %j", (d) => {
+    const { p, f, h } = setup();
+    p.post(d, ORIGIN, f.contentWindow);
+    expect(h()).toBe("420px");
+  });
+  it.each([NaN, Infinity, -Infinity, "900", null, undefined, {}])("ignores height %j", (height) => {
+    const { p, f, h } = setup();
+    p.post({ type: "form:resize", token: TOKEN, height }, ORIGIN, f.contentWindow);
+    expect(h()).toBe("420px");
+  });
+  it("clamps the height", () => {
+    const { p, f, h } = setup();
+    for (const [input, out] of [[-5, "120px"], [0, "120px"], [1e9, "6000px"], [119, "120px"], [6001, "6000px"], [333.5, "333.5px"]] as const) {
+      p.post({ type: "form:resize", token: TOKEN, height: input }, ORIGIN, f.contentWindow);
+      expect(h()).toBe(out);
+    }
+  });
+  it("fires form:done on window", () => {
+    const { p, f } = setup();
+    p.post({ type: "form:done", token: TOKEN }, ORIGIN, f.contentWindow);
+    expect(p.fired).toEqual([{ type: "form:done", detail: { token: TOKEN } }]);
+  });
+  it("does not fire form:done from a foreign origin or an unknown type", () => {
+    const { p, f } = setup();
+    p.post({ type: "form:done", token: TOKEN }, "https://evil.example.com", f.contentWindow);
+    p.post({ type: "form:other", token: TOKEN }, ORIGIN, f.contentWindow);
+    expect(p.fired).toEqual([]);
+  });
+});
+
+describe("form.js several forms", () => {
+  it("serves two forms on one page and keeps messages apart", () => {
+    const p = makePage();
+    const t2 = "tok_secondXYZ";
+    p.run(p.addScript(TOKEN));
+    p.run(p.addScript(t2));
+    const [f1, f2] = p.frames();
+    expect(p.frames()).toHaveLength(2);
+    p.post({ type: "form:resize", token: t2, height: 700 }, ORIGIN, f2.contentWindow);
+    expect(f2.style.height).toBe("700px");
+    expect(f1.style.height).toBe("420px");
+    p.post({ type: "form:resize", token: t2, height: 800 }, ORIGIN, f1.contentWindow);
+    expect(f2.style.height).toBe("700px");
+    expect(f1.style.height).toBe("420px");
+  });
+  it("adds no second iframe for the same token", () => {
+    const p = makePage();
+    p.run(p.addScript(TOKEN));
+    p.run(p.addScript(TOKEN));
+    expect(p.frames()).toHaveLength(1);
+  });
+});
