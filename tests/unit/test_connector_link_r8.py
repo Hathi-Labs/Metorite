@@ -30,7 +30,11 @@ What this proves (rule b and the acceptance of §7.4 LNK-3):
 - the idle clock: a poll writes ``last_used_at`` once in an hour, and a
   credential older than 90 days that polled lives on;
 - two pollers never get one request (a real Redis);
-- no answer names the org or its company name.
+- no answer names the org or its company name;
+- repair round 1: a credential of org A that sends the org and the
+  connection of org B in the body, in a header or in the query gets none of
+  B's requests. B's marker and B's reply key stay untouched, and A's own
+  marker works as before.
 
 Run::
 
@@ -134,13 +138,14 @@ async def door(lnk, redis, monkeypatch) -> Any:  # noqa: F811 - a fixture
     return lnk
 
 
-async def _door(path: str, body: Any, credential: str) -> httpx.Response:
+async def _door(path: str, body: Any, credential: str, *,
+                headers: dict[str, str] | None = None, query: str = "") -> httpx.Response:
     from agent_edge.app import create_app
 
     transport = httpx.ASGITransport(app=create_app(), client=("198.51.100.9", 40000))
+    sent = {"authorization": f"Bearer {credential}", **(headers or {})}
     async with REAL_CLIENT(transport=transport, base_url="http://edge.test") as client:
-        return await client.post(path, json=body,
-                                 headers={"authorization": f"Bearer {credential}"})
+        return await client.post(path + query, json=body, headers=sent)
 
 
 async def _poll(credential: str, body: Any = None) -> httpx.Response:
@@ -256,6 +261,91 @@ async def test_a_late_reply_gets_404_and_a_dead_request_never_leaves(door) -> No
     got = await _poll(credential)
     assert [i["id"] for i in got.json()["requests"]] == [live]
     assert (await _reply(credential, old)).status_code == 404
+
+
+# ── Rule b: no org and no connection from the request (repair round 1) ─────
+
+
+def _forged(org: str, connection_id: str) -> dict[str, Any]:
+    return {"organization_id": org, "connection_id": connection_id}
+
+
+def _forged_headers(org: str, connection_id: str) -> dict[str, str]:
+    return {"x-organization-id": org, "x-connection-id": connection_id}
+
+
+async def _reply_key(org: str, connection_id: str, rid: str) -> Any:
+    from acb_auth import connector_link as link
+
+    with tenant_redis.organization_scope(org):
+        return await tenant_redis.get_tenant_redis().get(link.reply_key(connection_id, rid))
+
+
+@pytest.mark.parametrize("how", ["body", "headers", "both", "query"])
+async def test_a_poll_of_org_a_with_the_ids_of_org_b_takes_nothing_of_b(door, how) -> None:
+    cred_a, conn_a, _ = await _pair(door, door.org_a, _name("fa"))
+    _, conn_b, _ = await _pair(door, door.org_b, _name("fb"), admin=ADMIN_B)
+    rid_b = await _enqueue(door.org_b, conn_b)
+    rid_a = await _enqueue(door.org_a, conn_a)
+    forged = _forged(door.org_b, conn_b)
+    body = {**POLL, **forged} if how in ("body", "both") else POLL
+    headers = _forged_headers(door.org_b, conn_b) if how in ("headers", "both") else None
+    query = f"?organization_id={door.org_b}&connection_id={conn_b}" if how == "query" else ""
+    res = await _door("/connectors/link/poll", body, cred_a, headers=headers, query=query)
+    if how == "query":
+        assert res.status_code == 400
+    else:
+        assert res.status_code == 200, res.text
+        assert [i["id"] for i in res.json()["requests"]] == [rid_a]
+    # B's request and B's marker stay, whatever A sent.
+    assert await _marker(door.org_b, conn_b, rid_b) is not None
+    assert await _reply_key(door.org_b, conn_b, rid_b) is None
+    # A's own marker stays for A's reply, as with no forged field.
+    assert await _marker(door.org_a, conn_a, rid_a) is not None
+    if how == "query":
+        mine = await _poll(cred_a)
+        assert [i["id"] for i in mine.json()["requests"]] == [rid_a]
+    assert (await _reply(cred_a, rid_a)).status_code == 200
+
+
+@pytest.mark.parametrize("how", ["body", "headers", "both", "query"])
+async def test_a_reply_of_org_a_with_the_ids_of_org_b_cannot_answer_b(door, how) -> None:
+    from acb_auth import connector_link as link
+
+    cred_a, conn_a, _ = await _pair(door, door.org_a, _name("ra"))
+    cred_b, conn_b, _ = await _pair(door, door.org_b, _name("rb"), admin=ADMIN_B)
+    rid_b = await _enqueue(door.org_b, conn_b)
+    rid_a = await _enqueue(door.org_a, conn_a)
+    headers = _forged_headers(door.org_b, conn_b) if how in ("headers", "both") else None
+    query = f"?organization_id={door.org_b}&connection_id={conn_b}" if how == "query" else ""
+
+    def _body(rid: str) -> dict[str, Any]:
+        body = {"id": rid, "status": 200, "headers": {"content-type": "application/json"},
+                "body": '{"jsonrpc":"2.0","id":7,"result":{}}'}
+        if how in ("body", "both"):
+            body.update(_forged(door.org_b, conn_b))
+        return body
+
+    stolen = await _door("/connectors/link/reply", _body(rid_b), cred_a,
+                         headers=headers, query=query)
+    assert stolen.status_code == (400 if how == "query" else 404)
+    assert await _marker(door.org_b, conn_b, rid_b) is not None
+    assert await _reply_key(door.org_b, conn_b, rid_b) is None
+    # A's own reply, with the same forged fields, lands under A only.
+    own = await _door("/connectors/link/reply", _body(rid_a), cred_a,
+                      headers=headers, query=query)
+    if how == "query":
+        assert own.status_code == 400
+        assert await _marker(door.org_a, conn_a, rid_a) is not None
+        own = await _reply(cred_a, rid_a)
+    assert own.status_code == 200, own.text
+    assert await _marker(door.org_a, conn_a, rid_a) is None
+    assert await link.take_reply(door.org_b, conn_b, rid_a) is None
+    got = await link.take_reply(door.org_a, conn_a, rid_a)
+    assert got is not None and got.status == 200
+    # B still answers its own request.
+    assert (await _reply(cred_b, rid_b)).status_code == 200
+    assert await link.take_reply(door.org_b, conn_b, rid_b) is not None
 
 
 # ── The revoke ──────────────────────────────────────────────────────────────
