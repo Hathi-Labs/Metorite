@@ -3114,7 +3114,7 @@ PACK_TOKENS: dict[str, int] = {
     "notes": 4303,
     "chat-threads": 1910,
     "chat-files": 834,
-    "agent-registry": 1173,
+    "agent-registry": 1898,
 }
 # END PACK_TOKENS
 #: STL-2. With :func:`seamless_on`, the packs that a request holds and the
