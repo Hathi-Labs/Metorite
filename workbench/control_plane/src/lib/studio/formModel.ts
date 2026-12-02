@@ -14,7 +14,7 @@ import { invalidate } from "@/lib/dataCache";
 import { type Draft, draftToValue, emptyDraft, manyUnsupported, relationIds, valueToDraft } from "./blocks";
 import { doorPrefix, type StudioDataDoor } from "./dataDoor";
 import { type FieldSpec, validateRecord } from "./fieldCheck";
-import { FORM_KEY, type FormInputDef, type ViewDef } from "./manifest";
+import { FORM_KEY, MAX_FORM_LINES, type FormInputDef, type ViewDef } from "./manifest";
 import { ACTION_FAILED, pressOnce } from "./TypedActionButton";
 
 export type Drafts = Record<string, Draft>;
@@ -309,7 +309,7 @@ export function logicFormSpec(view: Pick<ViewDef, "inputs" | "lines">): LogicFor
   const top = groupOf(view.inputs);
   const l = view.lines;
   const lines = l && Array.isArray(l.fields) && l.fields.length > 0
-    ? { ...groupOf(l.fields), key: l.key || "lines", label: l.label?.trim() || "Lines", max: Math.max(1, l.max || 1) }
+    ? { ...groupOf(l.fields), key: l.key || "lines", label: l.label?.trim() || "Lines", max: Math.min(MAX_FORM_LINES, Math.max(1, l.max || 1)) }
     : null;
   return { ...top, lines };
 }
