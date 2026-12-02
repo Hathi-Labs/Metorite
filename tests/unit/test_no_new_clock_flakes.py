@@ -289,3 +289,46 @@ def test_the_rules_find_the_shapes_they_name() -> None:
         "test_shape.py::NOW", "test_shape.py::TODAY", "test_shape.py::LATER",
         "test_shape.py::MIXED", "test_shape.py::DEFAULT"}
     assert _budgets(path, bad) == {"test_shape.py::test_x::took"}
+
+
+def _single_gap_reads(path: Path, tree: ast.AST) -> set[str]:
+    """Rule C: each call of ``_longest_gap`` outside a loop, by ``file::function``."""
+    found: set[str] = set()
+
+    def visit(node: ast.AST, func: str, in_loop: bool) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+                visit(child, child.name, False)
+                continue
+            loop = in_loop or isinstance(child, ast.For | ast.AsyncFor | ast.While)
+            if (isinstance(child, ast.Call) and _dotted(child.func)[-1:] == ["_longest_gap"]
+                    and not in_loop):
+                found.add(f"{path.name}::{func}")
+            visit(child, func, loop)
+
+    visit(tree, "<module>", False)
+    return found
+
+
+def test_each_event_loop_gap_read_takes_the_best_of_several() -> None:
+    """CIV-4e-2 (task 4499). A read that measures the longest pause of the
+    event loop (``_longest_gap``) runs in a loop, and the test takes the best
+    try, as test_web_readers.py does. Under 4 xdist workers on 4 vCPU one try
+    measured 153 ms against a bound of 150 ms (pr-check run 46541257528). A
+    read that stops the loop stops it on each try, so the bound stays."""
+    single: set[str] = set()
+    for path in sorted(_UNIT.glob("test_*.py")):
+        text = path.read_text(encoding="utf-8")
+        if "_longest_gap(" in text:
+            single |= _single_gap_reads(path, ast.parse(text))
+    assert not single, f"one try of a loop-gap read, take the best of three: {sorted(single)}"
+
+
+def test_rule_c_finds_a_single_try() -> None:
+    tree = ast.parse(
+        "async def test_once():\n"
+        "    out, gap = await _longest_gap(work())\n"
+        "async def test_best():\n"
+        "    for _ in range(3):\n"
+        "        out, gap = await _longest_gap(work())\n")
+    assert _single_gap_reads(_UNIT / "test_shape.py", tree) == {"test_shape.py::test_once"}

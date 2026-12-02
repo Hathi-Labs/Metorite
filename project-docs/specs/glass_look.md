@@ -579,4 +579,4 @@ answers.
 |---|---|---|
 | Q1 | "The company's highlight colour": is it each customer organisation's own brand colour, set once by its admin? | Yes. GL-5 adds an organisation accent, and glass uses it as the one tint |
 | Q2 | With no organisation accent, which blue is the tint? | Aroh's Apple blue (`#0068d6` light, `#0a84ff` dark). Classic's sky blue stays in classic |
-| Q3 | In dark mode, white on Apple's `#0a84ff` is 3.65 : 1, under AA for a button label. Accept Apple's white, or keep AA? | Keep AA: black ink on the tint in dark, as `accentInk()` already picks for a light accent. GL-5's text shade of the tint may let a deeper fill take white |
+| Q3 | ✅ ANSWERED 2026-12-01 (task 4788). In dark mode, white on Apple's `#0a84ff` is 3.65 : 1, under AA. The owner asked for white text, with the contrast set by itself | A filled surface paints `--primary-fill`, a darker shade (`#0975e3`), with white ink. `--primary` stays for text and rings. `accentFill()` gives the same pair for a member's accent |

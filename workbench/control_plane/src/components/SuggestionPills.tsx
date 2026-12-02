@@ -53,7 +53,7 @@ export default function SuggestionPills({
             key={i}
             onClick={() => onPick(s.message)}
             disabled={disabled}
-            className="text-[11px] sm:text-xs px-3 py-1.5 rounded-full border border-border bg-secondary/60 text-muted-foreground hover:border-primary/40 hover:bg-primary/10 hover:text-foreground tech-transition disabled:pointer-events-none disabled:opacity-60 glass:border-transparent glass:bg-secondary glass:text-label glass:glass-press glass:hover:border-transparent glass:hover:bg-accent"
+            className="text-[11px] sm:text-xs px-3 py-1.5 rounded-full border border-border bg-secondary/60 text-muted-foreground hover:border-primary/40 hover:bg-primary/10 hover:text-foreground tech-transition disabled:pointer-events-none disabled:opacity-60 glass:border-transparent glass:bg-secondary glass:text-label glass:glass-press glass:hover:border-transparent glass:hover:bg-muted"
           >
             {icon ? <Icon name={icon} size={12} className="mr-1.5 inline-block align-[-2px] shrink-0" aria-hidden /> : null}
             {s.label}

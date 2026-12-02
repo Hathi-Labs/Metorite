@@ -341,6 +341,7 @@ Anything in Slice 4 that looks reachable today is reachable only because its dep
 
 - **ADR-028** (new, `system_architecture.md`): visual workflow composition as DB-persisted configuration compiled to MAF Workflows — amends **ADR-014** (whose VS-Code-only rule now applies to *code* artifacts: agents, skills, app code) and supersedes the "no visual workflow canvas / no n8n-style second runtime" non-goal as written in `project_plan.md` §2 and **C-09**, which are updated to say what they always meant: **no second runtime engine, no in-app *code* authoring** — both preserved by this design.
 - Root `AGENTS.md` constraint #1 and `project-docs/AGENTS.md` non-negotiable #1 gain the same carve-out sentence; #6 ("MAF is the sole runtime — no n8n") is *strengthened* by this feature, not weakened: the graph runs *on MAF*.
+- **The stop check (STU-J3c-1, task 4845).** `ai_studio.md` §10 says that the engine does not change. J3c-1 is the one exception. The runner asks the injected `NodeServices.is_stopped()` before each node that it does not replay. The seam reads `workflows.status` and writes nothing. A disabled workflow starts no new node, and the run ends `cancelled` with `workflow_stopped`. `resume_run` also refuses a paused run of a disabled workflow. The engine stays transport-free, MAF still runs the graph, and ADR-028 holds. `WORKFLOW_STOP_ORGS` gates both, empty at ship. Detail: `ai_studio_rows/J3c.md`.
 
 ## 11. Risks & open questions
 
