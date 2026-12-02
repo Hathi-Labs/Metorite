@@ -3083,7 +3083,7 @@ PACK_TOKENS: dict[str, int] = {
     "projects-bulk": 5964,
     "projects-reminders": 4781,
     "projects-reports": 2699,
-    "projects-authority": 3158,
+    "projects-authority": 3587,
     "projects-cycles": 1353,
     "projects-waiting": 822,
     "calendar-day": 6594,
