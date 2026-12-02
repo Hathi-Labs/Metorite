@@ -147,10 +147,10 @@ def test_the_chat_tool_scope_is_the_three_owners_less_email_setup() -> None:
 #: R7 debt list. A button of a shipped template that has no chat tool yet.
 #: It may only SHRINK. F10b removes an entry when its button gets a tool.
 #: A new unserved button in a shipped template fails the test, and so does an
-#: entry that is served now (delete it from the list).
-_SHIPPED_UNSERVED_DEBT: frozenset[tuple[str, str, str, str]] = frozenset({
-    ("field_visits", "check_in", "close_visit", "set"),
-})
+#: entry that is served now (delete it from the list). F10b-2b served the
+#: last entry (``close_visit`` of ``field_visits``), so the list is empty. It
+#: stays as the shrink-only fence: never add an entry.
+_SHIPPED_UNSERVED_DEBT: frozenset[tuple[str, str, str, str]] = frozenset()
 
 
 def _m(actions: list[dict[str, Any]], views: list[dict[str, Any]]) -> dict[str, Any]:
@@ -158,12 +158,19 @@ def _m(actions: list[dict[str, Any]], views: list[dict[str, Any]]) -> dict[str, 
 
 
 def test_button_tools_splits_served_and_unserved() -> None:
-    """Mutation: serve a set-action, a door op or an integration, serve an
-    undeclared button, or drop ``submit`` from the scan -> red."""
+    """F10b-2b: a set-action of a create or an update is served with the tool
+    of its verb. A ``set`` on another verb stays unserved as ``set``.
+    Mutation: serve a set-action of a delete or a workflow, a door op or an
+    integration, serve an undeclared button, drop ``submit`` from the scan, or
+    keep each set-action unserved -> red."""
     manifest = _m(
         [
             {"id": "add", "uses": "object:item.create"},
             {"id": "done", "uses": "object:item.update", "set": {"s": "done"}},
+            {"id": "quick", "uses": "object:item.create", "set": {"s": "new"}},
+            {"id": "gone", "uses": "object:item.delete", "set": {"s": "x"}},
+            {"id": "flow", "uses": "workflow:0f0f0f0f-0000-4000-8000-000000000001",
+             "set": {"s": "x"}},
             {"id": "door", "uses": "knowledge.get_page"},
             {"id": "sms", "uses": "integration:send_sms"},
             {"id": "one", "uses": "object:item.get"},
@@ -171,19 +178,31 @@ def test_button_tools_splits_served_and_unserved() -> None:
             {"id": "issue", "uses": "mcp:github.get_issue"},
         ],
         [
-            {"id": "v1", "actions": ["add", "done", "door", "sms", "ghost", "one", "calc",
-                                   "issue"]},
+            {"id": "v1", "actions": ["add", "done", "quick", "gone", "flow", "door", "sms",
+                                   "ghost", "one", "calc", "issue"]},
             {"id": "v2", "submit": "add"},
         ],
     )
     served, unserved = sp.button_tools(manifest)
     assert served == (("v1", "add", "studio_record_create"),
+                      ("v1", "done", "studio_record_update"),
+                      ("v1", "quick", "studio_record_create"),
                       ("v2", "add", "studio_record_create"))
     assert unserved == (
-        ("v1", "done", "set"), ("v1", "door", "door_op"),
+        ("v1", "gone", "set"), ("v1", "flow", "set"), ("v1", "door", "door_op"),
         ("v1", "sms", "integration"), ("v1", "ghost", "undeclared"),
         ("v1", "one", "no_tool"), ("v1", "calc", "logic"), ("v1", "issue", "mcp"),
     )
+
+
+def test_the_check_in_button_of_field_visits_is_served_by_the_update_tool() -> None:
+    """F10b-2b. ``close_visit``, the submit of the form ``check_in``, is served
+    by ``studio_record_update``. Mutation: keep each set-action unserved ->
+    red."""
+    (manifest,) = [m for name, m in _template_files() if name == "field_visits"]
+    served, unserved = sp.button_tools(manifest)
+    assert ("check_in", "close_visit", "studio_record_update") in served
+    assert unserved == ()
 
 
 def test_shipped_template_buttons_only_shrink_the_debt() -> None:
@@ -1751,7 +1770,7 @@ def test_an_app_pack_names_the_app_its_package_id_and_its_objects() -> None:
 
 
 @pytest.mark.parametrize("action", [
-    "close_visit",  # a named action of the manifest: F10b-2
+    "close_visit",  # a bare id that this app does not declare (F10b-2b)
     "object:claim.get",  # a verb with no record tool
     "object:invoice.list",  # an object that the manifest does not declare
     "workflow:0f0f0f0f-0000-4000-8000-000000000001",
@@ -2764,3 +2783,177 @@ def test_the_viewer_mark_has_one_key_and_skips_only_a_studio_sticky_write() -> N
         assert tp._viewer_turn_studio_pack(slug, None) is False, slug
     assert tp._viewer_turn_studio_pack("crm", mark) is False
     assert tp._viewer_turn_studio_pack("studio-more", {sp.VIEWER_TURN_KEY: "yes"}) is False
+
+
+# ── WS-STU F10b-2b: a named action of an app in chat (ai_studio_rows/F10.md) ──
+#
+# ``build_app`` maps each bare id of the skill to the record tool of the verb
+# of its ``uses``, for a declared object of the app. ``action_tool`` stays
+# pure and gives None for a bare id. The R8 half is in
+# ``test_package_skill_packs_r8.py`` (section F10b-2b).
+
+
+def _declared_of(manifest: dict[str, Any]) -> list[list[Any]]:
+    """The declared actions of *manifest* as the reader of the store gives
+    them (``packages_store._APP_SKILLS_SQL``): ``[id, uses, has_set]``."""
+    return [[a.get("id"), a.get("uses"), isinstance(a.get("set"), dict) and bool(a["set"])]
+            for a in manifest.get("actions", [])]
+
+
+def _objects_of(manifest: dict[str, Any]) -> list[list[Any]]:
+    return [[o["name"], [f["key"] for f in o.get("fields", [])]]
+            for o in manifest.get("objects", [])]
+
+
+_CLAIM_ACTIONS: list[list[Any]] = [
+    ["find", "object:claim.list", False],
+    ["add", "object:claim.create", False],
+    ["remove", "object:claim.delete", False],
+    ["approve", "object:claim.update", True],
+    ["peek", "object:claim.get", False],
+    ["purge", "object:claim.delete", True],  # a set on a delete: never served
+    ["paid", "object:invoice.update", True],  # an object that the app does not declare
+    ["flow", "workflow:0f0f0f0f-0000-4000-8000-000000000001", False],
+    # An id that is an object verb word: the match is on the declared id only.
+    ["create", "object:claim.update", False],
+]
+
+
+def _named_app(actions: list[str], *, viewer: bool = False,
+               declared: Any = None, **over: Any) -> sp.SkillPack | str:
+    return sp.build_app(_PKG, "Expense claims", 3, "e" * 64,
+                        _app_skill(actions=actions, **over), _APP_OBJECTS,
+                        max_tools=tp.MAX_PACK_TOOLS, viewer=viewer,
+                        declared_actions=_CLAIM_ACTIONS if declared is None else declared)
+
+
+def test_f10b2b_field_visits_loads_with_the_create_and_the_update_tool() -> None:
+    """Acceptance 6 and 7. The skill of the shipped template ``field_visits``
+    loads with ``studio_record_create`` and ``studio_record_update``, and no
+    ``action_unserved``. The rules name ``close_visit`` with its tool and its
+    ``action`` value. Mutation: drop the bare-id map of ``_app_action`` ->
+    ``action_unserved`` -> red. Mutation: drop the named line of
+    ``app_lines`` -> red."""
+    (manifest,) = [m for name, m in _template_files() if name == "field_visits"]
+    built = sp.build_app(_PKG, manifest["name"], 1, "e" * 64, manifest["skill"],
+                         _objects_of(manifest), max_tools=tp.MAX_PACK_TOOLS,
+                         declared_actions=_declared_of(manifest))
+    assert isinstance(built, sp.SkillPack), built
+    assert built.tools == ("studio_record_create", "studio_record_update")
+    assert ("Actions of this app: close_visit is studio_record_update with action "
+            "close_visit on the object visit.") in built.rules
+    # With no declared actions (the reader before F10b-2b), it stays unserved.
+    assert sp.build_app(_PKG, manifest["name"], 1, "e" * 64, manifest["skill"],
+                        _objects_of(manifest),
+                        max_tools=tp.MAX_PACK_TOOLS) == "action_unserved"
+
+
+@pytest.mark.parametrize(("action", "tool"), [
+    ("find", "studio_record_list"),
+    ("add", "studio_record_create"),
+    ("remove", "studio_record_delete"),
+    ("approve", "studio_record_update"),
+    ("create", "studio_record_update"),  # the declared uses wins, never the word
+])
+def test_f10b2b_a_bare_id_maps_to_the_record_tool_of_its_uses(action: str, tool: str) -> None:
+    """Acceptance 6 and the trap of a plain id. A bare id of a declared action
+    maps to the tool of the verb of its ``uses``, a plain id too. Mutation:
+    map a bare id by its text, or serve only a set-action -> red."""
+    built = _named_app([action])
+    assert isinstance(built, sp.SkillPack), built
+    assert built.tools == (tool,)
+    if tool == "studio_record_list":
+        assert f"Actions of this app: {action} is {tool} on the object claim." in built.rules
+    else:
+        assert (f"Actions of this app: {action} is {tool} with action {action} on the "
+                "object claim.") in built.rules
+
+
+@pytest.mark.parametrize("action", [
+    "peek",  # a verb with no record tool
+    "purge",  # a set on a delete
+    "paid",  # an object that the app does not declare
+    "flow",  # no object write
+    "ghost",  # not declared
+])
+def test_f10b2b_a_bare_id_with_no_record_tool_stays_unserved(action: str) -> None:
+    """Acceptance 6. Mutation: serve a set on a delete, or a bare id that the
+    app does not declare -> red."""
+    assert _named_app(["object:claim.list", action]) == "action_unserved", action
+
+
+def test_f10b2b_action_tool_stays_pure_and_a_studio_skill_bare_id_is_unserved() -> None:
+    """Acceptance 6. ``action_tool`` gives None for a bare id, so a
+    ``studio_skills`` skill that names one stays ``action_unserved``. Mutation:
+    map a bare id in ``action_tool`` -> red."""
+    assert sp.action_tool("close_visit") is None
+    assert sp.action_tool("find") is None
+    assert sp.build(_ID_A, "Visits", "", 1, "0" * 64, _body(actions=["close_visit"]),
+                    max_tools=tp.MAX_PACK_TOOLS) == "action_unserved"
+
+
+def test_f10b2b_a_viewer_pack_maps_no_bare_id() -> None:
+    """Acceptance 9, the hermetic half. A viewer pack takes no declared
+    actions, so a bare id gives ``action_unserved``, and ``viewer_skill`` drops
+    a bare id first. Mutation: pass the declared actions for a viewer -> the
+    pack loads with a write tool -> red."""
+    assert _named_app(["approve"], viewer=True) == "action_unserved"
+    assert _named_app(["find"], viewer=True) == "action_unserved"
+    cut = sp.viewer_skill(_app_skill(actions=["object:claim.list", "approve", "find"]),
+                          _APP_OBJECTS)
+    assert isinstance(cut, dict) and cut["actions"] == ["object:claim.list"]
+    viewer = sp.build_app(_PKG, "Expense claims", 3, "e" * 64, cut, _APP_OBJECTS,
+                          max_tools=tp.MAX_PACK_TOOLS, viewer=True,
+                          declared_actions=_CLAIM_ACTIONS)
+    assert isinstance(viewer, sp.SkillPack) and viewer.tools == ("studio_record_list",)
+    assert "Actions of this app" not in viewer.rules
+
+
+def test_f10b2b_the_strip_and_the_token_cap_bind_the_named_line() -> None:
+    """Acceptance 7. A hidden character in a bare id is stripped before the
+    match, and the named line counts in the token cap. Mutation: match the
+    raw id, or add the named line after the cap check -> red."""
+    hidden = _named_app([f"appr{_ZWSP}ove"])
+    assert isinstance(hidden, sp.SkillPack) and _ZWSP not in hidden.rules
+    assert hidden.tools == ("studio_record_update",)
+    plain = _named_app(["object:claim.list"])
+    named = _named_app(["object:claim.list", "approve"])
+    assert isinstance(plain, sp.SkillPack) and isinstance(named, sp.SkillPack)
+    room = (sp.MAX_RULES_TOKENS - plain.token_cost) * 4
+    fits = _named_app(["object:claim.list"],
+                      instructions=_app_skill()["instructions"] + "x" * room)
+    assert isinstance(fits, sp.SkillPack), fits
+    assert _named_app(["object:claim.list", "approve"],
+                      instructions=_app_skill()["instructions"] + "x" * room) == "too_long"
+
+
+@pytest.mark.parametrize("declared", [
+    "not a list", [["Bad", "object:claim.update", True]], [["approve", 7, True]],
+    [["approve", "object:claim.update"]], [None],
+])
+def test_f10b2b_a_bad_declared_entry_leaves_out(declared: Any) -> None:
+    """A declared entry outside the shape leaves out, so a skill that names it
+    gives ``action_unserved``, and the plain object actions still load."""
+    assert _named_app(["approve"], declared=declared) == "action_unserved"
+    ok = _named_app(["object:claim.list"], declared=declared)
+    assert isinstance(ok, sp.SkillPack) and ok.tools == ("studio_record_list",)
+
+
+def test_f10b2b_the_run_passes_the_declared_actions_of_an_owner_app_only() -> None:
+    """Acceptance 6. ``_build_app_skill`` passes ``app.actions`` to
+    ``build_app`` for an owner app, and none for a viewer app. The viewer
+    filter drops the bare id first, so the viewer pack holds the list tool
+    only. Mutation: drop the argument -> the owner pack is refused -> red."""
+    from types import SimpleNamespace
+
+    from orchestrator import _tool_injection as ti
+
+    row = {"package_id": _PKG, "name": "Expense claims", "version": 3,
+           "content_hash": "e" * 64, "skill": _app_skill(actions=["approve"]),
+           "objects": _APP_OBJECTS, "actions": _CLAIM_ACTIONS}
+    owner = ti._build_app_skill(SimpleNamespace(**row, viewer=False))
+    assert isinstance(owner, sp.SkillPack) and owner.tools == ("studio_record_update",)
+    viewer = ti._build_app_skill(SimpleNamespace(
+        **{**row, "skill": _app_skill(actions=["object:claim.list", "approve"])},
+        viewer=True))
+    assert isinstance(viewer, sp.SkillPack) and viewer.tools == ("studio_record_list",)
