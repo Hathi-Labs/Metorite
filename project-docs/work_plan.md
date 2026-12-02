@@ -6871,6 +6871,23 @@ The owner wrote: "I don't want any feeling of limitation for what the chat can d
 
 Fence: each slice of `one_assistant_context.md` §11.6 names its test. Until a slice lands, its rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D244 entries exist. **Re-check this number at merge.** On 2026-12-01 at 08:00 UTC, main held D243.
 
+### D246 — Lead capture forms stand alone and write a Lead or a Deal (DECIDED, owner directive, 2026-12-02)
+
+Owner directive, 2026-12-02, in chat. Board: task 4933 (CRM-FORMS). Owning spec: **`specs/crm_conversational.md` CRM-M10**. It amends CRM-M10, D175.1 and the dependency of CRM-M10 on CRM-M8.
+
+```text
+"I want to create the ability to create embeddable forms onto external websites, which can then link to my CRM directly: lead capture forms ... connect inquiries to either deals or to the leads module on my CRM."
+```
+
+1. **D246.1: a form stands alone.** A campaign is optional. CRM-M10 does not wait for CRM-M8.
+2. **D246.2: the target is a Lead or a Deal.** A Lead is the default. A Deal finds or makes the contact and the company, then makes the deal in a chosen pipeline and stage.
+3. **D246.3: a form with no campaign closes by its own `closes_at`, or when a CRM admin closes it.** This amends D175.1.
+4. **D246.4: the embed is a hosted page on a cookie-free host.** It has four ways to place it: a script, an iframe, a link and a QR code. The token in a snippet is public. The limits are the guard.
+
+**Not decided here.** The flag flip, the DNS record, the live forms host and the first real submission are owner acts. The lawyer reads the consent wording first (D175.4).
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D246 entries exist. **Re-check this number at merge.**
+
 ### D245 — The coding engine: one engine builds chat tools and Studio pieces, prebuilt first and custom only for the gap, for apps and for extensions, layman first (DECIDED, owner directive, 2026-12-01)
 
 Owner directive, 2026-12-01, in chat. Board: task 4790 (STU-CE), under epic 491. Owning spec: **`specs/ai_studio.md` §6.6**. It extends D139, D187, D202 and D202.7. It amends the profile name in `ai_studio.md` §6.4 and row G7.
