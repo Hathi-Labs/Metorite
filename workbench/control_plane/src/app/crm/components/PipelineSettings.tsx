@@ -48,7 +48,6 @@
  */
 
 import Icon from "@/components/Icon";
-import { useUndoScope } from "@/components/UndoProvider";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import Checkbox from "@/components/ui/Checkbox";
@@ -280,10 +279,6 @@ export default function PipelineSettings({
   onRemoveLostReason: (reasonId: string) => Promise<boolean>;
   onReorderLostReasons: (patches: PositionPatch[]) => Promise<void>;
 }) {
-  // CRM-U17b-2a: one scope for every settings card. A stack of Projects or
-  // Email clears when a member enters CRM settings, and a stack of the CRM
-  // clears when the next app claims its own scope.
-  useUndoScope("crm:settings");
   const several = showPicker(pipelines);
   // In the store, so the dialog stays open when the page mounts its phone tree.
   const newPipelineOpen = useCrmStore((state) => state.newPipeline.open);

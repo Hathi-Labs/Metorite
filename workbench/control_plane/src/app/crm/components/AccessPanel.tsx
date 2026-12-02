@@ -38,7 +38,7 @@ import {
 } from "../lib/access";
 import * as api from "../lib/api";
 import type { CrmSettings } from "../lib/connect";
-import { putBack } from "../lib/saveUndo";
+import { accessPut, accessSaveSpec, accessSelectDisabled, storedAccess } from "../lib/saveUndo";
 import { CRM_OFF, invalidateCrmMode, readSettings } from "../lib/useCrmMode";
 
 export type GroupRow = { slug: string; display_name?: string };
@@ -145,7 +145,7 @@ export function AccessSection() {
   const [groups, setGroups] = useState<GroupRow[]>([]);
   const [groupsError, setGroupsError] = useState(false);
   const [groupsTry, setGroupsTry] = useState(0);
-  const saving = save.phase === "running";
+  const saving = accessSelectDisabled(save.phase);
   const access =
     typeof settings.data === "object" ? settings.data?.access : undefined;
   // The group list is read only when the rule is "groups", and only after the
@@ -199,24 +199,16 @@ export function AccessSection() {
     );
   }
 
-  /** The one write path. The Undo and the redo use it too. */
-  const put = async (value: { access: CrmAccess; access_groups: string[] }) => {
-    await api.saveAccess(value);
-    invalidateCrmMode();
-  };
+  const put = accessPut(api, invalidateCrmMode);
 
   function change(next: CrmAccess, accessGroups: string[]) {
-    const after = { access: next, access_groups: accessGroups };
-    const before = {
-      access: (access === "everyone" || access === "groups" ? access : "admins") as CrmAccess,
-      access_groups:
-        (typeof settings.data === "object" && settings.data?.access_groups) || [],
-    };
-    void save.run({
-      write: () => put(after),
-      undo: putBack(put, before, after, "the access rule"),
-      failure: "The access did not save. Try again.",
-    });
+    const stored = storedAccess(
+      access,
+      typeof settings.data === "object" ? settings.data?.access_groups : [],
+    );
+    void save.run(
+      accessSaveSpec({ put, stored, next: { access: next, access_groups: accessGroups } }),
+    );
   }
 
   return (

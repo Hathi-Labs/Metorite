@@ -35,7 +35,7 @@ import { useAction } from "@/lib/useAction";
 import { saveRecordNames } from "../lib/api";
 import type { CrmMode } from "../lib/connect";
 import { useCrmModeValue } from "../lib/modeContext";
-import { putBack } from "../lib/saveUndo";
+import { namesSaveSpec } from "../lib/saveUndo";
 import {
   RECORD_NAME_MAX,
   RECORD_NAMES_MIRROR_NOTE,
@@ -208,13 +208,7 @@ export default function RecordNamesCard({ isAdmin }: { isAdmin: boolean }) {
   };
 
   function onSave() {
-    const after = labelsBody(rows);
-    const before = labelsBody(rowsOf(against));
-    void save.run({
-      write: () => put(after),
-      undo: putBack(put, before, after, "the record names"),
-      failure: "The record names did not save. Try again.",
-    });
+    void save.run(namesSaveSpec({ put, rows, stored: against }));
   }
 
   return (
