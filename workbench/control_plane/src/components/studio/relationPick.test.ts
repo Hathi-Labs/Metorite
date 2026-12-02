@@ -3,7 +3,9 @@
  *
  * The picker reads `object:<to>.list` with `contains` on the target's title field, through the
  * door. "Change" opens the picker, a pick sends `{id}`, a field of many links adds and removes
- * through it, and no relation control asks for an id. A core target keeps the REL-R2 control.
+ * through it, and no relation control asks for an id. REL-R4b-2: a CRM core target and its alias
+ * `crm.account` use the same control, and search the CRM list. `crm.product` and a held target keep
+ * the REL-R2 control.
  *
  * The runner has no DOM, so the shared `SearchPicker` is a spy here: the test reads its props and
  * calls its `onChange` and `search`, as `relationNames.test.ts` presses the `Button` spy.
@@ -13,10 +15,12 @@
  * M1. `Control` never routes to `PickedControl`: the five form cases fail.
  * M5. `pickSource` drops the contains filter: "asks the list with contains".
  * M6. The picker of many links offers the held links again: "adds a link of many".
+ * M7 (REL-R4b-2). `pickTarget` gives null for a CRM core target: the four CRM form cases fail.
+ * M8 (REL-R4b-2). `pickerOf` gives a CRM target the failure words of the door: "searches the CRM list".
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const pickers = vi.hoisted(() => [] as Record<string, unknown>[]);
 const buttons = vi.hoisted(() => [] as Record<string, unknown>[]);
@@ -40,7 +44,9 @@ vi.mock("@/components/ui/Button", async (original) => {
   return { ...real, default: Spy };
 });
 
+import { CrmError, TRY_AGAIN } from "@/app/crm/lib/api";
 import { LINKED_RECORD } from "@/lib/studio/blocks";
+import { CRM_SEARCH_REFUSED, corePickTarget } from "@/lib/studio/corePick";
 import { type Row, type StudioDataDoor, type StudioSource, withMeta } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { checkForm, initialDrafts, storedLinks } from "@/lib/studio/formModel";
@@ -86,10 +92,24 @@ const noId = (html: string) => {
   expect(html).not.toMatch(/One id on each line/);
 };
 
+// REL-R4b-2. The CRM list answers through the CRM client, so the test stubs `fetch`.
+const crmCalls: string[] = [];
+let crmAnswer: { status: number; body: unknown } = { status: 200, body: { rows: [], total: 0 } };
+
 beforeEach(() => {
   pickers.length = 0;
   buttons.length = 0;
   reads.length = 0;
+  crmCalls.length = 0;
+  crmAnswer = { status: 200, body: { rows: [], total: 0 } };
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    crmCalls.push(url);
+    return new Response(JSON.stringify(crmAnswer.body), { status: crmAnswer.status });
+  }));
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("the targets of an app", () => {
@@ -111,7 +131,14 @@ describe("the targets of an app", () => {
 describe("the read of a pick", () => {
   it("picks from an object of this app only", () => {
     expect(pickTarget(CUSTOMER, TARGETS)).toBe(TARGETS.customer);
-    expect(pickTarget(OWNER, TARGETS)).toBeNull(); // a core target: the door cannot list it
+    // REL-R4b-2. A CRM core target searches the CRM list, and the alias picks a company.
+    expect(pickTarget(OWNER, TARGETS)).toEqual(corePickTarget("crm.company"));
+    expect(pickTarget({ ...OWNER, to: "crm.account" }, TARGETS)).toEqual(corePickTarget("crm.company"));
+    expect(pickTarget({ ...OWNER, to: "crm.lead" }, {})).toEqual(corePickTarget("crm.lead"));
+    // Each other dotted target keeps the REL-R2 control, and so does a form with no targets.
+    expect(pickTarget({ ...OWNER, to: "crm.product" }, TARGETS)).toBeNull();
+    expect(pickTarget({ ...OWNER, to: "crm.organization" }, TARGETS)).toBeNull();
+    expect(pickTarget(OWNER)).toBeNull();
     expect(pickTarget(CUSTOMER)).toBeNull();
     expect(pickTarget({ ...CUSTOMER, to: "visit" }, TARGETS)).toBeNull();
     expect(pickTarget({ key: "n", type: "text" }, TARGETS)).toBeNull();
@@ -218,10 +245,82 @@ describe("the relation control of the form", () => {
     expect(out.ok && out.value).toEqual({ customer: ROW.customer, sites: ROW.sites });
   });
 
-  it("keeps the REL-R2 control for a core target, which the door cannot list", () => {
-    const html = view({ account: "" }, () => {}, [OWNER]);
-    expect(html).toContain("The id of the linked record");
+  it.each([
+    ["crm.lead", "Lead"], ["crm.contact", "Contact"], ["crm.company", "Company"],
+    ["crm.deal", "Deal"], ["crm.account", "Company"],
+  ])("gives a new record of %s the one picker, and a pick sends the CRM id", (to, label) => {
+    const onDraft = vi.fn();
+    const f: FieldSpec = { ...OWNER, to };
+    const html = view({ account: "" }, onDraft, [f]);
+    expect(html).toContain('role="combobox"');
+    expect(html).toContain(`placeholder="${PICK_PLACEHOLDER}"`);
+    expect(pickers).toHaveLength(1);
+    expect(picker().label).toBe(label);
+    noId(html);
+    (picker().onChange as (h: unknown) => void)({ id: FRESH, name: "Tata Steel" });
+    expect(onDraft).toHaveBeenLastCalledWith("account", FRESH);
+    const out = checkForm([f], { account: FRESH });
+    expect(out.ok && out.value).toEqual({ account: { id: FRESH } });
+  });
+
+  it("searches the CRM list through the CRM client, and a refusal shows the fixed words", async () => {
+    view({ account: "" }, () => {}, [OWNER]);
+    crmAnswer.body = { rows: [{ id: FRESH, name: "Tata Steel" }, { id: BARE, name: "" }], total: 2 };
+    const hits = await (picker().search as (q: string) => Promise<unknown>)("tata");
+    expect(crmCalls).toEqual(["/api/crm/organizations?q=tata&page_size=10"]);
+    expect(reads).toHaveLength(0); // the door reads nothing for a CRM target
+    expect(hits).toEqual([{ id: FRESH, name: "Tata Steel" }, { id: BARE, name: "(untitled)" }]);
+    const failed = picker().errorText as (e: unknown) => string;
+    expect(failed(new CrmError("crm_access_denied", 403))).toBe(CRM_SEARCH_REFUSED);
+    expect(failed(new CrmError("not found", 404))).toBe(CRM_SEARCH_REFUSED);
+    expect(failed(new CrmError("db down", 500))).toBe(TRY_AGAIN);
+  });
+
+  it("opens the CRM picker on Change, never an id box, and Keep the current link puts the link back", () => {
+    const onDraft = vi.fn();
+    const named = view({ account: NAMED }, onDraft, [OWNER], ROW);
+    expect(named).toContain(">Acme Plant</div>"); // the CRM name of REL-R4b
     expect(pickers).toHaveLength(0);
+    press((p) => p["aria-label"] === "Change Account");
+    expect(onDraft).toHaveBeenLastCalledWith("account", "");
+    buttons.length = 0;
+    const html = view({ account: "" }, onDraft, [OWNER], ROW);
+    expect(html).toContain('role="combobox"');
+    expect(pickers).toHaveLength(1);
+    expect(picker().id).toBe("f-account"); // Change moves the focus to this box
+    expect(html).toContain("Keep the current link");
+    expect(html).toContain(UNLINK_WARNING);
+    // The warning sits above the box, so the open list never covers it.
+    expect(html.indexOf(UNLINK_WARNING)).toBeLessThan(html.indexOf('role="combobox"'));
+    noId(html);
+    press((p) => p.children === "Keep the current link");
+    expect(onDraft).toHaveBeenLastCalledWith("account", NAMED);
+  });
+
+  it("adds a CRM link of many through the picker, and saves a list of ids", async () => {
+    const CONTACTS: FieldSpec = { key: "contacts", type: "relation", label: "Contacts", to: "crm.contact", many: true };
+    const row: Row = { id: "r1", contacts: [{ id: NAMED }] };
+    const onDraft = vi.fn();
+    const html = view({ contacts: NAMED }, onDraft, [CONTACTS], row);
+    expect(html).toContain("Acme Plant");
+    expect(html).toContain('role="combobox"');
+    noId(html);
+    // The picker offers no record that the field holds already.
+    crmAnswer.body = { rows: [{ id: NAMED, first_name: "Acme" }, { id: FRESH, first_name: "Asha", last_name: "Rao" }], total: 2 };
+    expect(await (picker().search as (q: string) => Promise<unknown>)("a")).toEqual([{ id: FRESH, name: "Asha Rao" }]);
+    (picker().onChange as (h: unknown) => void)({ id: FRESH, name: "Asha Rao" });
+    expect(onDraft).toHaveBeenLastCalledWith("contacts", `${NAMED}\n${FRESH}`);
+    const out = checkForm([CONTACTS], { contacts: `${NAMED}\n${FRESH}` }, row);
+    expect(out.ok && out.value).toEqual({ contacts: [{ id: NAMED }, { id: FRESH }] });
+  });
+
+  it("keeps the REL-R2 control for crm.product and a held target, which no picker serves", () => {
+    for (const to of ["crm.product", "crm.organization"]) {
+      pickers.length = 0;
+      const html = view({ account: "" }, () => {}, [{ ...OWNER, to }]);
+      expect(html).toContain("The id of the linked record");
+      expect(pickers).toHaveLength(0);
+    }
   });
 
   it("gives StudioForm the picker when the page passes the objects of the app", () => {
@@ -232,6 +331,21 @@ describe("the relation control of the form", () => {
     expect(pickers).toHaveLength(1); // the field of many links
     noId(html);
     const plain = renderToStaticMarkup(createElement(StudioForm, { fields: [CUSTOMER], door, action: "object:visit.create" }));
+    expect(plain).toContain("The id of the linked record");
+  });
+
+  it("gives the create form of StudioForm the CRM picker, also for an app with no listed object", () => {
+    for (const targets of [TARGETS, {}]) {
+      pickers.length = 0;
+      const html = renderToStaticMarkup(createElement(StudioForm, {
+        fields: [OWNER], door, action: "object:visit.create", targets,
+      }));
+      expect(html).toContain('role="combobox"');
+      expect(pickers).toHaveLength(1);
+      noId(html);
+    }
+    // A form with no targets keeps the REL-R2 control: the workflow write form (a known gap).
+    const plain = renderToStaticMarkup(createElement(StudioForm, { fields: [OWNER], door, action: "object:visit.create" }));
     expect(plain).toContain("The id of the linked record");
   });
 });

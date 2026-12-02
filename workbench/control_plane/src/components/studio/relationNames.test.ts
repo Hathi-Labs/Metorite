@@ -14,6 +14,9 @@
  * M2. Drop the third argument of `gridData` in `StudioTable`: "the Table with inline edit".
  * M3. Drop the names in `capRows`: "the chat records card".
  * M4. Join the pages of the workflow picker with the names of the last page only: "keeps the names".
+ * M5 (REL-R4b). `relationText` drops the CRM list and refuses each dotted target: the CRM cases fail.
+ * M6 (REL-R4b). `crmTargetOf` takes each dotted target: "keeps Linked record for crm.organization".
+ * M7 (REL-R4b). `blocks.ts` imports `draftProblems.ts`: "reads the closed lists from a module".
  */
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
