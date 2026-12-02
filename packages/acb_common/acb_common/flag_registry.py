@@ -1966,6 +1966,15 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_wa_forward_path.py.
     whatsapp_forward_guard_orgs: str = ""
 
+    # STU-J3c-1 (ai_studio_rows/J3c.md): the orgs where a disable stops a
+    # workflow run that is running. The engine starts no new node, and a
+    # resume of a paused run of a disabled workflow starts nothing. Empty, the
+    # default, keeps the rule before J3c, and there is no `*`. The one reader
+    # is `gateway.routes.workflows.stop_flag.stop_on`. A flip is gate
+    # `enforcement-flip`, and a SIGHUP reload applies it. Fences:
+    # tests/unit/test_workflows_engine.py, test_workflow_stop_r8.py.
+    workflow_stop_orgs: str = ""
+
     # STU-J1-3 (ai_studio.md section 14 J1-3): the orgs where a workflow write
     # needs `feature:studio` on top of `feature:workflows`. A write is a
     # create, a duplicate, an edit, a delete, a Copilot turn or a test run of
