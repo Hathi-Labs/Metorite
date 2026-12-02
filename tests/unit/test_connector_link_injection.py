@@ -44,11 +44,11 @@ Mutations (R7), measured on 2026-12-02:
 
 | # | Mutation | Tests that fail |
 |---|---|---|
-| D1 | ``_call_and_frame`` drops the ``if link`` mark | each answer row of rule d, the loader, the card and the end-to-end answer rows |
+| D1 | ``_call_and_frame`` drops the ``if link`` mark | the four answer rows, the loader, the URL control, the card, the Redis fault, the no-session and the mark-fault tests, and the text and structured end-to-end rows |
 | D2 | ``_call_or_answer_error`` drops the mark after a server-side error | the two error rows, hermetic and end to end |
 | D3 | the attach writes no ``_LINK_KEY`` | the end-to-end rows |
 | D4 | ``_mark_link_answer`` keeps the answer when no mark holds | ``test_a_link_answer_with_no_session_is_not_shown``, ``test_a_fault_of_the_mark_hides_the_answer`` |
-| D5 | ``server_is_link`` reads True for every tool | ``test_a_url_answer_marks_no_session`` |
+| D5 | ``server_is_link`` reads True for every tool | ``test_a_url_answer_marks_no_session``, ``test_a_tool_with_no_link_key_reads_as_a_url_row`` |
 
 Run::
 
