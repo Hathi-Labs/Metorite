@@ -286,7 +286,11 @@ def test_a_second_read_of_the_admin_right_fails() -> None:
 #: ``packages.py``. Each asks ``members_holding_studio`` (through
 #: ``_studio_held``) BEFORE it opens its ``_tenant_session``, and passes the
 #: answer to the store as ``studio_held`` (J7a, ``code_right.code_refusal``).
-_FILE_ROUTES = ("get_draft_files", "save_draft_files")
+#: G8b (task 4858) adds ``_publish_draft``, the one publish path: it passes
+#: ``studio_held`` to ``store.publish_version``. Each key is a function of
+#: ``packages.py``, and its value is the store function that takes the answer.
+_FILE_ROUTES = {"get_draft_files": "get_draft_files", "save_draft_files": "save_draft_files",
+                "_publish_draft": "publish_version"}
 
 
 def file_route_order_gaps(src: str) -> list[str]:
@@ -297,7 +301,7 @@ def file_route_order_gaps(src: str) -> list[str]:
     tops = {t.name: t for t in ast.parse(src).body
             if isinstance(t, ast.AsyncFunctionDef | ast.FunctionDef)}
     gaps: list[str] = []
-    for name in _FILE_ROUTES:
+    for name, target in _FILE_ROUTES.items():
         fn = tops.get(name)
         if fn is None:
             gaps.append(f"{name}: missing")
@@ -308,7 +312,7 @@ def file_route_order_gaps(src: str) -> list[str]:
                   and any(getattr(i.context_expr.func, "id", None) == "_tenant_session"
                           for i in n.items if isinstance(i.context_expr, ast.Call))]
         passed = [n for n in ast.walk(fn) if isinstance(n, ast.Call)
-                  and getattr(n.func, "attr", None) == name
+                  and getattr(n.func, "attr", None) == target
                   and any(k.arg == "studio_held" for k in n.keywords)]
         if not asked or not opened or min(asked) >= min(opened):
             gaps.append(f"{name}: the session opens before the feature answer")
@@ -327,12 +331,18 @@ def test_the_file_routes_ask_the_feature_before_the_session() -> None:
 
 
 def test_a_file_route_that_asks_inside_its_session_fails_the_scan() -> None:
-    """Non-vacuity: move the ask of the save route into its session."""
+    """Non-vacuity: move the ask of each route into its session. G8b: the
+    publish path too. Then drop ``studio_held`` from the publish call."""
     src = _studio_sources()["packages.py"].replace("\r\n", "\n")
     ask = "    held = await _studio_held(user)\n    async with _tenant_session() as db:\n"
-    assert src.count(ask) == 2
+    assert src.count(ask) == 3
     moved = src.replace(ask, "    async with _tenant_session() as db:\n"
                              "        held = await _studio_held(user)\n")
     assert file_route_order_gaps(moved) == [
         "get_draft_files: the session opens before the feature answer",
-        "save_draft_files: the session opens before the feature answer"]
+        "save_draft_files: the session opens before the feature answer",
+        "_publish_draft: the session opens before the feature answer"]
+    keyword = "                                                  studio_held=held)"
+    assert src.count(keyword) == 1
+    dropped = src.replace(keyword, "                                                  )", 1)
+    assert file_route_order_gaps(dropped) == ["_publish_draft: no studio_held to the store"]

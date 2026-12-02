@@ -397,6 +397,26 @@ def test_the_store_computes_the_hash_and_an_empty_map_clears(gate: dict[str, Any
     assert db.writes[-1]["files"] is None and db.writes[-1]["sha"] is None
 
 
+@pytest.mark.parametrize("code", ["code_off", "code_paused"])
+def test_an_empty_map_clears_without_the_code_right(gate: dict[str, Any], code: str) -> None:
+    """G8b decision 4. A clear writes no code, so the gate is not called. A
+    member who lost the right clears the draft. A map that is not empty is
+    still refused, and a stale hash still refuses a clear. Mutation: call
+    the gate for the empty map too -> red."""
+    gate["answer"] = code
+    old = {"App.tsx": "old"}
+    db = FakeDB(files=old)
+    with pytest.raises(store.CodeRefused):
+        _save(db, {"App.tsx": "new"}, expected=_sha(old), held=False)
+    with pytest.raises(store.DraftChanged):
+        _save(db, {}, expected="0" * 64, held=False)
+    assert db.writes == [] and db.files == old
+    cleared = _save(db, {}, expected=_sha(old), held=False)
+    assert cleared.files == {} and cleared.sha256 is None and cleared.writable
+    assert db.writes == [{"m": ANA, "id": PID, "files": None, "sha": None}]
+    assert db.log.count("gate") == 1, "only the map that is not empty asks the gate"
+
+
 def test_a_package_of_another_member_answers_none(gate: dict[str, Any]) -> None:
     db = FakeDB(owned=False)
     assert _save(db, {"App.tsx": "x"}) is None
@@ -424,11 +444,14 @@ def test_the_package_reads_do_not_select_the_draft_files() -> None:
         assert "draft_files" not in getattr(store, name), name
     readers = sorted(n for n in vars(store) if n.endswith("_SQL")
                      and isinstance(getattr(store, n), str) and "draft_files" in getattr(store, n))
-    assert readers == ["_DRAFT_FILES_LOCK_SQL", "_DRAFT_FILES_SQL", "_DRAFT_FILES_UPDATE_SQL"]
+    # G8b: the rollback write of the draft files is the one more statement.
+    assert readers == ["_DRAFT_FILES_LOCK_SQL", "_DRAFT_FILES_ROLLBACK_SQL", "_DRAFT_FILES_SQL",
+                       "_DRAFT_FILES_UPDATE_SQL"]
 
 
 def test_each_draft_files_statement_names_the_bound_org_and_the_owner() -> None:
-    for name in ("_DRAFT_FILES_SQL", "_DRAFT_FILES_LOCK_SQL", "_DRAFT_FILES_UPDATE_SQL"):
+    for name in ("_DRAFT_FILES_SQL", "_DRAFT_FILES_LOCK_SQL", "_DRAFT_FILES_UPDATE_SQL",
+                 "_DRAFT_FILES_ROLLBACK_SQL"):
         sql = getattr(store, name)
         assert f"organization_id = {store._BOUND_ORG}" in sql, name
         assert "owner_email = :m" in sql and "format = 'manifest'" in sql, name

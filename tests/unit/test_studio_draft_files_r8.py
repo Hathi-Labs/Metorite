@@ -28,8 +28,9 @@ is not a pass. ``tests/fences.json`` names this file in ``must_run``.
    hash. A manifest save does not touch the files.
 2. A member without the code right gets 403 ``code_off``, and nothing is
    written. With the org switch on, a listed member gets 403 ``code_paused``.
-   GET answers ``writable: false`` with that code. A manifest save and a
-   publish still work for that member.
+   GET answers ``writable: false`` with that code. A manifest save still
+   works for that member, and so does a publish of a draft with no files. A
+   publish of a draft with files asks the gate again (G8b).
 3. Each bad path gives 422, and nothing is written.
 4. 101 files, or jsonb text over 262144 bytes, gives 422 ``limit_exceeded``.
    The CHECK refuses a direct write over the cap.
@@ -320,7 +321,9 @@ def test_a_paused_org_refuses_a_file_save(world) -> None:
     assert read["files"] == APP
     assert _stored(world, pid) == (APP, _sha(APP))
     assert not isinstance(manifest_saved, HTTPException), manifest_saved.detail
-    assert not isinstance(published, HTTPException), published.detail
+    # G8b (task 4858): the draft holds files, so the publish asks the gate again.
+    assert isinstance(published, HTTPException) and published.status_code == 403
+    assert published.detail["code"] == "code_paused"
 
 
 # ── 3, 4 and 5. The checks write nothing ───────────────────────────────────
