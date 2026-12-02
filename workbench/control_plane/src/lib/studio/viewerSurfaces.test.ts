@@ -86,6 +86,14 @@ function packagePaths(): Map<string, string[]> {
  */
 const OWNER_ROUTES = /^\/(draft\?|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|connections|install\/consent\?|install$)/;
 
+/**
+ * The routes that a viewer reaches on purpose. `views` (AF-10a) answers each member who reaches the
+ * app. A viewer reads their own private views and every shared view, with each hidden part dropped,
+ * and the server refuses a viewer a share (403 `read_only`). The strip (STU-AF-10b-2) shows Share
+ * only to the owner of the package.
+ */
+const VIEWER_ROUTES = /^\/views(\?object=|\/\$\{[^}]+\}$|$)/;
+
 describe("each workbench caller of a package path", () => {
   it("each reader of the route reads packageAccess", () => {
     const readers = [...packagePaths()].filter(([, tails]) => tails.includes("")).map(([f]) => f).sort();
@@ -100,8 +108,12 @@ describe("each workbench caller of a package path", () => {
   });
   it("each other package path is an owner route", () => {
     for (const [file, tails] of packagePaths()) {
-      for (const tail of tails.filter((t) => t !== "")) expect(tail, file).toMatch(OWNER_ROUTES);
+      for (const tail of tails.filter((t) => t !== "" && !VIEWER_ROUTES.test(t))) expect(tail, file).toMatch(OWNER_ROUTES);
     }
+  });
+  it("only the views door sends a route that a viewer reaches", () => {
+    const users = [...packagePaths()].filter(([, tails]) => tails.some((t) => VIEWER_ROUTES.test(t))).map(([f]) => f);
+    expect(users).toEqual(["lib/studio/savedViewsDoor.ts"]);
   });
   it("only the app page mounts the app delete, behind the owner guard", () => {
     const users = sources(SRC).filter((f) => readFileSync(f, "utf8").includes("<DeletePackageButton"))
