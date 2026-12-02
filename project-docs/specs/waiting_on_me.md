@@ -229,7 +229,7 @@ The owner asked this later on 2026-11-06 (§0). An external agent works on a tas
 **The facts, read on `97da742ae`.**
 
 1. An external agent always runs as one member, `pm_agent_runs.member_email`. A claim makes that member an assignee (`claim_task`). But `ask_on_task` and `start_agent_run` open a run with no claim. So a task can have a waiting run and no person assignee.
-2. The bell of a question reaches more people than the list does. `notify` sends `agent_question` to the run's member and to `task_audience()` (`agent_runs.py:1256-1263`). The audience is the task watchers, the assignees and the watchers of the project chain (`notifications.py:348-399`). Migration 165 makes each task's author a watcher.
+2. The bell of a question reaches more people than the list does. `notify` sends `agent_question` to the run's member and to `task_audience()` (`agent_runs.py:1256-1263`). The audience is the task watchers, the assignees and the watchers of the project chain (`notifications.py:348-399`). Migration 165 makes each task's author a watcher. With `AGENT_QUESTIONS_ORGS` on, SW-126 narrows the bell to the people that the list shows.
 3. No list shows the circle's waits. A bell that a person missed is lost.
 4. The member can stop being able to act. When they leave the org or lose the project's grant, `notify` drops them (`resolve_visibility_for`). Then nobody may hear. When they are away, `away_today` (`routes/people/absences.py:323`) knows it, and nothing reads it for a wait.
 5. An author can be an agent or a workflow: `created_by` is `agent:<name>` or `system:workflow:<id>` (`analytics.py:1141`). Then the task can have no watcher who is a person.

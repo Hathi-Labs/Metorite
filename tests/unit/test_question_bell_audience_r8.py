@@ -28,7 +28,9 @@ Mutations (R7). ``G`` is ``gateway/routes/projects/agent_runs.py``.
 * B1. ``G`` ``_comment``: the flag-on branch sends ``task_audience()`` again.
   ``test_the_bell_is_for_me_for_each_actor`` (the watcher cell).
 * B2. ``G`` ``question_audience``: keep every offered address.
-  ``test_the_bell_is_for_me_for_each_actor``.
+  ``test_the_audience_drops_an_offered_address_that_may_not_answer``. The
+  route offers only people whom the answer set names, so the row test
+  cannot see B2.
 * B3. ``G`` ``_comment``: drop the addressee from the pool.
   ``test_the_bell_is_for_me_for_each_actor`` (the named cases).
 * B4. ``G`` ``_comment``: the flag-off branch reads the answer set.
@@ -52,6 +54,7 @@ from gateway.routes.projects import agent_runs
 from sqlalchemy import text
 
 from tests.unit import _agent_board_r8 as b
+from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_agent_ask_for_r8 import _role
 from tests.unit.test_agent_runs_r8 import (
     _act,
@@ -191,3 +194,17 @@ class TestTheBellRow:
         async with _session(w.p) as call:
             await _ask(w, call, ADMIN)
         assert _bells(w) == {MEMBER, ASSIGNEE, WATCHER}
+
+    async def test_the_audience_drops_an_offered_address_that_may_not_answer(self, w):
+        """B2. The filter decides, and the pool only offers. A watcher, a
+        viewer and an unnamed admin are offered, and each one drops out."""
+        from gateway.db import tenant_session
+
+        async with _session(w.p) as call:
+            rid = await _ask(w, call, None)
+        run = SimpleNamespace(id=rid, member_email=MEMBER)
+        offered = [WATCHER, VIEWER, ADMIN, ASSIGNEE.upper(), CREATOR, None, ""]
+        async with (tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)),
+                    tenant_session(w.org) as db):
+            got = await agent_runs.question_audience(db, run, offered)
+        assert sorted(got) == sorted([MEMBER, ASSIGNEE, CREATOR])

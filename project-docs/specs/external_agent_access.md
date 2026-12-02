@@ -2688,7 +2688,9 @@ A clear also needs a change to the CHECK of `cleared_reason` and a second writer
 
 "For me" lists the open question for the named person, and that person may answer it. `why` is `asked_you`, the first reason in the order, before `created`. With `AGENT_QUESTIONS_ORGS` on, the person also gets the `agent_question` bell (point 4). The person must be able to open the task. The person must also be in the circle of the task, or hold the role owner, admin or manager.
 
-**Amendment of point 4 by SW-124/126 (owner, 2026-12-02, task 4828, answer `7d33be22`).** The owner chose "Narrow the bell to the answer set". With `AGENT_QUESTIONS_ORGS` on, the `agent_question` bell goes only to a person that "For me" lists and that may answer: the run's member, the creator, the assignees and the person in `for`. A watcher of the task or of its projects gets no bell, because the answer rule refuses a watcher with 403 (`agent_coordination.md` §5.13, failure mode 6). A role holder answers from the "Everyone" tab and gets no bell unless the agent names them. `agent_runs.question_audience` reads the texts of "For me" (`listed_question_sql` and `person_may_answer_sql`), so the bell and the list cannot drift. With the flag off, the audience stays the run's member and `task_audience()`. Fence: `tests/unit/test_question_bell_audience_r8.py`.
+**Amendment of point 4 by SW-126 (owner, 2026-12-02, task 4828, answers `7d33be22` and `cfb5e3b5`).** With `AGENT_QUESTIONS_ORGS` on, the `agent_question` bell goes only to a person that "For me" lists and that may answer. That set is the run's member, the creator, the assignees and the person in `for`. A watcher or a role holder gets no bell unless the agent names them in `for`. `agent_runs.question_audience` reads the texts of "For me" (`listed_question_sql` and `person_may_answer_sql`), so the bell and the list cannot drift. With the flag off, the bell goes to the run's member and `task_audience()`, as before.
+
+Fence: `tests/unit/test_question_bell_audience_r8.py`.
 
 `waiting_on_me.md` §8 holds the AP-16 block. With no `for`, points 1 to 5 stay as they were.
 

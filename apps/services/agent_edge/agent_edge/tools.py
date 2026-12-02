@@ -11853,12 +11853,12 @@ ASK_FOR_INPUT = "for"
 #: it. Fence: ``tests/unit/test_question_bell_audience_r8.py``.
 ASK_AUDIENCE_TEXT = (
     "With the AGENT_QUESTIONS_ORGS flag on for the organization, the"
-    " notification goes to each person who may answer: the member, the"
+    " notification goes to each person in For me: the member, the"
     " creator, the assignees and the person in for. The person in for also"
     " sees the question under For me. An owner, admin or manager may answer"
     " too, and gets the notification only when named in for. With the flag"
-    " off, the notification goes to the member, the assignees and the"
-    " watchers of the task and of its projects, and For me is off."
+    " off, For me is off. The notification then goes to the member, the"
+    " assignees and the watchers of the task and of its projects."
 )
 #: AP-16. The fixed text of the 422 ``agent_oauth.RUN_ASK_FOR_REFUSED``. The
 #: gateway wrote no question, so the call released a run that it started.
