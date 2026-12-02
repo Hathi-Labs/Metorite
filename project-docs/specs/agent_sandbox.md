@@ -5623,7 +5623,7 @@ section again there.
    `non_interactive_default="deny"`, as the card of `build_tool` does
    (`:1951` to `:1954`). The member comes from the run binding. With
    `responder=None`, `request_confirmation` binds no member
-   (`ask_tools.py:3035`). With the member, an answer from another member
+   (`ask_tools.py:3035`, the `responder` parameter at `:3044`). With the member, an answer from another member
    of the session is a reject.
 
    A decline or a timeout of the card starts no claim and no build. The
@@ -5698,9 +5698,11 @@ section again there.
    calls `_judge(copy.package, ran, counts)` (`user_tool_build.py:1194`),
    so `faults` stays 0. `_read_faults` runs only in the smoke round
    (`:947`) and in the persist (`:1757`).
-   - **A stored run keeps its result.** `_run_step` and `_judge` do not
-     change. A tool that retried a 503 and returned a valid result still
-     passes, also when repairs are on.
+   - **A stored run keeps its result.** Under option (a) of the decision
+     below, `_run_step` and `_judge` do not change. A tool that retried a
+     503 and returned a valid result still passes, also when repairs are on.
+     Option (b) changes `_judge`, so that a door 5xx fails a run that exited
+     0. Then `_run_step` reads the 5xx count of each stored run.
    - **The repair path reads the counts.** For a failed stored run only,
      the new function `_repair_signal` reads three counts of the run token
      after the `start_run` block ends. They are `door_counts`,
@@ -5790,12 +5792,16 @@ section again there.
    new one (`:4135`). The new container has a new, empty `/tmp`. When the
    start fails, `_restart` drops the handle (`:4138`), and `acquire_tool`
    of the repair starts a new container. A grant fault stops the run before
-   the command, and that run gives no signal (decision 3). So
-   the session of the repair never sees the `/tmp` of the failed run. The restart keeps the `/workspace` mount,
-   so `_clean_round` is still necessary.
+   the command, and that run gives no signal (decision 3). The remote
+   backend refuses the egress grant (`sandbox_broker.py:4572`), so no
+   remote run gets to the command. So the session of the repair never sees
+   the `/tmp` of the failed run.
+
+   On the local backend, the restart keeps the `/workspace` mount. So
+   `_clean_round` is still necessary.
 
    No file of the failed run is left when the session starts.
-   Done-when 13 probes `/workspace/.run` and `/tmp`.
+   Done-when 13 probes `/workspace/.run`, and checks the order of calls that empties `/tmp`.
 
    **A related finding (task 4890).** The build session sends the smoke
    output to its model with no scrub. Task 4890 owns that fix, and the
@@ -5955,11 +5961,19 @@ section again there.
    `sandbox_door_answers`. A lost count sets the mark. Test:
    `test_user_tool_repair.py::test_the_door_counts_its_answers`.
 4. A failed stored run whose door answered 5xx gets the signal
-   `door_5xx`. `_run_step` and `_judge` keep their behaviour, for a stored
-   run and for the first run of a build. Under option (a) of decision 3,
-   a valid run that exits 0 after a door 5xx keeps its result. It starts no
-   repair. Test:
+   `door_5xx`. Under option (a) of decision 3, `_run_step` and `_judge`
+   keep their behaviour. That holds for a stored run and for a first run.
+   A valid run that exits 0 after a door 5xx keeps its result. It starts no
+   repair. Option (b) changes this done-when, as done-when 4b says. Test:
    `test_user_tool_repair.py::test_a_failed_run_reads_its_door_5xx`.
+4b. This done-when follows the answer of Vijay to decision 3, as done-when
+   17 follows decision 1. Under option (a), done-when 4 binds, and the
+   valid run after a door 5xx keeps its result. Under option (b), `_run_step`
+   reads the 5xx count of each stored run. Then `_judge` fails a stored run
+   that exited 0 after a door 5xx, with the signal `door_5xx`. That run
+   then starts one repair. The first run of a build
+   keeps its behaviour. Test:
+   `test_user_tool_repair.py::test_a_door_5xx_follows_decision_3`.
 5. A fixture tool at version 1 exits 1. It gets one repair, version 2 runs
    the input of the failed run and passes, and `live_version` moves to 2.
    The answer of `run_tool` holds the result of version 2. Test:
@@ -5994,10 +6008,14 @@ section again there.
     `test_user_tool_repair.py::test_no_repair_for_writes_others_or_a_marked_session`.
 13. The session text holds at most 4 KB of the output, after
     `scrub_for_model`, inside the untrusted frame, and no input value. No
-    log line and no row holds it. The failed run writes a marker file in
-    `/tmp`. A probe of the repair session then runs `run_command` with
-    `cat /workspace/.run/input.json`, then `ls /workspace/.run/outputs`, and
-    then `ls -A /tmp`. No answer holds anything of the failed run. Test:
+    log line and no row holds it. A probe of the repair session runs
+    `run_command` with `cat /workspace/.run/input.json`, and then
+    `ls /workspace/.run/outputs`. No answer holds anything of the failed
+    run. For `/tmp`, a test with the real broker over `FakeDocker`
+    (`_sandbox_broker_fakes.py:42`) asserts the order of the calls. First
+    `revoke_egress` of the failed run, then the `rm` of its container, then
+    the `run` of a new container. Only then comes the first command of the
+    repair session. A build that drops `revoke_egress` fails this test. Test:
     `test_user_tool_repair.py::test_the_error_text_is_scrubbed_and_framed`.
 14. Done-when 39 of §12.6 is amended. Only `persist_tool` passes `files`
     to `publish_version`. Only `publish_version` and `persist_repair` pass
@@ -6045,14 +6063,14 @@ section again there.
 
 | File | What changes |
 |---|---|
-| `packages/acb_skills/acb_skills/user_tool_build.py` | `run_tool` calls `_repair`. New: `_repair`, `_repair_signal`, `_repair_gates`, `_repairs_on`, `_seed_package`, `_repair_task`, `_same_contract` and `REPAIR_BUSY`. `ToolBuild` gets `repair_of`, `row_id` and `unclaimed`. `_record` passes `repair_of`, keeps the id, and writes no row for an unclaimed build. `_run_step` and `_judge` do not change. `_build_session` takes `task` |
+| `packages/acb_skills/acb_skills/user_tool_build.py` | `run_tool` calls `_repair`. New: `_repair`, `_repair_signal`, `_repair_gates`, `_repairs_on`, `_seed_package`, `_repair_task`, `_same_contract` and `REPAIR_BUSY`. `ToolBuild` gets `repair_of`, `row_id` and `unclaimed`. `_record` passes `repair_of`, keeps the id, and writes no row for an unclaimed build. Under option (a) of decision 3, `_run_step` and `_judge` do not change. Option (b) changes `_run_step` to read the 5xx count of each stored run, and `_judge` to fail a run that exited 0 after a door 5xx (done-when 4b). `_build_session` takes `task` |
 | `apps/services/gateway/gateway/studio/user_tool_runs.py` | `check_row`, `record_run` and `_INSERT_SQL` take `repair_of`. New: `claim_repair` and `_CLAIM_SQL` |
 | `apps/services/gateway/gateway/studio/packages_store.py` | New: `persist_repair`, `REPAIR_NOTES` and the locked SELECT `_REPAIR_BASE_SQL`. `publish_version`, `get_version`, `_VERSION_GET_SQL` and `PackageVersion` do not change |
 | `packages/acb_auth/acb_auth/sandbox_door_faults.py` | New: `count_answer`, `door_answers` and the namespace `sandbox_door_answers` |
 | `apps/services/gateway/gateway/sandbox_door.py` | The status hook calls `count_answer` for 403, 404 and 429 |
 | `apps/services/orchestrator/orchestrator/sandbox_broker.py` | New: `scrub_for_model` |
 | `packages/acb_common/acb_common/settings.py` | `user_tool_repairs_per_run: int = 1` |
-| `tests/unit/test_user_tool_repair.py` (new) | SBX-F17, done-when 1 to 6, 7b, 9 to 13, 16, 17, 17b, 17c and 17d |
+| `tests/unit/test_user_tool_repair.py` (new) | SBX-F17, done-when 1 to 4, 4b, 5, 6, 7b, 9 to 13, 16, 17, 17b, 17c and 17d |
 | `tests/unit/test_user_tool_repair_r8.py` (new) | Done-when 7, 8, 15, 15b and 15c |
 | `tests/unit/test_studio_packages_store.py` | Done-when 14 |
 | `tests/fences.json` | The R8 file joins the `--must-run` lists |
