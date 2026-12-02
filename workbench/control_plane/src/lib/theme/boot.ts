@@ -32,6 +32,8 @@ import { DENSITY_SCALE } from "./types";
 import {
   ACCENT_FILL_PROPERTY,
   ACCENT_INK_PROPERTIES,
+  ACCENT_TEXT_PROPERTIES,
+  ACCENT_TEXT_SEPARATOR,
   ACCENT_PROPERTIES,
   APPEARANCE_SCOPE_KEY,
   DENSITY_PROPERTY,
@@ -72,6 +74,7 @@ if(scale[den])d.style.setProperty(${JSON.stringify(DENSITY_PROPERTY)},String(sca
 var a=ls.getItem(k(${JSON.stringify(STORAGE_KEYS.accent)}));
 if(a){var p=${accentProps};for(var i=0;i<p.length;i++)d.style.setProperty(p[i],a);
 d.style.setProperty(${JSON.stringify(ACCENT_FILL_PROPERTY)},ls.getItem(k(${JSON.stringify(STORAGE_KEYS.accentFill)}))||a);
-var ink=ls.getItem(k(${JSON.stringify(STORAGE_KEYS.accentInk)}));if(ink){var q=${accentInkProps};for(var j=0;j<q.length;j++)d.style.setProperty(q[j],ink);}}
+var ink=ls.getItem(k(${JSON.stringify(STORAGE_KEYS.accentInk)}));if(ink){var q=${accentInkProps};for(var j=0;j<q.length;j++)d.style.setProperty(q[j],ink);}
+var tx=ls.getItem(k(${JSON.stringify(STORAGE_KEYS.accentText)}));if(tx){var z=tx.split(${JSON.stringify(ACCENT_TEXT_SEPARATOR)});if(z.length===2){d.style.setProperty(${JSON.stringify(ACCENT_TEXT_PROPERTIES.dark)},z[0]);d.style.setProperty(${JSON.stringify(ACCENT_TEXT_PROPERTIES.light)},z[1]);}}}
 }catch(e){}})();`;
 }
