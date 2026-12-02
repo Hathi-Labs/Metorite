@@ -1584,7 +1584,12 @@ class FlagRegistry(BaseSettings):
     # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`).
     # The flip is owner-only: a run reads a third party's records into
     # Metorite and spends the org's Salesforce API calls (`work_plan.md` §6
-    # D4). Fence: tests/unit/test_salesforce_mirror_r8.py.
+    # D4). MIR-4 (task 4709): the chat read tools of the copy need it too,
+    # beside `api_connections_orgs`, `api_chat_orgs` and
+    # `connected_systems_orgs`. So a flip on an org with those three opens
+    # the chat read to admins at once (`crm_connectors.md` §8, MIR-Q9).
+    # Fences: tests/unit/test_salesforce_mirror_r8.py,
+    # tests/unit/test_mirror_chat_tools.py.
     salesforce_mirror_orgs: str = ""
 
     # SBX-2 (agent_sandbox.md 12.2 decision 4): the hot kill switch of the

@@ -2,6 +2,7 @@
 
 > **Dated 2026-11-11, price (D204.9).** Seat tiers are final. The flat ₹500 seat ends when PLN-0 merges. Until then the code sells the flat seat. Read each line that says the flat seat as the seat of D152 after PLN-0. Lines: 792 and 1236.
 
+> **Built 2026-12-02, task 4909, not merged:** Tab reaches each toggle in the Board options panel, and Escape gives the focus back to its button (§21.9). Frontend only.
 > **Built 2026-12-01, CRM-UI-3 (task 3707), not merged:** each saved-view chip shows its record count, and a count that cannot be exact shows no number. Each read of the list or board on screen reads the counts again (§21.3). A related list (the address names a record) shows no chip number, because no chip is that list. Frontend only.
 > **Built 2026-12-01 on branch `crm-ui4-mt-b17cb141`, not merged, task 3708 (CRM-UI-4):** "View all" on a related list opens the CRM list of the same records (§21.3).
 > **Built 2026-12-01, task 4638 (follow-up of CRM-UI-1a):** the date editor says that a day counts in the CRM's time zone. A picklist filter keeps its values in option order. A ticked comma value can be removed, and its row shows the reason as text (§21.3).
@@ -13451,3 +13452,27 @@ stage, and the card moves at once.
 The desktop drop has the same limit. Nobody tested touch drag.
 
 Fence: `src/app/crm/components/crmX10.test.ts`.
+
+### 21.9 Task 4909 built note (2026-12-02): Tab reaches the Board options
+
+**Built, not merged.** Frontend only. No gateway change and no migration.
+
+The fault: the Board options panel portals to the end of the page. So Tab
+went from the "Board options" button to "Export", and a keyboard member could
+not reach a toggle in the panel.
+
+- `AnchoredPanel` has a new prop, `containFocus`. It is off by default.
+- With the prop on, the panel takes the focus when it opens. The focus goes
+  to the first control, or to the panel when it has no control.
+- Tab and Shift+Tab move through the controls of the panel and wrap at
+  each end. The focus does not leave the panel while it is open.
+- Escape closes the panel, and the focus goes back to the button.
+- A click outside closes the panel, and the focus stays where the click
+  put it.
+- "Card fields" closes the panel and opens its dialog. The dialog keeps
+  the focus.
+- `src/lib/panelFocus.ts` holds the rules.
+- Only the CRM's Board options sets the prop. The other callers of the
+  panel move the focus themselves, so their behaviour does not change.
+
+Fences: `src/lib/panelFocus.test.ts` and `src/components/ui/AnchoredPanel.test.ts`.
