@@ -819,6 +819,8 @@ def test_agent_key_of_keeps_each_key_of_the_overview() -> None:
     for key in ("built_in:projects", "org:sales-bot_2.1", "external:mcp:abc",
                 "external:studio:x.y-z:1"):
         assert client.agent_key_of(f" {key} ") == key
+        # agents_list prints the key fenced as data, and the guard cuts the fence.
+        assert client.agent_key_of(f"«{key}»") == key
 
 
 def test_uuid_of_canonicalises() -> None:

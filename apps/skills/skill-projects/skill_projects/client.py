@@ -185,8 +185,12 @@ def agent_key_of(value: Any) -> str:
 
     The path guard of an agent key, as :func:`uuid_of` is the guard of an id.
     A value that does not match :data:`AGENT_KEY` whole never reaches a path.
+    ``agents_list`` prints each key fenced as data, so one surrounding
+    «guillemet» pair is cut first. The shape check then reads the whole rest.
     """
     raw = str(value or "").strip()
+    if len(raw) >= 2 and raw[0] == "«" and raw[-1] == "»":
+        raw = raw[1:-1].strip()
     if len(raw) > 128 or AGENT_KEY.fullmatch(raw) is None:
         raise GatewayRefusal(
             "agent_key must be a key from an earlier agents_list result (key: …)."
