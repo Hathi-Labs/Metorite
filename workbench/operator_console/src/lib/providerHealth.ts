@@ -128,7 +128,10 @@ export function healthTone(status: VendorHealthStatus): Tone {
   return TONE[status] ?? "neutral";
 }
 
-export function healthLabel(status: VendorHealthStatus): string {
+export function healthLabel(status: VendorHealthStatus, machineIdentity = false): string {
+  // AROH-4c: a vendor that signs with the platform's identity has no key to
+  // reject. Its `refusing` is the identity's.
+  if (machineIdentity && status === "refusing") return "No identity token";
   return LABEL[status] ?? LABEL.unknown;
 }
 

@@ -119,7 +119,7 @@ export default function ProviderHealthPanel({
                     <td className="mono">{r.provider}</td>
                     <td>
                       <span className={chipClass(healthTone(r.status))} title={r.reason}>
-                        {healthLabel(r.status)}
+                        {healthLabel(r.status, r.machineIdentity)}
                       </span>
                       {r.reason && <div className="field-hint">{r.reason}</div>}
                     </td>

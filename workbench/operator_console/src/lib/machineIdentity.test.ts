@@ -20,7 +20,7 @@ import type { ProviderAccount, TierJob } from "./contract";
 import { chainProblems } from "./fallback";
 import { availableByVendor } from "./feed";
 import { goLiveSteps } from "./golive";
-import { healthAlert, healthFromWire } from "./providerHealth";
+import { healthAlert, healthFromWire, healthLabel } from "./providerHealth";
 import { coverageLine, identityLabel, servingProviders } from "./providers";
 import { catalogFromWire, identityVendorsFromWire } from "./read";
 import { vendorWarning } from "./readiness";
@@ -171,6 +171,12 @@ describe("a Vertex outage reaches the health banner", () => {
     expect(alert?.text).toContain("roles/aiplatform.user");
     expect(alert?.text).not.toMatch(/key/i);
     expect(alert?.text).not.toContain("vertex_ai");
+  });
+
+  it("the panel chip says the identity has no token, and a key row is unchanged", () => {
+    const [vx] = healthFromWire({ providers: [healthRow()] });
+    expect(healthLabel(vx.status, vx.machineIdentity)).toBe("No identity token");
+    expect(healthLabel("refusing")).toBe("Key rejected");
   });
 
   it("a key row beside it keeps its own sentence, and the headline says both", () => {
