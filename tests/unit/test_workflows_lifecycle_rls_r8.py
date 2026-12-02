@@ -1430,7 +1430,7 @@ def test_a_schedule_never_starts_a_workflow_with_a_task_node(promoted, monkeypat
 # * the flag check dropped in ``_stop_gate`` (each caller reaches the body
 #   check): 10.4 goes red, because the owner and the Studio holder pass with
 #   the org off the flag;
-# * the ``_audit_stop`` call of the disable dropped: 10.1 and 10.2 go red;
+# * the ``_audit_stop`` call of the disable dropped: 10.1 and 10.6 go red;
 # * the audit row written outside the session of the move: 10.6 goes red.
 
 

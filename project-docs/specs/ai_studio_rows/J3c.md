@@ -6,7 +6,9 @@ Gate: AGENT-SAFE. **The owner decided on 2026-11-11 (task 1201, the recommended 
 
 ## Status
 
-**J3c-1: 🔨 BUILT, dark (2026-12-01, task 4845).** The engine check and the resume refusal ship behind `WORKFLOW_STOP_ORGS`, empty at ship. A flip is `enforcement-flip`. Fences: `tests/unit/test_workflow_stop_r8.py` (R8) and the stop cases of `tests/unit/test_workflows_engine.py`. **J3c-2: open** (task 4847).
+**J3c-1: 🔨 BUILT, dark (2026-12-01, task 4845).** The engine check and the resume refusal ship behind `WORKFLOW_STOP_ORGS`, empty at ship. A flip is `enforcement-flip`. Fences: `tests/unit/test_workflow_stop_r8.py` (R8) and the stop cases of `tests/unit/test_workflows_engine.py`.
+
+**J3c-2: 🔨 BUILT, dark (2026-12-02, task 4847).** The stop rights and the audit row ship behind the same `WORKFLOW_STOP_ORGS`. Fences: section 10 of `tests/unit/test_workflows_lifecycle_rls_r8.py`, the J3c-2 section of `tests/unit/test_studio_skills_routes_r8.py` and case h of `tests/unit/test_app_audit_bound_r8.py` (all R8).
 
 Verified against `origin/main` `612425002` on 2026-12-01 (audit, task 4845). **Part is built:**
 
@@ -20,7 +22,17 @@ Verified against `origin/main` `612425002` on 2026-12-01 (audit, task 4845). **P
 
 (3) A Test of the draft (`runs.run_workflow` with `draft: true`) never gets the check, so an author can test a fix before the enable. The run row does not record the draft. So when that Test pauses at a gate, `resume_run` refuses it on a disabled workflow. (4) A gate that paused in an earlier pass keeps `waiting` in `node_results` when a later pass stops the run.
 
-**Not built:** (c) No admin path exists: a holder of `studio:publish` cannot stop the workflow or skill of another member. (d) A stop writes no `app_audit` row.
+**Built by J3c-2 (dark):** (c) the admin path. With the org on the flag, the owner of a workflow and a holder of `studio:publish` disable and enable it. A holder pauses and resumes an `org` skill of another member. (d) Each real move writes one `app_audit` row.
+
+**Build decisions of J3c-2 (2026-12-02).**
+
+1. **The flag gates all of J3c-2.** The holder path of the skill route and the audit rows also need the org on `WORKFLOW_STOP_ORGS`. With the org off, every route reads and writes as before, with no audit row.
+2. **The holder and archive.** A holder gets **403** for each legal move that is not a pause or a resume. Examples are an archive, a move to draft and a first publish. An illegal move stays 409.
+3. **A member without `studio:publish`** gets 404 for a skill of another member, as before. The route checks the right before the holder read.
+4. **The workflow right is in the body.** `/disable` and `/enable` lose the route dependency. With the org off the flag, the body check gives the same 403 text as `require_permission`. Both routes now read the workflow row `FOR UPDATE`.
+5. **A disable of a disabled workflow** writes its reason again, as before. It writes no audit row.
+
+**Open points of J3c-2.** (1) The chat tool `studio_workflow_live` reads `workflows:publish` before its card. So in the chat, an owner or a Studio holder without that right still gets the refusal of the tool. (2) `studio_skill_state` reads the skill as its owner, so a holder in the chat gets "not found" (decision 7).
 
 ## What
 
