@@ -17,10 +17,11 @@ raises ``VertexRefused``. The two callers use this ONE function.
 **The count follows litellm's rules.** litellm pops the ``$defs`` of the root
 and resolves a ``$ref`` by its last path segment. A ``$ref`` that is already
 on the path of resolutions stays as written, so a cycle stops. An unknown
-``$ref`` stays as written. The count never expands the schema. It keeps one
-size for each pair of a definition and its path of resolutions, so the 2^n
-chain costs n steps. A definition that reaches no cycle keeps one size for
-all paths. The count stops when the sum passes the cap.
+``$ref`` stays as written. The count never expands the schema. A definition
+that reaches no cycle keeps one size for all paths, so the 2^n chain costs
+n steps. The path of resolutions is one shared set, so the memory stays in
+proportion to the depth. Each step counts at least one byte, and the count
+stops when the sum passes the cap, so the work is bound by the cap.
 
 **A definitions table inside the schema.** A ``$defs`` or ``definitions``
 table that is not the ``$defs`` of the root stays in the tree. litellm then
