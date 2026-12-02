@@ -18,7 +18,11 @@ from typing import Any
 
 import httpx
 
-from whatsapp_ingestion.providers.base import BaseWhatsAppProvider
+from whatsapp_ingestion.providers.base import (
+    BaseWhatsAppProvider,
+    MediaFetchError,
+    MediaRef,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +35,60 @@ _TIMEOUT = httpx.Timeout(30.0)
 # (WA-C1 review, round 3). ASCII digits only, so no Unicode digit gets in.
 _GRAPH_VERSION_RE = re.compile(r"v[0-9]+\.[0-9]+")
 _PHONE_NUMBER_ID_RE = re.compile(r"[0-9]+")
+#: A media id goes into a Graph URL path too (WS-WB WB-1d-1), so the same rule.
+_MEDIA_ID_RE = re.compile(r"[0-9]{1,64}")
+
+#: WS-WB WB-1d-1 (``whatsapp_bots.md`` §12, §14.3, §17). The only hosts that
+#: may serve the bytes of a media URL, so the only hosts that get the bearer
+#: token after the Graph read. [GAP] 2026-12-02: no one read the CDN host in
+#: Meta's documentation. Confirm it before the owner flips
+#: ``WHATSAPP_BOTS_ORGS``. An exact match: a sub-domain does not pass.
+MEDIA_HOSTS: frozenset[str] = frozenset({"lookaside.fbsbx.com"})
+#: The largest body of :meth:`WhatsAppCloudProvider.download_media` when the
+#: caller names no cap: 100 MB, the largest media of Meta (a document).
+MEDIA_MAX_BYTES = 100 * 1024 * 1024
+#: The longest URL that the media check reads.
+_MAX_MEDIA_URL = 4096
+
+
+def is_media_id(value: Any) -> bool:
+    """True when ``value`` is a Meta media id: ASCII digits only."""
+    return isinstance(value, str) and bool(_MEDIA_ID_RE.fullmatch(value))
+
+
+def media_url(value: Any) -> httpx.URL | None:
+    """The parsed URL when ``value`` may get the bearer token, else None.
+
+    It must be https on port 443, with no user part, and its host must be
+    in :data:`MEDIA_HOSTS`. The parse is the one of httpx, and the fetch
+    sends this same object, so no second parser reads the URL another way.
+    """
+    if not isinstance(value, str) or not value or len(value) > _MAX_MEDIA_URL:
+        return None
+    try:
+        url = httpx.URL(value)
+    except (httpx.InvalidURL, TypeError, ValueError):
+        return None
+    if url.scheme != "https" or url.userinfo or url.port not in (None, 443):
+        return None
+    if url.host not in MEDIA_HOSTS:
+        return None
+    return url
+
+
+def is_media_url(value: Any) -> bool:
+    """True when ``value`` passes :func:`media_url`."""
+    return media_url(value) is not None
+
+
+def _size(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        return int(value)
+    return None
 
 
 def safe_graph_version(value: Any) -> str:
@@ -142,25 +200,114 @@ class WhatsAppCloudProvider(BaseWhatsAppProvider):
         }
         return await self._post_message(payload)
 
-    async def download_media(self, wa_media_id: str) -> tuple[bytes, str]:
-        """Two hops: resolve the media id to a short-lived URL, then GET it."""
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            meta_resp = await client.get(
-                f"{_GRAPH_BASE}/{self.graph_version}/{wa_media_id}",
-                headers={"Authorization": f"Bearer {self.access_token}"},
-            )
-            meta_resp.raise_for_status()
-            meta = meta_resp.json()
-            url = meta.get("url")
-            mime_type = meta.get("mime_type") or "application/octet-stream"
-            if not url:
-                raise RuntimeError(f"media {wa_media_id} has no url: {meta!r}")
-            # The media URL still requires the bearer token.
-            bin_resp = await client.get(
-                url, headers={"Authorization": f"Bearer {self.access_token}"}
-            )
-            bin_resp.raise_for_status()
-            return bin_resp.content, mime_type
+    # ── Media (WS-WB WB-1d-1, §12 and §14.3) ────────────────────────────────
+    #
+    # Two steps: the Graph read of the media id gives a short-lived URL, and a
+    # GET of that URL gives the bytes. The rules:
+    #
+    # * The media id is ASCII digits, or no call goes out.
+    # * The URL must pass `media_url`, or the GET does not go out, and the
+    #   bearer token goes nowhere.
+    # * No redirect is followed, in either step.
+    # * The GET streams, and it stops at the cap.
+    # * Each failure raises `MediaFetchError` with one code. No error text
+    #   holds the token, the URL or a Graph body, and no httpx error is
+    #   chained to it.
+
+    #: The transport of the two media steps. None is the network. A test sets
+    #: an ``httpx.MockTransport`` here, so no test reaches Meta.
+    _media_transport: httpx.AsyncBaseTransport | None = None
+
+    def _media_client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            timeout=_TIMEOUT, follow_redirects=False,
+            transport=self._media_transport,
+        )
+
+    def _bearer(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.access_token}"}
+
+    async def resolve_media(self, wa_media_id: str) -> MediaRef:
+        """Step 1: one Graph read of the media id. Returns its URL, mime
+        type, sha256 and size. The URL lives a short time."""
+        if not is_media_id(wa_media_id):
+            raise MediaFetchError("bad_media_id")
+        reason: str | None = None
+        meta: Any = None
+        try:
+            async with self._media_client() as client:
+                resp = await client.get(
+                    f"{_GRAPH_BASE}/{self.graph_version}/{wa_media_id}",
+                    headers=self._bearer(),
+                )
+                if resp.status_code != 200:
+                    reason = "http_error"
+                else:
+                    try:
+                        meta = resp.json()
+                    except ValueError:
+                        reason = "bad_reply"
+        except httpx.HTTPError:
+            reason = "transport_error"
+        # Raised outside the `except`, so no httpx error rides on it.
+        if reason is not None:
+            raise MediaFetchError(reason)
+        url = meta.get("url") if isinstance(meta, dict) else None
+        if not isinstance(url, str) or not url:
+            raise MediaFetchError("bad_reply")
+        mime = meta.get("mime_type")
+        sha = meta.get("sha256")
+        return MediaRef(
+            url=url,
+            mime_type=mime if isinstance(mime, str) and mime else "application/octet-stream",
+            sha256=sha if isinstance(sha, str) and sha else None,
+            file_size=_size(meta.get("file_size")),
+        )
+
+    async def fetch_media_url(self, url: str, *, max_bytes: int) -> bytes:
+        """Step 2: one GET of the URL of step 1, streamed, with the bearer
+        token. It stops at *max_bytes* and raises ``too_large``."""
+        target = media_url(url)
+        if target is None:
+            raise MediaFetchError("bad_media_host")
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
+            raise ValueError("max_bytes must be a positive whole number")
+        reason: str | None = None
+        chunks: list[bytes] = []
+        total = 0
+        try:
+            async with (
+                self._media_client() as client,
+                client.stream("GET", target, headers=self._bearer()) as resp,
+            ):
+                declared = _size(resp.headers.get("content-length"))
+                if resp.is_redirect:
+                    reason = "redirect"
+                elif resp.status_code != 200:
+                    reason = "http_error"
+                elif declared is not None and declared > max_bytes:
+                    reason = "too_large"
+                else:
+                    async for chunk in resp.aiter_bytes():
+                        total += len(chunk)
+                        if total > max_bytes:
+                            reason = "too_large"
+                            break
+                        chunks.append(chunk)
+        except httpx.HTTPError:
+            reason = "transport_error"
+        if reason is not None:
+            raise MediaFetchError(reason)
+        return b"".join(chunks)
+
+    async def download_media(
+        self, wa_media_id: str, *, max_bytes: int = MEDIA_MAX_BYTES,
+    ) -> tuple[bytes, str]:
+        """The two steps in one call, for the member path. *max_bytes* has a
+        default, so each caller of the old signature keeps working."""
+        ref = await self.resolve_media(wa_media_id)
+        data = await self.fetch_media_url(ref.url, max_bytes=max_bytes)
+        return data, ref.mime_type
 
     async def get_phone_number_profile(self) -> dict[str, Any]:
         """Verify the token + fetch the number's public profile (a Graph GET on
