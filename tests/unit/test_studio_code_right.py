@@ -22,7 +22,8 @@ half is ``test_studio_code_right_r8.py``.
    403 on each route. An org that ``STUDIO_ORGS`` leaves out gets 404.
 8. Each write that changes the value writes one audit line. Only
    ``routes/studio/code_settings.py`` calls the store writers (scan).
-9. No draft save and no publish reads the code right (scan here, the real
+9. No draft save and no publish reads the code right (scan here, by function
+   since G8a, the real
    calls in the R8 half).
 
 **The mutations (R7).** The build report lists each mutation and the tests
@@ -704,14 +705,54 @@ def test_the_store_imports_the_one_groups_query_and_never_load_org_setting() -> 
     assert not any("org_group" in c for c in consts), "a copy of the groups query"
 
 
+#: G8a (task 4857). The ONE functions of the three files that read the code
+#: right: the read and the save of the draft files. The two file routes pass
+#: ``studio_held`` and never call the gate themselves.
+_FILE_GATE_READERS: dict[str, frozenset[str]] = {
+    "apps/services/gateway/gateway/routes/studio/packages.py": frozenset(),
+    "apps/services/gateway/gateway/studio/packages_store.py":
+        frozenset({"get_draft_files", "save_draft_files"}),
+    "apps/services/gateway/gateway/studio/objects_store.py": frozenset(),
+}
+
+
+def code_right_readers(src: str) -> set[str]:
+    """Each top-level function of *src* that names ``code_right`` or
+    ``code_refusal``. An import at the top of the module is not a reader."""
+    found: set[str] = set()
+    for top in ast.parse(src).body:
+        if not isinstance(top, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        for node in ast.walk(top):
+            name = (node.id if isinstance(node, ast.Name)
+                    else node.attr if isinstance(node, ast.Attribute) else None)
+            if name in ("code_right", "code_refusal"):
+                found.add(top.name)
+    return found
+
+
 def test_no_draft_save_or_publish_reads_the_code_right() -> None:
     """Acceptance 9, the scan half. Each Studio member builds with blocks
-    (D180.1). The R8 half saves and publishes as a member without the right."""
-    for rel in ("apps/services/gateway/gateway/routes/studio/packages.py",
-                "apps/services/gateway/gateway/studio/packages_store.py",
-                "apps/services/gateway/gateway/studio/objects_store.py"):
+    (D180.1). The R8 half saves and publishes as a member without the right.
+
+    G8a narrows the scan from the file to the function. The store functions
+    of the draft files call the gate, and no other function of the three
+    files names it. A module-level import is not a reader."""
+    for rel, allowed in _FILE_GATE_READERS.items():
         src = (_ROOT / rel).read_text(encoding="utf-8")
-        assert "code_right" not in src and "code_refusal" not in src, rel
+        assert code_right_readers(src) == set(allowed), rel
+
+
+def test_a_manifest_save_that_reads_the_code_right_fails_the_scan() -> None:
+    """Non-vacuity: a call of the gate in ``update_manifest`` is a reader."""
+    rel = "apps/services/gateway/gateway/studio/packages_store.py"
+    src = (_ROOT / rel).read_text(encoding="utf-8")
+    mutated = src.replace(
+        "    encoded = check_manifest(manifest)\n    current = await get_package(",
+        "    await code_right.code_refusal(db, m, studio_held=True)\n"
+        "    encoded = check_manifest(manifest)\n    current = await get_package(", 1)
+    assert mutated != src
+    assert "update_manifest" in code_right_readers(mutated)
 
 
 # ── Finding 1: each statement names the bound org ──────────────────────────
