@@ -927,6 +927,14 @@ source ask it on each call, so a reload applies at the next 15-minute bucket.
 It needs `JOB_QUEUE` on, and the deployment key needs `serve`. A flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`SALESFORCE_MIRROR_ORGS` opens the three routes of the Salesforce mirror
+(`crm_connectors.md` §4.8, MIR-1b). Each route answers 404 unless both this
+list and `API_CONNECTIONS_ORGS` hold the org. `*` lists every org, and the
+default is empty. Its one reader is
+`gateway.crm_sync.salesforce_mirror.mirror_allowed`, so a reload applies a
+change. The flip is owner-only (`work_plan.md` §6 D4). A run reads the
+records of a third party and spends the Salesforce API calls of the org.
+
 `SANDBOX_DOOR_ORGS` opens the sandbox door (`agent_sandbox.md` §12.2,
 SBX-2). Empty, each request with a capability gets 401 before any read. `*`
 lists every org, and it is allowed only while self-serve signup is off. Its

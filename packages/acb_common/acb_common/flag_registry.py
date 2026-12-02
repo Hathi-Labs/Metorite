@@ -1560,6 +1560,18 @@ class FlagRegistry(BaseSettings):
 
     reach_orgs: str = ""
 
+    # `salesforce_mirror_orgs` (WS-MIR MIR-1b, task 4706, 2026-12-01) lists
+    # the organization ids whose admins may start, read and delete the
+    # Salesforce mirror (`crm_connectors.md` §4.8), in the grammar of
+    # `crm_orgs`. Default empty means NO organization: each route of the
+    # mirror answers 404. A route also needs `api_connections_orgs`. The one
+    # reader is `gateway.crm_sync.salesforce_mirror.mirror_allowed`. A
+    # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`).
+    # The flip is owner-only: a run reads a third party's records into
+    # Metorite and spends the org's Salesforce API calls (`work_plan.md` §6
+    # D4). Fence: tests/unit/test_salesforce_mirror_r8.py.
+    salesforce_mirror_orgs: str = ""
+
     # SBX-2 (agent_sandbox.md 12.2 decision 4): the hot kill switch of the
     # sandbox door. A `*_orgs` list ("" off, "*" all, else org ids), so SIGHUP
     # reloads it (docs/flag_reload.md). Empty, each request with a capability
@@ -2050,6 +2062,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     projects_sprints_orgs
     projects_templates_orgs
     provider_alert_orgs
+    salesforce_mirror_orgs
     seamless_tools_orgs
     spawn_subagents_orgs
     specialists_retired_orgs
