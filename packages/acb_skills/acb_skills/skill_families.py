@@ -51,6 +51,8 @@ import typing
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from acb_common.brand import branded
+
 # ---------------------------------------------------------------------------
 # The registry (code-declared data; keep alphabetised inside each family)
 # ---------------------------------------------------------------------------
@@ -156,8 +158,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "documents": {
         "label": "Documents",
         "summary": (
-            "Make a report or a deck, with charts, tiles and tables, from "
-            "Metorite's data."
+            branded("Make a report or a deck, with charts, tiles and tables, from "
+            "Metorite's data.")
         ),
         "description": (
             "A report shows as a card in the chat, with a full view and a "
@@ -179,9 +181,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Compute",
         "summary": "Run Python over the tool results of this chat, with no network.",
         "description": (
-            "compute_run writes Python and runs it on tool results that the "
+            branded("compute_run writes Python and runs it on tool results that the "
             "chat already holds, by reference. The code has no network, no "
-            "secret and no access to Metorite. Files it writes show as cards."
+            "secret and no access to Metorite. Files it writes show as cards.")
         ),
         "tools": ("compute_run",),
         "core": False,
