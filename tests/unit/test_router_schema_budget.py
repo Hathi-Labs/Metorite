@@ -413,7 +413,27 @@ def wild_graph(rng: random.Random) -> dict[str, Any]:
             node["strict"] = rng.choice([True, {"$ref": "#/$defs/N0"}])
         elif roll < 0.2:
             node["additionalProperties"] = rng.choice([False, {"$ref": "#/$defs/N1"}])
+    _spoil_tables(schema, tables, rng)
     return schema
+
+
+def _spoil_tables(schema: dict[str, Any], tables: list[dict[str, Any]],
+                  rng: random.Random) -> None:
+    """As the verifier's generator does (review of 79acef0981): about a third
+    of the entries are not a schema, and a ``null`` N0 shadows the ``$defs``
+    copy."""
+    for node in tables:
+        for key in ("$defs", "definitions"):
+            table = node.get(key)
+            if isinstance(table, dict):
+                for name in sorted(table):
+                    if rng.random() < 1 / 3:
+                        table[name] = rng.choice([None, 5, "x", [1]])
+    if isinstance(schema.get("$defs"), dict) and "N0" in schema["$defs"]:
+        definitions = schema.get("definitions")
+        if not isinstance(definitions, dict):
+            definitions = schema["definitions"] = {}
+        definitions["N0"] = None
 
 
 def _walk_dicts(node: Any) -> list[dict[str, Any]]:
@@ -796,6 +816,25 @@ def test_a_null_target_is_counted_as_litellm_keeps_it() -> None:
         "definitions": {"T": None},
     }
     assert expanded_size(schema, _BIG) >= _litellm_size(schema)
+
+
+#: The verifier's seed-21 graph (review of 406d719de1). litellm's raw and
+#: Gemini views are 101 bytes each.
+_SEED_21 = json.loads(
+    '{"type":"object","properties":{"root":{"$ref":"#/definitions/N0"}},"$defs":'
+    '{"N0":{"type":"string"},"N1":{"type":"object","properties":{"p0":{"$ref":'
+    '"#/definitions/N1"}}},"N2":null,"N3":{"type":"object","properties":{"p0":'
+    '{"type":"object","properties":{"p0":{"$ref":"#/$defs/N1"},"p1":{"$ref":'
+    '"#/$defs/N3","description":"xxxxxxxxxxxx"}}},"p1":{"$ref":"#/$defs/N0"},'
+    '"p2":{"type":"integer","enum":[1,2.5,"\u00e9"]}}}},"definitions":{"N0":null}}'
+)
+
+
+def test_the_count_is_never_below_litellm_on_the_seed_21_graph() -> None:
+    raw = _litellm_size(_SEED_21)
+    gemini = _litellm_size(schema_budget._gemini_view(_SEED_21) or _SEED_21)
+    assert (raw, gemini) == (101, 101)
+    assert expanded_size(_SEED_21, _BIG) >= max(raw, gemini)
 
 
 @pytest.mark.parametrize("seed", range(40))
