@@ -434,6 +434,41 @@ def test_data_subtree_may_hold_a_reserved_word():
     assert validate_manifest(d) == []
 
 
+# --- STU-F10b-2a: a set binds a create or an update only (decision 4) ---------
+
+
+@pytest.mark.parametrize("verb", ["delete", "get", "list", "aggregate"])
+def test_a_set_on_a_verb_that_is_no_create_or_update_is_an_error(verb):
+    d = copy.deepcopy(EXAMPLE)
+    d["actions"][0]["uses"] = f"object:visit.{verb}"
+    err = one(d, "$.actions[0].set", contains=f"`{verb}`")
+    assert "create or an update" in err.message
+    # The error adds no field, so the TypeScript twin stays equal.
+    assert set(ManifestError.model_fields) == {"path", "message"}
+
+
+def test_an_empty_set_on_a_delete_sets_nothing_and_passes():
+    d = copy.deepcopy(EXAMPLE)
+    d["actions"].append({"id": "remove", "uses": "object:visit.delete", "set": {}})
+    assert validate_manifest(d) == []
+
+
+def test_a_set_on_an_update_still_passes():
+    assert EXAMPLE["actions"][0]["uses"] == "object:visit.update"
+    assert validate_manifest(EXAMPLE) == []
+
+
+def test_each_shipped_set_action_is_a_create_or_an_update():
+    root = Path(__file__).resolve().parents[2] / "packages/acb_common/acb_common/studio_templates"
+    found = {}
+    for f in sorted(root.glob("*.json")):
+        for a in json.loads(f.read_text(encoding="utf-8")).get("actions", []):
+            if a.get("set"):
+                found[a["id"]] = a["uses"].rsplit(".", 1)[-1]
+    assert {"close_visit", "mark_delivered", "finish_survey"} <= set(found)
+    assert set(found.values()) <= {"create", "update"}, found
+
+
 def test_every_error_is_short():
     d = copy.deepcopy(EXAMPLE)
     d["views"][0]["block"] = "carousel"
@@ -927,19 +962,22 @@ def test_the_object_caps_of_c1_hold():
 
 
 def test_a_package_with_more_hot_fields_than_an_org_holds_is_refused():
-    """C1 fix round 1: an org holds 24 hot fields in all, so a package with 28
-    installs on no org. Each object holds 7, below the cap of an object."""
+    """C1 fix round 1: a package with more hot fields than the budget of an
+    org installs on no org. Each object holds one below the cap of an object.
+    C10c raised the caps to 16 and 96, so 7 objects of 15 make 105 hot fields."""
     from acb_common import studio_fields
 
+    each = studio_fields.MAX_HOT_PER_OBJECT - 1
+    count = studio_fields.MAX_HOT_PER_ORG // each + 1
     d = copy.deepcopy(EXAMPLE)
     d.update(actions=[], views=[], workflows=[], skill=None, shell=None)
     d["objects"] = [
         {"name": f"o{i}", "fields": [{"key": f"n{j}", "type": "number", "hot": True}
-                                     for j in range(7)]}
-        for i in range(4)
+                                     for j in range(each)]}
+        for i in range(count)
     ]
     one(d, "$.objects", contains=f"at most {studio_fields.MAX_HOT_PER_ORG} hot fields")
-    d["objects"] = d["objects"][:3]  # 21 hot fields
+    d["objects"] = d["objects"][:-1]  # 90 hot fields, inside the budget
     assert validate_manifest(d) == []
 
 
@@ -2132,3 +2170,33 @@ def test_a_rail_count_reads_the_cells_of_the_sections():
     d = _with_pages(_sections_page(_psec()))
     d["nav"] = [{"title": "Main", "rows": [{"page": "main", "count": True}]}]
     assert validate_manifest(d) == []
+
+
+# --- OPM-1c repair round 1: no row rule on an object with a writer ----------------
+
+
+def _written(**options: object) -> dict:
+    return {"studio": 1, "id": "stock", "name": "Stock", "purpose": "Track stock.",
+            "roles": ["clerk"],
+            "objects": [{"name": "ledger", "fields": [{"key": "item", "type": "text"}],
+                         **options}],
+            "actions": [{"id": "find", "uses": "object:ledger.list"},
+                        {"id": "post", "uses": "logic:ops_post_stock"}]}
+
+
+def test_an_object_with_a_writer_takes_no_row_or_field_filter() -> None:
+    """A row filter (``where``) or a field filter (``hide``) on an object with a
+    writer could hide data from the module, which reads as the caller. So
+    ``validate_manifest`` refuses it. A grant that reads all rows stays allowed
+    (repair round 2: the OPM-1a fixture ``slip`` holds one)."""
+    fields = [{"key": "item", "type": "text"}, {"key": "owner", "type": "person", "hot": True}]
+    read_all = [{"role": "clerk", "read": "all"}]
+    assert validate_manifest(_written(writer="ops_post_stock")) == []
+    assert validate_manifest(_written(writer="ops_post_stock", access=read_all)) == []
+    for access in ([{"role": "clerk", "read": {"where": "owner = $me"}}],
+                   [{"role": "clerk", "read": "all", "hide": ["item"]}]):
+        assert validate_manifest(_written(fields=fields, access=access)) == [], access
+        errs = validate_manifest(_written(fields=fields, writer="ops_post_stock",
+                                          access=access))
+        assert [e.path for e in errs] == ["$.objects[0].access[0]"], errs
+        assert "ops_post_stock" in errs[0].message and "slip" not in errs[0].message

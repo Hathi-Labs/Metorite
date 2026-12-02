@@ -52,6 +52,7 @@ import {
 } from "@/lib/studio/filterBarModel";
 import { newButtons } from "@/lib/studio/dialogModel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
+import { relationTargets } from "@/lib/studio/relationPick";
 import { buildPage, regionViews, viewObjectName } from "@/lib/studio/pageModel";
 import { pluralOf } from "@/lib/studio/blockState";
 import { hideNode, parseHidden, showAll, toggleHidden } from "@/lib/studio/columnModel";
@@ -99,14 +100,15 @@ function DetailCell({ model, door, selected, onPick }: {
   const rows = useCachedResource<Row[]>(sourceKey(door, model.source), () => door.read(model.source));
   const all = rows.data ?? [];
   const record = all.find((r) => String(r.id) === selected) ?? all[0];
+  const names = rowsMeta(rows.data)?.names;
   return (
     <div className={PANEL}>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-foreground">Detail</h2>
         <SelectButton label="Record" value={record ? String(record.id) : ""} widthClass="w-48"
-          options={all.map((r) => ({ value: String(r.id), label: recordTitle(model.fields, r) }))} onChange={onPick} />
+          options={all.map((r) => ({ value: String(r.id), label: recordTitle(model.fields, r, names) }))} onChange={onPick} />
       </div>
-      {record ? <StudioDetail fields={model.fields} record={record} />
+      {record ? <StudioDetail fields={model.fields} record={record} names={names} />
         : rows.error && rows.data === undefined
           ? <RecordsStatus loading={false} error={rows.error} onRetry={rows.refresh} />
           : <EmptyState icon="Inbox" message="No record to show yet" />}
@@ -148,6 +150,7 @@ function QueuePane({ fields, source, door, selected, choice, onChoose }: {
   if (pane.kind === "missing") {
     return <div className={PANEL}><EmptyState icon="SearchX" message={NOT_IN_LIST_SENTENCE} hint="Choose an item in the list." /></div>;
   }
+  const names = rowsMeta(rows.data)?.names;
   const back = () => {
     const list = document.querySelector<HTMLElement>('[data-queue-region="list"]');
     if (!list) return;
@@ -165,7 +168,7 @@ function QueuePane({ fields, source, door, selected, choice, onChoose }: {
           of their own under the title, at the right end, and "Back to the list" stays beside the title. */}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <h2 ref={heading} tabIndex={-1} className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          {recordTitle(fields, pane.row)}
+          {recordTitle(fields, pane.row, names)}
         </h2>
         <span className="shrink-0 @4xl:hidden">
           <Button variant="ghost" size="sm" icon="ArrowUp" onClick={back}>Back to the list</Button>
@@ -181,7 +184,7 @@ function QueuePane({ fields, source, door, selected, choice, onChoose }: {
           </div>
         ) : null}
       </div>
-      <StudioDetail fields={fields} record={pane.row} />
+      <StudioDetail fields={fields} record={pane.row} names={names} />
     </div>
   );
 }
@@ -266,6 +269,8 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
   const manifest = useMemo(() => ({
     views: detail.views, pages: detail.pages, actions: detail.actions, objects: detail.objects,
   }), [detail.views, detail.pages, detail.actions, detail.objects]);
+  // REL-R3. A relation field of a form picks its record from these objects, through the door.
+  const targets = useMemo(() => relationTargets(detail.objects, controls.actions), [detail.objects, controls.actions]);
   // An unknown page id gives the first page, and never an error (`buildPage`).
   const built = useMemo(() => buildPage(manifest, pageParam), [manifest, pageParam]);
   const { state, setTab, setPage, setSelected, update, go } = usePageState(built.page);
@@ -515,7 +520,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
       case "form":
         return (
           <div className={PANEL}>
-            <StudioForm fields={model.fields} door={door} action={model.action} title={model.title}
+            <StudioForm fields={model.fields} door={door} action={model.action} title={model.title} targets={targets}
               submitLabel="Add record" savedMessage="Record added" />
           </div>
         );
@@ -581,7 +586,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
       {parts.lifetime && controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
       {adds.map((b) => {
         const o = detail.objects.find((x) => x.name === b.object);
-        return o ? <StudioNewButton key={b.object} button={b} object={o} door={door} /> : null;
+        return o ? <StudioNewButton key={b.object} button={b} object={o} door={door} targets={targets} /> : null;
       })}
       {isMobile ? ownerBar : null}
     </>

@@ -780,10 +780,20 @@ async def test_the_undo_of_an_added_pipeline_stage_that_moved_since_is_refused(
 
 
 async def _until_it_waits(p: Any, call: asyncio.Task) -> None:
-    """Wait until a statement of the cluster waits on a lock, or *call* ends."""
+    """Wait until a statement of this database waits on a lock, or *call* ends.
+
+    CIV-4e-2: the probe names this database. Under pytest-xdist another
+    worker's database shares the server, and its waiter must not end the wait.
+    It reads pg_stat_activity, not pg_locks: a row-lock wait is a
+    `transactionid` lock, and pg_locks gives that lock no database.
+    """
     for _ in range(150):
         with p.admin_engine.begin() as c:
-            if c.execute(text("SELECT count(*) FROM pg_locks WHERE NOT granted")).scalar():
+            if c.execute(text(
+                "SELECT count(*) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND wait_event_type = 'Lock' "
+                "AND pid <> pg_backend_pid()",
+            )).scalar():
                 return
         if call.done():
             return

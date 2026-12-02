@@ -607,7 +607,8 @@ def test_sf4d_the_route_is_in_no_door_set_and_takes_no_shadow_switch() -> None:
 
     assert ("GET", "/projects/intake/verdicts") not in agent_oauth.MCP_ROUTES
     params = set(inspect.signature(intake.list_intake_verdicts).parameters)
-    assert params == {"user", "project_id", "page"}
+    # SF-5b (task 4385) added the one-item filter `task_id`.
+    assert params == {"user", "project_id", "page", "task_id"}
     assert "include_shadow" not in inspect.getsource(intake.list_intake_verdicts)
 
 
@@ -623,6 +624,51 @@ def test_sf4d_the_flag_off_route_opens_no_session(gate: Any, monkeypatch: Any) -
     out = asyncio.run(intake.list_intake_verdicts(
         user=SimpleNamespace(email=MEMBER), project_id=PROJECT, page=Page(1, 50)))
     assert out == {"rows": []}
+    # SF-5b (task 4385): the one-item read says that no verdict can come,
+    # still with no session and no SQL.
+    one = asyncio.run(intake.list_intake_verdicts(
+        user=SimpleNamespace(email=MEMBER), project_id=None, page=Page(1, 50),
+        task_id=TASK))
+    assert one == {"rows": [], "waiting": False}
+
+
+@pytest.mark.parametrize(("queued", "waiting"), [([], False), ([TASK], True)])
+def test_sf5b_waiting_comes_from_the_queue_read(
+    gate: Any, monkeypatch: Any, queued: list[str], waiting: bool,
+) -> None:
+    """SF-5b (task 4385): with no verdict row, ``waiting`` is True only when
+    the visibility-scoped queue read finds the item. A hidden item reads as
+    an absent one. The R8 file proves it on a real database."""
+    from gateway.routes.projects.core import Page
+
+    sqls: list[str] = []
+
+    class _Db:
+        async def execute(self, stmt: Any, params: Any) -> Any:
+            sqls.append(str(stmt))
+            assert params["one_tid"] == TASK
+            return SimpleNamespace(fetchall=lambda: [(t,) for t in queued])
+
+    @contextlib.asynccontextmanager
+    async def session() -> Any:
+        yield _Db()
+
+    async def visibility(_db: Any, _user: Any) -> Any:
+        return SimpleNamespace(params={})
+
+    async def no_findings(_db: Any, _vis: Any, _ids: list[str]) -> list:
+        return []
+
+    monkeypatch.setattr(intake, "current_tenant", lambda: ORG)
+    monkeypatch.setattr(intake, "_tenant_session", session)
+    monkeypatch.setattr(intake, "resolve_visibility", visibility)
+    monkeypatch.setattr(intake, "task_visibility_clause", lambda _vis: "TRUE")
+    monkeypatch.setattr(triage, "read_triage_findings", no_findings)
+    out = asyncio.run(intake.list_intake_verdicts(
+        user=SimpleNamespace(email=MEMBER), project_id=None, page=Page(1, 50),
+        task_id=TASK))
+    assert out == {"rows": [], "waiting": waiting}
+    assert len(sqls) == 1 and "pm_intake" in sqls[0]
 
 
 def test_sf4d_the_wire_holds_no_visibility_and_no_score() -> None:

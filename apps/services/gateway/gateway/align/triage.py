@@ -21,7 +21,13 @@ Each step below stops before any model call:
 3. The task is gone or archived, or it has no ``pending`` intake row.
 4. No payer. The payer is the ``created_by`` of the item, while that member
    is active in this org (``my_day_loop.departed``). A failed read proves
-   nothing, so it spends nothing.
+   nothing, so it spends nothing. A GitHub item (a ``pm_github_issues`` row
+   holds its task) has ``system:github`` as its ``created_by``, which is no
+   member. Its payer is the admin in ``pm_github_repos.enabled_by``
+   (``github_issues.payer_admins``, SF-7b, task 4585), while the repo is on,
+   the repo is of the current installation of the org (the kill switch), and
+   the admin is active in this org. That admin is the payer AND the member of
+   the run. A departed or NULL admin gives no payer.
 5. A row of this item holds the same ``content_hash``, with ``state`` in
    (``open``, ``dismissed``, ``accepted``). A dismissal stands until the text
    changes.
@@ -33,7 +39,10 @@ Each step below stops before any model call:
    embed and the model call. Over the cap, the job makes no embed and no
    model call, and queues itself again for the next UTC day, so the item is
    never lost. A reservation is never given back. So the count can only be
-   high, never low (SF-3d, task 4583).
+   high, never low (SF-3d, task 4583). A GitHub item reserves a unit of
+   :data:`GITHUB_DAILY_CAP` FIRST, then the org unit. So a refused GitHub job
+   takes no unit of a member item. When the org unit is refused, the GitHub
+   unit stays taken.
 7. A ``None`` verdict writes no row and changes no row.
 8. Else one new session writes the row, guarded on the hash of the text at
    the write. An edit during the call writes nothing, and the job of that
@@ -93,6 +102,14 @@ DAILY_CAP = 300
 #: The namespace of the daily counter in Redis.
 CAP_NAMESPACE = "align_triage"
 
+#: SF-7b (task 4585). The checks of GitHub items of one org in one UTC day,
+#: INSIDE :data:`DAILY_CAP`. Outsiders write these items, so they get at most
+#: a third of the day. PROPOSED in ``software_factory.md`` §3.3c.
+GITHUB_DAILY_CAP = 100
+
+#: The namespace of the GitHub sub-cap counter in Redis.
+GITHUB_CAP_NAMESPACE = "align_triage_github"
+
 #: The states of a row that stop a second run on the same hash.
 _BLOCKING_STATES = ("open", "dismissed", "accepted")
 
@@ -147,6 +164,8 @@ class ItemState:
     created_by: str | None
     source: str | None
     source_ref: str | None
+    #: A ``pm_github_issues`` row holds this task (SF-7b).
+    github: bool = False
 
     @property
     def digest(self) -> str:
@@ -159,7 +178,9 @@ class ItemState:
 
 _ITEM_SQL = (
     "SELECT t.id::text AS task_id, t.project_id::text AS project_id, t.title, "
-    "t.description, t.created_by, i.source, i.source_ref "
+    "t.description, t.created_by, i.source, i.source_ref, "
+    "EXISTS (SELECT 1 FROM pm_github_issues gi WHERE gi.organization_id = t.organization_id "
+    "AND gi.task_id = t.id) AS github "
     "FROM pm_tasks t "
     "JOIN pm_intake i ON i.task_id = t.id AND i.status = 'pending' "
     "WHERE t.id = CAST(:task_id AS uuid) AND t.organization_id = CAST(:o AS uuid) "
@@ -211,7 +232,7 @@ async def read_item(db: Any, org: str, task_id: str) -> ItemState | None:
     return ItemState(task_id=str(row.task_id), project_id=str(row.project_id),
                      title=row.title, description=row.description,
                      created_by=row.created_by, source=row.source,
-                     source_ref=row.source_ref)
+                     source_ref=row.source_ref, github=bool(row.github))
 
 
 async def blocked(db: Any, org: str, task_id: str, digest: str) -> bool:
@@ -241,6 +262,36 @@ async def active_payer(org: str, created_by: Any) -> str | None:
         return member if await departed(org, member) is None else None
     except Exception:  # a failed read does not prove the member
         return None
+
+
+async def github_admins(db: Any, org: str, task_id: str) -> list[str]:
+    """The opted-in admins of the repo of a GitHub item (SF-7b), read in
+    *db*. No admin with no current installation, and only a repo of that
+    installation counts: the kill switch of the issue pipeline."""
+    from gateway import github_issues
+
+    installation = await github_issues.current_installation(db, org)
+    if installation is None:
+        return []
+    return await github_issues.payer_admins(db, org, task_id,
+                                            installation_id=installation)
+
+
+async def active_admin(org: str, admins: list[str]) -> str | None:
+    """The first admin of *admins* who is an active member of *org*, or None
+    (SF-7b). A failed read proves nothing, so that admin does not pay."""
+    seen: set[str] = set()
+    for raw in admins:
+        member = payer_of(raw)
+        if member is None or member in seen:
+            continue
+        seen.add(member)
+        try:
+            if await departed(org, member) is None:
+                return member
+        except Exception:  # a failed read does not prove the member
+            continue
+    return None
 
 
 # ── The job ─────────────────────────────────────────────────────────────────
@@ -313,15 +364,24 @@ class _Cap:
     calls: int = 0
     reserved: int = 0
     over: bool = False
+    github_over: bool = False
 
 
-def _reserve(org: str, cap: _Cap) -> Callable[[], Awaitable[bool]]:
+def _reserve(org: str, cap: _Cap, *, github: bool = False) -> Callable[[], Awaitable[bool]]:
     """The hook ``reserve`` of the verdict: ONE unit of the daily cap for
     the item, before its embed and its model call. Over the cap it sets
-    ``cap.over`` and answers False. It never gives a unit back."""
+    ``cap.over`` and answers False. It never gives a unit back.
+
+    A GitHub item (SF-7b) reserves a unit of :data:`GITHUB_DAILY_CAP` FIRST.
+    Over that sub-cap, it takes no org unit. When the org unit is refused,
+    the GitHub unit stays taken: a counter may read high, never low."""
     async def reserve() -> bool:
-        if not await daily_cap.reserve(CAP_NAMESPACE, org, daily_cap.utc_date(_now()),
-                                       DAILY_CAP):
+        day = daily_cap.utc_date(_now())
+        if github and not await daily_cap.reserve(GITHUB_CAP_NAMESPACE, org, day,
+                                                  GITHUB_DAILY_CAP):
+            cap.over = cap.github_over = True
+            return False
+        if not await daily_cap.reserve(CAP_NAMESPACE, org, day, DAILY_CAP):
             cap.over = True
             return False
         cap.reserved += 1
@@ -365,15 +425,20 @@ async def run_job(org: str, payload: dict[str, Any], claim: queue.Claim) -> None
         _line(task_id, "sf2_missing")
         return
     # 3. The item, and 5. the dismissal skip, in one short session.
+    admins: list[str] = []
     async with tenant_session(org) as db:
         item = await read_item(db, org, task_id)
         stop = item is not None and await blocked(db, org, task_id, item.digest)
+        if item is not None and item.github:
+            admins = await github_admins(db, org, task_id)
     if item is None:
         await _settle(org, claim)
         _line(task_id, "not_pending")
         return
-    # 4. The payer. It reads the identity tables, not the tenant session.
-    payer = await active_payer(org, item.created_by)
+    # 4. The payer. It reads the identity tables, not the tenant session. A
+    # GitHub item never pays with its created_by (SF-7b).
+    payer = (await active_admin(org, admins) if item.github
+             else await active_payer(org, item.created_by))
     if payer is None:
         await _settle(org, claim)
         _line(task_id, "no_payer", rows=0, calls=0)
@@ -404,11 +469,12 @@ async def run_job(org: str, payload: dict[str, Any], claim: queue.Claim) -> None
             v.Item(text=item.words, task_id=item.task_id, source=item.source,
                    source_ref=item.source_ref),
             member=payer, payer=payer, finder=find, open_session=open_session,
-            ask=_capped_ask(org, cap), mode=mode_for, reserve=_reserve(org, cap),
+            ask=_capped_ask(org, cap), mode=mode_for,
+            reserve=_reserve(org, cap, github=item.github),
             default_project_id=default_project_id)
     if cap.over:
         await _requeue_tomorrow(org, claim, task_id, item.digest)
-        _line(task_id, "daily_cap", calls=cap.calls)
+        _line(task_id, "github_cap" if cap.github_over else "daily_cap", calls=cap.calls)
         return
     # 7. No verdict, no row.
     if verdict is None:
@@ -573,14 +639,18 @@ __all__ = [
     "CAP_NAMESPACE",
     "DAILY_CAP",
     "FEATURE",
+    "GITHUB_CAP_NAMESPACE",
+    "GITHUB_DAILY_CAP",
     "TRIAGE_KIND",
     "ItemState",
     "TriageFinding",
+    "active_admin",
     "active_payer",
     "blocked",
     "decide_ask",
     "departed",
     "finder",
+    "github_admins",
     "mode_for",
     "payer_of",
     "read_item",

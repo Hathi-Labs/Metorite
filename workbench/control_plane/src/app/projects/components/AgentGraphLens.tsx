@@ -27,6 +27,10 @@
  * A line between two cards says its SW-115 kind: hands off to, verifies,
  * reviews or merges.
  *
+ * LIMIT-1c (task 4704): a paused session says "Paused: limit", and a machine
+ * node of a machine with a Claude limit shows the red badge of
+ * `MachineLimitBadges`.
+ *
  * ⚠️ **Read only.** Nothing drags, connects or edits. A click selects a node,
  * and the details open beside the map.
  */
@@ -57,7 +61,8 @@ import { useTheme } from "next-themes";
 import Icon from "@/components/Icon";
 import { PersonAvatar } from "@/components/room/Identity";
 import Button from "@/components/ui/Button";
-import { agentLineStroke } from "@/lib/statusAccent";
+import { TOKEN_FLOW_THROUGH } from "@/app/workflows/lib/canvasLook";
+import { AGENT_PAUSED_LIMIT, agentLineStroke } from "@/lib/statusAccent";
 import { TYPE } from "@/lib/typeScale";
 import { relativeTime } from "@/lib/taskCard";
 
@@ -80,10 +85,13 @@ import {
   type GraphFrame,
   type GraphNode,
   type GraphOptions,
+  GRAPH_W,
   layoutGraph,
   relatedNodes,
 } from "../lib/agentGraph";
 import { type Pt, arrowHead, nodeHandles, roundedPath } from "../lib/agentLines";
+import { limitSpoken } from "../lib/agentMachines";
+import { PAUSED_LIMIT_TEXT } from "../lib/agentRuns";
 import {
   type LensModel,
   type LensSession,
@@ -93,9 +101,10 @@ import {
   countStates,
   downWords,
   hasDown,
-  lensEdge,
+  jobTotal,
   lensWord,
   machineWord,
+  mapEdge,
   subRowWords,
   workLine,
 } from "../lib/agentLenses";
@@ -112,19 +121,17 @@ import {
 } from "../lib/agentMap";
 import { hostKindIcon, hostKindWord, hostSourceWord } from "../lib/agentPlace";
 import { NAMES_ONLY_BELOW, subTotals } from "../lib/agentScale";
-import { agentRollupParts, isNeedsYou, machinesTip, rollupParts, rollupText } from "../lib/agentTree";
-import { teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
+import { agentRollupParts, isNeedsYou, machineUnnamed, machinesTip, noMachineHint, personFootParts, rollupParts, rollupText } from "../lib/agentTree";
+import { elsewhereShort, elsewhereWords, teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
-import { CARD_FACE, CHIP, CardFact, CountLine, DownShort, MachineChip, RoleChip, STATE_PILL, SessionCard, WORK_LINE_CLASS, pressKeys } from "./AgentSessionCard";
-import { BucketRow, Square, Squares, TileCounts } from "./AgentSquares";
+import { CARD_FACE, COUNT_CHIP, COUNT_ROOM, CardFact, CountLine, DownShort, FootPills, HeadAge, MachineChip, PausedLimitChip, RoleChip, STATE_PILL, SessionCard, WORK_LINE_CLASS, narrowCount, ZoomCue, hasZoomCue, pressKeys } from "./AgentSessionCard";
+import { MachineLimitBadges } from "./MachineLimit";
+import { BucketRow, Square, Squares, TileCounts, rowSquares } from "./AgentSquares";
 
 export const GRAPH_LABEL = "Map of people, orchestrators and agents";
 export { EVERYONE };
 export const LEGEND_LABEL = "Legend";
-/** The squares of a folded person card. The rest read "+N". */
-const CARD_SQUARES = 28;
-
 const LINE: Record<GraphEdgeKind, string> = {
   tree: "color-mix(in srgb, var(--muted-foreground) 45%, transparent)",
   dispatch: "color-mix(in srgb, var(--muted-foreground) 70%, transparent)",
@@ -195,15 +202,61 @@ export const CHEVRON_TIP = "Shift and click: the whole branch";
 export const ROLLUP_FIT = { nameLine: 28, line: 22.5, pad: 12, person: 2, orch: 1, team: 2 } as const;
 
 /**
+ * AMR-22 (task 4781). The height budget of a folded person card, which has a
+ * fixed height (`GRAPH_H.card`). `scaled` values are rem, so they follow the
+ * density. `fixed` values are px: the avatar, the border and the 11px lines.
+ * The counts can take `countLines` lines, and the squares take one row.
+ * Fence: `AgentMapNodes.test.ts`.
+ */
+export const CARD_FIT = {
+  scaled: { pad: 12, name: 20, gaps: 12, square: 10 },
+  fixed: { border: 2, avatar: 28, text: 16.5, more: 11 },
+  countLines: 3,
+} as const;
+
+/** AMR-22: the px that the worst folded person card needs at density `unit`. */
+export function cardNeeds(unit: number): number {
+  const { scaled, fixed, countLines } = CARD_FIT;
+  const head = Math.max(fixed.avatar, scaled.name * unit + fixed.text);
+  const row = Math.max(scaled.square * unit, fixed.more);
+  // The border, the padding and 3 gaps, then the head, the counts, the squares and the foot.
+  return fixed.border + (scaled.pad + scaled.gaps) * unit + head + countLines * fixed.text + row + fixed.text;
+}
+
+/** AMR-22: the one row of squares of a folded person card. The rest read "+N". */
+function CardSquares({ node, data }: { node: Extract<GraphNode, { kind: "person" }>; data: NodeData }) {
+  // The width of the node is that of the layout, which takes the density.
+  const max = rowSquares(node.sessions.length, node.w, node.w / GRAPH_W.person);
+  return (
+    <span className="min-w-0">
+      <Squares row sessions={node.sessions} nowMs={data.nowMs} max={max} onPick={data.onPickSession} />
+    </span>
+  );
+}
+
+/**
  * AMR-7. The rollup of a folded node of the whole map. Under 60 % zoom the
  * card shows its name only, so the rollup draws large. "Needs you" comes
  * first, on a line of its own in the warning tone, so no cut ever hides it.
  * The other parts wrap and clamp to `lines` lines. The title holds the full
  * text.
  */
-export function Rollup({ parts, large, lines = 2, tip }: { parts: readonly string[]; large: boolean; lines?: 1 | 2; tip?: string }) {
+export function Rollup({
+  parts,
+  large,
+  lines = 2,
+  tip,
+  all = parts,
+}: {
+  parts: readonly string[];
+  large: boolean;
+  lines?: 1 | 2;
+  tip?: string;
+  /** AMR-22: the parts that the title says, when the line shows fewer of them. */
+  all?: readonly string[];
+}) {
   // AMR-20: a tip adds what the parts leave out, such as the agents with no machine named.
-  const full = tip ? `${parts.join(" · ")} (${tip})` : parts.join(" · ");
+  const full = tip ? `${all.join(" · ")} (${tip})` : all.join(" · ");
   if (!large) {
     return (
       <span data-agent-rollup="" title={full} className="truncate text-[11px] text-muted-foreground">
@@ -401,8 +454,9 @@ export function GraphCard({ data }: { data: NodeData }) {
           className={`flex h-full w-full cursor-pointer flex-col justify-center gap-0.5 rounded-lg border-2 border-border bg-card px-2.5 text-left shadow-sm hover:shadow-md ${ring(selected)}`}
         >
           <span className="flex min-w-0 items-center gap-1.5 pr-6">
-            <Icon name={node.person ? "User" : "Users"} size={15} className="shrink-0 text-muted-foreground" aria-hidden />
-            <span className={`truncate font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}>{name}</span>
+            {/* AMR-22: the name at 20px needs the room of the icon on this narrow card. */}
+            {namesOnly ? null : <Icon name={node.person ? "User" : "Users"} size={15} className="shrink-0 text-muted-foreground" aria-hidden />}
+            <span title={name} className={`truncate font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}>{name}</span>
           </span>
           {namesOnly ? null : (
             <>
@@ -435,12 +489,15 @@ export function GraphCard({ data }: { data: NodeData }) {
           data-agent-graph-person={node.folded ? "folded" : "open"}
           className={`flex h-full w-full cursor-pointer flex-col justify-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1.5 text-left shadow-sm hover:shadow-md ${ring(selected)}`}
         >
-          <span className="flex min-w-0 items-center gap-2 pr-6">
+          {/* AMR-5c: only the name keeps clear of the chevron, so the count line shows 3 and 4 digits. */}
+          <span className="flex min-w-0 items-center gap-2">
             <PersonAvatar email={node.person} displayName={name} size={28} />
             <span className="flex min-w-0 flex-col">
-              <span className={`truncate font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}>{name}</span>
+              <span title={name} className={`truncate pr-6 font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}>{name}</span>
               {namesOnly ? null : (
-                <span className="truncate text-[11px] text-muted-foreground">{agentTotals(node.sessions)}</span>
+                <span className="truncate text-[11px] text-muted-foreground" title={agentTotals(node.sessions)}>
+                  {agentTotals(node.sessions)}
+                </span>
               )}
             </span>
           </span>
@@ -450,18 +507,19 @@ export function GraphCard({ data }: { data: NodeData }) {
             ) : (
               <>
                 <TileCounts counts={counts} />
-                <span className="min-w-0 overflow-hidden">
-                  <Squares sessions={node.sessions} nowMs={nowMs} max={CARD_SQUARES} onPick={data.onPickSession} />
-                </span>
-                <Rollup parts={rollupParts(node.sessions, { machines: node.machines })} large={false} tip={personTip} />
+                <CardSquares node={node} data={data} />
+                <Rollup
+                  parts={personFootParts(node.sessions, { machines: node.machines })}
+                  all={rollupParts(node.sessions, { machines: node.machines })}
+                  large={false}
+                  tip={personTip}
+                />
               </>
             )
           ) : namesOnly ? null : node.folded ? (
             <>
               <TileCounts counts={counts} />
-              <span className="min-w-0 overflow-hidden">
-                <Squares sessions={node.sessions} nowMs={nowMs} max={CARD_SQUARES} onPick={data.onPickSession} />
-              </span>
+              <CardSquares node={node} data={data} />
               <span className="truncate text-[11px] text-muted-foreground">{subagentWord(subs)}</span>
             </>
           ) : (
@@ -480,13 +538,20 @@ export function GraphCard({ data }: { data: NodeData }) {
     const kind = hostKindWord(node.place.kind);
     const source = hostSourceWord(node.place.source);
     const rollup = rollupText(node.sessions);
+    // AMR-20d: "Machine not named" says how to fix it, in its tip and its spoken label.
+    const unnamed = machineUnnamed(node.place);
+    const hint = unnamed ? noMachineHint(node.sessions.length) : undefined;
+    // LIMIT-1c: the limits of the machine, in words for a screen reader.
+    const limited = (node.limits ?? []).map((limit) => ` ${limitSpoken(limit, nowMs)}.`).join("");
     return (
       <div className="relative h-full">
         <div
           role="button"
           tabIndex={0}
           aria-pressed={selected}
-          aria-label={`Machine ${node.label}${node.place.kind ? `, ${kind}` : ""}${source ? `, ${source}` : ""}. ${rollup}.`}
+          aria-label={`Machine ${node.label}${node.place.kind ? `, ${kind}` : ""}${source ? `, ${source}` : ""}. ${rollup}.${limited}${hint ? ` ${hint}` : ""}`}
+          title={hint}
+          data-agent-machine-hint={hint ? "" : undefined}
           onClick={pick}
           onKeyDown={pressKeys(pick)}
           data-agent-graph-machine={node.folded ? "folded" : "open"}
@@ -494,20 +559,29 @@ export function GraphCard({ data }: { data: NodeData }) {
         >
           <span className="flex min-w-0 items-center gap-1.5 pr-6">
             <Icon name={hostKindIcon(node.place.kind)} size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-            <span className={`truncate font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}>{node.label}</span>
+            {/* AMR-20d: a machine name wraps to two lines on its node, so "Machine not named" and a long host read whole at Fit. */}
+            <span
+              title={unnamed ? undefined : node.label}
+              className={`line-clamp-2 min-w-0 leading-tight [overflow-wrap:anywhere] font-semibold text-foreground ${namesOnly ? "text-xl" : "text-sm"}`}
+              data-agent-machine-name=""
+            >
+              {node.label}
+            </span>
           </span>
           {namesOnly ? (
             // Under 60 % zoom only a folded machine keeps its rollup: an open one shows what it holds.
             node.folded ? (
-              <span data-agent-rollup="large" className="truncate text-base text-muted-foreground">
+              <span data-agent-rollup="large" title={rollup} className="truncate text-base text-muted-foreground">
                 {rollup}
               </span>
             ) : null
           ) : (
-            <span data-agent-rollup="" className="truncate text-[11px] text-muted-foreground">
+            // AMR-22: the rollup of a machine wraps to a second line, and its title says it all.
+            <span data-agent-rollup="" title={rollup} className="line-clamp-2 text-[11px] text-muted-foreground">
               {rollup}
             </span>
           )}
+          <MachineLimitBadges limits={node.limits} nowMs={nowMs} />
         </div>
         {node.canFold ? <Chevron folded={node.folded} name={`machine ${node.label}`} onClick={fold} foldId={node.id} /> : null}
       </div>
@@ -545,40 +619,82 @@ export function GraphCard({ data }: { data: NodeData }) {
   const fact = cardFact(s, nowMs, data.reach);
   // AMR-7: a folded orchestrator of the whole map says what it holds, as a rollup.
   // AMR-8: a rolled-up team says its topology, its agents and its most urgent state.
-  const teamParts = node.team ? teamRollupParts(node.team) : null;
+  // AMR-20d: a team across machines speaks for the whole team. It says its lanes
+  // here (the ones its chevron folds) and its lanes on other machines.
+  const apart = node.apart ?? 0;
+  const elsewhere = apart > 0 ? elsewhereWords(apart) : "";
+  const here = node.folded ? `${node.hidden} folded here` : `${node.members.length - 1} here`;
+  const teamParts = node.team ? teamRollupParts(node.team, apart > 0 ? [here, elsewhere] : undefined) : null;
   const folded =
     node.subsOpen !== undefined
       ? teamParts
         ? teamParts.join(" · ")
-        : rollupText(node.members.slice(1))
+        : [rollupText(node.members.slice(1)), elsewhere].filter(Boolean).join(" · ")
       : `${node.hidden} ${node.hidden === 1 ? "agent" : "agents"} folded`;
+  // AMR-20d: a team with no frame shows its topology chip on its head card, with the words of a frame.
+  const spreadChip = node.team && apart > 0 ? topologyChip(node.team) : null;
+  const spreadTip = node.team && spreadChip ? `Team ${spreadChip}: ${teamCountWords(node.team)}, ${elsewhere}` : "";
+  // AMR-20d: the line of the spread says the chip and the count elsewhere, so the rollup says neither again.
+  const spreadParts = apart > 0 ? (node.team ? teamRollupParts(node.team, [here]).slice(1) : rollupParts(node.members.slice(1))) : null;
+  const spreadLine =
+    apart > 0 ? (
+      // Its own line under the name: it never covers the sub-agent button, the wait fact or the role chip.
+      <span className="flex min-w-0 items-center gap-1.5 pr-7" data-agent-head-spread="">
+        {spreadChip ? (
+          <span data-agent-team-chip="" title={spreadTip} className={`${HEAD_TEAM_CHIP_CLASS} ${namesOnly ? "text-sm" : "text-[11px]"}`}>
+            {spreadChip}
+          </span>
+        ) : null}
+        <span
+          title={elsewhere}
+          data-agent-orch-elsewhere=""
+          className={`shrink-0 whitespace-nowrap text-muted-foreground ${namesOnly ? "text-sm" : "text-[11px]"}`}
+        >
+          {elsewhereShort(apart)}
+        </span>
+      </span>
+    ) : null;
   const age = relativeTime(s.lastAt, nowMs);
   // AMR-6: on the whole map (`subsOpen` set), the jobs of the orchestrator unfold with its sub-agents.
   const unfolds = node.subsOpen !== undefined ? hasDown(s) : s.subs.total > 0;
+  // AMR-22: this card is narrower, so a failure alone, or a job, also gives the narrow count.
+  const shortCount = narrowCount(s, fact) || s.subs.failed > 0 || jobTotal(s) > 0;
   return (
     <div className="relative h-full">
-      <div data-agent-edge={lensEdge(s.state) ?? undefined} data-agent-graph-orch={s.state} className={`h-full rounded-lg ${ring(selected)}`}>
+      <div data-agent-edge={mapEdge(s.state).edge ?? undefined} data-agent-graph-orch={s.state} className={`h-full rounded-lg ${mapEdge(s.state).border} ${ring(selected)}`}>
         <div
           role="button"
           tabIndex={0}
           aria-pressed={selected}
-          aria-label={`Orchestrator ${s.name}. ${lensWord(s.state)}.${fact ? ` ${fact}.` : ""} ${workLine(s, nowMs)}. Machine ${place}.${node.folded ? ` ${folded}.` : ""}`}
+          aria-label={`Orchestrator ${s.name}. ${lensWord(s.state)}.${s.pausedLimit ? ` ${PAUSED_LIMIT_TEXT}.` : ""}${fact ? ` ${fact}.` : ""} ${workLine(s, nowMs)}. Machine ${place}.${node.folded ? ` ${folded}.` : ""}${spreadTip ? ` ${spreadTip}.` : !node.folded && elsewhere ? ` ${elsewhere}.` : ""}`}
           onClick={pick}
           onKeyDown={pressKeys(pick)}
           className={CARD_FACE}
         >
           {/* The room at the right is that of the chevron and the sub-agent button. */}
           <span className="flex min-w-0 items-center gap-1.5 pr-7">
-            <Icon name="Bot" size={13} className="shrink-0 text-muted-foreground" aria-hidden />
-            <span className={`min-w-0 truncate font-semibold ${namesOnly ? "text-xl" : "text-sm"}`}>{s.name}</span>
-            {age && !namesOnly ? <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{age}</span> : null}
-          </span>
-          {namesOnly && node.folded && node.subsOpen !== undefined ? (
-            teamParts && node.team ? (
-              // AMR-8: the large rollup of a team leaves "(inferred)" to its title, so its parts fit two lines.
-              <Rollup parts={teamRollupParts({ ...node.team, inferred: false })} large lines={ROLLUP_FIT.team} />
+            {namesOnly && hasZoomCue(s.state) ? (
+              <ZoomCue state={s.state} />
+            ) : namesOnly && s.pausedLimit ? (
+              // LIMIT-1c: under 60 % zoom the chip has no room, so its glyph leads the name.
+              <span data-agent-paused={s.pausedLimit} title={PAUSED_LIMIT_TEXT} className="shrink-0 text-destructive">
+                <Icon name={AGENT_PAUSED_LIMIT.icon} size={18} aria-hidden />
+              </span>
             ) : (
-              <Rollup parts={rollupParts(node.members.slice(1))} large lines={ROLLUP_FIT.orch} />
+              <Icon name="Bot" size={13} className="shrink-0 text-muted-foreground" aria-hidden />
+            )}
+            <span className={`min-w-0 truncate font-semibold ${namesOnly ? "text-xl" : "text-sm"}`}>{s.name}</span>
+            {namesOnly ? null : <HeadAge narrow state={s.state} age={age} />}
+          </span>
+          {spreadLine}
+          {namesOnly && node.folded && node.subsOpen !== undefined ? (
+            spreadParts ? (
+              <Rollup parts={spreadParts} large lines={ROLLUP_FIT.orch} />
+            ) : teamParts && node.team ? (
+              // AMR-8: the large rollup of a team leaves "(inferred)" to its title, so its parts fit two lines.
+              <Rollup parts={teamRollupParts({ ...node.team, inferred: false }, apart > 0 ? [here, elsewhere] : undefined)} large lines={ROLLUP_FIT.team} />
+            ) : (
+              <Rollup parts={[...rollupParts(node.members.slice(1)), ...(elsewhere ? [elsewhere] : [])]} large lines={ROLLUP_FIT.orch} />
             )
           ) : null}
           {namesOnly ? null : (
@@ -588,7 +704,9 @@ export function GraphCard({ data }: { data: NodeData }) {
                 <MachineChip session={s} onOpen={data.onMachine ? () => data.onMachine?.(s) : undefined} />
               </span>
               <span className="flex min-w-0 items-baseline gap-2 text-[11px] text-muted-foreground">
-                {node.folded && teamParts ? (
+                {node.folded && node.subsOpen !== undefined && spreadParts ? (
+                  <Rollup parts={spreadParts} large={false} />
+                ) : node.folded && teamParts ? (
                   // AMR-8: a rolled-up team says its rollup on its own line, cut with a title.
                   <Rollup parts={teamParts} large={false} />
                 ) : (
@@ -599,12 +717,15 @@ export function GraphCard({ data }: { data: NodeData }) {
                 )}
               </span>
               <span className="flex h-5 min-w-0 items-center gap-1.5" data-agent-card-foot="">
-                <CardFact session={s} nowMs={nowMs} inScope={data.reach} />
-                <RoleChip role={s.role} />
+                <FootPills>
+                  <PausedLimitChip limit={s.pausedLimit} />
+                  <CardFact session={s} nowMs={nowMs} inScope={data.reach} />
+                  {s.pausedLimit ? null : <RoleChip role={s.role} />}
+                </FootPills>
                 {/* Holds the room of the count button, which sits above the card. */}
                 {unfolds ? (
-                  <span aria-hidden className={`${CHIP} invisible ml-auto`}>
-                    <DownShort session={s} />
+                  <span aria-hidden className={`${COUNT_CHIP} ${COUNT_ROOM} ml-auto`}>
+                    <DownShort session={s} icon="GitFork" short={shortCount} />
                   </span>
                 ) : null}
               </span>
@@ -612,7 +733,10 @@ export function GraphCard({ data }: { data: NodeData }) {
           )}
         </div>
       </div>
-      {node.canFold ? <Chevron folded={node.folded} name={s.name} onClick={fold} foldId={node.id} /> : null}
+      {node.canFold ? (
+        // AMR-20d: with lanes on other machines, the chevron folds its lanes here only, and says so.
+        <Chevron folded={node.folded} name={apart > 0 ? `${s.name}, its lanes on this machine only` : s.name} onClick={fold} foldId={node.id} />
+      ) : null}
       {unfolds && !namesOnly ? (
         <Button
           variant="ghost"
@@ -623,9 +747,9 @@ export function GraphCard({ data }: { data: NodeData }) {
           title={downWords(s)}
           data-agent-sub-toggle={s.id}
           onClick={() => onToggleSubs(s.id)}
-          layout={`!absolute bottom-1.5 right-2.5 z-10 flex ${CHIP} items-center`}
+          layout={`!absolute bottom-1.5 right-2.5 z-10 flex ${COUNT_CHIP} items-center`}
         >
-          <DownShort session={s} icon={subsOpen ? "ChevronDown" : "GitFork"} />
+          <DownShort session={s} icon={subsOpen ? "ChevronDown" : "GitFork"} short={shortCount} />
         </Button>
       ) : null}
     </div>
@@ -743,6 +867,13 @@ function RailCard({ data }: { data: NodeData }) {
     </div>
   );
 }
+
+/**
+ * AMR-20d. The topology chip on the head of a team with no frame. Unlike
+ * `STATE_PILL` it may shrink: it cuts with an ellipsis, and its title holds the whole words.
+ */
+export const HEAD_TEAM_CHIP_CLASS =
+  "inline-block min-w-0 max-w-full shrink truncate rounded-full bg-secondary px-1.5 py-px font-medium text-secondary-foreground";
 
 /** AMR-8. What a frame can ask of the map: the chevron folds the orchestrator node of its team. */
 interface FrameData extends Record<string, unknown> {
@@ -874,7 +1005,8 @@ export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> 
     const dashed = edge.kind === "baton" || edge.waits === true;
     const stroke = toned ? agentLineStroke(toneKey(edge.tone ?? "ok")) : LINE[edge.kind];
     // A baton into a trunk node has no arrow: the trunk carries it on.
-    const arrow = edge.kind !== "tree" && !edge.to.startsWith("tk:");
+    // AMR-23: every other line, a tree line too, ends in the one head.
+    const arrow = !edge.to.startsWith("tk:");
     // AMR-8: a line between two cards says its SW-115 kind, in the free spot of its label.
     const route = edge.route;
     const custom = Boolean(edge.label || edge.loop || route);
@@ -1021,17 +1153,32 @@ export interface GraphFocus {
   n: number;
 }
 
+/**
+ * AMR-5c. The requests that the map centred. Each request is one object, so the
+ * set remembers it while the view holds it, also after the map mounts again.
+ */
+const centred = new WeakSet<GraphFocus>();
+
+/** The node that a request must still centre, or `null`. */
+export function focusTarget(graph: Pick<Graph, "nodes">, focus: GraphFocus | null): GraphNode | null {
+  if (!focus || centred.has(focus)) return null;
+  return graph.nodes.find((n) => n.id === focus.id) ?? null;
+}
+
+/** Marks a request as done. No later mount of the map centres it again. */
+export function markCentred(focus: GraphFocus): void {
+  centred.add(focus);
+}
+
 /** Centres the node that a question or a square asked for, once, when it draws. */
 function CenterOn({ graph, focus }: { graph: Graph; focus: GraphFocus | null }) {
   const { getZoom, setCenter } = useReactFlow();
-  const done = useRef(0);
   useEffect(() => {
-    if (!focus || done.current === focus.n) return undefined;
-    const node = graph.nodes.find((n) => n.id === focus.id);
-    if (!node) return undefined;
+    const node = focusTarget(graph, focus);
+    if (!focus || !node) return undefined;
     // After the first view, and after the dock has taken its width.
     const timer = window.setTimeout(() => {
-      done.current = focus.n;
+      markCentred(focus);
       void setCenter(node.x + node.w / 2, node.y + node.h / 2, { zoom: Math.max(getZoom(), READABLE_ZOOM) });
     }, 180);
     return () => window.clearTimeout(timer);
@@ -1286,13 +1433,8 @@ function Controls({
   );
 }
 
-const LEGEND_EDGES: ReadonlyArray<[LensState, string]> = [
-  ["you", "warning"],
-  ["failed", "destructive"],
-  ["working", "live"],
-  ["waiting", "steady"],
-  ["idle", "breathing"],
-];
+/** The states that the legend draws with their card edge (`mapEdge`). Done draws as its square. */
+const LEGEND_STATES: readonly LensState[] = ["you", "failed", "working", "waiting", "idle"];
 
 export function Legend() {
   return (
@@ -1301,9 +1443,9 @@ export function Legend() {
         aria-label={LEGEND_LABEL}
         className="grid grid-cols-[1.75rem_auto] items-center gap-x-2 gap-y-1 rounded-xl border border-border bg-card px-3 py-2 text-[11px] text-muted-foreground shadow-md"
       >
-        {LEGEND_EDGES.map(([state, edge]) => (
+        {LEGEND_STATES.map((state) => (
           <div key={state} className="contents">
-            <dt data-agent-edge={edge} aria-hidden className="h-4 w-6 !rounded">
+            <dt data-agent-edge={mapEdge(state).edge ?? undefined} aria-hidden className={`h-4 w-6 !rounded ${mapEdge(state).border}`}>
               <span className="relative z-[1] block h-full w-full rounded-sm bg-card" />
             </dt>
             <dd>{lensWord(state)}</dd>
@@ -1536,7 +1678,9 @@ export function AgentGraphLens({
           zoomOnScroll={false}
           zoomOnDoubleClick={false}
           colorMode={resolvedTheme === "light" ? "light" : "dark"}
-          style={{ "--xy-background-color": "transparent" } as React.CSSProperties}
+          // AMR-5c: in light mode xyflow adds the class `light` here, which selects the classic
+          // tokens again. So each token inherits from `<html>`: the accent and the look.
+          style={{ ...TOKEN_FLOW_THROUGH, "--xy-background-color": "transparent" } as React.CSSProperties}
           minZoom={whole ? WHOLE_MIN_ZOOM : MIN_ZOOM}
           maxZoom={MAX_ZOOM}
           // AMR-7: the whole map can hold 2000 nodes, so only the nodes on screen draw.
