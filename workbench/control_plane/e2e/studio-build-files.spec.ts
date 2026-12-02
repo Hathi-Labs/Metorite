@@ -7,7 +7,12 @@ import { stubApi } from "./visual/harness";
  *
  * The API is stubbed (`e2e/visual/harness.ts`), so no seeded package is needed. The spec asserts the
  * page and not Monaco: the editor loads from a CDN, and the spec must not need the network.
+ *
+ * The branch is dark behind `NEXT_PUBLIC_STUDIO_FILES`, a build-time flag. The dev server of this run
+ * must start with `NEXT_PUBLIC_STUDIO_FILES=1` for the branch specs. Without it, the spec skips them
+ * and runs the one flag-off proof: no Files tab, no Files branch and no read of the files.
  */
+const FILES_ON = process.env.NEXT_PUBLIC_STUDIO_FILES === "1";
 const PKG = "11111111-2222-3333-4444-555555555555";
 
 const ADMIN = {
@@ -67,7 +72,24 @@ async function open(page: Page, files: FilesBody, put?: (n: number) => { status:
 
 const explorer = (page: Page) => page.getByRole("complementary", { name: "Explorer" });
 
+test.describe("the Files branch of the Studio IDE, flag off", () => {
+  test.skip(FILES_ON, "NEXT_PUBLIC_STUDIO_FILES is 1 in this run");
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("a draft with files shows no Files tab, no Files branch and makes no read of the files", async ({ page }) => {
+    const reads: string[] = [];
+    page.on("request", (r) => { if (r.method() === "GET" && r.url().includes(`/studio/packages/${PKG}/files`)) reads.push(r.url()); });
+    await open(page, FILES);
+    await expect(explorer(page).getByRole("button", { name: "Data", exact: true })).toBeVisible();
+    await expect(explorer(page).getByRole("button", { name: /^Files\b/ })).toHaveCount(0);
+    await expect(page.getByRole("tab", { name: "Files" })).toHaveCount(0);
+    expect(reads).toEqual([]);
+  });
+});
+
 test.describe("the Files branch of the Studio IDE", () => {
+  test.skip(!FILES_ON, "NEXT_PUBLIC_STUDIO_FILES is not 1 in this run");
+
   test.describe("at 1440 px", () => {
     test.use({ viewport: { width: 1440, height: 900 } });
 

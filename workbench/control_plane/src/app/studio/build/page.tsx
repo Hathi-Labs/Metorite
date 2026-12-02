@@ -85,6 +85,8 @@ const TABS = [
   ...(APP_FRAME ? [{ id: "pages", label: "Pages", icon: "Layers" }] : []),
   { id: "code", label: "Code", icon: "Code" },
 ];
+// G8c: the Files branch and tab are dark behind a build-time flag, default off (D145, D218). The owner approves the flip.
+const FILES_ON = process.env.NEXT_PUBLIC_STUDIO_FILES === "1";
 // G8c: the Files tab shows only while the Files branch does: the draft holds files, or the member may write them.
 const FILES_TAB = { id: "files", label: "Files", icon: "FileCode" };
 const PHONE_TABS = [
@@ -132,7 +134,7 @@ function Ide({ pkg }: { pkg: string }) {
   const [publishProblems, setPublishProblems] = useState<Problem[]>([]);
   const [pendingText, setPendingText] = useState(0);
   const editor = useDraftEditor(pkg, watch, pendingText);
-  const files = useDraftFiles(pkg);
+  const files = useDraftFiles(pkg, FILES_ON);
   const [tabPick, setTab] = useState<string>("preview");
   // The tab of the Files branch leaves with the branch (a cleared draft of a member with no code right).
   const tab = tabPick === "files" && !files.branch ? "preview" : tabPick;

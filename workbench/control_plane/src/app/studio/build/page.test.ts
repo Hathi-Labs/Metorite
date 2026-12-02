@@ -247,7 +247,12 @@ describe("/studio/build", () => {
 
   // ── G8c: the Files branch and tab ──
   it("draws the Files branch only from the hook, and the tab only with the branch (G8c)", () => {
-    expect(page).toContain("useDraftFiles(pkg)");
+    expect(page).toContain("useDraftFiles(pkg, FILES_ON)");
+    // Dark: the flag is the build-time public rule, and the hook gets it. Off, no GET and no branch.
+    expect(page).toContain('const FILES_ON = process.env.NEXT_PUBLIC_STUDIO_FILES === "1";');
+    const hook = read("../../../lib/studio/useDraftFiles.ts");
+    expect(hook).toContain("if (enabled) void read(null)");
+    expect(hook).toContain("branch: enabled && filesBranchShown(state.loaded)");
     expect(page).toContain("files: files.branch ?");
     expect(page).toContain("files.branch ? [...TABS.slice(0, -1), FILES_TAB");
     expect(page).toContain('tab === "files" && files.branch');

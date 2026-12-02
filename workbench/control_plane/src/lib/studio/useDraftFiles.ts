@@ -39,7 +39,11 @@ export interface DraftFiles {
   reload: () => void;
 }
 
-export function useDraftFiles(pkg: string): DraftFiles {
+/**
+ * `enabled` is the build-time flag `NEXT_PUBLIC_STUDIO_FILES`, read by the page. Off, the hook makes no
+ * call and the branch never shows. The hook still runs, because a hook cannot be skipped.
+ */
+export function useDraftFiles(pkg: string, enabled: boolean): DraftFiles {
   const [state, setState] = useState<FilesState>(FILES_START);
   const ref = useRef(state);
   const put = useCallback((next: FilesState) => { ref.current = next; setState(next); }, []);
@@ -55,7 +59,7 @@ export function useDraftFiles(pkg: string): DraftFiles {
     else step((s) => loadFailedStep(s, r.kind === "off", r.kind === "failed" ? r.message : ""));
   }, [pkg, step]);
 
-  useEffect(() => { void read(null); }, [read]);
+  useEffect(() => { if (enabled) void read(null); }, [enabled, read]);
 
   const commit = useCallback(async () => {
     const s = ref.current;
@@ -81,7 +85,7 @@ export function useDraftFiles(pkg: string): DraftFiles {
     state,
     files: shownFiles(state),
     dirty,
-    branch: filesBranchShown(state.loaded),
+    branch: enabled && filesBranchShown(state.loaded),
     readOnly: readOnlyNotice(state),
     locked: state.saving || refusalOf(state) !== null,
     notice: state.notice,
@@ -94,5 +98,5 @@ export function useDraftFiles(pkg: string): DraftFiles {
     revert: () => step(revertStep),
     clear: () => { step(clearStep); void commit(); },
     reload: () => { void read(null); },
-  }), [state, dirty, step, commit, read]);
+  }), [enabled, state, dirty, step, commit, read]);
 }
