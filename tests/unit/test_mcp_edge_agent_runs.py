@@ -225,6 +225,38 @@ class TestTheLongPoll:
         assert poll == [(tools.RUN_ROUTE, 17.0, [("wait_s", "7"), ("after", "3")])]
         assert all(t is None for name, t, _ in seen if name != tools.RUN_ROUTE)
 
+    async def test_order_newest_reaches_the_gateway_and_oldest_sends_nothing(
+            self, runs_on, monkeypatch):
+        """SW-125 (FM 11). ``order: newest`` adds ``order=newest`` to the
+        query. ``oldest`` and no order send the query of before."""
+        seen: list[list] = []
+        real = tools.gateway_get
+
+        async def spy(key, lookup, template, *, path_params=None, query=(),
+                      timeout_s=None, session=None):
+            if template == tools.RUN_ROUTE:
+                seen.append(list(query))
+            return await real(key, lookup, template, path_params=path_params,
+                              query=query, timeout_s=timeout_s, session=session)
+
+        monkeypatch.setattr(tools, "gateway_get", spy)
+        for order in ("newest", "oldest", None):
+            args = {"run_id": RUN, "after": 3}
+            if order is not None:
+                args["order"] = order
+            _structured(await _tool("get_agent_run", args))
+        assert seen == [
+            [("wait_s", "0"), ("after", "3"), ("order", "newest")],
+            [("wait_s", "0"), ("after", "3")],
+            [("wait_s", "0"), ("after", "3")],
+        ]
+
+    async def test_an_unknown_order_is_an_input_error(self, runs_on):
+        result = await _tool("get_agent_run", {"run_id": RUN, "order": "sideways"})
+        assert result["isError"] is True, result
+        assert "order" in _text(result)
+        assert runs_on.gateway.requests == []
+
     async def test_a_wait_over_20_is_an_input_error(self, runs_on):
         result = await _tool("get_agent_run", {"run_id": RUN, "wait_seconds": 21})
         assert _text(result) == "The input 'wait_seconds' must be at most 20."

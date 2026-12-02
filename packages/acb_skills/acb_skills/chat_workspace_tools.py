@@ -78,6 +78,7 @@ from urllib.parse import quote
 
 import httpx
 from acb_common import get_logger
+from acb_common.brand import branded
 from acb_common.card_body import CARD_CLIP, one_line
 from acb_common.paging import paged
 from acb_common.settings import internal_auth_headers
@@ -138,14 +139,14 @@ MAX_FIELD_CHARS = 200
 
 _WHAT = ("files", "history")
 
-_ON_WHATSAPP = ("Nothing was done. The files of a chat belong to the Metorite web app. Open "
-                "the chat there to see its files.")
-_NO_MEMBER = ("Nothing was done. Metorite could not confirm who asked in this chat. Use the "
-              "Files panel of the chat.")
+_ON_WHATSAPP = (branded("Nothing was done. The files of a chat belong to the Metorite web app. Open "
+                "the chat there to see its files."))
+_NO_MEMBER = (branded("Nothing was done. Metorite could not confirm who asked in this chat. Use the "
+              "Files panel of the chat."))
 _SHARED_ROOM = ("Nothing was done. Each person in a shared chat sees the answer. Use the Files "
                 "panel of the chat, or ask in your own chat.")
-_NO_CHAT = ("Nothing was done. This run has no chat, so it has no files. Open the chat in the "
-            "Metorite web app.")
+_NO_CHAT = (branded("Nothing was done. This run has no chat, so it has no files. Open the chat in the "
+            "Metorite web app."))
 _BAD_WHAT = "what is files or history. Nothing was read."
 _BAD_PATH = ("Send the path of one file as the file list shows it, for example "
              "outputs/report.md. Nothing was done.")

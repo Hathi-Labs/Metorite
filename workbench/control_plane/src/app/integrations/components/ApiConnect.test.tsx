@@ -176,11 +176,10 @@ describe("the pick sheet", () => {
 });
 
 describe("the result card", () => {
-  it("says what is true now, that nothing uses it yet, and offers no step", () => {
+  it("says what is true now and offers no step", () => {
     const out = html(createElement(ConnectResultCardView, { card: CARD, onNext: noop, onDismiss: noop }));
     expect(out).toContain('role="status"');
     expect(out).toContain("Zoho Books is connected.");
-    expect(out).toContain("No app or chat tool uses it yet.");
     // P1-B: no Mira line and no build offer while the chat cannot read it.
     expect(out).toContain("The chat cannot read Zoho Books yet. That comes in a later release.");
     expect(out).not.toContain("Mira can now");

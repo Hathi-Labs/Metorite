@@ -53,6 +53,7 @@ from typing import Annotated, Any, Literal
 from acb_auth import UserContext, agent_oauth, get_current_user
 from acb_auth import app_requests as store
 from acb_common import app_manifests
+from acb_common.brand import branded
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from gateway import app_requests
 from gateway.db import current_tenant, tenant_session
@@ -177,7 +178,7 @@ async def open_app_request(
             idempotency_key=payload.idempotency_key,
             connection_id=str(agent.connection_id),
             via=str(agent.actor_via),
-            title=door.route.title,
+            title=branded(door.route.title),
             app_name=found.name,
         )
     if not opened.created:

@@ -76,7 +76,7 @@ def _no_run_to_stop(monkeypatch):
     tests; this suite is about the rows."""
     import gateway.chat_supersede as sup
 
-    async def _none(thread_id, actor):
+    async def _none(thread_id, actor, **_kw):
         return False
 
     monkeypatch.setattr(sup, "settle_active_run", _none)

@@ -29,6 +29,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from acb_common.brand import branded, product_name
+
 from acb_skills.card_revise import subject_key
 
 #: The folders of the mirror that hold a draft (``drafting._CARD_DRAFT_SQL``).
@@ -328,7 +330,7 @@ def _notes(t: Tally) -> list[str]:
     if t.drafts_unconfirmed:
         notes.append(
             f"The mailbox provider did not confirm the trash of {len(t.drafts_unconfirmed)} "
-            "draft(s). Metorite shows them in Trash, but the next sync can bring them back "
+            f"draft(s). {product_name()} shows them in Trash, but the next sync can bring them back "
             "to Drafts. Do not say that they were deleted.")
     if t.others_unconfirmed:
         notes.append(
@@ -343,7 +345,7 @@ def _notes(t: Tally) -> list[str]:
             "they were.")
     if t.lost:
         notes.append(
-            f"Metorite got no answer for {len(t.lost)} message(s). They can be in Trash or "
+            f"{product_name()} got no answer for {len(t.lost)} message(s). They can be in Trash or "
             "not. Do not say that they were deleted.")
     if t.already:
         notes.append(f"{len(t.already)} message(s) that you named were already in Trash.")
@@ -352,9 +354,9 @@ def _notes(t: Tally) -> list[str]:
             f"{t.unknown_ids} id(s) name no message of yours. Nothing happened to them.")
     if t.remaining is None:
         notes.append(
-            "Metorite could not read Drafts after the act. Do not say that no draft is left.")
+            branded("Metorite could not read Drafts after the act. Do not say that no draft is left."))
     elif not t.remaining and not t.cut:
-        notes.append("No matching draft is left in Drafts, as Metorite last synced it.")
+        notes.append(branded("No matching draft is left in Drafts, as Metorite last synced it."))
     if t.cut:
         notes.append(
             "The Drafts list is longer than one page, so more matching drafts can exist.")

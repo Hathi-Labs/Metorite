@@ -31,6 +31,10 @@ import { buildEntityIndex, type EntityIndex } from "@/lib/entityIndex";
  *  not name. */
 export const OTHER_PROJECT_TOOLS: readonly string[] = [
   "agent_questions",
+  // WS-AGA AGA-11: the agents at work and the runs of one agent. Neither
+  // prints a task number.
+  "agent_recent_runs",
+  "agents_list",
   "answer_agent_question",
   "export_tasks",
   "find_similar_tasks",

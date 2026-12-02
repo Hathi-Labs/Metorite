@@ -270,6 +270,21 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_api_templates.py.
     api_connections_orgs: str = ""
 
+    # `api_discovery_orgs` (WS-API API-8a S3b, task 4833, 2026-12-02) lists
+    # the organization ids whose admins may connect an API template of their
+    # own (`api_connections.md` §2.14), in the grammar of `crm_orgs`, or `*`.
+    # Default empty means NO organization: `POST
+    # /integrations/api/org/connect` answers 404, and the loader and
+    # `closed_list` read no org row, so a stored template loads as nothing.
+    # The connect route also needs `api_connections_orgs`. The one reader is
+    # `acb_common.api_connections_flag.api_discovery_allowed`. A `*_ORGS`
+    # key, so a SIGHUP reload applies it (`docs/flag_reload.md`). It opens an
+    # egress path to a host that an admin gives, so the flip is owner-only
+    # until the owner approves the walk of S6 (D218, `work_plan.md` §6.0 D4).
+    # Fences: tests/unit/test_api_org_templates.py,
+    # tests/unit/test_flag_reload.py, tests/unit/test_flag_flip.py.
+    api_discovery_orgs: str = ""
+
     # ── The app lead acts on a teammate's run (WS-MCP SW-48) ────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -1707,6 +1722,18 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`, after the pre-check of ai_studio.md section 14 I1a.
     studio_connection_gate_orgs: str = ""
 
+    # STU-REL-R4a (task 3385): STUDIO_CORE_NAMES_ORGS lists the org ids where
+    # the Studio action door names a relation to a CRM record (`crm.lead`,
+    # `crm.contact`, `crm.company`, `crm.deal`, and the alias `crm.account`).
+    # The door reads the title through the open reader of the CRM, as the
+    # caller, after its own session closes. `*` opens every org. Empty opens
+    # none, and the answer of the door is the same as before REL-R4a. Reader:
+    # `gateway.routes.studio.flags.core_names_allowed`, which also needs
+    # STUDIO_ORGS. A SIGHUP reload applies a change (docs/flag_reload.md). A
+    # flip in production is the gate `enforcement-flip`. Spec:
+    # ai_studio_rows/REL-R4a.md.
+    studio_core_names_orgs: str = ""
+
     # STU-D13c: STUDIO_DOCUMENTS_ORGS lists the org ids where the Studio action
     # door runs the render of one record into a PDF in its `file` field
     # (`object:<name>.render`). `*` opens every org. Empty opens none, and the
@@ -2027,6 +2054,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     agent_access_orgs
     agent_change_access_orgs
     ai_turn_kind_nowait_orgs
+    api_discovery_orgs
     app_owner_root_orgs
     app_requests_orgs
     assistant_chat_summary_orgs
