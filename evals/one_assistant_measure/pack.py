@@ -77,7 +77,8 @@ def studio_tool_names() -> frozenset[str]:
     set holds the 23 tools of ``studio``, the two of ``studio-workflows``, the
     two of ``studio-repair``, the one of ``studio-share``, the six of
     ``studio-apps`` (PAR-9), the five of ``studio-approvals`` (J2b-3a and
-    PAR-9b) and the one of ``studio-views`` (AF-10b-3), so an unknown tool
+    PAR-9b), the one of ``studio-views`` (AF-10b-3) and the two of
+    ``studio-code`` (G16a), so an unknown tool
     of the family never maps to email."""
     from acb_skills.skill_families import SKILL_FAMILIES
 

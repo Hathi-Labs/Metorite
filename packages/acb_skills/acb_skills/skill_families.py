@@ -1251,6 +1251,33 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # WS-STU G16a (ai_studio_rows/G16.md, task 4787): the two tools that read and
+    # change the code files of the draft of an app. A pack of the same owner, before
+    # studio-share. It has no surface, and it is NOT in tool_packs.FOLLOWS: it ships
+    # dark, and only the owner's pack list turns it on. The orchestrator also drops
+    # both tools for a member without the code right (J7). Fence:
+    # test_studio_code_tools.py.
+    "studio-code": {
+        "label": "AI Studio code files",
+        "summary": (
+            "Read and change the TS and TSX code files of the draft of a Studio app."
+        ),
+        "description": (
+            "A tool pack: the two tools that read and change the code files of the draft "
+            "of an app, for the main assistant to load when a turn asks to write or fix "
+            "a custom screen. Only a member with the code right gets them. A save in a "
+            "chat that read outside mail shows one card first. A run loads a pack only "
+            "where tool packs are on, so until then this switch has no effect."
+        ),
+        "tools": (
+            "studio_files",
+            "studio_file_save",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # WS-STU J2d (TOF-4b): the share of a skill with the org is one tool, in a
     # small pack of the same owner. It has no surface, so a plain Studio turn
     # holds no new tool. It is not in FOLLOWS: only the owner's pack list turns it

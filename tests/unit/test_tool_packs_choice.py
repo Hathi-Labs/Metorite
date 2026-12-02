@@ -1566,13 +1566,14 @@ def test_the_crm_pack_is_last_in_the_order_so_the_cap_drops_it_first() -> None:
     # AP-10a (task 4371): projects-waiting, the two ask tools, follows projects-cycles.
     # STU-AF10b-3 (task 3292): studio-views, the one view tool, sits before studio-share.
     # PAR-5 (task 3108): settings, the dark pack of settings-keeper, sits before studio.
-    assert list(tp.PACKS)[-29:] == [
+    # WS-STU G16a (task 4787): studio-code, the two code tools, sits before studio-share.
+    assert list(tp.PACKS)[-30:] == [
         "crm-records", "projects", "projects-plan", "projects-structure", "projects-bulk",
         "projects-reminders", "projects-reports", "projects-authority", "projects-cycles",
         "projects-waiting", "calendar-day", "mail-tasks", "calendar-day-state", "settings",
         "studio",
         "studio-more", "studio-approvals", "studio-workflows", "studio-repair", "studio-apps",
-        "studio-views", "studio-share",
+        "studio-views", "studio-code", "studio-share",
         "org-admin", "people", "calendar-connections", "notes", "chat-threads",
         "chat-files", "agent-registry"]
     assert list(tp.PACKS).index("crm-records") > list(tp.PACKS).index("email-setup")

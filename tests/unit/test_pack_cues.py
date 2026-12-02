@@ -81,6 +81,8 @@ WHEN = {
     # STU-AF10b-3 (task 3292): the one-tool pack of the saved views, of the studio owner.
     "studio-views": (
         "Load to list, save, rename, share or delete the saved views of a Studio app."),
+    # WS-STU G16a (task 4787): the two-tool pack of the code files, of the studio owner.
+    "studio-code": "Load to read or change the code files of a custom screen of a Studio app.",
     # TOF-3a F12c: the small pack of the repair of a skill, of the studio owner.
     "studio-repair": "Load to fix a skill that failed, or to undo the newest version of a skill.",
     # WS-STU J2d: the small pack of the share of a skill, of the studio owner.
