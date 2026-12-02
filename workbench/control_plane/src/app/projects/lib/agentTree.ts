@@ -54,13 +54,13 @@ export const NO_MACHINE_WORD = "Machine not named";
 /**
  * AMR-20d (task 4597). How to fix "Machine not named", in plain words, for
  * `agents` agents. The tip and the spoken label of its node, its machine card,
- * its outline row and the host chip of one card show it. The words follow `HOST_RULE` of task 4594 (MCP-HOST) in
- * `agent_edge/prompts.py`: the MCP takes `host` on `claim_task`, `start_agent_run` and `ask_on_task`.
+ * its outline row and the host chip of one card show it. The MCP takes `host` on `claim_task` and `start_agent_run` today
+ * (`_CLAIM_INPUT` and `_START_INPUT` in `agent_edge/tools.py`).
  */
 export function noMachineHint(agents: number): string {
   return agents === 1
-    ? "This agent sent no machine name. To fix it, the agent sends its machine name as host on claim_task, start_agent_run and ask_on_task."
-    : "These agents sent no machine name. To fix it, each agent sends its machine name as host on claim_task, start_agent_run and ask_on_task.";
+    ? "This agent sent no machine name. To fix it, the agent sends its machine name as host when it calls claim_task."
+    : "These agents sent no machine name. To fix it, each agent sends its machine name as host when it calls claim_task.";
 }
 /** AMR-20d. The hint for more than one agent (`noMachineHint`). */
 export const NO_MACHINE_HINT = noMachineHint(2);
@@ -907,7 +907,10 @@ export interface MachineRef {
  * label (`hostLabelMatches`). The match reads the host of the session, so a
  * machine with no `host_label` has none.
  */
-export function sessionsOfMachine(sessions: readonly LensSession[], machine: MachineRef): LensSession[] {
+export function sessionsOfMachine<T extends Pick<LensSession, "person" | "host">>(
+  sessions: readonly T[],
+  machine: MachineRef,
+): T[] {
   const member = machine.member_email.trim().toLowerCase();
   return sessions.filter((s) => s.person.trim().toLowerCase() === member && hostLabelMatches(s.host, machine.host_label));
 }

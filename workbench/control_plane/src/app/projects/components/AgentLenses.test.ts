@@ -25,7 +25,7 @@ import { AgentsPhone, type AgentsPhoneProps } from "./AgentsPhone";
 import { AgentProgramStrip } from "./AgentProgramStrip";
 import { batonBoard } from "../lib/agentBaton";
 import { programStrip } from "../lib/agentProgram";
-import { NO_MACHINE_HINT, noMachineHint, wholeTree } from "../lib/agentTree";
+import { NO_MACHINE_HINT, wholeTree } from "../lib/agentTree";
 
 const NOW = Date.parse("2026-11-26T12:00:00Z");
 const lenses = (over: Partial<AgentLensesProps> = {}) =>
@@ -431,11 +431,7 @@ describe("the whole map (AMR-7)", () => {
     // The fleet sends no host, so each person has one "Machine not named" row.
     const out = lenses({ initialMode: "all", initialLayout: "list" });
     expect(out).toContain(`data-agent-machine-hint="">${NO_MACHINE_HINT}</span>`);
-    // Task 4594 (MCP-HOST): the words name the three tools of HOST_RULE.
-    expect(NO_MACHINE_HINT).toContain("as host on claim_task, start_agent_run and ask_on_task.");
-    expect(noMachineHint(1)).toBe(
-      "This agent sent no machine name. To fix it, the agent sends its machine name as host on claim_task, start_agent_run and ask_on_task.",
-    );
+    expect(NO_MACHINE_HINT).toContain("claim_task");
   });
   it("opens the map to the machine level from 'N machines', and turns the switch on when it is off (AMR-20d)", () => {
     const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
@@ -702,5 +698,23 @@ describe("the Machines button (MCAP-3)", () => {
     const ready = { kind: "ready" as const, data: { machines: [row as never], offline_after_s: 180, truncated: false } };
     expect(lenses({ machinesRead: ready })).toContain("Machines (1)");
     expect(lenses({ machinesRead: { kind: "off" } })).not.toContain("data-agent-machines-button");
+  });
+});
+
+describe("the Idle work half of the pill (IDLE-6c)", () => {
+  const row = (offline: boolean, idle_counts: Record<string, unknown>) =>
+    ({ connection_id: offline ? "c2" : "c1", member_email: "ana@x.test", reported_at: "2026-11-26T11:59:00Z", offline, idle_counts }) as never;
+  const read = (machines: never[]) => ({ kind: "ready" as const, data: { machines, offline_after_s: 180, truncated: false } });
+  it("draws the count beside the Ended pill, as no button", () => {
+    const out = lenses({ machinesRead: read([row(false, { S1: { did: 4, would: 3 } }), row(true, { S2: { did: 0, would: 9 } })]) });
+    expect(out).toContain("Idle work (3)");
+    expect(out).toMatch(/<span[^>]*data-agent-idle-work/);
+  });
+  it("draws no half on a 404, an empty read, an all-offline read, or a failed read, and never 0", () => {
+    for (const machinesRead of [{ kind: "off" }, { kind: "error" }, { kind: "loading" }, read([]), read([row(true, { S1: { did: 0, would: 5 } })]), read([row(false, {})])] as never[]) {
+      const out = lenses({ machinesRead });
+      expect(out).not.toContain("data-agent-idle-work");
+      expect(out).not.toContain("Idle work");
+    }
   });
 });

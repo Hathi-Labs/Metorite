@@ -276,7 +276,8 @@ def _waits(world) -> bool:
     with world.admin_engine.begin() as c:
         return c.execute(text(
             "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
-            " AND state = 'active' AND query LIKE :q AND pid <> pg_backend_pid()"),
+            " AND state = 'active' AND query LIKE :q AND pid <> pg_backend_pid()"
+            " AND datname = current_database()"),
             {"q": "%_assistant_profile_interview_stopped%"}).scalar_one() > 0
 
 

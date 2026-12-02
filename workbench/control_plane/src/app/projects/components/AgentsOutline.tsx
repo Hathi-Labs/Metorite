@@ -34,6 +34,9 @@
  * AMR-8 (task 4209): a team is one level. Its orchestrator row, or the row of
  * a team of one, shows the chip of its topology.
  *
+ * LIMIT-1c (task 4704): the row of a paused orchestrator or agent shows
+ * "Paused: limit" beside its state.
+ *
  * ⚠️ It reads nothing and keeps no fold of its own. The rows come from
  * `outlineRows`, and the folds are the one `TreeFolds` of the whole map, so a
  * fold made on the canvas holds here too. Every name is untrusted text.
@@ -65,7 +68,7 @@ import {
 import { type Team, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { JobLine } from "./AgentJobs";
 import { CHEVRON_TIP } from "./AgentGraphLens";
-import { pressKeys } from "./AgentSessionCard";
+import { PausedLimitChip, pressKeys } from "./AgentSessionCard";
 import { Square } from "./AgentSquares";
 
 export const OUTLINE_LABEL = "Outline of the whole map";
@@ -177,6 +180,21 @@ function TeamChip({ team }: { team: Team }) {
   );
 }
 
+/**
+ * LIMIT-1c. The state of a row, with "Paused: limit" before it. The two take
+ * the end of the row as one cell, and the name gives way.
+ */
+function StateCell({ session, folded, children }: { session: LensSession; folded: boolean; children: React.ReactNode }) {
+  const state = <span className={folded ? COUNT_CLASS : STATUS_CLASS}>{children}</span>;
+  if (!session.pausedLimit) return state;
+  return (
+    <span className="ml-auto flex min-w-0 items-center gap-1.5">
+      <PausedLimitChip limit={session.pausedLimit} />
+      {state}
+    </span>
+  );
+}
+
 /** The words and the icon of one row. */
 function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => string }) {
   if (row.kind === "person") {
@@ -225,9 +243,9 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
         <Square state={s.state} />
         <OverflowTip text={s.name} className="min-w-0 font-medium text-foreground" />
         {row.team ? <TeamChip team={row.team} /> : null}
-        <span className={row.folded ? COUNT_CLASS : STATUS_CLASS}>
+        <StateCell session={s} folded={row.folded}>
           {row.folded ? (row.team ? teamRollupParts(row.team).slice(1).join(" · ") : rollupText(row.lanes)) : lensWord(s.state)}
-        </span>
+        </StateCell>
       </>
     );
   }
@@ -244,9 +262,9 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
           </span>
         ) : null}
         {row.team ? <TeamChip team={row.team} /> : null}
-        <span className={row.folded ? COUNT_CLASS : STATUS_CLASS}>
+        <StateCell session={s} folded={Boolean(row.folded)}>
           {row.folded ? [lensWord(s.state), ...agentRollupParts(s)].join(" · ") : lensWord(s.state)}
-        </span>
+        </StateCell>
       </>
     );
   }
@@ -429,7 +447,8 @@ export function AgentsOutline(props: AgentsOutlineProps) {
                   onClick={press}
                   onKeyDown={pressKeys(press)}
                   // `cc-link`: the one focus ring of the product, as the controls beside it.
-                  className="cc-link flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-sm py-1.5 text-xs"
+                  // LIMIT-1c: on a narrow screen, the chip and the state of a paused row take a second line.
+                  className={`cc-link flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-sm py-1.5 text-xs ${"session" in row && row.session.pausedLimit ? "flex-wrap" : ""}`}
                 >
                   <RowBody row={row} nameOf={nameOf} />
                 </span>

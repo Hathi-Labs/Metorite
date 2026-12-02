@@ -80,6 +80,18 @@ each call. For a listed org it also answers `detail=summary` and `session=`
 (`agent_coordination.md` §3.12.9). A reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`), after the owner preview.
 
+`AGENT_LIMIT_ALERTS_ORGS` turns on the Claude limit of a machine for each org
+(`agent_coordination.md` §3.12.20, LIMIT-1b). For a listed org, the machine
+record keeps the `limits` of a report, and `GET /agent-machines` returns them.
+A run that matches a limit reads `paused_limit`, and the sweep of SW-10a sends
+it no `agent_quiet` nudge. Each incident sends one bell.
+
+`*` lists every org, and the default is empty. Empty means each write sets the
+three limit columns to NULL, and each field is absent or null. The route still
+needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
+`acb_auth.agent_oauth.limit_alerts_allowed`, and only the gateway reads it. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_QUESTIONS_ORGS` changes who may answer an agent's question
 (`external_agent_access.md` §12.8). A reload changes how the flip applies, and
 it does not change who may flip it. The flip stays OWNER-GATE
@@ -789,6 +801,21 @@ Its one reader is `gateway.routes.admin._common.integration_access_allowed`.
 Each request asks it, so a reload applies at once. The flip waits for the
 owner preview, and it stays OWNER-GATE (`enforcement-flip`).
 
+`LINK_CONNECTOR_ORGS` opens the pairing of a local connector
+(`integrations_console.md` §3.8.4, LNK-2). Off for an org, the approve form of
+the console answers 404 for its admins. With the list empty, the two public
+routes of the agent edge, `/connectors/pair/start` and `/connectors/pair/poll`,
+answer 404 too. `*` lists every org, and the default is empty.
+
+Its two readers are `acb_auth.connector_pairing.link_connector_allowed` and
+`link_connector_any`. Each request asks them, so a reload applies at once in
+the gateway. The edge reads its env file at start only. So the key is in
+`EDGE_FLAGS`, and `scripts/flag_flip.py` writes it into the root `.env` and
+`apps/services/agent_edge/.env`. Then it sends SIGHUP to the gateway and
+restarts `acb-agent-edge`. The edge gate needs `agent_access_enabled` on too.
+Only the owner flips it (`--owner-approved`), because a pairing gives a
+program on a customer's machine read access to the books.
+
 `MCP_IMAGE_UPLOAD_ORGS` lets an outside agent upload an image to a task and
 put images on a question (`external_agent_access.md` §12.9, CIV-14b). Off, the
 upload of a signed agent answers 404 and `attachment_ids` answers 422, and the
@@ -899,6 +926,14 @@ admins must never get our vendor alerts. Its one reader is
 source ask it on each call, so a reload applies at the next 15-minute bucket.
 It needs `JOB_QUEUE` on, and the deployment key needs `serve`. A flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`SALESFORCE_MIRROR_ORGS` opens the three routes of the Salesforce mirror
+(`crm_connectors.md` §4.8, MIR-1b). Each route answers 404 unless both this
+list and `API_CONNECTIONS_ORGS` hold the org. `*` lists every org, and the
+default is empty. Its one reader is
+`gateway.crm_sync.salesforce_mirror.mirror_allowed`, so a reload applies a
+change. The flip is owner-only (`work_plan.md` §6 D4). A run reads the
+records of a third party and spends the Salesforce API calls of the org.
 
 `SANDBOX_DOOR_ORGS` opens the sandbox door (`agent_sandbox.md` §12.2,
 SBX-2). Empty, each request with a capability gets 401 before any read. `*`
@@ -1151,10 +1186,52 @@ change. The job also needs `JOB_QUEUE`, and the model mode comes from
 `projects_decide_orgs`. Any value other than empty is OWNER-ONLY, because the
 job spends credits.
 
+`USER_TOOL_DISABLED_ORGS` is the off switch of the `tools` target of the
+sandbox broker (`agent_sandbox.md` §12.7, SBX-6a). It is a deny list, and it
+opens nothing. The `tools` target still needs `tools:<org>` in
+`MAF_CODING_SCOPE`. The default is empty, and empty disables no org. `*`
+disables every org.
+
+For a listed org, `build_tool` and `run_tool` refuse each new step. A step
+that runs now finishes. The reaper stops an idle `tools` container of the org
+at the next tick. While `SELF_SERVE_SIGNUP_ENABLED` is true, a `tools:*`
+scope entry reads as off, and only a `tools:<org>` entry opens an org.
+
+The one reader is `orchestrator.sandbox_broker.tools_enabled`. A reload
+applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`USER_TOOL_INLINE_ORGS` turns on the inline build of a user tool for each
+listed org (`agent_sandbox.md` §12.8, SBX-20b). `*` lists every org, and
+the default is empty. It opens nothing alone. `build_tool` still needs its
+switches, and `sandbox_broker.tools_enabled` still decides.
+
+For a listed org, a `no_match` answer of `find_tools` tells the chat to
+call `build_tool` now. In a session with no mark, the build shows no card
+and uses the image packages only. A failed build writes a failure row.
+A marked session still shows the build card.
+
+Do not turn it on before the owner decides call O4 (task 3981). A web page or
+an MCP result frames its text and does not mark the session. So a chat that read
+an injected page can still build with no card. The build gives no new read
+access, because the door reads as the member. The harm is model code that an
+injection steered, kept as a private tool.
+
+The one reader is `acb_skills.user_tool_build.inline_on`. It reads the
+bound tenant only, and a fault reads as off. A reload applies a change.
+The flip stays OWNER-GATE (`enforcement-flip`). Do not turn it on before
+SBX-21 merges.
+
 `WAITING_ORGS` opens `GET /shell/waiting` and `GET /shell/waiting/count`
 (`waiting_on_me.md` §7.3). Its one reader is
 `gateway.routes.shell.waiting.waiting_allowed`. A reload applies a change. The
 flip stays OWNER-GATE (`enforcement-flip`).
+
+`WORKFLOW_STOP_ORGS` lets a disable stop a workflow run that is running
+(`ai_studio_rows/J3c.md`, slice J3c-1). For each listed org, the engine starts
+no new node after a disable, and the run ends `cancelled`. A resume of a paused
+run of a disabled workflow starts nothing. `*` is not a wildcard. Its one
+reader is `gateway.routes.workflows.stop_flag.stop_on`, and each run asks it.
+A reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `WORKFLOW_STUDIO_GATE_ORGS` turns on the authoring gate of `/workflows`
 (`ai_studio.md` §14 J1-3). For each listed org, a workflow write needs
