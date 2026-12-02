@@ -146,7 +146,7 @@ LARGE_REPLY_BYTES = 64 * 1024
 #: comes after the credential check, so a caller with no credential takes
 #: none. 16 slots of 2 MiB hold 32 MiB at most.
 LARGE_REPLIES_AT_ONCE = 16
-LARGE_REPLIES_PER_CONNECTION = 4
+LARGE_REPLIES_PER_CONNECTION = 8
 LARGE_REPLY_RETRY_AFTER_S = 2
 
 #: The only headers that pass, in each direction (§3.8.14).
