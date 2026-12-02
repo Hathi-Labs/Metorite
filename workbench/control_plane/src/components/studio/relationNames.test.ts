@@ -2,7 +2,9 @@
  * STU-REL-R2 fence: a relation to a record shows the words of the record, and never its id.
  *
  * The door answers `names` beside a get and a list (REL-R1). A named record shows its title, a
- * null name shows "Restricted", and a core target or a door with no `names` shows "Linked record".
+ * null name shows "Restricted", and a door with no `names` shows "Linked record". A CRM core target and
+ * its alias `crm.account` read the CRM name of REL-R4a (REL-R4b). Each other dotted target reads
+ * "Linked record", also when `names` holds its id.
  * Each surface that words a record value is drawn here: the Table (plain and with inline edit), the
  * sheet grid, the chat records card, the Board, the Gallery, the Tree, the Calendar, the Detail,
  * the record titles and the form.
@@ -12,6 +14,9 @@
  * M2. Drop the third argument of `gridData` in `StudioTable`: "the Table with inline edit".
  * M3. Drop the names in `capRows`: "the chat records card".
  * M4. Join the pages of the workflow picker with the names of the last page only: "keeps the names".
+ * M5 (REL-R4b). `relationText` drops the CRM list and refuses each dotted target: the CRM cases fail.
+ * M6 (REL-R4b). `crmTargetOf` takes each dotted target: "keeps Linked record for crm.organization".
+ * M7 (REL-R4b). `blocks.ts` imports `draftProblems.ts`: "reads the closed lists from a module".
  */
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -57,6 +62,8 @@ const BARE = "33333333-cccc-4ccc-8ccc-333333333333";
 const CORE = "44444444-dddd-4ddd-8ddd-444444444444";
 const IDS = [NAMED, HIDDEN, BARE, CORE];
 const NAMES = { [NAMED]: "Acme Plant", [HIDDEN]: null, [BARE]: BARE };
+/** REL-R4b. The names of a read with STUDIO_CORE_NAMES_ORGS on: the door names the CRM id too. */
+const CRM_NAMES = { ...NAMES, [CORE]: "Tata Steel" };
 
 const CUSTOMER: FieldSpec = { key: "customer", type: "relation", label: "Customer", to: "customer" };
 const SITES: FieldSpec = { key: "sites", type: "relation", label: "Sites", to: "site", many: true };
@@ -105,8 +112,46 @@ describe("the words of a relation", () => {
     expect(displayValue(SITES, ROW.sites)).toBe("Linked record, Linked record");
   });
 
-  it("shows Linked record for a core target, also when a name is there", () => {
-    expect(relationText(OWNER, NAMED, NAMES)).toBe(LINKED_RECORD);
+  it("shows the CRM name of a CRM core target, as REL-R4a names it (REL-R4b)", () => {
+    expect(relationText(OWNER, NAMED, NAMES)).toBe("Acme Plant");
+  });
+
+  it.each(["crm.lead", "crm.contact", "crm.company", "crm.deal", "crm.account"])(
+    "words a link to %s by the names of the door", (to) => {
+      const f: FieldSpec = { key: "k", type: "relation", to };
+      expect(relationText(f, CORE, CRM_NAMES)).toBe("Tata Steel");
+      expect(relationText(f, HIDDEN, CRM_NAMES)).toBe(RESTRICTED_RECORD);
+      // The flag is off, so the door gives the id no key.
+      expect(relationText(f, CORE, NAMES)).toBe(LINKED_RECORD);
+      expect(relationText(f, CORE)).toBe(LINKED_RECORD);
+      // The server word of a CRM record with no name stays.
+      expect(relationText(f, CORE, { [CORE]: "(untitled)" })).toBe("(untitled)");
+      expect(relationText(f, CORE, { [CORE]: CORE })).toBe(LINKED_RECORD);
+    });
+
+  it.each(["crm.organization", "crm.product", "crm.widget", "projects.foo"])(
+    "keeps Linked record for %s, also when names holds the id", (to) => {
+      const f: FieldSpec = { key: "k", type: "relation", to };
+      expect(relationText(f, CORE, CRM_NAMES)).toBe(LINKED_RECORD);
+      expect(relationText(f, HIDDEN, CRM_NAMES)).toBe(LINKED_RECORD);
+    });
+
+  it("words a bare object of this app as before", () => {
+    for (const to of ["customer", "task", "person"]) {
+      const f: FieldSpec = { key: "k", type: "relation", to };
+      expect(relationText(f, NAMED, NAMES)).toBe("Acme Plant");
+      expect(relationText(f, HIDDEN, NAMES)).toBe(RESTRICTED_RECORD);
+      expect(relationText(f, CORE, NAMES)).toBe(LINKED_RECORD);
+    }
+  });
+
+  it("reads the closed lists from a module with no import, never from draftProblems", () => {
+    const read = (p: string) => readFileSync(new URL(`../../lib/studio/${p}`, import.meta.url), "utf8");
+    const blocks = read("blocks.ts");
+    expect(blocks).toContain('from "./coreTargets"');
+    expect(blocks).not.toMatch(/from\s+["'][^"']*draftProblems["']/);
+    expect(read("coreTargets.ts")).not.toMatch(/^\s*import\s/m);
+    expect(read("draftProblems.ts")).toContain('from "./coreTargets"');
   });
 
   it("words many links, and an empty value as nothing", () => {
@@ -197,6 +242,37 @@ describe("each surface words a relation", () => {
   });
 });
 
+describe("the CRM name of a core relation (REL-R4b)", () => {
+  // The four places of the Done when. With the flag on the door names the CRM id. With it off it does not.
+  const on = (html: string) => {
+    expect(html).toContain("Tata Steel");
+    noId(html);
+  };
+  const off = (html: string) => {
+    expect(html).not.toContain("Tata Steel");
+    expect(html).toContain("Linked record");
+    noId(html);
+  };
+
+  it("the Table", () => {
+    on(drawNode(tableBlock(FIELDS, source), withMeta([{ ...ROW }], { names: CRM_NAMES })));
+    clearAll();
+    off(drawNode(tableBlock([TITLE, OWNER], source), named()));
+  });
+
+  it("the Detail", () => {
+    on(renderToStaticMarkup(createElement(StudioDetail, { fields: FIELDS, record: ROW, names: CRM_NAMES })));
+    off(renderToStaticMarkup(createElement(StudioDetail, { fields: [TITLE, OWNER], record: ROW, names: NAMES })));
+  });
+
+  it("the record title, also through the alias crm.account", () => {
+    expect(recordTitle([OWNER], ROW, CRM_NAMES)).toBe("Tata Steel");
+    expect(recordTitle([{ ...OWNER, to: "crm.account" }], ROW, CRM_NAMES)).toBe("Tata Steel");
+    expect(recordTitle([OWNER], { id: "r2", account: { id: HIDDEN } }, CRM_NAMES)).toBe("Restricted");
+    expect(recordTitle([{ ...OWNER, to: "crm.organization" }], ROW, CRM_NAMES)).toBe("Linked record");
+  });
+});
+
 describe("the record title", () => {
   const fields = [CUSTOMER, { key: "n", type: "number" } as FieldSpec];
 
@@ -252,10 +328,11 @@ describe("a relation in the form", () => {
     }));
 
   it("names each stored link, and shows no id", () => {
-    const html = form(ROW, NAMES);
+    const html = form(ROW, CRM_NAMES);
     expect(html).toContain('aria-label="Customer: Acme Plant"');
     expect(html).toContain(">Acme Plant</div>"); // text that wraps, not a read-only input
-    expect(html).toContain('aria-label="Account: Linked record"'); // the core target
+    expect(html).toContain('aria-label="Account: Tata Steel"'); // the CRM core target (REL-R4b)
+    expect(html).toContain(">Tata Steel</div>");
     expect(html).toContain("Restricted");
     expect(html).toContain('aria-label="Change Customer"');
     // The button reads out the current name, and the name takes the house focus ring.
@@ -264,6 +341,13 @@ describe("a relation in the form", () => {
     expect(html).toContain('aria-label="Remove link 1, Restricted"');
     expect(html).toContain(MORE_LINKS_HINT);
     expect(html).not.toContain("The id of the linked record");
+    noId(html);
+  });
+
+  it("words the CRM link Linked record when the door does not name it (the flag is off)", () => {
+    const html = form(ROW, NAMES);
+    expect(html).toContain('aria-label="Account: Linked record"');
+    expect(html).not.toContain("Tata Steel");
     noId(html);
   });
 

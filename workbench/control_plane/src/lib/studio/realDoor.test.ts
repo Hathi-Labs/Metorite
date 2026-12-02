@@ -329,6 +329,16 @@ describe("the package routes", () => {
     const got = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Visits", manifest }, objects: [] }).impl);
     expect(got.objectAccess).toEqual({ pay: access, note: null });
   });
+  it("getPackage names ALL the objects of the manifest, not the published rows (REL-R4c-3)", async () => {
+    // The twin of `_declared_objects` in invoke.py: each object entry of the manifest with a text name.
+    // A `task` with no list verb still counts, and a published row that the manifest dropped does not.
+    const manifest = { actions: ACTIONS, objects: [{ name: "visit" }, { name: "task" }, { label: "No name" }, "x", ["y"]] };
+    const rows = [{ id: "o", name: "project", label: "Project", fields: [], rules: [] }];
+    const got = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Visits", access: "viewer", manifest }, objects: rows }).impl);
+    expect(got.objectNames).toEqual(["visit", "task"]);
+    const none = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Visits", manifest: {} }, objects: rows }).impl);
+    expect(none.objectNames).toEqual([]);
+  });
   it("getPackage keeps the nav of the manifest, and gives an empty list when it has none (AF-2a)", async () => {
     const nav = [{ title: "Work", rows: [{ page: "main", icon: "Home" }] }];
     const full = fakeFetch(200, { package: { id: PKG, name: "Visits", manifest: { actions: ACTIONS, nav } }, objects: [] });

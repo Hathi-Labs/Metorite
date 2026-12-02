@@ -482,6 +482,13 @@ export interface PackageDetail {
   nav: NavSection[];
   /** The `access` of each object of the manifest, by object name (C8a). Absent when the answer has none. */
   objectAccess?: Record<string, Record<string, unknown>[] | null>;
+  /**
+   * REL-R4c-3. The names of ALL the objects that the manifest declares: the draft for the owner, the
+   * installed version for a viewer. It is the twin of `_declared_objects` in `invoke.py`, so a bare
+   * `task`, `person` or `project` that it does not hold is a core target (`coreKindOf`). `objects`
+   * is not the same: it holds the published rows. Absent: the form keeps the id box of such a target.
+   */
+  objectNames?: string[];
 }
 
 /**
@@ -584,9 +591,11 @@ export async function getPackage(id: string, fetchImpl: typeof fetch = fetch): P
   const nav = Array.isArray(manifest.nav) ? (manifest.nav.filter(isObject) as unknown as NavSection[]) : [];
   const objectAccess: Record<string, Record<string, unknown>[] | null> = {};
   const records = new Map<string, NonNullable<ObjectRow["record"]>>();
+  const objectNames: string[] = [];
   for (const o of Array.isArray(manifest.objects) ? manifest.objects.filter(isObject) : []) {
     if (typeof o.name !== "string") continue;
     objectAccess[o.name] = Array.isArray(o.access) ? o.access.filter(isObject) : null;
+    objectNames.push(o.name);
     if (isObject(o.record)) records.set(o.name, o.record as NonNullable<ObjectRow["record"]>);
   }
   // STU-AF5c: the record page reads `record` from the row, so the manifest's value goes on it by name.
@@ -594,5 +603,7 @@ export async function getPackage(id: string, fetchImpl: typeof fetch = fetch): P
     const record = records.get(row.name);
     return record ? { ...row, record } : row;
   });
-  return { id, name: String(pkg.name ?? ""), access: packageAccess(pkg), actions, objects: rows, views, pages, nav, objectAccess };
+  return {
+    id, name: String(pkg.name ?? ""), access: packageAccess(pkg), actions, objects: rows, views, pages, nav, objectAccess, objectNames,
+  };
 }

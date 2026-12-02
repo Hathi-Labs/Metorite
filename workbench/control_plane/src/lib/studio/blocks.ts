@@ -10,6 +10,7 @@
  */
 import { formatCardDate } from "@/lib/cardFields";
 import type { AccentHue } from "@/lib/statusAccent";
+import { crmTargetOf } from "./coreTargets";
 import {
   type FieldSpec, type QuantityConversion, type QuantityFlag, type QuantityRange,
   checkValue, minorDigits, quantityFlag, ratingRange,
@@ -38,20 +39,28 @@ export type RelationNames = Readonly<Record<string, string | null>>;
 
 /** The words of a linked record whose name is null. */
 export const RESTRICTED_RECORD = "Restricted";
-/** The words of a linked record that no answer names: a core target, or a door with no `names`. */
+/** The words of a linked record that no answer names: a target the door does not name, or a door with no `names`. */
 export const LINKED_RECORD = "Linked record";
 
 const idForm = (s: string): string => s.replace(/-/g, "").toLowerCase();
 
 /**
- * REL-R2. The words of one linked record, and never its id. A core target
- * (`<app>.<object>`) and an id with no entry in `names` read "Linked record", so a door
- * with no `names` (the sample door, the history feed, a tree read) restricts nothing. A
- * null entry reads "Restricted". The door names a record with no title text by its id, and
- * that reads "Linked record" too.
+ * True when a dotted target takes no name from `names`. A CRM core target and its alias take
+ * the name that the door gives (REL-R4a, REL-R4b). Each other dotted target never does:
+ * `crm.product`, and a held target such as `crm.organization`. `names` is one flat map keyed by
+ * id, so such a field could take the name of the record of another relation.
+ */
+const unnamedTarget = (to: string | undefined): boolean => !!to?.includes(".") && crmTargetOf(to) === null;
+
+/**
+ * REL-R2. The words of one linked record, and never its id. A dotted target outside the CRM
+ * core targets and an id with no entry in `names` read "Linked record", so a door with no
+ * `names` (the sample door, the history feed, a tree read) restricts nothing. A null entry
+ * reads "Restricted". The door names a record with no title text by its id, and that reads
+ * "Linked record" too. REL-R4b: a CRM core target reads its CRM name, as a target of this app does.
  */
 export function relationText(f: FieldSpec, id: string, names?: RelationNames): string {
-  if (f.to?.includes(".") || !names || !Object.hasOwn(names, id)) return LINKED_RECORD;
+  if (unnamedTarget(f.to) || !names || !Object.hasOwn(names, id)) return LINKED_RECORD;
   const title = names[id];
   if (title === null) return RESTRICTED_RECORD;
   return title.trim() && idForm(title) !== idForm(id) ? title : LINKED_RECORD;

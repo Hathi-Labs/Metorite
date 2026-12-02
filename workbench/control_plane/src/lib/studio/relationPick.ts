@@ -8,16 +8,22 @@
  * `contains` (`studio_query.OPS_BY_TYPE`), so the picker then reads the first page and keeps the
  * records whose name holds the words.
  *
- * A target of another app (`<app>.<object>`) is a core target. The door lists only the objects
- * of its own app (`READ_SOURCE` of `realDoor.ts`), so such a field keeps the plain control.
+ * The door lists only the objects of its own app (`READ_SOURCE` of `realDoor.ts`). So a CRM core
+ * target and its alias `crm.account` search the CRM list instead (`corePick.ts`, REL-R4b-2). A bare
+ * `task`, `person` or `project` that the app declares as no object searches Projects or People
+ * (`relatedPick.ts`, REL-R4c-3). Each other dotted target, as `crm.product` or a held target, keeps
+ * the plain control of REL-R2.
  *
  * Fence: `components/studio/relationPick.test.ts`.
  */
 import { LINKED_RECORD } from "./blocks";
+import { type CorePickTarget, corePickFailed, corePickTarget, searchCore } from "./corePick";
+import { coreKindOf } from "./coreTargets";
 import { type Row, type StudioDataDoor, type StudioSource, rowsMeta } from "./dataDoor";
 import type { FieldSpec } from "./fieldCheck";
 import { fieldSpecs, recordTitle, titleKeyOf } from "./packagePreview";
 import { type DeclaredAction, DoorReadError, type ObjectRow, verbMap } from "./realDoor";
+import { type RelatedPickTarget, relatedPickTarget, relatedPicker } from "./relatedPick";
 
 /** One object that a relation can pick from: its label and its fields. */
 export interface RelationTarget {
@@ -50,10 +56,52 @@ export function relationTargets(objects: readonly ObjectRow[], actions: readonly
   return out;
 }
 
-/** The target that a relation field picks from, or null: a core target, or an object the caller did not give. */
-export function pickTarget(f: FieldSpec, targets?: RelationTargets): RelationTarget | null {
-  if (f.type !== "relation" || !f.to || f.to.includes(".") || !targets) return null;
+/** One target that a relation field picks from: an object of this app, a CRM core target, or a bare core name. */
+export type PickTarget = RelationTarget | CorePickTarget | RelatedPickTarget;
+
+/**
+ * The target that a relation field picks from. A CRM core target gives its CRM pick target
+ * (REL-R4b-2). REL-R4c-3: a bare `task`, `person` or `project` gives its related pick target when
+ * `declared` holds no object of that name. `declared` holds the names of ALL the objects that the
+ * manifest declares, the rule of `_declared_objects` in `invoke.py`. With no `declared`, a bare name
+ * is read as an object of this app, so the form keeps its id box and never guesses. The result is
+ * null for each other dotted target, for an object the caller did not give, and for a form with no
+ * `targets`.
+ */
+export function pickTarget(f: FieldSpec, targets?: RelationTargets, declared?: readonly string[]): PickTarget | null {
+  if (f.type !== "relation" || !f.to || !targets) return null;
+  const core = corePickTarget(f.to);
+  if (core) return core;
+  if (f.to.includes(".")) return null;
+  const related = declared ? relatedPickTarget(coreKindOf(f.to, declared)) : null;
+  if (related) return related;
   return Object.hasOwn(targets, f.to) ? targets[f.to] : null;
+}
+
+/** True when a pick target is a CRM core target. */
+export const isCorePick = (t: PickTarget): t is CorePickTarget => "core" in t;
+
+/** True when a pick target is a bare core name (REL-R4c-3). */
+export const isRelatedPick = (t: PickTarget): t is RelatedPickTarget => "related" in t;
+
+/** What the one picker control needs: the label of a pick, the search, and the words of a failure. */
+export interface Picker {
+  label: string;
+  search: (query: string, exclude: readonly string[]) => Promise<{ id: string; name: string }[]>;
+  failed: (error: unknown) => string;
+}
+
+/**
+ * The picker of a target: the door for an object of this app, the CRM list for a CRM core target,
+ * and Projects or People for a bare core name. Make it once for each control: the picker of a
+ * project keeps the tree that it read.
+ */
+export function pickerOf(door: StudioDataDoor, to: string, target: PickTarget): Picker {
+  if (isCorePick(target)) {
+    return { label: target.label, search: (q, exclude) => searchCore(target, q, exclude), failed: corePickFailed };
+  }
+  if (isRelatedPick(target)) return relatedPicker(target);
+  return { label: target.label, search: (q, exclude) => searchRecords(door, to, target, q, exclude), failed: pickFailed };
 }
 
 /** True when the title field of the target takes `contains`. */

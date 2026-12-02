@@ -11,7 +11,7 @@
  * once (`lib/studio/formModel.ts`). A refusal of the server shows under its
  * field. Controls are the house ones in `components/ui/`.
  */
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
@@ -27,7 +27,7 @@ import {
 import { MAX_CODED_CHARS, MAX_QR_CHARS, ratingRange } from "@/lib/studio/fieldCheck";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import {
-  type RelationTarget, type RelationTargets, draftIds, idsDraft, pickFailed, pickTarget, searchRecords,
+  type PickTarget, type RelationTargets, draftIds, idsDraft, pickTarget, pickerOf,
 } from "@/lib/studio/relationPick";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import {
@@ -55,12 +55,21 @@ interface ControlProps {
 export interface RelationPick {
   door: StudioDataDoor;
   targets: RelationTargets;
+  /**
+   * REL-R4c-3. The names of ALL the objects that the manifest declares (`PackageDetail.objectNames`).
+   * A bare `task`, `person` or `project` that it does not hold picks from Projects or People.
+   * Absent: such a relation keeps its id box.
+   */
+  declared?: readonly string[];
 }
 
 /** REL-R3. The placeholder of the picker of a relation. */
 export const PICK_PLACEHOLDER = "Search by name…";
 
-/** REL-R2. The hint of a field of many links that holds stored links. */
+/**
+ * REL-R2. The hint of a field of many links that holds stored links. Only a target that no picker
+ * serves shows it: `crm.product`, a held target, and a form with no `targets` or no declared names.
+ */
 export const MORE_LINKS_HINT = "To add a link, type the id of a record on its own line";
 
 /** REL-R2. The warning under an empty box that replaced a stored link. */
@@ -98,8 +107,10 @@ function hintOf(f: FieldSpec): string | undefined {
  * One value is the name as read-only text with "Change", which opens an empty input. The name
  * wraps, so a long name shows whole, and it looks like no input. Many values are
  * a list with a remove button each, and a box for new ids. "Keep the current link" undoes both.
- * Since REL-R3 this control serves only a core target, which the door cannot list, so a new
- * link of a core target is still typed as an id. A target of this app takes `PickedControl`.
+ * Since REL-R4b-2 this control serves only a target that no picker serves: `crm.product`, a held
+ * target, and a form that gets no `targets`. Such a new link is still typed as an id. A target of
+ * this app and a CRM core target take `PickedControl`. Since REL-R4c-3 a bare `task`, `person` or
+ * `project` that the app declares as no object takes it too, when the form gets the declared names.
  */
 function LinkedControl({ field, draft, id, errorId, onChange, onBlur, links, names }: ControlProps & { links: StoredLinks }) {
   const bad = errorId ? { "aria-invalid": true as const, "aria-describedby": errorId } : {};
@@ -177,13 +188,17 @@ function LinkedControl({ field, draft, id, errorId, onChange, onBlur, links, nam
 }
 
 /**
- * REL-R3. A relation to an object of this app. The member picks a record by its name in the shared
- * `SearchPicker`, which reads the target's list through the door. No box asks for an id.
+ * REL-R3. A relation that picks its record by name in the shared `SearchPicker`. No box asks for an
+ * id. `pickerOf` gives the search: the door for an object of this app, the CRM list for a CRM core
+ * target (REL-R4b-2), and Projects or People for a bare core name (REL-R4c-3). The control is the
+ * same for each. It makes the picker once, so the picker of a project keeps the tree that it read.
  * One value: the name as text with "Change", which opens the picker. Many values: a list with a
  * remove button each, and the picker adds one. "Keep the current link" undoes a change.
  */
-function PickedControl({ field, draft, id, errorId, onChange, onBlur, links, names, pick, target }:
-  ControlProps & { pick: RelationPick; target: RelationTarget }) {
+function PickedControl({ field, draft, id, errorId, onChange, onBlur, links, names, door, target }:
+  ControlProps & { door: StudioDataDoor; target: PickTarget }) {
+  const to = field.to as string;
+  const source = useMemo(() => pickerOf(door, to, target), [door, to, target]);
   const ids = draftIds(String(draft));
   // The names of the records that the member picked here. A pick names its record at once.
   const [picked, setPicked] = useState<Record<string, string>>({});
@@ -195,15 +210,14 @@ function PickedControl({ field, draft, id, errorId, onChange, onBlur, links, nam
   const gone = stored.some((s) => !ids.includes(s));
   const label = labelOf(field);
   const words = (rid: string) => picked[rid] ?? relationText(field, rid, names);
-  const to = field.to as string;
   const choose = (hit: SearchHit | null) => {
     if (!hit) return;
     setPicked((p) => ({ ...p, [hit.id]: hit.name }));
     press(field.many ? idsDraft([...ids, hit.id]) : hit.id);
   };
   const picker = (describedBy?: string) => (
-    <SearchPicker id={id} label={target.label} placeholder={PICK_PLACEHOLDER} searchEmpty searchKey={to}
-      search={(q) => searchRecords(pick.door, to, target, q, ids)} errorText={pickFailed}
+    <SearchPicker id={id} label={source.label} placeholder={PICK_PLACEHOLDER} searchEmpty searchKey={to}
+      search={(q) => source.search(q, ids)} errorText={source.failed}
       value={null} onChange={choose} onBlur={onBlur} invalid={errorId !== undefined}
       describedBy={describedBy} required={field.required} />
   );
@@ -273,8 +287,8 @@ function PickedControl({ field, draft, id, errorId, onChange, onBlur, links, nam
 
 function Control(props: ControlProps) {
   const { field, draft, id, errorId, onChange, onBlur, links, pick } = props;
-  const target = pick ? pickTarget(field, pick.targets) : null;
-  if (pick && target) return <PickedControl {...props} pick={pick} target={target} />;
+  const target = pick ? pickTarget(field, pick.targets, pick.declared) : null;
+  if (pick && target) return <PickedControl {...props} door={pick.door} target={target} />;
   const bad = errorId ? { "aria-invalid": true as const, "aria-describedby": errorId } : {};
   const common = { id, onBlur, "aria-required": field.required || undefined, ...bad };
   if (field.type === "relation" && links) return <LinkedControl {...props} links={links} />;
@@ -458,9 +472,9 @@ export function FormView({
         const message = errors[f.key];
         const errorId = message ? errorIdOf(formId, f.key) : undefined;
         const linked = f.type === "relation" ? links?.[f.key] : undefined;
-        // A picked relation names its records and needs no hint (REL-R3). A named link has no id
-        // to type. A field of many links of a core target says how to add one.
-        const hint = pick && pickTarget(f, pick.targets) ? undefined : !linked ? hintOf(f) : f.many ? MORE_LINKS_HINT
+        // A picked relation names its records and needs no hint (REL-R3, REL-R4b-2, REL-R4c-3). A named
+        // link has no id to type. A field of many links that no picker serves says how to add one.
+        const hint = pick && pickTarget(f, pick.targets, pick.declared) ? undefined : !linked ? hintOf(f) : f.many ? MORE_LINKS_HINT
           : splitLinks(String(drafts[f.key]), linked.known).kept.length > 0 ? undefined : hintOf(f);
         const label = (
           <label htmlFor={id} className="block text-xs font-medium text-foreground">
@@ -517,6 +531,12 @@ export interface StudioFormProps {
    * Absent: a relation keeps the plain control.
    */
   targets?: RelationTargets;
+  /**
+   * REL-R4c-3. The names of ALL the objects that the manifest declares. With `targets`, a bare
+   * `task`, `person` or `project` that it does not hold picks from Projects or People. Absent: such
+   * a relation keeps its id box.
+   */
+  declared?: readonly string[];
   /** The toast sentence after a save that worked. */
   savedMessage?: string;
   /** Called after the door says ok. */
@@ -524,7 +544,7 @@ export interface StudioFormProps {
 }
 
 export function StudioForm({
-  fields, door, action, initial, extraArgs, title, submitLabel, names, targets, savedMessage = "Saved", onSaved,
+  fields, door, action, initial, extraArgs, title, submitLabel, names, targets, declared, savedMessage = "Saved", onSaved,
 }: StudioFormProps) {
   const toast = useToast();
   const formId = useId().replace(/:/g, "");
@@ -580,7 +600,7 @@ export function StudioForm({
   return (
     <FormView fields={fields} drafts={drafts} errors={errors} formId={formId} title={title}
       submitLabel={submitLabel} submitting={submitting} status={status}
-      links={storedLinks(fields, initial, opened)} names={names} pick={targets ? { door, targets } : undefined}
+      links={storedLinks(fields, initial, opened)} names={names} pick={targets ? { door, targets, declared } : undefined}
       onDraft={(key, d) => {
         setDrafts((prev) => ({ ...prev, [key]: d }));
         // A field that shows an error checks again as the member fixes it.

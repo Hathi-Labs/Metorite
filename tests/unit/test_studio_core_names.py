@@ -36,6 +36,11 @@ Repair round 2 (each run on 2026-12-01, each red, with no database):
 * M20. ``studio_tools._stored_held``: answer the targets of the manifest. Four chat tests go red.
 * M21. ``studio_tools._package_held``: skip the live version. Two tests go red.
 * M22. ``studio_tools.studio_outline``: pass no held target. One chat test goes red.
+
+REL-R4c-3 (run on 2026-12-02, red with no database):
+
+* M23. ``core_kind_of``: drop the check of a declared object. Three cases of
+  ``test_core_kind_of_gives_the_answer_of_the_shared_table`` go red.
 """
 
 from __future__ import annotations
@@ -100,13 +105,33 @@ def test_each_crm_target_is_a_ref_kind_of_the_crm_source() -> None:
 
 
 def test_the_lists_equal_the_shared_table() -> None:
-    """The browser twin (``draftProblems.ts``) holds its own copy of the three
-    lists. Both sides hold their copy equal to the shared table."""
+    """The browser twin (``coreTargets.ts``, which ``draftProblems.ts``
+    re-exports) holds its own copy of the three lists. Both sides hold their
+    copy equal to the shared table."""
     targets = _TARGETS["targets"]
     assert list(sf.CORE_RELATION_TARGETS) == targets["core"]
     assert dict(sf.CORE_TARGET_ALIASES) == targets["aliases"]
     assert list(sf.SYSTEM_OBJECT_TARGETS) == targets["system"]
+    assert list(sf.CORE_BARE_TARGETS) == targets["bare"]
     assert len(_TARGETS["cases"]) >= 20  # non-vacuity: the table is there
+
+
+@pytest.mark.parametrize("case", _TARGETS["core_kind_cases"],
+                         ids=[c["name"] for c in _TARGETS["core_kind_cases"]])
+def test_core_kind_of_gives_the_answer_of_the_shared_table(case: dict[str, Any]) -> None:
+    """REL-R4c-3. The real ``core_kind_of`` over the ``core_kind_cases`` of the
+    shared table. ``draftProblems.test.ts`` runs the browser twin ``coreKindOf``
+    over the same cases, so the form picks a core target where the door names one."""
+    objects = None if case["objects"] is None else frozenset(case["objects"])
+    assert sf.core_kind_of(case["to"], objects) == case["kind"]
+
+
+def test_the_core_kind_table_is_there() -> None:
+    cases = _TARGETS["core_kind_cases"]
+    assert len(cases) >= 20  # non-vacuity
+    kinds = {c["kind"] for c in cases}
+    # Each core target and the null answer appear, so no half of the rule goes untested.
+    assert kinds >= {*sf.CORE_RELATION_TARGETS, None}
 
 
 def _case_docs(case: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
