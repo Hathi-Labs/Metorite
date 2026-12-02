@@ -27,8 +27,8 @@
  */
 import type { BuildFailure, Message, Plugin, PluginBuild } from "esbuild";
 
-import { STUDIO_CODE_ERRORS, type StudioCodeError } from "./codeErrors";
 import { STUDIO_LIMITS } from "./limits";
+import { SCREEN_ERRORS, SOURCE_FACT_ERRORS, type ScreenErrorCode } from "./screenErrors";
 
 /** A screen: each path, relative and posix, to its source. */
 export type ScreenFiles = Readonly<Record<string, string>>;
@@ -66,16 +66,24 @@ export interface CompileProblem {
 
 /** A failure: one code, its sentence, and the problems of a compile. */
 export interface ScreenCodeError {
-  code: StudioCodeError;
+  code: ScreenErrorCode;
   message: string;
   problems?: CompileProblem[];
 }
 
 export type CompileResult = { ok: true; js: string } | { ok: false; error: ScreenCodeError };
 
-export function codeError(code: StudioCodeError, problems?: CompileProblem[]): ScreenCodeError {
-  return problems && problems.length ? { code, message: STUDIO_CODE_ERRORS[code], problems } : { code, message: STUDIO_CODE_ERRORS[code] };
+export function codeError(code: ScreenErrorCode, problems?: CompileProblem[]): ScreenCodeError {
+  return problems && problems.length ? { code, message: SCREEN_ERRORS[code], problems } : { code, message: SCREEN_ERRORS[code] };
 }
+
+/**
+ * The limit of the start of the compiler: the first download of the wasm (13.9 MB,
+ * 2.7 MB with brotli) and its start (L1a fix round, P2-2). The 10 s limit of a
+ * compile starts only when the worker says `ready`. A browser-only number, not a
+ * Studio limit (`limits.ts`).
+ */
+export const COMPILER_START_SECONDS = 60;
 
 /** "index.tsx:3:8 The screen may not import …", for the author. */
 export function problemLine(p: CompileProblem): string {
@@ -327,12 +335,18 @@ export interface WorkerRequest {
   files: ScreenFiles;
 }
 export type WorkerAnswer = { id: number } & CompileResult;
+/** The worker posts this once, when the compiler has loaded and started. */
+export interface WorkerReady {
+  ready: true;
+}
 
 export interface ScreenCompilerOptions {
   /** Makes the worker. Default: the classic worker of the runtime asset. */
   workerFactory?: () => WorkerLike;
-  /** Default: 10 s (`limits.ts`). */
+  /** The limit of one compile after `ready`. Default: 10 s (`limits.ts`). */
   timeoutMs?: number;
+  /** The limit of the start, until `ready`. Default: {@link COMPILER_START_SECONDS}. */
+  startTimeoutMs?: number;
 }
 
 export interface ScreenCompiler {
@@ -347,57 +361,95 @@ function defaultWorker(): WorkerLike {
   return new Worker(`${SCREEN_ASSET_BASE}/compile-worker.js`, { name: "cc-screen-compile" }) as unknown as WorkerLike;
 }
 
+const problemAtEntry = (text: string): CompileProblem[] => [{ file: SCREEN_ENTRY, line: 1, column: 1, text }];
+
 /**
  * A compiler with its own cache and one worker. A compile of files that are in
- * the cache, or in flight, starts no worker job. A compile over the limit stops
- * the worker, gives `timeout`, and is not kept.
+ * the cache, or in flight, starts no worker job.
+ *
+ * Two limits (L1a fix round, P2-2). The start of the compiler has
+ * {@link COMPILER_START_SECONDS}, and past it each job gets `compiler_slow`. A
+ * compile has 10 s from `ready`, or from its post when the worker is ready, and
+ * past it the worker stops and each job gets `timeout`. Only a success and a fact
+ * of the source stay in the cache (P2-1). A load failure, a start failure, a
+ * timeout and a busy worker are not kept, so the next compile tries again.
  */
 export function createScreenCompiler(opts: ScreenCompilerOptions = {}): ScreenCompiler {
   const timeoutMs = opts.timeoutMs ?? STUDIO_LIMITS.browser.compile_seconds * 1000;
+  const startTimeoutMs = opts.startTimeoutMs ?? COMPILER_START_SECONDS * 1000;
   const make = opts.workerFactory ?? defaultWorker;
   const cache = new CompileCache<Promise<CompileResult>>(COMPILE_CACHE_SIZE);
-  const pending = new Map<number, { resolve: (r: CompileResult) => void; timer: ReturnType<typeof setTimeout> }>();
+  const pending = new Map<number, { resolve: (r: CompileResult) => void; timer: ReturnType<typeof setTimeout> | null }>();
   let worker: WorkerLike | null = null;
+  let ready = false;
+  let startTimer: ReturnType<typeof setTimeout> | null = null;
   let seq = 0;
   let jobs = 0;
   let hits = 0;
 
+  const clearStart = () => {
+    if (startTimer) clearTimeout(startTimer);
+    startTimer = null;
+  };
   const settle = (id: number, r: CompileResult) => {
     const p = pending.get(id);
     if (!p) return;
     pending.delete(id);
-    clearTimeout(p.timer);
+    if (p.timer) clearTimeout(p.timer);
+    // A load that failed answered each job. The next job starts the clock again.
+    if (!pending.size && !ready) clearStart();
     p.resolve(r);
   };
   const stopWorker = (r: CompileResult) => {
     worker?.terminate();
     worker = null;
+    ready = false;
+    clearStart();
     for (const id of [...pending.keys()]) settle(id, r);
+  };
+  // The worker may hold other jobs. They stop with it, and each gives `timeout`.
+  const armCompile = (id: number) => {
+    const p = pending.get(id);
+    if (p && !p.timer) p.timer = setTimeout(() => stopWorker({ ok: false, error: codeError("timeout") }), timeoutMs);
+  };
+  const armStart = () => {
+    if (ready || startTimer) return;
+    startTimer = setTimeout(() => {
+      startTimer = null;
+      stopWorker({ ok: false, error: codeError("compiler_slow") });
+    }, startTimeoutMs);
   };
   const ensureWorker = (): WorkerLike => {
     if (worker) return worker;
     const w = make();
     w.onmessage = (ev) => {
-      const a = ev.data as WorkerAnswer | null;
-      if (a && typeof a.id === "number") settle(a.id, a.ok ? { ok: true, js: a.js } : { ok: false, error: a.error });
+      if (w !== worker) return;
+      const a = ev.data as (WorkerAnswer | WorkerReady) | null;
+      if (a && (a as WorkerReady).ready === true) {
+        ready = true;
+        clearStart();
+        for (const id of pending.keys()) armCompile(id);
+        return;
+      }
+      const ans = a as WorkerAnswer | null;
+      if (ans && typeof ans.id === "number") settle(ans.id, ans.ok ? { ok: true, js: ans.js } : { ok: false, error: ans.error });
     };
-    w.onerror = () => stopWorker({
-      ok: false,
-      error: codeError("compile_failed", [{ file: SCREEN_ENTRY, line: 1, column: 1, text: "The compiler did not start. Reload the page." }]),
-    });
+    w.onerror = () => {
+      if (w === worker) stopWorker({ ok: false, error: codeError("compiler_unavailable", problemAtEntry("The compiler did not start.")) });
+    };
     worker = w;
+    ready = false;
     return w;
   };
   const run = (files: ScreenFiles): Promise<CompileResult> =>
     new Promise((resolve) => {
       const id = ++seq;
-      const timer = setTimeout(() => {
-        // The worker may hold other jobs. They stop with it, and each gives `timeout`.
-        stopWorker({ ok: false, error: codeError("timeout") });
-      }, timeoutMs);
-      pending.set(id, { resolve, timer });
+      pending.set(id, { resolve, timer: null });
       jobs += 1;
-      ensureWorker().postMessage({ id, files } satisfies WorkerRequest);
+      const w = ensureWorker();
+      if (ready) armCompile(id);
+      else armStart();
+      w.postMessage({ id, files } satisfies WorkerRequest);
     });
 
   return {
@@ -408,7 +460,7 @@ export function createScreenCompiler(opts: ScreenCompilerOptions = {}): ScreenCo
       if (!globalThis.crypto?.subtle) {
         return {
           ok: false,
-          error: codeError("compile_failed", [{ file: SCREEN_ENTRY, line: 1, column: 1, text: "This page is not on a secure origin, so the screen cannot compile. Open the app over https." }]),
+          error: codeError("compile_failed", problemAtEntry("This page is not on a secure origin, so the screen cannot compile. Open the app over https.")),
         };
       }
       const key = await compileKey(files, runtimeVersion);
@@ -420,10 +472,8 @@ export function createScreenCompiler(opts: ScreenCompilerOptions = {}): ScreenCo
       const job = run(files);
       cache.set(key, job);
       const r = await job;
-      // A timeout is not a fact of the source, so it is not kept.
-      if (!r.ok && (r.error.code === "timeout" || r.error.problems?.[0]?.text.startsWith("The compiler did not start"))) {
-        cache.delete(key);
-      }
+      // Keep only a fact of the source. A failure of the time or the network is not kept.
+      if (!r.ok && !SOURCE_FACT_ERRORS.has(r.error.code)) cache.delete(key);
       return r;
     },
     stats: () => ({ jobs, hits }),

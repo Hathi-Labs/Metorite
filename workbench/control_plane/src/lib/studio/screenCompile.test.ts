@@ -13,6 +13,11 @@
  *   - raise COMPILE_CACHE_SIZE past 8 -> "holds at most 8 entries".
  *   - drop `logOverride` from `compileWithEsbuild` -> "refuses a computed import(m) and require(n)".
  *   - drop `resolveDir: NO_DISK_DIR` from the file loader -> "refuses a template import, and reads no disk".
+ *   L1a fix round (P2-1, P2-2):
+ *   - arm the 10 s timer at the post, not at `ready` -> "the 10 s of a compile starts at ready".
+ *   - drop the start timer -> "a start past its limit gives compiler_slow".
+ *   - keep every failure in the cache -> "a failed load is not kept" and "a worker that does not start".
+ *   - keep `compiler ??=` in the worker -> "the worker loads again after a failed load".
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -22,15 +27,18 @@ import * as esbuild from "esbuild";
 import { describe, expect, it } from "vitest";
 
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
+import { SCREEN_ERRORS } from "./screenErrors";
 import { buildScreenCompileWorker } from "./frameBuild";
 import { KIT_ICON_NAMES, screenIconNames } from "./frameRuntime";
 import { STUDIO_LIMITS } from "./limits";
 import {
   COMPILE_CACHE_SIZE,
+  COMPILER_START_SECONDS,
   COMPUTED_IMPORT_TEXT,
   CompileCache,
   SCREEN_ALLOWED_IMPORTS,
   compileKey,
+  codeError,
   compileWithEsbuild,
   createScreenCompiler,
   resolveScreenImport,
@@ -46,15 +54,20 @@ const node = esbuild as unknown as Parameters<typeof compileWithEsbuild>[0];
 const screen = (index: string, more: Record<string, string> = {}): ScreenFiles => ({ "index.tsx": index, ...more });
 const OK = 'export default function S() { return null; }\n';
 
-/** A worker in memory over node esbuild, as the real one runs over esbuild-wasm. */
+/** A worker in memory over node esbuild, as the real one runs over esbuild-wasm. It says `ready` first. */
 function memoryWorker(log: { made: number; terminated: number; posted: number }, hang = false): () => WorkerLike {
   return () => {
     log.made += 1;
+    let announced = false;
     const w: WorkerLike = {
       onmessage: null,
       onerror: null,
       postMessage(msg) {
         log.posted += 1;
+        if (!announced) {
+          announced = true;
+          queueMicrotask(() => w.onmessage?.({ data: { ready: true } }));
+        }
         if (hang) return;
         const req = msg as { id: number; files: ScreenFiles };
         void compileWithEsbuild(node, req.files).then((r) => w.onmessage?.({ data: { id: req.id, ...r } }));
@@ -278,6 +291,111 @@ describe("the compile cache (D1)", () => {
   });
 });
 
+/** A worker that the test drives: it says ready, answers, fails or stays still on command. */
+function scriptedWorker(log: { made: number; terminated: number; posted: number }, plan: (w: WorkerLike, req: { id: number }) => void): () => WorkerLike {
+  return () => {
+    log.made += 1;
+    const w: WorkerLike = {
+      onmessage: null,
+      onerror: null,
+      postMessage(msg) {
+        log.posted += 1;
+        plan(w, msg as { id: number });
+      },
+      terminate() {
+        log.terminated += 1;
+      },
+    };
+    return w;
+  };
+}
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+describe("the start of the compiler and its limits (L1a fix round, P2-1, P2-2)", () => {
+  it("the 10 s of a compile starts at ready, so a slow first download still compiles", async () => {
+    const log = { made: 0, terminated: 0, posted: 0 };
+    const c = createScreenCompiler({
+      timeoutMs: 30,
+      startTimeoutMs: 2000,
+      workerFactory: scriptedWorker(log, (w, req) => {
+        // The wasm takes 120 ms to arrive and start: four times the compile limit.
+        setTimeout(() => {
+          w.onmessage?.({ data: { ready: true } });
+          setTimeout(() => w.onmessage?.({ data: { id: req.id, ok: true, js: "x" } }), 5);
+        }, 120);
+      }),
+    });
+    expect(await c.compile(screen(OK), "rt")).toEqual({ ok: true, js: "x" });
+    expect(log.terminated).toBe(0);
+    expect(COMPILER_START_SECONDS).toBe(60);
+  });
+
+  it("a compile past its limit after ready still gives timeout", async () => {
+    const log = { made: 0, terminated: 0, posted: 0 };
+    const c = createScreenCompiler({
+      timeoutMs: 30,
+      startTimeoutMs: 2000,
+      workerFactory: scriptedWorker(log, (w) => { setTimeout(() => w.onmessage?.({ data: { ready: true } }), 5); }),
+    });
+    expect(await c.compile(screen(OK), "rt")).toEqual({ ok: false, error: codeError("timeout") });
+    expect(log.terminated).toBe(1);
+  });
+
+  it("a start past its limit gives compiler_slow, stops the worker, is not kept, and offers a second try", async () => {
+    const log = { made: 0, terminated: 0, posted: 0 };
+    const c = createScreenCompiler({ timeoutMs: 10, startTimeoutMs: 40, workerFactory: scriptedWorker(log, () => undefined) });
+    const r = await c.compile(screen(OK), "rt");
+    expect(r).toEqual({ ok: false, error: { code: "compiler_slow", message: SCREEN_ERRORS.compiler_slow } });
+    expect(log.terminated).toBe(1);
+    await c.compile(screen(OK), "rt");
+    expect(log.made).toBe(2);
+    expect(c.stats()).toEqual({ jobs: 2, hits: 0 });
+  });
+
+  it("a failed load is not kept, gives compiler_unavailable, and the next compile asks the worker again", async () => {
+    const log = { made: 0, terminated: 0, posted: 0 };
+    const c = createScreenCompiler({
+      timeoutMs: 10,
+      startTimeoutMs: 40,
+      workerFactory: scriptedWorker(log, (w, req) => {
+        queueMicrotask(() => w.onmessage?.({ data: { id: req.id, ...{ ok: false, error: codeError("compiler_unavailable", [{ file: "index.tsx", line: 1, column: 1, text: "The compiler did not load: offline" }]) } } }));
+      }),
+    });
+    const r = await c.compile(screen(OK), "rt");
+    expect(r.ok ? null : r.error.code).toBe("compiler_unavailable");
+    expect(r.ok ? null : r.error.message).not.toMatch(/console/);
+    // The start clock stopped with the last job: no compiler_slow kills the worker later.
+    await wait(80);
+    expect(log.terminated).toBe(0);
+    await c.compile(screen(OK), "rt");
+    expect(log.posted).toBe(2);
+    expect(c.stats()).toEqual({ jobs: 2, hits: 0 });
+  });
+
+  it("a worker that does not start gives compiler_unavailable, and is not kept", async () => {
+    const log = { made: 0, terminated: 0, posted: 0 };
+    const c = createScreenCompiler({
+      workerFactory: scriptedWorker(log, (w) => { queueMicrotask(() => w.onerror?.(new Event("error"))); }),
+    });
+    const r = await c.compile(screen(OK), "rt");
+    expect(r.ok ? null : r.error.code).toBe("compiler_unavailable");
+    await c.compile(screen(OK), "rt");
+    expect(c.stats()).toEqual({ jobs: 2, hits: 0 });
+    expect(log.made).toBe(2);
+  });
+
+  it("a compile error of the source stays in the cache", async () => {
+    const log = { made: 0, terminated: 0, posted: 0 };
+    const c = createScreenCompiler({ workerFactory: memoryWorker(log) });
+    const bad = screen('import x from "date-fns";\nexport default function S() { return x; }\n');
+    const r = await c.compile(bad, "rt");
+    expect(r.ok ? null : r.error.code).toBe("compile_failed");
+    await c.compile(bad, "rt");
+    expect(c.stats()).toEqual({ jobs: 1, hits: 1 });
+  });
+});
+
 describe("the compile writes nothing to the device and asks no server", () => {
   const read = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
   const FILES = [
@@ -322,5 +440,47 @@ describe("the worker bundle", () => {
     // The worker holds the compile only: no theme tokens, no brand, no React.
     expect(js).not.toMatch(/--cc-|NEXT_PUBLIC_BRAND|useSyncExternalStore/);
     expect(js).toContain("esbuild.wasm");
+  }, 60_000);
+
+  it("the worker loads again after a failed load, and each job of the failed load gets compiler_unavailable", async () => {
+    const js = await buildScreenCompileWorker(ROOT);
+    const posted: Record<string, unknown>[] = [];
+    let fetches = 0;
+    const box: Record<string, unknown> = {
+      postMessage: (m: Record<string, unknown>) => posted.push(m),
+      fetch: async () => {
+        fetches += 1;
+        throw new TypeError("Failed to fetch");
+      },
+      setTimeout,
+      clearTimeout,
+      hostEncode: (t: string) => Array.from(new TextEncoder().encode(t)),
+      TextDecoder,
+      URL,
+      location: { href: "https://app.example/studio/screen/compile-worker.js" },
+      performance,
+      crypto: globalThis.crypto,
+      console: { log: () => undefined, error: () => undefined, warn: () => undefined },
+    };
+    box.self = box;
+    const ctx = vm.createContext(box);
+    // esbuild checks that the bytes of TextEncoder are a Uint8Array of its own realm.
+    vm.runInContext("globalThis.TextEncoder = class { encode(t) { return new Uint8Array(hostEncode(String(t))); } };", ctx);
+    vm.runInContext(js, ctx);
+    const onmessage = box.onmessage as (ev: { data: unknown }) => void;
+    const answer = async (id: number) => {
+      onmessage({ data: { id, files: { "index.tsx": OK } } });
+      for (let i = 0; i < 200 && !posted.some((m) => m.id === id); i++) await wait(5);
+      return posted.find((m) => m.id === id) as { ok: boolean; error: { code: string; message: string } };
+    };
+    const first = await answer(1);
+    expect(first.ok).toBe(false);
+    expect(first.error.code, JSON.stringify(first)).toBe("compiler_unavailable");
+    expect(first.error.message).toBe(SCREEN_ERRORS.compiler_unavailable);
+    const second = await answer(2);
+    expect(second.error.code).toBe("compiler_unavailable");
+    // The second job loaded again. A kept failure would fetch once.
+    expect(fetches).toBe(2);
+    expect(posted.some((m) => m.ready === true)).toBe(false);
   }, 60_000);
 });
