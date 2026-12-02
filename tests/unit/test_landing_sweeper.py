@@ -18,6 +18,8 @@ LBB-3b (task 4410):
 - test_on_freeze_*                  a freeze (75 or 1), even one that starts mid-run, gives no act
 - test_dry_and_off_make_no_write_*  off and dry make no write call and write no queue line
 - test_close_date_*                 a refresh date that does not parse gives no CLOSE
+- test_on_close_*                   CLOSE stays report-only in `on` (LBB-3d needs an owner yes)
+- test_on_run_time_budget_*         after 600 s of run time, no UPDATE and no HANDOVER call
 - test_on_untrusted_*               a tab or a newline in a title cannot break a line
 """
 from __future__ import annotations
@@ -761,8 +763,9 @@ def test_script_has_no_merge_push_or_edit():
         assert bad not in code
     act = code.split("    def act(self")[1].split("\n    def ")[0]
     rest = code.replace(act, "")
-    for write in ('"-X"', '"close"', "self.handover_cmd,", '"merge-queue.tsv", row', '"merge-queue.log", note'):
+    for write in ('"-X"', "self.handover_cmd,", '"merge-queue.tsv", row', '"merge-queue.log", note'):
         assert write in act and write not in rest, write
+    assert '"close"' not in code
 
 
 # ── LBB-3c (task 4409): ASK and CLOSE ───────────────────────────────────────
@@ -925,11 +928,13 @@ def test_on_makes_exactly_the_calls_of_the_spec(w):
     rep = w.report()
     for kind, n in kinds.items():
         assert rep[n][1] == kind, (n, rep[n])
-        assert "(done:" in rep[n][2], (n, rep[n])
+        if kind == "CLOSE":
+            assert rep[n][2].endswith("(not done: report only, LBB-3d)"), rep[n]
+        else:
+            assert "(done:" in rep[n][2], (n, rep[n])
     head12 = w.base
     assert _writes(w) == [
         ["api", "-X", "PUT", "repos/{owner}/{repo}/pulls/12/update-branch", "-f", f"expected_head_sha={head12}"],
-        ["pr", "close", "15", "--comment", "replaced by PR 16"],
     ]
     [ho] = _handovers(w)
     assert ho["argv"][:3] == ["10", "1", "STANDARD"] and ho["argv"][3].startswith("landing sweeper: verified at")
@@ -1081,3 +1086,58 @@ def test_on_mode_is_read():
     assert m.UPDATE_BUDGET == 4
     src = (_DIR / "landing_sweeper.py").read_text(encoding="utf-8")
     assert 'mode not in ("dry", "on")' in src
+
+
+def test_on_close_verdict_makes_no_gh_call(w):
+    _ready(w, 15, headRefName="durations-refresh-2026-11-20")
+    _ready(w, 16, headRefName="durations-refresh-2026-11-27")
+    w.sweep("on")
+    assert w.verdict(15) == ("CLOSE", "replaced by PR 16 (not done: report only, LBB-3d)")
+    assert _writes(w) == [] and _handovers(w) == []
+    assert _lane_file(w, "merge-queue.tsv") == [] and _lane_file(w, "merge-queue.log") == []
+
+
+class _Clock:
+    """A run clock: the first read starts the run, each later read is *after* seconds on."""
+
+    def __init__(self, after: float):
+        self.after, self.reads = after, 0
+
+    def __call__(self) -> float:
+        self.reads += 1
+        return 0.0 if self.reads == 1 else self.after
+
+
+def _sweep_with_clock(w: World, clock) -> None:
+    import os
+    env = w.env("on")
+    env["LANDING_SWEEPER_QUESTIONS"] = _questions(w, {TASK_ID: False})
+    old = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
+    try:
+        assert _load().Sweeper(env, "on", clock=clock).run() == 0
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_on_run_time_budget_stops_update_and_handover(w):
+    kinds = _full_world(w)
+    _sweep_with_clock(w, _Clock(601))
+    rep = w.report()
+    for kind in ("UPDATE", "HANDOVER"):
+        n = kinds[kind]
+        assert rep[n][1] == kind and rep[n][2].endswith("(not done: the run time budget of 600 s is used)"), rep[n]
+    assert [c for c in _writes(w) if "-X" in c] == [] and _handovers(w) == []
+    # The queue-line acts are cheap, so they still go out.
+    assert "(done:" in rep[kinds["REQUEUE"]][2] and "(done:" in rep[kinds["LAND"]][2]
+
+
+def test_on_run_time_budget_not_used_leaves_the_acts(w):
+    kinds = _full_world(w)
+    _sweep_with_clock(w, _Clock(599))
+    rep = w.report()
+    assert "(done:" in rep[kinds["UPDATE"]][2] and "(done:" in rep[kinds["HANDOVER"]][2]

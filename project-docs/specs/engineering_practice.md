@@ -1120,7 +1120,7 @@ Each slice other than LBB-2 gets its own "Done when" and "Verify with" lines
 in this section when its builder starts, and its own spec-auditor run.
 
 **Out of scope.** Closing a PR (the owner closes, from the close list of task
-4019). The one exception is `CLOSE` of rule 8 in §7b.5, a `durations-refresh` PR that a newer twin replaces. A change to `TOOL_PACKS`. Any flag flip by a builder.
+4019). A change to `TOOL_PACKS`. Any flag flip by a builder.
 
 ### 7b.4 LBB-4: zero orphans at a stop (task 4042)
 
@@ -1348,7 +1348,8 @@ lane-land reads it):
    list it already has. Each date must parse as a calendar date
    (`datetime.date.fromisoformat`), and the dates compare as dates. A date
    that does not parse, such as `9999-99-99`, gives no `CLOSE`. In `on`
-   (LBB-3b), it runs `gh pr close N --comment "replaced by PR M"`.
+   (LBB-3b), `CLOSE` only reports. Its line ends with
+   `(not done: report only, LBB-3d)`.
 9. Else `SKIP` with reason `nothing to do`.
 
 **The acts of `on` (LBB-3b, task 4410).** Only `Sweeper.act` writes. Each
@@ -1362,8 +1363,13 @@ pushes, never force-pushes, never merges and never edits a PR.
 | `HANDOVER` | `bash scripts/hand_over.sh N <task> <tier> "landing sweeper: <reason>"`, with `HAND_OVER_LANE=landing-sweeper`. The task comes from the earlier hand-over row of rule 5. `hand_over.sh` and `lane_handover.sh` make every check. The sweeper copies none of them |
 | `LAND` | One NOTE in `~/lanes/merge-queue.log`: `NOTE<TAB>landing-sweeper<TAB><HH:MM> UTC: FOR metorite-78: LAND PR N (<title>): <reason>`. The form of `lane-orch.md` |
 | `ASK` | One line in `~/lanes/merge-queue.tsv`: `NOTE<TAB>N<TAB><task id><TAB>landing-sweeper<TAB>ASK: <reason>` |
-| `CLOSE` | `gh pr close N --comment "replaced by PR M"` |
+| `CLOSE` | No call. The line ends with `(not done: report only, LBB-3d)` |
 
+- **CLOSE acting is a later slice, LBB-3d.** It needs an owner yes, because a
+  close is an outward act that the owner did not name.
+- **The run time budget.** After 600 s of run time, the next `UPDATE` and
+  `HANDOVER` get no call. Their reason says that the budget is used. So the
+  run ends inside `TimeoutStartSec=900` of the unit.
 - **No act in a freeze.** Right before each act, the sweeper runs
   `release_freeze.sh` again. Any exit other than 0 gives no act. A run that
   reaches a window part way acts no more.
@@ -1409,6 +1415,8 @@ patch-ids, and temp queue files):
    - `off` and `dry` make no write call, call no hand-over and write no queue
      line.
    - A refresh date that does not parse gives no `CLOSE`.
+   - `on` with a `CLOSE` verdict makes no `gh` call.
+   - After 600 s of run time, `UPDATE` and `HANDOVER` make no call.
    - A tab or a newline in a title cannot break a line.
 
 **Verify with.**

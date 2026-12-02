@@ -18,8 +18,9 @@ other value reads as ``off``.
   ``REQUEUE`` line in ``~/lanes/merge-queue.tsv``. HANDOVER: ``hand_over.sh N
   <task> <tier> <note>``. LAND: one NOTE FOR metorite-78 in
   ``~/lanes/merge-queue.log``. ASK: one ``NOTE`` line in merge-queue.tsv.
-  CLOSE: ``gh pr close N --comment "replaced by PR M"``. No act at all while
-  ``release_freeze.sh`` does not exit 0. Never a push, a merge or a force.
+  CLOSE stays report-only (a later slice, LBB-3d, needs an owner yes). No act
+  at all while ``release_freeze.sh`` does not exit 0. After RUN_TIME_BUDGET_S
+  of run time, no UPDATE and no HANDOVER. Never a push, a merge or a force.
 
 LBB-3c (task 4409) adds the verdicts ASK and CLOSE. ASK reads one MCP tool,
 ``get_task``, through answer_watcher.py (reads only). Seams: ``LANDING_SWEEPER_MCP_DISABLE=1``
@@ -76,7 +77,10 @@ DISPATCHER = "metorite-78"
 NOTE_REPEAT_S = 24 * 3600
 #: hand_over.sh waits HAND_OVER_TIMEOUT for the box. The call waits a little longer.
 HANDOVER_TIMEOUT_S = 240
-#: The verdicts that act in `on`.
+#: After this much run time, no UPDATE and no HANDOVER, so the run ends inside
+#: TimeoutStartSec=900 of the unit.
+RUN_TIME_BUDGET_S = 600
+#: The verdicts that act in `on`. CLOSE only reports (LBB-3d needs an owner yes).
 ACT_KINDS = ("UPDATE", "REQUEUE", "HANDOVER", "LAND", "ASK", "CLOSE")
 
 
@@ -165,9 +169,12 @@ def parse_time(s: str | None) -> dt.datetime | None:
 
 
 class Sweeper:
-    def __init__(self, env: dict[str, str], mode: str = "dry"):
+    def __init__(self, env: dict[str, str], mode: str = "dry", clock: Any = None):
         #: "dry" or "on". Only `on` reaches Sweeper.act.
         self.mode = mode
+        #: LBB-3b: the clock of the run time budget. A test passes its own.
+        self.clock = clock or time.monotonic
+        self.started: float | None = None
         home = pathlib.Path(os.path.expanduser("~"))
         self.lanes = pathlib.Path(env.get("LANDING_SWEEPER_LANES") or home / "lanes")
         self.src = pathlib.Path(env.get("LANDING_SWEEPER_SRC") or self.lanes / "sweeper-src")
@@ -598,6 +605,11 @@ class Sweeper:
             return "not done: the sweeper never touches this branch"
         if not isinstance(n, int) or not SHA40_RE.fullmatch(sha):
             return "not done: no PR number or head sha"
+        if would == "CLOSE":
+            return "not done: report only, LBB-3d"
+        if would in ("UPDATE", "HANDOVER") and self.started is not None \
+                and self.clock() - self.started > RUN_TIME_BUDGET_S:
+            return f"not done: the run time budget of {RUN_TIME_BUDGET_S} s is used"
         if would == "UPDATE" and self.updates >= UPDATE_BUDGET:
             return f"not done: the update budget of {UPDATE_BUDGET} for this run is used"
         if self.freeze_now():
@@ -634,12 +646,6 @@ class Sweeper:
             row = "\t".join(["NOTE", str(n), task, LANE, f"ASK: {clean(reason)}"])
             return "done: NOTE in merge-queue.tsv" if self.append_line("merge-queue.tsv", row) \
                 else "not done: merge-queue.tsv"
-        if would == "CLOSE":
-            twin = facts.get("twin")
-            if not isinstance(twin, int):
-                return "not done: no newer twin"
-            rc, _ = self.gh_("pr", "close", str(n), "--comment", f"replaced by PR {twin}")
-            return "done: gh pr close" if rc == 0 else f"not done: gh pr close exit {rc}"
         return "not done: no act for this verdict"
 
     # -- the run --
@@ -661,6 +667,8 @@ class Sweeper:
             log("the answer of gh pr list did not parse: no report this run")
             return 0
         self.open_prs = prs
+        if self.started is None:
+            self.started = self.clock()
         stamp = self.now.strftime("%Y-%m-%dT%H:%M:%SZ")
         lines = []
         acted = 0

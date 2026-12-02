@@ -2,8 +2,8 @@
 # unit of `dev`. metorite-landing-sweeper.timer starts it every 2 hours. In `dry`
 # mode it reads every open PR and appends what it WOULD do to
 # ~/lanes/landing-sweeper.tsv, and it writes to GitHub never. In `on` mode it
-# also acts: at most 4 branch updates, REQUEUE and NOTE lines, hand_over.sh and
-# the CLOSE of a replaced refresh PR (engineering_practice.md section 7b.5).
+# also acts: at most 4 branch updates, REQUEUE and NOTE lines, and hand_over.sh
+# (engineering_practice.md section 7b.5). CLOSE only reports.
 # It holds no secret: `gh` uses its own login.
 # The mode comes from ~/.config/metorite/landing-sweeper.env
 # (LANDING_SWEEPER_MODE=dry or on). With no file, or `off`, it exits 0 and calls nothing.
