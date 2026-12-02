@@ -14,6 +14,13 @@
  * Share or Make private (admin), and Delete. Delete asks first. Rename and
  * Save open a small dialog, so a click away cannot lose a name.
  *
+ * `counts` puts a number after a chip: the records that its view lists
+ * (CRM-UI-3). While the value is null (pending or failed), the chip shows no
+ * number. It keeps the width of its last number, or of "0", hidden. So a chip
+ * does not move when its count comes again, and the pill keeps its normal
+ * gaps. A chip that the map does not hold keeps no room. With no `counts`,
+ * the chips draw as before.
+ *
  * It is generic on purpose. An app passes its default label, its views, and
  * the callbacks. It owns no fetch and no table. The CRM is the first user.
  * Projects (`pm_views`) is the next one: it passes the same props and adds no
@@ -32,6 +39,7 @@ import Checkbox from "@/components/ui/Checkbox";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
+import type { ChipCount } from "@/lib/savedViews/counts";
 import {
   canEditView,
   chipList,
@@ -64,9 +72,38 @@ export type ViewChipsProps<V extends SavedView> = {
   trailing?: ReactNode;
   /** Names the strip for a screen reader. */
   stripLabel?: string;
+  /**
+   * The chips that can have a count, by view id (null: the default view).
+   * `value` is the count, or null while there is none to show.
+   */
+  counts?: ReadonlyMap<string | null, ChipCount>;
 };
 
 type Menu = { id: string; x: number; y: number; keyboard: boolean };
+
+/**
+ * The slot of a chip's count (CRM-UI-3), in tabular digits. It has the width
+ * of its number, so the pill keeps the gap of the button and no hole.
+ */
+export const COUNT_SLOT = "text-[11px] tabular-nums text-muted-foreground";
+
+/** A count with a comma for each thousand. */
+const grouped = (n: number) => n.toLocaleString("en-US");
+
+/** The number of one chip. A null value keeps the room of `room`, hidden. */
+function CountSlot({ count }: { count: ChipCount }) {
+  return (
+    <span className={COUNT_SLOT} data-testid="view-count">
+      {count.value !== null ? (
+        grouped(count.value)
+      ) : (
+        <span className="invisible" aria-hidden="true">
+          {grouped(count.room)}
+        </span>
+      )}
+    </span>
+  );
+}
 
 export default function ViewChips<V extends SavedView>({
   allLabel,
@@ -86,6 +123,7 @@ export default function ViewChips<V extends SavedView>({
   deleteCopy,
   trailing,
   stripLabel = "Views",
+  counts,
 }: ViewChipsProps<V>) {
   const chips = chipList(allLabel, views, activeId, me);
   const active = viewById(views, activeId);
@@ -164,6 +202,7 @@ export default function ViewChips<V extends SavedView>({
               }}
             >
               {chip.label}
+              {counts?.has(chip.id) ? <CountSlot count={counts.get(chip.id)!} /> : null}
             </Button>
           ))}
           {active && canEditView(active, isAdmin) ? (
