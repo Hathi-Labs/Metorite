@@ -813,8 +813,8 @@ The checks are in `checks_stl.py`. `checks.py` merges them with `KINDS.update`:
   tap keeps the `left_line` block (`run.LEFT_LINE_EVENT`). The check fails on the phrases of the
   §11.5.5 fence in all three texts, and on a hand-off to an assistant in a note. The answer and
   the cards (title, detail, rows and context) also fail on "tool", "pack", "load" and "assistant". A note is for the model, so it may name a tool.
-  `KNOWN_CARD_TALK` lists one card phrase that the check ignores and the row records as `known_talk`:
-  "made through the Projects assistant" (`CARD_NOTE`). STL-7 fixes it and empties the list.
+  `KNOWN_CARD_TALK` lists a card phrase that the check ignores and the row records as `known_talk`.
+  It is empty since STL-7, which gave the Projects card a plain note.
   So a scripted run tests the product. It does not test only the answer of the chat author.
 - `one_turn_done` reads that each act of the turn ran in that turn.
 - `budget_kept` is a count check: no request holds more than 128 tools. The row keeps the tool

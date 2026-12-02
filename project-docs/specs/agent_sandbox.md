@@ -1954,13 +1954,16 @@ No line holds input data, output data, a need text or a token.
 Sandbox time is AI work, so it uses AI credits through the one entitlement
 seam and the one usage ledger. It adds no second meter.
 
-- Each step writes one `usage_event` row with the measured vCPU-seconds and
-  GiB-seconds, against the organization and the member.
-- That needs two changes in the customer console, and no new table. A new
-  row `sandbox` in `task_catalog`, and `POST /usage/record` must pass
-  `task`, `quantity` and `unit` (today it passes token fields only).
-- The gateway's spend gate (`credits.decide_spend`) answers before a step
-  starts, as it does for a chat call.
+- **§12.9 holds the buildable design** (audit of 2026-12-01). Each step writes
+  one `usage_event` row, in wall seconds of one container lease. vCPU-seconds
+  and GiB-seconds wait for a backend that measures CPU time.
+- The gateway cannot call `POST /usage/record`: it takes the Internal token of
+  the Router only. Two new Console routes replace it, behind a new capability
+  `sandbox_meter`: one admits a step, and one records it. The Console prices
+  the step. The gateway sends only seconds. A new row `sandbox` in
+  `task_catalog` needs one Console migration.
+- The spend gate `credits.decide_spend` is in the Console. The admit route
+  calls it before a step starts, and a missing price refuses the step.
 - The model tokens of the build session and of `find_tool` meter as they do
   today, through the Router.
 - A hard cap stops a build or a run before it starts when the organization
@@ -2053,7 +2056,7 @@ the A2 model.
 | **SBX-5** (task 3804) | **§12.6 holds the full slice, in three PRs: SBX-5a, SBX-5b and SBX-5c.** (D187) `run_tool`, persist on success as a Studio package, and reuse (§6.4 to §6.6). The `app_versions.files` columns, the CHECK and the trigger (§7.2). `publish_version` writes the files, and `rollback` copies them. (SBX-4b) SBX-5 is the single owner of the package rules of `ai_studio.md` §19.5 (age, advisory, licence and layer), and it closes the residual of §12.4 decision 9. (SBX-Q2, decided 2026-11-27, task 3986, answer `fd97a2bd`) The run step opens one host at a time, as the smoke round does: a reinstall runs with the package hosts only, and the run command runs with the door host only. (§12.5) `run_tool` mints the write scopes of `tool.json` and runs the held-card watcher of SBX-3b beside the run command. (§12.6 decision 6) A run command has the shared clamp of 300 s, and the run step has 900 s. **Done when** (part): a tool whose lock breaks a §19.5 rule does not persist, and a test proves it | SBX-3, SBX-4, `ai_studio.md` B7 | AGENT-SAFE. Dark |
 | **SBX-22** (task 4173) | (cohesion rule 3, owner request 2026-11-28, task 4163) A need that the sandbox fills twice becomes a core-tool candidate. When two sandbox-built tools that SBX-5 persisted answer gaps of the same need, the gap rows get a core-tool candidate mark. The Tool gaps view of SBX-1b (`ToolGaps.tsx`, `GET /api/studio/tool-gaps`) shows the mark and the count. The signal goes to the core-tool path (for example `make_document` and `make_spreadsheet`, task 4144), and it never builds a core tool by itself. "The same need" is matched on the `need` of the gap row only, never on the words of the model. A sandbox tool never stores what a field means: that belongs to `connection_semantic_models` (WS-SEM, cohesion rule 1). The view stays read-only and tenant-scoped (R5). **Fence:** `tests/unit/test_tool_gap_detection.py::test_a_need_filled_twice_is_a_core_tool_candidate`: two persisted builds for one need set the mark, one build does not, and the builds of another org never count (R8). **Done when** that test passes with zero skips | SBX-5, SBX-1b | AGENT-SAFE. Dark |
 | **SBX-6** (task 3805) | (D187) (D227) The setting `user_tool_disabled_orgs`, which takes `*` (§0c, Gap A). The review controls through the package host: share, approve with `studio:publish`, pin, pause, archive and audit (§8). **§12.7 holds the full slice**, in four PRs: SBX-6a to SBX-6d (tasks 4799 to 4802) | SBX-5, `package_host.md` PKG-11, `ai_studio.md` J2 | AGENT-SAFE. Dark |
-| **SBX-7** (task 3806) | Metering (§10). (D227) A step is refused when the `sandbox` price row is missing (SBX-F16) | SBX-5, SBX-Q4 | AGENT-SAFE. Dark |
+| **SBX-7** (task 3806) | Metering (§10). **§12.9 holds the full slice**, in slices 7a (the Console half) and 7b (the gateway half), and §10 now follows it. (D227) A step is refused when the `sandbox` price row is missing (SBX-F16) | SBX-5, SBX-Q4 | AGENT-SAFE. Dark |
 | **SBX-8** (task 3807) | `sandbox_runtime=runsc` in the broker, and a measured cost of gVisor on a local stack. 🔨 **BUILT dark** (2026-11-19, branch `mt-97db21a4-sbx15-remote-runsc`): the setting `sandbox_runtime`, default `runc`. `runsc` adds `--runtime=runsc` to `docker run`, and an unknown value refuses each start. Fences: WS43-F2 and SBX-F21. **Not measured:** no local daemon has `runsc`, so the cost of gVisor waits for a box with it | the broker (D227), not SBX-4 | AGENT-SAFE. The install on a box is WS43-G5, **OWNER-GATE** |
 | **SBX-9** (task 3808) | (D187) (D227) Turn it on: `tools:<org>` on production for each beta org of an explicit list, not Fracktal only, on the dedicated box of §4.6. The checklist of §0c binds it: the deployed SHA holds SBX-4, and `*` is allowed only while self-serve signup is off. D144 retired staging, so the local staging gate of D145 comes first. The production host list of SBX-G8 also names `pypi.org` and `api.osv.dev` for the host package checks (§12.6 decision 7) | SBX-1 to SBX-8, SBX-12, SBX-13, SBX-15a, SBX-15b, WS43-G1, WS43-G2, WS43-G4, WS43-G5, BH-3, SBX-G6 (D227), SBX-G9, SBX-G10, SBX-G11 | **OWNER-GATE** |
 | **SBX-10** (task 3809) | The `e2b` backend (§4.4) and the public door name. (D187) The alternative to the box of §4.6 | SBX-5, SBX-Q1 | AGENT-SAFE to build on a free test account. The account, the key and the DNS record are **OWNER-GATE** |
@@ -2062,14 +2065,14 @@ the A2 model.
 | **SBX-13** (task 3428) | (D187) **The door client** `metorite_door` in the sandbox image (§6.9). **Done when:** the list of §12.3 replaces this cell. The proof with the real door moves to SBX-4. Built 2026-11-26 | SBX-2 spec (§12.2) | AGENT-SAFE. The image on a box is WS43-G2 |
 | **SBX-14** (task 3429) | (D187) **Repair, level (c)** (§6.7): `find_tool` with `failed_tool`, the private workaround, the report to the failure log with its consent rule, and the archive of a workaround when its fix ships. **Done when:** a fixture failure of a built-in tool files one report with no error text before consent. The workaround runs for this member only. A release that marks the report fixed archives the workaround install | SBX-5, the spec and the store of the tool failure log (task 1793), SBX-Q8 | AGENT-SAFE. Dark |
 | **SBX-15a** (task 3430) | (D187) (D227) **The `docker-remote` backend and the org lock** (§4.6, §0c): the broker drives a second Docker daemon over `DOCKER_HOST`, moves the files in and out with no bind mount, and runs `runsc` only. The lock is one org for each remote box across every target, counted by the broker's org label on the remote daemon. **Done when:** on the dev stack, a run goes to a second local daemon and the outputs come back through the safe opener. A second org waits while the first holds the box. In production mode the broker refuses a `runc` run on that backend. 🔨 **BUILT dark** (2026-11-19, branch `mt-97db21a4-sbx15-remote-runsc`). The settings are `sandbox_backend` (default `docker`), `sandbox_docker_host` (default empty), `sandbox_docker_cert_path` (default empty) and `sandbox_remote_workspace_mb` (default 512).<br>• Only the broker's own `docker` child gets `DOCKER_HOST`. A log line shows the scheme and the host only. Outside dev a loopback host refuses, and `tcp://` needs TLS with a client certificate.<br>• A container on the remote box has no mount. Its `/workspace` is a tmpfs. Before each command the broker sends the working dir as a tar on the stdin of `docker exec -i`. After the command it reads `/workspace` back as a tar on the stdout of `docker exec`. Both tars use the GNU format. `docker cp` cannot write a `--read-only` root or read a tmpfs.<br>• The copy out takes regular files only, and writes each file in chunks through the safe opener. The copy never sends or deletes a name with a backslash or a byte that is not UTF-8. The model hears which names stayed behind.<br>• Outside dev (`acb_env`) the backend refuses `runc`. Of the mounted targets it runs `code_task` only, and refuses `projects` and `app_builder`. The `compute` target of SBX-18 runs there too.<br>• The org lock: every start of every target awaits `_remote_org_admit` inside one start gate, until `docker run` returns. The admit reads every registry and the org labels on the daemon. The reaper removes only a container whose removal failed. `sandbox_max_per_org` is the one cap of an org, and a start refuses when it is above `sandbox_max_total`.<br>• The end of a run removes its remote container.<br>• Fence SBX-F21. **Done when: met** for `code_task`. A run went to a second local daemon (`docker:dind`) under `runc`, and the outputs came back through the safe opener. A second org waits (`SandboxBusy`) while the first holds the box | The broker (WS-43c), SBX-8 | AGENT-SAFE to build and test on the dev stack. The box, its network and its DNS are **OWNER-GATE** (SBX-G9, SBX-G10) |
-| **SBX-15b** (task 3817) | (D227) **The tools half of the remote backend:** a build, a smoke test and a run of a tool go to the remote daemon. It sets `user_tool_max_total` from the measured box and keeps `user_tool_max_per_org` below it (§0c, Gap B) | SBX-4, WS-43g, SBX-15a | AGENT-SAFE. Dark |
+| **SBX-15b** (task 3817) | (D227) **§12.10 holds the full slice**, in SBX-15b1 (task 4850, files, limits and the production guard) and SBX-15b2 (task 4851, egress and cleanup). **The tools half of the remote backend:** a build, a smoke test and a run of a tool go to the remote daemon. It sets `user_tool_max_total` from the measured box and keeps `user_tool_max_per_org` below it (§0c, Gap B) | SBX-4, WS-43g, SBX-15a | AGENT-SAFE. Dark |
 | **SBX-15c** (task 3819) | Three follow-ups of the SBX-15a review, before SBX-G13. 1. `DockerCLI.collect` scrubs its stderr through `_scrub`, because `run_compute` gives that stderr to the model. `_scrub` cuts the daemon address to its scheme and host, and removes the cert dir, the home dir of the gateway and each credential shape of `acb_common.secret_shapes`. On the path to the model it also removes the host of the sandbox box and each port. 2. When the `rm -f` of the startup sweep fails, each id goes to the orphan record, and the reaper removes it. 3. When `docker run` times out or a cancel stops it, its start label goes to the orphan record. The reaper looks it up on each tick for 600 s, so a container that the daemon makes late does not stay. The fence of SBX-F21 also checks that the admit is a statement before the run in the start gate. 🔨 **BUILT dark** (2026-11-25). **Done when:** each fix has a test in `test_sandbox_remote_backend.py` that fails before the fix, and the `sandbox_docker` half passes on a local daemon | SBX-15a, SBX-18 | AGENT-SAFE. Dark |
 | **SBX-16** (task 3431) | (D187) **The platform counts view** (§6.8, §9.2) in the Operator Console. A later slice. **Done when:** a platform admin sees counts by category and by built-in tool, and no tenant text. A tenant session gets 404 | SBX-1, SBX-5, SBX-14 | AGENT-SAFE |
 | **SBX-17** (task 3432) | (D187) **The adoption consent** (§6.8): the consent card for an owner of the source organization, and the consent record that a PR names. **Done when:** no path reads the files of a tool of a tenant for adoption without a consent row. A consent row names one tool, one version and one person of the source organization | SBX-16, SBX-6, SBX-Q9 | AGENT-SAFE to build. Each adoption is **OWNER-GATE** (SBX-G12) |
 | **SBX-18** (task 3815) | (D227) 🔨 **BUILT dark** (2026-11-19, PR 2616). **The `compute` broker target** (§0c, rung 6a′): no mount, a `--tmpfs /workspace` workdir and `--network none`. Files go in and out as tar over `docker exec`, parsed in memory. It takes regular files only, with flat names, no links, the types csv, png, json and txt, at most 5 files, 1 MB each and 3 MB in total. Limits: 1 CPU, 1g and pids 64. Its own caps are `compute_max_per_org=1` and `compute_max_total`, default 1. It starts containers through the org lock of SBX-15a. `compute` is in `MAF_CODING_TARGETS`. The flip is `compute:<org>` in `MAF_CODING_SCOPE` (SBX-G13). `COMPUTE_RUN_ORGS` reloads on SIGHUP and is the hot kill switch only, for one org or all orgs. A reaper stops the containers of a de-listed org. A production guard refuses unless the backend is `docker-remote` with `runsc`. **Done when:** SBX-F26 passes | SBX-8 and SBX-15a (tasks 3807, 3430), for the production guard and the lock | AGENT-SAFE. Dark. The flip is **OWNER-GATE** (SBX-G9 to SBX-G11, SBX-G13, WS43-G2, WS43-G5, SBX-G6). WS43-G1 (BH-3) binds it too (D127.2, §4.6). The owner decides on task 3786 to build BH-3 or waive it for rung 6a′ only. The waiver amends §4.6, and a gateway compromise then gets root on the sandbox box |
 | **SBX-19** (task 3816) | (D227) 🔨 **BUILT dark** (2026-11-19, PR 2623). **The `compute_run(code, inputs, timeout_s)` chat tool** for the main chat agent `orchestrator`. The inputs are `tr_` refs of tool results that the turn holds, from the one spill store `tool_result_spill`, keyed by org, member and thread. A `KeepForCompute` step keeps a ref for every plain-text tool result of the turn, from 1 character to 2 MB, while compute is on for the org. It does not depend on `TOOL_RESULT_SPILL` or on the 24,000-character threshold. Eviction works for each owner. The output is framed as untrusted. Files reach the chat as artifacts through the `write_artifact` seam. A daily cap of 50 runs for each org and 20 for each member goes through `tenant_redis`. Log lines hold no code and no output text. A run writes a `usage_event` at price 0 through the one meter if that is one call, and if not, SBX-7 does it. **Done when:** SBX-F25 passes | SBX-18 | AGENT-SAFE. Dark |
-| **SBX-20** (task 3981) | (D233) **The background build and same-turn hand-back** (§0d, rung 6c). On `no_match`, the build, the smoke test and the first run go to a sandbox sub-run inside the same chat turn. The chat shows one progress line. On a smoke pass it calls the new tool in the same turn and answers. On a failure it answers what it can and says what it could not do. The gap goes to the gap log and the tool failure log. HIGH. **Done when:** on the dev stack, one turn builds, calls and answers. A failed build gives a plain answer and both log rows. With the flag off, nothing changes. Fence SBX-F27 | SBX-3, SBX-5 | AGENT-SAFE. Dark |
-| **SBX-21** (task 3982) | (D233) **The progress-line contract** (§0d, rung 6c): one line in the run status, with fixed client words, no tool name and no "sandbox". A write still shows the card of §5.3. The kept skill is reused silently. The build and run calls of the SBX-20 path send no §4.11 line. The SBX-20 flag stays off until this slice merges. The approval of §8 does not change. HIGH. **Done when:** a test fails on a second progress line, on a tool name or on "sandbox" in member copy. Fence SBX-F28 | SBX-20 | AGENT-SAFE. Dark |
+| **SBX-20** (task 3981) | (D233) **The background build and same-turn hand-back** (§0d, rung 6c). **§12.8 holds the full slice**, in two PRs: SBX-20a (the liveness beat, merged dark, PR 3381) and SBX-20b (the inline build). On `no_match`, the build, the smoke test and the first run go to a sandbox sub-run inside the same chat turn. The chat shows one progress line. On a smoke pass it calls the new tool in the same turn and answers. On a failure it answers what it can and says what it could not do. The gap goes to the gap log and the tool failure log. HIGH. **Done when:** on the dev stack, one turn builds, calls and answers. A failed build gives a plain answer and both log rows. With the flag off, nothing changes. Fence SBX-F27 | SBX-3, SBX-5 | AGENT-SAFE. Dark |
+| **SBX-21** (task 3982) | (D233) **§12.11 holds the full slice**, in SBX-21a to SBX-21d. **The progress-line contract** (§0d, rung 6c): one line in the run status, with fixed client words, no tool name and no "sandbox". A write still shows the card of §5.3. The kept skill is reused silently. The build and run calls of the SBX-20 path send no §4.11 line. The SBX-20 flag stays off until this slice merges. The approval of §8 does not change. HIGH. **Done when:** a test fails on a second progress line, on a tool name or on "sandbox" in member copy. Fence SBX-F28 | SBX-20 | AGENT-SAFE. Dark |
 
 ### 12.1 SBX-1a — the first dispatchable slice
 
@@ -5531,6 +5534,609 @@ index on `user_tool_runs (organization_id, app_id)` waits for a measurement.
 
 ---
 
+### 12.8 SBX-20 — the build in the same turn, and its liveness
+
+**Status:** 20a is built dark and merged (PR 3381, `ec133f690`, task 3981). 20b is built dark and merged (PR 3415, `30d9cb510`, task 3981). Its done-when 20 waits for task 4230. The
+spec audit of 2026-12-01 (Opus, task 3981) wrote this section. Both parts ship
+dark. Tier HIGH.
+
+**Not in SBX-20:** repair (SBX-12), write scopes (SBX-5c2), metering (SBX-7),
+the progress line and the member copy (SBX-21), any flip, any broker or
+capability change, any migration.
+
+#### The decisions
+
+1. **The model starts the build.** The model calls `build_tool`. The hook of
+   the no-match path cannot start it, because it has 8 s
+   (`tool_packs.FIND_GAP_TIMEOUT_S`). With the inline flag on and `build_tool`
+   in the request (a new `build_tool_in(live)`, as `run_tool_in`), the no-match
+   sentence becomes `SAY_BUILD`. It tells the model to call `build_tool` now
+   with the gap id, the read scopes, a brief and the inputs, and not to ask the
+   member first. With the flag off, `SAY_NO_MATCH` stays as it is, byte for
+   byte.
+2. **The sub-run is the `build_tool` call.** It is not a delegated run and not
+   a background task. `_chat_turn` refuses a delegated run. A delegated run has
+   a cap of 900 s. Its `sub_agent_*` events add a step row that names an agent,
+   which breaks D233 point 4. A new tool would take a place under the cap of
+   110 tools.
+3. **The card rule.** Inline means `inline_on(org)` is true and
+   `session_is_marked()` is false. Inline: no `request_confirmation`. The
+   cleaned scopes of the call are the approved set, and `check_package` holds
+   the package to them. A marked session, or the flag off: the card of §12.4
+   decision 12, unchanged. `no_egress` does not cover a marked session, because
+   the gate does not read the mark and a top-level turn binds `no_egress=False`.
+   So `build_tool` reads the mark itself, and SBX-F27 scans that gate.
+4. **Image only.** `start_build(..., image_only=False)` and a field of
+   `ToolBuild`. With `image_only`, `_check_files` refuses a lock that is not
+   empty, with the fixed code `package_lock_not_empty`. So the PyPI grant never
+   happens, and no path grants a `web:` host. The session text takes a
+   parameter ("leave requirements.lock empty") and does not fork.
+5. **Liveness (20a).** `_is_hold_beat` takes a closed set:
+   `answer_check.held` and `user_tool.held`. `progress_notice.hold_alive(max_s)`
+   puts one beat each 60 s while `build_tool` or `run_tool` runs. It stops on
+   every exit path, and after `max_s`: the step budgets plus 120 s. So a stuck
+   await trips the idle watchdog again. Both tools join the long-running list
+   of the Tier 2 shim, and their own deadlines bound them.
+6. **The failure row (20b).** It is written in inline mode only, at each
+   `build_failed` end: start fault, rounds, first run, persist refusal. The
+   call is `record_tool_failure(exc, source="chat_tool",
+   error_code="exception", tool="build_tool", kind="user_tool",
+   surface="chat", ...)`. `exc` is a new `UserToolBuildFailed`, raised and
+   caught inside `build_tool`. It needs no migration and no new code in
+   `ERROR_CODES`. `chat_tool` is the source, because `tool_failure_log.md`
+   keeps `sandbox` for the reports of TOF-2g. The reason stays in
+   `user_tool_runs.error_class` and in the gap row. A busy box, a refusal and
+   a Stop write no failure row. `TOOL_FAILURE_LOG_ORGS` still gates the write.
+7. **Model texts (inline only).** `SAVED_INLINE`: answer from the result, and
+   do not describe the build. `FAILED_INLINE`: answer the parts you can, and
+   say plainly which part you could not do. `NOT_STARTED_INLINE`: the same, for
+   a busy box. The member copy and the ban on the word "sandbox" belong to
+   SBX-21.
+8. **One inline build for each run.** The key is (org, run) in a bounded process
+   set (4096 keys, oldest first), as `_OPEN_GAPS`. It holds for the life of the
+   process. A busy box gives the build back, and a second call gets
+   `INLINE_USED`. This bounds the spend that nothing meters until SBX-7.
+9. **The flag.** `USER_TOOL_INLINE_ORGS` (`user_tool_inline_orgs`, default
+   empty) has one reader, `user_tool_build.inline_on(org)`. It reads the bound
+   tenant only, reloads on SIGHUP and fails closed. It opens nothing alone:
+   `build_tool_open` still needs its switches, and `tools_enabled` (§12.7)
+   still decides. The flag must not turn on before SBX-21 merges. SBX-21 uses
+   the same flag. `DEV_UP_TOOL_BUILD=1` sets it for the demo org.
+10. **A lost stream and a busy box.** The run is detached, and the client
+    attaches again (`chat_run_continuity.md` §4.10). The real risk is the timers
+    of the server, which decision 5 closes. A busy box raises `SandboxBusy`.
+    `NOT_STARTED_INLINE` goes out, and the gap stays `no_match`.
+11. **Unchanged:** the 30-minute gap rule, persist after the first good run
+    (§6.5), the approval of §8, and a Stop that moves the gap to `build_failed`.
+12. **Writes.** SBX-20 is read-only. After SBX-5c2, a call that asks for a write
+    scope takes the card path, even with the flag on.
+
+**Owner decisions that do not block the dark build:** (O1) at the flip, must
+SBX-7 metering or a daily cap land first? A silent build spends model tokens and
+shows no estimate. (O2) With B3 of SBX-5c2: may an inline build take write
+scopes with no card? The recommendation is no. (O3) Confirm the three agent
+defaults of §0d.
+
+#### The slices and their done-when
+
+**SBX-20a (task 3981, merged dark, PR 3381, `ec133f690`).** The tests are in
+`tests/unit/test_long_tool_liveness.py`.
+
+1. `test_beats_keep_a_long_tool_alive`: a quiet `build_tool` call past the idle
+   limit does not trip the watchdog.
+2. `test_a_beat_is_never_relayed_or_kept`. `test_crm_answer_check_executor.py`
+   still passes.
+3. `test_the_beat_stops_with_the_call[ok|fail|cancel]` for both tools.
+4. `test_the_shim_does_not_cut_a_user_tool_call`.
+5. `test_the_beat_stops_at_its_ceiling`, and the ceiling covers the budgets.
+
+**SBX-20b (merged dark, PR 3415).** Tests are in `tests/unit/test_user_tool_inline_build.py`
+(SBX-F27) unless a file is named.
+
+6. Flag off: nothing changes (`test_flag_off_changes_nothing`). The SBX-F8 cases
+   of `test_tool_gap_detection.py` still pass.
+7. `test_inline_build_shows_no_card`.
+8. `test_a_marked_session_shows_the_build_card`.
+9. `test_inline_refuses_a_package_lock`.
+10. `test_inline_build_grants_only_the_door`, with a `sandbox_docker` half.
+11. `test_inline_keeps_the_gap_rules`.
+12. `test_inline_build_answers_in_the_same_call`, with a docker half.
+13. `test_inline_failure_writes_both_rows[smoke|first_run|persist]`, and the R8
+    case `test_failure_store_r8.py::test_an_inline_build_failure_lands_under_the_tenant`.
+14. `test_inline_busy_leaves_the_gap_open`.
+15. `test_one_inline_build_per_run`.
+16. `test_a_stop_during_an_inline_build`.
+17. `test_inline_flag_reader`, and the entry in `test_flag_reload.py`.
+18. `test_dev_up.py`: the switch sets the flag for the demo org only.
+19. `test_user_tool_injection.py::test_the_cap_keeps_both_tools_with_seamless_on`.
+    It guards code that already exists, and it fails if the tool cap drops to
+    110.
+20. The demo on the dev stack, with captures on task 3981. It waits for task
+    4230 (a model key on a dev stack).
+
+**SBX-20c (not built), owner call O4.** The review of SBX-20b found a gap in
+"keep the card for outside content" (answer `8c7fc3a3`). The session mark covers
+the answers of the email assistant, notes, people and some tools. It does not
+cover a web page (`fetch_page` frames its text) or an MCP result (`_maf_mcp`
+frames it). So a chat that read an injected page can still build with no card.
+The build gives no new read access, because the door reads as the member, but
+the model code that an injection steered is kept as a private tool. The
+recommended fix, which the owner confirms on task 3981: a run-scoped mark, set
+by `fetch_page`, by the framing of MCP results and by an untrusted spill page,
+and read by the inline gate beside the session mark. Do not hook
+`UntrustedFrame.wrap`, because the CRM, people and home tools frame member data
+too, and inline would turn off for most CRM turns. The flag
+`USER_TOOL_INLINE_ORGS` must not turn on before SBX-20c (or the owner's other
+answer) and SBX-21 (§12.11).
+
+#### Files, order and seams
+
+- 20b edits `user_tool_build.py`, `tool_gap_path.py`, `flag_registry.py`,
+  `docs/flag_reload.md`, `scripts/dev_up.sh` and the tests above. It also
+  edits `test_user_tool_build.py`: the engine scan SBX-F12 lets
+  `tool_gap_path.py` import `inline_on` and nothing else. `env_guard.py` needs
+  no edit, because the prefix `USER_TOOL_` covers the flag. The new test file
+  stays out of `tests/fences.json`, which lists R8 suites only. It touches no migration, no broker, no capability and no door.
+- **Order:** SBX-20a, SBX-20b, SBX-21, the owner flip. Then SBX-5c2, after B3
+  and rebased on 20b: both edit `build_tool`, `_card` and `check_package`.
+  SBX-21 and STL-7 both edit the step rows, so they must not run together.
+- **Seams that the Studio coding engine shares (task 4790):** `start_build`
+  gets `image_only=False`. `_check_files` gets the lock rule, under
+  `image_only` only. `_SESSION_INSTRUCTIONS` gets a parameter, not a copy. The
+  beat of `executor.py` works for any long tool. A slice of the engine that
+  edits the session text or `check_package` cites decisions 3 and 4.
+
+#### Verification commands
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+timeout 900 uv run pytest tests/unit/test_user_tool_inline_build.py \
+  tests/unit/test_long_tool_liveness.py tests/unit/test_user_tool_build.py \
+  tests/unit/test_tool_gap_detection.py tests/unit/test_user_tool_injection.py \
+  tests/unit/test_progress_notice.py tests/unit/test_crm_answer_check_executor.py \
+  tests/unit/test_failure_store_r8.py tests/unit/test_flag_reload.py \
+  tests/unit/test_dev_up.py -q -rs
+timeout 1800 uv run pytest tests/unit/test_user_tool_inline_build.py \
+  tests/unit/test_user_tool_build.py -q -rs -m sandbox_docker
+```
+
+**Tenancy (R5, R6, R8).** No table, no migration, no connection site. The org,
+the member, the thread and the run come from the binding. The flag reader takes
+the bound tenant. The failure row takes `current_tenant()`.
+
+---
+
+### 12.9 SBX-7 — the metering of sandbox time
+
+**Status:** not built. The spec audit of 2026-12-01 (Opus, task 3806) wrote
+this section. Two points wait for the owner's confirmation on task 3806:
+decision 1 (the credential, answered 2026-11-26 by a session that is gone) and
+decision 8 (the hard cap while the spend gate is off). The build ships dark and
+sets no price. Tier HIGH: money and credits.
+
+**Why §10 changes.** `POST /usage/record` takes only the Internal token of the
+Router, and `customer_console/auth.py` says the metered party must not report
+its own usage. The spend gate `credits.decide_spend` is in the Console, and the
+gateway has no door to it. So two new Console routes replace the plan of §10.
+
+**Owner acts that the build never does.** O-a: set the price (SBX-G6) with a
+row in `tier_rate_card`. Beta "free" is a row with `pricing_mode='absorbed'`,
+and the owner inserts it. O-b: mint the production key with the capability
+`sandbox_meter` only. O-c: put the secret in the `.env` of the gateway box
+(`env-write`). O-d: confirm decision 8.
+
+#### The decisions
+
+1. **The credential.** A new capability `SANDBOX_METER_CAPABILITY =
+   "sandbox_meter"` in `auth.py`, enforced by `deployment_or_operator`. It goes
+   on its own deployment key. The Internal token and the `serve` key do not
+   serve: a sandbox must not spend tokens. The gateway setting is
+   `customer_console_sandbox_key`, default empty.
+2. **Two routes in the Console.** `POST /sandbox/steps/admit` takes the member,
+   the proof of the member, `kind` (`build`, `run` or `compute`), `run_id` and
+   `budget_s`. The Console derives the org as
+   `organization_from_key_or_deployment` does, reads the card
+   `(tier-sandbox, sandbox)`, checks the balance with `decide_spend`, places a
+   hold, and returns `request_id`, `organization_id` and the hold.
+   `POST /sandbox/steps/record` takes `request_id`, the member, `kind`,
+   `seconds` (an integer, 0 or more, clamped to `budget_s` plus 60) and
+   `outcome`. The Console prices the step from the card, calls
+   `store.record_usage` with `task='sandbox'` and `unit='seconds'`, and returns
+   `billed_credits`. The gateway sends no credits. It compares the returned org
+   with its bound org, and refuses the step on a mismatch. Slice 7a proves that
+   the Console org id equals the tenant org id.
+3. **A missing price fails closed.** With no card in effect, or a card that is
+   `unpriced`, the admit answers 409 `sandbox_unpriced`. It places no hold and
+   writes no row. An `absorbed` card admits the step and bills 0. A `priced`
+   card draws credits. No agent writes a rate row, and that includes 0.
+4. **The unit** is the wall seconds of one container lease, rounded up. Each
+   target has fixed limits. No backend measures CPU time, so vCPU-seconds wait
+   for slice 7d.
+5. **One step is one lease, and one helper writes the rows.**
+   `packages/acb_skills/acb_skills/sandbox_meter.py` has
+   `async with metered_step(kind, budget_s)`. It admits before the acquire. It
+   records in a `finally` after the release, also on a cancel. Its call sites
+   are `start_build` (one row for the whole build), `start_run` and
+   `compute_run` (one row for each call). The broker holds no Console call.
+6. **Idempotency.** The gateway makes `request_id = "sbx-<kind>-<uuid4>"` once,
+   at the admit. A record tries 3 times, and a retry reuses the id, so
+   `ON CONFLICT` draws once. A lost record leaves the hold, and
+   `sweep_orphan_holds` repairs it. `billed_credits` goes into
+   `user_tool_runs.credits` through a new parameter of `record_run`.
+7. **The chat text** is fixed and never comes from the model. Cap: "The sandbox
+   did not start. Your organization has no AI credits left. An admin can add
+   credits in Billing." No price: "The sandbox is not priced yet, so nothing
+   ran." Console down or no key: "The sandbox could not check credits, so
+   nothing ran. Try again later."
+8. **The hard cap** (owner confirmation due). The recommendation: the admit
+   checks the balance and the run ceiling always, with `decide_spend` and
+   `decide_run_ceiling`, also while `CUSTOMER_CONSOLE_SPEND_GATE` is off. The
+   path is new and dark, so no live customer loses service.
+9. **Dark and fail closed.** The setting `sandbox_meter_mode` is `off` or `on`,
+   default `off`. With `on`, no answer, no key and a 5xx refuse the step. In
+   production, `off` refuses every step, as `_compute_production_guard` does, so
+   production never runs an unmetered step.
+10. **One Console migration,** `039_sandbox_task.sql`, expand only, with
+    `ON CONFLICT DO NOTHING`. It inserts the task `sandbox` (unit `seconds`) and
+    the hidden tier `tier-sandbox`. It inserts no rate row, as `033_decide_task`
+    did. The next free number is taken at build time (R1). The tenant database
+    needs no migration, because `user_tool_runs.credits` exists. Slice 7a checks
+    that `unbound_capabilities` and `unserved_bindings` do not flag `sandbox`.
+11. **Refusal rows.** A cap refusal writes a `usage_event` with
+    `refusal_reason='insufficient_credits'` and billed 0. An unpriced refusal
+    writes only the log line. So no CHECK changes.
+12. **Log lines (§9.1):** `sandbox.meter.admit`, `sandbox.meter.record` and
+    `sandbox.meter.refused`, with the org, the kind, the seconds, the outcome and
+    the reason. They hold no code, no output and no token.
+
+#### The slices and their done-when
+
+**SBX-7a (the Console half, first).** Migration 039, the capability, the two
+routes, the pricing and the refusals. It sets no price. Tests are in
+`tests/unit/test_customer_console_sandbox_meter.py` (R8, real database).
+
+1. The admit answers 409 with no card, or an `unpriced` card. It places no hold
+   and writes no row.
+2. With an `absorbed` card, the record writes one `usage_event` (task
+   `sandbox`, unit `seconds`, billed 0) and draws no credits.
+3. With a `priced` card, billed equals `floor_charge(ceil(s) × rate)`. One
+   ledger draw happens, and the hold goes in the same transaction. A replay of
+   the same `request_id` draws nothing.
+4. A negative or oversize `seconds` answers 422. A key without `sandbox_meter`
+   answers 403. The Internal token and an org key answer 401. A member with no
+   org answers 403.
+5. A balance below the grace answers 402, with a refusal row.
+6. Migration 039 seeds the task and a hidden tier, and no rate row
+   (`test_customer_console_sql.py`).
+
+**SBX-7b (the gateway half).** The setting and client, `metered_step` at the
+three call sites, the `credits` column, the texts, the mode and its production
+guard. Tests: `tests/unit/test_sandbox_metering.py` (SBX-F16).
+
+7. With the meter on and no price, `start_build`, `start_run` and `compute_run`
+   never call `acquire_tool` or `run_compute`. An org at its cap is refused.
+   Each step end posts one record, also on a cancel or a fault. An unset key or a
+   Console fault refuses. An org mismatch refuses. In production, mode `off`
+   refuses. A source scan proves that every call of `acquire_tool` and
+   `run_compute` is inside `metered_step`.
+8. `user_tool_runs.credits` holds the billed value on the build and run rows
+   (`test_user_tool_build.py`, `test_user_tool_registry.py`, R8).
+
+**SBX-7c** (the estimate on the build card) waits for O-a. **SBX-7d**
+(vCPU-seconds) waits for a backend that measures CPU time.
+
+#### Files and verification
+
+- Console: `customer_console/auth.py`, `customer_console/main.py`, a helper in
+  `customer_console/credits.py` if needed, `infra/customer_console/039_sandbox_task.sql`.
+  `customer_console.md` owns the two routes.
+- Gateway and skills: `acb_common/settings.py`, `acb_skills/sandbox_meter.py`,
+  `user_tool_build.py`, `compute_run.py`, `gateway/studio/user_tool_runs.py`.
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+timeout 900 uv run pytest tests/unit/test_customer_console_sandbox_meter.py \
+  tests/unit/test_sandbox_metering.py tests/unit/test_customer_console_credits.py \
+  tests/unit/test_customer_console_router.py tests/unit/test_customer_console_sql.py \
+  tests/unit/test_user_tool_build.py tests/unit/test_compute_run.py -q
+```
+
+**Tenancy (R5, R6, R8).** The Console tables are global, and each row carries
+`organization_id`, as `usage_event` does. The gateway takes the org from the run
+binding only. The migration is expand only. Each fence is red before the change.
+
+---
+
+### 12.10 SBX-15b — the tools target on the remote Docker backend
+
+**Status:** not built. The spec audit of 2026-12-01 (Opus, task 3817) wrote
+this section. The build crosses no gate: it runs against a second local daemon.
+Tier HIGH (isolation). SBX-15b starts after SBX-6a (PR 3380) merges, because
+both edit `acquire_tool` in `sandbox_broker.py`.
+
+**Scope:** the build, the smoke test and the run of the `tools` target on
+`docker-remote`, under the org lock, dark. **Non-goals:** egress for
+`code_task` and `app_builder` on the remote backend (the card of WS-43g2b keeps
+its refusal), the firewall in CI (WS-43g3), e2b (SBX-10), any box act, and any
+production value of a cap. SBX-15b owns "egress on docker-remote" for the tools
+target only, and `maf_coding_engine.md` names it as the owner.
+
+**Owner and lane steps that no agent does:** SBX-G10 (the private link, and one
+port from the box to the door of the gateway), SBX-G11, WS43-G1 (BH-3, which
+binds rung 6e with no waiver, §4.6), WS43-G2 (the image on the box), WS43-G4 and
+WS43-G5, and SBX-G1 (the tools flip).
+
+#### What breaks if a builder only adds `tools` to `REMOTE_TARGETS`
+
+- **F1, data exposure.** `_push` and `_pull` copy `handle.workspace`, the
+  working dir of the member. A remote tools container would get it, and that
+  breaks §12.4 decision 2.
+- **F2.** The layout differs. Tools see `/workspace/.run` and `/workspace/outputs`.
+- **F3.** Egress is refused on the remote backend in three places (`_check_run_inputs`,
+  `_start`, `grant_egress`). A tools smoke test needs the door grant.
+- **F4.** The proxy has two host bind mounts, and a remote daemon cannot see them.
+- **F5.** The proxy has no org label. `_remote_org_admit` reads it as another org
+  and refuses every start.
+- **F6.** `acquire_tool` calls `_reusable` and `_claim` with no `remote=` flag, so
+  each acquire restarts the idle container.
+- **F7.** `_preflight` checks the working dir and not `tool_data`.
+- **F8.** Tools have no production guard. A local `runc` backend would run tools
+  on the gateway box, and only the scope would stop it.
+- **F9.** Egress networks that leak on the remote daemon are never reaped.
+- **F10.** Each grant and each revoke restarts the container, so its tmpfs
+  dies. `site/` (up to 300 MB) must go to the host and back.
+
+#### The decisions
+
+- **D1, how files travel.** One copy seam. A fixed layout table, in code and per
+  target, goes into `write_push_archive` and `apply_pull_archive`. The `code_task`
+  entry is the identity map. The tools entry maps `tool_data` to `.run/` and
+  `outputs/` to `outputs/`. The host `tool_data` stays the one copy of record. The
+  broker pushes before each exec and pulls after it, through `_exec_locked`. A
+  pull drops any name outside the layout and names it in the note. A named volume
+  on the box is rejected: it keeps data at rest on the box. The log holds bytes
+  and ms, and no names (SBX-F15).
+- **D2, what stays on the gateway:** the step engine, the build session and its
+  file store, `check_and_copy`, `_site_bytes`, `_read_result`, the persist, the
+  capability mint and revoke, `watch_held`, the gap rows and the logs. The box
+  holds only the container and its tmpfs copy, the network of each grant, the
+  proxy and the file of grant digests. The run token reaches the box only through
+  `docker exec --env-file`, which the CLI reads on the gateway.
+- **D3, egress for tools on the remote backend.** `egress_proxy.py` is baked into
+  the image at `/opt/mtr-egress`. The grants dir is a tmpfs owned by uid 65534.
+  After each change `_write_grants` pushes the file with `docker exec -i` and a
+  rename inside the container. A grant whose push fails raises, and no grant
+  opens. A revoke whose push fails removes the proxy, so a dead token never stays
+  live. The admit ignores only the container with the name `mtr-egress-proxy` and
+  the label `metorite.egress=proxy`. Every other container with no org label still
+  blocks.
+- **D4, cleanup.** `end_run` already removes remote handles, and tools handles
+  join that path. A network removal that fails goes to a network orphan record,
+  and the reaper retries it. The startup sweep on the remote backend removes the
+  networks labelled `metorite.egress=1`. One broker serves one box (§4.6).
+- **D5, limits.** For tools on the remote backend, the preflight refuses unless
+  the tmpfs holds `SITE_MAX_BYTES` plus 64 MB, and the tmpfs is below
+  `sandbox_memory`. It also refuses when `user_tool_max_per_org` is above
+  `user_tool_max_total`. The defaults stay 1, and the value for the box is a lane
+  step after the box is measured.
+- **D6, a production guard for tools,** as for compute. Outside dev,
+  `acquire_tool` refuses unless the backend is `docker-remote` with `runsc`, and
+  `_start` checks the tools argv again.
+- **D7.** `acquire_tool` passes `remote=` to `_reusable` and to `_claim`.
+
+#### The slices and their done-when
+
+**SBX-15b1 (task, first).** D1, D2, D5, D6, D7. It closes F1, F2, F6, F7 and F8.
+Tests are in `tests/unit/test_sandbox_remote_backend.py` and
+`tests/unit/test_sandbox_broker_tools.py`.
+
+1. `test_remote_tools_push_sends_tool_data_never_workspace`.
+2. `test_remote_tools_pull_maps_layout_and_names_strays`.
+3. `test_remote_tools_preflight_measures_tool_data`.
+4. `test_acquire_tool_remote_reuses_held_container`.
+5. `test_tools_production_guard`: local refuses, remote with `runc` refuses,
+   remote with `runsc` admits.
+6. `test_tool_caps_settings_agree`.
+7. `test_remote_tools_workspace_fits_site`.
+8. `test_end_run_removes_remote_tools_container`.
+9. `test_remote_run_token_never_in_argv`.
+
+**SBX-15b2 (task, second).** D3 and D4. It closes F3, F4, F5, F9 and F10 and gives
+the rung 6e preview.
+
+10. `test_remote_admit_ignores_only_the_proxy`.
+11. `test_remote_grant_push_fails_closed`, with the proxy removed on a failed
+    revoke push.
+12. `test_remote_proxy_has_no_bind_mount`.
+13. `test_code_task_remote_egress_still_refused`.
+14. `test_remote_egress_network_orphan_reaped`.
+15. The `sandbox_docker` half, `test_remote_tools_build_smoke_run_on_second_daemon`:
+    an install through the proxy from a stub index, a smoke test that reaches a
+    stub door, a run that returns `result.json`, and a second org that gets
+    `SandboxBusy`. The runtime comes from `SANDBOX_REMOTE_TEST_RUNTIME`.
+
+**SBX-15b3** sets the caps for the box after the measure. It is a lane step.
+
+#### Files, verification and proof
+
+- `sandbox_broker.py`, `sandbox/egress_proxy.py` (paths only), the image
+  Dockerfile of WS-43b, the comments in `settings.py`, and the three test files
+  above plus `test_sandbox_network_grant.py`. SBX-15b edits no line of
+  `user_tool_build.py`: the broker hides the backend.
+
+```bash
+timeout 900 uv run pytest tests/unit/test_sandbox_remote_backend.py \
+  tests/unit/test_sandbox_broker_tools.py tests/unit/test_sandbox_network_grant.py \
+  tests/unit/test_sandbox_egress_proxy.py tests/unit/test_sandbox_broker_compute.py \
+  tests/unit/test_user_tool_build.py tests/unit/test_sandbox_scope_all_orgs.py -q
+SANDBOX_REMOTE_TEST_DOCKER_HOST=<second daemon> timeout 1200 uv run pytest \
+  -m sandbox_docker tests/unit/test_sandbox_remote_backend.py \
+  tests/unit/test_sandbox_broker_tools.py -q
+```
+
+A second local daemon proves the copy layout, the proxy with no mount, the grants
+push, the door mapping to a stub upstream, pip from a stub index, the org lock,
+the cleanup and the token out of the argv. It proves `runsc` only if that daemon
+has it. Only the real box proves the cost of gVisor and the value of
+`user_tool_max_total`, the transfer time, the door rule (SBX-G10), PyPI through
+the NAT, the bridge firewall, the image (WS43-G2) and BH-3 (WS43-G1).
+
+**Fences (R7):** extend SBX-F21, and add one fence for egress on the remote
+backend and the admit. Check the next free id at merge. **Tenancy:** no table and
+no migration. The org comes only from `read_tool_binding` (R5). Each container and
+each network carries the org label.
+
+**Seams that the Studio coding engine shares (task 4792, CE-3):** CE-3 reads
+`tool_data` through `host_files` after the smoke test. D1 keeps the host as the
+copy of record, so CE-3 works the same on both backends.
+
+---
+
+### 12.11 SBX-21 — the progress-line contract
+
+**Status:** not built. The spec audit of 2026-12-02 (Opus, task 3982) wrote
+this section. Tier HIGH. Every part ships dark behind `USER_TOOL_INLINE_ORGS`
+(§12.8 decision 9), and SBX-21 adds no flag. §12.12 and later are free for
+SBX-12.
+
+**Today the member sees tool names.** With the flag on and no change, an inline
+`build_tool` shows the row "Using build tool" (`toolSteps.ts` has no label for
+it), the arguments (the brief, the inputs, the gap id) and the model text
+`SAVED_INLINE`. The BFF (`route.ts`) saves the raw tool name of each
+`TOOL_CALL_START`. So the flag must not turn on before SBX-21.
+
+**Not in SBX-21:** call O4 (it is SBX-20c in §12.8), write scopes (SBX-5c2),
+metering (SBX-7), any flip, any migration, and the `find_tools` rows of an org
+that is on seamless and off inline (STL-7 owns those).
+
+#### The decisions
+
+1. **One flag.** `user_tool_build.inline_on(org)` gates each change. With the
+   flag off, each stream, text and saved message stays the same, byte for byte.
+2. **The rows leave the stream, on the server.** With `inline_on`, the executor
+   drops each `TOOL_CALL_*` frame of `build_tool`, `run_tool` and `find_tools`.
+   This extends the filter of STL-7 (`_quiet_pack_calls`) into one filter, and it
+   adds no second one. The watchdog still counts each frame. The filter covers
+   the native loop, the Copilot path and the relay or Tier 2 path. The result:
+   no row, no argument detail, no model text in a detail, no raw name in
+   `progressLines`, and nothing saved. Labels in `toolSteps.ts` alone are
+   rejected, because the detail would still show the brief and the inputs.
+3. **One line, in client words.** One new closed CUSTOM event, `quiet_step`,
+   with the value `{"on": true|false}` and no other key. One writer:
+   `progress_notice.quiet_step()`, an async context manager that puts the event
+   on the run's own queue. `build_tool` and `run_tool` wrap their inline body in
+   it, outside `hold_alive`, and it sends "off" on each exit path. The event
+   marks the run: the first overlapping step sends "on", and the last one sends
+   "off". The client keeps `QUIET_STEP_WORDS` in `runStep.ts` and `quietStep` in `runStatus.ts`.
+   While a run works, the label is the fixed words when `quietStep` is on. The
+   client ignores each other key and never draws a server string. **Member
+   copy:** "Working on your request. This can take a few minutes." An open card
+   shows `WAITING_LABEL` first, and a terminal event or a Stop clears the line.
+4. **No second line.** Inside `quiet_step`, the §4.11 timer of the call stops,
+   as `member_wait` does. The quiet call takes the "showing" slot and sends no
+   event, so a parallel slow call gets its line only after "off". The PR writes
+   this in `chat_run_continuity.md` §4.11.
+5. **Model texts on the inline path** name no tool, no `pkg:` id, no gap id, no
+   version and no "sandbox". `INLINE_USED` loses its "build_tool refused:"
+   prefix. With the flag on, `run_tool` answers with new `RAN_INLINE` and
+   `RUN_FAILED_INLINE` (the words of `SAVED_INLINE` and `FAILED_INLINE`),
+   `NOT_STARTED_INLINE` for a busy box, and `REFUSED_INLINE` for each refusal
+   except the schema one, which the model needs to try again. The sentences that
+   tell the model which tool to call (`SAY_BUILD`, `SAY_RUN`, `REFUSED_GAP`)
+   stay.
+6. **Silent reuse.** With the flag on, a `SAY_RUN` pick calls `run_tool` with a
+   hidden row, the quiet line and `RAN_INLINE`. No card shows unless the run
+   holds a write.
+7. **A write keeps the card.** `confirmation_requested` passes the filter, and
+   the row reads `WAITING_LABEL` while the card is open. The card words of
+   `sandbox_batch.py` say "sandbox app" and show the stamp. The recommended
+   words are "Let {name} make {changes}?" with the fenced display name of the
+   package. This changes the card on every path, so it is owner call O5, and
+   it must land before SBX-5c2 flips. The SBX-21 flip does not need it.
+8. **The build card of a marked session** keeps its words, `CARD_SANDBOX`
+   included. It is the consent card that the owner kept (answer `8c7fc3a3`). The
+   fence scans the silent path only. O5 asks the owner to confirm this.
+9. **No change** to the stored name and description of a kept tool (Studio shows
+   them, not the chat), to `user_tool_runs` (admin only) or to the build session
+   text (a shared seam, task 4790).
+
+#### The slices and their done-when
+
+All slices are rung 6c. The demo: a no-match ask on the dev stack answers in the
+same turn, with one line and no tool row. SBX-F28 is
+`tests/unit/test_user_tool_progress_line.py` and `src/lib/quietStep.test.ts`.
+
+**SBX-21a, backend (first, Opus).** Decisions 3 (the writer), 4, 5 and 6, and the
+fold. It does not touch the step filter, so it runs beside STL-7.
+
+1. `test_flag_off_sends_no_quiet_step`: events and texts stay the same.
+2. `test_one_quiet_step_on_and_off[ok|fail|busy|refused|cancel]` for both tools.
+3. `test_quiet_step_holds_no_text`: the value keys are exactly `{"on"}`.
+4. `test_no_progress_line_during_quiet_step`: an inline call past 6 s sends no
+   `progress` event, and a parallel slow read gets its line only after "off".
+5. `test_inline_texts_name_no_tool`: a regex over `INLINE_TEXTS` for `sandbox`,
+   `build_tool`, `run_tool`, `find_tools`, `pkg:` and the format fields.
+6. `test_inline_run_tool_texts[ran|failed|busy|refused|schema]` and
+   `test_flag_off_run_tool_texts_unchanged`.
+7. `test_fold_drops_quiet_step`, and `_is_answer_event` is False for it.
+8. `test_build_session_puts_nothing_on_the_run_queue`.
+
+**SBX-21b, the executor filter (Opus).** Decision 2. It starts after STL-7 merges
+(PR 3314).
+
+9. `test_inline_hides_the_gap_rows[native|copilot|relay]`.
+10. `test_flag_off_shows_the_rows` and `test_seamless_and_inline_compose`.
+11. `test_one_step_filter`: a scan finds one `TOOL_CALL` filter in `executor.py`.
+12. `test_write_card_passes_the_filter`.
+
+**SBX-21c, frontend (Opus, shared run-status reducer).** Decision 3, client half,
+with the owner preview of D145.
+
+13. With quiet on, the row shows the fixed words. With quiet off, it shows the
+    step again.
+14. A value with any text key still draws only the fixed words.
+15. A card shows `WAITING_LABEL`. When it closes and quiet is on, the fixed words
+    return.
+16. The attach replay ends in the true state.
+17. Neither `withCustomEvent` nor the BFF keeps the event.
+18. The `toolSteps` labels of `build_tool` and `run_tool` hold no tool name and no
+    "sandbox".
+
+**SBX-21d, the card words (behind O5).** Decision 7.
+
+19. The card title and detail hold no "sandbox", and the name is fenced.
+
+**Flip prerequisite:** 20. the dev-stack demo with captures on task 3982. It waits
+for task 4230 (a model key on a dev stack).
+
+#### Files and verification
+
+`progress_notice.py`, `user_tool_build.py`, `gateway/chat_fold.py`,
+`chat_run_continuity.md` §4.11 and the new test file (21a). `executor.py`,
+`test_seamless_tools.py` (21b). `lib/runStep.ts`, `lib/runStatus.ts`,
+`hooks/useAgentChat.ts`, `lib/chatStream.ts`, `app/api/agent/chat/route.ts`,
+`lib/toolSteps.ts` and `src/lib/quietStep.test.ts` (21c). `sandbox_batch.py` and
+`test_sandbox_held_card.py` (21d).
+
+```bash
+timeout 900 uv run pytest tests/unit/test_user_tool_progress_line.py \
+  tests/unit/test_progress_notice.py tests/unit/test_user_tool_inline_build.py \
+  tests/unit/test_long_tool_liveness.py tests/unit/test_user_tool_build.py \
+  tests/unit/test_seamless_tools.py tests/unit/test_crm_answer_check_executor.py \
+  tests/unit/test_flag_reload.py -q -rs
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/quietStep.test.ts
+```
+
+**Tenancy (R5, R6, R8).** No table, migration, connection site or Redis key. The
+event goes on the run's own queue, and the flag reader takes the bound tenant.
+
+**Owner calls:** O5 (the card words, and that the marked-session build card
+keeps its words). The flip of `USER_TOOL_INLINE_ORGS` stays owner-only: the
+dev-phase grant of `enforcement-flip` is past, and `work_plan.md` §6 D4 should
+name the flag.
+
+---
+
 ### 12.12 SBX-12 — repair a tool that failed
 
 **Status (2026-12-02):** Not built. The Opus spec audit of 2026-12-02
@@ -6226,6 +6832,12 @@ here, and each needs its own check before anyone acts on it.
 
 ## 16. Changelog
 
+- 2026-12-02: SBX-21 spec (task 3982). §12.11 holds the full slice from the Opus
+  audit of 2026-12-02. §12.8 follows the merged SBX-20b (PR 3415) and adds
+  SBX-20c, the owner call O4 about outside content.
+- 2026-12-01: specs for SBX-20 (§12.8), SBX-7 (§12.9) and SBX-15b (§12.10), from
+  three Opus audits of 2026-12-01 (tasks 3981, 3806, 3817). SBX-6a (PR 3380) and
+  SBX-20a (PR 3381) are merged dark.
 - 2026-12-02: SBX-6b (task 4800) built dark: the one run read
   `runnable_tool_files` (the owner, the repair pin, the widest approved
   install), the allow list `user_tool_share_orgs` and its reload row.

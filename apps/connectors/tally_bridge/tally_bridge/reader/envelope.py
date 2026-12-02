@@ -137,18 +137,33 @@ def is_guid(text: str) -> bool:
     return GUID.fullmatch(text) is not None
 
 
+# One voucher by its GUID. The object export (TYPE Object, ID TYPE="GUID")
+# failed on a real TallyPrime 7.1: "Could not find Voucher:<guid>" with
+# RESPSTATUS 0 (recorded R11, 2026-12-02), for a GUID taken from the day book.
+# The collection by type and number (R12) worked, so this request takes the
+# same shape: a fixed formula, and the GUID only as a variable value. The GUID
+# must also match the GUID pattern, so no other text reaches Tally.
+_BY_GUID = "BridgeVoucherByGuid"
+_VAR_GUID = "BridgeVchGuid"
+_BY_GUID_FILTER = f"$Guid = ##{_VAR_GUID}"
+
+
 def voucher(guid: str, *, company: str) -> bytes:
-    """One voucher by its GUID, as an object export."""
+    """One voucher by its GUID, as a collection export (RERECORD R11b)."""
     if not is_guid(guid):
         raise ValueError("Not a Tally voucher GUID.")
-    env, desc = _envelope("Object", "Voucher")
-    env.find("HEADER/ID").set("TYPE", "GUID")
-    env.find("HEADER/ID").text = guid
-    ET.SubElement(env.find("HEADER"), "SUBTYPE").text = "Voucher"
+    env, desc = _envelope("Collection", _BY_GUID)
     _statics(desc, company)
-    fetch = ET.SubElement(desc, "FETCHLIST")
-    for field in VOUCHER_FETCH:
-        ET.SubElement(fetch, "FETCH").text = field
+    ET.SubElement(desc.find("STATICVARIABLES"), _VAR_GUID).text = guid
+    message = ET.SubElement(ET.SubElement(desc, "TDL"), "TDLMESSAGE")
+    coll = ET.SubElement(message, "COLLECTION", {"NAME": _BY_GUID, "ISMODIFY": "No"})
+    ET.SubElement(coll, "TYPE").text = "Voucher"
+    ET.SubElement(coll, "FETCH").text = ", ".join((*VOUCHER_FETCH, "Guid"))
+    ET.SubElement(coll, "FILTER").text = "BridgeVchGuidMatch"
+    ET.SubElement(
+        message, "SYSTEM", {"TYPE": "Formulae", "NAME": "BridgeVchGuidMatch"}
+    ).text = _BY_GUID_FILTER
+    ET.SubElement(ET.SubElement(message, "VARIABLE", {"NAME": _VAR_GUID}), "TYPE").text = "String"
     return _bytes(env)
 
 

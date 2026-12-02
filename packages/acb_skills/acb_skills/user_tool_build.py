@@ -1508,9 +1508,19 @@ NOT_STARTED_INLINE = ("No result can come back for this part of the request now,
 REFUSED_INLINE = ("No result can come back for this part of the request now. Answer the "
                   "parts of the request that you can. Then say plainly which part you could "
                   "not do.")
-INLINE_USED = ("build_tool refused: this request had its one new tool already. Answer the "
-               "parts of the request that you can. Then say plainly which part you could not "
-               "do. Nothing started.")
+INLINE_USED = ("This request had its one new tool already. Answer the parts of the request "
+               "that you can. Then say plainly which part you could not do. Nothing started.")
+# SBX-21a (§12.11 decision 5): the answers of an inline run_tool call. They
+# are the words of SAVED_INLINE and FAILED_INLINE. A busy box answers
+# NOT_STARTED_INLINE, and each refusal but the schema one REFUSED_INLINE.
+RAN_INLINE = SAVED_INLINE
+RUN_FAILED_INLINE = FAILED_INLINE
+#: Each model text of the inline path (§12.11 decision 5). None names a tool,
+#: a ``pkg:`` id, a gap id, a version or the word "sandbox". SBX-F28 scans
+#: them. The sentences that tell the model which tool to call (``SAY_BUILD``,
+#: ``SAY_RUN``, ``REFUSED_GAP``) and the schema refusal stay out on purpose.
+INLINE_TEXTS: tuple[str, ...] = (SAVED_INLINE, FAILED_INLINE, NOT_STARTED_INLINE,
+                                 REFUSED_INLINE, INLINE_USED, RAN_INLINE, RUN_FAILED_INLINE)
 #: The runs that started an inline build, by (org, run). One inline build
 #: for each run (decision 8). It bounds the spend that nothing meters until
 #: SBX-7. The key stays after the build. The oldest key goes when the dict
@@ -1972,7 +1982,12 @@ async def build_tool(gap_id: str, read_scopes: list[str], brief: str,
         # SBX-20a: the build, the smoke test and the first run can run quiet
         # for many minutes. One beat each minute keeps the idle watchdog of
         # the native run open. The block stops it on each exit path.
-        async with progress_notice.hold_alive(_beat_ceiling(build=True)):
+        # SBX-21a (§12.11 decisions 3 and 4): an inline build is one quiet
+        # step, outside the beat. It sends "off" on each exit path. A card
+        # build sends nothing new.
+        quiet: contextlib.AbstractAsyncContextManager[None] = (
+            progress_notice.quiet_step() if inline else contextlib.nullcontext())
+        async with quiet, progress_notice.hold_alive(_beat_ceiling(build=True)):
             # Only the entry of the engine can refuse with "not started". A fault
             # after the entry ends as build_failed, because the engine wrote its
             # build row (fix round P3-1).
@@ -2233,37 +2248,47 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
 
     started = time.monotonic()
     turn = _chat_turn()
+    # SBX-21a (§12.11 decisions 5 and 6): with the inline flag on for the
+    # bound tenant, each answer is an inline text (INLINE_TEXTS), except the
+    # schema refusal that the model needs to try again. Flag off: as before.
+    inline = turn is not None and inline_on(turn[0])
     if turn is None or not build_tool_open(turn[0]):
-        return RUN_REFUSED_OFF
+        return REFUSED_INLINE if inline else RUN_REFUSED_OFF
     org, member, _thread, run = turn
     pid = package_ref(package_id)
     if pid is None:
-        return RUN_REFUSED_INPUT.format(why="package_id must be a pkg: id from find_tools")
+        return REFUSED_INLINE if inline else RUN_REFUSED_INPUT.format(
+            why="package_id must be a pkg: id from find_tools")
     # Decision 11: an object of at most 16 KiB, before any read.
     text = inputs_text(inputs)
     if text is None:
-        return RUN_REFUSED_INPUT.format(
+        return REFUSED_INLINE if inline else RUN_REFUSED_INPUT.format(
             why=f"inputs must be a JSON object of at most {INPUTS_MAX_BYTES} bytes")
     why = _member_refusal(member)
     if why is not None:
         _log_run(org, run, pid, None, None, f"refused_{why}", 0)
-        return RUN_NOT_STARTED.format(package=pid, why=why)
+        return REFUSED_INLINE if inline else RUN_NOT_STARTED.format(package=pid, why=why)
     copy, version, why = await _stored_tool(org, member, pid)
     if why == PKG_NO_FILES:
         _log_run(org, run, pid, version, None, f"refused_{why}", 0)
-        return RUN_REFUSED_INPUT.format(why=f"the package {pid} is not a sandbox tool")
+        return REFUSED_INLINE if inline else RUN_REFUSED_INPUT.format(
+            why=f"the package {pid} is not a sandbox tool")
     if why is not None or copy is None:
         _log_run(org, run, pid, version, None, f"refused_{why}", 0)
-        return RUN_REFUSED_PACKAGE.format(package=pid, why=why)
+        return REFUSED_INLINE if inline else RUN_REFUSED_PACKAGE.format(package=pid, why=why)
     if not _valid(copy.package.input_schema, inputs):
         _log_run(org, run, pid, version, None, f"refused_{RUN_INPUT_SCHEMA}", 0)
         return RUN_REFUSED_SCHEMA.format(schema=_schema_text(copy.package.input_schema))
     backend: str | None = None
     report: Any = None
+    # SBX-21a (§12.11 decisions 3 and 4): an inline run is one quiet step,
+    # outside the beat. It sends "off" on each exit path.
+    quiet: contextlib.AbstractAsyncContextManager[None] = (
+        progress_notice.quiet_step() if inline else contextlib.nullcontext())
     try:
         # SBX-20a: a run step can run quiet for 900 s. One beat each minute
         # keeps the idle watchdog of the native run open, until the block ends.
-        async with (progress_notice.hold_alive(_beat_ceiling(build=False)),
+        async with (quiet, progress_notice.hold_alive(_beat_ceiling(build=False)),
                     start_run(app_id=pid, version=int(version or 0)) as tool_run):
             backend = tool_run.backend
             result = await tool_run.stored_run(copy, text)
@@ -2271,19 +2296,28 @@ async def run_tool(package_id: str, inputs: dict[str, Any]) -> str:
     except (sb.SandboxBusy, sb.SandboxRefused, ValueError) as exc:
         _log_run(org, run, pid, version, backend, "not_started",
                  int((time.monotonic() - started) * 1000))
+        if inline:
+            # Only a busy box is "full" (as build_tool). A refusal comes back
+            # each time, so the model must not say "ask again later".
+            return NOT_STARTED_INLINE if isinstance(exc, sb.SandboxBusy) else REFUSED_INLINE
         return RUN_NOT_STARTED.format(package=pid, why=type(exc).__name__)
     except BuildStartFault:
         _log_run(org, run, pid, version, backend, "failed",
                  int((time.monotonic() - started) * 1000))
+        if inline:
+            return RUN_FAILED_INLINE
         return RUN_FAILED.format(version=version, package=pid, why=SANDBOX_FAILED)
     wall_ms = int((time.monotonic() - started) * 1000)
     if result.passed:
         _log_run(org, run, pid, version, backend, "succeeded", wall_ms)
-        told = RAN.format(version=version, package=pid, result=_result_text(result.value))
+        if inline:
+            told = RAN_INLINE.format(result=_result_text(result.value))
+        else:
+            told = RAN.format(version=version, package=pid, result=_result_text(result.value))
     else:
         _log_run(org, run, pid, version, backend, result.outcome, wall_ms)
-        told = RUN_FAILED.format(version=version, package=pid,
-                                 why=result.error_class or RUN_FAULT)
+        told = RUN_FAILED_INLINE if inline else RUN_FAILED.format(
+            version=version, package=pid, why=result.error_class or RUN_FAULT)
     return told + _cards_stopped_line(report)
 
 
@@ -2577,6 +2611,7 @@ async def _build_session(build: ToolBuild, *, need: str, brief: str,
 __all__ = [
     "BUILD_EVENT",
     "BUILD_TOOL",
+    "INLINE_TEXTS",
     "INLINE_USED",
     "INSTALL_HOSTS",
     "LOCK_NOT_EMPTY",

@@ -143,9 +143,11 @@ Production holds `*` (owner, 2026-12-01). So the chat tools of API-4 need
 
 `API_DISCOVERY_ORGS` lets the admins of an org connect an API template of
 their own (`api_connections.md` §2.14, API-8a). The connect route
-`POST /integrations/api/org/connect` also needs `API_CONNECTIONS_ORGS`. `*`
-lists every org, and the default is empty. Empty is the kill switch: the
-route answers 404, and the loader and `closed_list` read no org row. Its one
+`POST /integrations/api/org/connect` also needs `API_CONNECTIONS_ORGS`. The
+draft route `POST /integrations/api/org/draft` (S4a) reads the same two
+flags. `*` lists every org, and the default is empty. Empty is the kill
+switch: both routes answer 404, and the loader and `closed_list` read no org
+row. Its one
 reader is `acb_common.api_connections_flag.api_discovery_allowed`.
 
 A reload applies a change to `API_DISCOVERY_ORGS`. The flip is owner-only

@@ -583,6 +583,21 @@ def org_world(monkeypatch: Any, *, wire: Wire | None = None) -> OrgWorld:
 
 async def call_connect(who: Any, body: Any = None, *, content: bytes | None = None) -> httpx.Response:
     """One request to the connect route of an org template, as *who*."""
+    return await _post_api_connect(ORG_CONNECT, who, body, content=content)
+
+
+ORG_DRAFT = "/integrations/api/org/draft"
+
+
+async def call_draft(who: Any, body: Any = None, *, content: bytes | None = None) -> httpx.Response:
+    """One request to the draft route of an org template (API-8a S4a), as *who*."""
+    return await _post_api_connect(ORG_DRAFT, who, body, content=content)
+
+
+async def _post_api_connect(path: str, who: Any, body: Any = None, *,
+                            content: bytes | None = None) -> httpx.Response:
+    """One POST through the real router of ``integrations_api_connect``, as
+    *who*. The tenant comes from the user, never from the request."""
     from acb_auth import get_current_user
     from acb_common.db import bind_tenant, clear_tenant, release_tenant
     from fastapi import FastAPI
@@ -602,8 +617,8 @@ async def call_connect(who: Any, body: Any = None, *, content: bytes | None = No
             transport=httpx.ASGITransport(app=app), base_url="http://gateway.test",
         ) as client:
             if content is not None:
-                return await client.post(ORG_CONNECT, content=content,
+                return await client.post(path, content=content,
                                          headers={"Content-Type": "application/json"})
-            return await client.post(ORG_CONNECT, json=body)
+            return await client.post(path, json=body)
     finally:
         release_tenant(scope)
