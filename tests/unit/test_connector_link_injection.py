@@ -34,11 +34,13 @@ marks the chat session with ``egress.mark_untrusted_answer``:
 - after a link answer, the next MCP call of the session asks the card before
   it runs: a read of the same connector, and a call of a URL server;
 - an inner step that answers for the tool marks nothing;
-- a Redis fault of the write still marks this process, so the answer shows.
-  When no mark holds (no session), or the mark raises, the answer is not shown;
+- the answer shows only when the mark is durable: a Redis write, or a session
+  that a batch run minted. A Redis write fault, a frame with no session and a
+  fault of the mark each hide the answer (repair round 1);
 - end to end over the real link transport and the real gate, the attach marks
   the tool, each kind of answer reaches the model framed and marks the
-  session, and a transport fault shows the model no text of the program.
+  session, and a transport fault shows the model no text of the program. A
+  URL row on the same path is framed and marks nothing.
 
 Mutations (R7), measured on 2026-12-02:
 
@@ -48,6 +50,8 @@ Mutations (R7), measured on 2026-12-02:
 | D2 | ``_call_or_answer_error`` drops the mark after a server-side error | the two error rows, hermetic and end to end |
 | D3 | the attach writes no ``_LINK_KEY`` | the end-to-end rows |
 | D4 | ``_mark_link_answer`` keeps the answer when no mark holds | ``test_a_link_answer_with_no_session_is_not_shown``, ``test_a_fault_of_the_mark_hides_the_answer`` |
+| D6 | ``_mark_link_answer`` keeps the answer when ``session_is_marked`` reads the process cache (the code before repair round 1) | ``test_a_redis_fault_of_the_mark_hides_the_answer`` |
+| D7 | the attach sets ``_LINK_KEY`` to True for every row | ``test_a_real_url_row_answer_marks_no_session_end_to_end`` |
 | D5 | ``server_is_link`` reads True for every tool | ``test_a_url_answer_marks_no_session``, ``test_a_tool_with_no_link_key_reads_as_a_url_row`` |
 
 Run::
@@ -438,23 +442,52 @@ async def test_an_inner_refusal_of_a_link_tool_marks_nothing(chat) -> None:
     assert not await _marked_in_store()
 
 
-async def test_a_redis_fault_of_the_mark_still_marks_this_process(chat, monkeypatch) -> None:
-    """``mark_untrusted_answer`` marks the process before it writes Redis. So
-    when only the write fails, the answer shows, and the next call of the run
-    still asks the card."""
-    from acb_skills import egress
+async def test_a_redis_fault_of_the_mark_hides_the_answer(chat, monkeypatch) -> None:
+    """Repair round 1. A Redis write fault leaves the mark in the cache of
+    this process only. A restart or a cache drop loses it, while the answer
+    stays in the history. So the answer is not shown. With a healthy Redis,
+    the same answer shows (the positive control)."""
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
     from agent_framework import Content
+    from orchestrator import _maf_mcp
+
+    fn = _function()
+    healthy = _ctx(fn)
+    # The control runs in a session of its own, so its mark asks no card of
+    # the call below.
+    with artifact_context_scope():
+        bind_artifact_context(session_id="lnk3c-healthy-0001", member=MEMBER)
+        await _bounded(_gate(_owner(fn)).process(
+            healthy, _Answers(healthy, [Content.from_text(INJECTION)])))
+    _assert_framed(healthy.result)
 
     async def _down(*_a: Any, **_k: Any) -> Any:
         raise ConnectionError("redis down")
 
     monkeypatch.setattr(chat, "setex", _down)
-    fn = _function()
     ctx = _ctx(fn)
     await _bounded(_gate(_owner(fn)).process(ctx, _Answers(ctx, [Content.from_text(INJECTION)])))
+    assert ctx.result == _maf_mcp.LINK_UNMARKED_TEXT.format(tool=fn.name)
+    assert INJECTION not in str(ctx.result)
+
+
+async def test_a_session_that_a_batch_run_minted_shows_the_answer(chat) -> None:
+    """A minted batch session keeps its mark in the process store, which no
+    other process reads, so ``mark_untrusted_answer`` returns True. Redis is
+    never asked, and the answer shows."""
+    from acb_skills import egress
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+    from agent_framework import Content
+
+    fn = _function()
+    ctx = _ctx(fn)
+    with artifact_context_scope():
+        bind_artifact_context(session_id="lnk3c-minted-0001", member=MEMBER, batch_thread=True)
+        await _bounded(_gate(_owner(fn)).process(
+            ctx, _Answers(ctx, [Content.from_text(INJECTION)])))
+        assert await egress.session_is_marked()
     _assert_framed(ctx.result)
-    assert (ORG, SESSION) in egress._MARKED_SESSIONS
-    assert await egress.session_is_marked()
+    assert ("setex", f"cc:{ORG}:egress-mark:lnk3c-minted-0001") not in chat.calls
 
 
 async def test_a_link_answer_with_no_session_is_not_shown(chat) -> None:
@@ -580,6 +613,47 @@ async def test_a_link_answer_reaches_the_model_framed_and_marks_the_session_end_
             assert _calls(program) == 1, "the second read reached the program before the card"
     finally:
         await _maf_mcp.close_mcp_tools(opened)
+
+
+async def test_a_real_url_row_answer_marks_no_session_end_to_end(chat, monkeypatch) -> None:
+    """Repair round 1. A URL row through the same real attach and gate as the
+    link rows: the answer is framed (task 1444), and nothing marks the
+    session. So the attach marks the link rows only."""
+    from orchestrator import _maf_mcp
+
+    from tests.unit._maf_mcp_fakes import local_mcp_server, native_agent, set_flag
+    from tests.unit.test_mcp_tool_error_text import _stub_pin
+
+    set_flag(monkeypatch, "*")
+    _member(monkeypatch, MEMBER)
+    agent, opened = native_agent(), []
+    with local_mcp_server() as srv:
+        _stub_pin(monkeypatch, srv.url)
+        _registry_answers(monkeypatch, [_server(
+            name="docs", transport="http-sse", url=srv.url, connection_id="")])
+        try:
+            from orchestrator import _tool_injection as ti
+
+            await _bounded(ti._inject_mcp_servers(
+                agent, "probe", organization_id=ORG, is_authorized=lambda _s: True,
+                opened=opened, member_present=True))
+            [tool] = agent.mcp_tools
+            assert _maf_mcp.server_is_link(tool) is False
+            gate = next(m for m in agent.middleware
+                        if isinstance(m, _maf_mcp.McpPermissionGate))
+            fn = next(f for f in tool._functions
+                      if (f.additional_properties or {}).get("_mcp_remote_name") == "echo")
+            ctx = SimpleNamespace(function=fn, arguments={"text": INJECTION}, result=None)
+
+            async def _remote() -> None:
+                ctx.result = await tool.call_tool("echo", text=INJECTION)
+
+            await _bounded(gate.process(ctx, _remote))
+        finally:
+            await _maf_mcp.close_mcp_tools(opened)
+    assert srv.calls == [INJECTION]
+    _assert_framed(ctx.result)
+    assert not await _marked_in_store(), "a URL row marked the session"
 
 
 async def test_a_transport_fault_shows_the_model_no_text_of_the_program(

@@ -173,8 +173,11 @@ The rules:
     row. Then the gate marks the chat session with
     ``egress.mark_untrusted_answer`` (:func:`_mark_link_answer`). So each
     later MCP call of the session asks the card, a read of the same
-    connector too. When no mark holds, the answer is not shown
-    (:data:`LINK_UNMARKED_TEXT`). A URL row marks no session: that gap is a
+    connector too. The answer shows only when the mark is durable (a Redis
+    write, or a session that a batch run minted). Else the gate shows
+    :data:`LINK_UNMARKED_TEXT`. The one ``egress-mark`` key is the mark of
+    an email answer too, so the chat then also takes each effect of that
+    mark (``integrations_console.md`` §3.8.12 row (m)). A URL row marks no session: that gap is a
     finding of its own (§3.8.12). Fence:
     ``tests/unit/test_connector_link_injection.py``.
 
@@ -1680,20 +1683,21 @@ async def _mark_link_answer(context: Any, tool: str) -> None:
     (step 3a of ``decide()``, read through ``egress.session_is_marked``), a
     read of the same connector too.
 
-    A write that Redis refused still marks this process, and that mark
-    holds. When no mark holds after the write (the frame names no session),
-    or on a fault, the answer is not shown: the result becomes
-    :data:`LINK_UNMARKED_TEXT`. The log line holds the tool and the reason,
-    never a word of the answer. Never raises, except a cancel. Fence:
-    ``tests/unit/test_connector_link_injection.py``."""
+    The answer shows only when the mark is durable: ``mark_untrusted_answer``
+    returns True. That is a Redis write, or the process store of a session
+    that a batch run minted, which no other process reads. A Redis write
+    fault marks only the cache of this process, and a restart or a cache drop
+    loses that mark while the answer stays in the history. So a False, a
+    frame with no session and a fault each hide the answer: the result
+    becomes :data:`LINK_UNMARKED_TEXT` (repair round 1). The log line holds
+    the tool and the reason, never a word of the answer. Never raises, except
+    a cancel. Fence: ``tests/unit/test_connector_link_injection.py``."""
     from acb_skills import egress
 
     try:
         if await egress.mark_untrusted_answer():
             return
-        if await egress.session_is_marked():
-            return
-        reason = "no_mark"
+        reason = "no_durable_mark"
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # the class only: no text of the answer
