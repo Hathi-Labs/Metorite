@@ -342,3 +342,51 @@ def test_a_file_route_that_asks_inside_its_session_fails_the_scan() -> None:
     assert file_route_order_gaps(moved) == [
         "get_draft_files: the session opens before the feature answer",
         "save_draft_files: the session opens before the feature answer"]
+
+
+# ── G16a: the read of the gate asks the feature before the session ─────────
+
+
+def mine_route_order_gaps(src: str) -> list[str]:
+    """WS-STU G16a (task 4787). ``get_my_code_right`` of ``code_settings.py``
+    must ask ``_studio_held`` BEFORE it opens its ``_tenant_session``, and pass
+    the answer to ``code_refusal`` as ``studio_held``. Each gap is a line."""
+    import ast
+
+    tops = {t.name: t for t in ast.parse(src).body
+            if isinstance(t, ast.AsyncFunctionDef | ast.FunctionDef)}
+    fn = tops.get("get_my_code_right")
+    if fn is None:
+        return ["get_my_code_right: missing"]
+    gaps: list[str] = []
+    asked = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
+             and getattr(n.func, "id", None) == "_studio_held"]
+    opened = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.AsyncWith)
+              and any(getattr(i.context_expr.func, "id", None) == "_tenant_session"
+                      for i in n.items if isinstance(i.context_expr, ast.Call))]
+    passed = [n for n in ast.walk(fn) if isinstance(n, ast.Call)
+              and getattr(n.func, "attr", None) == "code_refusal"
+              and any(k.arg == "studio_held" for k in n.keywords)]
+    if not asked or not opened or min(asked) >= min(opened):
+        gaps.append("get_my_code_right: the session opens before the feature answer")
+    if not passed:
+        gaps.append("get_my_code_right: no studio_held to the gate")
+    return gaps
+
+
+def test_the_mine_route_asks_the_feature_before_the_session() -> None:
+    assert mine_route_order_gaps(_studio_sources()["code_settings.py"]) == []
+
+
+def test_a_mine_route_that_asks_inside_its_session_fails_the_scan() -> None:
+    """Non-vacuity: move the ask into the session, or drop ``studio_held``."""
+    src = _studio_sources()["code_settings.py"].replace("\r\n", "\n")
+    ask = "    held = await _studio_held(user)\n    async with _tenant_session() as db:\n"
+    assert src.count(ask) == 1
+    moved = src.replace(ask, "    async with _tenant_session() as db:\n"
+                             "        held = await _studio_held(user)\n")
+    assert mine_route_order_gaps(moved) == [
+        "get_my_code_right: the session opens before the feature answer"]
+    dropped = src.replace("user.email, studio_held=held)", "user.email, held)")
+    assert dropped != src
+    assert mine_route_order_gaps(dropped) == ["get_my_code_right: no studio_held to the gate"]

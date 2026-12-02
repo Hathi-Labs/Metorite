@@ -7,6 +7,7 @@ and the one gate are ``gateway/studio/code_right.py``.
     PUT  /studio/settings/code          the list: {"writers": [...]}
     POST /studio/settings/code/pause    the switch on
     POST /studio/settings/code/resume   the switch off
+    GET  /studio/settings/code/mine     the gate for the caller (G16a)
 
 The routes register on the one Studio router of ``routes/studio/actions.py``,
 so the gate of J1 (``feature:studio``) runs first. Then each handler checks
@@ -28,6 +29,10 @@ in this order:
    is not the stored time is 412 ``precondition_failed`` with the current
    setting, and nothing is written. With no header, ``PUT`` writes as before
    (D-PM-20: the header is advisory until a client sends it).
+
+``GET /settings/code/mine`` (G16a, task 4787) is not an admin route. Each
+holder of ``feature:studio`` asks it for themself, and it answers the one gate
+(:func:`get_my_code_right`). It writes nothing.
 
 Each write answers the stored ``updated_by`` and ``updated_at``, so a client
 can send that time as the next ``If-Match``.
@@ -53,7 +58,7 @@ from gateway.db import tenant_session as _tenant_session
 from gateway.routes.projects.core import parse_precondition, validate_grant_subject
 from gateway.routes.studio import flags
 from gateway.routes.studio.actions import NOT_FOUND, router
-from gateway.routes.studio.packages import FORBIDDEN
+from gateway.routes.studio.packages import FORBIDDEN, _studio_held
 from gateway.studio import code_right
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -201,6 +206,26 @@ async def get_code_setting(user: UserContext = Depends(get_current_user)) -> dic
         _log.warning("studio.code_settings.read_failed", error=type(exc).__name__)
         raise _refused(503, SETTING_UNREADABLE, SETTING_UNREADABLE_TEXT) from None
     return _answer(setting)
+
+
+@router.get("/settings/code/mine")
+async def get_my_code_right(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
+    """The answer of the one gate for the caller (WS-STU G16a, task 4787):
+    ``{"writable": bool, "code": None | "code_off" | "code_paused"}``.
+
+    The chat asks it before it gives the member the file tools of Mira. Any
+    holder of ``feature:studio`` may ask it for themself, and it needs no
+    admin right. It writes nothing. An org outside ``STUDIO_ORGS`` gets 404.
+    The route asks ``members_holding_studio`` BEFORE it opens its session (the
+    J7a rule), then passes that answer to ``code_right.code_refusal``. The
+    gate never raises, and a fault answers ``code_off``. The member and the
+    org come from the session, never from the request (R5)."""
+    if not flags.studio_allowed(getattr(user, "organization_id", None)):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        code = await code_right.code_refusal(db, user.email, studio_held=held)
+    return {"writable": code is None, "code": code}
 
 
 @router.put("/settings/code")
