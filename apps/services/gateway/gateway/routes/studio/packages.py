@@ -634,6 +634,9 @@ def _store_errors() -> Iterator[None]:
     except store.ToolPublishRefused as exc:
         raise HTTPException(status_code=409, detail={
             "code": SANDBOX_TOOL_PUBLISH_REFUSED, "message": str(exc)}) from None
+    except store.ModuleReadOnly as exc:  # CE-3a: a member save keeps each module
+        raise HTTPException(status_code=409, detail={
+            "code": exc.code, "message": str(exc)}) from None
     except store.CodeRefused as exc:  # G8a: the code-right gate, nothing written
         raise HTTPException(status_code=403, detail={
             "code": exc.code, "message": ERROR_CODES[exc.code]}) from None
@@ -1100,7 +1103,9 @@ async def save_draft_files(
     no files. A different hash is 409 ``draft_changed``. The code-right gate
     runs under the row lock: 403 ``code_off`` or ``code_paused``. A bad path,
     a file with a key shape or a bad body is 422, and a draft over the limits
-    is 422 ``limit_exceeded``. Each refusal writes nothing. A manifest save
+    is 422 ``limit_exceeded``. A save that changes, adds or drops a file
+    under ``modules/<name>/`` is 409 ``module_read_only`` (CE-3a). Each
+    refusal writes nothing. A manifest save
     (``PUT .../draft``) never touches the files. A save writes a draft
     revision that holds the manifest and the files, with the author of
     ``_draft_author`` (G17b)."""

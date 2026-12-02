@@ -258,6 +258,121 @@
     "lib/b.ts"
    ],
    "message": null
+  },
+  {
+   "name": "the five files of a module",
+   "paths": [
+    "modules/count/SKILL.md",
+    "modules/count/tool.json",
+    "modules/count/main.py",
+    "modules/count/requirements.lock",
+    "modules/count/smoke.json"
+   ],
+   "message": null
+  },
+  {
+   "name": "a module beside screen files",
+   "paths": [
+    "screens/App.tsx",
+    "modules/count_2/SKILL.md",
+    "modules/count_2/tool.json",
+    "modules/count_2/main.py",
+    "modules/count_2/requirements.lock",
+    "modules/count_2/smoke.json",
+    "modules/util.ts"
+   ],
+   "message": null
+  },
+  {
+   "name": "a module name of 40 characters",
+   "paths": [
+    "modules/abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/main.py"
+   ],
+   "message": null
+  },
+  {
+   "name": "a module name of 41 characters",
+   "paths": [
+    "modules/abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/main.py"
+   ],
+   "message": "A module file is modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a module name with a capital",
+   "paths": [
+    "modules/Count/main.py"
+   ],
+   "message": "A module file is modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a module name that starts with a digit",
+   "paths": [
+    "modules/1count/main.py"
+   ],
+   "message": "A module file is modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a module name with a dash",
+   "paths": [
+    "modules/count-x/main.py"
+   ],
+   "message": "A module file is modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a sixth file in a module",
+   "paths": [
+    "modules/count/extra.py"
+   ],
+   "message": "A module file is modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a module file in the wrong case",
+   "paths": [
+    "modules/count/skill.md"
+   ],
+   "message": "A module file is modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a module file at depth 2",
+   "paths": [
+    "modules/main.py"
+   ],
+   "message": "A module file is modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a module file at depth 4",
+   "paths": [
+    "modules/count/src/main.py"
+   ],
+   "message": "A module file is modules/<name>/<file>. The name starts with a to z, and has only a to z, 0 to 9 and _, up to 40 characters. The file is SKILL.md, tool.json, main.py, requirements.lock or smoke.json."
+  },
+  {
+   "name": "a tool.json at the top level",
+   "paths": [
+    "tool.json"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "a python file outside modules",
+   "paths": [
+    "lib/main.py"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "a module folder in the wrong case",
+   "paths": [
+    "Modules/count/main.py"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "a module name that is a Windows name",
+   "paths": [
+    "modules/con/main.py"
+   ],
+   "message": "A part of a path is a reserved Windows name, such as CON or COM1. Rename it."
   }
  ]
 }
