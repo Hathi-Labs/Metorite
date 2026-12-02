@@ -59,7 +59,9 @@ def _action(kind: str = "email", meeting_id: str = "m-alice") -> SimpleNamespace
         id="a1", meeting_id=meeting_id, description="send the quote",
         confidence=0.95, status="draft", due_hint=None, segment_ids=[],
         resulting_task_id=None, kind=kind,
-        payload={"email_to": "customer@acme.com"},
+        # Task 4829: the fake DB cannot serve the recheck, so this row carries regen False.
+        # Do not remove the flag as noise. The R8 tests cover the recheck.
+        payload={"email_to": "customer@acme.com", "regen": False},
         dispatch_ref=None, dispatch_error=None, created_at=None,
     )
 

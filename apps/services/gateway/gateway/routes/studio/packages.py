@@ -312,8 +312,16 @@ answer to the store as ``studio_held`` (J7a). The store calls the code-right
 gate under the row lock, and the route answers 403 ``code_off`` or
 ``code_paused``. A GET answers ``writable: false`` and the code then. A stale
 ``based_on`` is 409 ``draft_changed``, and a draft over the limits is 422
-``limit_exceeded``. These two routes are the only readers of the code right in
-this file: a draft save and a publish never read it (J7a, acceptance 9).
+``limit_exceeded``. A save of an empty map clears the files with no gate
+(G8b decision 4). No handler of this file calls the code right itself.
+
+**A publish of the draft files (G8b, task 4858).** ``_publish_draft`` asks
+``members_holding_studio`` BEFORE it opens its session and passes
+``studio_held`` to ``store.publish_version``. The store asks the gate only
+when the draft holds files, so a manifest publish never reads it (J7a,
+acceptance 9). The body takes an optional ``files_based_on``: the
+``draft_files_sha256`` of the read. A stale value is 409 ``draft_changed``.
+A TS draft onto a stored tool is 409 ``sandbox_tool_publish_refused``.
 ``routes/studio/files.py`` serves the files of a record (D13b), not these.
 
 **Create.** There is no idempotency key. A second create with the same
@@ -1085,7 +1093,8 @@ async def save_draft_files(
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,
                          origin: str, *, known: dict[str, str] | None = None,
                          first_of: str | None = None,
-                         template_manifest: dict[str, Any] | None = None) -> dict[str, Any]:
+                         template_manifest: dict[str, Any] | None = None,
+                         files_expected: str | None = None) -> dict[str, Any]:
     """Publish the draft of the package *pid* of the caller, project its objects
     and keep the private install, in one transaction. The publish route and the
     template route both call it: there is ONE publish path.
@@ -1100,9 +1109,16 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
     OPM-1: a draft whose manifest id is an Operations listing
     (``templates.OPS_TEMPLATE_IDS``) publishes only for an org on
     ``OPS_APPS_ORGS``. Else the answer is 422 :data:`TEMPLATE_OFF`, before
-    any write. So the publish route is no second door to the listing."""
+    any write. So the publish route is no second door to the listing.
+
+    G8b: the call asks ``members_holding_studio`` (``_studio_held``) BEFORE
+    it opens its session, and the store asks the code-right gate only when
+    the draft holds files. *files_expected* is the ``draft_files_sha256`` of
+    the read. A stale value is 409 ``draft_changed``, and a gate refusal is
+    403 ``code_off`` or ``code_paused``. Each refusal writes nothing."""
     if known is None:
         known = await _catalog()
+    held = await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():
             if first_of is not None:
@@ -1121,7 +1137,9 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                     # A PUT between the two sessions changed the draft.
                     raise _package_exists(pid)
             version = await store.publish_version(db, user.email, pid, notes, catalog=known,
-                                                  expected_hash=expected)
+                                                  expected_hash=expected,
+                                                  files_expected_hash=files_expected,
+                                                  studio_held=held)
             if version is None or version.manifest is None:
                 raise _not_found()
             result = await objects_store.sync_objects(
@@ -1147,7 +1165,10 @@ async def publish(
     """Publish the draft of a package of the caller as the next version, and
     bring the object rows to its manifest, in one transaction. With
     ``based_on`` in the body, the stored draft must still have that hash, or
-    the answer is 409 ``draft_changed`` and nothing is written."""
+    the answer is 409 ``draft_changed`` and nothing is written. G8b: with
+    ``files_based_on``, the draft files must still have that hash, with the
+    same 409. A draft that holds files asks the code-right gate again: 403
+    ``code_off`` or ``code_paused``."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
@@ -1159,8 +1180,10 @@ async def publish(
         raise _unprocessable("The release notes are text.", [
             {"path": "$.notes", "message": "The release notes are text."}])
     expected = _based_on(body.get("based_on"))
+    files_expected = _based_on(body.get("files_based_on"), "$.files_based_on")
     origin = _origin(body.get("origin"))
-    return await _publish_draft(user, pid, notes, expected, origin)
+    return await _publish_draft(user, pid, notes, expected, origin,
+                                files_expected=files_expected)
 
 
 @router.get("/packages/{package_id}/versions")
@@ -1499,8 +1522,8 @@ async def _org_gate(db: Any, user: UserContext, pid: str, target: store.InstallT
     A paused package is 423 ``package_paused``, the code of the door of J3a,
     even with an approval. A live version that is not ``approved`` makes the
     call ask for the approval (``store.request_org_approval``), and the
-    answer is the 202 body: no install. A rejected live version is 409
-    ``review_conflict``."""
+    answer is the 202 body: no install. A rejected live version, and a live
+    version that holds TS files (G8b decision 5), is 409 ``review_conflict``."""
     if target.paused:
         raise HTTPException(status_code=PAUSED_STATUS, detail={
             "code": PACKAGE_PAUSED, "message": PAUSED_TEXT})
@@ -2069,9 +2092,11 @@ async def request_approval(
 
     ``auto`` moves to ``pending``, with one audit row in the store. A second
     ask of a ``pending`` version writes nothing and answers the same 202. An
-    ``approved`` or a ``rejected`` version is 409 ``review_conflict``. Another
-    member, another org and a version that does not exist get 404. The
-    handler takes no body."""
+    ``approved`` or a ``rejected`` version is 409 ``review_conflict``. G8b
+    decision 5: a version that holds TS files is 409 ``review_conflict`` with
+    ``store.SCREEN_REVIEW_WAITS``, and nothing is written. Another member,
+    another org and a version that does not exist get 404. The handler takes
+    no body."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):

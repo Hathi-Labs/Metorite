@@ -16,6 +16,12 @@
  * The geometry, the move plan and the optimistic re-tally are pure and live
  * in ../lib/board.ts — this file is the pixels and the HTML5 drag events.
  *
+ * CRM-X8b: a member chooses the fields of a card, folds a lane to a narrow
+ * strip, and can put the won and the lost deals in one lane. The rules are in
+ * ../lib/boardShape.ts. A folded lane and each stage row of the closed lane
+ * bind the same three drop handlers (`dropProps`), so a stage move does not
+ * change.
+ *
  * WS-53 CRM-C2: a lane is the shared `BoardColumn`, and a card is the shared
  * `TaskCardShell`. So this board has the shape of the Projects and My Tasks
  * boards. The lane colour is `stageAccent`, in the inset chip of the header.
@@ -23,13 +29,15 @@
 
 import { Board } from "@/components/board/Board";
 import { BoardColumn } from "@/components/board/BoardColumn";
+import { StageChip } from "@/components/board/StageChip";
 import Icon from "@/components/Icon";
 import { TaskCardShell, TaskCardTitle } from "@/components/TaskCardShell";
 import { TaskMeta } from "@/components/TaskMeta";
 import Button from "@/components/ui/Button";
 import { SkeletonBoard } from "@/components/ui/Skeleton";
+import { accentForHue } from "@/lib/statusAccent";
 import type { MetaChip } from "@/lib/taskCard";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   dealForecastLine,
   leadForecastLines,
@@ -44,16 +52,29 @@ import {
   type LeadLane,
   type RotLevel,
 } from "../lib/board";
+import {
+  cardFacts,
+  cardNextChip,
+  shownCardFields,
+  splitClosed,
+  toggleId,
+  type CardFact,
+} from "../lib/boardShape";
 import { cardLabel } from "../lib/cardLabel";
 import { isLocked, type CrmMode } from "../lib/connect";
 import { isRetired } from "../lib/emptyStages";
+import type { FieldDef } from "../lib/fields";
 import { money, shortEmail, stageAgeLabel } from "../lib/format";
 import { plusLabel } from "../lib/reports";
 import { useCompactMoney } from "../lib/useCompactMoney";
 import { nextActivityChip } from "../lib/nextActivity";
 import type { Deal, Lead, Status } from "../lib/types";
+import type { BoardShapeControl } from "../lib/useBoardShape";
 
 type Card = Deal | Lead;
+
+/** The name of the lane that holds the won and the lost deals. */
+export const CLOSED_LANE_TITLE = "Won and lost";
 
 export default function KanbanBoard({
   entity = "deals",
@@ -69,6 +90,8 @@ export default function KanbanBoard({
   onMore,
   moreLane = null,
   failed = false,
+  shape = null,
+  fieldDefs = null,
 }: {
   /** Which record the cards are. Deals unless stated. */
   entity?: "deals" | "leads";
@@ -100,10 +123,30 @@ export default function KanbanBoard({
   moreLane?: string | null;
   /** The last read failed. With no lane to show, the board says so (CRM-U15). */
   failed?: boolean;
+  /**
+   * The member's choices for this board (CRM-X8b). Omitted, the board draws
+   * the standard card, no lane folds and no lane is merged.
+   */
+  shape?: BoardShapeControl | null;
+  /** The custom fields that a card can show. */
+  fieldDefs?: FieldDef[] | null;
 }) {
   const [dragging, setDragging] = useState<Card | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const isDeals = entity === "deals";
+  const fields = shownCardFields(entity, shape?.shape.cardFields ?? null, fieldDefs);
+  const folded = new Set(shape?.shape.folded ?? []);
+  const openClosed = new Set(shape?.shape.openClosed ?? []);
+  // A fold moves its button to another place in the page, so the focus goes
+  // back to it. Without this the keyboard falls to the top of the page.
+  const refocus = useRef<string | null>(null);
+  const foldedKey = shape?.shape.folded.join(" ") ?? "";
+  useEffect(() => {
+    const id = refocus.current;
+    if (!id) return;
+    refocus.current = null;
+    document.querySelector<HTMLElement>(`[data-lane-fold="${CSS.escape(id)}"]`)?.focus();
+  }, [foldedKey]);
 
   if (loading && lanes.length === 0) {
     // CRM-U15: the first read of a board shows lanes to come, not blank space.
@@ -160,6 +203,99 @@ export default function KanbanBoard({
     );
   }
 
+  // The won and the lost deals in one lane (CRM-X8b), on the Deals board only.
+  const all = lanes as Array<BoardLane | LeadLane>;
+  const { open, closed } =
+    isDeals && shape?.shape.mergeClosed ? splitClosed(all) : { open: all, closed: [] };
+
+  /** The three drop handlers of one stage: a lane, folded or not, or a row of the closed lane. */
+  const dropProps = (status: Status) => ({
+    onDragOver: (e: React.DragEvent) => {
+      e.preventDefault();
+      setOver(status.id);
+    },
+    onDragLeave: () => setOver((v) => (v === status.id ? null : v)),
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      setOver(null);
+      if (!dragging || readOnly) return;
+      const move = planMove(dragging, status.id);
+      setDragging(null);
+      // A drop back into the same lane is not a transition: sending
+      // it would write a dwell of zero and a "Proposal → Proposal"
+      // line onto the timeline.
+      if (move) onMove(move, status);
+    },
+  });
+
+  const cardsOf = (lane: BoardLane | LeadLane) =>
+    (lane.rows as Card[]).map((card) => (
+      <RecordCard
+        key={card.id}
+        entity={entity}
+        card={card}
+        locked={readOnly}
+        mode={mode}
+        atCursor={card.id === cursorId}
+        warnLost={needsLostReason(card, lane.status)}
+        // WS-26h rot: presentation only. The card's EXISTING
+        // stage-age badge changes colour and nothing else moves,
+        // closes or hides — discipline by visibility, not locks.
+        rot={rotLevel(
+          (card as Deal).status_changed_at,
+          isDeals ? lane.status.max_dwell_days : null,
+        )}
+        maxDwellDays={isDeals ? (lane.status.max_dwell_days ?? null) : null}
+        // CRM-X3: overdue, today, later or none. A won or lost
+        // lane gets no chip.
+        next={cardNextChip(nextActivityChip(card.next_activity, lane.status.type), fields)}
+        fields={fields}
+        fieldDefs={fieldDefs}
+        onDragStart={(e) => {
+          // ⚠️ Firefox refuses to START a drag unless dragstart
+          // sets something on the dataTransfer — without this the
+          // board is inert there while working everywhere else.
+          e.dataTransfer.setData("text/plain", card.id);
+          e.dataTransfer.effectAllowed = "move";
+          setDragging(card);
+        }}
+        onDragEnd={() => setDragging(null)}
+        onOpen={() => onOpen(card.id)}
+      />
+    ));
+
+  const moreButton = (lane: BoardLane | LeadLane) =>
+    onMore && lane.rows.length < lane.count ? (
+      <Button
+        variant="secondary"
+        size="sm"
+        loading={moreLane === lane.status.id}
+        onClick={() => onMore(lane.status.id)}
+      >
+        {showMoreLabel(lane.count - lane.rows.length)}
+      </Button>
+    ) : undefined;
+
+  const foldButton = (status: Status, isFolded: boolean) => {
+    const label = `${isFolded ? "Unfold" : "Fold"} ${status.name}`;
+    return shape ? (
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        className="shrink-0"
+        icon={isFolded ? "ChevronsLeftRight" : "ChevronsRightLeft"}
+        aria-label={label}
+        title={label}
+        aria-expanded={!isFolded}
+        data-lane-fold={status.id}
+        onClick={() => {
+          refocus.current = status.id;
+          shape.change({ folded: toggleId(shape.shape.folded, status.id) });
+        }}
+      />
+    ) : undefined;
+  };
+
   return (
     <>
       {!loading && emptyNote ? (
@@ -169,8 +305,9 @@ export default function KanbanBoard({
         </p>
       ) : null}
       <Board data-guide="crm.pipeline" className="flex-1">
-        {(lanes as Array<BoardLane | LeadLane>).map((lane, laneIndex) => {
+        {open.map((lane, laneIndex) => {
           const isTarget = over === lane.status.id;
+          const isFolded = folded.has(lane.status.id);
           return (
             <BoardColumn
               key={lane.status.id}
@@ -182,76 +319,85 @@ export default function KanbanBoard({
                 count: lane.count,
                 icon: stageIcon(lane.status.type),
               }}
+              folded={isFolded}
+              headerActions={foldButton(lane.status, isFolded)}
               dropTarget={isTarget && !readOnly}
               // CRM-C3: a hidden stage, or one that Zoho no longer lists, shows
               // only with records, and says so.
               hidden={isRetired(lane.status)}
               empty={lane.rows.length === 0 ? "Nothing here" : undefined}
               totals={<LaneTotals lane={lane} isDeals={isDeals} />}
-              footer={
-                onMore && lane.rows.length < lane.count ? (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    loading={moreLane === lane.status.id}
-                    onClick={() => onMore(lane.status.id)}
-                  >
-                    {showMoreLabel(lane.count - lane.rows.length)}
-                  </Button>
-                ) : undefined
-              }
-              onDragOver={(e) => {
-                e.preventDefault();
-                setOver(lane.status.id);
-              }}
-              onDragLeave={() => setOver((v) => (v === lane.status.id ? null : v))}
-              onDrop={(e) => {
-                e.preventDefault();
-                setOver(null);
-                if (!dragging || readOnly) return;
-                const move = planMove(dragging, lane.status.id);
-                setDragging(null);
-                // A drop back into the same lane is not a transition: sending
-                // it would write a dwell of zero and a "Proposal → Proposal"
-                // line onto the timeline.
-                if (move) onMove(move, lane.status);
-              }}
+              footer={moreButton(lane)}
+              {...dropProps(lane.status)}
             >
-              {(lane.rows as Card[]).map((card) => (
-                <RecordCard
-                  key={card.id}
-                  entity={entity}
-                  card={card}
-                  locked={readOnly}
-                  mode={mode}
-                  atCursor={card.id === cursorId}
-                  warnLost={needsLostReason(card, lane.status)}
-                  // WS-26h rot: presentation only. The card's EXISTING
-                  // stage-age badge changes colour and nothing else moves,
-                  // closes or hides — discipline by visibility, not locks.
-                  rot={rotLevel(
-                    (card as Deal).status_changed_at,
-                    isDeals ? lane.status.max_dwell_days : null,
-                  )}
-                  maxDwellDays={isDeals ? (lane.status.max_dwell_days ?? null) : null}
-                  // CRM-X3: overdue, today, later or none. A won or lost
-                  // lane gets no chip.
-                  next={nextActivityChip(card.next_activity, lane.status.type)}
-                  onDragStart={(e) => {
-                    // ⚠️ Firefox refuses to START a drag unless dragstart
-                    // sets something on the dataTransfer — without this the
-                    // board is inert there while working everywhere else.
-                    e.dataTransfer.setData("text/plain", card.id);
-                    e.dataTransfer.effectAllowed = "move";
-                    setDragging(card);
-                  }}
-                  onDragEnd={() => setDragging(null)}
-                  onOpen={() => onOpen(card.id)}
-                />
-              ))}
+              {cardsOf(lane)}
             </BoardColumn>
           );
         })}
+        {closed.length > 0 ? (
+          <BoardColumn
+            key="closed"
+            guideAnchor={open.length === 0}
+            header={{
+              accent: accentForHue("gray"),
+              title: CLOSED_LANE_TITLE,
+              // A count of deals. The lane draws no money of its own.
+              count: closed.reduce((n, lane) => n + lane.count, 0),
+              icon: "Archive",
+            }}
+          >
+            {closed.map((lane) => {
+              const { status } = lane;
+              const showing = openClosed.has(status.id);
+              return (
+                <div
+                  key={status.id}
+                  role="group"
+                  aria-label={`${status.name}, ${lane.count} ${lane.count === 1 ? "deal" : "deals"}`}
+                  data-closed-stage={status.id}
+                  className={`tech-transition flex shrink-0 flex-col gap-2 rounded-md border border-border bg-background p-2 ${
+                    over === status.id && !readOnly ? "ring-2 ring-primary/40" : ""
+                  }`}
+                  {...dropProps(status)}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <StageChip
+                      accent={stageAccent(status, mode)}
+                      title={status.name}
+                      count={lane.count}
+                      icon={stageIcon(status.type)}
+                    />
+                    {isRetired(status) ? (
+                      <span className="shrink-0 text-[10px] text-muted-foreground">Hidden</span>
+                    ) : null}
+                  </div>
+                  <div className="px-1 text-[10px] text-muted-foreground">
+                    {/* The figures of this stage, as the gateway sent them. */}
+                    <LaneTotals lane={lane} isDeals paged={showing} />
+                  </div>
+                  {lane.count > 0 ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="w-full justify-start"
+                      icon={showing ? "ChevronDown" : "ChevronRight"}
+                      aria-expanded={showing}
+                      aria-label={`${showing ? "Hide" : "Show"} the ${status.name} deals`}
+                      disabled={!shape}
+                      onClick={() =>
+                        shape?.change({ openClosed: toggleId(shape.shape.openClosed, status.id) })
+                      }
+                    >
+                      {showing ? "Hide deals" : "Show deals"}
+                    </Button>
+                  ) : null}
+                  {showing ? cardsOf(lane) : null}
+                  {showing ? moreButton(lane) : null}
+                </div>
+              );
+            })}
+          </BoardColumn>
+        ) : null}
       </Board>
     </>
   );
@@ -270,7 +416,16 @@ export function showMoreLabel(remaining: number): string {
  * The figures cover the whole lane. The cards below are one page of it. A
  * header that counted only the cards would understate the busy lane.
  */
-function LaneTotals({ lane, isDeals }: { lane: BoardLane | LeadLane; isDeals: boolean }) {
+function LaneTotals({
+  lane,
+  isDeals,
+  paged = true,
+}: {
+  lane: BoardLane | LeadLane;
+  isDeals: boolean;
+  /** The cards of the lane show, so "showing N" has a meaning. */
+  paged?: boolean;
+}) {
   const compact = useCompactMoney();
   // The lane's other currencies (task 887). The app adds no two currencies.
   const plus = isDeals ? plusLabel(lane.others, (o) => o.amount) : "";
@@ -292,7 +447,7 @@ function LaneTotals({ lane, isDeals }: { lane: BoardLane | LeadLane; isDeals: bo
           {plus}
         </span>
       )}
-      {lane.rows.length < lane.count && (
+      {paged && lane.rows.length < lane.count && (
         <span className="text-muted-foreground">showing {lane.rows.length}</span>
       )}
     </span>
@@ -308,6 +463,8 @@ function RecordCard({
   rot,
   maxDwellDays,
   next,
+  fields,
+  fieldDefs,
   onDragStart,
   onDragEnd,
   onOpen,
@@ -325,6 +482,9 @@ function RecordCard({
   maxDwellDays: number | null;
   /** The next-activity chip, or null for none (`lib/nextActivity.ts`). */
   next: MetaChip | null;
+  /** The fields that the member put on a card (CRM-X8b). */
+  fields: ReadonlySet<string>;
+  fieldDefs: FieldDef[] | null;
   onDragStart: (e: React.DragEvent) => void;
   onDragEnd: () => void;
   onOpen: () => void;
@@ -332,8 +492,14 @@ function RecordCard({
   const deal = entity === "deals" ? (card as Deal) : null;
   const lead = entity === "leads" ? (card as Lead) : null;
   const title = deal ? deal.name : (lead?.lead_name ?? "");
-  const detail = deal ? deal.organization_name : (lead?.organization_name ?? lead?.email);
+  const company = deal ? deal.organization_name : (lead?.organization_name ?? lead?.email);
+  const detail = fields.has("company") ? company : null;
   const overdue = next?.tone === "danger";
+  const facts: CardFact[] = cardFacts(card, fields, fieldDefs, detail);
+  const showAmount = Boolean(deal) && fields.has("amount");
+  const showAge = Boolean(deal) && fields.has("stage_age");
+  const source = lead && fields.has("source") ? lead.lead_source : null;
+  const showOwner = fields.has("owner");
   return (
     <TaskCardShell
       // A record that Zoho owns does not move here (CRM-Z7): the write would
@@ -347,12 +513,13 @@ function RecordCard({
       // card: the money or the company, the next step and the warnings.
       ariaLabel={cardLabel({
         title,
-        amount: deal ? money(deal.amount, deal.currency) : null,
+        amount: deal && showAmount ? money(deal.amount, deal.currency) : null,
         detail,
         next,
         overdue,
-        stageAge: deal ? stageAgeLabel(deal.status_changed_at) : null,
-        rot: deal ? rot : undefined,
+        facts: facts.map((fact) => fact.text),
+        stageAge: deal && showAge ? stageAgeLabel(deal.status_changed_at) : null,
+        rot: deal && showAge ? rot : undefined,
         needsReason: warnLost,
       })}
       atCursor={atCursor}
@@ -373,36 +540,53 @@ function RecordCard({
         </p>
       )}
       {next && <TaskMeta chips={[next]} />}
-      {deal ? (
+      {showAmount || showAge ? (
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-medium text-foreground">
-            {money(deal.amount, deal.currency)}
-          </span>
-          <span
-            className={`text-[10px] ${ROT_TONES[rot]}`}
-            title={
-              maxDwellDays === null
-                ? "Time in this stage"
-                : `Time in this stage — this stage allows ${maxDwellDays} day(s)`
-            }
-          >
-            {stageAgeLabel(deal.status_changed_at)}
-          </span>
+          {deal && showAmount ? (
+            <span className="text-xs font-medium text-foreground">
+              {money(deal.amount, deal.currency)}
+            </span>
+          ) : null}
+          {deal && showAge ? (
+            <span
+              className={`ml-auto text-[10px] ${ROT_TONES[rot]}`}
+              title={
+                maxDwellDays === null
+                  ? "Time in this stage"
+                  : `Time in this stage — this stage allows ${maxDwellDays} day(s)`
+              }
+            >
+              {stageAgeLabel(deal.status_changed_at)}
+            </span>
+          ) : null}
         </div>
-      ) : (
-        lead?.lead_source && (
-          <p className="truncate text-[10px] text-muted-foreground">{lead.lead_source}</p>
-        )
-      )}
-      <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
-        <Icon name="User" className="w-3 h-3 shrink-0" />
-        <span className="truncate">{shortEmail(card.owner_email)}</span>
-        {warnLost && (
-          <span className="ml-auto text-[10px] text-warning" title="Marking this lost will ask for a reason">
-            needs reason
-          </span>
-        )}
-      </div>
+      ) : null}
+      {source ? <p className="truncate text-[10px] text-muted-foreground">{source}</p> : null}
+      {facts.map((fact) => (
+        <p
+          key={fact.key}
+          data-card-fact={fact.key}
+          title={fact.text}
+          className="truncate text-[10px] text-muted-foreground"
+        >
+          {fact.text}
+        </p>
+      ))}
+      {showOwner || warnLost ? (
+        <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
+          {showOwner ? (
+            <>
+              <Icon name="User" className="w-3 h-3 shrink-0" />
+              <span className="truncate">{shortEmail(card.owner_email)}</span>
+            </>
+          ) : null}
+          {warnLost && (
+            <span className="ml-auto text-[10px] text-warning" title="Marking this lost will ask for a reason">
+              needs reason
+            </span>
+          )}
+        </div>
+      ) : null}
     </TaskCardShell>
   );
 }
