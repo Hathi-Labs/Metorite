@@ -39,8 +39,16 @@ one token. Before the first request, the run refuses a row whose plain
 **Logs.** A log line holds an object name, a count and a code. It holds no
 record value, no field value, no token and no secret.
 
-Two limits of this slice. The run reads no delete feed: MIR-1c adds the
-deletes. Each JSON answer is parsed on the event loop by the adapter.
+**The deletes (MIR-1c, §4.4).** After the read of changes, each object reads
+its delete feed (``list_deleted``) from ``del_since`` and ``del_after`` of its
+``salesforce:obj:`` state. When all objects are read, each object runs the id
+walk once in 24 hours. The walk stamps ``ext_seen_at``, and after a complete
+walk a row goes only when two walks missed it, by the rule of
+``engine._drop_stale``. ``salesforce_scheduler.py`` starts a run on a
+schedule, through :func:`start`.
+
+One limit of this slice. Each JSON answer is parsed on the event loop by the
+adapter.
 """
 
 from __future__ import annotations
@@ -70,8 +78,14 @@ from gateway.crm_sources.base import (
     UntrustedHost,
 )
 from gateway.crm_sync import runs
+from gateway.crm_sync.engine import MODULE_WALK_GAP, REFUSE_FRACTION, REFUSE_MIN_ROWS
 from gateway.crm_sync.runs import CursorRow, RunLost
-from gateway.routes.crm.core import savepoint, upsert_module_records_from_source
+from gateway.routes.crm.core import (
+    delete_module_records_from_source,
+    mark_module_records_seen_from_source,
+    savepoint,
+    upsert_module_records_from_source,
+)
 
 _log = get_logger("crm.salesforce_mirror")
 
@@ -130,14 +144,23 @@ def mirror_allowed(organization_id: str | None) -> bool:
     org = str(organization_id or "").strip().lower()
     if not org:
         return False
+    listed = listed_orgs()
+    return "*" in listed or org in listed
+
+
+def listed_orgs() -> frozenset[str]:
+    """The entries of ``SALESFORCE_MIRROR_ORGS``, in lower case (MIR-1c).
+
+    :func:`mirror_allowed` reads the flag through it, and the schedule reads
+    it to know which orgs to look at. ``*`` is one entry. Empty, or a fault,
+    gives no entry."""
     try:
         from acb_common import get_settings
 
         raw = str(getattr(get_settings(), "salesforce_mirror_orgs", "") or "")
     except Exception:
-        return False
-    listed = _parse_orgs(raw)
-    return "*" in listed or org in listed
+        return frozenset()
+    return _parse_orgs(raw)
 
 
 # ── Refusals that a route turns into a status ───────────────────────────────
@@ -418,6 +441,8 @@ class _Run:
     written: int = 0
     failed: int = 0
     objects: int = 0
+    #: MIR-1c: the rows that the delete feed and the id walk removed.
+    deleted: int = 0
     skipped: dict[str, str] = field(default_factory=dict)
     owners: dict[str, str] = field(default_factory=dict)
 
@@ -450,6 +475,7 @@ class _Run:
             "objects": self.objects,
             "written": self.written,
             "failed": self.failed,
+            "deleted": self.deleted,
             "rows_partial": int(getattr(src, "rows_partial", 0) or 0),
             "calls": int(getattr(src, "credits_used", 0) or 0),
             "skipped": dict(sorted(self.skipped.items())),
@@ -669,10 +695,268 @@ async def _taken_modules(org: str) -> frozenset[str]:
     return frozenset(names)
 
 
+# ── The delete feed and the id walk (MIR-1c, §4.4) ──────────────────────────
+
+#: The keys of the delete feed in the ``salesforce:obj:<Object>`` state:
+#: the keyset cursor of ``list_deleted``, the keyset it was taken with, and
+#: ``none`` when the object has no delete feed.
+DEL_SINCE = "del_since"
+DEL_AFTER = "del_after"
+DEL_KEYSET = "del_keyset"
+DEL_FEED = "del_feed"
+
+#: The keys of the id walk in the same state. ``walk_prev`` is the start of
+#: the last complete walk whose delete check passed. ``walk_start``,
+#: ``walk_after``, ``walk_count`` and ``walk_known`` keep a walk in progress
+#: over several runs: its start (the stamp of each row it lists), its last
+#: id, the ids it read, and the count of Salesforce at its start (-1 when
+#: that count failed). ``walk_done_at`` is the end of the last complete walk,
+#: and ``walk_refused`` is the code of its refusal, or absent.
+WALK_PREV = "walk_prev"
+WALK_START = "walk_start"
+WALK_AFTER = "walk_after"
+WALK_COUNT = "walk_count"
+WALK_KNOWN = "walk_known"
+WALK_DONE = "walk_done_at"
+WALK_REFUSED = "walk_refused"
+
+#: A walk starts at most once in this time for each object, and two walks
+#: closer than this are one strike (the rule of the Zoho walk, task 3870).
+WALK_EVERY = MODULE_WALK_GAP
+
+
+def _whole(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+async def _merge_state(db: Any, org: str, key: str, changes: Mapping[str, Any]) -> None:
+    """Merge *changes* into the state of the row *key*, in the caller's
+    transaction. A ``None`` value removes its key."""
+    found = await runs.read_cursors(db, org, key)
+    row = found.get(key)
+    state = dict(row.state or {}) if row is not None else {}
+    for name, value in changes.items():
+        if value is None:
+            state.pop(name, None)
+        else:
+            state[name] = value
+    await runs.write_cursor(db, org, CursorRow(
+        key, row.last_pulled_at if row else None, state,
+        row.initial_done_at if row else None, row.last_reconciled_at if row else None), "ok")
+
+
+async def _object_state(org: str, key: str) -> dict[str, Any]:
+    async with tenant_session(org) as db:
+        found = await runs.read_cursors(db, org, key)
+    row = found.get(key)
+    return dict(row.state or {}) if row is not None else {}
+
+
+async def _read_deleted(run: _Run, sobject: str) -> None:
+    """Read the delete feed of one object from its cursor, and delete each
+    listed row of the copy. Each page, its deletes and its cursor commit in
+    one transaction. An object with no delete feed is not skipped: the id
+    walk finds its deletes."""
+    from gateway.crm_sources.salesforce.client import SalesforceObjectSkipped
+
+    src = run.source
+    described = await src.described(sobject)
+    module = module_of(sobject)
+    key = _object_key(sobject)
+    state = await _object_state(run.org, key)
+    since = _when(state.get(DEL_SINCE))
+    after = state.get(DEL_AFTER) if isinstance(state.get(DEL_AFTER), str) else None
+    cursor: SourceCursor | None = None
+    if state.get(DEL_KEYSET) == described.keyset and (since is not None or after is not None):
+        cursor = SourceCursor(since=since, page_token=after)
+    while True:
+        try:
+            page = await src.list_deleted(sobject, cursor)
+        except SalesforceObjectSkipped as exc:
+            if exc.code != "no_delete_feed":
+                raise
+            async with run.tx() as (db, _):
+                await _merge_state(db, run.org, key, {DEL_FEED: "none"})
+            return
+        last = page.records[-1] if page.records else None
+        nxt = page.next_cursor
+        nxt_state: SourceCursor | None
+        if nxt is None and last is not None:
+            # The feed ends on this page. Its last row is the next cursor.
+            at = None if described.keyset == "Id" else last.modified_at
+            keep = described.keyset == "Id" or at is not None
+            nxt_state = SourceCursor(since=at, page_token=last.ext_id) if keep else cursor
+        else:
+            nxt_state = nxt if nxt is not None else cursor
+        async with run.tx() as (db, _):
+            removed = await delete_module_records_from_source(
+                db, EXT_SOURCE, module, [r.ext_id for r in page.records], org=run.org)
+            run.deleted += removed
+            await _merge_state(db, run.org, key, {
+                DEL_SINCE: nxt_state.since.isoformat() if nxt_state and nxt_state.since else None,
+                DEL_AFTER: nxt_state.page_token if nxt_state else None,
+                DEL_KEYSET: described.keyset,
+                DEL_FEED: None,
+            })
+        if nxt is None:
+            if page.records:
+                _log.info("crm.salesforce_mirror.deletes_read sobject=%s listed=%s",
+                          sobject, len(page.records))
+            return
+        cursor = nxt
+
+
+_LOCAL_SQL = (
+    "SELECT count(*) AS n FROM crm_module_records WHERE organization_id = CAST(:org AS uuid) "
+    "AND ext_source = 'salesforce' AND module = :module"
+)
+#: The rows that the last complete walk and this walk both missed: the
+#: rule of ``engine._drop_stale``.
+_STALE_SQL = (
+    "SELECT ext_id FROM crm_module_records WHERE organization_id = CAST(:org AS uuid) "
+    "AND ext_source = 'salesforce' AND module = :module AND "
+    "((ext_seen_at IS NULL AND created_at < :prev) OR ext_seen_at < :prev)"
+)
+
+
+def walk_refusal(local: int, walked: int, known: int | None, stale: int) -> str | None:
+    """The code that refuses the delete of a complete walk, or ``None``.
+
+    The ladder of ``engine._drop_stale``: ``count_unknown`` when the count of
+    Salesforce is not known, ``empty_walk`` when the walk read nothing while
+    rows exist here, ``short_walk`` when it read fewer ids than Salesforce
+    counts, and ``large_delete`` for more than 20 percent of more than 10
+    rows."""
+    if known is None:
+        return "count_unknown"
+    if local and walked == 0:
+        return "empty_walk"
+    if walked < known:
+        return "short_walk"
+    if local > REFUSE_MIN_ROWS and stale > REFUSE_FRACTION * local:
+        return "large_delete"
+    return None
+
+
+async def _end_walk(
+    run: _Run, db: Any, module: str, start: datetime, prev: datetime | None,
+    walked: int, known: int | None,
+) -> tuple[datetime | None, str | None]:
+    """The delete check of a complete walk. Returns the new ``walk_prev`` and
+    the code of a refusal.
+
+    A walk that started less than :data:`WALK_EVERY` after the last complete
+    walk is no second strike, so it deletes nothing and keeps ``walk_prev``.
+    A refusal keeps the rows and ``walk_prev``."""
+    if prev is not None and start - prev < WALK_EVERY:
+        return prev, None
+    params = {"org": run.org, "module": module}
+    local = int((await db.execute(text(_LOCAL_SQL), params)).scalar() or 0)
+    stale: list[str] = []
+    if prev is not None:
+        stale = [str(r.ext_id) for r in
+                 (await db.execute(text(_STALE_SQL), {**params, "prev": prev})).fetchall()]
+    code = walk_refusal(local, walked, known, len(stale))
+    if code is not None:
+        _log.warning("crm.salesforce_mirror.walk_refused module=%s code=%s walked=%s "
+                     "known=%s local=%s stale=%s", module, code, walked, known, local, len(stale))
+        return prev, code
+    if stale:
+        run.deleted += await delete_module_records_from_source(
+            db, EXT_SOURCE, module, sorted(stale), org=run.org)
+    _log.info("crm.salesforce_mirror.walk_done module=%s walked=%s known=%s dropped=%s",
+              module, walked, known, len(stale))
+    return start, None
+
+
+async def _walk_object(run: _Run, sobject: str) -> None:
+    """The id walk of one object (§4.4). It starts once in
+    :data:`WALK_EVERY`, after the first read of the object is done, and goes
+    on from its own state keys. It reads the count of Salesforce at its
+    start. Each page stamps ``ext_seen_at`` of the rows it lists, in the
+    transaction of the page. The last page runs the delete check."""
+    src = run.source
+    module = module_of(sobject)
+    key = _object_key(sobject)
+    state = await _object_state(run.org, key)
+    if not state.get("done"):
+        return
+    start = _when(state.get(WALK_START))
+    prev = _when(state.get(WALK_PREV))
+    if start is None:
+        async with tenant_session(run.org) as db:
+            db_now = (await db.execute(text(_NOW_SQL))).scalar()
+        last = _when(state.get(WALK_DONE))
+        if last is not None and db_now - last < WALK_EVERY:
+            return
+        known = await src.count_records(sobject)
+        async with run.tx() as (db, db_now):
+            start = db_now
+            await _merge_state(db, run.org, key, {
+                WALK_START: start.isoformat(), WALK_AFTER: None, WALK_COUNT: 0,
+                WALK_KNOWN: known if known is not None else -1,
+            })
+        walked, after = 0, None
+    else:
+        walked = _whole(state.get(WALK_COUNT)) or 0
+        stored = _whole(state.get(WALK_KNOWN))
+        # A walk with no stored count refuses at its end (fail closed).
+        known = stored if stored is not None and stored >= 0 else None
+        after = state.get(WALK_AFTER) if isinstance(state.get(WALK_AFTER), str) else None
+    while True:
+        page = await src.list_ids(sobject, SourceCursor(page_token=after) if after else None)
+        ids = [r.ext_id for r in page.records]
+        done = page.next_cursor is None
+        async with run.tx() as (db, db_now):
+            if ids:
+                await mark_module_records_seen_from_source(
+                    db, EXT_SOURCE, module, ids, start, org=run.org)
+            walked += len(ids)
+            after = ids[-1] if ids else after
+            if not done:
+                await _merge_state(db, run.org, key, {WALK_AFTER: after, WALK_COUNT: walked})
+            else:
+                new_prev, code = await _end_walk(run, db, module, start, prev, walked, known)
+                await _merge_state(db, run.org, key, {
+                    WALK_START: None, WALK_AFTER: None, WALK_COUNT: None, WALK_KNOWN: None,
+                    WALK_PREV: new_prev.isoformat() if new_prev else None,
+                    WALK_DONE: db_now.isoformat(), WALK_REFUSED: code,
+                })
+        if done:
+            return
+
+
+async def _read_objects(run: _Run, names: list[str], taken: frozenset[str]) -> None:
+    """Read each object: its fields, its changes and its delete feed. Then
+    run the id walk of each object that was read. The walks go after every
+    read of changes, so a walk never spends the budget that a read of
+    changes needs (MIR-1c)."""
+    from gateway.crm_sources.salesforce.client import SalesforceObjectSkipped
+
+    read: list[str] = []
+    for sobject in names:
+        if module_of(sobject) in taken:
+            await _skip(run, sobject, "name_taken")
+            continue
+        try:
+            await _field_defs(run, sobject)
+            await _read_object(run, sobject)
+            await _read_deleted(run, sobject)
+        except SalesforceObjectSkipped as exc:
+            await _skip(run, sobject, exc.code)
+            continue
+        read.append(sobject)
+    for sobject in read:
+        try:
+            await _walk_object(run, sobject)
+        except SalesforceObjectSkipped as exc:
+            await _skip(run, sobject, exc.code)
+
+
 async def execute(org: str, run_id: str) -> str:
     """Run the mirror of *org* once, as the holder of *run_id*. Returns the
     final status. It never raises, except a cancel."""
-    from gateway.crm_sources.salesforce.client import SalesforceObjectSkipped, SalesforceStop
+    from gateway.crm_sources.salesforce.client import SalesforceStop
 
     run = _Run(org=org, run_id=run_id, started_at=datetime.now(UTC).isoformat())
     status, code = STATUS_OK, None
@@ -695,16 +979,7 @@ async def execute(org: str, run_id: str) -> str:
             run.skipped.update({str(s["name"]): str(s["code"]) for s in discovered.get("skipped") or []})
             await _write_run(run, STATUS_RUNNING, None, final=False)
             await _owners(run)
-            taken = await _taken_modules(org)
-            for sobject in names:
-                if module_of(sobject) in taken:
-                    await _skip(run, sobject, "name_taken")
-                    continue
-                try:
-                    await _field_defs(run, sobject)
-                    await _read_object(run, sobject)
-                except SalesforceObjectSkipped as exc:
-                    await _skip(run, sobject, exc.code)
+            await _read_objects(run, names, await _taken_modules(org))
     except RunLost:
         _log.info("crm.salesforce_mirror.run_lost")
         return "lost"
@@ -822,7 +1097,7 @@ async def state(org: str) -> dict[str, Any]:
     skipped: dict[str, Any] = found if isinstance(found, dict) else {}
     run = {k: last.get(k) for k in (
         "status", "code", "started_at", "finished_at", "objects", "written", "failed",
-        "rows_partial", "calls")} if last else None
+        "deleted", "rows_partial", "calls")} if last else None
     return {
         "active": _active(lock, db_now),
         "run": run,
@@ -885,9 +1160,11 @@ __all__ = [
     "claim",
     "delete_copy",
     "execute",
+    "listed_orgs",
     "mirror_allowed",
     "module_of",
     "run_active",
     "start",
     "state",
+    "walk_refusal",
 ]

@@ -13,8 +13,9 @@ read-only Salesforce mirror. MIR-1a is BUILT (task 4705): the adapter and the
 guard cap. MIR-1b is BUILT (task 4706): the runner, the stores, the three routes
 and the flag `SALESFORCE_MIRROR_ORGS`, dark.
 
-MIR-1c (rung 2) is ACTIVE too: the scheduled run and the id walk (§7.3,
-dispatch 2026-12-02). MIR-3 comes after rung 1. The other
+MIR-1c (rung 2) is BUILT (task 4707), dark: the schedule
+(`crm_sync/salesforce_scheduler.py`), the delete feed and the id walk (§7.3).
+MIR-3 comes after rung 1. The other
 connectors and the mapping (MIR-3) are PLANNED. Each slice needs its own audit
 (`work_plan.md` §1).
 
