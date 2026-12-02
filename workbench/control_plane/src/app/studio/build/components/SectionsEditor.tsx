@@ -11,15 +11,19 @@
  *
  * Each act calls one pure function of `sectionEdit.ts` through `act`. This file sends nothing by
  * itself, and it never calls the network. A section leaves only after the member confirms.
+ *
+ * STU-AF7f (task 4865): a refused title marks its field invalid and points it at the sentence. A
+ * Remove that is off carries its reason as the tip of the button. "A section needs one cell" is only
+ * that tip, so it never repeats under each section.
  */
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import SelectButton from "@/components/ui/SelectButton";
 import { PAGE_CAPS } from "@/lib/studio/pageModel";
 import {
-  SECTION_FULL, SECTION_HINT, addPageSection, addSectionCell, movePageSection, moveSectionCell, newSectionTitleWhy,
+  SECTION_FULL, SECTION_HINT, SECTION_LAST_CELL_WHY, addPageSection, addSectionCell, movePageSection, moveSectionCell, newSectionTitleWhy,
   removePageSection, removeSectionCell, renamePageSection, sectionTitleWhy, sectionsView,
 } from "@/lib/studio/sectionEdit";
 import CommitInput from "./CommitInput";
@@ -44,9 +48,11 @@ export default function SectionsEditor({ manifest, pageId, views, act, locked }:
   const [ask, setAsk] = useState<string | null>(null);
   // One message for each field, under its field. It goes when the member types again.
   const [why, setWhy] = useState<{ field: string; say: string } | null>(null);
+  const whyId = `${useId()}-why`;
   if (!view) return null;
   const clear = () => setWhy(null);
-  const refusal = (field: string) => (why?.field === field ? <p role="alert" className={alertClass}>{why.say}</p> : null);
+  const refusal = (field: string) => (why?.field === field ? <p id={whyId} role="alert" className={alertClass}>{why.say}</p> : null);
+  const invalidOf = (field: string) => (why?.field === field ? whyId : undefined);
   const choiceOf = (key: string) => (views.some((v) => v.id === pick[key]) ? pick[key] : views[0]?.id ?? "");
   const viewOptions = views.map((v) => ({ value: v.id, label: v.label }));
   const newChoice = choiceOf("");
@@ -61,7 +67,7 @@ export default function SectionsEditor({ manifest, pageId, views, act, locked }:
             <li key={s.id} data-section={s.id} className="flex flex-col gap-1 rounded-lg border border-border px-2 py-2">
               <div className="flex flex-nowrap items-center gap-2">
                 <CommitInput className="min-w-0 flex-1" label={`Title of the ${s.id} section`} value={s.title}
-                  maxLength={PAGE_CAPS.sectionTitle} disabled={locked} onEdit={clear}
+                  maxChars={PAGE_CAPS.sectionTitle} invalid={invalidOf(s.id)} disabled={locked} onEdit={clear}
                   onCommit={(t) => {
                     const say = sectionTitleWhy(t);
                     setWhy(say === null ? null : { field: s.id, say });
@@ -72,7 +78,7 @@ export default function SectionsEditor({ manifest, pageId, views, act, locked }:
                 <Button size="icon-sm" variant="ghost" icon="ChevronDown" aria-label={`Move the ${s.title} section down`}
                   disabled={locked || !s.canDown} onClick={() => act((m) => movePageSection(m, pageId, s.id, 1))} />
                 <Button size="icon-sm" variant="ghost" icon="Trash2" aria-label={`Remove the ${s.title} section`}
-                  disabled={locked || s.removeWhy !== null} onClick={() => setAsk(s.id)} />
+                  title={s.removeWhy ?? undefined} disabled={locked || s.removeWhy !== null} onClick={() => setAsk(s.id)} />
               </div>
               {refusal(s.id)}
               {s.removeWhy ? <p className={noteClass}>{s.removeWhy}</p> : null}
@@ -88,9 +94,10 @@ export default function SectionsEditor({ manifest, pageId, views, act, locked }:
                           onChange={(v) => act((m) => moveSectionCell(m, pageId, s.id, c.index, v))} />
                       ) : null}
                       <Button size="icon-sm" variant="ghost" icon="X" aria-label={`Remove cell ${c.index + 1} from ${s.title}`}
-                        disabled={locked || c.removeWhy !== null} onClick={() => act((m) => removeSectionCell(m, pageId, s.id, c.index))} />
+                        title={c.removeWhy ?? undefined} disabled={locked || c.removeWhy !== null}
+                        onClick={() => act((m) => removeSectionCell(m, pageId, s.id, c.index))} />
                     </div>
-                    {c.removeWhy ? <p className={noteClass}>{c.removeWhy}</p> : null}
+                    {c.removeWhy && c.removeWhy !== SECTION_LAST_CELL_WHY ? <p className={noteClass}>{c.removeWhy}</p> : null}
                   </li>
                 ))}
               </ul>
@@ -108,7 +115,7 @@ export default function SectionsEditor({ manifest, pageId, views, act, locked }:
       </ul>
       <div className={rowClass}>
         <CommitInput className="w-48" label={`Title of the new section of the ${pageId} page`} value={newTitle}
-          maxLength={PAGE_CAPS.sectionTitle} placeholder="Title, such as Done" disabled={locked || view.addWhy !== null} onEdit={clear}
+          maxChars={PAGE_CAPS.sectionTitle} invalid={invalidOf("")} placeholder="Title, such as Done" disabled={locked || view.addWhy !== null} onEdit={clear}
           onCommit={(t) => {
             const say = newSectionTitleWhy(t);
             setWhy(say === null ? null : { field: "", say });
