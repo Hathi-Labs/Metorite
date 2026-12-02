@@ -26,11 +26,11 @@ export function offerLine(phone: string): string {
 export const OFFER_LABEL = "Log this call";
 
 /**
- * The number that the Timeline reads as `callRequest`. The command bar's job
- * keeps its number. A tap on the offer takes a number of its own, past the
- * range of the job, so each tap asks again.
+ * The number that the Timeline reads as `callRequest`. It is the sum of the
+ * two counters: the command bar's job and the taps on the offer. Each counter
+ * only grows, so a bump of either one gives a number that the Timeline has
+ * not read before, and each source asks again. A zero means no ask.
  */
-export const OFFER_BASE = 1_000_000;
 export function callAskNumber(fromJob: number, fromOffer: number): number {
-  return fromOffer > 0 ? OFFER_BASE + fromOffer : fromJob;
+  return fromJob + fromOffer;
 }

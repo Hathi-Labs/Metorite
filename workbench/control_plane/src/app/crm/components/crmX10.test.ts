@@ -6,7 +6,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { callAskNumber, OFFER_BASE, OFFER_LABEL, offerFor, offerLine } from "../lib/callOffer";
+import { callAskNumber, OFFER_LABEL, offerFor, offerLine } from "../lib/callOffer";
 import { contactValue, telHref } from "../lib/fields";
 import CallOffer, { CallTap } from "./CallOffer";
 import FieldValue from "./FieldValue";
@@ -31,10 +31,21 @@ describe("the offer after a tap on a phone number", () => {
     expect(html).toContain('aria-label="Dismiss"');
   });
 
-  it("gives each tap on the offer a new composer ask, past the command bar's range", () => {
+  it("gives each tap on the offer, and each job of the command bar, a new composer ask", () => {
+    expect(callAskNumber(0, 0)).toBe(0);
     expect(callAskNumber(3, 0)).toBe(3);
-    expect(callAskNumber(3, 1)).toBe(OFFER_BASE + 1);
+    expect(callAskNumber(3, 1)).not.toBe(callAskNumber(3, 0));
     expect(callAskNumber(3, 2)).not.toBe(callAskNumber(3, 1));
+    // The command bar asks after an offer tap: the number must still change.
+    expect(callAskNumber(4, 1)).not.toBe(callAskNumber(3, 1));
+    // Every step of a mixed run reads as a new number.
+    const steps: Array<[number, number]> = [[0, 0], [0, 1], [1, 1], [1, 2], [2, 2], [3, 2]];
+    const seen = steps.map(([j, o]) => callAskNumber(j, o));
+    expect(new Set(seen).size).toBe(seen.length);
+  });
+  it("bumps the offer counter on each tap of the button", () => {
+    const sheet = read("./RecordSheet.tsx");
+    expect(sheet).toContain("setOfferAsk((n) => n + 1);");
   });
 });
 
