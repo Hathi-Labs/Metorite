@@ -153,8 +153,22 @@ def _record(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    parsed = []
+    for flag, text in zip(
+        ("--year-from", "--as-of", "--month-from", "--month-to"), need, strict=True
+    ):
+        try:
+            if len(text) != 10:
+                raise ValueError(text)
+            parsed.append(date.fromisoformat(text))
+        except ValueError:
+            print(
+                f"record-requests: write {flag} as YYYY-MM-DD, for example 2026-04-01.",
+                file=sys.stderr,
+            )
+            return 2
     try:
-        dates = Dates(*(date.fromisoformat(x) for x in need))
+        dates = Dates(*parsed)
         written = write_requests(Path(args.folder), args.company, args.ledger, dates)
     except ValueError as exc:
         print(f"record-requests: {exc}", file=sys.stderr)

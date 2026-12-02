@@ -442,3 +442,36 @@ def test_the_by_number_request_keeps_both_inputs_as_values(value):
     sv = root.find("BODY/DESC/STATICVARIABLES")
     assert sv.find("BridgeVchType").text == value and sv.find("BridgeVchNumber").text == value
     assert root.find("BODY/DESC/TDL/TDLMESSAGE/SYSTEM").text == envelope._BY_NUMBER_FILTER
+
+
+def test_the_recorder_fills_each_token_in_one_pass():
+    # An input that holds a token text ("AS-OF Traders") must not be filled again.
+    script = (ROOT / "recorder" / "record.ps1").read_text(encoding="utf-8")
+    assert "$tokenPattern.Replace($body," in script
+    assert "$body.Replace(" not in script
+
+
+@pytest.mark.parametrize("bad", ["x", "2026-13-30", "20260401"])
+def test_record_requests_names_the_flag_of_a_bad_date(tmp_path, capsys, bad):
+    from tally_bridge.__main__ import main
+
+    argv = [
+        "record-requests",
+        str(tmp_path),
+        "--company",
+        "Alpha Co",
+        "--ledger",
+        "Cash",
+        "--year-from",
+        bad,
+        "--as-of",
+        "2026-11-30",
+        "--month-from",
+        "2026-11-01",
+        "--month-to",
+        "2026-11-30",
+    ]
+    assert main(argv) == 2
+    err = capsys.readouterr().err
+    assert "--year-from" in err and "YYYY-MM-DD" in err
+    assert list(tmp_path.iterdir()) == []

@@ -66,6 +66,10 @@ if ($Guid) { $fills[$sampleGuid] = (Escape $Guid) }
 if ($VoucherType) { $fills['VOUCHER TYPE'] = (Escape $VoucherType) }
 if ($VoucherNumber) { $fills['>NUMBER<'] = '>' + (Escape $VoucherNumber) + '<' }
 
+$tokenPattern = New-Object System.Text.RegularExpressions.Regex (
+  ((@($fills.Keys) | ForEach-Object { [regex]::Escape($_) }) -join '|')
+)
+
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $log = Join-Path $Out 'run_log.txt'
 "run at $((Get-Date).ToString('o'))  url=$Url  year-from=$($dates['YEAR-FROM'])  as-of=$($dates['AS-OF'])  month=$($dates['MONTH-FROM'])..$($dates['MONTH-TO'])" |
@@ -92,7 +96,9 @@ try {
 foreach ($file in Get-ChildItem -Path $Requests -Filter 'R*.xml' | Sort-Object Name) {
   $name = [System.IO.Path]::GetFileNameWithoutExtension($file.Name)
   $body = [System.IO.File]::ReadAllText($file.FullName, [System.Text.Encoding]::UTF8)
-  foreach ($k in $fills.Keys) { $body = $body.Replace($k, $fills[$k]) }
+  # One pass: an input that holds a token text (a company named
+  # "AS-OF Traders") is never filled a second time.
+  $body = $tokenPattern.Replace($body, { param($m) $fills[$m.Value] })
   $bytes = [System.Text.Encoding]::UTF8.GetBytes($body)
   [System.IO.File]::WriteAllBytes((Join-Path $Out "$name.request.xml"), $bytes)
   $watch = [System.Diagnostics.Stopwatch]::StartNew()
