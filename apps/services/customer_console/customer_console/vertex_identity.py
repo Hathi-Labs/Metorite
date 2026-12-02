@@ -91,16 +91,20 @@ from typing import Any
 
 __all__ = [
     "DEFAULT_LOCATION",
+    "FEED_PROVIDERS",
     "LOCATION_ENV",
     "PROJECT_ENV",
     "TOKEN_DEADLINE_S",
+    "VertexNoToken",
     "VertexRefused",
     "VertexUnserved",
+    "feed_router_model",
     "fresh_token",
     "is_vertex",
     "machine_identity_vendors",
     "no_credential_detail",
     "public_refusal",
+    "serves",
     "signed_call",
 ]
 
@@ -211,6 +215,19 @@ class VertexUnserved(Exception):
     """
 
 
+class VertexNoToken(VertexUnserved):
+    """The token step failed, so no Vertex step of this walk can be signed.
+
+    ``skip_vendor`` is True, so ``walk_chain`` strikes the vendor and skips
+    the other Vertex steps of the chain (AROH-4c, review P3). Each of them
+    would wait for the same token again, up to :data:`TOKEN_DEADLINE_S`, and
+    count the same outage twice. No ``status_code``, so the walk still tries
+    the next step of another vendor.
+    """
+
+    skip_vendor = True
+
+
 class VertexRefused(Exception):
     """A request that the shared identity does not send.
 
@@ -284,6 +301,41 @@ def _unsafe_process_setting() -> str | None:
 def machine_identity_vendors() -> frozenset[str]:
     """The vendors that need no stored key. Empty while the setting is off."""
     return frozenset({_VENDOR}) if _project() else frozenset()
+
+
+def serves(model: str, invocation: str = _SERVED_VERB) -> bool:
+    """True when the machine's identity serves *model* with *invocation*.
+
+    The one rule of what Vertex serves here: chat on ``vertex_ai/gemini-*``.
+    :func:`signed_call` refuses every other step by it, and the catalog read
+    offers only the feed rows that it passes (AROH-4c, task 4812). The
+    setting is not read here. :func:`machine_identity_vendors` answers that.
+    """
+    return invocation == _SERVED_VERB and _SERVED_MODEL.fullmatch(model) is not None
+
+
+#: The ``litellm_provider`` values of the price list whose rows Vertex serves
+#: (AROH-4c, review P2-b). litellm files most GA Gemini models, such as
+#: ``gemini-2.5-flash``, under ``vertex_ai-language-models``, and the feed
+#: stores them as ``vertex_ai-language-models/<key>``.
+FEED_PROVIDERS = (_VENDOR, "vertex_ai-language-models")
+
+
+def feed_router_model(model: str) -> str | None:
+    """The Router id of one Vertex row of the feed, or None.
+
+    ``vertex_ai-language-models/gemini-2.5-flash`` and
+    ``vertex_ai-language-models/vertex_ai/gemini-2.5-flash`` both become
+    ``vertex_ai/gemini-2.5-flash``. A ``vertex_ai/`` id stays as it is. The
+    answer is not checked here. :func:`serves` decides if Vertex serves it.
+    """
+    alias = FEED_PROVIDERS[1] + "/"
+    if model.startswith(alias):
+        rest = model[len(alias):]
+        return rest if rest.startswith(_VENDOR + "/") else f"{_VENDOR}/{rest}"
+    if model.startswith(_VENDOR + "/"):
+        return model
+    return None
 
 
 def is_vertex(model: str) -> bool:
@@ -584,7 +636,7 @@ def signed_call(kwargs: dict[str, Any], invocation: str = _SERVED_VERB) -> dict[
     project = _project()
     if not project:
         raise VertexUnserved(f"Vertex is off: {PROJECT_ENV} is not set")
-    if invocation != _SERVED_VERB or not _SERVED_MODEL.fullmatch(model):
+    if not serves(model, invocation):
         raise VertexUnserved("Vertex serves chat on vertex_ai/gemini-* only")
     setting = _unsafe_process_setting()
     if setting is not None:
@@ -648,7 +700,49 @@ async def fresh_token(kwargs: Mapping[str, Any]) -> None:
         )
     except Exception as exc:
         _log.warning("router.vertex_token_failed", extra={"vx_error": type(exc).__name__})
-        raise VertexUnserved("Vertex got no token for the machine identity") from exc
+        _note_token_failure(_token_failure_status(exc))
+        raise VertexNoToken("Vertex got no token for the machine identity") from exc
+
+
+#: The status that the provider health counts when Google refuses the
+#: identity. Google answers 401 to a call with no valid token, so the step
+#: failed as that call would. ONE 401 is decisive in
+#: ``provider_balance.assess``, and a served call after it clears it.
+TOKEN_FAILED_STATUS = 401
+
+#: The status for every other token fault: a deadline, a full pool, a slow
+#: metadata server. It is a local fault, not a refused identity, so it counts
+#: as a server error and never as "key rejected" (review P2-a).
+TOKEN_FAULT_STATUS = 503
+
+
+def _token_failure_status(exc: BaseException) -> int:
+    """401 for an error of google-auth that refuses the identity, else 503.
+
+    ``RefreshError``: the token source answered and refused. ``DefaultCredentialsError``:
+    the machine has no identity to sign with. litellm raises both as they are.
+    """
+    from google.auth import exceptions as google_errors
+
+    if isinstance(exc, (google_errors.RefreshError, google_errors.DefaultCredentialsError)):
+        return TOKEN_FAILED_STATUS
+    return TOKEN_FAULT_STATUS
+
+
+def _note_token_failure(status: int = TOKEN_FAILED_STATUS) -> None:
+    """Count a failed token step on the provider health (AROH-4c, task 4812).
+
+    ``walk_chain`` reports the step with no status, because
+    :class:`VertexNoToken` must stay retryable. The health counts only a
+    status, so a Vertex outage at the token step was invisible. This counts
+    it under *status*, through the one buffer that the serving path already
+    fills. The machine's identity is always a PLATFORM account: an
+    organization with a key of its own never reaches this step.
+    ``note_refusal`` never raises and never touches the database.
+    """
+    from customer_console import provider_balance
+
+    provider_balance.note_refusal(_VENDOR, status)
 
 
 def _refresh_token(project: Any) -> None:

@@ -81,7 +81,9 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
     `list_approvals` (the list of an approver, 403 for each other caller), and
     `approve_approval` and `reject_approval`, which pass the answer to the
     store as `can_publish`. The ask of the owner (`request_approval`) reads no
-    right. Since A5c-2,
+    right. SBX-6c adds one reader: `read_approval`, the approver's read of
+    one pending version (403 for each other caller, and the answer goes to
+    the store as `can_publish`). Since A5c-2,
     `user.has_permission(ADMIN_RIGHT)` in `_delete_mode`: the admin
     path of a delete, which reads `admin:members:manage` (the seam of
     `routes/admin/members.py`) and no other right. No route gains a
@@ -185,6 +187,7 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
                              ("packages.py", "install_consent", "Load"),
                              ("packages.py", "install_package", "Load"),
                              ("packages.py", "list_approvals", "Load"),
+                             ("packages.py", "read_approval", "Load"),
                              ("packages.py", "reject_approval", "Load"),
                              ("packages.py", "set_install_run_as", "Load"),
                              ("packages.py", "uninstall_package", "Load")], names
@@ -196,6 +199,8 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
                              ("packages.py", "install_package",
                               "user.has_permission(SHARE_RIGHT)"),
                              ("packages.py", "list_approvals",
+                              "user.has_permission(SHARE_RIGHT)"),
+                             ("packages.py", "read_approval",
                               "user.has_permission(SHARE_RIGHT)"),
                              ("packages.py", "reject_approval",
                               "user.has_permission(SHARE_RIGHT)"),
