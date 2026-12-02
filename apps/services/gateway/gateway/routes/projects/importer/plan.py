@@ -18,7 +18,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable
 from typing import Any, Literal
 
-from gateway.routes.projects.importer.bundle import ImportBundle
+from gateway.routes.projects.importer.bundle import LOSS_PRODUCT, ImportBundle
 from pydantic import BaseModel, Field, field_validator
 
 Category = Literal["backlog", "todo", "in_progress", "done", "cancelled"]
@@ -313,6 +313,7 @@ def build_plan(
     earlier_names: dict[str, StatusTarget] | None = None,
     reserved_statuses: list[str] | None = None,
     renamed_statuses: dict[str, str] | None = None,
+    product: str = LOSS_PRODUCT,
 ) -> dict[str, Any]:
     """The dry run.
 
@@ -331,6 +332,8 @@ def build_plan(
     ``reserved_statuses`` names the target set's intake lanes, and
     ``renamed_statuses`` maps an earlier lane's old name to the name a member
     gave it since. The route reads all of these, as it reads the directory.
+    ``product`` is the product name of the brand. It goes in place of
+    :data:`LOSS_PRODUCT` in the text of each loss (AROH-3d, task 4272).
     """
     existing_refs = existing_refs or set()
     legacy_refs = legacy_refs or set()
@@ -390,7 +393,10 @@ def build_plan(
         ),
         "encoding": bundle.encoding,
         "warnings": [w.model_dump() for w in bundle.warnings],
-        "losses": [loss.model_dump() for loss in bundle.losses],
+        "losses": [
+            {**loss.model_dump(), "why": loss.why.replace(LOSS_PRODUCT, product)}
+            for loss in bundle.losses
+        ],
         "people": people,
         # Every member the people step may choose, IN FULL. It is the same
         # set `_people` accepts, so the picker cannot offer a member the plan

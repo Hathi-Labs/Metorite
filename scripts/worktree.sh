@@ -60,6 +60,36 @@ new)
   git -C "$REPO" fetch --quiet origin
   git -C "$REPO" worktree add -b "$slug" "$path" "$base"
 
+  # LANE-LIFE-2 (task 4630, docs/home_box.md §3.11.2): write the name of the
+  # lane to the private git folder of the worktree, so `lane_release.sh` can
+  # find the worktrees of a lane. The file is outside the working tree, so
+  # `git status` stays clean. The name comes from METORITE_LANE, else from the
+  # session name of CLAUDE_CODE_SESSION_ID in `claude agents --json`. With no
+  # name, no file. A failed read never stops `new`.
+  lane="${METORITE_LANE:-}"
+  if [ -z "$lane" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && command -v claude >/dev/null 2>&1 \
+      && command -v python3 >/dev/null 2>&1; then
+    lane="$(timeout 60 claude agents --json 2>/dev/null | SID="$CLAUDE_CODE_SESSION_ID" python3 -c '
+import json, os, sys
+try:
+    data = json.load(sys.stdin)
+except ValueError:
+    sys.exit(0)
+if isinstance(data, dict):
+    data = data.get("agents")
+for a in data if isinstance(data, list) else []:
+    if isinstance(a, dict) and str(a.get("sessionId") or "") == os.environ["SID"]:
+        print(str(a.get("name") or ""))
+        break
+' 2>/dev/null || true)"
+  fi
+  if [[ "$lane" =~ ^[A-Za-z0-9._-]{1,80}$ ]]; then
+    lane_file="$(cd "$path" && git rev-parse --git-path metorite-lane)"
+    case "$lane_file" in /*) ;; *) lane_file="$path/$lane_file" ;; esac
+    printf '%s\n' "$lane" > "$lane_file"
+    echo "   lane:     $lane   (in $lane_file)"
+  fi
+
   echo
   echo "   worktree: $path"
   echo "   branch:   $slug   (from $base)"

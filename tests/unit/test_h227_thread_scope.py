@@ -819,6 +819,11 @@ async def test_another_target_gets_no_upload_cover(sandbox, monkeypatch) -> None
 
 # ═════════════════════════ the routes (R8) ══════════════════════════════════
 
+# Task 4831: a run door reads the live run of a thread with no row from Redis
+# (`rooms.refuse_run_of_another_org`), and it answers 503 when Redis does not
+# answer. So each case below that sends a run door on such a thread gets an
+# empty relay, which reads "no live run".
+from tests.unit.test_chat_deploy_recovery import fake_redis  # noqa: E402,F401
 from tests.unit.test_chat_write_under_rls import (  # noqa: E402,F401 — fixtures by name
     _ALICE,
     _BOB,
@@ -1326,7 +1331,7 @@ def _make_chat(client: Any, sid: str, title: str) -> Any:
 @_DB_GATE
 @pytest.mark.parametrize("door", ["chat-create", "run"])
 def test_a_chat_deleted_before_the_purge_hands_nothing_to_a_new_chat(
-    graph_as_app, disk, door,  # noqa: F811
+    graph_as_app, disk, door, fake_redis,  # noqa: F811
 ) -> None:
     """Fix round 3 of PR #616, the verifier's repro. Main's delete route
     removed the chat row and nothing else, so the thread folders, the loose
@@ -1387,7 +1392,7 @@ def test_a_chat_deleted_before_the_purge_hands_nothing_to_a_new_chat(
 
 @_DB_GATE
 def test_an_older_batch_document_is_the_orgs_to_read_and_nobodys_to_claim(
-    graph_as_app, disk,  # noqa: F811
+    graph_as_app, disk, fake_redis,  # noqa: F811
 ) -> None:
     """Fix round 3 of PR #616. A batch document written on main has the actor
     ``agent`` and the session ``<agent>:<run id>``, and its card shows the run
@@ -1617,7 +1622,9 @@ def test_the_purge_deletes_a_file_that_another_session_rewrote(graph_as_app, dis
 
 
 @_DB_GATE
-def test_a_run_door_makes_the_row_so_a_late_create_purges_nothing(graph_as_app, disk) -> None:  # noqa: F811
+def test_a_run_door_makes_the_row_so_a_late_create_purges_nothing(
+    graph_as_app, disk, fake_redis,  # noqa: F811
+) -> None:
     """H-242 step 3, residual 6 of §22.9. A run door purged a new id, and the
     mint timed out, so the run wrote with no row. A ``POST /chat/sessions`` in
     that window purged the run's first document. Now the run door makes the
@@ -1644,9 +1651,12 @@ def test_a_run_door_makes_the_row_so_a_late_create_purges_nothing(graph_as_app, 
 
 
 @_DB_GATE
-def test_a_run_door_answers_503_when_it_cannot_make_the_row(graph_as_app, disk, monkeypatch) -> None:  # noqa: F811
+def test_a_run_door_answers_503_when_it_cannot_make_the_row(
+    graph_as_app, disk, monkeypatch, fake_redis,  # noqa: F811
+) -> None:
     """H-242 step 3. The row is no longer best effort for a new thread. When
-    the insert fails, the run door answers 503, and the run does not start."""
+    the insert fails, the run door answers 503, and the run does not start.
+    The empty relay makes sure that the 503 is the insert's (task 4831)."""
     from fastapi import HTTPException
     from gateway.routes import chat
     from gateway.routes.agent import _guard_run_thread
@@ -1661,6 +1671,7 @@ def test_a_run_door_answers_503_when_it_cannot_make_the_row(graph_as_app, disk, 
     with pytest.raises(HTTPException) as refused:
         asyncio.run(_guard_run_thread(_user(_BOB, a), sid))
     assert refused.value.status_code == 503
+    assert refused.value.detail == chat._NOT_STARTED, refused.value.detail
     with graph_as_app.admin_engine.connect() as c:
         assert c.execute(text("SELECT 1 FROM chat_session WHERE id = :s"), {"s": sid}).first() is None
 
@@ -1670,13 +1681,15 @@ def _advisory_waiters(promoted) -> int:  # noqa: F811
 
     with promoted.admin_engine.connect() as c:
         return int(c.execute(text(
-            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+            # CIV-4e-2: this database only. Another xdist worker shares the server.
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+            "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
         )).scalar() or 0)
 
 
 @_DB_GATE
 def test_a_create_that_races_a_run_door_never_purges_the_runs_files(
-    graph_as_app, disk, monkeypatch,  # noqa: F811
+    graph_as_app, disk, monkeypatch, fake_redis,  # noqa: F811
 ) -> None:
     """H-242 step 3, the race itself. Two doors make the same new chat at once:
     a run door (A) and ``POST /chat/sessions`` (B). Both read "no row". A

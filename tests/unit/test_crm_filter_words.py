@@ -188,7 +188,7 @@ def test_an_old_call_builds_the_sql_of_before(pairs, digest, words) -> None:
     scope = fs.replace(SCOPE, fields=_BASE_FIELDS)
     w = fs.module_where(scope, "Invoices", pairs, zone="UTC",
                         matches={0: ["abc", "ABC"]}, ids={0: "z1"}, words=words)
-    got = hashlib.sha256(json.dumps([w.sql, w.params, w.source], default=str,
+    got = hashlib.sha256(json.dumps([_before_mir1b(w.sql), w.params, w.source], default=str,
                                     sort_keys=True).encode()).hexdigest()
     assert got == digest
 
@@ -224,6 +224,18 @@ _OLD_MORE = [
 ]
 
 
+#: MIR-1b (``crm_connectors.md`` §4.7) adds ONE clause to each module WHERE,
+#: so no read of the generic store returns a Salesforce row. The pinned hashes
+#: stay the SQL of the base commit: each test checks the clause, takes it out,
+#: and then compares the rest to the byte.
+_MIR1B_CLAUSE = " AND ext_source IS DISTINCT FROM 'salesforce'"
+
+
+def _before_mir1b(sql: str) -> str:
+    assert sql.startswith(" WHERE module = :agf_module" + _MIR1B_CLAUSE), sql[:80]
+    return sql.replace(_MIR1B_CLAUSE, "", 1)
+
+
 def _sha(value) -> str:
     return hashlib.sha256(json.dumps(value, default=str, sort_keys=True).encode()).hexdigest()
 
@@ -233,7 +245,7 @@ def _sha(value) -> str:
 def test_more_old_calls_build_the_sql_of_before(pairs, digest, words) -> None:
     w = fs.module_where(_SCOPE_MORE, "Invoices", pairs, zone="UTC", matches={0: ["red"]},
                         words=words)
-    assert _sha([w.sql, w.params, w.source]) == digest
+    assert _sha([_before_mir1b(w.sql), w.params, w.source]) == digest
 
 
 def test_the_custom_in_filter_of_a_core_list_builds_the_sql_of_before() -> None:
@@ -338,8 +350,8 @@ def test_a_422_of_a_value_names_the_word(pair, said) -> None:
 def test_not_is_the_negation_of_eq_with_no_value_too() -> None:
     eq = _where([("Amount", "5")])
     no = _where([("Amount.not", "5")])
-    clause = eq.sql.split(" AND ", 1)[1]
-    assert no.sql.split(" AND ", 1)[1] == f"NOT coalesce(({clause}), false)"
+    clause = _before_mir1b(eq.sql).split(" AND ", 1)[1]
+    assert _before_mir1b(no.sql).split(" AND ", 1)[1] == f"NOT coalesce(({clause}), false)"
 
 
 def test_empty_on_a_number_reads_the_guarded_number() -> None:
@@ -394,7 +406,7 @@ def test_a_lowered_word_builds_the_clause_of_the_word(name) -> None:
     assert leaf.op == fs.FILTER_WORDS[name[name.index("."):]]
     query = fs.query_sql(PLAIN, [(leaf,)], zone="UTC")
     renamed = query.sql.replace("agf_qk0_0", "agf_k0").replace("agf_qv0_0", "agf_v0")
-    assert pair.sql == f" WHERE module = :agf_module AND {renamed}"
+    assert _before_mir1b(pair.sql) == f" WHERE module = :agf_module AND {renamed}"
 
 
 def test_no_native_query_takes_a_word() -> None:

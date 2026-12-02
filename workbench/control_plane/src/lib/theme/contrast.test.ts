@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 /**
  * Contrast gate — every theme, every mode.
  *
@@ -24,12 +26,18 @@ import { describe, expect, it } from "vitest";
 import {
   AA_LARGE_TEXT,
   AA_NORMAL_TEXT,
+  TEXT_SURFACES,
+  TEXT_TINT_MAX,
+  accentFill,
   accentInk,
+  accentText,
   contrast,
   contrastRatio,
+  luminance,
   parseColor,
 } from "./contrast";
 import { ACCENT_HUES, accentForHue } from "../statusAccent";
+import { GLASS_CC_COLOURS } from "./glassTokens";
 import { THEME } from "./themes";
 import { CATEGORICAL_TOKENS, TERMINAL_INKS } from "./types";
 import type { ColorTokens } from "./types";
@@ -304,38 +312,144 @@ describe("theme contrast", () => {
   });
 });
 
-describe("accentInk", () => {
+describe("accentInk and accentFill (UI-INK, task 4788)", () => {
   /**
    * The bug: an accent override replaced `--primary` but not the ink drawn on
    * it, so Graphite dark (primary near-white, therefore primary-foreground
    * near-black) rendered black-on-red for every primary-filled surface — the
    * sidebar logo mark, every primary button, every active pill.
+   *
+   * Task 4788 (owner, 2026-12-01): a mid blue drew BLACK text on the member's
+   * chat bubble. The text must be white, and the contrast sets itself.
    */
-  it("picks the ink that is actually legible on the fill", () => {
-    expect(accentInk("#ffffff")).toBe("#000000");
-    expect(accentInk("#000000")).toBe("#ffffff");
-    // The five presets offered in Settings → Appearance.
-    for (const preset of [
-      "hsl(206 100% 42%)", // Azure
-      "hsl(258 60% 55%)",  // Violet
-      "hsl(158 64% 38%)",  // Emerald
-      "hsl(32 95% 48%)",   // Amber
-      "hsl(347 77% 50%)",  // Rose
-    ]) {
-      const ink = accentInk(preset);
-      expect(ink, preset).not.toBe("");
-      // The claim is not "an ink was chosen" but "this ink is readable".
-      expect(contrast(ink, preset)!, `${ink} on ${preset}`).toBeGreaterThanOrEqual(4.5);
+  const PRESETS = [
+    "hsl(206 100% 42%)", // Azure
+    "hsl(258 60% 55%)",  // Violet
+    "hsl(158 64% 38%)",  // Emerald
+    "hsl(32 95% 48%)",   // Amber
+    "hsl(347 77% 50%)",  // Rose
+  ];
+  const MORE = [
+    "#0a84ff", "#0078d6", "#0068d6", "#104020", "#8fd694", "#ffcc00", "#ff2d55", "#777777",
+    "#000000", "#ffffff",
+  ];
+
+  it("gives every accent a pair that reads at 4.5 : 1", () => {
+    for (const accent of [...PRESETS, ...MORE]) {
+      const pair = accentFill(accent)!;
+      expect(pair, accent).not.toBeNull();
+      expect(accentInk(accent)).toBe(pair.ink);
+      expect(contrast(pair.ink, pair.fill)!, `${pair.ink} on ${pair.fill} (${accent})`).toBeGreaterThanOrEqual(4.5);
     }
   });
 
-  it("beats the alternative ink on every preset", () => {
-    // A weaker test would pass by always answering black. This asserts the
-    // CHOICE — that the other option would have been worse.
-    for (const preset of ["hsl(206 100% 42%)", "hsl(32 95% 48%)", "hsl(347 77% 50%)"]) {
-      const chosen = accentInk(preset);
-      const other = chosen === "#000000" ? "#ffffff" : "#000000";
-      expect(contrast(chosen, preset)!, preset).toBeGreaterThan(contrast(other, preset)!);
+  it("draws white on a blue, and darkens the fill only when white needs it", () => {
+    for (const blue of ["#0a84ff", "#007aff", "hsl(206 100% 42%)"]) {
+      expect(accentFill(blue)!.ink, blue).toBe("#ffffff");
+      expect(accentFill(blue)!.fill, blue).not.toBe(blue);
+    }
+    for (const deep of ["#0068d6", "#104020", "#000000", "hsl(258 60% 55%)"]) {
+      expect(accentFill(deep), deep).toEqual({ fill: deep, ink: "#ffffff" });
+    }
+    // Rose is just past 4.5 or just under it: white either way.
+    expect(accentInk("hsl(347 77% 50%)")).toBe("#ffffff");
+  });
+
+  it("keeps a light accent as it is, with black ink", () => {
+    for (const light of ["#ffffff", "#ffcc00", "#8fd694", "hsl(32 95% 48%)"]) {
+      expect(accentFill(light), light).toEqual({ fill: light, ink: "#000000" });
+    }
+  });
+
+  it("darkens toward the same hue, and no further than white needs", () => {
+    const { fill } = accentFill("#0a84ff")!;
+    expect(fill).toBe("#0975e3");
+    const was = parseColor("#0a84ff")!;
+    const now = parseColor(fill)!;
+    expect(Math.abs(now.g / now.b - was.g / was.b)).toBeLessThan(0.02);
+    expect(contrast("#ffffff", fill)!).toBeLessThan(4.75);
+  });
+
+  it("never dims the ink of a filled primary control on hover", () => {
+    // A filter or an opacity dims the ink with the fill. A tint (`bg-primary/90`)
+    // lets the surface through. Only `hover:bg-primary-hover` keeps the pair.
+    const solid = /(?<![\w/:[-])bg-primary(?![\w/-])/;
+    const dims = /(?<![\w-])hover:(opacity-(?!100)\d+|brightness-\d+|bg-primary\/\d+)/;
+    const src = join(__dirname, "../..");
+    const found: string[] = [];
+    for (const name of readdirSync(src, { recursive: true }) as string[]) {
+      if (!/\.tsx?$/.test(name) || /\.test\./.test(name)) continue;
+      const lines = readFileSync(join(src, name), "utf-8").split("\n");
+      lines.forEach((line, i) => {
+        if (!dims.test(line)) return;
+        if (lines.slice(Math.max(0, i - 4), i + 5).some((near) => solid.test(near))) found.push(`${name}:${i + 1}`);
+      });
+    }
+    // The one exception is the classic base of Button. The glass classes cancel it.
+    expect(found.filter((hit) => !hit.startsWith("components/ui/Button.tsx:"))).toEqual([]);
+    const button = readFileSync(join(src, "components/ui/Button.tsx"), "utf-8");
+    expect(button).toContain("glass:not-disabled:hover:opacity-100 glass:not-disabled:hover:bg-primary-hover");
+    expect(button).not.toContain("hover:brightness-");
+  });
+
+  it("never fills with the accent on hover under the page's text colour", () => {
+    // `bg-accent` and `bg-primary` paint the fill that the accent INK reads on.
+    // Page text on it can fall under 4.5 : 1. A neutral hover takes `bg-muted`.
+    const accentHover = /[\w\]-]:bg-(primary|accent|sidebar-primary)(?![\w/-])/;
+    const ink = /text-(primary-foreground|accent-foreground|white)/;
+    const src = join(__dirname, "../..");
+    const found: string[] = [];
+    for (const name of readdirSync(src, { recursive: true }) as string[]) {
+      if (!/\.tsx?$/.test(name) || /\.test\./.test(name)) continue;
+      readFileSync(join(src, name), "utf-8").split("\n").forEach((line, i) => {
+        if (/hover:bg-(primary|accent|sidebar-primary)(?![\w/-])/.test(line) && accentHover.test(line) && !ink.test(line)) {
+          found.push(`${name}:${i + 1}`);
+        }
+      });
+    }
+    expect(found).toEqual([]);
+  });
+
+  it("draws text on a filled accent in the accent ink, at full strength", () => {
+    // `text-white` fails on a light accent. A dimmed count fails on a blue one.
+    // The window reads the filled element and the lines of its children. A dim
+    // class behind a condition (`on ? "ml-1" : "ml-1 opacity-70"`) passes.
+    // It does not read a `Button` that is primary by default.
+    const solid = /(?<![\w/:[-])bg-(primary|accent)(?![\w/-])/;
+    const white = /(?<![\w:-])text-white(?![\w/-])/;
+    const dim = /(?<![\w:-])(opacity-(?!0\b|100\b)\d+|text-(primary-foreground|accent-foreground)\/\d+)/;
+    const src = join(__dirname, "../..");
+    const found: string[] = [];
+    for (const name of readdirSync(src, { recursive: true }) as string[]) {
+      if (!name.endsWith(".tsx") || /\.test\./.test(name)) continue;
+      const lines = readFileSync(join(src, name), "utf-8").split("\n");
+      lines.forEach((line, i) => {
+        // A chip of the ink colour with an alpha moves the fill toward the ink.
+        if (/bg-(primary|accent)-foreground\/\d+/.test(line)) found.push(`${name}:${i + 1} ink chip`);
+        // A `Button` that turns `primary` on a condition is a filled accent too.
+        const button = /variant=\{[^}]*"primary"/.test(line);
+        if (!button) {
+          if (!solid.test(line)) return;
+          if (white.test(line)) found.push(`${name}:${i + 1} text-white`);
+          if (!/text-(primary|accent)-foreground/.test(line)) return;
+        }
+        // A `Button` holds its label further below its `variant` line.
+        for (let k = i; k < Math.min(lines.length, i + (button ? 24 : 14)); k++) {
+          if (dim.test(lines[k]) && !/\? (undefined|"[^"]*") : "[^"]*opacity-/.test(lines[k])) {
+            found.push(`${name}:${k + 1} dimmed`);
+          }
+        }
+      });
+    }
+    expect(found).toEqual([]);
+  });
+
+  it("matches the glass dark default of globals.css", () => {
+    const css = readFileSync(join(__dirname, "../../app/globals.css"), "utf-8");
+    const dark = css.slice(css.indexOf('html[data-look="glass"] {\n  /* SF Pro'));
+    expect(dark.slice(0, dark.indexOf("\n}"))).toContain(`--primary-fill: ${accentFill("#0a84ff")!.fill};`);
+    for (const ns of ["primary", "accent", "sidebar-primary"]) {
+      expect(css).toContain(`--background-color-${ns}: var(--primary-fill, var(--${ns}));`);
     }
   });
 
@@ -345,4 +459,80 @@ describe("accentInk", () => {
     expect(accentInk("rebeccapurple")).toBe("");
     expect(accentInk("not-a-colour")).toBe("");
   });
+});
+
+describe("accentText: the accent as text (UI-INK-2, task 4897)", () => {
+  // The accents of the owner's reports and of the e2e specs, plus the two that failed worst.
+  const ACCENTS_UNDER_TEST = [
+    "hsl(198 89% 50%)",
+    "hsl(206 100% 42%)",
+    "hsl(258 60% 55%)",
+    "hsl(158 64% 38%)",
+    "hsl(32 95% 48%)",
+    "hsl(347 77% 50%)",
+    "#0a84ff",
+    "#ffcc00",
+    "#14213d",
+    "#ffffff",
+    "#000000",
+  ];
+
+  const tintOver = (fillHex: string, surfaceHex: string) => {
+    const f = parseColor(fillHex)!;
+    const s = parseColor(surfaceHex)!;
+    const over = (a: number, b: number) => a * TEXT_TINT_MAX + b * (1 - TEXT_TINT_MAX);
+    return { r: over(f.r, s.r), g: over(f.g, s.g), b: over(f.b, s.b) };
+  };
+
+  for (const accent of ACCENTS_UNDER_TEST) {
+    it(`${accent} reads as text on both modes, bare and on its tint`, () => {
+      const text = accentText(accent)!;
+      const fill = accentFill(accent)?.fill ?? accent;
+      for (const [mode, ink] of [["dark", text.onDark], ["light", text.onLight]] as const) {
+        const surface = TEXT_SURFACES[mode];
+        const inkRgb = parseColor(ink)!;
+        expect(contrastRatio(inkRgb, parseColor(surface)!), `${mode} bare`).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+        expect(contrastRatio(inkRgb, tintOver(fill, surface)), `${mode} tint`).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+      }
+    });
+  }
+
+  it("keeps an accent that already reads, byte for byte", () => {
+    expect(accentText("#ffffff")!.onDark).toBe("#ffffff");
+    expect(accentText("#000000")!.onLight).toBe("#000000");
+  });
+
+  it("moves a navy accent toward white on dark and keeps it dark on light", () => {
+    const text = accentText("#14213d")!;
+    expect(luminance(parseColor(text.onDark)!)).toBeGreaterThan(luminance(parseColor("#14213d")!));
+    expect(text.onLight).toBe("#14213d");
+  });
+
+  it("moves a light accent toward black on light", () => {
+    const text = accentText("#ffcc00")!;
+    expect(luminance(parseColor(text.onLight)!)).toBeLessThan(luminance(parseColor("#ffcc00")!));
+    expect(text.onDark).toBe("#ffcc00");
+  });
+
+  it("returns null for a colour it cannot parse", () => {
+    expect(accentText("color-mix(in srgb, red, blue)")).toBeNull();
+  });
+
+  it("the glass defaults of globals.css are accentText of the glass blue, and text-primary reads them", () => {
+    const css = readFileSync(join(__dirname, "../../app/globals.css"), "utf-8");
+    expect(css).toContain(`--primary-text: var(--primary-text-on-dark, ${accentText(GLASS_CC_COLOURS.dark["--cc-primary"]!)!.onDark});`);
+    expect(css).toContain(`--primary-text: var(--primary-text-on-light, ${accentText(GLASS_CC_COLOURS.light["--cc-primary"]!)!.onLight});`);
+    expect(css).toContain("--text-color-primary: var(--primary-text, var(--primary));");
+  });
+});
+
+describe("the glass sandbox pairs read (UI-INK-2, task 4897)", () => {
+  // The agent UI sandbox draws `--cc-primary` as a fill under `--cc-primary-fg`.
+  for (const mode of ["dark", "light"] as const) {
+    it(`glass ${mode}: the sandbox primary ink reads on the sandbox primary fill`, () => {
+      const tokens = GLASS_CC_COLOURS[mode];
+      const ratio = contrast(tokens["--cc-primary-fg"]!, tokens["--cc-primary"]!)!;
+      expect(ratio).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+    });
+  }
 });

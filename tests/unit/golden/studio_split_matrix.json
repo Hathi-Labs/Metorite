@@ -219,7 +219,6 @@
    ],
    "offered": [
     "crm-records",
-    "projects-authority",
     "projects-cycles",
     "projects-waiting",
     "mail-tasks",
@@ -372,7 +371,6 @@
    ],
    "offered": [
     "crm-records",
-    "projects-authority",
     "projects-cycles",
     "projects-waiting",
     "mail-tasks",
@@ -2537,7 +2535,6 @@
    ],
    "offered": [
     "crm-records",
-    "projects-authority",
     "projects-cycles",
     "projects-waiting",
     "mail-tasks",
@@ -2692,7 +2689,6 @@
    ],
    "offered": [
     "crm-records",
-    "projects-authority",
     "projects-cycles",
     "projects-waiting",
     "mail-tasks",

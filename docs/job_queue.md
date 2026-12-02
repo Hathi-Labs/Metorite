@@ -92,7 +92,10 @@ The writes of a handler and `done` commit together, or neither commits.
   before the handler runs. The job is then `failed`, and `last_error` holds
   `worker.NOT_IDEMPOTENT`. Register with `idempotent=True` only when a
   second try is safe. An example is a handler that reads an intent mark
-  first.
+  first. ⚠️ This guard needs `max_attempts` above 1. A job with
+  `max_attempts=1` never reaches a claim of try 2. After a lost lease, the
+  next claim sets it `failed` with `lease expired` (section 4). The worker
+  does not call its handler again.
 - **A detached handler must await all of its work.** It must not start a
   task with `create_task`, and it must not leave work to run after it
   returns. The time limit cancels the current task only, so a task that the
@@ -328,6 +331,26 @@ worker.register("email.send_later", send, mode="detached", idempotent=True)
   on. The job makes or moves one task for each fingerprint of the failure
   store. `tool_failure_log.md` §7 holds the rules. The module also adds a
   prune hook (section 5b) for the failure rows of each org.
+- **The seventh consumer (WS-SEM SEM-13e-3, built dark).**
+  `connections/profile_job.seed_week` seeds the detached kind
+  `connection.profile` once in each ISO week for each connected `mcp:` org
+  row. The slot of a row is the SHA-256 of its id, modulo 672 quarters of an
+  hour. The dedupe key is `profile:<id>:<YYYY-Www>`. `queue.seen_key` stops
+  a second job in the week after a restart. It runs only for an org that
+  `CONNECTION_MODEL_ORGS` names.
+
+  The kind is not idempotent, and each enqueue sets `max_attempts=1`. So
+  after a lost lease, the next claim sets the job `failed` with
+  `lease expired` (section 4), not with `worker.NOT_IDEMPOTENT`. The job
+  runs the profiler of `semantic_model.md` §10.10, and its effect is
+  `own_rows`. Three member routes queue the same kind after their write
+  commits. A settle queues at most one follow-up job, never a retry of the
+  same job.
+
+  `CONNECTION_MODEL_ORGS` can turn on for an org in the middle of a week.
+  Then the next tick of the seed queues a job due now for each connected
+  row whose slot passed. The worker runs at most `worker.BATCH` (20) jobs of
+  the org in a tick, and the rest in the next ticks.
 - **Fence.** `test_r8_run_org_runs_each_seed_hook_once_for_each_org_and_bucket`
   in `test_job_queue.py`.
 

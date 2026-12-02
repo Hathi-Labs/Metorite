@@ -163,7 +163,9 @@ def test_the_studio_chats_run_on_pack_and_search_only(monkeypatch: pytest.Monkey
     assert run.arms_for(sc, run.ALL_ARMS) == ("pack", SEARCH)
     monkeypatch.setattr(run, "search_built", lambda: False)
     assert run.arms_for(sc, run.ALL_ARMS) == ("pack",)
-    assert run.arms_for(scenario("crm_pipeline"), run.ALL_ARMS) == ("delegation", "pack")
+    # RSA-2: a work chat runs on ``pack_retired`` too, a Studio chat does not (§10.6).
+    assert run.arms_for(scenario("crm_pipeline"), run.ALL_ARMS) == (
+        "delegation", "pack", run.RETIRED_ARM)
 
 
 # ── the scripted run ─────────────────────────────────────────────────────────
@@ -312,7 +314,9 @@ def test_a_studio_tool_belongs_to_the_studio_builder() -> None:
     assert "studio_approve" in names
     # STU-AF10b-3 (task 3292): the one view tool in studio-views (45 to 46).
     assert "studio_view_manage" in names
-    assert len(names) == 46
+    # PAR-9b (task 4816): the install tool joins studio-approvals (46 to 47).
+    assert "studio_install_package" in names
+    assert len(names) == 47
     for name in names:
         assert run.owner_of_tool(name) == pack.STUDIO, name
     assert run.owner_of_tool("read_email") == pack.EA

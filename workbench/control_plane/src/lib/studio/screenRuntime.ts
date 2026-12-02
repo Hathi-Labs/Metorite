@@ -1,0 +1,106 @@
+/**
+ * The runtime of the frame of a custom screen (L1a D3, task 4785).
+ *
+ * The build step (`scripts/build-screen-runtime.mjs`, through `frameBuild.ts`)
+ * bundles this file into one IIFE: React 19.2.4, `react-dom/client`,
+ * `@cc/ui/blocks`, the `next/link` shim and the icon shim. The parent reads it
+ * from its own origin and puts its text in the srcdoc, because the frame has no
+ * network. It runs before the bundle of the screen (`frameMarkup`), and it sets
+ * one global, `__ccScreen`:
+ *
+ *  - `modules`: the four imports that a screen may name. The compile of a screen
+ *    (`screenCompile.ts`) turns each import into a read of this table;
+ *  - `mount(Screen)`: the bundle calls it with its default export. The screen
+ *    draws in `#root`, inside an error boundary, with a door over `window.cc`.
+ *
+ * The door of the frame reads through `cc.door.read`, so each read goes through
+ * the broker of the parent, as the viewer (D4). It writes nothing: `run` refuses.
+ * This file runs only in the frame. No page of the app imports it.
+ * Fence: `frameRuntime.test.ts` and `e2e/studio-custom-screen.spec.ts`.
+ */
+import * as React from "react";
+import { Component, createElement, type ComponentType, type ErrorInfo, type ReactNode } from "react";
+import * as jsxRuntime from "react/jsx-runtime";
+import * as ReactDOMClient from "react-dom/client";
+
+import * as blocks from "@cc/ui/blocks";
+import type { ActionResult, Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
+
+interface ScreenSdk {
+  door: { read(source: StudioSource): Promise<unknown> };
+  nav: { open(href: string): Promise<unknown> };
+}
+
+/** The sentence of a write from a screen. A screen of L1a reads only. */
+const READS_ONLY = "A screen reads records. It cannot change them.";
+
+function sdk(): ScreenSdk {
+  const cc = (window as unknown as { cc?: ScreenSdk }).cc;
+  if (!cc || !cc.door) throw new Error("The screen has no bridge.");
+  return cc;
+}
+
+/** The door of the frame: each read goes to the parent over the bridge. */
+export function frameDoor(): StudioDataDoor {
+  return {
+    scope: "screen:frame",
+    async read(source: StudioSource): Promise<Row[]> {
+      const rows = await sdk().door.read(source);
+      if (!Array.isArray(rows)) throw new Error("The door gave no rows.");
+      return rows as Row[];
+    },
+    async run(): Promise<ActionResult> {
+      return { ok: false, message: READS_ONLY };
+    },
+  };
+}
+
+interface BoundaryState {
+  error: string | null;
+}
+
+/** A screen that throws while it draws shows the error state of the kit, not a blank frame. */
+class ScreenBoundary extends Component<{ children: ReactNode }, BoundaryState> {
+  state: BoundaryState = { error: null };
+  static getDerivedStateFromError(err: unknown): BoundaryState {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+  componentDidCatch(err: unknown, info: ErrorInfo): void {
+    console.error(err instanceof Error ? err : new Error(String(err)), info.componentStack ?? "");
+  }
+  render(): ReactNode {
+    if (this.state.error === null) return this.props.children;
+    return createElement(blocks.StudioBlockState, {
+      shape: "tile",
+      noun: "screen",
+      loading: false,
+      error: this.state.error,
+      forbidden: false,
+      rows: 0,
+      filtersActive: false,
+    });
+  }
+}
+
+/** Draw the default export of a screen in `#root`. */
+function mount(Screen: ComponentType<{ door: StudioDataDoor }>): void {
+  const el = document.getElementById("root");
+  if (!el) throw new Error("The frame has no root.");
+  if (typeof Screen !== "function" && (typeof Screen !== "object" || Screen === null)) {
+    throw new Error("The file index.tsx has no default export of a component.");
+  }
+  ReactDOMClient.createRoot(el).render(createElement(ScreenBoundary, null, createElement(Screen, { door: frameDoor() })));
+}
+
+const runtime = Object.freeze({
+  react: React.version,
+  modules: Object.freeze({
+    react: React,
+    "react/jsx-runtime": jsxRuntime,
+    "react-dom/client": ReactDOMClient,
+    "@cc/ui/blocks": blocks,
+  }),
+  mount,
+});
+
+(globalThis as unknown as { __ccScreen?: typeof runtime }).__ccScreen = runtime;

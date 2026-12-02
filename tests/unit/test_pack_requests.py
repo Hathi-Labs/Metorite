@@ -268,6 +268,13 @@ REQUESTS: dict[str, tuple[str, ...]] = {
         "the agent asked me which box to use. tell it the staging box.",
         "reply to the agent's question: use the staging box",
     ),
+    # WS-SF SF-5b: the stored verdict, and the card of one verdict. Each says
+    # "known bug", a word of the authority pack.
+    "triage_verdict": ("show the triage verdict: is this report a known bug?",),
+    "check_known_bug": ("I captured the report. Is it a known bug? Act on its verdict.",),
+    # WS-AGA AGA-11: the agents at work, and the recent runs of one agent.
+    "agents_list": ("show the agents at work", "what are the agents at work doing?"),
+    "agent_recent_runs": ("show the runs of the agent", "list this agent's runs"),
     # -- projects-waiting (WS-AP AP-10a) --
     "ask_person": ("ask her about this task",),
     "withdraw_ask": ("withdraw my ask on this task",),
@@ -312,6 +319,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "studio_list_approvals": ("list the pending approvals of studio apps",),
     "studio_approve": ("approve version 2 of the studio app for the org",),
     "studio_reject": ("reject version 2 of the studio app",),
+    # PAR-9b (task 4816): the install for the org or a group, in the same pack.
+    "studio_install_package": ("install the app for the organization",
+                               "install the app for the group ops"),
     # -- studio-views, the dark pack of the saved views of an app (STU-AF10b-3) --
     "studio_view_manage": ("save this view of my studio app",
                            "share the studio view with my team",
@@ -449,6 +459,13 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "notes_set_meeting_agenda": ("replace the meeting agenda of the board review",),
     "notes_set_meeting_attendees": ("add Dev to the meeting attendees of the sales sync",),
     "notes_name_meeting_speakers": ("name the speakers of the meeting transcript",),
+    # -- notes: the create, the delete and the action decisions (task 4645) --
+    "notes_create_meeting": ("add a meeting to my meeting library for the board review",),
+    "notes_delete_meeting": ("delete my meeting notes of the old sales sync",),
+    "notes_approve_action": ("approve the meeting action items of the sales sync",),
+    "notes_reject_action": ("reject a meeting action item of the sales sync",),
+    # -- notes: the AI question about one meeting (task 4727) --
+    "notes_ask_meeting": ("ask the meeting transcript of the sales sync who owns the quote",),
     # -- chat-threads: the chat list of the member (PAR-11 part a, task 4012) --
     # The pack is dark, and EVERY names each pack, so this table reads the pack
     # set of a box whose TOOL_PACKS line names it.
@@ -478,6 +495,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "agent_registry_office": ("show the agent roster", "what is the ai cost this week"),
     "agent_registry_runs": ("show the agent run history of the sales agent",),
     "agent_registry_set_avatar": ("change the avatar of the agent sales to exec-f",),
+    "agent_registry_set_skills": ("turn off the memory skill in the agent skill switches of sales",),
+    "agent_registry_rename": ("rename the sales agent in the agent registry",),
     # -- studio-repair: the repair of a skill (TOF-3a F12c) --
     "studio_skill_repair": ("fix my skill, it failed", "the skill was wrong, repair the skill"),
     "studio_skill_undo": ("undo my skill to the version before",),
@@ -526,7 +545,11 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "my_tasks_enrich": ("fill in the details of this task", "enrich this task"),
     # -- settings (PAR-5, task 3108) --
     "settings_read": ("am I on dark mode?", "what is my time zone?",
-                      "which number system do we use?"),
+                      "which number system do we use?",
+                      # Task 4662: the parts access and models.
+                      "what are my roles and my rights?", "which apps can I open?",
+                      "which model tiers does the chat use?",
+                      "which model does each tier use?", "what access do I have?"),
     "profile_read": ("what do you know about me?", "show my assistant profile"),
     "settings_set_appearance": ("switch me to light mode", "make the density compact"),
     "settings_set_time_zone": ("change my time zone to Europe/London",),
@@ -597,6 +620,21 @@ CONTROLS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # so these turns load no pack. A bare "unpin" once loaded projects-authority.
     ("unpin this chat", ()),
     ("pin this chat", ()),
+    # AGA-11 review: a bare "our agents" or "my agents" once moved these turns.
+    # "list my agents" is a phrase of the Agent Registry pack.
+    ("assign this task to one of our agents", ("projects",)),
+    ("email the status report to our agents", ("email", "projects-reports")),
+    ("list my agents", ("agent-registry",)),
+)
+
+
+#: Task 4662: turns that name an access, a role, a right or a model tier, but
+#: do not ask to read the member's settings. None of them loads the pack
+#: ``settings``.
+SETTINGS_NOT_ASKED: tuple[str, ...] = (
+    "my access card", "restore my access", "my roles in the project",
+    "my rights as a tenant", "model tier pricing", "set the model tier of this agent",
+    "the llm settings of this workflow", "give Kim my permissions", "renew my access pass",
 )
 
 
@@ -677,3 +715,10 @@ def test_a_turn_about_a_seat_elsewhere_does_not_load_org_admin(words: str) -> No
     "seat" or "seats" to ``_ORG_ADMIN_WORDS`` -> red."""
     assert tp.matched_layer("org-admin", words) is None, words
     assert "org-admin" not in _chosen(words)
+
+
+@pytest.mark.parametrize("words", SETTINGS_NOT_ASKED)
+def test_a_turn_that_does_not_ask_for_my_settings_does_not_load_settings(words: str) -> None:
+    """Task 4662. Mutation: put back the bare words "my access", "my roles",
+    "my rights", "my permissions", "model tier" or "llm settings" -> red."""
+    assert "settings" not in _chosen(words), (words, _chosen(words))

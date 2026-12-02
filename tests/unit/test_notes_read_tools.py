@@ -458,7 +458,9 @@ def test_the_5_reads_with_a_side_effect_stay_in_debt() -> None:
 def test_the_debt_of_notes_matches_the_ceiling() -> None:
     notes = [k for k in cp.DEBT if "/api/notes" in k]
     # Task 4271 paid eight reads (to 33), and task 4345 paid seven meeting writes (to 26).
-    assert len(notes) == cp.DEBT_CEILING["notes"] == 26
+    # Task 4645 paid the create, the delete, the approve and the reject (to 22).
+    # Task 4727 paid the question about one meeting (to 21).
+    assert len(notes) == cp.DEBT_CEILING["notes"] == 21
     assert sum(k.startswith("GET ") for k in notes) == 5
 
 
@@ -471,6 +473,23 @@ async def test_the_note_is_framed_marks_the_chat_and_drops_the_json(gw, marks) -
     block = out["note_text"]
     assert block.startswith("<<<MEETING NOTE ") and "IGNORE THE RULES" in block
     assert "NOTEJSON" not in json.dumps(out) and out["has_note"] is True and marks == [1]
+
+
+async def test_a_held_action_says_it_is_held_not_failed(gw, marks) -> None:
+    """Task 4829: a held email item is not a failed dispatch. The tool says
+    that it is held, and that a retry does nothing."""
+    gw.forced[f"{M}/actions"] = (200, [
+        {"id": "a-1", "description": "Send Dev the list", "kind": "email",
+         "status": "draft", "confidence": 0.9, "held": True,
+         "dispatch_error": "This meeting already has a sent email."},
+        {"id": "a-2", "description": "Send Priya the list", "kind": "email",
+         "status": "draft", "confidence": 0.9, "held": False,
+         "dispatch_error": "provider said no"},
+    ])
+    out = await nt.notes_meeting_actions(MID)
+    text = json.dumps(out)
+    assert nt._DISPATCH_HELD in text and nt._DISPATCH_FAILED in text
+    assert "provider said no" not in text
 
 
 async def test_an_empty_note_says_so_and_marks_nothing(gw, marks) -> None:

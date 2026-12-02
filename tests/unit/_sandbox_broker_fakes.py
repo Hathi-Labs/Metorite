@@ -154,6 +154,10 @@ def configure_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, 
     monkeypatch.setattr(settings, "sandbox_image", PINNED_IMAGE)
     monkeypatch.setattr(settings, "maf_coding_scope", "code_task:*,app_builder:*")
     monkeypatch.setattr(settings, "sandbox_min_free_disk_mb", 0)
+    # SBX-6a: ``tools_enabled`` reads both. A box env must not turn a
+    # ``tools:*`` suite off, so each starts from the defaults.
+    monkeypatch.setattr(settings, "user_tool_disabled_orgs", "")
+    monkeypatch.setattr(settings, "self_serve_signup_enabled", "")
     monkeypatch.setattr(sb, "_process_ids", lambda: (1000, 1000))
     # Task 2462: an app-builder dir must be the folder of an app of the run's
     # org, and that is an ``apps`` read. These suites have no database, so

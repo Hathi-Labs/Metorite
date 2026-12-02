@@ -84,6 +84,15 @@ NO_CARD_TEXTS: dict[tuple[str, str], str] = {
         "Content: an address that address_problem refuses. The same answer on "
         "every channel."),
     # ── Other refusals of content ──
+    ("packages/acb_skills/acb_skills/notes_meeting_lifecycle_tools.py",
+     "The text of this action item cannot show as it is on a card"): (
+        "Content: a task title or task notes with a line break, a hidden "
+        "character or a guillemet (task 4645). The same answer on every channel."),
+    ("packages/acb_skills/acb_skills/notes_ai_tools.py",
+     ", and the card cannot show it."): (
+        "Content: a question to a meeting that holds a guillemet (task 4727). "
+        "No WhatsApp turn holds this write (batch_read_tools keeps only read "
+        "tools), so this text never reaches WhatsApp."),
     ("apps/services/gateway/gateway/app_requests.py",
      "The change holds a value that the card cannot show exactly"): (
         "Content: a 422 bad_args of an app request. The same answer on every "
@@ -213,6 +222,11 @@ NO_CARD_TEXTS: dict[tuple[str, str], str] = {
         "WhatsApp run draws no card, and this act is not in ALLOWED_ACTS, so "
         "refuse_cards denies it. Finding: WhatsApp has no way to change a CRM "
         "setup answer that is in use."),
+    ("apps/agents/agent-crm/agents.py",
+     "a hidden character that the card cannot show"): (
+        "Content: a hidden character in a new name of crm_rename_records. The "
+        "same answer on every channel. A WhatsApp run draws no card, and this "
+        "act is not in ALLOWED_ACTS, so no rename writes there."),
     ("packages/acb_skills/acb_skills/sandbox_tools.py",
      "the card cannot show each host whole"): (
         "Content: too many hosts for the card of request_network_access. The "
