@@ -30,7 +30,10 @@ from gateway.routes.projects.core import (
     resolve_organization_id,
     router,
     row_to_dict,
+    run_visibility,
+    vis_reach,
 )
+from gateway.routes.projects.filters import attach_parent_context
 from sqlalchemy import text
 
 
@@ -89,6 +92,11 @@ async def assigned_to_me(
         # A caller the directory does not know binds NULL and matches nothing,
         # which is the same fail-closed shape every other read here has.
         scope = {"who": email, "vis_org": await resolve_organization_id(db, email)}
+        # H-444 gap 4: a dispatched run sees only the rows of its own reach.
+        run_vis = await run_visibility(db, user)
+        reach, reach_binds = vis_reach(run_vis)
+        where += reach
+        scope = {**scope, **reach_binds}
         total = (await db.execute(
             text(f"SELECT count(*) FROM pm_tasks t{where}"), scope,
         )).scalar() or 0
@@ -102,6 +110,8 @@ async def assigned_to_me(
             ),
             {**scope, "limit": page.limit, "offset": page.offset},
         )).fetchall()
-        return ListResponse(
-            rows=[row_to_dict(r, TaskModel) for r in rows], total=int(total),
-        )
+        out = [row_to_dict(r, TaskModel) for r in rows]
+        if run_vis is not None:
+            # A parent out of the run's reach shows neither title nor id.
+            await attach_parent_context(db, run_vis, out)
+        return ListResponse(rows=out, total=int(total))
