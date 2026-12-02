@@ -26,6 +26,13 @@ network or holds a live credential.
 | SA10 | ``test_the_httpx_filter_redacts_each_query``, ``test_a_read_logs_no_field_name_and_no_id``, ``test_an_error_keeps_its_code_and_never_its_message`` |
 | MS3 | ``test_a_custom_setting_custom_metadata_and_code_objects_are_skipped`` (MIR-12a) |
 | MS4 | ``test_a_field_with_a_secret_name_is_never_selected_and_is_counted`` (MIR-12a) |
+
+MIR-1c (§7.5) adds ``list_ids`` and the delete and the purge of the double:
+
+| Row | Tests |
+|---|---|
+| SC6 | ``test_list_ids_walks_by_id_in_pages_of_2000``, ``test_list_ids_reads_task_through_query_all_with_is_deleted_false``, ``test_list_ids_refuses_a_cursor_off_its_shape``, ``test_list_ids_counts_each_call_against_the_budget`` |
+| SC7 | ``test_the_double_deletes_to_the_feed_and_purges_from_everything`` |
 """
 
 from __future__ import annotations
@@ -293,6 +300,30 @@ class Org:
             # Salesforce matches the 15-character form of an id too.
             return lambda r: (r["Id"] in ids or r["Id"][:15] in ids) and r["Id"] not in hidden
         return None
+
+    # MIR-1c: a delete and a purge.
+    def _find(self, ext_id: str) -> tuple[SObject, dict[str, Any]]:
+        for obj in self.objects.values():
+            for row in obj.rows:
+                if row["Id"] == ext_id:
+                    return obj, row
+        raise KeyError(ext_id)
+
+    def delete(self, ext_id: str) -> None:
+        """A soft delete: the row goes to the recycle bin. ``IsDeleted``
+        becomes true, and ``SystemModstamp`` moves one second past the
+        newest stamp of its object, as Salesforce stamps a delete."""
+        obj, row = self._find(ext_id)
+        stamps = [_t(r["SystemModstamp"]) for r in obj.rows if r.get("SystemModstamp")]
+        if stamps:
+            at = max(stamps) + timedelta(seconds=1)
+            row["SystemModstamp"] = at.strftime("%Y-%m-%dT%H:%M:%S.000+0000")
+        row["IsDeleted"] = True
+
+    def purge(self, ext_id: str) -> None:
+        """A hard delete: the row goes, and no feed lists it."""
+        obj, row = self._find(ext_id)
+        obj.rows.remove(row)
 
     # What the tests read.
     def queries(self) -> list[str]:
@@ -1288,3 +1319,101 @@ def test_a_budget_off_its_type_is_refused() -> None:
     for bad in (-1, True, 1.5):
         with pytest.raises(ValueError):
             SalesforceSource(cred(), refresh=Refresher(), budget=bad)  # type: ignore[arg-type]
+
+
+# ── MIR-1c: the id walk and the double's delete and purge (SC6, SC7) ────────
+
+
+async def walk_ids(src: SalesforceSource, entity: str, *, pages: int = 50) -> tuple[list[str], int]:
+    ids: list[str] = []
+    cursor: SourceCursor | None = None
+    for n in range(1, pages + 1):
+        page = await src.list_ids(entity, cursor)
+        ids.extend(r.ext_id for r in page.records)
+        if page.next_cursor is None:
+            return ids, n
+        cursor = page.next_cursor
+    raise AssertionError("the walk did not end")
+
+
+async def test_list_ids_walks_by_id_in_pages_of_2000(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SC6: ``SELECT Id ... ORDER BY Id``, a page of ``PAGE_ROWS``, each id once.
+
+    Red when ``list_ids`` selects another field, drops the order, or sends a
+    page past the limit."""
+    org.add("Account", std_fields(), rows_at("001", [T3, T1, T2, T1, T2]))
+    src = source()
+    ids, pages = await walk_ids(src, "Account")
+    assert ids == sorted(r["Id"] for r in org.objects["Account"].rows)
+    assert pages == 1
+    (q,) = [x for x in org.queries() if "SELECT Id FROM" in x]
+    assert q == "SELECT Id FROM Account ORDER BY Id ASC LIMIT 2000"
+    assert org.requests[-1].url.path == f"{BASE}/query"
+
+    monkeypatch.setattr(sf, "PAGE_ROWS", 2)
+    org.requests.clear()
+    ids, pages = await walk_ids(source(), "Account")
+    assert ids == sorted(r["Id"] for r in org.objects["Account"].rows) and pages == 3
+    walk = [x for x in org.queries() if "SELECT Id FROM" in x]
+    assert walk[1].endswith(f"WHERE Id > '{ids[1]}' ORDER BY Id ASC LIMIT 2")
+
+
+async def test_list_ids_reads_task_through_query_all_with_is_deleted_false(org: Org) -> None:
+    """SC6: an archived Task is walked, a deleted one is not.
+
+    Red when ``list_ids`` reads Task through ``query`` (an archived row is
+    missed, so the walk deletes it) or drops ``IsDeleted = false``."""
+    rows = rows_at("00T", [T1, T2, T3])
+    rows[1]["_archived"] = True
+    rows[2]["IsDeleted"] = True
+    org.add("Task", std_fields(), rows)
+    ids, _ = await walk_ids(source(), "Task")
+    assert ids == [rows[0]["Id"], rows[1]["Id"]]
+    assert org.requests[-1].url.path == f"{BASE}/queryAll"
+    assert "IsDeleted = false" in org.queries()[-1]
+
+
+async def test_list_ids_refuses_a_cursor_off_its_shape(org: Org) -> None:
+    """SC6 and SA4: a stored walk cursor off the id shape sends no query.
+
+    Red when ``list_ids`` drops its ``is_record_id`` check."""
+    org.add("Account", std_fields(), rows_at("001", [T1]))
+    src = source()
+    with pytest.raises(SalesforceObjectSkipped) as caught:
+        await src.list_ids("Account", SourceCursor(page_token="x' OR Name != '"))
+    assert caught.value.code == "bad_cursor"
+    assert org.queries() == []
+
+
+async def test_list_ids_counts_each_call_against_the_budget(org: Org) -> None:
+    """SC6: a walk call counts in the budget, and a spent budget pauses it.
+
+    Red when ``list_ids`` sends a request past ``_check_budget``."""
+    org.add("Account", std_fields(), rows_at("001", [T1]))
+    src = source(budget=1)
+    await src.described("Account")
+    with pytest.raises(BudgetExhausted):
+        await src.list_ids("Account")
+    assert src.credits_used == 1 and org.queries() == []
+
+
+async def test_the_double_deletes_to_the_feed_and_purges_from_everything(org: Org) -> None:
+    """SC7: ``Org.delete`` puts a row in the delete feed with a newer
+    stamp. ``Org.purge`` takes it out of every read.
+
+    Red when the double's delete leaves the stamp, so a keyset feed from the
+    last cursor would never list it."""
+    rows = rows_at("001", [T1, T2, T3])
+    org.add("Account", std_fields(), rows)
+    src = source()
+    org.delete(rows[0]["Id"])
+    changed, _ = await read_all(src, "Account")
+    deleted, _ = await read_all(src, "Account", deleted=True,
+                                cursor=SourceCursor(since=_t(T3), page_token=rows[2]["Id"]))
+    assert changed == [rows[1]["Id"], rows[2]["Id"]]
+    assert deleted == [rows[0]["Id"]]
+    org.purge(rows[1]["Id"])
+    walked, _ = await walk_ids(src, "Account")
+    assert walked == [rows[2]["Id"]]
+    gone, _ = await read_all(src, "Account", deleted=True)
+    assert gone == [rows[0]["Id"]]

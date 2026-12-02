@@ -1,4 +1,4 @@
-"""WS-WB WB-5a and WB-5b — the hand-over setting of an org, and the consumer.
+"""WS-WB WB-5a and WB-5b — the hand-over setting of an org, the consumer and the acts.
 
 Spec: ``project-docs/specs/whatsapp_bots.md`` §14.3 (WB-5a and WB-5b). Task 2656.
 
@@ -6,6 +6,9 @@ The second half of this module (WB-5b part 1) is the consumer. A sweep reads
 the ``received`` message rows of ``wa_event`` after the webhook commits them,
 makes one task for each new hand-over, and sends one fixed reply. The section
 "The consumer" below holds its rules.
+
+The last section (WB-5b part 2) holds the three staff acts: take, hand back
+and resolve. The section "The acts" below holds their order and rules.
 
 ``GET /whatsapp/org/handover`` and ``PUT /whatsapp/org/handover`` read and
 write the one org setting ``whatsapp_handover``, with the shape
@@ -43,7 +46,8 @@ bound session.
 
 Fences: ``tests/unit/test_wa_handover_setting_r8.py`` (R8, the setting),
 ``tests/unit/test_wa_handover_r8.py`` (R8, the consumer) and
-``tests/unit/test_wa_handover.py`` (the pure cases of the consumer).
+``tests/unit/test_wa_handover.py`` (the pure cases of the consumer and the
+acts) and ``tests/unit/test_wa_handover_acts_r8.py`` (R8, the acts).
 """
 
 from __future__ import annotations
@@ -458,6 +462,10 @@ _CHAT_LOCK_SQL = """SELECT id, account_id, wa_chat_id, kind, conversation_state,
 #: reads as a deleted task (the note of ``github_issues._TASK_SQL``).
 _TASK_SQL = """SELECT id, project_id, status_id, archived_at, merged_into_task_id
   FROM pm_tasks WHERE id = CAST(:t AS uuid) FOR KEY SHARE"""
+#: The same read with no lock. Under MVCC it never waits for a ``FOR UPDATE``
+#: of another session, so the visibility check of an act runs before any
+#: lock of the task row.
+_TASK_PLAIN_SQL = """SELECT id, merged_into_task_id FROM pm_tasks WHERE id = CAST(:t AS uuid)"""
 _CATEGORY_SQL = "SELECT category FROM pm_task_statuses WHERE id = CAST(:s AS uuid)"
 _PROJECT_STATE_SQL = "SELECT archived_at, sealed_at FROM pm_projects WHERE id = CAST(:p AS uuid)"
 
@@ -509,21 +517,44 @@ class Reply:
     text: str
 
 
-async def _task_row(db: Any, task_id: Any) -> Any:
-    return (await db.execute(text(_TASK_SQL), {"t": str(task_id)})).fetchone()
+async def _task_row(db: Any, task_id: Any, *, nowait: bool = False) -> Any:
+    sql = _TASK_SQL + (" NOWAIT" if nowait else "")
+    return (await db.execute(text(sql), {"t": str(task_id)})).fetchone()
 
 
-async def task_view(db: Any, task_id: Any) -> TaskView:
+async def hop_target(db: Any, task_id: Any) -> str | None:
+    """The id of the task that :func:`task_view` reads for *task_id*, found
+    with plain reads and no lock: the task itself, or the target of one hop
+    of a merge. None when no task is there, or when the target is itself a
+    merged stub."""
+    if task_id is None:
+        return None
+    row = (await db.execute(text(_TASK_PLAIN_SQL), {"t": str(task_id)})).fetchone()
+    if row is not None and row.merged_into_task_id is not None:
+        row = (await db.execute(text(_TASK_PLAIN_SQL),
+                                {"t": str(row.merged_into_task_id)})).fetchone()
+        if row is not None and row.merged_into_task_id is not None:
+            row = None
+    return None if row is None else str(row.id)
+
+
+async def task_view(db: Any, task_id: Any, *, nowait: bool = False) -> TaskView:
     """The :class:`TaskView` of *task_id* in the bound org. It follows
     ``merged_into_task_id`` one hop. A target that is itself a merged stub
-    reads as no task."""
+    reads as no task.
+
+    An act passes *nowait*. It holds the chat row, and a task delete holds
+    the task row and then waits for the chat row (``ON DELETE SET NULL``).
+    So the act never waits for the task row: a task that another
+    transaction holds ``FOR UPDATE`` raises 55P03, and the route answers
+    409. The consumer waits, and its deadlock is a known gap (§14.3)."""
     from gateway.routes.projects.core import CLOSING_CATEGORIES
 
     if task_id is None:
         return TaskView()
-    row = await _task_row(db, task_id)
+    row = await _task_row(db, task_id, nowait=nowait)
     if row is not None and row.merged_into_task_id is not None:
-        row = await _task_row(db, row.merged_into_task_id)
+        row = await _task_row(db, row.merged_into_task_id, nowait=nowait)
         if row is not None and row.merged_into_task_id is not None:
             row = None
     if row is None:
@@ -835,3 +866,258 @@ async def stop_consumer(timeout: float = CONSUMER_STOP_S) -> bool:
         _log_c.warning("whatsapp.handover.consumer_stop_timeout")
         return False
     return True
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# The acts: take, hand back and resolve (WB-5b part 2, §14.3)
+# ════════════════════════════════════════════════════════════════════════════
+#
+# ``POST /whatsapp/org/chats/{chat_id}/take``, ``.../hand-back`` and
+# ``.../resolve``, each with the body ``{state_version}``. No UI calls them at
+# Rung 2. WB-32 adds the console over :func:`apply_act`.
+#
+# Who may act: ``feature:whatsapp`` (the router of the package) and a member
+# who can open the hand-over task (``core.load_visible_task``, Q-WB-4). The
+# org comes from the session, never from the body or the path.
+#
+# The order is the contract:
+#
+# 1. ``WHATSAPP_BOTS_ORGS`` does not hold the org: 404. A chat id that is no
+#    UUID: 404.
+# 2. :func:`resolve_visibility` reads the caller BEFORE any lock.
+# 3. The chat row ``FOR UPDATE``, with the bound org named, under RLS. No row,
+#    or no ``handover_task_id``: 404. This is the first lock, as in the
+#    consumer. An act never takes the capture lock ``wa_cap`` or the outbound
+#    lock ``wa_out``, and it never reads or writes ``wa_event``.
+# 4. :func:`hop_target`, plain reads with no lock: the one hop of a merge. No
+#    task after the hop: 404.
+# 5. ``core.load_visible_task`` on the task after the hop: 404 for a caller
+#    who cannot open it. This runs BEFORE the lock of the task row, so a held
+#    task never turns this 404 into a 409.
+# 5a. :func:`task_view` with ``nowait``: the lock of the task row and the rules
+#    of a live task. A task that moved since step 4 gets step 5 again.
+# 6. The act reads the state as the consumer reads it. A ``pending`` or
+#    ``open`` thread whose task is not live is lost, and it reads as NULL.
+#    A ``state_version`` that is not ``COALESCE(state_version, 0)``: 409
+#    ``stale_version``. A state that is not in the From column: 409
+#    ``wrong_state``.
+# 7. One compare-and-set UPDATE: the new state, ``conversation_state_at``
+#    ``now()``, ``state_version`` plus 1, and ``handover_task_id`` on the task
+#    after the hop. Then one timeline line on that task through
+#    ``core.record_activity``, with the member as ``created_by``. The line
+#    holds a fixed sentence and no text of the contact.
+# 8. After the commit, one audit event ``whatsapp.handover.<act>``.
+#
+# A deadlock or a lock that is not free (55P03) rolls the act back, and the
+# route answers 409 ``busy``. Nothing was written, so the member may try
+# again. A second click with the same ``state_version`` gets 409
+# ``stale_version``, and it writes no second line and no second event.
+#
+# The answer holds ids, the state and the version. Never a text, a phone
+# number or ``wa_chat_id``.
+
+THREAD_NOT_FOUND = "Thread not found"
+STALE_VERSION = "stale_version"
+WRONG_STATE = "wrong_state"
+BUSY = "busy"
+
+
+@dataclasses.dataclass(frozen=True)
+class Act:
+    """One act of the table of §14.3."""
+    name: str
+    froms: frozenset[str]
+    to: str | None
+    #: The fixed sentence of the timeline line. No text of the contact.
+    line: str
+
+
+TAKE = Act("take", frozenset({"pending"}), "open", "Took the WhatsApp thread.")
+HAND_BACK = Act("hand_back", frozenset({"open"}), None,
+                "Gave the WhatsApp thread back. The next message opens a new hand-over.")
+RESOLVE = Act("resolve", frozenset({"pending", "open"}), "resolved",
+              "Resolved the WhatsApp thread.")
+ACTS = {"take": TAKE, "hand-back": HAND_BACK, "resolve": RESOLVE}
+
+_ACT_CHAT_SQL = (
+    "SELECT id, conversation_state, handover_task_id, "
+    "COALESCE(state_version, 0) AS version FROM wa_chats "
+    f"WHERE id = CAST(:chat AS uuid) AND organization_id = {_BOUND_ORG} FOR UPDATE"
+)
+
+#: The compare-and-set. The row lock makes the WHERE true, and it stays as the
+#: second guard.
+_ACT_SQL = """UPDATE wa_chats SET conversation_state = CAST(:to AS text),
+       handover_task_id = CAST(:t AS uuid), conversation_state_at = now(),
+       state_version = COALESCE(state_version, 0) + 1, updated_at = now()
+ WHERE id = CAST(:chat AS uuid) AND COALESCE(state_version, 0) = :v
+   AND conversation_state = ANY(CAST(:froms AS text[]))
+RETURNING conversation_state, handover_task_id, conversation_state_at,
+          state_version"""
+
+
+class ActIn(BaseModel):
+    """What a member sends. No field names an org, a chat or a task."""
+    model_config = ConfigDict(extra="forbid")
+
+    state_version: int = Field(ge=0, le=2_147_483_647, strict=True)
+
+
+class ActOut(BaseModel):
+    chat_id: str
+    state: str | None
+    state_version: int
+    state_at: datetime
+    handover_task_id: str
+
+
+def held_state(state: str | None, live: bool) -> str | None:
+    """The state as the consumer reads it: a held thread whose task is not
+    live is lost, and it reads as NULL. Pure."""
+    if state in HELD_STATES and not live:
+        return None
+    return state
+
+
+def act_refusal(act: Act, state: str | None, version: int, sent: int) -> str | None:
+    """The 409 code of *act*, or ``None``. A stale version comes first: the
+    caller saw an older thread, so its state is not news. Pure."""
+    if version != sent:
+        return STALE_VERSION
+    if state not in act.froms:
+        return WRONG_STATE
+    return None
+
+
+_REFUSAL_TEXT = {
+    STALE_VERSION: "Someone changed this thread after you read it. Read it again.",
+    WRONG_STATE: "This act does not apply to the thread in its current state.",
+}
+
+
+def _not_found() -> HTTPException:
+    return HTTPException(status_code=404, detail=THREAD_NOT_FOUND)
+
+
+async def _must_open(db: Any, vis: Any, task_id: str) -> None:
+    """404, the same as no thread, for a caller who cannot open the task."""
+    from gateway.routes.projects.core import load_visible_task
+
+    try:
+        await load_visible_task(db, vis, task_id)
+    except HTTPException as err:
+        raise _not_found() from err
+
+
+async def apply_act(db: Any, user: UserContext, vis: Any, act: Act, chat_id: str,
+                    sent_version: int) -> ActOut:
+    """One act in the caller's ONE transaction of the bound org. Steps 3 to 7
+    of the order above. Raises 404 or 409, and then writes nothing."""
+    from gateway.routes.projects.core import actor, record_activity
+
+    chat = (await db.execute(text(_ACT_CHAT_SQL), {"chat": chat_id})).fetchone()
+    if chat is None or chat.handover_task_id is None:
+        raise _not_found()
+    # The visibility check comes BEFORE the lock of the task row. A plain read
+    # never waits, so a member who cannot open the task gets the same 404 at
+    # all times, and a held task never shows that it exists.
+    seen = await hop_target(db, chat.handover_task_id)
+    if seen is None:
+        raise _not_found()
+    await _must_open(db, vis, seen)
+    view = await task_view(db, chat.handover_task_id, nowait=True)
+    if view.task_id is None:
+        raise _not_found()
+    if view.task_id != seen:  # a merge or a delete moved the task in between
+        await _must_open(db, vis, view.task_id)
+    state = held_state(chat.conversation_state, view.live)
+    code = act_refusal(act, state, int(chat.version), sent_version)
+    if code is not None:
+        raise HTTPException(status_code=409, detail={
+            "code": code, "message": _REFUSAL_TEXT[code],
+            "state": state, "state_version": int(chat.version)})
+    row = (await db.execute(text(_ACT_SQL), {
+        "to": act.to, "t": view.task_id, "chat": chat_id, "v": sent_version,
+        "froms": sorted(act.froms)})).fetchone()
+    if row is None:  # the row lock makes this unreachable; fail closed
+        raise HTTPException(status_code=409, detail={
+            "code": STALE_VERSION, "message": _REFUSAL_TEXT[STALE_VERSION]})
+    await record_activity(
+        db, activity_type="system", created_by=actor(user), task_id=view.task_id,
+        body=act.line, meta={"whatsapp": {"chat_id": chat_id, "act": act.name}},
+    )
+    return ActOut(chat_id=chat_id, state=row.conversation_state,
+                  state_version=int(row.state_version), state_at=row.conversation_state_at,
+                  handover_task_id=str(row.handover_task_id))
+
+
+def _audit_act(user: UserContext, org: str, act: Act, out: ActOut, before: int) -> None:
+    """One audit event of an act, in the org of the session. Best effort,
+    as ``routes/admin/_common.record_admin_change``: an audit store that is
+    down does not undo the act. The payload holds ids only."""
+    try:
+        import acb_audit
+
+        email = (user.email or "").strip().lower()
+        acb_audit.record(acb_audit.AuditEvent(
+            actor=f"user:{email}" if email else "system:internal",
+            action=f"whatsapp.handover.{act.name}",
+            target=f"wa_chat:{out.chat_id}",
+            payload={"task_id": out.handover_task_id, "to": act.to,
+                     "state_version": out.state_version, "from_version": before},
+            organization_id=org,
+        ))
+    except Exception as exc:
+        _log.warning("whatsapp.handover.act_audit_failed", act=act.name,
+                     error_class=type(exc).__name__)
+
+
+async def run_act(act: Act, chat_id: str, payload: ActIn, user: UserContext) -> ActOut:
+    """Steps 1 to 8 for one route."""
+    from gateway.routes.projects.core import is_transient, resolve_visibility
+
+    org = _org(user)
+    if not org_events.bots_enabled(org):
+        raise _not_found()
+    canonical = canonical_id(chat_id)
+    if canonical is None:
+        raise _not_found()
+    try:
+        async with _tenant_session() as db:
+            vis = await resolve_visibility(db, user)
+            out = await apply_act(db, user, vis, act, canonical, payload.state_version)
+    except HTTPException:
+        raise
+    except Exception as err:
+        if is_transient(err):
+            raise HTTPException(status_code=409, detail={
+                "code": BUSY, "message": "Someone changed this thread or its task "
+                                         "at the same moment. Try again."}) from err
+        raise
+    _audit_act(user, org, act, out, payload.state_version)
+    _log.info("whatsapp.handover.act", act=act.name, organization_id=org,
+              chat_id=canonical, task_id=out.handover_task_id,
+              state_version=out.state_version)
+    return out
+
+
+@router.post("/org/chats/{chat_id}/take", response_model=ActOut)
+async def take_thread(chat_id: str, payload: ActIn,
+                      user: UserContext = Depends(get_current_user)) -> ActOut:
+    """Take a hand-over: ``pending`` to ``open``."""
+    return await run_act(TAKE, chat_id, payload, user)
+
+
+@router.post("/org/chats/{chat_id}/hand-back", response_model=ActOut)
+async def hand_back_thread(chat_id: str, payload: ActIn,
+                           user: UserContext = Depends(get_current_user)) -> ActOut:
+    """Hand a thread back: ``open`` to NULL. The task id stays."""
+    return await run_act(HAND_BACK, chat_id, payload, user)
+
+
+@router.post("/org/chats/{chat_id}/resolve", response_model=ActOut)
+async def resolve_thread(chat_id: str, payload: ActIn,
+                         user: UserContext = Depends(get_current_user)) -> ActOut:
+    """Resolve a thread: ``pending`` or ``open`` to ``resolved``. The task id
+    stays."""
+    return await run_act(RESOLVE, chat_id, payload, user)

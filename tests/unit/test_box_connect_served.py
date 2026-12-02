@@ -67,6 +67,7 @@ _BUILD = _ROOT / "workbench" / "control_plane" / "src" / "lib" / "connectBoxBuil
 _CONNECT = _ROOT / "scripts" / "box_connect.sh"
 _HELPER = _ROOT / "scripts" / "metorite_box_headers.sh"
 _PROMPT = "does not show): "
+_INSTALL_PROMPT = "Nothing shows while you type: "
 
 _OURS = {"product": "Metorite", "key": "metorite", "appHost": "app.metorite.com",
          "mcpUrl": "https://mcp.metorite.com/mcp"}
@@ -184,9 +185,10 @@ class _Fresh:
         return f"{shell} <(curl -fsSL {self.app.origin}/connect-box.sh) {tail}"
 
     def run(self, *args: str, reply: str | None = None, shell: str = "bash",
-            line: str | None = None, **extra: str) -> tuple[int, str]:
+            line: str | None = None, install_reply: str | None = "n",
+            **extra: str) -> tuple[int, str]:
         return _on_tty(["bash", "-c", line or self.line(*args, shell=shell)], self.env(**extra),
-                       self.home, self.token if reply is None else reply)
+                       self.home, self.token if reply is None else reply, install_reply)
 
     def calls(self) -> list[dict]:
         if not self.log.exists():
@@ -209,9 +211,12 @@ class _Fresh:
         assert self.calls() == []
 
 
-def _on_tty(cmd: list[str], env: dict[str, str], cwd: Path, reply: str) -> tuple[int, str]:
+def _on_tty(cmd: list[str], env: dict[str, str], cwd: Path, reply: str,
+            install_reply: str | None = "n") -> tuple[int, str]:
     """Run *cmd* with a pseudo terminal as its controlling terminal. Type
-    *reply* after the hidden prompt, and only when the echo is off."""
+    *reply* after the hidden prompt, and only when the echo is off. Type
+    *install_reply* once after the install question of the script ("[y/N] ").
+    ``None`` types nothing there, so the test can see a script that waits."""
     master, slave = pty.openpty()
     proc = subprocess.Popen(
         cmd, stdin=slave, stdout=slave, stderr=slave, env=env, cwd=cwd, close_fds=True,
@@ -221,6 +226,8 @@ def _on_tty(cmd: list[str], env: dict[str, str], cwd: Path, reply: str) -> tuple
     os.close(slave)
     seen = b""
     typed = False
+    asked = install_reply is None
+    asked_at = 0.0
     deadline = time.monotonic() + 60
     try:
         while time.monotonic() < deadline:
@@ -233,6 +240,15 @@ def _on_tty(cmd: list[str], env: dict[str, str], cwd: Path, reply: str) -> tuple
                 if not chunk:
                     break
                 seen += chunk
+                continue
+            if not asked and _INSTALL_PROMPT.encode() in seen:
+                # Type when the echo is off, as for the token. A script that never
+                # turns it off gets the reply after 3 s, so its leak shows.
+                asked_at = asked_at or time.monotonic()
+                if not (termios.tcgetattr(master)[3] & termios.ECHO) \
+                        or time.monotonic() - asked_at > 3:
+                    os.write(master, (install_reply or "").encode() + b"\n")
+                    asked = True
                 continue
             if not typed and _PROMPT.encode() in seen \
                     and not (termios.tcgetattr(master)[3] & termios.ECHO):
@@ -490,6 +506,326 @@ def test_a_missing_claude_says_how_to_install_it(fresh: _Fresh) -> None:
     assert "Install Claude Code first: curl -fsSL https://claude.ai/install.sh | bash" in out
     assert _PROMPT not in out
     fresh.nothing_written()
+
+
+# ── 5b. The offer to install Claude Code (BOX-ON-1, task 4779) ─────────────
+
+_REAL_CURL = shutil.which("curl", path="/usr/bin:/bin") or "/usr/bin/curl"
+
+# A curl that passes every other address to the real curl. For the installer
+# address it records its argv, its environment and its input, and it copies the
+# file of FAKE_INSTALLER_FILE to the -o file. No network is used.
+_FAKE_CURL = r"""#!/usr/bin/env python3
+import json, os, shutil, sys
+args = sys.argv[1:]
+url = next((a for a in args if a.startswith("http")), "")
+if url != "https://claude.ai/install.sh":
+    os.execv(os.environ["REAL_CURL"], [os.environ["REAL_CURL"], *args])
+rec = {"argv": args, "env": dict(os.environ), "stdin": os.readlink("/proc/self/fd/0")}
+with open(os.environ["FAKE_CURL_LOG"], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(rec) + "\n")
+mode = os.environ.get("FAKE_CURL_MODE", "ok")
+if mode == "fail":
+    print("curl: (22) The requested URL returned error: 404", file=sys.stderr)
+    sys.exit(22)
+if mode == "big" and "--max-filesize" in args:
+    print("curl: (63) Maximum file size exceeded", file=sys.stderr)
+    sys.exit(63)
+out = args[args.index("-o") + 1] if "-o" in args else None
+if out is None:
+    sys.exit(2)
+with open(out, "wb") as fh:
+    if mode != "empty":
+        with open(os.environ["FAKE_INSTALLER_FILE"], "rb") as src:
+            shutil.copyfileobj(src, fh)
+"""
+
+# The fake installer. It records what it can see, then puts the fake claude in
+# ~/.local/bin as the real installer does.
+_FAKE_INSTALLER = r"""#!/usr/bin/env bash
+{ echo "ARGV: $*"; echo "STDIN: $(readlink /proc/$$/fd/0)"; tr '\0' ' ' </proc/$$/cmdline; echo; env; } >"$FAKE_INSTALLER_LOG"
+case "${FAKE_INSTALLER_MODE:-ok}" in
+  fail) echo "installer: no space left" >&2; exit 3 ;;
+  nothing) exit 0 ;;
+esac
+mkdir -p "$HOME/.local/bin"
+cp "$FAKE_CLAUDE_SRC" "$HOME/.local/bin/claude"
+chmod 755 "$HOME/.local/bin/claude"
+"""
+
+
+class _Offer:
+    """A fresh box with no claude, a fake curl and a fake installer."""
+
+    def __init__(self, fresh: _Fresh, tmp_path: Path) -> None:
+        self.fresh = fresh
+        (fresh.bin / "claude").unlink()
+        fake_claude = tmp_path / "fake_claude_src"
+        fake_claude.write_text(_FAKE_CLAUDE, encoding="utf-8")
+        installer = tmp_path / "fake_installer_src"
+        installer.write_text(_FAKE_INSTALLER, encoding="utf-8")
+        curl = fresh.bin / "curl"
+        curl.write_text(_FAKE_CURL, encoding="utf-8")
+        curl.chmod(0o755)
+        self.curl_log = tmp_path / "curl_calls.jsonl"
+        self.installer_log = tmp_path / "installer_seen.txt"
+        self.env = {
+            "REAL_CURL": _REAL_CURL, "FAKE_CURL_LOG": str(self.curl_log),
+            "FAKE_INSTALLER_FILE": str(installer), "FAKE_INSTALLER_LOG": str(self.installer_log),
+            "FAKE_CLAUDE_SRC": str(fake_claude),
+        }
+
+    def run(self, install_reply: str | None, **extra: str) -> tuple[int, str]:
+        return self.fresh.run(install_reply=install_reply, **{**self.env, **extra})
+
+    def curl_calls(self) -> list[dict]:
+        if not self.curl_log.exists():
+            return []
+        return [json.loads(ln) for ln in self.curl_log.read_text(encoding="utf-8").splitlines()]
+
+    def installed(self) -> bool:
+        return (self.fresh.home / ".local" / "bin" / "claude").exists()
+
+
+@pytest.fixture
+def offer(fresh: _Fresh, tmp_path: Path) -> _Offer:
+    if shutil.which("claude", path="/usr/bin:/bin"):
+        pytest.skip("this machine has claude in /usr/bin")
+    return _Offer(fresh, tmp_path)
+
+
+@pytest.mark.parametrize("answer", ["y", "yes", "Y", "YES", "Yes", " y "])
+def test_a_yes_installs_claude_and_the_script_goes_on(
+        fresh: _Fresh, offer: _Offer, answer: str) -> None:
+    rc, out = offer.run(answer)
+    assert rc == 0, out
+    assert _INSTALL_PROMPT in out
+    assert offer.installed()
+    assert _last(out) == _DONE
+    assert "put ~/.local/bin on your PATH" in out
+    assert out.index(_INSTALL_PROMPT) < out.index(_PROMPT), "the offer comes before the token prompt"
+    assert fresh.env_file().exists()
+    assert fresh.calls()[0]["argv"][:2] == ["mcp", "add-json"]
+    assert list(fresh.tmp.iterdir()) == [], "the temp file of the installer is gone"
+    (call,) = offer.curl_calls()
+    assert call["argv"][-1] == "https://claude.ai/install.sh"
+    assert "-fsSL" in call["argv"]
+    assert call["argv"][call["argv"].index("--max-filesize") + 1] == "20000000"
+
+
+def test_the_installer_never_sees_the_token(fresh: _Fresh, offer: _Offer) -> None:
+    """The caller holds the token in its environment. Neither curl nor the
+    installer gets it, in the environment or in an argument. It is not read yet
+    when they run, so the script holds none."""
+    rc, out = offer.run("y", METORITE_BOX_TOKEN=fresh.token)
+    assert rc == 0, out
+    (call,) = offer.curl_calls()
+    assert "METORITE_BOX_TOKEN" not in call["env"]
+    assert fresh.token not in json.dumps(call)
+    seen = offer.installer_log.read_text(encoding="utf-8")
+    assert "METORITE_BOX_TOKEN" not in seen
+    assert fresh.token not in seen
+    assert "mbt" + "_" not in seen
+    _assert_no_token(out, fresh.token)
+
+
+def test_curl_and_the_installer_read_nothing_from_the_terminal(
+        fresh: _Fresh, offer: _Offer) -> None:
+    rc, out = offer.run("y")
+    assert rc == 0, out
+    (call,) = offer.curl_calls()
+    assert call["stdin"] == "/dev/null"
+    assert "STDIN: /dev/null" in offer.installer_log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("answer", ["", "n", "N", "no", "nope", "yes please", "yy", "ye", "y y"])
+def test_any_other_answer_stops_as_before(fresh: _Fresh, offer: _Offer, answer: str) -> None:
+    rc, out = offer.run(answer)
+    assert rc == 4, out
+    assert "Install Claude Code first: curl -fsSL https://claude.ai/install.sh | bash" in out
+    assert _PROMPT not in out
+    assert offer.curl_calls() == []
+    assert not offer.installed()
+    fresh.nothing_written()
+
+
+@pytest.mark.parametrize("answer", [
+    "y; touch {mark}", "$(touch {mark})", "`touch {mark}`", "yes && touch {mark}",
+    "y\x1b[2J", "n; touch {mark}", "${{IFS}}y",
+])
+def test_a_hostile_answer_does_nothing(fresh: _Fresh, offer: _Offer, answer: str) -> None:
+    mark = fresh.tmp.parent / "answer_was_run"
+    rc, out = offer.run(answer.format(mark=mark))
+    assert rc == 4, out
+    assert not mark.exists(), "the answer text ran as a command"
+    assert offer.curl_calls() == []
+    assert not offer.installed()
+    fresh.nothing_written()
+    assert "answer_was_run" not in out.replace(f"touch {mark}", "").replace(str(mark), ""), \
+        "the script printed the answer text"
+
+
+def test_no_terminal_means_no_offer(fresh: _Fresh, offer: _Offer) -> None:
+    """No controlling terminal, and a pipe that holds a y. Nothing installs."""
+    env = fresh.env(**offer.env)
+    run = subprocess.run(
+        ["bash", "-c", fresh.line()], input="y\ny\n", env=env, cwd=fresh.home,
+        capture_output=True, text=True, encoding="utf-8", timeout=60, check=False,
+        start_new_session=True)
+    assert run.returncode == 4, run.stdout + run.stderr
+    assert "Install Claude Code first: curl -fsSL https://claude.ai/install.sh | bash" in run.stderr
+    assert "[y/N]" not in run.stdout + run.stderr
+    assert offer.curl_calls() == []
+    assert not offer.installed()
+    fresh.nothing_written()
+
+
+def test_a_yes_in_a_pipe_does_not_answer_the_offer(fresh: _Fresh, offer: _Offer) -> None:
+    """A terminal exists, and stdin is a pipe that holds a y. The answer comes
+    from the terminal only, and the person types n there."""
+    line = f"printf 'y\\ny\\n' | bash <(curl -fsSL {fresh.app.origin}/connect-box.sh) --url {fresh.url}"
+    rc, out = fresh.run(line=line, install_reply="n", **offer.env)
+    assert rc == 4, out
+    assert offer.curl_calls() == []
+    assert not offer.installed()
+    fresh.nothing_written()
+
+
+def test_the_repo_script_asks_only_on_a_terminal_on_stdin(
+        fresh: _Fresh, offer: _Offer) -> None:
+    """In a checkout the token may come from a pipe, so the script never asks
+    there, also when a terminal exists. On a terminal on stdin, it asks and it
+    installs."""
+    script = f"bash {shlex.quote(str(_CONNECT))} --url {shlex.quote(fresh.url)}"
+    rc, out = fresh.run(line=f"printf '%s\\n' {shlex.quote(fresh.token)} | {script}",
+                        install_reply="y", **offer.env)
+    assert rc == 4, out
+    assert "[y/N]" not in out
+    assert "Install Claude Code first" in out
+    assert offer.curl_calls() == []
+    assert not offer.installed()
+    fresh.nothing_written()
+    rc, out = fresh.run(line=script, install_reply="yes", **offer.env)
+    assert rc == 0, out
+    assert offer.installed()
+    assert _last(out).startswith("box-connect: Connected.")
+
+
+@pytest.mark.parametrize("which", ["served", "repo"])
+def test_a_token_pasted_at_the_install_question_shows_nowhere(
+        fresh: _Fresh, offer: _Offer, which: str) -> None:
+    """The first prompt of a box with no claude is the install question, and
+    step 4 of the dialog says "paste the token at the hidden prompt". A member
+    who pastes at the question must not see the token, and the script must
+    not use it. Mutation: read the answer without -s, and the echo shows it."""
+    token = fresh.token
+    line = None
+    if which == "repo":
+        line = f"bash {shlex.quote(str(_CONNECT))} --url {shlex.quote(fresh.url)}"
+    rc, out = fresh.run(line=line, install_reply=token, **offer.env)
+    assert rc == 4, out
+    assert "That looked like a token. It was not used. Run the command again after Claude Code is installed." in out
+    assert "mbt" + "_" not in out
+    body = token[len("mbt" + "_"):]
+    assert not any(body[i:i + 10] in out for i in range(0, len(body) - 9, 5)), "a part of the token shows"
+    _assert_no_token(out, token)
+    assert offer.curl_calls() == []
+    assert not offer.installed()
+    assert _PROMPT not in out
+    fresh.nothing_written()
+
+
+def test_the_answer_to_the_install_question_is_hidden(fresh: _Fresh, offer: _Offer) -> None:
+    """Also an ordinary answer: nothing of it shows in the output."""
+    rc, out = offer.run("yes")
+    assert rc == 0, out
+    assert "yes\n" not in out.split(_INSTALL_PROMPT, 1)[1].split("\n", 1)[0] + "\n"
+
+
+def test_the_install_question_says_that_nothing_shows(fresh: _Fresh, offer: _Offer) -> None:
+    rc, out = offer.run("n")
+    assert rc == 4, out
+    assert "Type y and press Enter, or just press Enter to stop. Nothing shows while you type: " in out
+
+
+def test_a_bigger_installer_download_stops(fresh: _Fresh, offer: _Offer) -> None:
+    """The download has a size cap. Mutation: drop --max-filesize, and the fake
+    curl hands over the file, so the installer runs."""
+    rc, out = offer.run("y", FAKE_CURL_MODE="big")
+    assert rc == 4, out
+    assert "larger than 20 MB" in out
+    assert "Nothing was installed." in out
+    assert not offer.installer_log.exists()
+    assert not offer.installed()
+    assert list(fresh.tmp.iterdir()) == []
+    fresh.nothing_written()
+
+
+def test_a_failed_download_stops_and_writes_nothing(fresh: _Fresh, offer: _Offer) -> None:
+    rc, out = offer.run("y", FAKE_CURL_MODE="fail")
+    assert rc == 4, out
+    assert "the download of the Claude Code installer failed. Nothing was installed." in out
+    assert _PROMPT not in out
+    assert len(offer.curl_calls()) == 1
+    assert not offer.installer_log.exists(), "a failed download runs no installer"
+    assert not offer.installed()
+    assert list(fresh.tmp.iterdir()) == [], "no temp file stays"
+    fresh.nothing_written()
+
+
+def test_an_empty_download_runs_nothing(fresh: _Fresh, offer: _Offer) -> None:
+    rc, out = offer.run("y", FAKE_CURL_MODE="empty")
+    assert rc == 4, out
+    assert "was empty. Nothing was installed." in out
+    assert not offer.installer_log.exists()
+    assert list(fresh.tmp.iterdir()) == []
+    fresh.nothing_written()
+
+
+def test_a_failed_installer_stops_before_the_token(fresh: _Fresh, offer: _Offer) -> None:
+    rc, out = offer.run("y", FAKE_INSTALLER_MODE="fail")
+    assert rc == 4, out
+    assert "the Claude Code installer failed (exit 3)" in out
+    assert _PROMPT not in out
+    assert list(fresh.tmp.iterdir()) == []
+    fresh.nothing_written()
+
+
+def test_an_installer_that_leaves_no_claude_stops_in_plain_words(
+        fresh: _Fresh, offer: _Offer) -> None:
+    rc, out = offer.run("y", FAKE_INSTALLER_MODE="nothing")
+    assert rc == 4, out
+    assert "ran, but claude is not in" in out
+    assert "Install Claude Code by hand" in out
+    assert _PROMPT not in out
+    fresh.nothing_written()
+
+
+def test_the_script_installs_no_other_tool(fresh: _Fresh, offer: _Offer, tmp_path: Path) -> None:
+    """Python 3 is a message. The only address the script ever fetches is the
+    one installer."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("bash", "cat", "chmod", "cp", "dirname", "env", "grep", "head", "id", "mkdir",
+                 "mktemp", "mv", "python3", "rm", "sed", "stat", "timeout", "tr", "readlink"):
+        real = shutil.which(name, path="/usr/bin:/bin")
+        if real and name != "python3":
+            (tools / name).symlink_to(real)
+    for name in ("curl", "claude"):
+        if (fresh.bin / name).exists():
+            shutil.copy2(fresh.bin / name, tools / name)
+    shutil.copy2(fresh.bin / "curl", tools / "curl")
+    py = shutil.which("python3", path="/usr/bin:/bin")
+    assert py is not None
+    (tools / "pyfake").symlink_to(py)  # the fake curl needs python3 by its own path
+    (tools / "curl").write_text(
+        _FAKE_CURL.replace("#!/usr/bin/env python3", f"#!{tools / 'pyfake'}"), encoding="utf-8")
+    (tools / "curl").chmod(0o755)
+    rc, out = offer.run("y", PATH=str(tools))
+    assert rc == 4, out
+    assert "Install python3 with the package manager of this box" in out
+    assert [c["argv"][-1] for c in offer.curl_calls()] == ["https://claude.ai/install.sh"]
+    assert _PROMPT not in out
 
 
 @pytest.mark.parametrize(("tool", "words"), [

@@ -133,6 +133,7 @@ from pathlib import Path
 from typing import Any
 
 from acb_common import get_logger, get_settings
+from acb_common.brand import branded
 
 _log = get_logger("acb_skills.user_tool_build")
 
@@ -1462,9 +1463,9 @@ SESSION_OUTPUT_MAX = 8000
 CARD_TITLE = "Build a new tool for this need?"
 CARD_PYPI = "The build may download Python packages from PyPI."
 CARD_MARKED = "This request came after content from outside your organization."
-CARD_SANDBOX = ("Metorite builds and tests the tool in a sandbox, then runs it once for this "
+CARD_SANDBOX = (branded("Metorite builds and tests the tool in a sandbox, then runs it once for this "
                 "request. The test and the run can only read with the scopes above. A tool "
-                "that works is saved as your private tool.")
+                "that works is saved as your private tool."))
 #: The gaps with a build_tool call in work, by (org, gap id). One call for
 #: each gap at a time, in this process (fix round P3-2, P3-3).
 _OPEN_GAPS: set[tuple[str, str]] = set()
@@ -2289,7 +2290,7 @@ run_tool.__tool_risk__ = _risk()  # type: ignore[attr-defined]
 
 # ── The build session (SBX-4b2, §12.4 decision 13) ──────────────────────────
 
-_SESSION_INSTRUCTIONS = """You build ONE small Python tool for a member of \
+_SESSION_INSTRUCTIONS = branded("""You build ONE small Python tool for a member of \
 Metorite. You have NO memory of other sessions. Follow this contract exactly.
 
 Your tools:
@@ -2314,7 +2315,7 @@ data with `import metorite_door as md` and `md.Door(timeout_s=30).get(path)`.
 
 Write the five files. Then call `smoke_test`. Read its answer, repair the \
 package and call it again only when it failed. Stop when a smoke test passes.
-"""
+""")
 
 #: The rule of ``requirements.lock`` in the session text. One text with a
 #: parameter, not two texts (SBX-20b, §12.8 decision 4).

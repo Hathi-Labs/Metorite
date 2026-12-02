@@ -1530,6 +1530,10 @@ async def _guard_run_thread(
     )
     if room is not None and not room.can_send:
         raise HTTPException(status_code=room.refusal_status, detail=room.denied("send messages"))
+    # Task 4831: a live run of another org on a thread with no row.
+    from gateway.rooms import refuse_run_of_another_org  # noqa: PLC0415
+
+    await refuse_run_of_another_org(room, thread_id, org)
     await _refuse_forward_thread(thread_id, org)
     await _prepare_if_new_thread(room, thread_id, org, user, agent_name)
 
@@ -3307,6 +3311,11 @@ async def run_agent_stream_endpoint(
     )
     if room is not None and not room.can_send:
         raise HTTPException(status_code=room.refusal_status, detail=room.denied("send messages"))
+    # Task 4831: a live run of another org on a thread with no row. Before
+    # the mint, the turn route, a steer, a bare stop and a supersede.
+    from gateway.rooms import refuse_run_of_another_org  # noqa: PLC0415
+
+    await refuse_run_of_another_org(room, req.thread_id, _room_org)
     # WS-WB WB-45: no web run in a thread that holds a forwarded WhatsApp turn.
     await _refuse_forward_thread(req.thread_id, _room_org)
 
@@ -3388,7 +3397,9 @@ async def run_agent_stream_endpoint(
                 actor=actor_email, keep_ids=_edit_keep, shared=_edit_shared,
                 organization_id=_room_org,
             )
-            await settle_active_run(req.thread_id, actor_email)
+            await settle_active_run(
+                req.thread_id, actor_email, organization_id=_room_org,
+            )
         except _EditRefused as _refused:
             raise HTTPException(
                 status_code=_refused.status, detail=_refused.detail(),
@@ -4938,6 +4949,12 @@ async def respond_user_input(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You cannot answer a question in this conversation.",
         )
+    # Task 4831: a live run of another org on a thread with no row.
+    from gateway.rooms import refuse_run_of_another_org  # noqa: PLC0415
+
+    await refuse_run_of_another_org(
+        room, req.thread_id, getattr(user, "organization_id", None),
+    )
 
     # Fast path: the run is parked on THIS worker — resolve its Future inline.
     # WS-53 CRM-Q33 fix round 2: the responder is the session's member, so a
@@ -5107,9 +5124,137 @@ def _another_run(evt: dict[str, Any], expect_run_id: str | None) -> bool:
     return str(evt.get("runId") or "") != expect_run_id
 
 
+def _entry_ms(entry_id: str) -> int | None:
+    """The ms part of a stream entry id ``<ms>-<seq>``, or None."""
+    ms, _, _seq = str(entry_id).partition("-")
+    return int(ms) if ms.isdigit() else None
+
+
+class _StreamBinding:
+    """Task 4838 (review, P1): the stream that the read guard checked.
+
+    ``refuse_stream_of_another_org`` checks the stream head once, before the
+    response. The replay reads later. A run of another org can reset the
+    stream in between, or while the reader follows the live tail. So after
+    each read that returned entries, the replay asks :meth:`holds`. It
+    answers True while the stream head is still the head that the check
+    covered.
+
+    * A head of None at the check (a live run of the caller's org whose
+      stream had no entry yet) binds to the first head that a read sees,
+      only when the verdict, run again, still places it in the caller's
+      org (:meth:`_own_head`).
+    * A head that moved to an entry this reader has already read is a trim
+      of ``STREAM_MAXLEN`` behind the reader, not a reset. A reset makes a
+      head newer than every entry read. Only ids that this reader read
+      count, never the ``since`` of the request.
+    * A missing head, or a Redis fault, answers False (fail closed).
+
+    :meth:`of` gives the binding of a *checked* answer. With no answer (a
+    saved room, no rooms layer, a repeat of a send) the binding checks
+    nothing, and the replay acts as before.
+
+    The head read is ``stream_relay.stream_head_ms``, one XRANGE of one
+    entry per read batch. ⚠️ A reset inside the same millisecond as the
+    last entry read is not seen. Task 4348 slice 2b (the relay keys under
+    the tenant prefix) closes it.
+    """
+
+    def __init__(
+        self, thread_id: str, head: int | None, *, checks: bool = True,
+        organization_id: str | None = None,
+    ) -> None:
+        self.thread_id = thread_id
+        self.head = head
+        self.checks = checks
+        self.organization_id = organization_id
+        self.idle = False
+        self.last_seen: int | None = None
+        self.stopped = False
+
+    @classmethod
+    def of(
+        cls, thread_id: str, checked: tuple[str, int | None, str | None] | None,
+    ) -> _StreamBinding:
+        """The binding of the read guard's answer (verdict, head, org).
+        ``idle`` reads nothing."""
+        from orchestrator.run_liveness import RUN_IDLE
+
+        if checked is None:
+            return cls(thread_id, None, checks=False)
+        out = cls(thread_id, checked[1], organization_id=checked[2])
+        out.idle = checked[0] == RUN_IDLE
+        return out
+
+    def subscribe_kwargs(self) -> dict[str, Any]:
+        """The check that ``subscribe_events`` runs after each read."""
+        return {"same_stream": self.holds} if self.checks else {}
+
+    def seen(self, entry_id: Any) -> None:
+        ms = _entry_ms(entry_id) if entry_id else None
+        if ms is not None:
+            self.last_seen = ms
+
+    async def kept(self, batch: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """*batch*, or ``[]`` when the stream no longer holds the checked
+        run. Called after the read, so a reset before it is seen."""
+        if not batch or not self.checks or await self.holds():
+            return batch
+        return []
+
+    async def _own_head(self, now: int) -> int | None:
+        """*now*, when the verdict, run again, still places the run of the
+        head *now* in the checked org (review round 2). Else None, and the
+        replay stops. The check said ``own`` for a live run whose stream had
+        no entry yet, so the first head that a read sees is checked here."""
+        from orchestrator.run_liveness import RUN_OWN, stream_read_check
+
+        verdict, head = await stream_read_check(self.thread_id, self.organization_id)
+        return now if (verdict, head) == (RUN_OWN, now) else None
+
+    async def holds(self, _cursor: str | None = None) -> bool:
+        from orchestrator.stream_relay import stream_head_ms
+
+        try:
+            now = await stream_head_ms(self.thread_id)
+        except Exception:  # an unknown head fails closed
+            now = None
+        trimmed = (
+            now is not None and self.last_seen is not None and now <= self.last_seen
+        )
+        if now is not None and self.head is None:
+            self.head = await self._own_head(now)
+        elif trimmed:
+            self.head = now
+        if now is None or now != self.head:
+            _log.warning("agent.reconnect_stream_changed", thread_id=self.thread_id[:12])
+            self.stopped = True
+            return False
+        return True
+
+
+async def _close_if_dead(thread_id: str) -> None:
+    """A dead run never holds a reconnect open (incident 2026-10-09).
+
+    Its flag outlives its process, and Phase 2 of :func:`_replay_run_events`
+    would then wait on it for up to an hour, with the chat showing
+    "Reconnecting…". Close it first: the replay then carries its
+    "interrupted" marker and ends."""
+    try:
+        from orchestrator.run_liveness import run_liveness  # noqa: PLC0415
+        from orchestrator.stream_relay import is_active
+
+        if await is_active(thread_id) and await run_liveness(thread_id) == "dead":
+            from gateway.chat_recovery import recover_dead_run  # noqa: PLC0415
+
+            await recover_dead_run(thread_id, why="reconnect")
+    except Exception:  # noqa: BLE001 — never block a replay on this check
+        _log.warning("agent.reconnect_liveness_failed", thread_id=thread_id[:12])
+
+
 async def _replay_run_events(
     thread_id: str, since: str = "0-0", *, expect_run_id: str | None = None,
-    room: Any = None,
+    room: Any = None, checked: tuple[str, int | None, str | None] | None = None,
 ) -> AsyncIterator[str]:
     """The SSE lines of the thread's run: the replay, then the live tail.
 
@@ -5126,6 +5271,14 @@ async def _replay_run_events(
     reader who may not see the whole run gets only the end frame with
     ``withheld: true`` (:func:`_replay_ok`). With no *room* (no rooms layer)
     the check passes, as ``_replay_ok`` does for ``None``.
+
+    *checked* (task 4838) is the answer of
+    ``gateway.rooms.refuse_stream_of_another_org`` for a thread with no row:
+    the verdict that passed and the stream head that it covers. For ``idle``
+    the replay reads no stream and sends only the end frame, because a run
+    that starts after the check is not covered by it. For ``own`` the replay
+    stops with the end frame when the stream holds another run
+    (:class:`_StreamBinding`). With None the replay acts as before.
     """
     import json as _json
 
@@ -5134,6 +5287,10 @@ async def _replay_run_events(
                                            subscribe_events)
 
     _finished = _reconnect_end(thread_id, run_id=expect_run_id)
+    _bound = _StreamBinding.of(thread_id, checked)
+    if _bound.idle:
+        yield _finished
+        return
 
     # Phase 1: Replay missed events.
     # Local _stream_id values (e.g. "local-1718123456789-5#42") are minted
@@ -5154,19 +5311,7 @@ async def _replay_run_events(
     if _since.startswith("local-"):
         _since = "0-0"
 
-    # A dead run never holds a reconnect open (incident 2026-10-09). Its
-    # flag outlives its process, and Phase 2 below would then wait on it
-    # for up to an hour, with the chat showing "Reconnecting…". Close it
-    # first: the replay then carries its "interrupted" marker and ends.
-    try:
-        from orchestrator.run_liveness import run_liveness  # noqa: PLC0415
-
-        if await is_active(thread_id) and await run_liveness(thread_id) == "dead":
-            from gateway.chat_recovery import recover_dead_run  # noqa: PLC0415
-
-            await recover_dead_run(thread_id, why="reconnect")
-    except Exception:  # noqa: BLE001 — never block a replay on this check
-        _log.warning("agent.reconnect_liveness_failed", thread_id=thread_id[:12])
+    await _close_if_dead(thread_id)
 
     # RESUME-2d (D-RES-10): the whole run or none of it. A reader who may
     # not see the whole run gets no event of it, only the end frame with
@@ -5184,7 +5329,9 @@ async def _replay_run_events(
         # Drain in batches until exhausted — a single 500-event read would
         # silently truncate the tail of long, tool-heavy runs on reconnect.
         while True:
-            missed = await replay_events(thread_id, since_id=_cursor, count=500)
+            missed = await _bound.kept(
+                await replay_events(thread_id, since_id=_cursor, count=500),
+            )
             if not missed:
                 break
             for evt in missed:
@@ -5194,18 +5341,24 @@ async def _replay_run_events(
                 _eid = evt.get("_stream_id")
                 if _eid:
                     _cursor = _eid
+                    _bound.seen(_eid)
                 yield f"data: {_json.dumps(evt)}\n\n"
             if len(missed) < 500:
                 break
 
     # Phase 2: If agent is still active, subscribe to live events from
     # the cursor (no gap with Phase 1).
-    if await is_active(thread_id):
-        async for evt in subscribe_events(thread_id, since_id=_cursor):
+    # Task 4838: a stream that changed under the reader ends here too.
+    if not _bound.stopped and await is_active(thread_id):
+        _sub_kw = _bound.subscribe_kwargs()
+        async for evt in subscribe_events(thread_id, since_id=_cursor, **_sub_kw):
             if _another_run(evt, expect_run_id):
                 yield _finished
                 return
+            _bound.seen(evt.get("_stream_id"))
             yield f"data: {_json.dumps(evt)}\n\n"
+        if _bound.stopped:
+            yield _finished
     else:
         # Agent finished — emit RUN_FINISHED so the frontend translator
         # (translateAndPersistStream) maps it to {"type":"done"} and the
@@ -5252,6 +5405,15 @@ async def reconnect_agent_stream(
     )
     if not _room_readable(room):
         raise HTTPException(status_code=403, detail="Not your conversation")
+    # Task 4838: "a thread with no row is yours" is the ROOM's answer only.
+    # The stream of such a thread can hold a run of another org, live or
+    # ended. 404 or 503 here, before the response starts, so no event leaves.
+    # The replay holds to the verdict (review of task 4838, P1).
+    from gateway.rooms import refuse_stream_of_another_org
+
+    checked = await refuse_stream_of_another_org(
+        room, thread_id, getattr(user, "organization_id", None),
+    )
 
     _log.info(
         "agent.reconnect_request",
@@ -5263,7 +5425,7 @@ async def reconnect_agent_stream(
     async def _event_generator() -> AsyncIterator[str]:
         # HRD-17a: the ONE replay, shared with the send-once repeat. The
         # room carries the RESUME-2d rule into it.
-        async for line in _replay_run_events(thread_id, since, room=room):
+        async for line in _replay_run_events(thread_id, since, room=room, checked=checked):
             yield line
 
     return StreamingResponse(
@@ -5386,16 +5548,20 @@ def _thread_control_ok(
     Watching and stopping are different rights: a viewer sees the transcript
     but cannot end somebody else's work. Same fallbacks as
     :func:`_thread_owner_ok`, with the same split: an unsaved thread is yours,
-    a failed lookup is nobody's, and the ``except`` below only covers the rooms
-    module failing to import.
+    a failed lookup is nobody's, and no rooms layer (an import failure of
+    :func:`_thread_room`) is yours.
+
+    ⚠️ "An unsaved thread is yours" is the ROOM's answer only. A live run of
+    another org can sit on a thread with no row, so the cancel route also asks
+    ``gateway.rooms.refuse_run_of_another_org`` (task 4831).
     """
-    try:
-        from gateway.rooms import resolve_room_access
-        return resolve_room_access(
-            thread_id, user_id, organization_id=organization_id,
-        ).can_cancel
-    except Exception:  # noqa: BLE001 — rooms layer absent (import), not a DB error
-        return True
+    return _room_cancellable(_thread_room(thread_id, user_id, organization_id))
+
+
+def _room_cancellable(room: Any) -> bool:
+    """The answer of :func:`_thread_control_ok` for a room of
+    :func:`_thread_room`: True for no rooms layer, else ``can_cancel``."""
+    return room is None or bool(room.can_cancel)
 
 
 @router.post(
@@ -5429,22 +5595,28 @@ async def cancel_agent_run(
     # 403, so an outage can look like a permissions problem here — see
     # RoomAccess.resolve_failed, which carries the "try again" wording for the
     # paths that render a reason.
+    #
+    # Task 4831: "not found = yours" holds only for a thread with no live run,
+    # or a run that its run record places in the caller's org. A live run of
+    # another org answers 404, and `cancel_run` checks the org again.
     actor = getattr(user, "email", None) or "default"
-    if not await asyncio.to_thread(
-        _thread_control_ok, thread_id, actor,
-        getattr(user, "organization_id", None),
-    ):
+    org = getattr(user, "organization_id", None)
+    room = await asyncio.to_thread(_thread_room, thread_id, actor, org)
+    if not _room_cancellable(room):
         raise HTTPException(
             status_code=403,
             detail="You are watching this conversation and cannot stop its run.",
         )
+    from gateway.rooms import refuse_run_of_another_org  # noqa: PLC0415
+
+    await refuse_run_of_another_org(room, thread_id, org)
 
     _log.info(
         "agent.cancel_request",
         thread_id=thread_id[:12],
         actor=actor[:20],
     )
-    cancelled = await cancel_run(thread_id)
+    cancelled = await cancel_run(thread_id, organization_id=org)
     return {"ok": True, "cancelled": cancelled, "threadId": thread_id}
 
 

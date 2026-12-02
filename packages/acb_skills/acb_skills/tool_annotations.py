@@ -28,6 +28,8 @@ import inspect
 from collections.abc import Iterable
 from typing import Any, Callable
 
+from acb_common.brand import product_name
+
 # name → {read_only, destructive, idempotent, open_world}
 TOOL_ANNOTATIONS: dict[str, dict[str, bool]] = {
     # Inter-agent delegation — the sub-agent may act, and acts beyond our view.
@@ -485,6 +487,6 @@ def risk_summary_block(own: Iterable[tuple[str, bool, bool, bool]] = ()) -> str:
             f"user first): {', '.join(destructive)}"
         )
     lines.append(
-        f"- Open-world (reaches outside Metorite): {', '.join(open_world)}"
+        f"- Open-world (reaches outside {product_name()}): {', '.join(open_world)}"
     )
     return "\n".join(lines)

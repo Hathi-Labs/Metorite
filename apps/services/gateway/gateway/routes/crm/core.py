@@ -3883,6 +3883,14 @@ async def count_records(db: Any, organization_id: str) -> dict[str, int]:
     return counts
 
 
+async def count_salesforce_records(db: Any, organization_id: str) -> int:
+    """The rows of the Salesforce copy of the org. They are not in
+    :func:`count_records`. The start-over dialog shows them on their own line,
+    because the start over deletes them (``crm_connectors.md`` §4.8)."""
+    return int((await db.execute(
+        text(_SALESFORCE_COUNT_SQL), {"o": str(organization_id)})).scalar() or 0)
+
+
 async def reset_crm_from_admin(db: Any, organization_id: str) -> dict[str, int]:
     """Delete every CRM record of the org. Returns the counts before the delete.
 
@@ -3905,8 +3913,7 @@ async def reset_crm_from_admin(db: Any, organization_id: str) -> dict[str, int]:
     """
     org = str(organization_id)
     counts = await count_records(db, org)
-    salesforce = int((await db.execute(
-        text(_SALESFORCE_COUNT_SQL), {"o": org})).scalar() or 0)
+    salesforce = await count_salesforce_records(db, org)
     if salesforce:
         counts[SALESFORCE_REMOVED_KEY] = salesforce
     for table in RESET_TABLES:

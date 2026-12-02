@@ -126,7 +126,7 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
     w = SimpleNamespace(
         packages={}, versions=[], objects={}, org=None, log=[], sessions=0, audits=[],
         sync_calls=[], sync_error=None, catalog_fail=False, catalog_ids=["x"],
-        publish_catalogs=[], version_reads=[], expected=[],
+        publish_catalogs=[], version_reads=[], expected=[], held=[], held_asks=[],
         clock=datetime(2026, 11, 3, tzinfo=UTC))
 
     def tick() -> datetime:
@@ -182,10 +182,12 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
         row["updated"] = tick()
         return _package(row)
 
-    async def publish_version(db, member, pid, notes, *, catalog, expected_hash=None):
+    async def publish_version(db, member, pid, notes, *, catalog, expected_hash=None,
+                              files_expected_hash=None, studio_held=None):
         w.log.append("publish")
         w.publish_catalogs.append(dict(catalog))
         w.expected.append(expected_hash)
+        w.held.append((files_expected_hash, studio_held))
         row = db.mine(member, pid)
         if row is None:
             return None
@@ -243,8 +245,16 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
     async def audit(**kw: Any) -> None:
         w.audits.append(kw)
 
+    async def holding(members: Any, org: str) -> dict[str, bool]:
+        # G8b: the publish asks the resolver before its session (J7a).
+        w.log.append("held")
+        asked = [str(m).strip().lower() for m in members]
+        w.held_asks.append((asked, org, w.sessions))
+        return {who: True for who in asked}
+
     monkeypatch.setattr(packages, "_tenant_session", _session)
     monkeypatch.setattr(packages, "record_app_audit_bound", audit)
+    monkeypatch.setattr(packages, "members_holding_studio", holding)
     monkeypatch.setattr(actions, "catalog_rows", catalog_rows)
     for name, fn in (("get_package", get_package), ("list_summaries", list_summaries),
                      ("create_package", create_package), ("update_manifest", update_manifest),
@@ -604,6 +614,23 @@ def test_a_non_owner_is_404_before_the_body_is_parsed(world):
                               headers=_JSON).status_code == 422
 
 
+def test_a_file_body_past_the_cap_is_413_with_its_own_sentence(world):
+    """G8a. ``PUT .../files`` keeps the code ``body_too_large`` and gives a
+    sentence about files, not the manifest sentence. No session opens."""
+    pid = _create(_client(world))
+    opened = world.sessions
+    r = _client(world).put(f"/studio/packages/{pid}/files",
+                           content=b"x" * (packages.MAX_FILES_BODY_BYTES + 1), headers=_JSON)
+    assert r.status_code == 413, r.text
+    assert r.json()["detail"] == {"code": "body_too_large",
+                                  "message": packages.FILES_BODY_OVER_CAP}
+    assert "manifest" not in packages.FILES_BODY_OVER_CAP
+    assert world.sessions == opened
+    big = _client(world).put(f"/studio/packages/{pid}/draft",
+                             content=b"x" * (packages.MAX_BODY_BYTES + 1), headers=_JSON)
+    assert big.json()["detail"]["message"] == packages.BODY_OVER_CAP
+
+
 def _body_route(c: TestClient, route: str, pid: str, body: bytes) -> Any:
     if route == "draft":
         return c.put(f"/studio/packages/{pid}/draft", content=body, headers=_JSON)
@@ -650,9 +677,35 @@ def test_a_publish_runs_the_publish_and_the_sync_in_one_session(world):
     pid = _create(c)
     world.log.clear()
     assert c.post(f"/studio/packages/{pid}/versions", json={}).status_code == 201
-    # owner read, catalog read, then ONE store session with both calls in it.
-    assert world.log == ["store-open", "store-close", "catalog",
+    # owner read, catalog read, the resolver of J7a outside any session (G8b),
+    # then ONE store session with both calls in it.
+    assert world.log == ["store-open", "store-close", "catalog", "held",
                          "store-open", "publish", "sync", "store-close"]
+
+
+def test_a_publish_passes_studio_held_and_files_based_on_to_the_store(world):
+    """G8b: ``_publish_draft`` asks the resolver for the caller BEFORE it opens
+    its session, and passes the answer as ``studio_held``. The body key
+    ``files_based_on`` reaches the store as ``files_expected_hash``. A value
+    that is not 64 hex digits is 422 at ``$.files_based_on``, before any
+    session. Mutation: drop either keyword in the call -> red."""
+    c = _client(world)
+    pid = _create(c)
+    sha = "c" * 64
+    assert c.post(f"/studio/packages/{pid}/versions",
+                  json={"files_based_on": sha.upper()}).status_code == 201
+    assert world.held[-1] == (sha, True)
+    assert world.held_asks[-1][:2] == ([ANA.lower()], ORG)
+    # The ask comes after the owner read closed and before the store session.
+    tail = world.log[world.log.index("held") - 1:world.log.index("held") + 2]
+    assert tail == ["catalog", "held", "store-open"]
+    assert c.post(f"/studio/packages/{pid}/versions", json={}).status_code == 201
+    assert world.held[-1] == (None, True)
+    before = list(world.log)
+    bad = c.post(f"/studio/packages/{pid}/versions", json={"files_based_on": "nope"})
+    assert bad.status_code == 422
+    assert bad.json()["detail"]["errors"][0]["path"] == "$.files_based_on"
+    assert "publish" not in world.log[len(before):]
 
 
 def test_the_catalog_is_passed_to_the_publish(world):
@@ -925,7 +978,7 @@ def _handlers(tree: ast.Module) -> list[ast.AsyncFunctionDef]:
     return out
 
 
-def test_there_are_twenty_four_handlers():
+def test_there_are_twenty_six_handlers():
     """A5 holds six, A5c-1 adds the delete preview and the delete, WS-PKG PKG-8b
     adds the org and group install, and G5 adds one version read. STU-K1a adds the
     template list and the one-step create from a template. WS-PKG PKG-10d adds Keep
@@ -933,15 +986,17 @@ def test_there_are_twenty_four_handlers():
     and group uninstall. WS-STU J2b-1 adds the ask, the list, the approve and the
     reject of the approval for the org. WS-STU J2b-2 adds the share with people.
     WS-STU B6a adds the member of a run with no viewer. WS-STU J2b-5 adds the
-    per-person unshare. WS-STU J6b-1 adds the consent read of an install."""
+    per-person unshare. WS-STU J6b-1 adds the consent read of an install. WS-STU
+    G8a adds the read and the save of the draft files."""
     names = sorted(h.name for h in _handlers(_tree()))
     assert names == ["approve_approval", "create_from_template", "create_package",
-                     "delete_package", "delete_preview", "get_package", "get_version",
+                     "delete_package", "delete_preview", "get_draft_files", "get_package",
+                     "get_version",
                      "install_consent", "install_package", "keep_package",
                      "list_app_templates",
                      "list_approvals", "list_packages", "list_versions",
                      "package_lifetime", "publish", "reject_approval", "request_approval",
-                     "restore_package", "save_draft", "set_install_run_as",
+                     "restore_package", "save_draft", "save_draft_files", "set_install_run_as",
                      "share_package", "uninstall_package", "unshare_package"]
 
 

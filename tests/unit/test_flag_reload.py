@@ -32,7 +32,10 @@ from gateway import flag_reload as fr
 from gateway.routes.crm import flags as crm_flags
 
 _ROOT = Path(__file__).resolve().parents[2]
-_START = {"CRM_ORGS": "acme", "CRM_ENABLED": "true", "DATABASE_URL": "postgresql://a/b"}
+#: ``STUDIO_ORGS`` holds acme, because the reader of ``STUDIO_CORE_NAMES_ORGS``
+#: also needs ``studio_allowed`` (REL-R4a). The org globex stays off both lists.
+_START = {"CRM_ORGS": "acme", "CRM_ENABLED": "true", "DATABASE_URL": "postgresql://a/b",
+          "STUDIO_ORGS": "acme"}
 
 
 @pytest.fixture
@@ -220,6 +223,8 @@ _READERS = {
     "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),
     "SEAMLESS_TOOLS_ORGS": ("acb_skills.tool_packs", "seamless_on"),
     "SIMILAR_TASKS_ORGS": ("gateway.routes.projects.flags", "similar_tasks_allowed"),
+    "STUDIO_APP_SKILL_VIEWER_ORGS": ("gateway.routes.studio.flags", "app_skill_viewer_allowed"),
+    "STUDIO_CORE_NAMES_ORGS": ("gateway.routes.studio.flags", "core_names_allowed"),
     "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
     "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
     "STUDIO_LOGIC_ORGS": ("gateway.routes.studio.flags", "logic_allowed"),
@@ -807,7 +812,8 @@ def test_a_changed_flag_reaches_the_settings_and_its_reader(env) -> None:
 
 
 def test_a_removed_flag_takes_its_default_again(env) -> None:
-    env(CRM_ENABLED="true", DATABASE_URL="postgresql://a/b")
+    # Only CRM_ORGS leaves the file. STUDIO_ORGS stays, as `_START` holds it.
+    env(CRM_ENABLED="true", DATABASE_URL="postgresql://a/b", STUDIO_ORGS="acme")
     assert fr.reload_flags().applied == ("CRM_ORGS",)
     assert "CRM_ORGS" not in os.environ
     assert get_settings().crm_orgs == Settings.model_fields["crm_orgs"].default

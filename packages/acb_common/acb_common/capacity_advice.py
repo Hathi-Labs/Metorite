@@ -29,6 +29,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
+from acb_common.brand import product_name
+
 #: The least number of items for any rule to fire (§6.2).
 FLOOR_ITEMS = 5
 
@@ -205,7 +207,8 @@ def _rule4(scope: CapacityScope) -> CapacityAdvice | None:
         subject=m.connection_id,
         subject_label=m.label,
         reason=f"{scope.ready_count} ready tasks wait, and the machine {m.label} is idle.",
-        action=f"Start a lane on {m.label} from the member's harness, because Metorite does not start it.",
+        action=(f"Start a lane on {m.label} from the member's harness, because "
+                f"{product_name()} does not start it."),
         numbers={"ready": scope.ready_count, "sessions": m.sessions},
     )
 

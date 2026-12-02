@@ -1686,6 +1686,20 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_projects_status_chat.py.
     status_set_guard_orgs: str = ""
 
+    # WS-STU F10b-3: STUDIO_APP_SKILL_VIEWER_ORGS lists the org ids where the
+    # skill of an installed Studio app loads in the chat of a member who does
+    # not own the app. The member must see an approved org install of the
+    # app. The pack then reads only: the chat holds studio_record_list and no
+    # write tool of the app. `*` opens every org. Empty opens none, and no
+    # turn reads the skill of an install. Reader:
+    # `gateway.routes.studio.flags.app_skill_viewer_allowed`. The read also
+    # needs STUDIO_APP_SKILLS_ORGS, PACKAGE_HOST_ORGS, STUDIO_ORGS and the
+    # tool pack switches. A member of another team writes the skill text, so
+    # this flag stays apart from STUDIO_APP_SKILLS_ORGS. A SIGHUP reload
+    # applies a change (docs/flag_reload.md). A flip in production is the
+    # gate `enforcement-flip`. Spec: ai_studio_rows/F10.md, F10b-3.
+    studio_app_skill_viewer_orgs: str = ""
+
     # WS-STU F10b-1: STUDIO_APP_SKILLS_ORGS lists the org ids where the skill
     # of a live Studio app loads in the chat of the member who owns the app.
     # A turn that names the app gets the pack of its skill and the record
@@ -1721,6 +1735,18 @@ class FlagRegistry(BaseSettings):
     # change (docs/flag_reload.md). A flip in production is the gate
     # `enforcement-flip`, after the pre-check of ai_studio.md section 14 I1a.
     studio_connection_gate_orgs: str = ""
+
+    # STU-REL-R4a (task 3385): STUDIO_CORE_NAMES_ORGS lists the org ids where
+    # the Studio action door names a relation to a CRM record (`crm.lead`,
+    # `crm.contact`, `crm.company`, `crm.deal`, and the alias `crm.account`).
+    # The door reads the title through the open reader of the CRM, as the
+    # caller, after its own session closes. `*` opens every org. Empty opens
+    # none, and the answer of the door is the same as before REL-R4a. Reader:
+    # `gateway.routes.studio.flags.core_names_allowed`, which also needs
+    # STUDIO_ORGS. A SIGHUP reload applies a change (docs/flag_reload.md). A
+    # flip in production is the gate `enforcement-flip`. Spec:
+    # ai_studio_rows/REL-R4a.md.
+    studio_core_names_orgs: str = ""
 
     # STU-D13c: STUDIO_DOCUMENTS_ORGS lists the org ids where the Studio action
     # door runs the render of one record into a PDF in its `file` field

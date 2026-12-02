@@ -1662,6 +1662,8 @@ their own (§20.7, KR-6). The retrieval seam does not change when one does.
                                                                     └─ knowledge  kb_index.query (KB-3)
 ```
 
+**Studio relation names (REL-R4a, `ai_studio_rows/REL-R4a.md`)** are a consumer too. The Studio action door names a relation to a CRM record through `REGISTRY["crm"].open_refs`, as the caller, after its own session closes. It adds no CRM read and no visibility rule. A record that the caller cannot open gives no hit, so the name stays `null`. It ships dark behind `STUDIO_CORE_NAMES_ORGS`.
+
 **A source** is one record in `gateway/retrieval/sources.py`:
 
 | Field | Meaning |

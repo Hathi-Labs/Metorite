@@ -62,6 +62,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit._tenant_ladder import triggers_off
 
 _ROOT = Path(__file__).resolve().parents[2]
 _GATEWAY = _ROOT / "apps" / "services" / "gateway" / "gateway"
@@ -692,8 +693,7 @@ def _scan(w: Any) -> int:
 
 
 def _expire(w: Any, decision_id: str) -> None:
-    with w.admin_engine.begin() as c:
-        c.execute(text("SET LOCAL session_replication_role = replica"))
+    with w.admin_engine.begin() as c, triggers_off(c, "pm_decisions"):
         c.execute(text(
             "UPDATE pm_decisions SET created_at = now() - interval '2 hours', "
             "expires_at = now() - interval '1 minute' WHERE id = CAST(:d AS uuid)"),

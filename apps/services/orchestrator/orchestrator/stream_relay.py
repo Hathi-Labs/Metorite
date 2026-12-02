@@ -47,6 +47,7 @@ import json
 import os
 import re
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any, AsyncIterator
 
 import redis.asyncio as aioredis
@@ -310,10 +311,35 @@ async def replay_events(
         pass  # shared pooled client — never closed per-call
 
 
+def _read_events(raw: Any) -> list[dict[str, Any]]:
+    """The events of one XREAD answer, each with its ``_stream_id``. An
+    entry that does not parse to an object is skipped."""
+    out: list[dict[str, Any]] = []
+    for _sn, entries in raw or []:
+        for eid, fields in entries:
+            try:
+                evt = json.loads(fields.get("event", "{}"))
+                evt["_stream_id"] = eid
+            except (json.JSONDecodeError, TypeError):
+                continue
+            out.append(evt)
+    return out
+
+
+async def _still_same(
+    same_stream: Callable[[str], Awaitable[bool]] | None, cursor: str,
+) -> bool:
+    """The answer of a reader's *same_stream* check (task 4838). True with no
+    check."""
+    return same_stream is None or await same_stream(cursor)
+
+
 async def subscribe_events(
     thread_id: str,
     since_id: str = "$",
     block_ms: int = 30_000,
+    *,
+    same_stream: Callable[[str], Awaitable[bool]] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Subscribe to new events on the per-thread stream, blocking for up to
     *block_ms* between events.  Yields parsed event dicts as they arrive.
@@ -326,6 +352,11 @@ async def subscribe_events(
         thread_id: Conversation thread ID.
         since_id:  Stream ID (``"$"`` = new only, ``"0"`` = all).
         block_ms:  Max milliseconds to block waiting for a new event.
+        same_stream: Task 4838. Called after each read that returned
+                   entries, with the cursor from before that read. False
+                   ends the subscription before the entries are yielded,
+                   because another run reset the stream after the reader's
+                   check (the reconnect route, ``_replay_run_events``).
 
     Yields:
         Parsed event dicts with ``_stream_id`` attached.
@@ -344,16 +375,11 @@ async def subscribe_events(
                         count=100,
                         block=1000,  # short block to drain tail
                     )
-                    if raw:
-                        for _sn, entries in raw:
-                            for eid, fields in entries:
-                                try:
-                                    evt = json.loads(fields.get("event", "{}"))
-                                    evt["_stream_id"] = eid
-                                    yield evt
-                                    cursor = eid
-                                except (json.JSONDecodeError, TypeError):
-                                    pass
+                    if raw and not await _still_same(same_stream, cursor):
+                        return
+                    for evt in _read_events(raw):
+                        yield evt
+                        cursor = evt["_stream_id"]
                 except aioredis.ResponseError:
                     pass
                 return  # stream finished
@@ -365,25 +391,21 @@ async def subscribe_events(
                     count=100,
                     block=block_ms,
                 )
+                if raw and not await _still_same(same_stream, cursor):
+                    return
                 if raw:
-                    for _sn, entries in raw:
-                        for eid, fields in entries:
-                            try:
-                                evt = json.loads(fields.get("event", "{}"))
-                                evt["_stream_id"] = eid
-                                yield evt
-                                cursor = eid
-                                # Terminal event: the run is over — close
-                                # the subscription NOW instead of blocking
-                                # another XREAD cycle (the HTTP response
-                                # would otherwise linger ~30s, leaving the
-                                # UI "loading" and queueing new messages).
-                                if evt.get("type") in (
-                                    "RUN_FINISHED", "RUN_ERROR",
-                                ):
-                                    return
-                            except (json.JSONDecodeError, TypeError):
-                                pass
+                    for evt in _read_events(raw):
+                        yield evt
+                        cursor = evt["_stream_id"]
+                        # Terminal event: the run is over — close
+                        # the subscription NOW instead of blocking
+                        # another XREAD cycle (the HTTP response
+                        # would otherwise linger ~30s, leaving the
+                        # UI "loading" and queueing new messages).
+                        if evt.get("type") in (
+                            "RUN_FINISHED", "RUN_ERROR",
+                        ):
+                            return
                 else:
                     # Timeout — re-check active status next loop.
                     # If stream expired, xread returns empty; exit.
@@ -942,6 +964,141 @@ async def list_live_runs(organization_id: str) -> list[dict[str, str]]:
     return out
 
 
+async def live_run_listed(organization_id: str, thread_id: str) -> bool:
+    """True when ONE organization's live-run index holds *thread_id*.
+
+    One HGET on ``cc:<org>:liveruns``, through the tenant-prefix wrapper.
+    It does not check ``cc:active``, and it prunes nothing. The caller
+    (``run_liveness.run_control_verdict``) checks liveness first. Raises on a
+    Redis error, so the caller can tell "not listed" from "could not ask".
+    """
+    from acb_common.tenant_redis import organization_scope  # noqa: PLC0415
+
+    with organization_scope(organization_id):
+        r = await _tenant_client()
+        return await r.hget(_live_runs_key(organization_id), thread_id) is not None
+
+
+# ---------------------------------------------------------------------------
+# The org mark of an ended run's stream (task 4838)
+# ---------------------------------------------------------------------------
+#
+# ``cc:stream:<thread>`` carries no tenant, and it lives ``_stream_ttl`` after
+# its run ends. Then no run record and no live-run entry is left, so
+# ``run_liveness.run_control_verdict`` answers ``idle``. The mark keeps the
+# org of the run for that time: ``cc:<org>:runstream:<thread>``, through the
+# tenant-prefix wrapper, so a key with no tenant cannot be built. Its value is
+# the id (ms) of the head entry of the stream, so a mark never covers a newer
+# run that reset the stream. ``run_liveness.stream_read_verdict`` reads it.
+# This is the narrow fix of the read leak. Task 4348 slice 2b moves the relay
+# keys themselves under the prefix.
+
+RUN_STREAM_NAMESPACE = "runstream"
+#: The mark outlives its stream by this margin, so the stream never reads as
+#: unmarked while it lives.
+STREAM_MARK_GRACE_SECONDS = 60
+
+
+async def mark_stream_org(
+    thread_id: str, organization_id: str | None, *, only_head: int | None = None,
+) -> int | None:
+    """Mark the stream of *thread_id* as the stream of *organization_id*.
+    Returns the head (ms) that the mark names, or None when nothing is
+    written.
+
+    The drain task of :func:`start_detached` calls it while the run streams,
+    and again as the run ends, before :func:`mark_inactive`. The last call
+    sets the life of the mark from the life of the stream (24 hours after a
+    park). The org is the server-side org of the run (R5). With no org, or no
+    stream, nothing is written. Best-effort: a fault only logs, and the
+    stream then fails closed for every reader on a thread with no row.
+
+    *only_head* (review of task 4838, P2): the head that this run marked
+    first. A drain gives it on each later call, so a drain that outlives a
+    reset never puts its org on the next run's stream. A head that differs
+    writes nothing. ⚠️ A trim of ``STREAM_MAXLEN`` also moves the head, so a
+    run of more than ``STREAM_MAXLEN`` events keeps its first mark, and its
+    stream fails closed after the run on a thread with no row.
+    """
+    if not organization_id or not thread_id:
+        return None
+    try:
+        head = await stream_head_ms(thread_id)
+        if head is None or (only_head is not None and head != only_head):
+            return None
+        from acb_common.tenant_redis import TenantKey, organization_scope
+
+        with organization_scope(organization_id):
+            r = await _tenant_client()
+            await r.set(
+                TenantKey(organization_id, RUN_STREAM_NAMESPACE, (thread_id,)),
+                str(head),
+                ex=_stream_ttl(thread_id) + STREAM_MARK_GRACE_SECONDS,
+            )
+    except Exception:  # never fail a run, or its finally
+        _log.warning("stream_relay.mark_stream_org_failed", thread_id=thread_id[:12])
+        return None
+    return head
+
+
+class _StreamOrgMark:
+    """The org mark that ONE drain of :func:`start_detached` writes (task
+    4838, review P2).
+
+    :meth:`tick` runs at each line of the run. It marks once a second until
+    the stream has a head, then once a minute. :meth:`end` marks once more
+    as the run ends, so the mark lives as long as the stream (24 hours after
+    a park). Both write only while *owns* says this drain still holds the
+    thread (its token in ``_RUN_TOKENS``), and only the head that the drain
+    marked first. So a drain that outlives a reset never puts its org on the
+    next run's stream. Fences: ``tests/unit/test_run_control_tenant.py``
+    (``test_a_drain_that_lost_its_thread_*``).
+    """
+
+    def __init__(
+        self, thread_id: str, organization_id: str | None, owns: Callable[[], bool],
+    ) -> None:
+        self.thread_id = thread_id
+        self.organization_id = organization_id
+        self.owns = owns
+        self.head: int | None = None
+        self.tried = float("-inf")
+
+    def _may(self) -> bool:
+        return bool(self.organization_id) and self.owns()
+
+    async def tick(self, now: float) -> None:
+        if not self._may() or now - self.tried < (60 if self.head is not None else 1):
+            return
+        self.tried = now
+        written = await mark_stream_org(
+            self.thread_id, self.organization_id, only_head=self.head,
+        )
+        if self.head is None:
+            self.head = written
+
+    async def end(self) -> None:
+        if self._may():
+            await mark_stream_org(
+                self.thread_id, self.organization_id, only_head=self.head,
+            )
+
+
+async def stream_marked_by(organization_id: str, thread_id: str, head: int) -> bool:
+    """True when *organization_id* marked the stream of *thread_id* whose
+    head entry is *head* (ms). One GET through the tenant-prefix wrapper.
+    Raises on a Redis error, so the caller can tell "not marked" from "could
+    not ask"."""
+    from acb_common.tenant_redis import TenantKey, organization_scope
+
+    with organization_scope(organization_id):
+        r = await _tenant_client()
+        mark = await r.get(TenantKey(organization_id, RUN_STREAM_NAMESPACE, (thread_id,)))
+    if isinstance(mark, bytes):
+        mark = mark.decode()
+    return mark is not None and str(mark) == str(head)
+
+
 # ---------------------------------------------------------------------------
 # The live step of a run (WS-51 S3)
 # ---------------------------------------------------------------------------
@@ -1440,6 +1597,12 @@ async def _stop_control_listener_wait(thread_id: str) -> None:
 # Prevents garbage collection and enforces one run per thread.
 _DETACHED_TASKS: dict[str, asyncio.Task[None]] = {}
 
+#: The run that holds each thread for the org mark of its stream (task 4838,
+#: review round 2). A start sets a new token BEFORE it cancels the run before
+#: it, and ``_DETACHED_TASKS`` changes only after the reset. So a drain that
+#: still runs in that window never marks the stream of the next run.
+_RUN_TOKENS: dict[str, object] = {}
+
 # Background sub-agent tasks spawned during a run (call_agent_background),
 # keyed by the PARENT thread_id.  Cancelling the run cascades to these so a
 # stopped parent doesn't leave orphaned sub-agents burning tokens.
@@ -1656,6 +1819,10 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
             _log.info("stream_relay.exclusive_refused", thread_id=thread_id[:12])
             raise SupersedeRefused(thread_id, "a run in flight", actor or "")
 
+    # Task 4838: from here this start holds the thread for the org mark.
+    _run_token = object()
+    _RUN_TOKENS[thread_id] = _run_token
+
     # One run per thread: cancel any stale run still attached to this thread.
     prev = _DETACHED_TASKS.get(thread_id)
     if prev is not None and not prev.done():
@@ -1762,6 +1929,11 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
                 thread_id=thread_id[:12], source=source,
             )
         _live_refreshed = asyncio.get_running_loop().time()
+        # Task 4838: the org mark of this run's stream.
+        _org_mark = _StreamOrgMark(
+            thread_id, organization_id,
+            lambda: _RUN_TOKENS.get(thread_id) is _run_token,
+        )
         try:
             async for line in gen:
                 # Keep the org's live-run index alive on a long run, at most
@@ -1775,6 +1947,11 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
                         await push_sse_event(thread_id, line)
                     except Exception:  # noqa: BLE001
                         pass  # never let Redis issues kill the agent run
+                # Task 4838: mark the stream with the run's org while the run
+                # streams, so the short gap after the executor's own
+                # mark_inactive never reads as unmarked. After the tee push,
+                # so a teed run marks at its first line.
+                await _org_mark.tick(_now)
         except asyncio.CancelledError:
             # Do NOT push RUN_ERROR into the stream here.  This task was
             # cancelled by a new run_detached() call for the same thread
@@ -1802,6 +1979,11 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
             except Exception:  # noqa: BLE001
                 pass
         finally:
+            # Task 4838: the org of the run stays on its stream after the run
+            # ends. Before mark_inactive, so the stream never reads as idle
+            # and unmarked while it lives.
+            with contextlib.suppress(BaseException):
+                await _org_mark.end()
             try:
                 await mark_inactive(thread_id)
             except Exception:  # noqa: BLE001
@@ -1849,6 +2031,8 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
                     release_tenant(_tenant_token)
             if _DETACHED_TASKS.get(thread_id) is task:
                 _DETACHED_TASKS.pop(thread_id, None)
+            if _RUN_TOKENS.get(thread_id) is _run_token:
+                _RUN_TOKENS.pop(thread_id, None)
 
     task = asyncio.create_task(_drain(), name=f"cc-run-{thread_id[:24]}")
     _DETACHED_TASKS[thread_id] = task
@@ -1920,7 +2104,12 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
     return task
 
 
-async def cancel_run(thread_id: str) -> bool:
+#: The default of ``cancel_run(organization_id=...)``: the caller checked
+#: the run itself, or acts for no member (the edit supersede, a bare stop).
+_ORG_UNCHECKED: Any = object()
+
+
+async def cancel_run(thread_id: str, *, organization_id: Any = _ORG_UNCHECKED) -> bool:
     """Cancel the in-flight detached agent run for *thread_id*.
 
     This actually stops backend execution (vs. merely disconnecting the SSE
@@ -1932,7 +2121,29 @@ async def cancel_run(thread_id: str) -> bool:
     cancellation was dispatched, False otherwise.  Safe to call when no run is
     active (idempotent) — it still marks the thread inactive and emits the
     terminal event so a stuck UI recovers.
+
+    *organization_id* (task 4831, defence in depth): the session's tenant.
+    When the caller gives it, a live run that ``run_liveness.
+    run_control_verdict`` calls ``foreign`` is not touched, and the answer is
+    False. ``unknown`` (Redis did not answer) does not refuse here: the
+    routes answer 503 first for a thread with no row
+    (``gateway.rooms.refuse_run_of_another_org``). A saved room has a member
+    that the database names, so its Stop still cancels the local task when
+    Redis is down. With no *organization_id*, the function acts as before.
     """
+    if organization_id is not _ORG_UNCHECKED:
+        from orchestrator.run_liveness import (  # noqa: PLC0415
+            RUN_FOREIGN,
+            run_control_verdict,
+        )
+
+        verdict = await run_control_verdict(thread_id, organization_id)
+        if verdict == RUN_FOREIGN:
+            _log.warning(
+                "stream_relay.cancel_refused_other_org",
+                thread_id=thread_id[:12], verdict=verdict,
+            )
+            return False
     # A Stop asks for no follow-up, from any tab or member. Recorded FIRST:
     # the cancelled run's own end gives its unread steers back, maybe on
     # another worker and later than this (review of #920, round 2).

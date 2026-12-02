@@ -376,6 +376,7 @@ from acb_common.studio_fields import (
     hot_value,
     lines_problem,
     max_entry_bytes,
+    off_list_target,
     parse_field_spec,
     record_json,
     record_title,
@@ -1218,10 +1219,19 @@ def _check_label(label: object) -> str | None:
     return label
 
 
-def _check_fields(fields: Sequence[Mapping[str, Any]]) -> list[FieldSpec]:
+def _check_fields(fields: Sequence[Mapping[str, Any]],
+                  held: Mapping[str, str] | None = None) -> list[FieldSpec]:
+    """The field specs of one object. *held* maps a field key to the ``to``
+    that the stored field holds outside the closed list of targets (REL-R4a,
+    :func:`_held_of`). Only the sync of a stored object passes it."""
     if isinstance(fields, str | bytes | Mapping):
         raise ObjectStoreError("fields must be a list of field specs")
-    specs = [parse_field_spec(f) for f in fields]
+    held = held or {}
+    # A key that is no string (a list, a dict) must reach parse_field_spec and
+    # get its FieldError. A held lookup with it would raise TypeError.
+    specs = [parse_field_spec(f, held=held.get(f.get("key")) if isinstance(f, Mapping)
+                              and isinstance(f.get("key"), str) else None)
+             for f in fields]
     if len(specs) > MAX_FIELDS_PER_OBJECT:
         raise BudgetExceeded(f"An object holds at most {MAX_FIELDS_PER_OBJECT} fields.")
     keys = [s.key for s in specs]
@@ -1718,15 +1728,28 @@ def _rules_json(rules: Sequence[Rule]) -> str:
     return json.dumps([r.stored() for r in rules], sort_keys=True, ensure_ascii=False)
 
 
-def _read_entry(entry: Any, problems: list[SyncProblem]) -> _Item | None:
+def _held_of(row: StudioObject | None) -> dict[str, str]:
+    """REL-R4a. The ``to`` of each stored relation field of *row* that is
+    outside the closed list of targets, by field key. A2 took such a target
+    before REL-R4a, and a sync cannot change or drop the field. So the sync
+    takes the same ``to`` at the same key again. A new object holds none."""
+    if row is None:
+        return {}
+    return {f.key: str(f.to) for f in row.fields
+            if f.type == "relation" and off_list_target(f.to)}
+
+
+def _read_entry(entry: Any, problems: list[SyncProblem],
+                held: Mapping[str, str] | None = None) -> _Item | None:
     """One object of the manifest, or None with a problem. The manifest check
-    of A2 ran at publish, so this only guards the store."""
+    of A2 ran at publish, so this only guards the store. *held* is as for
+    :func:`_check_fields`."""
     name = entry.get("name") if isinstance(entry, Mapping) else None
     try:
         clean = _check_name(name)
         label = _check_label(entry.get("label"))
         raw_fields = list(entry.get("fields") or [])
-        fields = _check_fields(raw_fields)
+        fields = _check_fields(raw_fields, held)
     except FieldError as exc:
         problems.append(SyncProblem(
             FIELD_REFUSED, str(name), field=exc.field, message=exc.message))
@@ -1833,7 +1856,9 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject],
     items: list[_Item] = []
     by_name = {r.name: r for r in rows}
     for entry in objects:
-        item = _read_entry(entry, problems)
+        name = entry.get("name") if isinstance(entry, Mapping) else None
+        stored = by_name.get(name) if isinstance(name, str) else None
+        item = _read_entry(entry, problems, _held_of(stored))
         if item is None:
             continue
         item.row = by_name.get(item.name)

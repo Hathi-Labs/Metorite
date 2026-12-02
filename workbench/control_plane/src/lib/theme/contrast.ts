@@ -143,3 +143,56 @@ export function accentFill(accent: string): AccentFill | null {
 export function accentInk(accent: string): string {
   return accentFill(accent)?.ink ?? "";
 }
+
+/**
+ * The accent as TEXT (UI-INK-2, task 4897).
+ *
+ * `--primary` is the member's accent, and `text-primary` draws it as a link, a
+ * count or a label, on the page surface and on its own 15% tint. UI-INK fixed
+ * the ink ON a fill. This fixes the accent AS ink: a navy accent on a dark
+ * card read 1.07 : 1, amber on white 2.67 : 1.
+ *
+ * The answer is one text colour per colour mode. It is the accent itself when
+ * that already reads, and else the accent mixed toward white (dark mode) or
+ * black (light mode) until it clears 4.5 : 1 on the worst surface of the mode
+ * AND on the tint of the fill at {@link TEXT_TINT_MAX} over that surface.
+ *
+ * The browser picks the mode, so the pair is written for both and CSS chooses
+ * (`--primary-text`, globals.css). `null` for a colour that cannot be parsed.
+ */
+export type AccentText = { onDark: string; onLight: string };
+
+/** The lightest dark surface and the darkest light surface a text sits on. */
+export const TEXT_SURFACES = { dark: "#2c2c2e", light: "#ececf0" } as const;
+
+/** The strongest tint of an accent that a pill or a chip lays under its text. */
+export const TEXT_TINT_MAX = 0.2;
+
+const mixRgb = (from: Rgb, to: Rgb, t: number): Rgb => ({
+  r: from.r * (1 - t) + to.r * t,
+  g: from.g * (1 - t) + to.g * t,
+  b: from.b * (1 - t) + to.b * t,
+});
+
+export function accentText(accent: string): AccentText | null {
+  const rgb = parseColor(accent);
+  if (!rgb) return null;
+  const fill = parseColor(accentFill(accent)?.fill ?? accent) ?? rgb;
+  const pick = (surfaceHex: string, toward: Rgb): string => {
+    const surface = parseColor(surfaceHex)!;
+    const tint = mixRgb(surface, fill, TEXT_TINT_MAX);
+    for (let step = 0; step <= 100; step += 1) {
+      // Measure the colour as it is written: 8 bits a channel. A float mix can
+      // pass at 4.50 and round to 4.4956.
+      const text = step === 0 ? rgb : parseColor(hex(mixRgb(rgb, toward, step / 100)))!;
+      if (contrastRatio(text, surface) >= AA_NORMAL_TEXT && contrastRatio(text, tint) >= AA_NORMAL_TEXT) {
+        return step === 0 ? accent : hex(text);
+      }
+    }
+    return hex(toward);
+  };
+  return {
+    onDark: pick(TEXT_SURFACES.dark, { r: 1, g: 1, b: 1 }),
+    onLight: pick(TEXT_SURFACES.light, { r: 0, g: 0, b: 0 }),
+  };
+}

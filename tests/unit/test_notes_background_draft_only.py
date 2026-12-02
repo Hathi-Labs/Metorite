@@ -19,7 +19,8 @@ Fences (R7), each hermetic:
   call that raises, sends nothing, records ``dispatch_error`` and reports no
   ref. The item stays a draft.
 * ``notes-click-still-sends``: a member's click (``background=False``) with a
-  resolved recipient sends, as before, on each provider.
+  recipient that is an attendee sends, as before, on each provider. Task 4778:
+  a literal address that is not an attendee gets a draft, also on a click.
 * ``notes-background-callers``: ``auto_dispatch`` is the only caller that
   passes ``background=True``. The two member routes pass nothing. The rule
   reads no provider name.
@@ -46,6 +47,7 @@ from tests.unit._sql_match import hits
 OWNER = "owner@t4728.test"
 ACC = "acc-4728"
 OUTSIDER = "outsider@evil.test"
+ATTENDEE = "dev@acme-4728.test"
 
 #: Gmail and the two others that ship, plus a name that no provider has yet.
 PROVIDERS = ("gmail", "microsoft", "imap", "future-provider")
@@ -120,6 +122,8 @@ def _rig(monkeypatch, provider: str, box: _Mailbox | None = None) -> _Mailbox:
         # Main read the provider name here. The fix reads none.
         ("SELECT provider FROM email_accounts", [SimpleNamespace(provider=provider)]),
         ("FROM email_assistant_settings", [SimpleNamespace(signature="")]),
+        # Task 4778: the claim of `_dispatch` finds a free row.
+        ("UPDATE action_item SET dispatch_ref", [SimpleNamespace(id="a-1")]),
     ])
 
     async def _db() -> _FakeDb:
@@ -136,7 +140,14 @@ def _rig(monkeypatch, provider: str, box: _Mailbox | None = None) -> _Mailbox:
     async def _segments(*_a):
         return []
 
-    monkeypatch.setattr(email_core, "_get_db", _db)
+    # Task 4778: the email step opens `_dispatch_session(bound)`, the one
+    # session seam of the notes dispatch. It no longer opens the email
+    # package's `_get_db`.
+    @asynccontextmanager
+    async def _dispatch_session(_bound: bool):
+        yield await _db()
+
+    monkeypatch.setattr(dispatch, "_dispatch_session", _dispatch_session)
     monkeypatch.setattr(email_core, "provider_session", _session)
     monkeypatch.setattr(dispatch, "_draft_email", _draft)
     monkeypatch.setattr(dispatch, "_segment_texts", _segments)
@@ -153,7 +164,7 @@ def _action() -> Any:
 def _meeting() -> Any:
     return SimpleNamespace(
         id="m-1", owner_email=OWNER, title="Weekly", start_at=None,
-        summary_md="", attendees=[])
+        summary_md="", attendees=[{"name": "Dev", "email": ATTENDEE}])
 
 
 @pytest.fixture
@@ -221,12 +232,28 @@ async def test_a_failed_draft_sends_nothing(monkeypatch, marks, provider, box_cl
 
 @pytest.mark.parametrize("provider", PROVIDERS)
 async def test_a_click_still_sends(monkeypatch, provider) -> None:
+    """A click sends to an attendee of the meeting (task 4778 narrows it)."""
+    box = _rig(monkeypatch, provider)
+    action = _action()
+    action.payload = {"email_to": ATTENDEE}
+    ref = await dispatch._dispatch_email(
+        action, _meeting(), OWNER, OWNER, background=False)
+    assert ref == "sent:msg-1"
+    assert len(box.sent) == 1 and box.drafts == []
+    assert box.sent[0]["to"] == [ATTENDEE]
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+async def test_a_click_to_an_outside_address_only_drafts(monkeypatch, provider) -> None:
+    """Task 4778: the model wrote a literal address that is not an attendee.
+    A click makes a draft to it, and sends nothing."""
     box = _rig(monkeypatch, provider)
     ref = await dispatch._dispatch_email(
         _action(), _meeting(), OWNER, OWNER, background=False)
-    assert ref == "sent:msg-1"
-    assert len(box.sent) == 1 and box.drafts == []
-    assert box.sent[0]["to"] == [OUTSIDER]
+    assert ref == "draft:draft-1"
+    assert box.sent == [], "a click SENT to an address the model wrote"
+    [draft] = box.drafts
+    assert draft["to"] == [OUTSIDER]
 
 
 async def test_a_click_with_no_recipient_still_drafts(monkeypatch) -> None:
@@ -266,6 +293,8 @@ def test_only_auto_dispatch_is_background() -> None:
             assert _kw(call, "bound") is True, member_route.__name__
     [email] = _calls(dispatch._dispatch, "_dispatch_email")
     assert _kw(email, "background") == "background"
+    # Task 4778: the email step takes the `bound` of its caller.
+    assert _kw(email, "bound") == "bound"
 
 
 def test_the_rule_reads_no_provider_name() -> None:

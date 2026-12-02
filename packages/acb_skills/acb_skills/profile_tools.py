@@ -189,6 +189,7 @@ from acb_common.assistant_profile import (
     writes_closed_by_read,
     writes_open,
 )
+from acb_common.brand import branded, product_name
 from acb_common.paging import paged
 from acb_common.settings import internal_auth_headers
 
@@ -221,9 +222,9 @@ WHERE = {
 
 #: The first line of an answer from the member's mail (CT-1). These people
 #: are not members. The model asks, and never acts on one without a yes.
-MAIL = ("No member and no People row matches «{asked}». These people are from "
+MAIL = (branded("No member and no People row matches «{asked}». These people are from "
         "your mail, not a member of Metorite. Ask the member whether one is the "
-        "person they mean, and never act on one without a yes:")
+        "person they mean, and never act on one without a yes:"))
 
 #: The member lacks ``feature:people``, so the directory was not searched.
 #: It says nothing about the mail, which has its own feature (CT-1).
@@ -358,7 +359,7 @@ def format_answer(body: Any, asked: str) -> str:
         return "\n".join(lines)
     if body.get("mail") is True:
         lines.append(MAIL.format(asked=clean(asked)))
-        lines += [f"- «{n}» <{e}> (from your mail, not a member of Metorite)"
+        lines += [f"- «{n}» <{e}> (from your mail, not a member of {product_name()})"
                   for i, (n, e) in enumerate(people) if i < LIST_CAP]
         if total > LIST_CAP:
             lines.append(f"and {total - LIST_CAP} more")

@@ -439,8 +439,11 @@ function routeLevel(
     return n;
   };
   // `limit`: a score above it cannot win, so the count stops there.
+  // AMR-23: a route through a card outweighs any count of runs beside other lines, so a line never crosses a card when a clear way exists.
+  const heavy = blocks.filter((k) => k.weight >= 10);
+  const light = blocks.filter((k) => k.weight < 10);
   const score = (points: Pt[], limit: number) => {
-    let sum = routeHits(points, blocks) * 10;
+    let sum = routeHits(points, heavy) * 1000 + routeHits(points, light) * 10;
     if (sum > limit) return sum;
     sum += points.length > 3 ? routeHits(points.slice(1, -1), own) : 0;
     if (sum > limit) return sum;

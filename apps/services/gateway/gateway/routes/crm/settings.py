@@ -120,6 +120,7 @@ from gateway.routes.crm.core import (
     ENTITIES,
     _tenant_session,
     count_records,
+    count_salesforce_records,
     from_jsonb,
     reset_crm_from_admin,
     router,
@@ -929,6 +930,8 @@ class ResetOut(BaseModel):
 class CountsOut(BaseModel):
     counts: dict[str, int]
     total: int
+    #: The Salesforce copy, apart from ``counts`` and ``total`` (MIR-1b).
+    salesforce_records: int = 0
 
 
 def _audit_reset(user: UserContext, org: str, then: str, removed: dict[str, int]) -> None:
@@ -956,7 +959,9 @@ async def get_crm_counts(user: UserContext = Depends(get_current_user)) -> Count
     org = _organization(user)
     async with _tenant_session() as db:
         counts = await count_records(db, org)
-    return CountsOut(counts=counts, total=sum(counts.values()))
+        salesforce = await count_salesforce_records(db, org)
+    return CountsOut(counts=counts, total=sum(counts.values()),
+                     salesforce_records=salesforce)
 
 
 @router.post(

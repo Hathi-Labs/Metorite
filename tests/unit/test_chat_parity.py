@@ -418,7 +418,8 @@ def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
     # paid by J2b-3 (task 3090) in P-9 (4 to 7).
     # PAR-12 (task 4129) paid Keep, Restore, the version read and the tool gaps (4 to 0).
     # J6b-2 (task 1426) added the install POST of the consent screen, paid by P-9 (0 to 1).
-    assert cp.DEBT_CEILING["studio"] == 1
+    # PAR-9b (task 4816) paid it with studio_install_package (1 to 0).
+    assert cp.DEBT_CEILING["studio"] == 0
 
 
 def test_par12_studio_rows_are_covered_by_their_chat_tools() -> None:
@@ -441,6 +442,21 @@ def test_par12_studio_rows_are_covered_by_their_chat_tools() -> None:
         assert cp.COVERED[key] == tool and key not in cp.DEBT, key
         assert r.reaches(tool, verb, path), (key, verb, path)
     assert 4129 in cp.WAVES["P-9"][2]
+
+
+def test_par9b_the_install_post_is_covered_by_its_chat_tool() -> None:
+    """PAR-9b (task 4816): the Install button of the consent screen names
+    ``studio_install_package``, whose source sends the install POST. The
+    consent read stays a ``stream`` exemption. Mutation: drop the POST of
+    ``studio_install_package`` -> red."""
+    acts, _ = _read()
+    key = "POST /api/studio/packages/{}/install"
+    assert key in acts, key
+    assert cp.COVERED[key] == "studio_install_package" and key not in cp.DEBT
+    assert r.reaches("studio_install_package", "POST", "/studio/packages/{}/install")
+    assert cp.EXEMPT["GET /api/studio/packages/{}/install/consent"][0] == "stream"
+    assert cp.DEBT_CEILING["studio"] == 0 and cp.P0_CEILING["studio"] == 0
+    assert 4816 in cp.WAVES["P-9"][2]
 
 
 #: PAR-8a: each Workflows row whose UI path fits ``/api/workflows/hooks/{}`` by
@@ -731,7 +747,8 @@ def test_four_ceilings_are_above_p0() -> None:
     # CAL-6a (task 1680) took the calendar to its baseline (2 to 1).
     # PAR-5 (task 3108) took settings below its baseline (30 to 10).
     # J6b-2 (task 1426) put AI Studio one above its baseline of 0, with the install POST.
-    assert up == ["studio"]
+    # PAR-9b (task 4816) took AI Studio back to its baseline (1 to 0).
+    assert up == []
 
 
 def test_a_raise_with_no_task_in_its_comment_is_found() -> None:

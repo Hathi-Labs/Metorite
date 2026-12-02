@@ -125,7 +125,8 @@ describe("/studio/build", () => {
 
   it("opens the Problems panel for a refusal of the server check", () => {
     expect(page).toContain("server.length > 0");
-    expect(page).toContain("[...server, ...checkDraft(manifest)]");
+    // The browser check also gets the stored targets (REL-R4a, the held rule).
+    expect(page).toContain("[...server, ...checkDraft(manifest, stored)]");
   });
 
   it("hands the held brief to the shell only after the facts, and sends it as an ask", () => {

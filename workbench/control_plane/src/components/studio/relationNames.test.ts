@@ -38,7 +38,6 @@ import {
 } from "@/lib/studio/blocks";
 import { StudioDataContext } from "@/lib/studio/dataContext";
 import { type Row, type StudioDataDoor, gridData, joinPages, mergeNames, moreLine, rowsMeta, sourceKey, withMeta } from "@/lib/studio/dataDoor";
-import { OTHER_APP_TARGET_RE, checkDraft } from "@/lib/studio/draftProblems";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { checkForm, initialDrafts, storedLinks } from "@/lib/studio/formModel";
 import { recordTitle } from "@/lib/studio/packagePreview";
@@ -352,26 +351,3 @@ describe("a relation in the form", () => {
   });
 });
 
-describe("the draft check of a relation target", () => {
-  const problems = (to: string) => checkDraft({
-    studio: 1, id: "visits", name: "Visits", purpose: "Visits",
-    objects: [{ name: "visit", fields: [{ key: "a", type: "relation", to }] }],
-    actions: [{ id: "list", uses: "object:visit.list" }],
-  }).filter((p) => p.severity === "error").map((p) => p.path);
-
-  it("accepts a target of another app, as the server does", () => {
-    expect(problems("crm.company")).toEqual([]);
-    for (const bad of ["zz", "crm.", ".company", "CRM.company", "crm.company.x", "crm2.company"]) {
-      expect(problems(bad), bad).toEqual(["$.objects[0].fields[0].to"]);
-    }
-  });
-
-  it("equals the pattern of the server", () => {
-    const read = (p: string) => readFileSync(new URL(`../../../../../packages/acb_common/acb_common/${p}`, import.meta.url), "utf8");
-    const pattern = (src: string, name: string) => new RegExp(`^${name} = r"([^"]+)"`, "m").exec(src)![1];
-    const app = pattern(read("app_manifests/base.py"), "APP_ID_PATTERN");
-    const name = pattern(read("studio_fields.py"), "NAME_PATTERN");
-    expect(read("studio_fields.py")).toContain('RELATION_TO_PATTERN = rf"{APP_ID_PATTERN}\\.{NAME_PATTERN}"');
-    expect(OTHER_APP_TARGET_RE.source).toBe(`^${app}\\.${name}$`);
-  });
-});

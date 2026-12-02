@@ -136,7 +136,7 @@ def test_lines_problem_is_the_one_fit_rule() -> None:
     for bad in ({"key": "order", "type": "text"},
                 {"key": "order", "type": "relation", "to": "quote"},
                 {"key": "order", "type": "relation", "to": "order", "many": True},
-                {"key": "order", "type": "relation", "to": "x.order"}):
+                {"key": "order", "type": "relation", "to": "crm.deal"}):
         fields = [sf.parse_field_spec(bad), line[1]]
         problem = sf.lines_problem("order", field, "order_line", fields)
         assert problem is not None and "must be one relation" in problem, bad

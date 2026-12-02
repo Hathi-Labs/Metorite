@@ -418,8 +418,8 @@ describe("the sides of a line by where its target stands (AMR-12 b)", () => {
           e.id,
         ).toEqual([]);
       }
+      // AMR-23: a tree line ends in the one head too, so it counts here.
       const heads = routed
-        .filter((e) => e.kind !== "tree")
         .map((e) => ({
           id: e.id,
           end: e.route!.points[e.route!.points.length - 1],
@@ -458,7 +458,8 @@ describe("the sides of a line by where its target stands (AMR-12 b)", () => {
           const q = f.route!.points[f.route!.points.length - 1];
           return Math.abs(q.x - p.x) < 0.01 && Math.abs(q.y - p.y) < 0.01;
         });
-        return shared.length > 1 ? `join:${p.x},${p.y}` : e.id;
+        // AMR-23: the tree lines that leave one node are one bus.
+        return shared.length > 1 ? `join:${p.x},${p.y}` : e.kind === "tree" ? `tree:${e.from}` : e.id;
       };
       for (const e of routed) {
         const others = routed.filter((f) => f !== e).flatMap((f) => routeRuns(f.route!.points, groupOf(f)));

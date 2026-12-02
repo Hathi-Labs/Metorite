@@ -3710,13 +3710,12 @@ export function agentMapQuery(opts: AgentMapQuery = {}): string {
 export type MapDetail = "plain" | "summary" | "tree";
 
 /**
- * AMR-7. The one read of a refresh of the Agents canvas. With the lenses on,
- * Active reads the summary and All reads the tree. The tree holds the whole
- * summary, so All never reads the summary too.
+ * AMR-7 and AMR-23. The one read of a refresh of the Agents canvas. With the
+ * lenses on, Active and All both read the tree, because both draw the whole
+ * map. The tree holds the whole summary, so no refresh reads the summary too.
  */
-export function mapDetail(lenses: boolean, mode: "active" | "all"): MapDetail {
-  if (!lenses) return "plain";
-  return mode === "all" ? "tree" : "summary";
+export function mapDetail(lenses: boolean): MapDetail {
+  return lenses ? "tree" : "plain";
 }
 
 /** The query of one read of `detail`. Exactly one query, so one call for each refresh. */

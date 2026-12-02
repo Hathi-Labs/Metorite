@@ -20,6 +20,11 @@ R7 fences named here:
   event, and its sender takes no session.
 * ``wa-handover-no-model``: the triage job finds no payer for
   ``system:whatsapp``, so no model reads the text of the contact.
+* ``wa-act-table-pure``: the table of the three acts (WB-5b part 2), the
+  order of the two 409 codes, and a lost thread that reads as NULL.
+* ``wa-act-quiet-pure``: the code of an act names no send, no ledger writer,
+  no capture lock and no outbound lock. It reads the flag only through
+  ``org_events.bots_enabled``, and it never waits for the task row.
 
 The R8 suite is ``test_wa_handover_r8.py``. No test here reaches a database
 or an outside service.
@@ -284,3 +289,86 @@ def test_the_triage_job_finds_no_payer_for_the_consumer():
 
     assert payer_of(org_handover.ACTOR) is None
     assert eligible_type(None) is False
+
+
+# ── wa-act-table-pure and wa-act-quiet-pure (WB-5b part 2) ──────────────────
+
+
+def test_the_table_of_the_acts():
+    acts = org_handover.ACTS
+    assert set(acts) == {"take", "hand-back", "resolve"}
+    assert (acts["take"].froms, acts["take"].to) == ({"pending"}, "open")
+    assert (acts["hand-back"].froms, acts["hand-back"].to) == ({"open"}, None)
+    assert (acts["resolve"].froms, acts["resolve"].to) == ({"pending", "open"}, "resolved")
+
+
+@pytest.mark.parametrize(("state", "version", "sent", "code"), [
+    ("pending", 3, 3, None),
+    ("open", 3, 3, "wrong_state"),
+    (None, 3, 3, "wrong_state"),
+    ("resolved", 3, 3, "wrong_state"),
+    ("pending", 3, 2, "stale_version"),
+    ("open", 3, 4, "stale_version"),  # a stale version comes first
+])
+def test_the_refusal_of_a_take(state, version, sent, code):
+    assert org_handover.act_refusal(org_handover.TAKE, state, version, sent) == code
+
+
+@pytest.mark.parametrize(("state", "live", "read"), [
+    ("pending", True, "pending"), ("open", True, "open"),
+    ("pending", False, None), ("open", False, None),
+    ("resolved", False, "resolved"), (None, False, None),
+])
+def test_a_lost_thread_reads_as_null(state, live, read):
+    assert org_handover.held_state(state, live) == read
+
+
+def test_the_timeline_lines_are_fixed_sentences():
+    for act in org_handover.ACTS.values():
+        assert "{" not in act.line and act.line.endswith(".")
+
+
+_ACT_FUNCTIONS = ("apply_act", "run_act", "_audit_act", "take_thread",
+                  "hand_back_thread", "resolve_thread", "held_state", "act_refusal")
+
+
+def _act_nodes() -> list[ast.AST]:
+    nodes = [n for n in ast.walk(_tree())
+             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+             and n.name in _ACT_FUNCTIONS]
+    assert {n.name for n in nodes} == set(_ACT_FUNCTIONS)
+    return nodes
+
+
+def test_an_act_never_sends_or_writes_the_ledger():
+    banned = {"send_from_org_number", "org_send", "_send_reply", "lock_capture",
+              "lock_outbound", "move_message_event", "finish_reply",
+              "note_consumer_error", "end_stale_replies", "open_message_events",
+              "capture_task_in", "add_comment", "emit_event", "handle_row",
+              "consume_org", "consume_once"}
+    for node in _act_nodes():
+        names = _names(node)
+        assert not names & banned, (node.name, names & banned)
+        used = {n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)
+                and isinstance(n.value, ast.Name) and n.value.id == "org_events"}
+        assert used <= {"bots_enabled"}, (node.name, used)
+    for sql in (org_handover._ACT_CHAT_SQL, org_handover._ACT_SQL):
+        assert "wa_event" not in sql and "advisory" not in sql
+
+
+def test_an_act_checks_visibility_before_it_locks_the_task_row():
+    [fn] = [n for n in _act_nodes() if n.name == "apply_act"]
+    calls = sorted((n.lineno, n.func.id) for n in ast.walk(fn) if isinstance(n, ast.Call)
+                   and isinstance(n.func, ast.Name)
+                   and n.func.id in ("hop_target", "_must_open", "task_view"))
+    assert [name for _, name in calls][:3] == ["hop_target", "_must_open", "task_view"]
+
+
+def test_an_act_never_waits_for_the_task_row():
+    [fn] = [n for n in _act_nodes() if n.name == "apply_act"]
+    calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Name) and n.func.id == "task_view"]
+    assert len(calls) == 1
+    assert any(k.arg == "nowait" and isinstance(k.value, ast.Constant) and k.value.value is True
+               for k in calls[0].keywords)
+    assert "FOR UPDATE" in org_handover._ACT_CHAT_SQL

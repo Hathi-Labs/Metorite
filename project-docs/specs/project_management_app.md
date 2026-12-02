@@ -981,7 +981,13 @@ guarantee.
 >    intersect it with the agent identity through `EffectiveAccess.intersect()`.
 >    Task text from another member then drives a run with the assigner's access.
 >    The flag must not flip before this gap closes.
+>    **Built 2026-12-01 (task 4692), for the reads.** The owner chose the reach
+>    rule (answer 88bdf55e, §9.12.10). The "Gap 4, the build" block holds it.
+>    The writes become approvals in gap 3 (task 4695).
 > 5. A write shows the assigner and `chat:projects-assistant`, not the agent.
+>    **Built 2026-12-01 (task 4696).** A write of a dispatched run now shows
+>    `agent:<name>`, with the assigner in `meta.on_behalf_of`. The next block
+>    holds the rule.
 >
 > Fences: `tests/unit/test_projects_agent_dispatch_run.py` (the real sink and
 > the real executor, on the R8 database) and `tests/unit/test_projects_automation.py`.
@@ -1029,6 +1035,199 @@ guarantee.
 > Verify:
 > `uv run pytest tests/unit/test_projects_agent_dispatch_cap_r8.py tests/unit/test_projects_agent_dispatch_run.py tests/unit/test_projects_automation.py -q -rs`
 > with the R8 database up. Expect 0 skipped.
+
+> **Gap 5, the build (task 4696, AGENT-SAFE, D-PM-9).** Status, 2026-12-01:
+> BUILT, and `PROJECTS_AGENT_DISPATCH` stays OFF. One signal carries
+> the agent of a dispatched run to the gateway. It has three shared names, and
+> gap 4 (task 4692) reuses them:
+>
+> - the ContextVar `acb_common.settings.RUN_AGENT`, bound only by the sink
+>   `agent_dispatch._run_and_record` around its `run_agent` call.
+> - the header `X-Run-Agent: <name>`, which `internal_auth_headers()` adds
+>   only while the ContextVar is bound.
+> - the field `UserContext.run_agent`, which only branch 1a of
+>   `get_current_user` sets. Branch 1a reads the header from the request,
+>   after the bearer checks. The branch-0 scan allows that read only in a
+>   bearer branch, so branch 0 never reads it. It is not a `Header`
+>   parameter, because each one made each app build slower (task 4842).
+>
+> The header does not use the `X-Agent-` prefix, because branch 0 takes each
+> such header. Branch 1a reads the header only when the internal bearer
+> checks, and only when it comes once. A valid name matches
+> `[a-z0-9][a-z0-9._-]{0,63}`, the rule of the agent registry, so a name of 64
+> characters works. `core.DISPATCH_VIA_PATTERN` holds `dispatch:<name>` for
+> that length, for this prefix only. A name outside the rule sends no header
+> and logs a WARNING. Each other branch, and each other value, ignores the
+> header.
+>
+> **Done when, the write.** A write of a dispatched run has `created_by` set
+> to `agent:<name>`. Its `meta.via` is `dispatch:<name>`, and its
+> `meta.on_behalf_of` is the assigner. `capture_actor_via` binds that value
+> and ignores the `X-Actor-Via` header, as it does for a sandbox call. It
+> drops an `X-Actor-Via` header that starts with `dispatch:`, because that
+> header is forged.
+>
+> **Done when, the rest of the run.** A field change of a dispatched run never
+> folds into a prior row (`record_field_change`). A comment notice and a
+> mention notice of a comment, or of a comment edit, name `agent:<name>` as
+> the actor. A link and a reminder of the run
+> keep the source `chat`. A child of the run (`call_agent`,
+> `call_agents_parallel`, `call_agent_background`) writes as
+> `agent:<child>`, for the same assigner.
+>
+> **Done when, the controls.** A run that is not a dispatch keeps the member
+> and `chat:projects-assistant`. A forged `X-Run-Agent` with no valid bearer,
+> or on a member request, changes nothing.
+>
+> **The comment rule.** A dispatched run may edit or delete only a comment of
+> `agent:<name>` whose `meta.on_behalf_of` is the run's own member. It never
+> changes a person's comment, the assigner's included. When a person edited
+> the agent's comment, the run gets the 403 of MCP-G9 rule 1.
+>
+> The route checks the reach of the task first, so a comment out of reach
+> stays a 404. The run reads the comment with a row lock, so it waits for a
+> correction in flight. Its edit sets no person mark, and its delete leaves
+> the trace of a person's delete. A person may edit or delete their own
+> comment, and a comment of an agent whose `meta.on_behalf_of` is that
+> person. No other member may.
+>
+> **Open after gap 5.** The notices of `routes/projects/tasks.py` (an
+> assignment and a mention in a description) still name the assigner as the
+> actor. That file is in an open pull request, so a follow-up task changes
+> them. A child of `call_agent_background` outlives the parent run and keeps
+> its own `RUN_AGENT`. Its reach does not change, and gap 4 must bound it.
+>
+> **Fence:** `tests/unit/test_projects_agent_dispatch_actor_r8.py` (R8, the
+> real `get_current_user`). Verify with
+> `uv run pytest tests/unit/test_projects_agent_dispatch_actor_r8.py tests/unit/test_projects_agent_dispatch_run.py tests/unit/test_projects_actor_via.py -q -rs`,
+> with 0 skipped.
+
+> **Gap 4, the build (task 4692, owner answer 88bdf55e).** Status,
+> 2026-12-01: BUILT for the reads, and `PROJECTS_AGENT_DISPATCH` stays OFF.
+> The owner's rule (§9.12.10): a dispatched run reads only the assigned task
+> and the project tree of that task. It reads no personal project of the
+> assigner, and no task that an email grant alone shows. Gap 3 (task 4695)
+> makes each write an approval.
+>
+> Gap 4 extends the signal of gap 5 and adds no second one. The shared names:
+>
+> - the ContextVar `acb_common.settings.RUN_TASK`. The same binder,
+>   `run_agent_scope(agent, task_id)`, binds it beside `RUN_AGENT`. A child
+>   of the run keeps the task of its parent.
+> - the header `X-Run-Task: <task id>`. `internal_auth_headers()` adds it
+>   only beside `X-Run-Agent`, so only with the bearer.
+> - the field `UserContext.run_task`. Only branch 1a of `get_current_user`
+>   sets it, from a read of the request (not a parameter, task 4842), and
+>   only beside a valid `run_agent`. The header must come once and hold a
+>   valid UUID (`run_task_id`).
+> - `core.run_scope`, which turns the run into an `AgentScope`, and
+>   `core.run_reach`, which narrows the personal lens.
+>
+> **The reach rule.** `core.resolve_visibility` gives a call of a run the
+> scope of `core.run_scope`. `core._narrow_for_agent` then narrows each
+> read, as it narrows an outside agent. It narrows both arms of
+> `task_visibility_clause`. The rules are these.
+>
+> - the pin is the root of the task's tree, so the reach is that tree.
+> - `include_personal` is false, so no personal project is in reach.
+> - `email_grants` is false for a member without `data:org:read`. A project
+>   stays in only when an `org` grant or a `group:` grant reaches it.
+> - `run_task` keeps the task itself in reach, inside the member's own
+>   visibility.
+>
+> A run with no task, or with a task that the member cannot see, sees
+> nothing. The personal lens (`/projects/my/inbox`, `/my/tasks/{id}`, its
+> lanes and `/my/calendar`) ANDs `core.run_reach`. `/my/project` answers 404
+> and `/my/areas` answers no row for a run.
+>
+> **The run gate (fix round 2).** A run reaches only the routes of
+> `gateway/routes/projects/run_gate.py` `RUN_ALLOWED_ROUTES`. The gate is
+> the app dependency `acb_auth.require_authenticated(run_allowed=...)`, and
+> `main.py` attaches it to the whole app. So each route passes it. When
+> `UserContext.run_agent` is set, a route off the list answers 404 with no
+> detail. It never falls back to the member's reach. An app that names no
+> list serves a run nothing.
+>
+> Each route on the list names its R8 narrowing test:
+>
+> - the reads of the run's task and its tree: `/projects/tasks`,
+>   `/projects/tasks/{task_id}`, its timeline, and `/projects/nodes`.
+> - the personal lens: `/my/inbox`, `/my/tasks/{task_id}` and its lanes,
+>   `/my/areas`, `/my/led`, `/my/contexts`, `/my/calendar`,
+>   `/my/calendar/estimate-stats` and `/assigned-to-me`. `/my/project` is
+>   off the list, because it has nothing to give a run.
+> - the writes of gap 5: a comment, its edit and its delete, a task edit,
+>   and a link. Each reads its task through the seam first.
+>
+> **The run permission.** Before gap 4 the path of an assignment never
+> checked `agents:run:<name>`. So a member denied an agent could run it, if
+> they assigned a task to it. Now `agent_dispatch.on_event` checks the
+> member with `assert_can_run_agent`, the check of chat (`run_check`). The
+> access is the member's access in the organization of the event. The check
+> comes after the skips of the sink (a paused project, a run that is live)
+> and before the cap of gap 1 (`_admit`). So an event that the sink skips writes nothing
+> more, and a refused agent takes no slot. A refused agent gets one
+> `agent_run` row with `state='refused'`, and the sink logs
+> `projects.agent_dispatch_not_permitted` at WARNING. A read that fails
+> writes `state='not_started'` with the reason `check_failed`.
+>
+> `_run_and_record` checks again when the run starts. A refusal there
+> closes the "started" row and the ledger row of gap 1 through
+> `_record_outcome`, so the slot of the cap is free at once. An event with
+> no member is the case of gap 1.
+>
+> **A child of a run.** A child whose name fails `RUN_AGENT_PATTERN` does
+> not start (`agent_tools._delegation_refusal`). Its calls would otherwise
+> carry no `X-Run-Agent`, and the member's full reach.
+>
+> **Done when.** A run reads its task and the rest of its tree. It does not
+> read a task in another tree, a personal task of the assigner, or a task
+> that only an email grant shows. Each route off the allowlist answers 404
+> to a run. A run with no valid task reads nothing. A member denied the
+> agent gets one `refused` row and no run. A chat run, and a request with
+> `X-Run-Task` and no valid bearer, read as before.
+>
+> **Open after gap 4.** These stay closed to a run, or outside the gate.
+>
+> - the `/tasks` router. That is the AI routes, `/tasks/plan`,
+>   `/tasks/insights` and the calendar routes. A tool of `skill-my-tasks`
+>   that calls one of them fails for a run.
+> - `/projects/decisions`, `/projects/search`, `/my/reminders`,
+>   `/my/focus-sessions` and the planner's `POST` routes.
+> - the other gateway routes: email, notes, the knowledge base and the rest.
+> - the paths that do not pass the gateway. Integration credentials
+>   (`_integration_authorizer`) run in the process of the run. A run can
+>   also call another service directly. The gate does not see these.
+> - `write_artifact` registers a workspace with a bearer that it builds
+>   itself, with no run signal. It reaches only the fixed routes under
+>   `/agent/workspace/{session}` as the service principal.
+> - A run that makes a schedule, a workflow or a later job starts work that
+>   is not a dispatched run. That work reads as the member.
+>
+> **The signal, path by path (fix round 3).** The gate sees a run only by
+> its two headers. Each way a run reaches the gateway keeps them, or fails
+> closed:
+>
+> - an in-process skill and a sync tool (MAF runs it with `to_thread`), and
+>   a child or a background task: each copies the context.
+> - a child process: `child_env()` gives it no internal token.
+> - a sandbox: `sandbox_capabilities.mint` refuses while a run is bound.
+> - a call with the signal and no member: branch 1b answers nobody (401),
+>   not the service principal.
+>
+> **Fence:** `tests/unit/test_projects_agent_dispatch_reach_r8.py` (R8, the
+> real `get_current_user` and the real sink). Its probe test calls each
+> route of the allowlist on the real app, as the run, and finds no id or
+> title out of reach. A key with no probe fails.
+> `tests/unit/test_run_gate_covers_every_route.py` sends a run to every
+> other route of the real app. `tests/unit/test_run_signal_paths.py` holds
+> the signal paths. Run the four R8 suites with 0 skipped:
+> `test_projects_agent_dispatch_reach_r8.py`,
+> `test_projects_agent_dispatch_actor_r8.py`,
+> `test_projects_agent_dispatch_run.py` and `test_projects_actor_via.py`.
+> A dispatched run of a task in reach shows no id of a parent out of reach,
+> in any list, in the single read, or in the answer of a PATCH
+> (`filters.attach_parent_context` and `hide_run_parents`).
 
 ### 6.5 Email / WhatsApp / Notes
 Bind at the activity spine: email-to-task capture (`capture_email.py`) gains a `pm_tasks`
@@ -4916,6 +5115,19 @@ on H-240.
 
 **Status, 2026-11-07:** this change closes H-240. A dispatched run acts for
 the member who assigned the task (§6.4). The flip now waits on this section and on H-444.
+
+**Owner decision, 2026-12-01 (H-444 gaps 4 and 3, task 4692, answer 88bdf55e).**
+The owner chose option (a) with Draft. This answers question 2 above for a dispatched run.
+
+- **Read reach (gap 4).** A dispatched run reads only the assigned task and the
+  project tree of that task. It reads no personal project of the assigner and no
+  task that an email grant alone shows. Spec §6.4 holds the code rule.
+- **Writes (gap 3).** A dispatched run writes nothing by itself. Each write
+  becomes an approval for the assigner on the Approvals surface. The write runs
+  only after the assigner approves it.
+- **Fences.** The R8 tests of task 4692 hold the read rule. The R8 tests of
+  task 4695 hold the write rule. The flag `PROJECTS_AGENT_DISPATCH` stays OFF
+  until both pass and the owner flips it.
 
 #### 9.12.11 The order, and why
 

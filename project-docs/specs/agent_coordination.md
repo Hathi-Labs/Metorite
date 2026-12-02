@@ -31,7 +31,7 @@
 
 **AMR-10 (task 4228, the program strip and the ended fold) is built, 2026-11-28, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr10-mt-f7ee2b9c-program-strip`. The visual review and the owner preview are open.**
 
-**AMR-5c (task 4162, the calm map, §3.12.8) is built, 2026-11-30, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr5c-mt-afb3e1ad-calm-map`. A working card of the map takes a still border, and says "Working" in its first line. Item 2, one trunk for idle lanes, is not built. The captures and the owner preview are open.**
+**AMR-5c (task 4162, the calm map, §3.12.8) is built, 2026-11-30, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr5c-mt-afb3e1ad-calm-map`. A working card of the map takes a still border, and says "Working" in its first line. Item 2, one trunk for idle lanes, is not built. The captures and the owner preview are open. AMR-21b (task 4744) is built, 2026-12-01, client only: one toolbar row with the Machines button, and a scroll and a marker for a Machines pick under List.**
 
 **AMR-18 (task 4301, one suggestion chip) is built, 2026-11-30, dark behind `AGENT_LENSES_ORGS`, on branch `mt-71929bb6-amr18`. It needs SF-12 (PR 3104) first. The map read gives `advice` to an admin, and the strip draws one chip. The visual review and the owner preview are open.**
 
@@ -1161,13 +1161,13 @@ The orchestrator metorite-78 wrote the binding brief as comment 315078ad on the 
 
 **The ask.** On 2026-11-28 the owner asked for a fully open map under All. It shows every agent, sub-agent and orchestrator, the people who run them, and their machines. The member can fold any part of it. On `main`, a deeper click takes the other branches off the map.
 
-Where this section and §3.12.8 or §3.12.9 differ, this section wins under All. Under Active, §3.12.8 and §3.12.9 do not change.
+Where this section and §3.12.8 or §3.12.9 differ, this section wins under All. *Amended by AMR-23 (task 4782, owner, 2026-12-01).* Active draws this same map with the live agents only, so this section wins under Active too. The state boxes of §3.12.8 and §3.12.9 ("N idle or done") no longer draw on the desktop. The phone keeps its level view under Active.
 
 **The causes on `main`.** The People choice re-roots the map (`options.person` in `layoutGraph`). The sub-agent rows load for one agent at a time (`OpenSubs`, `session=`, `SUB_ROWS_MAX` = 8). `CARDS_MAX` = 40 folds the other cards. No machine level exists.
 
 **The rules.**
 
-1. **All opens the whole tree.** Under All, the canvas draws each level open: scope, person, orchestrator, agent and sub-agent. The machine level draws only with "Group by machine" (rule 2, amended by AMR-20). *Amended by the owner, 2026-11-30 (AMR-20d, task 4597).* The switch is on by default. So the machine level draws by default. An idle or done agent draws too, at 60 % opacity. Active keeps the summary view of §3.12.8.
+1. **All opens the whole tree.** Under All, the canvas draws each level open: scope, person, orchestrator, agent and sub-agent. The machine level draws only with "Group by machine" (rule 2, amended by AMR-20). *Amended by the owner, 2026-11-30 (AMR-20d, task 4597).* The switch is on by default. So the machine level draws by default. An idle or done agent draws too, at 60 % opacity. *Amended by AMR-23.* Active draws the same map with the live agents only (needs you, failed, working and waiting). It reads the tree too. The "Ended" pill shows under All only, because Active draws no ended agent.
 2. **The machine level.** *Amended by the owner, 2026-11-30 (AMR-20d, task 4597). This reverses the default of AMR-20.* By default the tree has the machine level: person, machine, orchestrator, agent and sub-agent. The owner wants the machine card on the map. Then a member sees which agents run on which machine. With "Group by machine" off, the tree has no machine level, as AMR-20 drew it. The host chip on each card names the machine in both (§3.12.18).
    - **Group by machine** (SW-106) stays. AMR-20d: it is on by default, and the choice stays for each account (§3.12.18 rule 5). With it on, the machine level stands between the person and the orchestrator, as before. It shows the host name and a kind icon: computer, server or cloud. Both come from `host` and `host_kind` of the session. A session with no host goes under "Machine not named". The level reuses THE machine grouping (`groupMachines` in `lib/agentMap.ts`). AMR-20c: here one machine is one host name (rule 3).
    - **Each agent stands under the machine of its own host.** *Owner amendment, 2026-11-30 (task 4597).* Before it, a lane hung from its orchestrator, under the machine of the orchestrator. The verifier found the fault. One orchestrator ran on Ingenuity, and six of its lanes ran on other hosts. The node "Ingenuity, 7 agents" then stood beside the Ingenuity card with 2 agents. So the map put agents under machines that they do not run on. Now the tree is person, machine, then the agents of that host (`hostUnits` in `lib/agentTree.ts`).
@@ -1341,7 +1341,17 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 6. **The labels** (review D3). The lines of one kind into one SIDE of a card draw ONE label with a count. Lines on three sides draw three labels, such as "reviews ×4" at the left and "reviews" at the top. The counts add up to the lines. Joined lines put the label just before the join, or beside the one shared run. Lines with their own ends put it on their runs behind the heads. A label never covers a head (§3.12.16 rule 5).
 7. **The handles (task 4340).** Each node declares its size and its handles (`flowNodeFrame`, `nodeHandles`). React Flow then never drops them when the list of nodes changes. So a line always has its two ends, and Fit counts every node, also the ones off screen.
 
-**Not in this slice.** The bounded map of Active keeps its lines, and a line in one column there still enters the right edge.
+8. **One routing for every line (AMR-23, task 4782, owner, 2026-12-01).** `routeCards` routes every line of the map.
+   - **Every kind.** A tree line, a dispatch line, a baton, a trunk line and a line to a sub-agent row all route. No line keeps the curve of React Flow.
+   - **The head.** Every line ends in the one head, a tree line too. A baton into a trunk node draws none.
+   - **The end.** A line enters the LEFT side of its card, level, with the head outside the card. A lone end stands on the middle of that side. Ends that share a card spread from 20 to 80 % (rule 5), never at a corner.
+   - **The exception.** A line between two cards of one column enters the top. So does a line of a row or a ring of a team.
+   - **The start.** A line from the root, a person or a machine leaves the right side of that card. The tree lines that leave one node are one bus, so they may share a run.
+   - **No crossing.** A route through a card weighs more than any count of runs beside other lines. A route that runs out of the cards it saw routes again with every box of the map.
+   - **Room.** The gap after the person card is 48, so these lines have room to turn.
+   - **Fences.** `lib/agentActiveMap.test.ts` and `lib/agentLines.test.ts`.
+
+**Not in this slice.** The old map of SW-106 keeps its lines.
 
 #### 3.12.18 No machine level by default (AMR-20, task 4374, 2026-11-29)
 
@@ -1797,7 +1807,13 @@ The owner asked a question, and gave no order. metorite-78 decided the details, 
 2. **One Agents.** Since HDR-1, this is true wherever the Agents tab shows. There, the lens button of Agents at work leaves the toolbar (HDR-Q1). AMR-21 changes nothing in that rule. Where the Agents tab does not show, the button stays. So a member of an organization with `AGENTS_VIEW_ORGS` and without `AGENT_MAP_ORGS` keeps an agents view.
 3. **Map | List.** Under All, the desktop toolbar has a second switch beside Active and All. It is the shared `ModeSwitch`. Map draws the canvas. List draws the whole map as the outline (`AgentsOutline`).
 4. **List is under All only.** The outline draws the tree of All, and Active draws a summary that has no outline. So under Active the switch does not show, and the summary map draws. The kept choice comes back when the member picks All again.
-5. **One toolbar row.** The switch adds no row. With no "Ended (N)" pill and no question pager, the toolbar is one row at 1920, 1600, 1440 and 1024. It is one row at 1440 with the dock open too. With the pager it is one row at 1600 too. With the pill or the pager, the row still wraps at 1440 and 1024, as it did before AMR-21. With the "Machines (N)" button of MCAP-3 (`AGENT_BOX_HEALTH_ORGS` on), the row also wraps at 1440 and 1024, and at 1600 with the pager, as `main` does. Map and List show their icons only below 80 rem, and the other words hide below 40 rem. Each control that can show its icon alone has a tip. The cue "Loading…" takes room only while a new choice loads.
+5. **One toolbar row.** The switch adds no row. AMR-21b (task 4744) keeps the row to one row with the Machines button on (`AGENT_BOX_HEALTH_ORGS`). This holds at 1920, 1600, 1440 and 1024, with or without the question pager. It holds with the dock or the Machines panel open too.
+    - **"Group by machine" in the toolbar.** The switch sits in the row only from 80 rem of toolbar, where its label shows. Below 80 rem it sits in the "View options" menu as a checked item (`AgentToolbarMore.tsx`, the shared `ContextMenu`). A bare toggle with no label would say nothing. The menu item is on by default (AMR-20d) and changes the one kept choice of the account (`pickByMachine`).
+    - **"Collapse all" and "Expand all".** They sit in the row from 56 rem, as icons with a title and an aria-label. Below 56 rem they sit in the same menu too. So the menu button shows below 80 rem. It holds only the switch from 56 to 80 rem, and all three below 56 rem.
+    - **People.** The select keeps 7 rem below 46 rem, so "Everyone" shows whole.
+    - Map and List, the folds, "Machines" and "Needs you" show their icons only below 80 rem. The other words hide below 46 rem. People and the row buttons take less room there.
+    - Find takes the room that is left, and never less than 3 rem (it was 4 rem before the review of AMR-21b). Each control that can show its icon alone has a tip. The cue "Loading…" takes room only while a new choice loads.
+    - Not covered: the pill "Ended (N)" and the pager together at 1024, and at 1440 with the panel open. The pager with the panel open at 1280.
 6. **The same tree.** List takes THE tree of the canvas (`wholeTree`) and its folds (`TreeFolds`). Find, "Group by machine", the scale group, the station filter and the ended pill apply to it too. A fold that hides the open session closes its details.
 7. **The same details.** A click on a row opens the same details dock as a click on its node. A person row opens the person, as on the canvas (§3.12.13 rule 4). AMR-20d: a machine row opens its machine card. The chevron folds. The outline selects the row of the open node. The host chip of a card (§3.12.18) stays on the canvas.
 8. **The row in view.** On the desktop List, a jump and a new Find scroll their row to the middle of the list. A jump is the `focus` of the canvas: "Waits on people", a link of the dock or "Needs you". The Agents view keeps what scrolled, so each jump scrolls once only while the view lives. No jump comes back after Map and back, Active and All, a cleared Find, or a fold and an unfold. A Find scrolls again only when its text changes. A plain click and the refresh of each 30 s move nothing.
@@ -1828,7 +1844,13 @@ HDR-1 hides the lens button wherever the map is on. There, the state and the rec
 
 **A known gap.** The phone list does not scroll to a Find match, because its Find box sits inside the scroll area.
 
-**With the Machines panel (MCAP-3, §3.12.19).** The "Machines (N)" button follows rule 5: below 40 rem it shows its icon and its count, and its name and tip keep the word. Under List, a machine row of the panel selects the rows of its agents, as it lights their cards on the canvas. The List does not dim the other rows and does not scroll to them. A row inside a folded branch shows no selection. A row click under List while the panel is open selects that row only, and the panel keeps its pressed row.
+**With the Machines panel (MCAP-3, §3.12.19).** The "Machines (N)" button follows rule 5. Below 80 rem it shows its icon and its count. Its name and tip keep the word. Under List, a machine row of the panel selects the rows of its agents, as it lights their cards on the canvas. The List does not dim the other rows.
+
+AMR-21b (task 4744) sets three limits for a pick under List.
+
+- **Scroll.** The List scrolls to the first selected row, with `block: "nearest"`. It uses no motion when the member asks for less motion.
+- **Folded branch.** A selected agent inside a folded branch does not open its branch, and the saved folds stay as they are. The folded row that holds the agent takes the marker of a selected row. Its count reads "N selected" before the rollup.
+- **One selection.** A row click under List with the panel open selects that row only. The panel keeps its pressed row. One set of rows shows as selected at a time.
 
 **Open question for metorite-78.** Must the lens button go where the Agents tab does not show, too? Today HDR-Q1 keeps it there, and it is then the only agents view of that member. AMR-21 does not decide it.
 
@@ -3621,6 +3643,7 @@ They keep their own gates.
 - **Built, 2026-11-30.** Rules 1 to 12 of §3.12.22 are built, client only.
 - **Verifier fixes, 2026-11-30.** The switch adds no row to the toolbar (rule 5 names the widths). The lens button keeps the rule of HDR-Q1. The list scrolls a jump and a Find into view. A person or a machine row opens its details. The rows have a sensible width. The table of §3.12.22 names the built-in and org agents.
 - **Verifier fixes, round 2, 2026-11-30.** The outline of the phone scrolls nothing. A jump scrolls once only while the view lives. Map and List keep their icons below 80 rem, and each icon control has a tip.
+- **AMR-21b (task 4744), built 2026-12-01, client only, no flag.** It closes three gaps that the screen check of PR 3137 found after MCAP-3 merged. First, the toolbar keeps one row with the Machines button on (rule 5). Second, a Machines pick under List scrolls to its first row. A folded parent that holds it takes a marker. The spec marks and does not unfold, because unfolding would change the saved folds. Third, one selection at a time under List. Fence: `AgentToolbarMore.test.ts`, `AgentsOutlinePick.test.ts`, and `AgentLensesLayout.test.ts`.
 
 #### AMR-20d · The machine level by default again
 
@@ -3632,6 +3655,16 @@ They keep their own gates.
 - **Fence.** `lib/agentMapLayout.test.ts`, `components/AgentLensesLayout.test.ts`, `components/AgentLenses.test.ts`, `components/AgentMapNodes.test.ts` and `lib/agentTree.test.ts`.
 - **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-20c, AMR-21.
 - **Built, 2026-11-30.** The rules are built, client only. The amendment for each agent's own host is built too, client only. Verify round 2 added five repairs. A team with no frame shows its chip, and a folded machine draws no line. The head says its spread, a machine pick lights its agents, and each machine name wraps.
+
+#### AMR-23 · Active is the whole map with the live agents
+
+- **Metorite task.** 4782. Decision: the owner, 2026-12-01 ("Yes, Active uses the All layout"). The owner also asked for one routing of every arrow.
+- **Scope.** §3.12.13 rule 1, §3.12.17 rule 8, and the Active parts of §3.12.8 and §3.12.9. Active draws the map of All with the live agents only. It reads the tree (`mapDetail(lenses)` has one argument). It holds Map and List, the folds, "Group by machine" and the scale group. The "Ended" pill is of All. The state boxes are gone from the desktop. The phone keeps its levels. All lines use one routing.
+- **Non-goals.** No read change on the server, no flag, no migration. No change to the phone view.
+- **Done when.** Vitest runs on a fleet of 20 agents on 3 machines. It runs under Active and under All, with "Group by machine" on and off. It pins that every line is routed and enters the left side. A lone end stands on the middle. Shared ends stay between 20 and 80 %. No two heads are closer than one head, and no head stands under a card. No route crosses a card. Each line of the root starts on the root card. Each line into the stage column enters from the left, level. The source of every line is the right parent (person, machine of its own host, or orchestrator). Render captures at 1440 and 1280, light and dark, compact and with a changed accent, show no crossed bundle.
+- **Fence.** `lib/agentActiveMap.test.ts`, `lib/agentLines.test.ts`, `components/AgentLenses.test.ts`, `components/AgentLensesLayout.test.ts`, `components/agentMapRead.test.ts`.
+- **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-20d, AMR-21.
+- **Built, 2026-12-01.** Built, client only. The owner preview is open.
 
 #### SW-39 · Child runs
 
@@ -4424,8 +4457,10 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-29, no machine level by default.** Task 4374, a delegated decision of metorite-78 (owner delegation, 2026-11-27). It adds §3.12.18, the row AMR-20 and its verify row. It amends §3.12.13 rules 1 to 5 and rule 10. The slice is built, client only, and dark.
 - **2026-11-30, the machine count.** Task 4418, a delegated decision of metorite-78. It adds the row AMR-20c and its verify row. It amends §3.12.13 rules 3 and 5 and §3.12.18 rules 3, 4 and 7: the count is the distinct named hosts. One name is one machine. The slice is built, client only, and dark.
 - **2026-11-30, the machine level by default again.** Task 4597, an amendment by the owner. It reverses the default of AMR-20. It adds the row AMR-20d and its verify row. It amends §3.12.13 rules 1, 2, 3, 5 and 10 and §3.12.18 rules 1, 2, 5, 6 and 8, and adds rule 9. The slice is built, client only, and dark.
+- **2026-12-01, Active is the whole map, and one routing.** Task 4782 (AMR-23), an owner report and decision. Active draws the map of All with the live agents only. One routing draws every line, and each line enters the left side of its card. It amends §3.12.8, §3.12.9, §3.12.13 rule 1 and §3.12.17 (rule 8), and adds the row AMR-23. Built, client only.
 - **2026-11-30, each agent under its own host.** Task 4597, a second amendment by the owner. The verifier found that a lane stood under the machine of its orchestrator. It amends §3.12.13 rules 2, 3 and 4, §3.12.18 rules 1 and 9, §3.12.20 rule 7 and the AMR-20d row. Built, client only, and dark.
 - **2026-11-30, one of each in the project toolbar.** Task 4379, a delegated decision of metorite-78 (owner delegation, 2026-11-27). It adds §3.12.22, the row AMR-21 and its verify row. It amends §3.12.13 rule 10. The slice is built, client only, and List is dark. The lens button keeps the rule of HDR-Q1.
+- **2026-12-01, AMR-21b (task 4744).** The Agents toolbar keeps one row with the Machines button on (rule 5 of §3.12.22). A Machines pick under List scrolls and marks a folded parent. Client only, no flag.
 - **2026-11-29, teams on the map.** Task 4209. It adds §3.12.16, the row AMR-8 and its verify row. The slice is built, client only, and dark. It reuses the SW-115 write and adds none.
 - **2026-11-26, at scale.** The owner's rules for a large fleet. It adds §3.12.9, the row AMR-4 and its verify row. The slice is built and dark behind `AGENT_LENSES_ORGS`.
 - **2026-11-29.** Task 4223 builds SW-116b: the lane scripts report their jobs, and the kit text says the same. The release job is deferred.

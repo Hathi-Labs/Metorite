@@ -111,7 +111,8 @@ def _one_instant(monkeypatch):
 #: The sources of a member with Projects and Email, and no Approvals.
 #: WS-66 RM-2b: `reminders` is a needs source, absent while the flag is off.
 SOURCES = {"tasks": "ok", "reminders": "absent", "studio": "absent", "approvals": "absent",
-           "projects": "ok", "email": "ok", "providers": "absent"}
+           "projects": "ok", "email": "ok", "providers": "absent",
+           "integrations": "absent"}
 
 
 def _member(email: str, *extra: str, is_admin: bool = False) -> UserContext:
@@ -722,3 +723,197 @@ class TestTheStudioApprovalSource:
             after = await self._read(world.a, ADA)
             assert after["sources"]["studio"] == "ok"
             assert not [i for i in after["items"] if i["app"] == "studio"]
+
+
+# ── Integrations: a member asks an admin to connect (WS-STU I8b-1b) ─────────
+#
+# The source adds no SQL. It calls `attention.open_asks`, which opens its own
+# `tenant_session(org)`. This seeds each ask through `attention.ask` and
+# creates each package through the real route, as the app role with FORCE
+# RLS, in two orgs. The world of `test_studio_connection_ask_r8.py` (Owen and
+# Ben in org A, Zed in org B, its names and its teardown) is reused through
+# the module, so its fixture name does not meet `world` here.
+
+from types import SimpleNamespace  # noqa: E402
+
+from acb_common import get_settings  # noqa: E402
+from acb_common.db import tenant_session  # noqa: E402
+from gateway.connections import store as conn_store  # noqa: E402
+from sqlalchemy import event  # noqa: E402
+from sqlalchemy.engine import Engine  # noqa: E402
+
+from tests.unit import test_studio_connection_ask_r8 as cask  # noqa: E402
+
+#: The grants of an admin who may connect for the org.
+CONNECT_ADMIN = ("feature:integrations", "integrations:manage")
+#: A provider that only org B asks for.
+ZONLY = f"mcp:zonly-{cask.TAG}"
+
+
+@pytest.fixture
+def ask_world(promoted, monkeypatch):  # noqa: F811
+    """Org A and org B with Studio and the connection gate on, and the askers
+    of the ask suite. The teardown removes each ask, package and member row
+    of the run, by the names of the ask suite."""
+    import acb_llm.key_store as key_store
+
+    p = promoted
+    settings = get_settings()
+    monkeypatch.setattr(settings, "studio_orgs", "*")
+    monkeypatch.setattr(settings, "studio_connection_gate_orgs", f"{p.org_a},{p.org_b}")
+    monkeypatch.setattr(settings, "acb_master_key", "r8-master-key-for-the-i8b-blob",
+                        raising=False)
+    monkeypatch.setattr(key_store, "_store", None)
+    monkeypatch.setattr(shell, "PROVIDER_TIMEOUT_S", 30.0)
+    monkeypatch.setattr(shell, "TOTAL_BUDGET_S", 90.0)
+    with p.admin_engine.begin() as c:
+        for email, org in ((cask.OWEN, p.org_a), (cask.BEN, p.org_a), (cask.ZED, p.org_b)):
+            c.execute(text(
+                "INSERT INTO app_user (email, display_name, role, status, organization_id) "
+                "VALUES (:e, :e, 'employee', 'active', :org)"), {"e": email, "org": org})
+    yield SimpleNamespace(p=p, a=p.org_a, b=p.org_b)
+    with p.admin_engine.begin() as c:
+        c.execute(text(f"DELETE FROM {cask.TABLE} WHERE provider LIKE :p OR member_email LIKE :e"),
+                  {"p": f"%{cask.TAG}%", "e": cask._EMAIL_LIKE})
+        ids = [str(r[0]) for r in c.execute(text(
+            "SELECT id FROM apps WHERE slug LIKE :t"), {"t": cask._SLUG_LIKE}).all()]
+        for table, col in (("app_audit", "app_id"), ("studio_objects", "package_id"),
+                           ("app_versions", "app_id")):
+            c.execute(text(f"DELETE FROM {table} WHERE {col} = ANY(CAST(:ids AS uuid[]))"),
+                      {"ids": ids})
+        c.execute(text("DELETE FROM apps WHERE slug LIKE :t"), {"t": cask._SLUG_LIKE})
+        c.execute(text("DELETE FROM integration_connections WHERE provider LIKE :p"),
+                  {"p": f"%{cask.TAG}%"})
+        c.execute(text("DELETE FROM app_user WHERE email LIKE :e"), {"e": cask._EMAIL_LIKE})
+
+
+class TestTheConnectionAskSource:
+    @staticmethod
+    def _go(w, fn):
+        return cask._run(w, fn)
+
+    @staticmethod
+    async def _needs(org: str, grants: tuple[str, ...] = CONNECT_ADMIN) -> dict:
+        user = UserContext(email=f"ivy.{cask.TAG}@i8b.test", role=UserRole.EMPLOYEE,
+                           access=build_access(list(grants)), organization_id=org)
+        token = bind_tenant(org)
+        try:
+            return await shell.shell_needs(limit=50, user=user)
+        finally:
+            release_tenant(token)
+
+    @staticmethod
+    def _rows(answer: dict) -> dict[str, str]:
+        """The rows of this run, id to detail."""
+        return {i["id"]: i["detail"] for i in answer["items"]
+                if i["app"] == "integrations" and cask.TAG in i["id"]}
+
+    def _seed(self, w) -> dict[str, str]:
+        """Owen and Ben ask for Tally and Owen for Ledger in org A. Zed asks
+        for Tally and for a provider of org B only."""
+        async def go() -> dict[str, str]:
+            pids = {
+                "owen": await cask._new(w.a, cask.OWEN, [cask.TALLY, cask.LEDGER]),
+                "ben": await cask._new(w.a, cask.BEN, [cask.TALLY]),
+                "zed": await cask._new(w.b, cask.ZED, [cask.TALLY, ZONLY]),
+            }
+            for org, member, provider, pid in (
+                (w.a, cask.OWEN, cask.TALLY, pids["owen"]),
+                (w.a, cask.BEN, cask.TALLY, pids["ben"]),
+                (w.a, cask.OWEN, cask.LEDGER, pids["owen"]),
+                (w.b, cask.ZED, cask.TALLY, pids["zed"]),
+                (w.b, cask.ZED, ZONLY, pids["zed"]),
+            ):
+                assert await cask._store_ask(org, member, provider, pid) is True
+            return pids
+        return self._go(w, go)
+
+    def test_the_holder_gets_one_row_for_each_provider_and_org_b_none_of_org_a(
+        self, ask_world,
+    ):
+        w = ask_world
+        self._seed(w)
+        a = self._go(w, lambda: self._needs(w.a))
+        assert a["sources"]["integrations"] == "ok"
+        assert self._rows(a) == {
+            f"integrations:ask:{cask.TALLY}": "2 members asked for this connection.",
+            f"integrations:ask:{cask.LEDGER}": "1 member asked for this connection.",
+        }
+        [tally] = [i for i in a["items"] if i["id"] == f"integrations:ask:{cask.TALLY}"]
+        assert tally["kind"] == "connection_ask" and tally["act"] is None
+        assert tally["href"].startswith("/integrations?add=mcp&name=tally-")
+        # No member address reaches the admin.
+        assert "@" not in repr([i for i in a["items"] if i["app"] == "integrations"])
+        # Org B: its own asks only, and its count holds no asker of org A.
+        b = self._go(w, lambda: self._needs(w.b))
+        assert b["sources"]["integrations"] == "ok"
+        assert self._rows(b) == {
+            f"integrations:ask:{cask.TALLY}": "1 member asked for this connection.",
+            f"integrations:ask:{ZONLY}": "1 member asked for this connection.",
+        }
+
+    def test_a_member_without_the_right_gets_the_source_absent(self, ask_world):
+        w = ask_world
+        self._seed(w)
+        answer = self._go(w, lambda: self._needs(
+            w.a, ("feature:integrations", "feature:studio")))
+        assert answer["sources"]["integrations"] == "absent"
+        assert not self._rows(answer)
+
+    def test_a_connect_removes_the_row_at_the_next_read(self, ask_world):
+        w = ask_world
+        self._seed(w)
+
+        async def connect() -> None:
+            async with tenant_session(w.a) as db:
+                await conn_store.save_no_secret(db, w.a, cask.TALLY, cask.APP,
+                                                provider_meta={}, connected_by=cask.BEN)
+        self._go(w, connect)
+        a = self._go(w, lambda: self._needs(w.a))
+        assert self._rows(a) == {
+            f"integrations:ask:{cask.LEDGER}": "1 member asked for this connection."}
+        # The connect in org A clears no ask of org B.
+        b = self._go(w, lambda: self._needs(w.b))
+        assert f"integrations:ask:{cask.TALLY}" in self._rows(b)
+
+    def test_a_withdraw_by_the_last_asker_removes_the_row(self, ask_world):
+        w = ask_world
+        pids = self._seed(w)
+        # One of two askers withdraws: the row stays, with one asker.
+        assert self._go(w, lambda: cask._withdraw(w.a, cask.BEN, pids["ben"], cask.TALLY))[0] == 200
+        rows = self._rows(self._go(w, lambda: self._needs(w.a)))
+        assert rows[f"integrations:ask:{cask.TALLY}"] == "1 member asked for this connection."
+        # The last asker withdraws: the row goes.
+        assert self._go(w, lambda: cask._withdraw(w.a, cask.OWEN, pids["owen"], cask.LEDGER))[0] == 200
+        rows = self._rows(self._go(w, lambda: self._needs(w.a)))
+        assert f"integrations:ask:{cask.LEDGER}" not in rows
+        assert f"integrations:ask:{cask.TALLY}" in rows
+
+    @pytest.mark.parametrize("setting", ["studio_orgs", "studio_connection_gate_orgs"])
+    def test_with_either_flag_off_the_source_is_absent_and_sends_no_sql(
+        self, ask_world, monkeypatch, setting: str,
+    ):
+        w = ask_world
+        self._seed(w)
+        monkeypatch.setattr(get_settings(), setting, w.b)
+        seen: list[str] = []
+
+        def record(conn, cursor, statement, parameters, context, executemany):
+            seen.append(statement)
+
+        event.listen(Engine, "before_cursor_execute", record)
+        try:
+            answer = self._go(w, lambda: self._needs(w.a))
+        finally:
+            event.remove(Engine, "before_cursor_execute", record)
+        assert answer["sources"]["integrations"] == "absent"
+        assert not self._rows(answer)
+        assert [s for s in seen if cask.TABLE in s] == []
+        # Non-vacuity: org B is still on, and its read sends the statement.
+        event.listen(Engine, "before_cursor_execute", record)
+        try:
+            b = self._go(w, lambda: self._needs(w.b))
+        finally:
+            event.remove(Engine, "before_cursor_execute", record)
+        assert b["sources"]["integrations"] == "ok"
+        assert [s for s in seen if cask.TABLE in s]

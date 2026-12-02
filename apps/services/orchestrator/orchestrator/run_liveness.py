@@ -222,6 +222,134 @@ async def run_liveness(thread_id: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Which org a live run belongs to (task 4831)
+# ---------------------------------------------------------------------------
+
+#: The answers of :func:`run_control_verdict`.
+RUN_IDLE = "idle"
+RUN_OWN = "own"
+RUN_FOREIGN = "foreign"
+RUN_UNKNOWN = "unknown"
+
+
+async def run_control_verdict(thread_id: str, organization_id: str | None) -> str:
+    """May a caller of *organization_id* control the run on *thread_id*?
+
+    The run keys (``cc:active``, ``cc:runowner``, the stream) carry no
+    tenant. So the org of a live run comes from its run record, the
+    ``"org"`` that ``stream_relay.start_detached`` writes from the server's
+    tenant. The record sits in ``cc:instance-runs:{owner}``, and
+    ``cc:runowner:{tid}`` names the owner. ``cc:runowner`` is not refreshed,
+    so a run of more than an hour can lose it. A run with no record that
+    names an org is the caller's only when the caller's own live-run index
+    (``cc:<org>:liveruns``, refreshed while the run streams) lists it. This
+    adds no store.
+
+    * :data:`RUN_IDLE`: no run is marked active. The caller keeps its old rule.
+    * :data:`RUN_OWN`: the record names *organization_id*, or the record
+      names no org and the caller's live-run index lists the thread.
+    * :data:`RUN_FOREIGN`: a record of another org, a run that neither the
+      record nor the caller's index places in the caller's org, or a caller
+      with no org. Refuse it.
+    * :data:`RUN_UNKNOWN`: Redis did not answer. Refuse it too.
+
+    *organization_id* comes from the session (R5), never from the request.
+    Fences: ``tests/unit/test_run_control_tenant.py``,
+    ``tests/unit/test_run_control_tenant_r8.py`` (R8).
+    """
+    # Each read goes through a reader that already holds its Redis site
+    # (`stream_relay.is_active`, `_dead_run_snapshot`, `live_run_listed`), so
+    # this check adds no raw site (`tests/unit/test_redis_key_sites.py`).
+    # Each of the three raises on a Redis fault.
+    try:
+        if not await stream_relay.is_active(thread_id):
+            return RUN_IDLE
+        if not organization_id:
+            return RUN_FOREIGN
+        snap = await _dead_run_snapshot(thread_id, field="org", live_too=True)
+        org = snap[1] if snap else ""
+        if org:
+            return RUN_OWN if org == str(organization_id) else RUN_FOREIGN
+        listed = await stream_relay.live_run_listed(str(organization_id), thread_id)
+    except Exception:
+        _log.warning("run_liveness.verdict_read_failed", thread_id=thread_id[:12])
+        return RUN_FOREIGN if not organization_id else RUN_UNKNOWN
+    return RUN_OWN if listed else RUN_FOREIGN
+
+
+async def stream_read_verdict(thread_id: str, organization_id: str | None) -> str:
+    """May a caller of *organization_id* read the relay stream of *thread_id*?
+
+    The verdict of :func:`stream_read_check`, with no head.
+    """
+    return (await stream_read_check(thread_id, organization_id))[0]
+
+
+async def stream_read_check(
+    thread_id: str, organization_id: str | None,
+) -> tuple[str, int | None]:
+    """The verdict of a READ of the relay stream of *thread_id*, and the head
+    (ms) of the stream that the verdict covers.
+
+    The read door's sibling of :func:`run_control_verdict` (task 4838). A
+    live run decides as it decides there. A stream outlives its run by
+    ``stream_relay._stream_ttl``, and then no run record is left. So for a
+    thread with no live run, the org mark of the stream decides
+    (``stream_relay.mark_stream_org``).
+
+    * :data:`RUN_IDLE`: no live run and no stream. Nothing can be read, and
+      the reader must read nothing: a run that starts after the check is not
+      covered by it.
+    * :data:`RUN_OWN`: the live run is the caller's org's, or the caller's
+      org marked the stream that the thread holds now. The head is the head
+      that the check saw (None for a live run whose stream has no entry
+      yet). The reader stops when the stream holds another head
+      (``routes/agent.py`` ``_replay_run_events``).
+    * :data:`RUN_FOREIGN`: a live run of another org, a stream with no mark
+      of the caller's org (another org's, or older than the mark), or a
+      caller with no org. Refuse it.
+    * :data:`RUN_UNKNOWN`: Redis did not answer. Refuse it too.
+
+    *organization_id* comes from the session (R5), never from the request.
+    Fences: ``tests/unit/test_run_control_tenant.py``,
+    ``tests/unit/test_run_control_tenant_r8.py`` (R8).
+    """
+    verdict = await run_control_verdict(thread_id, organization_id)
+    if verdict not in (RUN_IDLE, RUN_OWN):
+        return verdict, None
+    # As in run_control_verdict, each read goes through a reader that already
+    # holds its site (`stream_head_ms`, and `stream_marked_by` on the
+    # tenant-prefix wrapper), so this adds no raw Redis site.
+    try:
+        head = await stream_relay.stream_head_ms(thread_id)
+    except Exception:
+        _log.warning("run_liveness.stream_verdict_read_failed", thread_id=thread_id[:12])
+        return RUN_UNKNOWN, None
+    if verdict == RUN_OWN:
+        # Review round 2: the head must be the head of the live run that the
+        # verdict placed. So the verdict runs again AFTER the head read. A
+        # run of another org that took the thread in between answers foreign
+        # here. A run that ended in between leaves the mark to decide.
+        verdict = await run_control_verdict(thread_id, organization_id)
+        if verdict == RUN_OWN:
+            return RUN_OWN, head
+        if verdict != RUN_IDLE:
+            return verdict, None
+    if head is None:
+        return RUN_IDLE, None
+    if not organization_id:
+        return RUN_FOREIGN, None
+    try:
+        marked = await stream_relay.stream_marked_by(
+            str(organization_id), thread_id, head,
+        )
+    except Exception:
+        _log.warning("run_liveness.stream_verdict_read_failed", thread_id=thread_id[:12])
+        return RUN_UNKNOWN, None
+    return (RUN_OWN, head) if marked else (RUN_FOREIGN, None)
+
+
+# ---------------------------------------------------------------------------
 # One recovery at a time
 # ---------------------------------------------------------------------------
 
@@ -306,18 +434,43 @@ def _stop_keeper(thread_id: str, token: str | None) -> None:
     held[1].cancel()
 
 
-async def _dead_run_snapshot(thread_id: str) -> tuple[str, str] | None:
-    """``(owner, runId)`` of the run on *thread_id* while it is dead, else None."""
-    if await run_liveness(thread_id) != "dead":
+async def _dead_run_snapshot(
+    thread_id: str, *, field: str = "runId", live_too: bool = False,
+) -> tuple[str, str] | None:
+    """``(owner, runId)`` of the run on *thread_id* while it is dead, else None.
+
+    This is the ONE reader of ``cc:runowner`` and ``cc:instance-runs`` for a
+    thread (``tests/unit/test_redis_key_sites.py`` counts its two sites).
+    Task 4831 (:func:`run_control_verdict`) reads the org of the record
+    through it with two keywords:
+
+    * *field*: the record field of the second item. ``"org"`` gives
+      ``(owner, org)``.
+    * *live_too*: read the run whatever its liveness, and let a Redis fault
+      raise. A record that does not parse reads as an empty record. The
+      owner is ``""`` when ``cc:runowner`` is gone.
+    """
+    if not live_too and await run_liveness(thread_id) != "dead":
         return None
     try:
         r = await _client()
         owner = await r.get(run_owner_key(thread_id)) or ""
         raw = await r.hget(instance_runs_key(owner), thread_id) if owner else None
-        run_id = str((json.loads(raw) if raw else {}).get("runId") or "")
     except Exception:
+        if live_too:
+            raise
         return None
-    return owner, run_id
+    try:
+        record = json.loads(raw) if raw else {}
+    except (json.JSONDecodeError, TypeError):
+        if not live_too:
+            return None
+        record = {}
+    if not isinstance(record, dict):
+        if not live_too:
+            return None
+        record = {}
+    return owner, str(record.get(field) or "")
 
 
 async def claim_dead_run(thread_id: str, *, owner: str | None = None) -> str | None:
@@ -427,6 +580,11 @@ async def interrupt_run(
             await persist(rec)
         except Exception:
             _log.warning("run_liveness.persist_failed", thread_id=thread_id[:12])
+    # Task 4838: the run died before its drain could mark its stream at the
+    # end. The run is still marked active here, so no new run has reset the
+    # stream, and its head is this run's.
+    if record.get("org"):
+        await stream_relay.mark_stream_org(thread_id, str(record["org"]))
     with contextlib.suppress(Exception):
         await stream_relay.mark_inactive(thread_id)
     org = record.get("org")

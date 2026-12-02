@@ -38,6 +38,12 @@ owns the app. :func:`app_skills_allowed` is its one reader.
 ``orchestrator._tool_injection._app_skills_open`` asks it once a turn, and
 for an org that it leaves out, no turn reads an app skill.
 
+``STUDIO_APP_SKILL_VIEWER_ORGS`` (F10b-3) has the same grammar and the same
+default. It opens the skill of an approved org install in the chat of a member
+who does not own the app, with reads only. :func:`app_skill_viewer_allowed` is
+its one reader. ``orchestrator._tool_injection._app_skill_viewer_open`` asks
+it once a turn, beside ``STUDIO_APP_SKILLS_ORGS`` and ``PACKAGE_HOST_ORGS``.
+
 ``STUDIO_SKILL_OFFER_ORGS`` (TOF-1d) has the same grammar and the same
 default. It opens the card "Save this as a skill?" in the chat. The shell read
 serves it to the client. :func:`skill_offer_allowed` is its one reader.
@@ -55,6 +61,13 @@ OWNER-ONLY, because the repair of F12c spends credits. F12c: it also opens
 the history read, the repair route and the approve route, and the two chat
 tools of the pack ``studio-repair``. With it empty, each route answers 404.
 The flag alone does not offer the tools: the owner pack list must name the pack too.
+
+``STUDIO_CORE_NAMES_ORGS`` (REL-R4a) has the same grammar and the same
+default. It opens the CRM names of a relation in the action door: a relation
+to ``crm.lead``, ``crm.contact``, ``crm.company`` or ``crm.deal`` gets the
+title that the open reader of the CRM gives the caller.
+:func:`core_names_allowed` is its one reader, and it also needs
+``STUDIO_ORGS``.
 
 ``OPS_APPS_ORGS`` (WS-OPS OPM-1) has the same grammar and the same default.
 It opens the listings of the Operations apps (``studio_templates.OPS_TEMPLATE_IDS``)
@@ -178,6 +191,16 @@ def app_skills_allowed(organization_id: str | None) -> bool:
     return "*" in listed or str(organization_id).strip().lower() in listed
 
 
+def app_skill_viewer_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_APP_SKILL_VIEWER_ORGS`` holds the org, or holds ``*``
+    (F10b-3). Default OFF. The one reader of the setting. The org comes from
+    the bound tenant of the run, never from request input (R5)."""
+    if not organization_id:
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_app_skill_viewer_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
 def skill_offer_allowed(organization_id: str | None) -> bool:
     """True when ``STUDIO_SKILL_OFFER_ORGS`` holds the org, or holds ``*``
     (TOF-1d). Default OFF. The one reader of the setting. ``GET /auth/me/shell``
@@ -232,6 +255,18 @@ def skill_tests_cap() -> Decimal | None:
     if not value.is_finite() or value <= 0 or value > MAX_SKILL_TESTS_CAP:
         return None
     return value
+
+
+def core_names_allowed(organization_id: str | None) -> bool:
+    """True when ``STUDIO_CORE_NAMES_ORGS`` holds the org, or holds ``*``, and
+    :func:`studio_allowed` holds it too (REL-R4a). Default OFF. The one reader
+    of the setting. With it on, the action door names a relation to a CRM
+    record through the open reader of the CRM. The org comes from the session,
+    never from request input (R5)."""
+    if not organization_id or not studio_allowed(organization_id):
+        return False
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_core_names_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
 
 
 def search_allowed(organization_id: str | None) -> bool:

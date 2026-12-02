@@ -24,10 +24,47 @@ export interface Problem {
 export const PANEL_NOTE = "These are quick checks in your browser. The full check runs when Mira saves and when you publish.";
 const ID_RE = /^[a-z][a-z0-9_-]{0,47}$/;
 /**
- * A relation to an object of another app, `<app>.<object>`. It is the twin of
- * `RELATION_TO_PATTERN` in `studio_fields.py`, which `_check_to` accepts.
+ * The shape `<app>.<object>` of a dotted relation target. It is the twin of `RELATION_TO_PATTERN` in
+ * `studio_fields.py`. Since REL-R4a a target of this shape passes only when the lists below hold it, or
+ * when the stored draft holds it at the same field (a held target, `studio_fields.off_list_target`).
  */
 export const OTHER_APP_TARGET_RE = /^[a-z]{1,32}\.[a-z][a-z0-9_]{0,47}$/;
+/**
+ * REL-R4a (`ai_studio.md` §3.1). The closed list of the core targets of a relation, the alias of a core
+ * target, and the objects of a system package. They are the twins of `CORE_RELATION_TARGETS`,
+ * `CORE_TARGET_ALIASES` and `SYSTEM_OBJECT_TARGETS` in `studio_fields.py`. Both sides hold their copy
+ * equal to `tests/fixtures/studio_relation_target_cases.json`, and both run its cases.
+ */
+export const CORE_RELATION_TARGETS: readonly string[] = [
+  "crm.lead", "crm.contact", "crm.company", "crm.deal", "task", "project", "person",
+];
+export const CORE_TARGET_ALIASES: Readonly<Record<string, string>> = { "crm.account": "crm.company" };
+export const SYSTEM_OBJECT_TARGETS: readonly string[] = ["crm.product"];
+const TAKEN_TARGETS = new Set([...CORE_RELATION_TARGETS, ...Object.keys(CORE_TARGET_ALIASES), ...SYSTEM_OBJECT_TARGETS]);
+
+/** True when a target has the dotted shape and no list takes it: A2 took it only before REL-R4a. */
+const offListTarget = (to: unknown): to is string =>
+  typeof to === "string" && OTHER_APP_TARGET_RE.test(to) && !TAKEN_TARGETS.has(to);
+
+const heldKey = (object: string, key: string, to: string) => JSON.stringify([object, key, to]);
+
+/**
+ * The held targets of the stored app, the twin of `studio_manifest.held_targets`. *stored* is one stored
+ * manifest, or a list of them. A manifest is never a list, so a list always means several.
+ */
+function heldTargets(stored: unknown): Set<string> {
+  const out = new Set<string>();
+  for (const doc of Array.isArray(stored) ? stored : [stored]) {
+    if (!isObject(doc)) continue;
+    for (const o of list(doc.objects)) {
+      if (typeof o.name !== "string") continue;
+      for (const f of list(o.fields)) {
+        if (f.type === "relation" && typeof f.key === "string" && offListTarget(f.to)) out.add(heldKey(o.name, f.key, f.to));
+      }
+    }
+  }
+  return out;
+}
 const BLOCKS = new Set([
   "table", "form", "detail", "board", "chart", "stat", "calendar", "timeline", "mindMap", "processFlow",
   "checklist", "map", "markdown", "tree",
@@ -39,7 +76,13 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isObject) : []);
 const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 
-export function checkDraft(manifest: unknown): Problem[] {
+/**
+ * The quick checks of a draft. *stored* is the stored app: the stored draft, or a list such as the
+ * stored draft and the stored objects. A relation target outside the closed list passes at a field
+ * where the stored app holds the same target (REL-R4a). The server reads the stored draft and the live
+ * version, and it stays the gate.
+ */
+export function checkDraft(manifest: unknown, stored?: unknown): Problem[] {
   if (!isObject(manifest)) {
     return [{ severity: "error", path: "$", message: "The draft is not a manifest. Ask Mira to rebuild it." }];
   }
@@ -79,12 +122,17 @@ export function checkDraft(manifest: unknown): Problem[] {
       if (type === "relation" && !text(f.to)) err(`${fat}.to`, `The ${key || "relation"} field names no object to link to.`);
     });
   });
-  // A relation may point at an object later in the list, so check after all names are known.
+  // A relation may point at an object later in the list, so check after all names are known. The rule is
+  // `studio_fields._check_to`: a declared object, a core target, the alias, an object of a system package,
+  // or a held target. It reads the raw text, as the server does.
+  const held = heldTargets(stored);
   objects.forEach((o, i) => list(o.fields).forEach((f, j) => {
-    const to = text(f.to);
-    if (text(f.type) === "relation" && to && !names.has(to) && !OTHER_APP_TARGET_RE.test(to)) {
-      err(`$.objects[${i}].fields[${j}].to`, `The field links to ${to}, and the app has no such object.`);
-    }
+    const to = typeof f.to === "string" ? f.to : "";
+    if (text(f.type) !== "relation" || !text(to) || names.has(to) || TAKEN_TARGETS.has(to)) return;
+    if (offListTarget(to) && held.has(heldKey(String(o.name), String(f.key), to))) return;
+    err(`$.objects[${i}].fields[${j}].to`, OTHER_APP_TARGET_RE.test(to)
+      ? `The field links to ${to}, which is no core target. Link to an object of this app or to ${[...TAKEN_TARGETS].join(", ")}.`
+      : `The field links to ${to}, and the app has no such object.`);
   }));
   checkAccess(manifest, objects, err);
 

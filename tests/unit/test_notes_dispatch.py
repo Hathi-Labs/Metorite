@@ -50,6 +50,83 @@ def test_malformed_literal_is_not_an_address() -> None:
     assert dispatch.resolve_recipient("@acme.com", _ATTENDEES) is None
 
 
+# ── Task 4778: a send goes only to an attendee or to the owner ──────────────
+
+OWNER = "me@fracktal.in"
+
+
+def test_a_model_written_literal_address_is_not_sendable() -> None:
+    got = dispatch.check_recipient("ops@evil.test", _ATTENDEES, OWNER)
+    assert got == dispatch.RecipientCheck("ops@evil.test", False)
+
+
+def test_an_attendee_address_or_name_is_sendable() -> None:
+    assert dispatch.check_recipient("SARAH@acme.com", _ATTENDEES, OWNER).sendable
+    got = dispatch.check_recipient("Rahul", _ATTENDEES, OWNER)
+    assert got == dispatch.RecipientCheck("rahul@fracktal.in", True)
+
+
+def test_a_match_sends_to_the_stored_address() -> None:
+    """Review round 1: the send goes to the stored text, not the model's."""
+    got = dispatch.check_recipient("SARAH@ACME.COM", _ATTENDEES, OWNER)
+    assert got == dispatch.RecipientCheck("sarah@acme.com", True)
+
+
+def test_a_unicode_look_alike_is_not_sendable() -> None:
+    """``casefold`` made ``straße`` equal ``strasse`` and U+212A equal ``k``."""
+    people = [{"name": "Bob", "email": "bob@strasse.test"},
+              {"name": "Kim", "email": "kim@acme.test"}]
+    for written in ("bob@straße.test", "\u212aim@acme.test", "BOB@STRAẞE.TEST"):
+        got = dispatch.check_recipient(written, people, OWNER)
+        assert got == dispatch.RecipientCheck(written, False), written
+    exact = [{"name": "Jo", "email": "jö@acme.test"}]
+    assert dispatch.check_recipient("jö@acme.test", exact, OWNER).sendable
+    assert not dispatch.check_recipient("JÖ@acme.test", exact, OWNER).sendable
+
+
+def test_the_owners_own_address_is_sendable() -> None:
+    assert dispatch.check_recipient(" Me@Fracktal.in ", [], OWNER).sendable
+
+
+def test_no_address_is_not_sendable() -> None:
+    assert dispatch.check_recipient("someone from finance", _ATTENDEES, OWNER) == (
+        dispatch.RecipientCheck(None, False))
+    assert not dispatch.check_recipient("x@y.z", None, None).sendable
+    assert not dispatch.check_recipient("x@y.z", [{"email": ""}], "").sendable
+
+
+def test_the_send_branch_reads_the_check() -> None:
+    """The one send call of the notes dispatch needs ``check.sendable``."""
+    import inspect
+
+    src = inspect.getsource(dispatch._dispatch_email)
+    assert "if recipient and check.sendable and draft and not draft_only:" in src
+    assert src.count("send_message(") == 1
+
+
+# ── Task 4778: the claim ─────────────────────────────────────────────────────
+
+
+def test_the_claim_is_one_conditional_update() -> None:
+    sql = " ".join(dispatch._CLAIM_SQL.split())
+    assert sql.startswith("UPDATE action_item SET dispatch_ref = :claim")
+    assert "status = 'draft'" in sql and "dispatch_ref IS NULL" in sql
+    assert "kind <> 'email'" in sql, "a stale email claim must never be taken again"
+    assert sql.endswith("RETURNING id")
+
+
+def test_regenerate_keeps_a_claimed_draft() -> None:
+    """A regenerate that deletes a claimed row lets a new row act again."""
+    import inspect
+
+    from gateway.routes.notes import summaries
+
+    src = " ".join(inspect.getsource(summaries).split())
+    assert ('"DELETE FROM action_item WHERE meeting_id=:id " '
+            '"AND status=\'draft\' AND resulting_task_id IS NULL " '
+            '"AND dispatch_ref IS NULL"') in src
+
+
 # ── Document slugs ───────────────────────────────────────────────────────────
 
 def test_slugify_is_filesystem_safe_and_bounded() -> None:
@@ -68,3 +145,74 @@ def test_auto_confidence_gate_matches_bulk_approve() -> None:
     """Auto-dispatch inherits the same 0.8 bar the approve-all button set —
     lowering it silently would auto-send lower-quality extractions."""
     assert dispatch.MIN_AUTO_CONFIDENCE == 0.8
+
+
+# ── Task 4829: a regenerate holds a repeat email ─────────────────────────────
+
+
+def test_the_held_token_never_changes() -> None:
+    """Rows in the database carry this token, and every gate tests it. A
+    change of the string would free each held row, so a second mail could
+    go. The token holds no LIKE wildcard. A row that the first build held
+    (the old text, no token) stays held."""
+    from gateway.routes.notes import actions
+
+    assert actions.HELD_TOKEN == "[held:duplicate] "
+    assert "%" not in actions.HELD_TOKEN and "_" not in actions.HELD_TOKEN
+    assert actions.HELD_MARKER.startswith(actions.HELD_TOKEN)
+    assert actions.is_held(actions.HELD_MARKER)
+    assert actions.is_held(actions.HELD_TOKEN + "any later text")
+    assert actions.is_held(actions._HELD_LEGACY_TEXT)
+    assert not actions.is_held(actions.DUPLICATE_ITEM)
+    assert not actions.is_held("provider said no") and not actions.is_held(None)
+    assert actions.shown_error(actions.HELD_MARKER) == actions.DUPLICATE_ITEM
+    assert actions.HELD_PARAMS == {"held_like": "[held:duplicate] %",
+                                   "held_old": actions._HELD_LEGACY_TEXT}
+
+
+def test_no_acted_email_holds_nothing() -> None:
+    """The first generate: two emails to one person both stay sendable."""
+    assert dispatch.hold_email("Sarah", _ATTENDEES, "me@x.com", None) is False
+    assert dispatch.hold_email("nobody", _ATTENDEES, "me@x.com", None) is False
+
+
+def test_an_acted_recipient_holds_each_new_email_to_it() -> None:
+    acted = dispatch.ActedEmails(frozenset({"sarah@acme.com"}), False)
+    # Any words, any language: the rule reads no text.
+    assert dispatch.hold_email("Sarah", _ATTENDEES, "me@x.com", acted)
+    assert dispatch.hold_email("SARAH@acme.com", _ATTENDEES, "me@x.com", acted)
+    # Another known attendee, or the owner, is a normal draft.
+    assert not dispatch.hold_email("Rahul", _ATTENDEES, "me@x.com", acted)
+    assert not dispatch.hold_email("me@x.com", _ATTENDEES, "me@x.com", acted)
+
+
+def test_an_unknown_or_look_alike_recipient_is_held_after_an_act() -> None:
+    acted = dispatch.ActedEmails(frozenset({"sarah@acme.com"}), False)
+    assert dispatch.hold_email("someone from finance", _ATTENDEES, None, acted)
+    assert dispatch.hold_email(None, _ATTENDEES, None, acted)
+    assert dispatch.hold_email("ops@evil.test", _ATTENDEES, None, acted)
+    assert dispatch.hold_email("\u212arahul@fracktal.in", _ATTENDEES, None, acted)
+    assert not dispatch.hold_email("Rahul", _ATTENDEES, None, acted)
+
+
+def test_the_claim_never_takes_a_held_row() -> None:
+    sql = " ".join(dispatch._CLAIM_SQL.split())
+    assert "AND NOT (dispatch_error IS NOT NULL AND (dispatch_error LIKE " \
+        ":held_like OR dispatch_error = :held_old))" in sql
+    assert "'acted_to', CAST(:to AS text)" in sql, (
+        "the claim must store the address of the act")
+    assert "'acted_known', CAST(:known AS boolean)" in sql
+
+
+def test_an_act_with_no_address_holds_every_email() -> None:
+    acted = dispatch.ActedEmails(frozenset({"sarah@acme.com"}), True)
+    assert dispatch.hold_email("Rahul", _ATTENDEES, None, acted)
+    assert dispatch.hold_email("me@x.com", _ATTENDEES, "me@x.com", acted)
+
+
+def test_the_same_hint_as_an_act_is_held_by_exact_equality_only() -> None:
+    acted = dispatch.ActedEmails(frozenset({"sarah@acme.com"}), False,
+                                 frozenset({"rahul"}))
+    assert dispatch.hold_email(" RAHUL ", _ATTENDEES, None, acted)
+    # No other compare of text: another hint to a known attendee sends.
+    assert not dispatch.hold_email("Rahul Mehta", _ATTENDEES, None, acted)

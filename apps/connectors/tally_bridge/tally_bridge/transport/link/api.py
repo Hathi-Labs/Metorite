@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 
+from tally_bridge.brand import product_name
 from tally_bridge.transport.link import protocol as p
 
 #: Metorite holds a poll up to 25 s (§3.8.5). The client waits a little longer.
@@ -43,14 +44,14 @@ class LinkApi:
         async with self._client(timeout) as client:
             answer = await client.post(path, json=body or {}, headers=headers)
         if 300 <= answer.status_code < 400:
-            raise p.LinkError(f"Metorite answered {path} with a redirect.")
+            raise p.LinkError(f"{product_name()} answered {path} with a redirect.")
         if credential and answer.status_code in (401, 403):
             # Only {"error": "revoked"} ends the link (§3.8.14). A pause of the
             # org, a gate or a proxy answers otherwise, and the program keeps
             # its credential.
             if answer.status_code == 401 and _error_code(answer) == "revoked":
                 raise p.Revoked("Disconnected by your admin.")
-            raise p.Refused(f"Metorite refused {path} (HTTP {answer.status_code}).")
+            raise p.Refused(f"{product_name()} refused {path} (HTTP {answer.status_code}).")
         return answer
 
     async def pair_start(self, domain: str, machine: str, version: str) -> p.PairStart:
@@ -119,4 +120,4 @@ def _json(answer: httpx.Response) -> Any:
     try:
         return answer.json()
     except ValueError as exc:
-        raise p.LinkError("Metorite answered with a body that is not JSON.") from exc
+        raise p.LinkError(f"{product_name()} answered with a body that is not JSON.") from exc

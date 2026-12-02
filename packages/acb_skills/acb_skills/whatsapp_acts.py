@@ -50,6 +50,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
+from acb_common.brand import branded
+
 from acb_skills.whatsapp_ui import BODY_MAX, OutMessage, current_run
 
 #: The acts that may go by button: the tool name, and the module that
@@ -95,11 +97,11 @@ CANCEL = "Cancel"
 
 #: What a parked tool tells the model in place of "Cancelled".
 PARKED_TEXT = (
-    "Not done yet. Nothing is written until the member taps Confirm. After "
+    branded("Not done yet. Nothing is written until the member taps Confirm. After "
     "your reply, Metorite sends the member a summary with Confirm and Cancel "
     "buttons. Tell the member in one line that it is ready for their "
     "Confirm. Add no buttons of your own, do not say that it is done, and "
-    "stop."
+    "stop.")
 )
 
 #: The body of the Confirm and Cancel buttons. ``bot_run`` names the expiry.
@@ -408,11 +410,11 @@ EGRESS_PARKED = "parked"
 
 #: What a parked egress call tells the model.
 EGRESS_PARKED_TEXT = (
-    "Not done yet. This chat read an answer from the email assistant, so a "
+    branded("Not done yet. This chat read an answer from the email assistant, so a "
     "call that reaches outside Metorite waits for the member's Confirm. After "
     "your reply, Metorite sends the member a summary with Confirm and Cancel "
     "buttons. Tell the member in one line that it waits for their Confirm. "
-    "Add no buttons of your own, do not say that it ran, and stop."
+    "Add no buttons of your own, do not say that it ran, and stop.")
 )
 
 #: The answer of :func:`answer_egress` for a call that the member could not
@@ -422,7 +424,7 @@ EGRESS_PARKED_TEXT = (
 EGRESS_TOO_LONG = "too_long"
 
 #: The card of a parked egress call, as the web card says it.
-EGRESS_TITLE = "Run {tool}? It reaches outside Metorite"
+EGRESS_TITLE = branded("Run {tool}? It reaches outside Metorite")
 EGRESS_DETAIL = ("This chat read an answer from the email assistant, which reads "
                  "mail from outside. A mail could ask for this call.")
 #: The most characters of the call's view on WhatsApp: the body limit of an
@@ -590,11 +592,11 @@ EMAIL_ACTS: frozenset[str] = frozenset({
 
 #: What a parked email tool tells the model.
 EMAIL_PARKED_TEXT = (
-    "Not done yet. Nothing is sent or changed until the member replies with "
+    branded("Not done yet. Nothing is sent or changed until the member replies with "
     "the code that Metorite sends them. After your reply, Metorite sends the "
     "member the whole summary and the code. Tell the member in one line that "
     "it waits for their code. Do not repeat the summary, do not write a code, "
-    "do not say that it is done, and stop."
+    "do not say that it is done, and stop.")
 )
 
 #: The symbols of a reply code: no 0, O, 1, I or L, which a reader confuses.

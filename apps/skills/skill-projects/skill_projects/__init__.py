@@ -93,6 +93,8 @@ from skill_projects.nav import open_in_app, show_view
 from skill_projects.question_answers import answer_agent_question
 from skill_projects.reads import (
     agent_questions,
+    agent_recent_runs,
+    agents_list,
     analytics_finished,
     analytics_load,
     analytics_outlook,
@@ -199,6 +201,9 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "needs_attention",
     # Class A — WS-55 EA-18d, the agent questions that wait on the member (spec §12.8)
     "agent_questions",
+    # Class A — WS-AGA AGA-11, the member view of agents (agents_view.md §6)
+    "agents_list",
+    "agent_recent_runs",
     # Class A — the two reads S2b needed
     "my_task",
     "recurrence",

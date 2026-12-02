@@ -1,0 +1,37 @@
+{
+  "_comment": "REL-R4a. One table for the target rule of a relation field (ai_studio.md 3.1). The pytest of acb_common.studio_manifest (validate_manifest with held_targets) and the vitest of draftProblems.ts (checkDraft) both read it. `targets` holds the lists that A2 takes beside a declared object, and each side holds its own constants equal to it. Each case is a draft with the objects of `objects`. The first object is `visit`, and its field `link` has the relation target `to`. With `held`, the stored draft holds a relation field `held_key` (default `link`) of `visit` with the target `held`. `ok` says whether A2 takes `to`: false means one error at $.objects[0].fields[1].to.",
+  "targets": {
+    "core": ["crm.lead", "crm.contact", "crm.company", "crm.deal", "task", "project", "person"],
+    "aliases": {"crm.account": "crm.company"},
+    "system": ["crm.product"]
+  },
+  "cases": [
+    {"name": "a CRM company", "to": "crm.company", "objects": ["visit"], "ok": true},
+    {"name": "a CRM lead", "to": "crm.lead", "objects": ["visit"], "ok": true},
+    {"name": "a CRM contact", "to": "crm.contact", "objects": ["visit"], "ok": true},
+    {"name": "a CRM deal", "to": "crm.deal", "objects": ["visit"], "ok": true},
+    {"name": "the alias of a company", "to": "crm.account", "objects": ["visit"], "ok": true},
+    {"name": "an object of a system package", "to": "crm.product", "objects": ["visit"], "ok": true},
+    {"name": "a bare task with no object task", "to": "task", "objects": ["visit"], "ok": true},
+    {"name": "a bare project with no object project", "to": "project", "objects": ["visit"], "ok": true},
+    {"name": "a bare person with no object person", "to": "person", "objects": ["visit"], "ok": true},
+    {"name": "a bare task that is a declared object", "to": "task", "objects": ["visit", "task"], "ok": true},
+    {"name": "a declared object", "to": "site", "objects": ["visit", "site"], "ok": true},
+    {"name": "the object itself", "to": "visit", "objects": ["visit"], "ok": true},
+    {"name": "a bare name with no object", "to": "site", "objects": ["visit"], "ok": false},
+    {"name": "a dotted target outside the list", "to": "crm.widget", "objects": ["visit"], "ok": false},
+    {"name": "an object of another app", "to": "projects.foo", "objects": ["visit"], "ok": false},
+    {"name": "an old CRM name with nothing stored", "to": "crm.organization", "objects": ["visit"], "ok": false},
+    {"name": "an old CRM name that the stored field holds", "to": "crm.organization", "objects": ["visit"], "held": "crm.organization", "ok": true},
+    {"name": "an old app target that the stored field holds", "to": "projects.task", "objects": ["visit"], "held": "projects.task", "ok": true},
+    {"name": "a changed target outside the list", "to": "crm.widget", "objects": ["visit"], "held": "crm.organization", "ok": false},
+    {"name": "an old target that another stored field holds", "to": "crm.organization", "objects": ["visit"], "held": "crm.organization", "held_key": "other", "ok": false},
+    {"name": "a held bare name never passes", "to": "site", "objects": ["visit"], "held": "site", "ok": false},
+    {"name": "upper case", "to": "CRM.company", "objects": ["visit"], "ok": false},
+    {"name": "three parts", "to": "crm.company.x", "objects": ["visit"], "ok": false},
+    {"name": "no object part", "to": "crm.", "objects": ["visit"], "ok": false},
+    {"name": "no app part", "to": ".company", "objects": ["visit"], "ok": false},
+    {"name": "a digit in the app part", "to": "crm2.company", "objects": ["visit"], "ok": false},
+    {"name": "a space at the end", "to": "crm.company ", "objects": ["visit"], "ok": false}
+  ]
+}

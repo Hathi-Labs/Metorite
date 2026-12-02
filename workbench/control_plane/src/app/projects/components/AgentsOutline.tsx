@@ -41,8 +41,9 @@
  * `outlineRows`, and the folds are the one `TreeFolds` of the whole map, so a
  * fold made on the canvas holds here too. Every name is untrusted text.
  */
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
+import { prefersReducedMotion } from "@/lib/panelMotion";
 import { OverflowTip } from "@/components/ui/OverflowTip";
 import Icon from "@/components/Icon";
 import { PersonAvatar } from "@/components/room/Identity";
@@ -59,11 +60,13 @@ import {
   type TreeFolds,
   type WholeTree,
   agentRollupParts,
+  findPath,
   machineUnnamed,
   machinesTip,
   noMachineHint,
   outlineRows,
   rollupText,
+  selectionHolders,
 } from "../lib/agentTree";
 import { type Team, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { JobLine } from "./AgentJobs";
@@ -145,6 +148,11 @@ export interface AgentsOutlineProps {
    * (the phone), the outline scrolls nothing, as before AMR-21.
    */
   scrolled?: ScrollMemory;
+  /**
+   * AMR-21b: a pick of the Machines panel, by its `n`. Each new `n` scrolls the
+   * first selected row into view once, or the folded row that holds it.
+   */
+  pick?: number | null;
   /** AMR-21: the desktop List keeps its rows to a sensible width. */
   bounded?: boolean;
   /** AMR-20: "Group by machine". Absent: the outline offers no switch. */
@@ -184,8 +192,13 @@ function TeamChip({ team }: { team: Team }) {
  * LIMIT-1c. The state of a row, with "Paused: limit" before it. The two take
  * the end of the row as one cell, and the name gives way.
  */
-function StateCell({ session, folded, children }: { session: LensSession; folded: boolean; children: React.ReactNode }) {
-  const state = <span className={folded ? COUNT_CLASS : STATUS_CLASS}>{children}</span>;
+function StateCell({ session, folded, lead = "", children }: { session: LensSession; folded: boolean; lead?: string; children: React.ReactNode }) {
+  const state = (
+    <span className={folded ? COUNT_CLASS : STATUS_CLASS}>
+      {lead}
+      {children}
+    </span>
+  );
   if (!session.pausedLimit) return state;
   return (
     <span className="ml-auto flex min-w-0 items-center gap-1.5">
@@ -196,7 +209,11 @@ function StateCell({ session, folded, children }: { session: LensSession; folded
 }
 
 /** The words and the icon of one row. */
-function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => string }) {
+/** AMR-21b: the words before the rollup of a folded row that holds selected agents. */
+export const heldWords = (n: number): string => `${n} selected`;
+
+function RowBody({ row, nameOf, held = 0 }: { row: OutlineRow; nameOf: (email: string) => string; held?: number }) {
+  const lead = held > 0 ? `${heldWords(held)} · ` : "";
   if (row.kind === "person") {
     const name = nameOf(row.person);
     return (
@@ -204,6 +221,7 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
         <PersonAvatar email={row.person} displayName={name} size={20} />
         <OverflowTip text={name} className="min-w-0 font-semibold text-foreground" />
         <span className={COUNT_CLASS} title={machinesTip(row)}>
+          {lead}
           {rollupText(row.sessions, { machines: row.machines })}
         </span>
       </>
@@ -211,7 +229,12 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
   }
   if (row.kind === "machine") {
     const icon = <Icon name={hostKindIcon(row.place.kind)} size={14} className="shrink-0 text-muted-foreground" aria-hidden />;
-    const rollupCell = <span className={COUNT_CLASS}>{rollupText(row.sessions)}</span>;
+    const rollupCell = (
+      <span className={COUNT_CLASS}>
+        {lead}
+        {rollupText(row.sessions)}
+      </span>
+    );
     if (!machineUnnamed(row.place)) {
       return (
         <>
@@ -243,7 +266,7 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
         <Square state={s.state} />
         <OverflowTip text={s.name} className="min-w-0 font-medium text-foreground" />
         {row.team ? <TeamChip team={row.team} /> : null}
-        <StateCell session={s} folded={row.folded}>
+        <StateCell session={s} folded={row.folded} lead={lead}>
           {row.folded ? (row.team ? teamRollupParts(row.team).slice(1).join(" · ") : rollupText(row.lanes)) : lensWord(s.state)}
         </StateCell>
       </>
@@ -262,7 +285,7 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
           </span>
         ) : null}
         {row.team ? <TeamChip team={row.team} /> : null}
-        <StateCell session={s} folded={Boolean(row.folded)}>
+        <StateCell session={s} folded={Boolean(row.folded)} lead={lead}>
           {row.folded ? [lensWord(s.state), ...agentRollupParts(s)].join(" · ") : lensWord(s.state)}
         </StateCell>
       </>
@@ -324,6 +347,8 @@ export function firstMatchId(rows: readonly OutlineRow[], find: string): string 
 export interface ListScrolled {
   n: number | null;
   find: string;
+  /** AMR-21b: the pick of the Machines panel that already scrolled. */
+  pick?: number | null;
 }
 
 /** AMR-21: the memory of what scrolled, held by the view that owns the jump. */
@@ -333,25 +358,41 @@ export interface ScrollMemory {
 }
 
 /**
+ * AMR-21b: the first row, in the order of the list, that a pick of the Machines
+ * panel points at: a selected row, or the folded row that holds one. Null when
+ * no row does, such as a machine with no agent on the map.
+ */
+export function pickRowId(rows: readonly OutlineRow[], ids: ReadonlySet<string>): string | null {
+  return rows.find((r) => ids.has(r.id))?.id ?? null;
+}
+
+/**
  * AMR-21: the row to scroll into view on this render, or null. A new jump
- * (`focus.n`) wins, then a new Find. A plain click and a refresh change
- * neither, so they never move the list. `done` holds what already scrolled,
- * and the caller writes back the answer's `done`.
+ * (`focus.n`) wins, then a new pick of the Machines panel (AMR-21b, `pick`),
+ * then a new Find. A plain click and a refresh change none of them, so they
+ * never move the list. `done` holds what already scrolled, and the caller
+ * writes back the answer's `done`. A pick that finds no row is still done, so a
+ * later render does not scroll for an old pick.
  */
 export function scrollTarget(
   rows: readonly OutlineRow[],
   focus: { id: string; n: number } | null,
   find: string,
   done: ListScrolled,
-): { id: string | null; done: ListScrolled } {
+  pick: { n: number; ids: ReadonlySet<string> } | null = null,
+): { id: string | null; done: ListScrolled; how?: "pick" | "center" } {
+  const kept = { n: done.n, find: done.find, pick: done.pick ?? null };
   if (focus && done.n !== focus.n && rows.some((r) => r.id === focus.id)) {
-    return { id: focus.id, done: { n: focus.n, find: done.find } };
+    return { id: focus.id, done: { ...kept, n: focus.n }, how: "center" };
+  }
+  if (pick && kept.pick !== pick.n) {
+    return { id: pickRowId(rows, pick.ids), done: { ...kept, pick: pick.n }, how: "pick" };
   }
   const text = find.trim();
-  if (!text) return { id: null, done: { n: done.n, find: "" } };
+  if (!text) return { id: null, done: { ...kept, find: "" } };
   if (done.find === text) return { id: null, done };
   const hit = firstMatchId(rows, text);
-  return hit ? { id: hit, done: { n: done.n, find: text } } : { id: null, done };
+  return hit ? { id: hit, done: { ...kept, find: text }, how: "center" } : { id: null, done };
 }
 
 /** The name of a row, for its chevron. */
@@ -364,18 +405,34 @@ function rowName(row: OutlineRow, nameOf: (email: string) => string): string {
 }
 
 export function AgentsOutline(props: AgentsOutlineProps) {
-  const { tree, folds, subs, failed, find, onFind, onFold, onOpenSession, nameOf, tools = true, selectedId = null, selectedIds, onOpenRow, focus = null, scrolled, bounded = false } = props;
+  const { tree, folds, subs, failed, find, onFind, onFold, onOpenSession, nameOf, tools = true, selectedId = null, selectedIds, onOpenRow, focus = null, scrolled, bounded = false, pick = null } = props;
   const rows = outlineRows(tree, folds, { find, nameOf, subs, failed });
+  // AMR-21b: a folded row that hides a selected agent holds the selection, so a pick shows. The folds stay as they are.
+  const everySelected = useMemo(() => {
+    const all = new Set<string>(selectedIds ?? []);
+    if (selectedId !== null) all.add(selectedId);
+    return all;
+  }, [selectedIds, selectedId]);
+  const held = useMemo(() => selectionHolders(tree, folds, everySelected, findPath(tree, find, nameOf)), [tree, folds, everySelected, find, nameOf]);
   // AMR-21: on the desktop List, a jump or a new Find scrolls its row into view, once each.
   const listRef = useRef<HTMLUListElement>(null);
   useEffect(() => {
     if (!scrolled) return;
-    const next = scrollTarget(rows, focus, find, scrolled.read());
+    const next = scrollTarget(
+      rows,
+      focus,
+      find,
+      scrolled.read(),
+      pick === null ? null : { n: pick, ids: new Set<string>([...everySelected, ...held.keys()]) },
+    );
     scrolled.keep(next.done);
     if (!next.id) return;
     const row = listRef.current?.querySelector(`[data-agent-outline-id="${CSS.escape(next.id)}"]`);
-    row?.scrollIntoView({ block: "center" });
-  }, [rows, focus, find, scrolled]);
+    // A pick keeps the rows in view with the least move. A jump and a Find centre their row.
+    row?.scrollIntoView(
+      next.how === "pick" ? { block: "nearest", behavior: prefersReducedMotion() ? "auto" : "smooth" } : { block: "center" },
+    );
+  }, [rows, focus, find, scrolled, pick, everySelected, held]);
   return (
     <section aria-label={OUTLINE_LABEL} data-agent-outline="" className="min-h-0 flex-1 overflow-y-auto px-3 pb-6 pt-2">
       {tools ? (
@@ -425,6 +482,8 @@ export function AgentsOutline(props: AgentsOutlineProps) {
                   : () => onFold(foldId, false);
             // AMR-21: the row of the open node, as its node is selected on the canvas.
             const picked = rowPicked(row, selectedId, selectedIds);
+            // AMR-21b: a folded row that holds selected agents wears the same marker, and says how many.
+            const holds = held.get(row.id) ?? 0;
             return (
               <li
                 key={row.id}
@@ -436,7 +495,8 @@ export function AgentsOutline(props: AgentsOutlineProps) {
                 data-agent-fade={row.fade}
                 data-agent-outline-id={row.id}
                 data-agent-outline-selected={picked ? "" : undefined}
-                className={`flex min-h-9 items-center gap-1 border-b border-border ${INDENT[row.depth]} ${row.fade === "miss" ? "opacity-40" : row.fade === "quiet" ? "opacity-60" : ""}${bounded ? " pr-2" : ""}${picked ? " bg-primary/10" : ""}`}
+                data-agent-outline-holds={holds > 0 ? holds : undefined}
+                className={`flex min-h-9 scroll-mb-20 scroll-mt-2 items-center gap-1 border-b border-border ${INDENT[row.depth]} ${row.fade === "miss" ? "opacity-40" : row.fade === "quiet" ? "opacity-60" : ""}${bounded ? " pr-2" : ""}${picked || holds > 0 ? " bg-primary/10" : ""}`}
               >
                 <span className="flex w-6 shrink-0 justify-center">
                   {foldable ? <Chevron folded={folded} name={rowName(row, nameOf)} onFold={(deep) => onFold(foldId, deep)} /> : null}
@@ -450,7 +510,7 @@ export function AgentsOutline(props: AgentsOutlineProps) {
                   // LIMIT-1c: on a narrow screen, the chip and the state of a paused row take a second line.
                   className={`cc-link flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-sm py-1.5 text-xs ${"session" in row && row.session.pausedLimit ? "flex-wrap" : ""}`}
                 >
-                  <RowBody row={row} nameOf={nameOf} />
+                  <RowBody row={row} nameOf={nameOf} held={holds} />
                 </span>
               </li>
             );
