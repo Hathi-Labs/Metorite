@@ -356,6 +356,14 @@ def test_an_act_never_sends_or_writes_the_ledger():
         assert "wa_event" not in sql and "advisory" not in sql
 
 
+def test_an_act_checks_visibility_before_it_locks_the_task_row():
+    [fn] = [n for n in _act_nodes() if n.name == "apply_act"]
+    calls = sorted((n.lineno, n.func.id) for n in ast.walk(fn) if isinstance(n, ast.Call)
+                   and isinstance(n.func, ast.Name)
+                   and n.func.id in ("hop_target", "_must_open", "task_view"))
+    assert [name for _, name in calls][:3] == ["hop_target", "_must_open", "task_view"]
+
+
 def test_an_act_never_waits_for_the_task_row():
     [fn] = [n for n in _act_nodes() if n.name == "apply_act"]
     calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call)

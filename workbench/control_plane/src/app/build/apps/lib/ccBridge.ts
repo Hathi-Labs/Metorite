@@ -39,6 +39,14 @@
  * Trust model: the frame holds no token, no cookie, no credential — every call
  * is brokered by this page and executed as the viewing user (see RFC §4.4).
  *
+ * L1a (task 4785, `ai_studio_rows/L1.md` D4) adds a second SDK on the SAME
+ * envelope and the SAME broker: the screen SDK of a custom screen. It has only
+ * `cc.door.read(source)`, `cc.nav.open(href)` and the console events, never
+ * storage, ai, tools or `user.me`. `useCcBridge` takes a dispatcher, and
+ * {@link screenDispatcher} builds one from the screen methods table, with the
+ * limits of §19.10 and the codes of `codeErrors.ts`. A page of the App Workshop
+ * passes no dispatcher and keeps the App Runtime methods.
+ *
  * Phase 2b adds `window.__ccTest` to the same injected script — a SEPARATE
  * global from `window.cc`, reusing the identical `__ccsdk` envelope with a
  * `test.` method prefix. It's a remote-control channel for `testRunner.ts`
@@ -47,6 +55,11 @@
  */
 
 import { useEffect, useRef } from "react";
+
+import { isInAppPath } from "@/lib/inAppLink";
+import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeErrors";
+import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
+import { STUDIO_LIMITS } from "@/lib/studio/limits";
 
 // ─── In-frame SDK ─────────────────────────────────────────────────────────
 
@@ -326,6 +339,153 @@ export function buildAppSrcDoc(
   return sdk + bundleHtml;
 }
 
+// ─── Screen SDK (L1a) ─────────────────────────────────────────────────────
+
+/**
+ * The `window.cc` SDK of a custom screen (L1a D4 and D5). The same envelope as
+ * {@link CC_SDK}: each call posts `{ __ccsdk, id, method, args, slug, mode,
+ * nonce }`, and takes a reply only from its parent. It has two methods and the
+ * console events. A refusal rejects with an `Error` that carries `code` (one of
+ * `STUDIO_CODE_ERRORS`) and, for `door_refused`, the `reason` of the door.
+ *
+ * The nonce (L1a fix round, P1-1). Screen code is member code, so it must never
+ * read the nonce. A screen that had it could move the frame to a page of its
+ * own, and that page could post reads with the nonce from the same window.
+ *  - The script removes its own element first, before any screen code runs. So
+ *    `document.documentElement.outerHTML` holds no nonce.
+ *  - The nonce lives only in this closure. No property of `window`, of `cc` or
+ *    of the DOM holds it.
+ *  - The SDK takes the parent window and a bound `postMessage` at the start. A
+ *    screen that later sets `window.parent`, or changes `Function.prototype`,
+ *    never gets a message that carries the nonce.
+ *  - On `pagehide` the SDK posts the event `left`. The broker then marks the
+ *    frame dead at once, before the next document can load (`onFrameLeft`,
+ *    {@link acceptsFrameLeft}). Without it, a page that holds its own `load`
+ *    open would draw in the cell until its load ends.
+ *
+ * The click listener runs in the capture phase. It stops each click on an
+ * `a[href]`, so a link never moves the frame, and it posts `nav.open` with the
+ * raw href on this nonce channel. The `__cc` channel of the frame checks no
+ * nonce, so a link never goes that way.
+ */
+const SCREEN_SDK = `
+<script>
+  (function () {
+    var me = document.currentScript;
+    if (me && me.parentNode) me.parentNode.removeChild(me);
+    me = null;
+    var P = window.parent;
+    var send = Function.prototype.bind.call(P.postMessage, P);
+    var SLUG = __SLUG__;
+    var MODE = "screen";
+    var NONCE = __NONCE__;
+    var TIMEOUT_MS = __TIMEOUT__;
+    var seq = 0;
+    var pending = Object.create(null);
+    function fail(code, message, reason) {
+      var e = new Error(String(message));
+      e.code = code;
+      if (reason) e.reason = String(reason);
+      return e;
+    }
+    function call(method, args) {
+      return new Promise(function (resolve, reject) {
+        var id = "cc-screen-" + (++seq) + "-" + Date.now();
+        var timer = setTimeout(function () {
+          delete pending[id];
+          reject(fail("timeout", __TIMEOUT_TEXT__));
+        }, TIMEOUT_MS);
+        pending[id] = { resolve: resolve, reject: reject, timer: timer };
+        try {
+          send({ __ccsdk: true, id: id, method: method, args: args || [], slug: SLUG, mode: MODE, nonce: NONCE }, "*");
+        } catch (e) {
+          clearTimeout(timer);
+          delete pending[id];
+          reject(e);
+        }
+      });
+    }
+    window.addEventListener("message", function (ev) {
+      if (ev.source !== P) return;
+      var d = ev.data;
+      if (!d || typeof d !== "object" || d.__ccsdk !== true || !d.id) return;
+      var p = pending[d.id];
+      if (!p) return;
+      delete pending[d.id];
+      clearTimeout(p.timer);
+      if (d.error != null) p.reject(fail(d.code || "door_refused", d.error, d.reason));
+      else p.resolve(d.result);
+    });
+    window.addEventListener("pagehide", function () {
+      try { send({ __ccsdk: true, event: "left", slug: SLUG, mode: MODE, nonce: NONCE }, "*"); } catch (e) {}
+    });
+    var CONSOLE_CAP = 2000;
+    var lastConsoleKey = null;
+    function postConsole(level, message, stack) {
+      try {
+        var msg = String(message == null ? "" : message).slice(0, CONSOLE_CAP);
+        var stk = stack == null ? null : String(stack).slice(0, CONSOLE_CAP);
+        var key = level + "\\u0000" + msg + "\\u0000" + (stk || "");
+        if (key === lastConsoleKey) return;
+        lastConsoleKey = key;
+        // One literal, never a later write: a setter that a screen puts on
+        // Object.prototype must never see an object that holds the nonce.
+        send(stk
+          ? { __ccsdk: true, event: "console", level: level, message: msg, stack: stk, slug: SLUG, mode: MODE, nonce: NONCE }
+          : { __ccsdk: true, event: "console", level: level, message: msg, slug: SLUG, mode: MODE, nonce: NONCE }, "*");
+      } catch (e) {}
+    }
+    window.addEventListener("error", function (ev) {
+      postConsole("error", ev && ev.message, ev && ev.error && ev.error.stack);
+    });
+    window.addEventListener("unhandledrejection", function (ev) {
+      var r = ev && ev.reason;
+      postConsole("error", "Unhandled rejection: " + (r && r.message ? r.message : String(r)), r && r.stack);
+    });
+    var origConsoleError = console.error;
+    console.error = function () {
+      try { origConsoleError.apply(console, arguments); } catch (e) {}
+      var parts = [];
+      for (var i = 0; i !== arguments.length; i++) {
+        var a = arguments[i];
+        parts.push(a instanceof Error ? a.message : String(a));
+      }
+      postConsole("error", parts.join(" "), null);
+    };
+    document.addEventListener("click", function (e) {
+      var t = e.target;
+      var a = t && t.closest ? t.closest("a[href]") : null;
+      if (!a) return;
+      e.preventDefault();
+      var href = a.getAttribute("href") || "";
+      if (!href || href.charAt(0) === "#") return;
+      call("nav.open", [href]).catch(function () {});
+    }, true);
+    window.cc = Object.freeze({
+      door: Object.freeze({ read: function (source) { return call("door.read", [source]); } }),
+      nav: Object.freeze({ open: function (href) { return call("nav.open", [String(href)]); } })
+    });
+  })();
+</script>`;
+
+export interface BuildScreenSdkOpts {
+  /** The id of the screen. The broker answers only this id ({@link acceptsBridgeMessage}). */
+  slug: string;
+  /** The page's bridge nonce ({@link newBridgeNonce}), the same value as for {@link useCcBridge}. */
+  nonce: string;
+}
+
+/**
+ * The `<script>` of the screen SDK, for the body of a screen frame before the
+ * runtime (`CustomScreen.tsx`). The values go in as JSON with each `<` escaped.
+ */
+export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
+  return SCREEN_SDK.replace("__SLUG__", () => safeScriptJson(opts.slug))
+    .replace("__NONCE__", () => safeScriptJson(opts.nonce))
+    .replace("__TIMEOUT__", () => String(SCREEN_CALL_LIMITS.call_seconds * 1000))
+    .replace("__TIMEOUT_TEXT__", () => safeScriptJson(STUDIO_CODE_ERRORS.timeout));
+}
+
 // SandboxedHtml's `icons` prop pre-resolves Lucide icons into inline SVG
 // (the sandboxed frame has no network access to fetch them itself) — but it
 // needs to be TOLD which names an app's HTML actually references. This scans
@@ -361,7 +521,18 @@ export interface BridgeExpectation {
  *      not another frame of the page;
  *   2. it names this app's slug. A message with no slug is refused;
  *   3. it carries the nonce that the page wrote into that frame's document.
- *      A page that the frame navigated itself to never had it.
+ *
+ * ⚠️ Check 1 does not hold after a navigation. When the frame moves itself to
+ * another page, `contentWindow` stays the same window, so a message of the new
+ * page passes check 1. Only the nonce stops it, and only while code in the frame
+ * cannot read the nonce:
+ *  - The screen SDK ({@link buildScreenSdk}) removes its script element before
+ *    any screen code runs, and keeps the nonce in its closure. So a screen cannot
+ *    pass the nonce to a page that it opens. `CustomScreen` also counts the
+ *    `load` events of the frame, and marks the frame dead at the second one.
+ *  - The App Runtime SDK ({@link CC_SDK}) keeps its script in the DOM. App code
+ *    can read the nonce there and give it to a page that it opens. That gap is
+ *    open (`ai_studio_rows/L1.md`, open items of the L1a fix round).
  */
 export function acceptsBridgeMessage(
   ev: Pick<MessageEvent, "source" | "data">,
@@ -374,6 +545,297 @@ export function acceptsBridgeMessage(
   if (typeof d.slug !== "string" || d.slug !== expect.slug) return false;
   if (!expect.nonce || typeof d.nonce !== "string" || d.nonce !== expect.nonce) return false;
   return true;
+}
+
+/**
+ * Whether a `left` event is for this frame (L1a fix round, P1-1). The screen SDK
+ * posts it from `pagehide`, while its document already goes. Chromium then gives
+ * the message a source that is no longer `frame.contentWindow` (measured in
+ * `e2e/studio-custom-screen.spec.ts`), so check 1 of {@link acceptsBridgeMessage}
+ * would refuse it. The slug and the nonce must match, and a frame must be mounted.
+ * Only the SDK holds the nonce, and the worst that a `left` can do is stop the frame.
+ */
+export function acceptsFrameLeft(
+  ev: Pick<MessageEvent, "data">,
+  expect: BridgeExpectation,
+): boolean {
+  if (!expect.frame) return false;
+  const d = ev.data as Record<string, unknown> | null;
+  if (!d || typeof d !== "object" || d.__ccsdk !== true || d.event !== "left") return false;
+  if (typeof d.slug !== "string" || d.slug !== expect.slug) return false;
+  return !!expect.nonce && typeof d.nonce === "string" && d.nonce === expect.nonce;
+}
+
+/** The methods of the App Runtime SDK ({@link CC_SDK}). A screen gets none of them. */
+export const APP_METHOD_NAMES: readonly string[] = Object.freeze([
+  "user.me", "storage.list", "storage.get", "storage.set", "storage.delete", "ai.complete", "tools.call",
+]);
+
+/** One call of an SDK, as the broker hands it to a dispatcher. */
+export interface BridgeCall {
+  method: string;
+  args: unknown[];
+}
+
+/**
+ * Runs one call for a frame, and resolves with the answer. A throw is the
+ * refusal. `dispose`, when present, stops each queued call: {@link useCcBridge}
+ * calls it when its listener goes.
+ */
+export type BridgeDispatcher = ((call: BridgeCall) => Promise<unknown>) & { dispose?: () => void };
+
+/**
+ * A refusal of a screen call, with one code of `STUDIO_CODE_ERRORS` (§19.10
+ * rule 17). `message` is the sentence of the code. `reason` is the sentence of
+ * the door, for `door_refused`.
+ */
+export class BridgeCallError extends Error {
+  readonly code: StudioCodeError;
+  readonly reason?: string;
+  constructor(code: StudioCodeError, reason?: string) {
+    super(STUDIO_CODE_ERRORS[code]);
+    this.name = "BridgeCallError";
+    this.code = code;
+    if (reason) this.reason = reason;
+  }
+}
+
+/** The limits of the broker of one screen frame (§19.10, kind `browser`). */
+export const SCREEN_CALL_LIMITS = Object.freeze({
+  input_bytes: STUDIO_LIMITS.browser.input_bytes,
+  output_bytes: STUDIO_LIMITS.browser.output_bytes,
+  calls_per_second: STUDIO_LIMITS.browser.door_calls_per_second,
+  call_seconds: 30,
+  /** At most 2 reads at once for each frame. The gateway allows 3 for each org (`READERS_PER_ORG`). */
+  reads_at_once: 2,
+  /** At most 8 reads wait for a slot. The next one gets `runtime_busy` at once. */
+  reads_waiting: 8,
+});
+
+/** The bytes of the JSON of `value`, in UTF-8. */
+export function jsonBytes(value: unknown): number {
+  const text = JSON.stringify(value === undefined ? null : value);
+  return new TextEncoder().encode(text ?? "null").length;
+}
+
+/** A token bucket of `rate` calls a second, full at the start. */
+export function tokenBucket(rate: number, now: () => number): () => boolean {
+  let tokens = rate;
+  let last = now();
+  return () => {
+    const t = now();
+    tokens = Math.min(rate, tokens + ((t - last) * rate) / 1000);
+    last = t;
+    if (tokens < 1) return false;
+    tokens -= 1;
+    return true;
+  };
+}
+
+/** The read queue of one frame: what runs, what waits. */
+export interface ReadQueue {
+  /**
+   * Run `job` when a slot is free. With `cap` jobs already waiting, it rejects at
+   * once with `runtime_busy`. When `gone` aborts while the job waits, the job
+   * leaves the queue and never starts, and the promise rejects with the reason.
+   */
+  run<T>(job: () => Promise<T>, gone?: AbortSignal): Promise<T>;
+  /** Drop each waiting job, and start no job again. A running job ends by itself. */
+  dispose(): void;
+  size(): { running: number; waiting: number };
+}
+
+/**
+ * At most `n` jobs run at once, and at most `cap` wait, in order (L1a fix round,
+ * P1-2). Without a cap and a drop, a screen that calls 20 times a second filled
+ * the queue without end. Each job that timed out still ran later as a real read,
+ * after the frame was gone, and the frame held the read slots of the organization.
+ */
+export function readQueue(n: number, cap: number): ReadQueue {
+  let running = 0;
+  let disposed = false;
+  const waiting: { start: () => void; drop: (err: unknown) => void }[] = [];
+  const next = () => {
+    while (!disposed && running < n && waiting.length) {
+      const w = waiting.shift() as (typeof waiting)[number];
+      w.start();
+    }
+  };
+  return {
+    run<T>(job: () => Promise<T>, gone?: AbortSignal): Promise<T> {
+      return new Promise<T>((resolve, reject) => {
+        if (disposed) return reject(new BridgeCallError("runtime_busy"));
+        if (gone?.aborted) return reject(gone.reason);
+        const onGone = () => {
+          const i = waiting.indexOf(entry);
+          if (i >= 0) {
+            waiting.splice(i, 1);
+            reject(gone?.reason);
+          }
+        };
+        const entry = {
+          start: () => {
+            gone?.removeEventListener("abort", onGone);
+            running += 1;
+            let p: Promise<T>;
+            try {
+              p = job();
+            } catch (err) {
+              p = Promise.reject(err);
+            }
+            p.then(resolve, reject).finally(() => {
+              running -= 1;
+              next();
+            });
+          },
+          drop: (err: unknown) => {
+            gone?.removeEventListener("abort", onGone);
+            reject(err);
+          },
+        };
+        if (running < n && !waiting.length) return entry.start();
+        if (waiting.length >= cap) return reject(new BridgeCallError("runtime_busy"));
+        gone?.addEventListener("abort", onGone, { once: true });
+        waiting.push(entry);
+      });
+    },
+    dispose() {
+      disposed = true;
+      for (const w of waiting.splice(0)) w.drop(new BridgeCallError("runtime_busy"));
+    },
+    size: () => ({ running, waiting: waiting.length }),
+  };
+}
+
+/** A refusal of the door, as a screen call reads it (D4). */
+export function doorRefusal(err: unknown): BridgeCallError {
+  if (err instanceof BridgeCallError) return err;
+  const e = err as { name?: unknown; status?: unknown; message?: unknown } | null;
+  if (e && e.name === "DoorReadError" && e.status === 503) return new BridgeCallError("runtime_busy");
+  const reason = e && typeof e.message === "string" && e.message ? e.message : undefined;
+  return new BridgeCallError("door_refused", reason);
+}
+
+function readSource(raw: unknown): StudioSource {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new BridgeCallError("door_refused", "A read names a source with an action.");
+  const { action, args } = raw as { action?: unknown; args?: unknown };
+  if (typeof action !== "string" || !action || action.length > 200) throw new BridgeCallError("door_refused", "A read names a source with an action.");
+  if (args !== undefined && (args === null || typeof args !== "object" || Array.isArray(args))) {
+    throw new BridgeCallError("door_refused", "The args of a read are an object.");
+  }
+  return args === undefined ? { action } : { action, args: args as Record<string, unknown> };
+}
+
+export interface ScreenDispatcherOptions {
+  /** The door of the viewer: `createRealDoor` on a page of an app, `makeSampleDoor` in a preview. */
+  door: StudioDataDoor;
+  /** Opens an in-app href in the parent, such as `router.push`. */
+  navigate: (href: string) => void;
+  /** For a test. Default: `Date.now`. */
+  now?: () => number;
+  /** For a test. Default: {@link SCREEN_CALL_LIMITS}. */
+  limits?: Partial<Record<keyof typeof SCREEN_CALL_LIMITS, number>>;
+}
+
+/** The dispatcher of one screen frame. The frame owner disposes it when the frame goes. */
+export type ScreenDispatcher = BridgeDispatcher & {
+  /** Stop for good: drop each queued read, refuse each new call, and answer no running call. */
+  dispose(): void;
+  stats(): { running: number; waiting: number; disposed: boolean };
+};
+
+/**
+ * The dispatcher of one screen frame (L1a D4). The methods table holds
+ * `door.read` and `nav.open` only. Each call passes the limits of §19.10:
+ * 20 calls a second, arguments at most 1 MiB, an answer at most 4 MiB, 30 s,
+ * and at most 2 reads at once. At most 8 reads wait, and a read that times out
+ * leaves the queue and never runs (P1-2). Each refusal is a
+ * {@link BridgeCallError}.
+ *
+ * The rate check comes before the size check. So a stream of large posts costs
+ * the parent a refusal, not a `JSON.stringify` each time.
+ *
+ * `dispose` stops it for good. The door has no abort signal (`createRealDoor`
+ * passes none to `fetch`), so a read that already runs goes to its end. Its
+ * answer is dropped, and no queued read starts after `dispose`.
+ */
+export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatcher {
+  const lim = { ...SCREEN_CALL_LIMITS, ...(opts.limits ?? {}) };
+  const now = opts.now ?? Date.now;
+  const take = tokenBucket(lim.calls_per_second, now);
+  const reads = readQueue(lim.reads_at_once, lim.reads_waiting);
+  const live = new Set<AbortController>();
+  let disposed = false;
+  const methods: Readonly<Record<string, (args: unknown[], gone: AbortSignal) => Promise<unknown>>> = {
+    "door.read": (args, gone) => {
+      const source = readSource(args[0]);
+      return reads.run(async () => {
+        let rows: Row[];
+        try {
+          rows = await opts.door.read(source);
+        } catch (err) {
+          throw doorRefusal(err);
+        }
+        // Nobody waits for this answer, so measure nothing.
+        if (gone.aborted) throw gone.reason;
+        if (jsonBytes(rows) > lim.output_bytes) throw new BridgeCallError("limit_exceeded");
+        return rows;
+      }, gone);
+    },
+    "nav.open": async (args) => {
+      const href = args[0];
+      if (typeof href !== "string" || !isInAppPath(href)) {
+        throw new BridgeCallError("door_refused", "A screen opens only a link inside the app.");
+      }
+      opts.navigate(href);
+      return true;
+    },
+  };
+  const run = async (call: BridgeCall): Promise<unknown> => {
+    if (disposed) throw new BridgeCallError("runtime_busy");
+    const method = Object.hasOwn(methods, call.method) ? methods[call.method] : undefined;
+    if (!method) throw new BridgeCallError("door_refused", "A screen has no such method.");
+    if (!take()) throw new BridgeCallError("runtime_busy");
+    if (jsonBytes(call.args) > lim.input_bytes) throw new BridgeCallError("limit_exceeded");
+    const gone = new AbortController();
+    live.add(gone);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const err = new BridgeCallError("timeout");
+        gone.abort(err);
+        reject(err);
+      }, lim.call_seconds * 1000);
+    });
+    try {
+      return await Promise.race([method(call.args, gone.signal), late]);
+    } finally {
+      clearTimeout(timer);
+      live.delete(gone);
+    }
+  };
+  return Object.assign(run, {
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      for (const g of [...live]) g.abort(new BridgeCallError("runtime_busy"));
+      live.clear();
+      reads.dispose();
+    },
+    stats: () => ({ ...reads.size(), disposed }),
+  });
+}
+
+/**
+ * The error part of a reply. A {@link BridgeCallError} carries its code, its
+ * sentence and the reason of the door. Each other error keeps the plain message
+ * that the App Runtime SDK has always read.
+ */
+export function bridgeErrorReply(err: unknown): { error: string; code?: StudioCodeError; reason?: string } {
+  if (err instanceof BridgeCallError) {
+    return { error: err.message, code: err.code, ...(err.reason ? { reason: err.reason } : {}) };
+  }
+  return { error: err instanceof Error ? err.message : String(err) };
 }
 
 interface CcSdkRequest {
@@ -409,6 +871,13 @@ interface CcConsoleMessage extends CcConsoleEvent {
   event: "console";
   slug?: string;
   mode?: string;
+}
+
+/** The screen SDK posts this on `pagehide`: its document is going (L1a fix round, P1-1). */
+function isCcLeftMessage(data: unknown): boolean {
+  if (!data || typeof data !== "object") return false;
+  const d = data as Record<string, unknown>;
+  return d.__ccsdk === true && d.event === "left";
 }
 
 function isCcConsoleMessage(data: unknown): data is CcConsoleMessage {
@@ -617,6 +1086,89 @@ async function dispatch(
   }
 }
 
+/** What the broker of one page reads at each message. */
+export interface BridgeListenerOptions {
+  slug: string;
+  nonce: string;
+  getFrame: () => HTMLIFrameElement | null;
+  /** The callbacks of the page, read at each message, so a new identity never tears the listener down. */
+  current: () => {
+    dispatcher?: BridgeDispatcher;
+    onConsoleEvent?: (e: CcConsoleEvent) => void;
+    onToolConfirm?: (req: CcToolConfirmRequest) => Promise<CcToolConfirmDecision>;
+    onFrameLeft?: () => void;
+  };
+}
+
+/**
+ * The message listener of {@link useCcBridge}, without React, so a node test can
+ * drive it. `dispose` stops each answer and disposes the dispatcher.
+ *
+ * An answer goes out only while its source is still the live frame of the page:
+ * `getFrame()` must still return a frame whose window is that source (L1a fix
+ * round, P1-1). A frame that left its document, or that went, gets no answer.
+ */
+export function createBridgeListener(opts: BridgeListenerOptions): { onMessage: (ev: MessageEvent) => void; dispose: () => void } {
+  const { slug, nonce, getFrame } = opts;
+  let disposed = false;
+  function onMessage(ev: MessageEvent) {
+    if (disposed) return;
+    const data: unknown = ev.data;
+    const cur = opts.current();
+    if (isCcLeftMessage(data)) {
+      if (acceptsFrameLeft(ev, { slug, nonce, frame: getFrame() })) cur.onFrameLeft?.();
+      return;
+    }
+    if (!isCcConsoleMessage(data) && !isCcSdkRequest(data)) return;
+    // The one gate (task 2433): own frame, own slug, own nonce.
+    if (!acceptsBridgeMessage(ev, { slug, nonce, frame: getFrame() })) return;
+    // Console notifications (no id) are not RPC — surface and stop.
+    if (isCcConsoleMessage(data)) {
+      cur.onConsoleEvent?.({
+        level: data.level,
+        message: data.message,
+        ...(data.stack !== undefined ? { stack: data.stack } : {}),
+      });
+      return;
+    }
+    if (!isCcSdkRequest(data)) return;
+    const source = ev.source;
+    if (!source) return;
+
+    // targetOrigin "*" is acceptable (and required) here: the app frame is a
+    // sandboxed srcDoc WITHOUT allow-same-origin, so it has an opaque origin
+    // ("null") that cannot be named as a targetOrigin. The reply still goes
+    // only to that specific window (ev.source), which we captured above.
+    const reply = (payload: { result?: unknown; error?: string; code?: string; reason?: string }) => {
+      try {
+        (source as Window).postMessage({ __ccsdk: true, id: data.id, ...payload }, "*");
+      } catch {
+        // Frame may have been torn down — nothing to do.
+      }
+    };
+
+    const run = cur.dispatcher
+      ? cur.dispatcher({ method: data.method, args: data.args })
+      : dispatch(slug, data, cur.onToolConfirm);
+    // Answer only while that window is still the live frame of the page.
+    const stillOurs = () => !disposed && (getFrame()?.contentWindow ?? null) === source;
+    run
+      .then((result) => {
+        if (stillOurs()) reply({ result: result ?? null });
+      })
+      .catch((err: unknown) => {
+        if (stillOurs()) reply(bridgeErrorReply(err));
+      });
+  }
+  return {
+    onMessage,
+    dispose: () => {
+      disposed = true;
+      opts.current().dispatcher?.dispose?.();
+    },
+  };
+}
+
 /**
  * Install the parent-side `window.cc` broker for an app frame on this page.
  * Listens for `__ccsdk` requests, executes them against /api/apps/{slug}/…,
@@ -651,6 +1203,19 @@ export function useCcBridge(
      * hanging or silently no-oping.
      */
     onToolConfirm?: (req: CcToolConfirmRequest) => Promise<CcToolConfirmDecision>;
+    /**
+     * Runs each call (L1a D4). Absent, the broker runs the App Runtime
+     * methods against `/api/apps/{slug}`. A custom screen passes
+     * {@link screenDispatcher}, which serves `door.read` and `nav.open` only.
+     * When the listener goes (an unmount, or a new slug, nonce or frame), the
+     * broker calls its `dispose`, so no queued call runs for a frame that is gone.
+     */
+    dispatcher?: BridgeDispatcher;
+    /**
+     * Invoked when the frame says that its document goes (the `left` event of
+     * the screen SDK, on `pagehide`). The page marks the frame dead.
+     */
+    onFrameLeft?: () => void;
   }
 ): void {
   const mode = opts.mode ?? "live";
@@ -659,60 +1224,30 @@ export function useCcBridge(
   // Ref'd so a new callback identity never tears down the listener.
   const onConsoleEventRef = useRef(opts.onConsoleEvent);
   const onToolConfirmRef = useRef(opts.onToolConfirm);
+  const dispatcherRef = useRef(opts.dispatcher);
+  const onFrameLeftRef = useRef(opts.onFrameLeft);
   useEffect(() => {
     onConsoleEventRef.current = opts.onConsoleEvent;
     onToolConfirmRef.current = opts.onToolConfirm;
+    dispatcherRef.current = opts.dispatcher;
+    onFrameLeftRef.current = opts.onFrameLeft;
   });
   useEffect(() => {
-    let disposed = false;
-
-    function onMessage(ev: MessageEvent) {
-      const data: unknown = ev.data;
-      if (!isCcConsoleMessage(data) && !isCcSdkRequest(data)) return;
-      // The one gate (task 2433): own frame, own slug, own nonce.
-      if (!acceptsBridgeMessage(ev, { slug, nonce, frame: getFrame() })) return;
-      // Console notifications (no id) are not RPC — surface and stop.
-      if (isCcConsoleMessage(data)) {
-        onConsoleEventRef.current?.({
-          level: data.level,
-          message: data.message,
-          ...(data.stack !== undefined ? { stack: data.stack } : {}),
-        });
-        return;
-      }
-      if (!isCcSdkRequest(data)) return;
-      const source = ev.source;
-      if (!source) return;
-
-      // targetOrigin "*" is acceptable (and required) here: the app frame is a
-      // sandboxed srcDoc WITHOUT allow-same-origin, so it has an opaque origin
-      // ("null") that cannot be named as a targetOrigin. The reply still goes
-      // only to that specific window (ev.source), which we captured above.
-      const reply = (payload: { result?: unknown; error?: string }) => {
-        try {
-          (source as Window).postMessage(
-            { __ccsdk: true, id: data.id, ...payload },
-            "*"
-          );
-        } catch {
-          // Frame may have been torn down — nothing to do.
-        }
-      };
-
-      dispatch(slug, data, onToolConfirmRef.current)
-        .then((result) => {
-          if (!disposed) reply({ result: result ?? null });
-        })
-        .catch((err: unknown) => {
-          if (!disposed)
-            reply({ error: err instanceof Error ? err.message : String(err) });
-        });
-    }
-
-    window.addEventListener("message", onMessage);
+    const listener = createBridgeListener({
+      slug,
+      nonce,
+      getFrame,
+      current: () => ({
+        dispatcher: dispatcherRef.current,
+        onConsoleEvent: onConsoleEventRef.current,
+        onToolConfirm: onToolConfirmRef.current,
+        onFrameLeft: onFrameLeftRef.current,
+      }),
+    });
+    window.addEventListener("message", listener.onMessage);
     return () => {
-      disposed = true;
-      window.removeEventListener("message", onMessage);
+      window.removeEventListener("message", listener.onMessage);
+      listener.dispose();
     };
   }, [slug, mode, nonce, getFrame]);
 }

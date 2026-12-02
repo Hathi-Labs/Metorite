@@ -77,7 +77,7 @@ workload identity federation. The policy allows a public IP on a VM.
 | Cloud Router `aroh-router` | `asia-south1`, on `aroh-vpc`. It carries the NAT below (task 3912, 2026-11-25) |
 | Cloud NAT `aroh-nat` | On `aroh-router`. Subnet list: `aroh-sandbox` only. Automatic external IPs. Logs: errors only. Outbound only, so it opens no inbound path (task 3912, Vijay's answer `e87c3a0c`) |
 | Firewall `aroh-vpc-allow-tailscale-udp` | UDP 41641 from anywhere to the tag `dev`, so Tailscale links direct and not through a relay (task 3899) |
-| Subnet `aroh-prod` | `asia-south1`, `10.40.16.0/20`, Private Google Access on. Production only (AROH-7, task 4257, 2026-11-29). Until task 4239 merges, `deploy/gcp/gcp.conf` on `main` still names this subnet for the test VM. Do not run `infra.sh vm` from `main` before then |
+| Subnet `aroh-prod` | **The OLD production subnet** in this project: `asia-south1`, `10.40.16.0/20`. Production moved to the project `aroh-prod` on 2026-11-30 (§4c). This subnet, the old stopped `aroh-prod-1` and the three `aroh-vpc-*-prod` rules stay only until the new box works, then each is described and deleted (task 4257) |
 | Firewall `aroh-vpc-allow-iap-ssh-prod` | TCP 22 from `35.235.240.0/20` (Google IAP) to the tag `prod` only (task 4257) |
 | Firewall `aroh-vpc-allow-web-prod` | TCP 80 and 443 from anywhere to the tag `prod` only (task 4257) |
 | Firewall `aroh-vpc-deny-internal-to-prod` | DENY of all traffic, priority 900, to the tag `prod`, from `10.40.0.0/13` without `aroh-prod` itself. So `aroh-dev`, `aroh-sandbox`, `aroh-test` and `aroh-sql` cannot reach the prod box (task 4257) |
@@ -93,7 +93,8 @@ another, now or after a VPN joins a local network.
 | Range | Use |
 |---|---|
 | `10.40.0.0/20` | `aroh-dev`, built |
-| `10.40.16.0/20` | `aroh-prod`, the production box `aroh-prod-1`, built (AROH-7, task 4257) |
+| `10.40.16.0/20` | The old `aroh-prod` subnet in this project. It goes away when the new production box works (task 4257) |
+| `10.44.0.0/20` | `aroh-prod` in the PROJECT `aroh-prod`, VPC `aroh-prod-vpc`: the production box `aroh-prod-1` (`10.44.0.2`) and the PSC endpoint of `aroh-sql-prod` (`10.44.0.10`). AROH-7, task 4257 |
 | `10.40.32.0/20` | `aroh-sandbox`, the sandbox box, built (§4a). No public IP. |
 | `10.40.48.0/20` | `aroh-test`, the test box `aroh-app-test`. `deploy/gcp/README.md` makes it (AROH-2, task 4239) |
 | `10.41.0.0/16` | Cloud SQL private IP. With the PSC route (§4b), the subnet `aroh-sql` takes `10.41.0.0/24` of it |
@@ -317,6 +318,14 @@ an owner with BYPASSRLS. `probe` reads `rolbypassrls`. Task 4238 records each
 failure and its cause.
 
 ## 4c. The production box `aroh-prod-1` (task 4257)
+
+> **Moved, 2026-11-30.** Production now lives in its own project, `aroh-prod`.
+> The box `aroh-prod-1`, the VPC `aroh-prod-vpc`, Cloud NAT, `aroh-sql-prod`
+> (PSC endpoint `10.44.0.10`), the secrets `aroh-prod-*` and the static IP
+> `aroh-prod-ip` (`app.`, `api.` and `operator.aroh.si`) are there.
+> `deploy/gcp/gcp.prod.conf` holds the names, and `deploy/gcp/README.md` §12 is
+> the runbook. The rest of this section describes the OLD box in
+> `metorite-513907`, which stays stopped until the new box works.
 
 **Why it is here.** Ishaan decided on 2026-11-28 that `aroh-dev-1` is for
 development only. Aroh production runs on its own VM, in its own subnet. Nobody

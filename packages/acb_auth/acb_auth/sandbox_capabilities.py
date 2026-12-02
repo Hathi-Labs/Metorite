@@ -307,8 +307,15 @@ async def mint(*, org: str, member: str, run_id: str, thread_id: str,
     ``expires_at`` in the INSERT, so the CHECK of migration 503 holds when the
     two clocks differ.
     """
+    from acb_common.settings import RUN_AGENT  # type: ignore[import-untyped]
     from sqlalchemy import text
 
+    # H-444 gap 4: a sandbox calls the gateway with its capability (branch 00),
+    # not with the run's `X-Run-Agent`. So the run gate would not see it, and
+    # the sandbox would read with the member's reach. A dispatched run mints
+    # no capability.
+    if RUN_AGENT.get():
+        raise ValueError("a dispatched agent run mints no sandbox capability")
     if isinstance(ttl_s, bool) or not isinstance(ttl_s, int) or not 1 <= ttl_s <= MAX_TTL_S:
         raise ValueError(f"ttl_s must be 1 to {MAX_TTL_S} seconds")
     if phase not in PHASES:
