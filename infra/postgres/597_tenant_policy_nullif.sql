@@ -46,7 +46,7 @@
 --     table locks deadlocked (40P01), and the runner retries only a lock
 --     timeout.
 --   * The helper changes a clause only when its text is exactly the old form.
---     A policy that is not there (production has 147 of these 272, because
+--     A policy that is not there (production has 148 of these 273, because
 --     generated/ phase 4 is not applied there) is a no-op and takes no lock.
 --     A policy already in the new form is a no-op. So the file is idempotent,
 --     and a retry after a lock timeout is safe.
@@ -65,9 +65,10 @@
 --
 -- ── The list ────────────────────────────────────────────────────────────────
 --
--- The 272 policies of a full build (the numbered ladder, then generated/01 to
+-- The 273 policies of a full build (the numbered ladder, then generated/01 to
 -- 04) on 2026-12-01, plus 591's
--- api_org_templates (merged 2026-12-02). Each is public.<table>_tenant_isolation, cmd ALL, role
+-- api_org_templates and 596's studio_draft_revisions (merged 2026-12-02).
+-- Each is public.<table>_tenant_isolation, cmd ALL, role
 -- public. A new policy after this file must use the NULLIF form:
 -- tests/unit/test_tenant_policy_nullif.py fails otherwise.
 -- ============================================================================
@@ -330,6 +331,7 @@ SELECT pg_temp.acb_tenant_policy_nullif('reminder_events', 'reminder_events_tena
 SELECT pg_temp.acb_tenant_policy_nullif('reminders', 'reminders_tenant_isolation');
 SELECT pg_temp.acb_tenant_policy_nullif('studio_batch_items', 'studio_batch_items_tenant_isolation');
 SELECT pg_temp.acb_tenant_policy_nullif('studio_batches', 'studio_batches_tenant_isolation');
+SELECT pg_temp.acb_tenant_policy_nullif('studio_draft_revisions', 'studio_draft_revisions_tenant_isolation');
 SELECT pg_temp.acb_tenant_policy_nullif('studio_mcp_tool_approvals', 'studio_mcp_tool_approvals_tenant_isolation');
 SELECT pg_temp.acb_tenant_policy_nullif('studio_object_counters', 'studio_object_counters_tenant_isolation');
 SELECT pg_temp.acb_tenant_policy_nullif('studio_object_fields', 'studio_object_fields_tenant_isolation');

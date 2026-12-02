@@ -1932,3 +1932,10 @@ DROP POLICY IF EXISTS pm_agent_dispatch_runs_tenant_isolation ON pm_agent_dispat
 CREATE POLICY pm_agent_dispatch_runs_tenant_isolation ON pm_agent_dispatch_runs
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE studio_draft_revisions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio_draft_revisions FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS studio_draft_revisions_tenant_isolation ON studio_draft_revisions;
+CREATE POLICY studio_draft_revisions_tenant_isolation ON studio_draft_revisions
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);

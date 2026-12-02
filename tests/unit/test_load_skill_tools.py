@@ -1210,7 +1210,8 @@ async def test_mcp_rule_binds_each_pack_of_the_set(seamless, store, monkeypatch)
     with _in_run(loader):
         answer = await _call_with(loader, {"packs": ["pm", "email"]}, live)
     assert loader.record.holds() == ("pm",) and len(live) == 21
-    assert answer.endswith(tp.LOAD_BESIDE_MCP.format(label="Email", owner=EA)), answer
+    # STL-7: a set load runs with seamless tools on, so the plain text answers.
+    assert answer.endswith(tp.LOAD_BESIDE_MCP_PLAIN.format(label="Email", owner=EA)), answer
     clean = _set_loader(_record(), ("pm", "email"), build=build)
     with _in_run(clean):
         ok = await _call_with(clean, {"packs": ["email"]}, _dummies(20))
@@ -1239,7 +1240,7 @@ async def test_add_tools_error_loads_none_and_undoes_the_record(
         answer = await _call_with(loader, {"packs": ["pc", "pd"]}, live)
         sticky = await tp.begin_turn(ORG, SESSION, MEMBER, "")
     assert answer == "\n\n".join(
-        tp.LOAD_UNAVAILABLE.format(label=label) for label in ("PC", "PD"))
+        tp.LOAD_UNAVAILABLE_PLAIN.format(label=label) for label in ("PC", "PD"))
     assert run.later == {} and run.holds() == ("pa",) and run.left == set()
     assert len(live) == 126 and sticky.sticky == ()
 

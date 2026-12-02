@@ -110,6 +110,8 @@ _FROZEN_OLD_FORM = frozenset({
     "562_wa_org_numbers_event_ledger.sql", "575_pm_agent_dispatch_runs.sql",
     # Merged on main while PR 3359 waited (2026-12-02); 597 lists its policy.
     "591_api_org_templates.sql",
+    # Merged on main while PR 3359 waited (2026-12-02); 597 lists its policy.
+    "596_studio_draft_revisions.sql",
 })
 
 
@@ -236,6 +238,6 @@ def test_the_nullif_migration_takes_one_table_lock_at_a_time() -> None:
     body = _COMMENT.sub("", sql)
     assert not re.search(r"^\s*BEGIN\s*;", body, re.M | re.I)
     assert "pg_temp.acb_tenant_policy_nullif" in body
-    assert len(_LISTED.findall(body)) == len(set(_LISTED.findall(body))) == 272
+    assert len(_LISTED.findall(body)) == len(set(_LISTED.findall(body))) == 273
     assert "CREATE OR REPLACE FUNCTION pg_temp." in body
     assert "public.acb_tenant_policy_nullif" not in body
