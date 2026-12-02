@@ -927,6 +927,14 @@ source ask it on each call, so a reload applies at the next 15-minute bucket.
 It needs `JOB_QUEUE` on, and the deployment key needs `serve`. A flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`SALESFORCE_MIRROR_ORGS` opens the three routes of the Salesforce mirror
+(`crm_connectors.md` §4.8, MIR-1b). Each route answers 404 unless both this
+list and `API_CONNECTIONS_ORGS` hold the org. `*` lists every org, and the
+default is empty. Its one reader is
+`gateway.crm_sync.salesforce_mirror.mirror_allowed`, so a reload applies a
+change. The flip is owner-only (`work_plan.md` §6 D4). A run reads the
+records of a third party and spends the Salesforce API calls of the org.
+
 `SANDBOX_DOOR_ORGS` opens the sandbox door (`agent_sandbox.md` §12.2,
 SBX-2). Empty, each request with a capability gets 401 before any read. `*`
 lists every org, and it is allowed only while self-serve signup is off. Its
@@ -1191,6 +1199,27 @@ scope entry reads as off, and only a `tools:<org>` entry opens an org.
 
 The one reader is `orchestrator.sandbox_broker.tools_enabled`. A reload
 applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`USER_TOOL_INLINE_ORGS` turns on the inline build of a user tool for each
+listed org (`agent_sandbox.md` §12.8, SBX-20b). `*` lists every org, and
+the default is empty. It opens nothing alone. `build_tool` still needs its
+switches, and `sandbox_broker.tools_enabled` still decides.
+
+For a listed org, a `no_match` answer of `find_tools` tells the chat to
+call `build_tool` now. In a session with no mark, the build shows no card
+and uses the image packages only. A failed build writes a failure row.
+A marked session still shows the build card.
+
+Do not turn it on before the owner decides call O4 (task 3981). A web page or
+an MCP result frames its text and does not mark the session. So a chat that read
+an injected page can still build with no card. The build gives no new read
+access, because the door reads as the member. The harm is model code that an
+injection steered, kept as a private tool.
+
+The one reader is `acb_skills.user_tool_build.inline_on`. It reads the
+bound tenant only, and a fault reads as off. A reload applies a change.
+The flip stays OWNER-GATE (`enforcement-flip`). Do not turn it on before
+SBX-21 merges.
 
 `USER_TOOL_SHARE_ORGS` is the share switch of the stored user tools
 (`agent_sandbox.md` §12.7 decision 6, SBX-6b). It is an allow list. The

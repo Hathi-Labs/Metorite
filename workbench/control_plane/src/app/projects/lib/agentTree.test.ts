@@ -5,6 +5,7 @@ import {
   type GraphNode,
   type GraphOptions,
   COLUMN_GAP,
+  GRAPH_H,
   GRAPH_W,
   ROOT_ID,
   TREE_X,
@@ -19,6 +20,7 @@ import { type SubRow, buildLensModel } from "./agentLenses";
 import { mapOf, run, session, workingFleet } from "./agentLensesFixtures";
 import { type ProgramFact, factText, programStrip, scaleFacts } from "./agentProgram";
 import { CARDS_MAX, NEW_VIEW } from "./agentScale";
+import { DEFAULT_BY_MACHINE } from "./agentMapLayout";
 import {
   FOLDED_TREE,
   NO_MACHINE_WORD,
@@ -38,6 +40,7 @@ import {
   machinesTip,
   machineSessions,
   namedMachines,
+  noMachineHint,
   openAll,
   openToLevel,
   outlineRows,
@@ -90,9 +93,10 @@ const SUBS = new Map<string, SubRow[]>([
 ]);
 
 /**
- * The options of the map with "Group by machine" ON (AMR-20), so the tests of
- * the machine level of AMR-7 keep their meaning. A test that gives its own
- * `whole` draws the default: no machine level. `flatOptions` is the default.
+ * The options of the map with "Group by machine" ON, the default of the view
+ * (AMR-20d, `DEFAULT_BY_MACHINE`). A test that gives its own `whole` with no
+ * `byMachine` draws no machine level, as the switch OFF does. `flatOptions` is
+ * the switch OFF.
  */
 const options = (over: Partial<GraphOptions> = {}, folds: TreeFolds = OPEN_TREE): GraphOptions => ({
   ...NEW_VIEW,
@@ -108,7 +112,7 @@ const options = (over: Partial<GraphOptions> = {}, folds: TreeFolds = OPEN_TREE)
 const flatOptions = (folds: TreeFolds = OPEN_TREE): GraphOptions => options({ whole: { folds, subs: SUBS } });
 /** The tree with "Group by machine" ON. */
 const tree = wholeTree(model, { person: "", byMachine: true });
-/** AMR-20: the default tree, with no machine level. */
+/** AMR-20: the tree with the switch OFF, with no machine level. */
 const flat = wholeTree(model, { person: "" });
 const ids = (g: Graph) => new Set(g.nodes.map((n) => n.id));
 const node = (g: Graph, id: string) => g.nodes.find((n) => n.id === id);
@@ -135,14 +139,20 @@ describe("the whole tree with Group by machine (AMR-7, AMR-20)", () => {
     const ana = tree.people.find((p) => p.person === ANA)!;
     // The kinds come in the order of "Group by machine": computer, server, then no machine.
     expect(ana.machines.map((m) => m.place.host)).toEqual(["laptop", "box-1", null]);
-    // An orchestrator stands on its own machine, and its lanes hang from it wherever they run.
+    // AMR-20d: every agent stands under the machine of its OWN host. boss runs on box-1,
+    // and its lanes run elsewhere, so it holds none of them.
     const server = ana.machines[1];
-    expect(server.units).toHaveLength(1);
-    // The lanes keep the order of the map: lane-2 needs Ana, so it comes first.
-    expect(server.sessions.map((s) => s.id)).toEqual(["boss", "lane-2", "lane-1"]);
-    // A lane with no orchestrator stands on its own machine.
-    expect(ana.machines[0].sessions.map((s) => s.id)).toEqual(["lone"]);
+    expect(server.sessions.map((s) => s.id)).toEqual(["boss"]);
+    const unit = server.units[0];
+    expect(unit.kind === "group" && unit.lanes).toEqual([]);
+    // Its lanes keep the order of the map (lane-2 needs Ana, so it comes first), each under its own machine.
+    expect(unit.kind === "group" && unit.apart!.map((s) => s.id)).toEqual(["lane-2", "lane-1"]);
+    expect(ana.machines[0].sessions.map((s) => s.id)).toEqual(["lane-1", "lone"]);
+    const lane1 = ana.machines[0].units[0];
+    expect(lane1.kind === "lane" && lane1.of?.id).toBe("boss");
+    // A lane with no host stands under the one "Machine not named" node of the person.
     expect(ana.machines[2].id).toBe(machineNodeId(ANA, "none"));
+    expect(ana.machines[2].sessions.map((s) => s.id)).toEqual(["lane-2", "old"]);
   });
   it("names a machine with no host 'Machine not named'", () => {
     const g = layoutGraph(model, options());
@@ -209,8 +219,9 @@ describe("the folds of the whole map", () => {
     expect(m.kind === "machine" && m.folded).toBe(true);
     expect(m.x).toBe(node(open, server)!.x);
     // The sessions under it draw no card. Every other branch stays.
-    for (const gone of ["boss", "lane-1", "lane-2"]) expect(cards(g)).not.toContain(gone);
-    for (const kept of ["lone", "old", "b-orch", "b-1", "b-2"]) expect(cards(g)).toContain(kept);
+    // AMR-20d: only boss runs on box-1. Its lanes stand under their own machines and stay.
+    expect(cards(g)).not.toContain("boss");
+    for (const kept of ["lane-1", "lane-2", "lone", "old", "b-orch", "b-1", "b-2"]) expect(cards(g)).toContain(kept);
     expect(ids(g).has(`p:${BEN}`)).toBe(true);
     expectWholeLines(g);
   });
@@ -247,21 +258,27 @@ describe("the folds of the whole map", () => {
     expect(kind(g, "person").every((p) => !p.folded)).toBe(true);
     expect(cards(g)).toEqual([]);
     const toOrch = layoutGraph(model, options({}, foldsToLevel(tree, "orchestrators")));
-    expect(cards(toOrch).sort()).toEqual(["b-orch", "boss", "lone", "old"]);
+    // AMR-20d: the lanes of boss stand apart from it, under their own machines, so they still draw.
+    expect(cards(toOrch).sort()).toEqual(["b-orch", "boss", "lane-1", "lane-2", "lone", "old"]);
     expect(kind(toOrch, "sub")).toHaveLength(0);
     expect(foldsToLevel(tree, "subagents")).toEqual(OPEN_TREE);
   });
   it("says which sessions a fold hides, so their details close", () => {
-    expect([...hiddenBy(tree, "s:boss")].sort()).toEqual(["lane-1", "lane-2"]);
+    expect([...hiddenBy(tree, "s:b-orch")].sort()).toEqual(["b-1", "b-2"]);
+    // AMR-20d: a fold of boss hides no lane: each one stands under its own machine.
+    expect(hiddenBy(tree, "s:boss").size).toBe(0);
+    expect([...hiddenBy(flat, "s:boss")].sort()).toEqual(["lane-1", "lane-2"]);
     expect(hiddenBy(tree, ROOT_ID).size).toBe(8);
   });
   it("opens the way to one session and keeps every other fold", () => {
-    const folded = toggleFold(toggleFold(FOLDED_TREE, tree, `p:${BEN}`, false), tree, `p:${BEN}`, false);
-    const way = pathTo(tree, "lane-1");
-    expect(way).toEqual([ROOT_ID, `p:${ANA}`, machineNodeId(ANA, "host|box-1"), "s:boss"]);
+    const folded = toggleFold(toggleFold(FOLDED_TREE, tree, `p:${ANA}`, false), tree, `p:${ANA}`, false);
+    const way = pathTo(tree, "b-1");
+    expect(way).toEqual([ROOT_ID, `p:${BEN}`, machineNodeId(BEN, "host|web"), "s:b-orch"]);
+    // AMR-20d: the way to a lane apart from its orchestrator runs through its own machine.
+    expect(pathTo(tree, "lane-1")).toEqual([ROOT_ID, `p:${ANA}`, machineNodeId(ANA, "host|laptop")]);
     const next = openAll(folded, way);
     for (const id of way) expect(isFolded(next, id)).toBe(false);
-    expect(isFolded(next, `p:${BEN}`)).toBe(true);
+    expect(isFolded(next, `p:${ANA}`)).toBe(true);
   });
 });
 
@@ -282,7 +299,7 @@ describe("the rollups and the scale counts", () => {
   it("says what a folded node holds", () => {
     const ana = tree.people.find((p) => p.person === ANA)!;
     expect(rollupText(ana.sessions)).toBe("1 needs you · 5 agents · 2 subagents · 2 working");
-    expect(rollupText(ana.machines[0].sessions)).toBe("1 agent");
+    expect(rollupText(ana.machines[1].sessions)).toBe("1 agent · 1 working");
   });
   it("draws the rollup on a machine and on a folded orchestrator", () => {
     const folds = toggleFold(OPEN_TREE, tree, "s:b-orch", false);
@@ -334,7 +351,8 @@ describe("find on the whole map", () => {
     // The fold of Ana gives way on the path to the match.
     expect(cards(g)).toContain("lane-1");
     expect(node(g, "s:lane-1")!.fade).toBeUndefined();
-    expect(node(g, "s:boss")!.fade).toBeUndefined();
+    // AMR-20d: the way runs through the machine of lane-1, not through boss.
+    expect(node(g, machineNodeId(ANA, "host|laptop"))!.fade).toBeUndefined();
     expect(node(g, `p:${ANA}`)!.fade).toBeUndefined();
     // Everything off the path is dimmed, and still there.
     expect(node(g, "s:b-2")!.fade).toBe("miss");
@@ -470,8 +488,8 @@ describe("the review repairs (AMR-7)", () => {
     expect(drawnSessionIds(tree, FOLDED_TREE).size).toBe(0);
     expect(drawnSessionIds(tree, foldsToLevel(tree, "machines")).size).toBe(0);
     const toOrch = drawnSessionIds(tree, foldsToLevel(tree, "orchestrators"));
-    expect(toOrch.has("boss")).toBe(true);
-    expect(toOrch.has("lane-1")).toBe(false);
+    expect(toOrch.has("b-orch")).toBe(true);
+    expect(toOrch.has("b-1")).toBe(false);
     expect(drawnSessionIds(tree, OPEN_TREE).size).toBe(8);
   });
   it("P3: the folds keep the NEWEST ids and drop the ids of nodes that are gone", () => {
@@ -576,8 +594,8 @@ describe("the rollup of each kind of folded node (AMR-7, point 5)", () => {
     expect(rollupText(ben.sessions, { machines: 1 })).toBe("1 machine · 3 agents · 3 subagents · 3 working");
   });
   it("a machine: what runs on it, with no part whose count is 0 but the agents", () => {
-    expect(rollupText(ana.machines[0].sessions)).toBe("1 agent");
-    expect(rollupText(ana.machines[1].sessions)).toBe("1 needs you · 3 agents · 2 subagents · 2 working");
+    expect(rollupText(ana.machines[1].sessions)).toBe("1 agent · 1 working");
+    expect(rollupText(ana.machines[2].sessions)).toBe("1 needs you · 2 agents");
   });
   it("an orchestrator: its lanes", () => {
     const unit = ben.machines[0].units[0];
@@ -604,9 +622,9 @@ describe("the phone outline reads the rollup of the canvas (AMR-7)", () => {
   });
 });
 
-describe("AMR-20: no machine level by default (task 4374)", () => {
+describe("AMR-20: no machine level with Group by machine off (task 4374)", () => {
   const ana = flat.people.find((p) => p.person === ANA)!;
-  it("builds the default tree with no machine level", () => {
+  it("builds the tree with no machine level when the switch is off", () => {
     expect(flat.byMachine).toBe(false);
     expect(tree.byMachine).toBe(true);
     // Person > orchestrator > agent: the units keep the order of the map, with no machine between.
@@ -710,6 +728,10 @@ describe("AMR-20: no machine level by default (task 4374)", () => {
     expect(kind(g, "machine").length).toBeGreaterThan(0);
     expect(kind(g, "machine").every((m) => m.folded)).toBe(true);
     expect(cards(g)).toEqual([]);
+    // AMR-20d: with the switch on, the default, the click keeps it on and opens to the machines.
+    const on = openToLevel(model, { person: "", byMachine: DEFAULT_BY_MACHINE }, "machines");
+    expect(on.byMachine).toBe(true);
+    expect(on.folds).toEqual(next.folds);
     // Every other level keeps the switch as it is.
     expect(openToLevel(model, { person: "" }, "orchestrators").byMachine).toBe(false);
     expect(openToLevel(model, { person: "", byMachine: true }, "agents").byMachine).toBe(true);
@@ -720,7 +742,7 @@ describe("AMR-20: no machine level by default (task 4374)", () => {
     const folds = toggleFold(OPEN_TREE, tree, server, false);
     expect([...pruneFolds(folds, treeFoldIds(model), 10).flip]).toEqual([server]);
   });
-  it("gives the phone outline no machine row by default", () => {
+  it("gives the phone outline no machine row with the switch off", () => {
     const rows = outlineRows(flat, OPEN_TREE, { subs: SUBS });
     expect(rows.some((r) => r.kind === "machine")).toBe(false);
     const ben = rows.filter((r) => r.id.includes("b-") || r.id.includes(BEN)).map((r) => `${r.depth}:${r.kind}:${r.id}`);
@@ -734,8 +756,8 @@ describe("AMR-20: no machine level by default (task 4374)", () => {
       "3:sub:u:b-2:b-2-c2",
     ]);
     expect(rows.find((r) => r.id === "s:lone")!.depth).toBe(1);
-    // With the switch on, the machine row comes back.
-    expect(outlineRows(tree, OPEN_TREE, { subs: SUBS }).some((r) => r.kind === "machine")).toBe(true);
+    // AMR-20d: with the switch on, the default, the outline has the machine rows.
+    expect(outlineRows(wholeTree(model, { person: "", byMachine: DEFAULT_BY_MACHINE }), OPEN_TREE, { subs: SUBS }).some((r) => r.kind === "machine")).toBe(true);
   });
 });
 
@@ -816,8 +838,11 @@ describe("no tree line passes behind a card (AMR-20 review P2-2)", () => {
     new Map(),
     { email: ANA },
   );
+  it("runs each line fence on the default of the view, the machine level (AMR-20d)", () => {
+    expect(DEFAULT_BY_MACHINE).toBe(true);
+  });
   for (const byMachine of [false, true]) {
-    it(`draws no tree line across a node ${byMachine ? "with Group by machine" : "by default"}`, () => {
+    it(`draws no tree line across a node ${byMachine ? "with the machine level, the default (AMR-20d)" : "with Group by machine off"}`, () => {
       const g = layoutGraph(fleet, options({ whole: { folds: OPEN_TREE, subs: new Map(), byMachine } }));
       expect(cards(g)).toEqual(expect.arrayContaining(["boss", "solo", "kid", "lone", "ctx-lane", "b-solo"]));
       expect(node(g, "c:ctx")).toBeDefined();
@@ -880,7 +905,7 @@ describe("no tree, dispatch or context line passes behind a card (AMR-20 review)
   );
   const kidRows = new Map<string, SubRow[]>([["kid", rows(2, "kid")]]);
   for (const byMachine of [false, true]) {
-    it(`draws each line of the baton case clear of every node ${byMachine ? "with Group by machine" : "by default"}`, () => {
+    it(`draws each line of the baton case clear of every node ${byMachine ? "with the machine level, the default (AMR-20d)" : "with Group by machine off"}`, () => {
       const g = layoutGraph(
         baton,
         options({ whole: { folds: OPEN_TREE, subs: kidRows, byMachine }, rail: { board: batonBoard(baton.sessions, NOW), picked: null } }),
@@ -901,7 +926,7 @@ describe("no tree, dispatch or context line passes behind a card (AMR-20 review)
       expect(pe.route).toBeDefined();
       expect(nearBoxes(pe.route!.points, others, CLEAR)).toEqual([]);
     });
-    it(`draws each line of the other whole-map fixtures clear of every node ${byMachine ? "with Group by machine" : "by default"}`, () => {
+    it(`draws each line of the other whole-map fixtures clear of every node ${byMachine ? "with the machine level, the default (AMR-20d)" : "with Group by machine off"}`, () => {
       expect(lineCrossings(layoutGraph(model, options({ whole: { folds: OPEN_TREE, subs: SUBS, byMachine } })))).toEqual([]);
     });
   }
@@ -956,9 +981,9 @@ describe("AMR-20c: the machine count is the distinct named hosts (task 4418)", (
       const row = outlineRows(t, FOLDED_TREE).find((r) => r.kind === "person")!;
       expect(row.kind === "person" && row.machines).toBe(4);
     }
-    // "Group by machine" draws one node: the lanes hang from the orchestrator on its machine.
+    // AMR-20d: "Group by machine" draws one node for each host: each lane stands under its own machine.
     const grouped = layoutGraph(m, options({ whole: { folds: OPEN_TREE, subs: new Map(), byMachine: true } }));
-    expect(kind(grouped, "machine")).toHaveLength(1);
+    expect(kind(grouped, "machine")).toHaveLength(4);
   });
 
   it("lists in the Health line as many named machines as the strip counts, with the long name", () => {
@@ -1143,5 +1168,356 @@ describe("the Machines panel rules (MCAP-3)", () => {
     const { machineTone } = await import("./agentTree");
     expect([0, 69, 70, 89, 90, 100].map(machineTone)).toEqual(["ok", "ok", "warning", "warning", "critical", "critical"]);
     expect(machineTone(null)).toBe("ok");
+  });
+});
+
+/**
+ * AMR-20d (task 4597, owner, 2026-11-30). The fleets of the verify rig of
+ * AMR-20d: an orchestrator on one host with lanes on other hosts, a lane with
+ * no host under a named orchestrator, teams across hosts, and a big fleet.
+ */
+const RIG_KIND: Record<string, string> = {
+  Ingenuity: "computer",
+  "metorite-home": "server",
+  "aroh-dev-1": "cloud",
+  "vijay-pc": "computer",
+  "ben-laptop": "computer",
+  "ci-box": "server",
+};
+type RigOver = { host?: string | null; person?: string; state?: string; role?: string; topology?: string; subs?: number; wait?: string };
+function rig() {
+  const sessions: unknown[] = [];
+  const runs: unknown[] = [];
+  const lines: { from: string; to: string; kind: string }[] = [];
+  const add = (id: string, o: RigOver = {}) => {
+    const { host = "metorite-home", person = ANA, state = "working", role, topology, subs: n = 0, wait } = o;
+    sessions.push(
+      session(id, {
+        person,
+        state,
+        host: host || null,
+        host_kind: host ? (RIG_KIND[host] ?? "server") : null,
+        host_source: host ? "reported" : null,
+        subagents: subs(n, n ? 1 : 0),
+        ...(role ? { role } : {}),
+        ...(topology ? { topology } : {}),
+      }),
+    );
+    runs.push(run(`r-${id}`, id, { state: state === "waiting_on_person" ? "awaiting" : state === "waiting" ? "waiting" : "working", waiting_on: wait ?? null }));
+  };
+  const line = (from: string, to: string, kind = "dispatched_by") => lines.push({ from, to, kind });
+  const build = () => buildLensModel(mapOf(sessions, runs, lines), new Map(), { email: ANA });
+  return { add, line, build };
+}
+const RIG: Record<string, () => ReturnType<typeof buildLensModel>> = {
+  crosshost: () => {
+    const f = rig();
+    f.add("o78", { host: "Ingenuity", role: "orchestrator" });
+    for (let i = 1; i <= 4; i++) {
+      f.add(`h${i}`, { host: "metorite-home" });
+      f.line("o78", `h${i}`);
+    }
+    f.add("aroh", { host: "aroh-dev-1" });
+    f.line("o78", "aroh");
+    f.add("loc", { host: "Ingenuity" });
+    f.line("o78", "loc");
+    f.add("lone", { host: "vijay-pc" });
+    // The unnamed lane under a named orchestrator.
+    f.add("silent", { host: null });
+    f.line("o78", "silent");
+    return f.build();
+  },
+  unnamed: () => {
+    const f = rig();
+    f.add("uo", { host: null, role: "orchestrator" });
+    for (const id of ["u1", "u2"]) {
+      f.add(id, { host: null });
+      f.line("uo", id);
+    }
+    f.add("ulone", { host: null });
+    f.add("no", { host: "Ingenuity", role: "orchestrator" });
+    f.add("n1", { host: "Ingenuity" });
+    f.line("no", "n1");
+    f.add("n2", { host: null });
+    f.line("no", "n2");
+    f.add("bu", { person: BEN, host: null });
+    return f.build();
+  },
+  baton: () => {
+    const f = rig();
+    f.add("bo", { host: "Ingenuity", role: "orchestrator" });
+    const waits: [string, string, string][] = [
+      ["wr", "review", "Ingenuity"],
+      ["wc", "ci", "metorite-home"],
+      ["wd", "deploy", "aroh-dev-1"],
+      ["wm", "member", "metorite-home"],
+      ["wa", "agent", "Ingenuity"],
+    ];
+    for (const [id, on, host] of waits) {
+      f.add(id, { host, state: on === "member" ? "waiting_on_person" : "waiting", wait: on });
+      f.line("bo", id);
+    }
+    f.add("bo2", { host: "metorite-home", role: "orchestrator" });
+    f.add("bw1", { state: "waiting", wait: "review" });
+    f.line("bo2", "bw1");
+    f.add("bw2", { host: null, state: "waiting", wait: "ci", subs: 2 });
+    f.line("bo2", "bw2");
+    f.add("lonew", { host: "vijay-pc", state: "waiting", wait: "review", subs: 2 });
+    f.add("ben-ask", { person: BEN, host: "ben-laptop", state: "waiting_on_person", wait: "member" });
+    return f.build();
+  },
+  teams: () => {
+    const f = rig();
+    const team = (head: string, topology: string, hh: string | null, members: [string, string | null, string, string?, string?][]) => {
+      f.add(head, { host: hh, role: "orchestrator", topology });
+      for (const [id, host, role, from, kind] of members) {
+        f.add(id, { host, role });
+        f.line(from ?? head, id, kind ?? "dispatched_by");
+      }
+    };
+    team("pipe", "pipeline", "Ingenuity", [
+      ["p-build", "metorite-home", "builder"],
+      ["p-verify", "aroh-dev-1", "verifier", "p-build", "verifies"],
+      ["p-merge", "metorite-home", "merger", "p-verify", "hands_off_to"],
+    ]);
+    team("fan", "fan_out", "metorite-home", [
+      ["f1", "metorite-home", "builder"],
+      ["f2", "vijay-pc", "builder"],
+      ["f3", null, "builder"],
+      ["f-merge", "metorite-home", "merger"],
+    ]);
+    team("cc", "creator_critic", "Ingenuity", [
+      ["creator", "Ingenuity", "builder"],
+      ["critic", "metorite-home", "reviewer", "creator", "reviews"],
+    ]);
+    team("hier", "hierarchical", "aroh-dev-1", [
+      ["lead", "aroh-dev-1", "orchestrator"],
+      ["h-a", "metorite-home", "builder", "lead"],
+      ["h-b", "ci-box", "builder", "lead"],
+      ["h-c", "aroh-dev-1", "builder"],
+    ]);
+    team("sw", "swarm", null, [
+      ["s1", null, "builder"],
+      ["s2", "ci-box", "builder"],
+      ["s3", "ci-box", "builder"],
+    ]);
+    team("deb", "debate", "metorite-home", [
+      ["d1", "metorite-home", "builder"],
+      ["d2", "Ingenuity", "reviewer"],
+    ]);
+    // Two teams on one host each: they keep their frames.
+    team("one", "orchestrator_workers", "ci-box", [
+      ["one-1", "ci-box", "builder"],
+      ["one-2", "ci-box", "builder"],
+    ]);
+    team("ring", "swarm", "vijay-pc", [
+      ["r1", "vijay-pc", "builder"],
+      ["r2", "vijay-pc", "builder"],
+    ]);
+    f.add("solo-team", { host: "vijay-pc", subs: 3, topology: "creator_critic" });
+    return f.build();
+  },
+  lone: () => {
+    const f = rig();
+    const hosts = ["Ingenuity", "metorite-home", "aroh-dev-1", "vijay-pc", null];
+    for (let i = 0; i < 9; i++) f.add(`ln${i}`, { host: hosts[i % 5], subs: i % 4 === 0 ? 3 : 0 });
+    for (let i = 0; i < 4; i++) f.add(`bn${i}`, { person: BEN, host: i % 2 ? "ben-laptop" : "metorite-home" });
+    return f.build();
+  },
+  shared: () => {
+    const f = rig();
+    f.add("ao", { host: "Ingenuity", role: "orchestrator" });
+    f.add("al", { host: "metorite-home" });
+    f.line("ao", "al");
+    f.add("bl", { person: BEN, host: "metorite-home" });
+    f.line("ao", "bl");
+    f.add("bo", { person: BEN, host: "metorite-home", role: "orchestrator" });
+    f.add("bl2", { person: BEN, host: "Ingenuity" });
+    f.line("bo", "bl2");
+    f.add("al2", { host: "aroh-dev-1" });
+    f.line("bo", "al2");
+    return f.build();
+  },
+  big: () => {
+    const f = rig();
+    const hosts = ["Ingenuity", "metorite-home", "aroh-dev-1", "vijay-pc", "ci-box", "ben-laptop"];
+    const people = [ANA, BEN, "cara@x.test", "dev@x.test"];
+    let n = 0;
+    people.forEach((p, pi) => {
+      for (let o = 0; o < (pi === 0 ? 4 : 2); o++) {
+        const oid = `o${pi}_${o}`;
+        f.add(oid, { person: p, host: hosts[(pi + o) % hosts.length], role: "orchestrator" });
+        for (let l = 0; l < (pi === 0 ? 5 : 3); l++) {
+          const id = `${oid}l${l}`;
+          f.add(id, { person: p, host: l === 4 ? null : hosts[(pi + o + (l > 1 ? 1 : 0)) % hosts.length], subs: n++ % 7 === 0 ? 2 : 0 });
+          f.line(oid, id);
+        }
+      }
+      f.add(`solo${pi}`, { person: p, host: hosts[(pi + 3) % hosts.length] });
+    });
+    return f.build();
+  },
+};
+
+describe("AMR-20d: every agent stands under the machine of its own host (task 4597)", () => {
+  const open = (m: ReturnType<typeof buildLensModel>) => layoutGraph(m, options({ whole: { folds: OPEN_TREE, subs: new Map(), byMachine: true } }));
+  const sorted = (list: readonly { id: string }[]) => list.map((s) => s.id).sort();
+
+  for (const [name, make] of Object.entries(RIG)) {
+    it(`the ${name} fleet: each machine node holds the agents of its host, as the machine card and the strip count them`, () => {
+      const m = make();
+      const t = wholeTree(m, { person: "", byMachine: true });
+      const g = open(m);
+      const machines = kind(g, "machine");
+      // Each session stands under exactly one machine node: the one of its own host.
+      expect(machines.flatMap((n) => n.sessions.map((s) => s.id)).sort()).toEqual(sorted(t.sessions));
+      for (const n of machines) {
+        for (const s of n.sessions) expect([s.id, machineChip(s).key]).toEqual([s.id, n.machineKey]);
+        // The truth check: the machine card of that name for that person counts the same agents.
+        const card = machineSessions(t.sessions.filter((s) => s.person === n.person), n.machineKey);
+        expect(sorted(n.sessions), n.id).toEqual(sorted(card));
+      }
+      // One "Machine not named" node for each person at most.
+      for (const p of t.people) expect(machines.filter((n) => n.person === p.person && n.machineKey === "none").length).toBeLessThanOrEqual(1);
+      // The sum over the people agrees with the strip and with the Health line (`namedMachines`).
+      const byKey = new Map<string, number>();
+      for (const n of machines) byKey.set(n.machineKey, (byKey.get(n.machineKey) ?? 0) + n.sessions.length);
+      const { named, unnamed } = namedMachines(t.sessions);
+      expect(Object.fromEntries([...byKey].filter(([k]) => k !== "none"))).toEqual(Object.fromEntries(named.map((x) => [x.key, x.sessions.length])));
+      expect(byKey.get("none") ?? 0).toBe(unnamed.length);
+      expect(scaleCounts(t)).toMatchObject({ machines: named.length, unnamed: unnamed.length, agents: t.sessions.length });
+      // The person rollup counts the same machines.
+      for (const p of kind(g, "person")) expect(p.machines).toBe(new Set(machines.filter((n) => n.person === p.person && n.machineKey !== "none").map((n) => n.machineKey)).size);
+    });
+    it(`the ${name} fleet: no line crosses a card, and no card overlaps another, with the machine level on`, () => {
+      const g = open(make());
+      expect(lineCrossings(g)).toEqual([]);
+      expectNoOverlap(g);
+      expectWholeLines(g);
+    });
+    it(`the ${name} fleet: a team frame encloses the cards of one machine only, and every member it claims`, () => {
+      const g = open(make());
+      const machineOf = new Map(kind(g, "machine").flatMap((n) => n.sessions.map((s) => [s.id, n.id] as const)));
+      for (const f of (g.frames ?? []).filter((x) => !x.nested)) {
+        const inside = g.nodes.filter(
+          (n): n is Extract<GraphNode, { kind: "session" | "orch" }> =>
+            (n.kind === "session" || n.kind === "orch") && n.x < f.x + f.w && f.x < n.x + n.w && n.y < f.y + f.h && f.y < n.y + n.h,
+        );
+        expect(new Set(inside.map((n) => machineOf.get(n.session.id))).size, f.id).toBe(1);
+        expect(inside.map((n) => n.session.id).sort(), f.id).toEqual(sorted(f.team.members));
+      }
+    });
+  }
+
+  it("crosshost: the orchestrator holds its lanes on its host, and each other lane keeps its line to it", () => {
+    const m = RIG.crosshost();
+    const t = wholeTree(m, { person: "", byMachine: true });
+    const ana = t.people[0];
+    const at = (host: string) => ana.machines.find((x) => x.place.host === host)!;
+    expect(sorted(at("Ingenuity").sessions)).toEqual(["loc", "o78"]);
+    expect(sorted(at("metorite-home").sessions)).toEqual(["h1", "h2", "h3", "h4"]);
+    expect(sorted(at("aroh-dev-1").sessions)).toEqual(["aroh"]);
+    expect(sorted(at("vijay-pc").sessions)).toEqual(["lone"]);
+    // The unnamed lane under a named orchestrator stands under "Machine not named".
+    expect(sorted(ana.machines.find((x) => x.key === "none")!.sessions)).toEqual(["silent"]);
+    const g = open(m);
+    for (const lane of ["h1", "h2", "h3", "h4", "aroh", "silent"]) {
+      expect(g.edges.some((e) => e.from === "s:o78" && e.to === `s:${lane}` && e.kind === "dispatch"), lane).toBe(true);
+      // Its own machine holds it.
+      expect(g.edges.some((e) => e.from.startsWith("m:") && e.to === `s:${lane}` && e.kind === "tree"), lane).toBe(true);
+    }
+    expect(g.edges.some((e) => e.from === "s:o78" && e.to === "s:loc")).toBe(true);
+    // The outline: each lane under its own machine, and a lane apart says whose it is.
+    const rows = outlineRows(t, OPEN_TREE, { subs: new Map() });
+    const row = (id: string) => rows.find((r) => r.id === `s:${id}`)!;
+    const ofId = (id: string) => {
+      const r = row(id);
+      return r.kind === "agent" ? (r.of?.id ?? null) : "not an agent row";
+    };
+    expect(ofId("h1")).toBe("o78");
+    expect(ofId("silent")).toBe("o78");
+    expect(ofId("loc")).toBeNull();
+    const parentOf = (id: string) => {
+      const i = rows.findIndex((r) => r.id === `s:${id}`);
+      const m = rows.slice(0, i).reverse().find((r) => r.kind === "machine");
+      return m?.kind === "machine" ? m.label : null;
+    };
+    expect(parentOf("h1")).toBe("metorite-home");
+    expect(parentOf("silent")).toBe(NO_MACHINE_WORD);
+    // The Health line and the machine node agree: metorite-home 4, Ingenuity 2.
+    const nowMs = Date.parse("2026-11-26T12:00:00Z");
+    const health = programStrip(m.sessions, batonBoard(m.sessions, nowMs), { nowMs, mapSessions: t.sessions }).find((x) => x.key === "health")!.facts;
+    expect(health.find((x) => x.key === "machine:metorite-home")!.value).toBe("4 live");
+    expect(health.find((x) => x.key === "machine:Ingenuity")!.value).toBe("2 live");
+    const node4 = kind(g, "machine").find((n) => n.label === "metorite-home")!;
+    expect(node4.sessions).toHaveLength(4);
+  });
+
+  /**
+   * D2 and D6 of the verify round: a dispatch line joins two drawn agent cards
+   * only. A folded machine, person or root draws no line for what it hides.
+   */
+  const foldCases = (m: ReturnType<typeof buildLensModel>): [string, TreeFolds][] => {
+    const t = wholeTree(m, { person: "", byMachine: true });
+    const ids = t.people.flatMap((p) => p.machines.map((x) => x.id));
+    return [
+      ...ids.map((id): [string, TreeFolds] => [`fold ${id}`, toggleFold(OPEN_TREE, t, id, false)]),
+      ...ids.map((id): [string, TreeFolds] => [`Shift-fold ${id}`, toggleFold(OPEN_TREE, t, id, true)]),
+      ["open to machines", foldsToLevel(t, "machines")],
+      ["Collapse all", FOLDED_TREE],
+    ];
+  };
+  for (const name of ["crosshost", "teams", "baton", "shared", "big"]) {
+    it(`the ${name} fleet: every machine fold, "open to machines" and Collapse draw no line through a card, and none from a machine`, () => {
+      const m = RIG[name]();
+      for (const [label, folds] of foldCases(m)) {
+        const g = layoutGraph(m, options({ whole: { folds, subs: new Map(), byMachine: true } }));
+        expect(lineCrossings(g), label).toEqual([]);
+        const kindOf = new Map(g.nodes.map((n) => [n.id, n.kind]));
+        const card = (id: string) => kindOf.get(id) === "session" || kindOf.get(id) === "orch";
+        for (const e of g.edges.filter((x) => x.kind === "dispatch")) {
+          expect([label, e.id, card(e.from) || kindOf.get(e.from) === "context", card(e.to)]).toEqual([label, e.id, true, true]);
+        }
+        expectNoOverlap(g);
+        expectWholeLines(g);
+      }
+    });
+  }
+
+  it("teams: a team across machines draws no frame, keeps its lines and its chip, and a team on one machine keeps its frame", () => {
+    const g = open(RIG.teams());
+    const heads = new Set((g.frames ?? []).filter((f) => !f.nested).map((f) => f.team.head.id));
+    for (const split of ["pipe", "fan", "cc", "hier", "sw", "deb"]) expect(heads.has(split), split).toBe(false);
+    for (const whole of ["one", "ring", "solo-team"]) expect(heads.has(whole), whole).toBe(true);
+    // A ring or a row starts in the agent column, so the gap left of it stays free for the lines between machines.
+    const ringCards = g.nodes.filter((n) => ["s:ring", "s:r1", "s:r2"].includes(n.id));
+    for (const n of ringCards) expect(n.x, n.id).toBeGreaterThanOrEqual(TREE_X_BY_MACHINE.session);
+    // The chip of the topology stays on the head card, and it counts the whole team.
+    const pipe = node(g, "s:pipe")!;
+    expect(pipe.kind === "orch" && pipe.team?.members.map((s) => s.id).sort()).toEqual(["p-build", "p-merge", "p-verify", "pipe"]);
+    // The topology lines stay: the verifier and the hand-off.
+    expect(g.edges.some((e) => e.from === "s:p-build" && e.to === "s:p-verify")).toBe(true);
+    expect(g.edges.some((e) => e.from === "s:p-verify" && e.to === "s:p-merge")).toBe(true);
+  });
+
+  it("Group by machine OFF keeps the AMR-20 tree: lanes under their orchestrator, wherever they run", () => {
+    const m = RIG.crosshost();
+    const flatTree = wholeTree(m, { person: "" });
+    expect(flatTree.people[0].units.map((u) => (u.kind === "group" ? `group:${u.orch.id}:${u.lanes.length}` : `lane:${u.session.id}`))).toEqual([
+      "group:o78:7",
+      "lane:lone",
+    ]);
+    expect(flatTree.people[0].units.some((u) => u.kind === "group" && u.apart)).toBe(false);
+    const g = layoutGraph(m, options({ whole: { folds: OPEN_TREE, subs: new Map() } }));
+    expect(kind(g, "machine")).toHaveLength(0);
+    for (const lane of ["h1", "aroh", "silent", "loc"]) expect(g.edges.filter((e) => e.to === `s:${lane}`).map((e) => e.from)).toEqual(["s:o78"]);
+  });
+
+  it("sizes each machine node so its name wraps to two lines, and says the hint for one agent", () => {
+    const g = open(RIG.crosshost());
+    expect(GRAPH_H.machine).toBe(84);
+    for (const n of kind(g, "machine")) expect(n.h, n.label).toBe(GRAPH_H.machine);
+    expect(noMachineHint(1)).toMatch(/^This agent sent no machine name\./);
+    expect(noMachineHint(3)).toMatch(/^These agents sent no machine name\./);
   });
 });

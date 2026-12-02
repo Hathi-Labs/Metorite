@@ -16,6 +16,7 @@
  *
  * A cell leaves only through `keepCounts`, so a counted rail row keeps its table or board.
  */
+import { codePointLength } from "./codePoints";
 import { nameFrom } from "./draftEdit";
 import { isObj, put, shifted } from "./frameEdit";
 import { hasSections } from "./layoutEdit";
@@ -43,7 +44,7 @@ export const SECTION_HINT = "A blank title gets a default name.";
 export function sectionTitleWhy(text: unknown): string | null {
   if (typeof text !== "string" || text.trim() === "") return SECTION_TITLE_BLANK;
   if (CONTROL.test(text)) return SECTION_TITLE_CONTROL;
-  if ([...text].length > PAGE_CAPS.sectionTitle) return SECTION_TITLE_LONG;
+  if (codePointLength(text) > PAGE_CAPS.sectionTitle) return SECTION_TITLE_LONG;
   return null;
 }
 
@@ -51,7 +52,7 @@ export function sectionTitleWhy(text: unknown): string | null {
 export function newSectionTitleWhy(text: unknown): string | null {
   if (typeof text !== "string" || text.trim() === "") return null;
   if (CONTROL.test(text)) return SECTION_TITLE_CONTROL;
-  if ([...text].length > PAGE_CAPS.sectionTitle) return SECTION_TITLE_LONG;
+  if (codePointLength(text) > PAGE_CAPS.sectionTitle) return SECTION_TITLE_LONG;
   return null;
 }
 
