@@ -13,7 +13,11 @@ import { ApiError } from "./api";
  */
 export function refusalNotice(e: unknown): string {
   if (e instanceof ApiError) {
-    const sentences = e.issues().map((i) => i.message).filter((m) => Boolean(m));
+    // An entry that is null, or has no text message, is skipped.
+    const sentences = e
+      .issues()
+      .map((i) => (i && typeof i.message === "string" ? i.message.trim() : ""))
+      .filter((m) => m.length > 0);
     if (sentences.length) return sentences.join(" ");
   }
   return String(e instanceof Error ? e.message : e);

@@ -6,7 +6,11 @@ Gate: AGENT-SAFE. After I1a. A flip of `STUDIO_CONNECTION_GATE_ORGS` is gate `en
 
 ## What
 
-🔨 **BUILT, dark (2026-12-02), task 3204.** Rung 7 (D220). Backend only: no UI, no migration, no table and no new route. A workflow whose trigger needs a missing connection cannot publish (§8.1 rule 9).
+🔨 **BUILT, dark (2026-12-02), task 3204.** Rung 7 (D220). It adds no migration, no table and no new route. A workflow whose trigger needs a missing connection cannot publish (§8.1 rule 9).
+
+**The editor.** A refused rollback or enable shows plain sentences, never JSON. `src/app/workflows/lib/refusalNotice.ts` joins the issue sentences of the 422, and it skips an entry with no text. The catch blocks of `onRollback` and `onEnable` in `src/app/studio/workflows/[id]/page.tsx` put the text in `refusal`. The page shows it in full on the notice line under the top bar, at each width.
+
+**Where the editor shows it.** The top bar truncates `notice`, so the text never goes there. The issues belong to the version that the route makes live, so they never go on the draft canvas. The fence is `src/app/workflows/lib/refusalNotice.test.ts`.
 
 **Where the names live.** A workflow names its connections in `data.config.connections` of its ONE trigger node, with the grammar of I1a. A top-level key would be lost, because the editor's `toGraph()` writes only `{nodes, edges}`. The version snapshot carries the trigger config, so I10 and IN-10 read the names there. ⚠️ `serialized.connections` is the list of EDGES of the run model. No reader takes the names from that key.
 
@@ -16,7 +20,7 @@ Gate: AGENT-SAFE. After I1a. A flip of `STUDIO_CONNECTION_GATE_ORGS` is gate `en
 
 **The publisher.** The check reads `resolve.met_connections` in the bound org for the member who publishes the version. For a publish or a rollback, that is the caller, who becomes `published_by`. For an enable, it is `published_by` of the latest version, the version that the enable makes live. A member with no connected row does not meet a `member` need.
 
-**A publisher who left.** An enable first asks `acb_auth.access.is_active_member`, the one reader of an active member, so a member that the org removed never meets a need. Their row can stay connected. When the database has no row for the live version, the enable gets 409 and writes nothing.
+**A publisher who left.** An enable first asks `acb_auth.access.is_active_member`, the one reader of an active member, so a member that the org removed never meets a need. Their row can stay connected. When the database has no row for the live version, the enable gets 409 and writes nothing. When the member read gets no database connection in time (`IdentityUnavailable`), the enable gets 503 with a retry sentence and `Retry-After`. It never says that the publisher left.
 
 **The refusal.** The rule is `resolve.first_unmet_need`, the one rule of I1a, and no second reader exists. An unmet `member` need gets 422 `graph_invalid` with the code `needs_connection` and one sentence for its route and reason. The name has passed the grammar, so it holds no space, no newline and no character outside ASCII.
 

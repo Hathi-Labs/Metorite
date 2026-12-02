@@ -70,6 +70,12 @@ i. The grammar refuses a non-list, an oversize list, a duplicate, an unknown
 * A1: drop the active-member check of an enable. Red:
   ``test_enable_refuses_a_publisher_who_left``.
 * T1: an enable takes the sentences of a publish. Red: the enable tests.
+* L1: check only ``triggers[:1]`` in the loop of unmet needs. Red:
+  ``test_both_triggers_of_an_old_snapshot_are_checked``.
+* O1: ``_member_active`` answers True on a read error. Red:
+  ``test_a_failed_member_read_fails_closed``.
+* P1: ``_member_active`` treats ``IdentityUnavailable`` as any error. Red:
+  ``test_a_pool_timeout_asks_for_a_retry``.
 * T2: ``reconnect`` takes the sentence of ``missing``. Red: the two
   ``reconnect`` cases of ``test_the_sentence_of_each_route_and_reason``.
 """
@@ -505,6 +511,52 @@ def test_each_trigger_of_an_old_snapshot_is_checked(gate, met, monkeypatch) -> N
         _, out = run(gate, monkeypatch, two)
         assert isinstance(out, HTTPException), route
         assert out.detail == _issue(_TEXT[route][0].format(name="mcp:tally"), "second")
+
+
+def test_both_triggers_of_an_old_snapshot_are_checked(gate, met, monkeypatch) -> None:
+    """Both triggers name a connection. The first is met and the second is
+    not, so the rollback and the enable refuse on the second trigger."""
+    other = {"name": "mcp:other", "as": "member"}
+    two = {"nodes": [
+        {"id": "first", "type": "trigger", "data": {"config": {"connections": [other]}}},
+        {"id": "second", "type": "trigger", "data": {"config": {"connections": [TALLY]}}},
+    ], "edges": []}
+    met.members[USER.email] = {"mcp:other": ROW}
+    met.members[AUTHOR] = {"mcp:other": ROW}
+    for route, run in (("rollback", _rollback), ("enable", _enable)):
+        _, out = run(gate, monkeypatch, two)
+        assert isinstance(out, HTTPException), route
+        assert out.detail == _issue(_TEXT[route][0].format(name="mcp:tally"), "second")
+
+
+def test_a_failed_member_read_fails_closed(gate, met, monkeypatch) -> None:
+    """A read error of ``is_active_member`` answers False, so the enable
+    refuses as for a publisher who left. It never passes."""
+    async def broken(member: str, org: Any) -> bool:
+        raise RuntimeError("the read broke")
+
+    monkeypatch.setattr(publish, "is_active_member", broken)
+    met.members[AUTHOR] = {"mcp:tally": ROW}
+    db, out = _enable(gate, monkeypatch, _graph([TALLY]))
+    assert isinstance(out, HTTPException) and out.detail == _issue(publish.ENABLE_INACTIVE)
+    assert met.calls == [] and not _wrote(db)
+
+
+def test_a_pool_timeout_asks_for_a_retry(gate, met, monkeypatch) -> None:
+    """``IdentityUnavailable`` is a fault on our side. The enable answers 503
+    with a retry sentence and ``Retry-After``, and never says that the
+    publisher left."""
+    from acb_auth.access import IdentityUnavailable
+
+    async def timeout(member: str, org: Any) -> bool:
+        raise IdentityUnavailable("pool timeout")
+
+    monkeypatch.setattr(publish, "is_active_member", timeout)
+    db, out = _enable(gate, monkeypatch, _graph([TALLY]))
+    assert isinstance(out, HTTPException) and out.status_code == 503
+    assert out.detail == publish.PUBLISHER_CHECK_UNAVAILABLE
+    assert out.headers == {"Retry-After": "2"}
+    assert "no longer" not in out.detail and met.calls == [] and not _wrote(db)
 
 
 # ── g. A hostile name ───────────────────────────────────────────────────────

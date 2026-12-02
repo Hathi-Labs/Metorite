@@ -88,7 +88,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from acb_auth import UserContext, get_current_user, require_permission
-from acb_auth.access import is_active_member
+from acb_auth.access import IdentityUnavailable, is_active_member
 from acb_common.db import current_tenant
 from acb_common.studio_flags import connection_gate_on
 from fastapi import Depends, HTTPException
@@ -229,12 +229,33 @@ def connection_refusal_text(route: str, reason: str, name: str) -> str:
     return chosen.format(name=name)
 
 
+#: WS-STU I1b. The 503 of an enable when the member read got no database
+#: connection in time (``IdentityUnavailable``). The member did nothing wrong,
+#: so the answer asks for a retry, as the identity 503 of ``acb_auth.deps``
+#: does, and never says that the publisher left.
+PUBLISHER_CHECK_UNAVAILABLE = (
+    "We could not check the member who published this version. Try again in a moment."
+)
+
+
 async def _member_active(member: str) -> bool:
     """True when *member* is an active member of the bound org now. It asks
-    ``acb_auth.access.is_active_member``, the one reader, which opens its own
-    session. It fails closed: a read that fails answers False."""
+    ``acb_auth.access.is_active_member``, the one reader.
+
+    A pool or connect timeout (``IdentityUnavailable``) raises 503 with
+    :data:`PUBLISHER_CHECK_UNAVAILABLE` and ``Retry-After``, so the member can
+    try again. Each other failure fails closed and answers False.
+
+    ⚠️ The reader opens a second pooled connection while the enable holds the
+    lock on the workflow row. The check cannot move before the ``FOR UPDATE``
+    read, because the member is ``published_by`` of the latest version, and
+    only the locked row names that version. The read is one indexed lookup,
+    so the lock waits for a short time only."""
     try:
         return await is_active_member(member, current_tenant())
+    except IdentityUnavailable as exc:
+        raise HTTPException(status_code=503, detail=PUBLISHER_CHECK_UNAVAILABLE,
+                            headers={"Retry-After": "2"}) from exc
     except Exception as exc:
         _log.warning("workflows.publisher_active_failed", error=type(exc).__name__)
         return False

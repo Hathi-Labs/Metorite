@@ -59,10 +59,36 @@ describe("a refused rollback or enable shows plain sentences", () => {
     expect(refusalNotice(new Error("offline"))).toBe("offline");
   });
 
-  it.each(["onRollback", "onEnable"])("%s shows refusalNotice and puts no issue on the canvas", (h) => {
+  it("skips an issue that is null or has no message, and never throws", () => {
+    const odd = new ApiError(
+      { issues: [null, { code: "a" }, { code: "b", message: 7 }, { code: "c", message: "Kept." }] },
+      422,
+    );
+    expect(refusalNotice(odd)).toBe("Kept.");
+    const none = new ApiError({ issues: [null, {}] }, 422);
+    expect(() => refusalNotice(none)).not.toThrow();
+  });
+
+  it.each(["onRollback", "onEnable"])("%s puts the full sentence on the refusal line, not the canvas", (h) => {
     const block = catchOf(h);
-    expect(block).toContain("setNotice(refusalNotice(e))");
+    expect(block).toContain("setRefusal(refusalNotice(e))");
+    expect(block).not.toContain("setNotice(");
     expect(block).not.toContain("applyIssues");
     expect(block).not.toContain("e.message");
+  });
+
+  it("shows the refusal in full, never in the truncated top-bar span", () => {
+    // The top bar span truncates, so it may only ever show `notice`.
+    const span = PAGE.slice(PAGE.indexOf("max-w-64 truncate"), PAGE.indexOf("</span>", PAGE.indexOf("max-w-64 truncate")));
+    expect(span).toContain("{notice}");
+    expect(span).not.toContain("refusal");
+    // The notice line wraps (break-words), shows at each width when a refusal is set, and shows it.
+    const at = PAGE.indexOf("{(refusal || (phone && notice)) && (");
+    expect(at).toBeGreaterThan(0);
+    const line = PAGE.slice(at);
+    const p = line.slice(0, line.indexOf("</p>"));
+    expect(p).toContain("break-words");
+    expect(p).not.toContain("truncate");
+    expect(p).toContain("{refusal ?? notice}");
   });
 });
