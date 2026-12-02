@@ -636,7 +636,7 @@ export function FilterBar({
           {/* The same shape the tag chips beside it use: the label, then how
               many. It is what turns the chip from a control into a fact. */}
           {typeof archivedCount === "number" && archivedCount > 0 ? (
-            <span className="ml-1 opacity-70">{archivedCount}</span>
+            <span className={filters.archived ? "ml-1" : "ml-1 opacity-70"}>{archivedCount}</span>
           ) : null}
         </Button>
 
@@ -821,7 +821,7 @@ export function FilterBar({
                   }`}
                 >
                   {tag.name}
-                  <span className="ml-1 opacity-70">{tag.task_count ?? 0}</span>
+                  <span className={on ? "ml-1" : "ml-1 opacity-70"}>{tag.task_count ?? 0}</span>
                 </button>
               );
             })}

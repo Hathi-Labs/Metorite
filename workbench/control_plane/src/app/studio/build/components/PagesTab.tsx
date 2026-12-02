@@ -12,11 +12,12 @@
  *
  * Each page card also edits the `header` of the page: one sentence and an optional count (task 4365).
  * A blank text is refused with one sentence, and Remove header deletes the header with its count.
+ * A refused field is marked invalid and points at its sentence, as in the sections editor (STU-AF7f).
  *
  * Every act calls one function of `frameEdit.ts` or `pagesTabModel.ts` through `applyFrame`. This file edits nothing
  * by itself, so a bad request sends nothing. It never calls the network. The toolbar of the page saves.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 import { EmptyState } from "@/components/EmptyState";
 import Button from "@/components/ui/Button";
@@ -65,13 +66,15 @@ function HeaderEditor({ manifest, pageId, locked, act }: {
     if (check === null) act(fn);
   };
   const clear = () => setWhy(null);
+  const whyId = `${useId()}-why`;
   const refusal = (field: "text" | "label") => why?.field === field
-    ? <p role="alert" className="text-xs text-destructive">{why.say}</p> : null;
+    ? <p id={whyId} role="alert" className="text-xs text-destructive">{why.say}</p> : null;
+  const invalidOf = (field: "text" | "label") => (why?.field === field ? whyId : undefined);
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <CommitInput className="min-w-0 flex-1 basis-48" label={`Header of the ${pageId} page`} value={h.text} maxLength={PAGE_CAPS.headerText}
-          placeholder="Add a header, such as Open orders this week" disabled={locked} onEdit={clear}
+        <CommitInput className="min-w-0 flex-1 basis-48" label={`Header of the ${pageId} page`} value={h.text} maxChars={PAGE_CAPS.headerText}
+          invalid={invalidOf("text")} placeholder="Add a header, such as Open orders this week" disabled={locked} onEdit={clear}
           onCommit={(t) => commit("text", headerTextWhy(t), (m) => setHeaderText(m, pageId, t))} />
         {h.has ? (
           <Button size="sm" variant="ghost" icon="X" aria-label={`Remove header of the ${pageId} page`} disabled={locked}
@@ -88,8 +91,8 @@ function HeaderEditor({ manifest, pageId, locked, act }: {
             onChange={(v) => act((m) => setHeaderCount(m, pageId, v))} />
           {h.count ? (
             <>
-              <CommitInput className="w-40" label={`Label of the count of the ${pageId} page`} value={h.count.label} maxLength={PAGE_CAPS.countLabel}
-                placeholder="Label, such as orders" disabled={locked} onEdit={clear}
+              <CommitInput className="w-40" label={`Label of the count of the ${pageId} page`} value={h.count.label} maxChars={PAGE_CAPS.countLabel}
+                invalid={invalidOf("label")} placeholder="Label, such as orders" disabled={locked} onEdit={clear}
                 onCommit={(t) => commit("label", countLabelWhy(t), (m) => setCountLabel(m, pageId, t))} />
               <Button size="icon-sm" variant="ghost" icon="X" aria-label={`Remove the count of the ${pageId} page`} disabled={locked}
                 onClick={() => act((m) => removeHeaderCount(m, pageId))} />

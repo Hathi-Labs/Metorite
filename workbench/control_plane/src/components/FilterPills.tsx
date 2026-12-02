@@ -58,7 +58,7 @@ export default function FilterPills({
           >
             {item.label}
             {item.count !== undefined && (
-              <span className="ml-1 opacity-60">{item.count}</span>
+              <span className={activeId === item.id ? "ml-1" : "ml-1 opacity-60"}>{item.count}</span>
             )}
           </button>
         ))}

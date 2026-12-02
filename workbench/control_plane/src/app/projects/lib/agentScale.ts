@@ -610,3 +610,32 @@ export function questionStops(model: LensModel, runIds: readonly string[]): stri
 export function stepStop(at: number, by: number, total: number): number {
   return total === 0 ? 0 : (((at + by) % total) + total) % total;
 }
+
+/* ── Idle work (IDLE-6c, task 4497, §3.12.21) ────────────────────────────── */
+
+/** The keys of `BOX_IDLE_KEYS` in `acb_auth/agent_oauth.py`: S1 to S7 and UNKNOWN. */
+export const IDLE_KEYS: readonly string[] = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "UNKNOWN"];
+
+/** The half of the pill. */
+export const IDLE_WORK_WORD = "Idle work";
+export const idleWorkText = (count: number): string => `${IDLE_WORK_WORD} (${count})`;
+
+/**
+ * M: the sum of `would` over the keys of `IDLE_KEYS`, in the rows that are not
+ * offline. `did` is work that is done, so it does not count. A pair that does
+ * not read is zero. Returns `null` when there is no count to show: no read, no
+ * row, only offline rows, or a sum of zero. The view never shows "0".
+ */
+export function idleWorkTotal(machines: readonly { offline: boolean; idle_counts: Record<string, unknown> }[] | null | undefined): number | null {
+  if (!machines) return null;
+  let total = 0;
+  for (const m of machines) {
+    if (m.offline) continue;
+    for (const key of IDLE_KEYS) {
+      const pair = m.idle_counts?.[key];
+      const would = typeof pair === "object" && pair !== null ? (pair as Record<string, unknown>).would : null;
+      if (typeof would === "number" && Number.isFinite(would) && would > 0) total += would;
+    }
+  }
+  return total > 0 ? total : null;
+}
