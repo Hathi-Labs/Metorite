@@ -57,6 +57,22 @@ _SERVER = "probe-srv"
 
 
 @pytest.fixture(autouse=True)
+def _fresh_loggers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each logging module of the run a fresh logger proxy.
+
+    A module ``_log`` that an earlier test of the batch used can keep the
+    processor list of an older configure call, and ``capture_logs`` edits the
+    CURRENT list. Then the line never reaches the capture, and the test reads
+    ``[]``. This showed in a batch of 62 earlier files (task 4925). The idiom
+    of test_permission_policy.py. Mutation: drop this fixture, and that batch
+    fails at test_a_server_that_the_grant_refuses_never_loads_end_to_end.
+    """
+    monkeypatch.setattr(_tool_injection, "_log",
+                        structlog.get_logger("orchestrator.tool_injection"))
+    monkeypatch.setattr(_maf_mcp, "_log", structlog.get_logger("orchestrator.maf_mcp"))
+
+
+@pytest.fixture(autouse=True)
 def _clean():
     clear_tenant()
     executor._pending_user_input.clear()
