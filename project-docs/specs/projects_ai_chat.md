@@ -5169,8 +5169,22 @@ live run, or the run record of the live run names the caller's org.
    not refuse `unknown`. The guard refuses `unknown` first for a thread
    with no row. The database names the members of a saved room. So when
    Redis is down, a Stop there still cancels the local task. A call that gives
-   no org acts as before.
+   no org runs no check, as before. This holds only for the default
+   `_ORG_UNCHECKED`, and since task 4348 that call writes no Stop mark. An
+   explicit `None` runs the check, and a live run then reads `foreign`. Item 7
+   holds the full rule.
 6. The org always comes from `UserContext.organization_id` (R5).
+7. The Stop mark uses the same org (task 4348 slice 2a,
+   `saas_multitenancy.md` MT-1e). `cancel_run` writes the mark as
+   `cc:<org>:steer-stopped:<thread>`. One argument has two jobs. Every value
+   except the default `_ORG_UNCHECKED` runs the check of item 5, and `None`
+   runs it too. The mark and the terminal give-back take the org only
+   when it is a string. The default and `None` write no mark, and `steer`
+   logs `steer.no_org`. A `foreign` run gets no mark, no cancel and no
+   terminal event. Each gateway caller gives the session's org. The callers
+   are the cancel route, the edit (`settle_active_run`) and a bare "stop"
+   (`_apply_turn_decision`, ABORT). Fence:
+   `tests/unit/test_run_control_tenant.py` (`test_cancel_run_union_*`).
 
 **Fence (R7).** The R8 fence is `tests/unit/test_run_control_tenant_r8.py`.
 It runs the real room check as the app role. The hermetic fence is

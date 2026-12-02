@@ -293,7 +293,7 @@ async def _make_package(org: str, member: str) -> SimpleNamespace:
     from gateway.studio import objects_store, packages_store
 
     async with tenant_session(org) as db:
-        made = await packages_store.create_package(db, member, _manifest())
+        made = await packages_store.create_package(db, member, _manifest(), author=packages_store.NO_HISTORY)
         out = SimpleNamespace(id=made.id)
         for name, (fields, rules) in _OBJECTS.items():
             obj = await objects_store.define_object(db, member, package_id=made.id,

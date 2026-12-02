@@ -1,0 +1,148 @@
+/**
+ * The state of the Files branch (G8c). Pure: one step for each act of the member, with no call.
+ * `useDraftFiles.ts` wires it to React and to the two calls of `draftFiles.ts`.
+ *
+ * The page holds the STORED files (`loaded`) and, beside it, the working copy (`edit`), which is
+ * null until the first edit. A working copy equal to the stored files is no edit. The save sends
+ * the working copy with the stored hash as `based_on`, so the server refuses a save over a newer
+ * draft. Nothing here overwrites a newer draft: a 409 loads the stored files and drops the edit,
+ * and the notice says so.
+ */
+import {
+  FILES_CHANGED, addFile, deleteFile, renameFile, sameFiles, setText, readOnlyLine,
+  type CodeRefusal, type FileEdit, type FilesMap, type LoadedFiles, type SaveFilesResult,
+} from "./draftFiles";
+
+export interface FilesNotice {
+  tone: "info" | "error";
+  text: string;
+}
+
+export interface FilesState {
+  /** "loading" until the first answer. "off" when the read gave 404. */
+  load: "loading" | "ok" | "off" | "failed";
+  loaded: LoadedFiles | null;
+  /** The working copy, or null. */
+  edit: FilesMap | null;
+  selected: string | null;
+  saving: boolean;
+  notice: FilesNotice | null;
+  /** A new number mounts a new editor, so Undo cannot bring back text of an older copy. */
+  rev: number;
+}
+
+export const FILES_START: FilesState = { load: "loading", loaded: null, edit: null, selected: null, saving: false, notice: null, rev: 0 };
+
+/** The files the page draws: the working copy, else the stored files. */
+export const shownFiles = (s: FilesState): FilesMap => s.edit ?? s.loaded?.files ?? {};
+
+export const isDirty = (s: FilesState): boolean => s.edit !== null && !sameFiles(s.edit, s.loaded?.files ?? {});
+
+/** The refusal of the code-right gate, or null when the member may write. */
+export const refusalOf = (s: FilesState): CodeRefusal | null => s.loaded?.refusal ?? null;
+
+/** The plain sentence of the refusal, or null. The branch is read only when it is not null. */
+export const readOnlyNotice = (s: FilesState): string | null => readOnlyLine(refusalOf(s));
+
+/** True when text, add and rename are off: the gate refuses, or a save is in flight. */
+export const editLocked = (s: FilesState): boolean => s.saving || refusalOf(s) !== null;
+
+/** The stored files arrived (first read, a reload, a 409). The edit is dropped. */
+export function loadedStep(s: FilesState, loaded: LoadedFiles, notice: FilesNotice | null = null): FilesState {
+  const selected = s.selected && Object.prototype.hasOwnProperty.call(loaded.files, s.selected) ? s.selected : null;
+  return { ...s, load: "ok", loaded, edit: null, selected, saving: false, notice, rev: s.rev + 1 };
+}
+
+export function loadFailedStep(s: FilesState, off: boolean, message: string): FilesState {
+  // A later failed read keeps the files on screen. Only the first read leaves the branch out.
+  if (s.loaded) return { ...s, load: "ok", notice: { tone: "error", text: message } };
+  return { ...s, load: off ? "off" : "failed", notice: off ? null : { tone: "error", text: message } };
+}
+
+const apply = (s: FilesState, r: FileEdit, selected: string | null | undefined, bump: boolean): FilesState => {
+  if (!r.ok) return { ...s, notice: { tone: "error", text: r.message } };
+  return {
+    ...s, edit: r.files, selected: selected === undefined ? s.selected : selected, notice: null, rev: bump ? s.rev + 1 : s.rev,
+  };
+};
+
+const gate = (s: FilesState): FilesState | null => {
+  const line = readOnlyNotice(s);
+  if (line) return { ...s, notice: { tone: "error", text: line } };
+  return s.saving ? s : null;
+};
+
+export function selectStep(s: FilesState, path: string | null): FilesState {
+  return { ...s, selected: path };
+}
+
+export function addStep(s: FilesState, path: string): FilesState {
+  const g = gate(s);
+  if (g) return g;
+  const r = addFile(shownFiles(s), path);
+  return apply(s, r, r.ok ? path.trim() : undefined, false);
+}
+
+export function renameStep(s: FilesState, from: string, to: string): FilesState {
+  const g = gate(s);
+  if (g) return g;
+  const r = renameFile(shownFiles(s), from, to);
+  return apply(s, r, r.ok ? to.trim() : undefined, true);
+}
+
+export function deleteStep(s: FilesState, path: string): FilesState {
+  const g = gate(s);
+  if (g) return g;
+  return apply(s, deleteFile(shownFiles(s), path), s.selected === path ? null : undefined, true);
+}
+
+export function typeStep(s: FilesState, path: string, text: string): FilesState {
+  const g = gate(s);
+  if (g) return g;
+  return apply(s, setText(shownFiles(s), path, text), undefined, false);
+}
+
+/**
+ * Clear every file. A clear needs no code right (G8 decision D4), so the gate does not stop it here.
+ * The page saves the empty map at once, and the server decides.
+ */
+export function clearStep(s: FilesState): FilesState {
+  return s.saving ? s : { ...s, edit: {}, selected: null, notice: null, rev: s.rev + 1 };
+}
+
+/** Drop the edit and show the stored files. */
+export function revertStep(s: FilesState): FilesState {
+  const selected = s.selected && s.loaded && Object.prototype.hasOwnProperty.call(s.loaded.files, s.selected) ? s.selected : null;
+  return { ...s, edit: null, selected, notice: null, rev: s.rev + 1 };
+}
+
+export function savingStep(s: FilesState): FilesState {
+  return { ...s, saving: true, notice: null };
+}
+
+/** What a finished save does to the state. A 409 loads the stored files, so `reloaded` carries them. */
+export function savedStep(s: FilesState, r: SaveFilesResult, reloaded: LoadedFiles | null): FilesState {
+  switch (r.kind) {
+    case "saved": {
+      const n = Object.keys(r.loaded.files).length;
+      const text = n === 0 ? "Saved. The draft has no files." : `Saved ${n} file${n === 1 ? "" : "s"}.`;
+      const next = loadedStep({ ...s, selected: s.selected }, r.loaded, { tone: "info", text });
+      return { ...next, rev: s.rev };
+    }
+    case "stale":
+      return reloaded
+        ? loadedStep(s, reloaded, { tone: "error", text: FILES_CHANGED })
+        : { ...s, saving: false, notice: { tone: "error", text: FILES_CHANGED } };
+    case "refused": {
+      // The gate closed after the read. The edit stays, and the branch turns read only.
+      const loaded = s.loaded ? { ...s.loaded, writable: false, refusal: r.code } : { files: {}, sha: null, writable: false, refusal: r.code };
+      // A refused clear leaves no edit behind: the stored files are the truth.
+      const edit = s.edit && Object.keys(s.edit).length === 0 ? null : s.edit;
+      return { ...s, saving: false, loaded, edit, notice: { tone: "error", text: r.message } };
+    }
+    case "off":
+      return { ...s, saving: false, load: s.loaded ? s.load : "off", notice: null };
+    default:
+      return { ...s, saving: false, notice: { tone: "error", text: r.message } };
+  }
+}

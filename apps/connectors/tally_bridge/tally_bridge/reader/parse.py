@@ -54,6 +54,17 @@ class TallyRefused(TallyAnswerError):
         self.detail = detail
 
 
+class TallyNotFound(TallyRefused):
+    """TallyPrime has no object of that name or id ("Could not find ...")."""
+
+
+def refusal(detail: str) -> TallyRefused:
+    """The refusal for one error text of TallyPrime."""
+    if detail.lower().startswith("could not find"):
+        return TallyNotFound(detail)
+    return TallyRefused(detail)
+
+
 def _encoding(body: bytes, content_type: str | None) -> str:
     for bom, name in _BOMS:
         if body.startswith(bom):
@@ -153,8 +164,17 @@ def _declare_prefixes(text: str) -> str:
     return text[: root[0]] + decls + text[root[0] :]
 
 
-def parse_answer(body: bytes, content_type: str | None = None) -> ET.Element:
+def parse_answer(
+    body: bytes, content_type: str | None = None, resp_status: str | None = None
+) -> ET.Element:
+    """Parse one answer, and raise TallyRefused when it is a refusal.
+
+    *resp_status* is the HTTP header ``RESPSTATUS``: 1 on success and 0 on an
+    error (recorded 2026-12-02). A 0 is a refusal, whatever the body holds.
+    """
     text = clean(body, content_type)
+    if (resp_status or "").strip() == "0":
+        raise refusal(_error_text(text))
     try:
         root = SafeET.fromstring(text)
     except ET.ParseError as exc:
@@ -172,11 +192,26 @@ _STATUS_AT = ("STATUS", "HEADER/STATUS", "BODY/STATUS", "BODY/DATA/STATUS")
 _RESPONSE_AT = (".", "BODY/RESPONSE", "BODY/DATA/RESPONSE")
 
 
+def _error_text(text: str) -> str:
+    """The error text of a refused answer, or a fixed text when none reads."""
+    try:
+        root = SafeET.fromstring(text)
+    except Exception:
+        return "RESPSTATUS 0"
+    if root.tag == "ERRORMSG" and (root.text or "").strip():
+        return (root.text or "").strip()
+    return _detail(root) if _detail(root) != "STATUS 0" else "RESPSTATUS 0"
+
+
 def check_status(root: ET.Element) -> None:
     """Raise TallyRefused when the answer is a refusal.
 
-    A refusal is a STATUS of 0, any LINEERROR, or a RESPONSE that holds only text.
+    A refusal is a root ERRORMSG, a STATUS of 0, any LINEERROR, or a RESPONSE
+    that holds only text. TallyPrime 7.1 answered an unknown voucher GUID with
+    ``<ERRORMSG>Could not find Voucher:<guid>!</ERRORMSG>`` (recorded R11).
     """
+    if root.tag == "ERRORMSG":
+        raise refusal((root.text or "").strip() or "ERRORMSG")
     for path in _STATUS_AT:
         status = root.find(path)
         if status is not None and (status.text or "").strip() == "0":
@@ -186,11 +221,11 @@ def check_status(root: ET.Element) -> None:
     for path in _RESPONSE_AT:
         el = root if path == "." else root.find(path)
         if el is not None and el.tag == "RESPONSE" and len(el) == 0 and (el.text or "").strip():
-            raise TallyRefused((el.text or "").strip())
+            raise refusal((el.text or "").strip())
 
 
 def _detail(root: ET.Element) -> str:
-    for path in (".//LINEERROR", ".//DESC", ".//ERROR"):
+    for path in (".//LINEERROR", ".//ERRORMSG", ".//DESC", ".//ERROR"):
         el = root.find(path)
         if el is not None and (el.text or "").strip():
             return (el.text or "").strip()
