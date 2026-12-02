@@ -133,13 +133,12 @@ export default function CellsEditor({ page, views, manifest, act, locked, onRemo
   // The toggle has one place in each state, so it does not move when the section opens.
   const toggleRow = <div className="flex justify-start">{toggle}</div>;
   if (!open) return toggleRow;
-  // STU-AF7e: a page of sections gets its own editor, and one sentence each for the preset and the tabs.
+  // STU-AF7e: a page of sections gets its own editor. STU-AF7f: one line says why it takes no preset and no tab.
   if (page.sectioned) {
     return (
       <div className="flex flex-col gap-2">
         {toggleRow}
-        <p className={noteClass}>{SECTIONS_LAYOUT_WHY}</p>
-        <p className={noteClass}>{SECTIONS_TABS_WHY}</p>
+        <p className={noteClass}>{`${SECTIONS_LAYOUT_WHY} ${SECTIONS_TABS_WHY}`}</p>
         <SectionsEditor manifest={manifest} pageId={pid} views={views} act={act} locked={locked} />
       </div>
     );
