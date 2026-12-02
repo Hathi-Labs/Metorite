@@ -41,6 +41,10 @@ Run::
   ``test_with_for_me_off_waiting_on_answers_404``.
 * M8. ``R`` ``waits_on_sql``: drop the ``awaiting`` status test.
   ``test_a_run_that_is_not_awaiting_never_waits``.
+* M9. ``R`` ``waits_on_sql``: drop ``open_question_sql``.
+  ``test_an_awaiting_run_with_no_open_question_never_waits``.
+* M10. ``E`` ``_list_agent_runs``: say "Task not found." on the 404 of
+  ``waiting_on``. ``TestTheEdge::test_the_404_of_waiting_on_names_the_flag``.
 """
 
 from __future__ import annotations
@@ -115,6 +119,21 @@ class TestTheEdge:
         await edge_tools._list_agent_runs(SimpleNamespace(session=None),
                                           {"waiting_on": "Vijay@Example.com"})
         assert ("waiting_on", "Vijay@Example.com") in sent[0]
+
+    async def test_the_404_of_waiting_on_names_the_flag(self, monkeypatch) -> None:
+        """M10. The 404 of ``waiting_on`` says that For me is off, not that a
+        task is missing."""
+        texts: list[Any] = []
+
+        async def fake_get(ctx: Any, route: str, nf: Any, query: Any = None) -> Any:
+            texts.append(nf)
+            return {"rows": [], "next_cursor": None}
+
+        monkeypatch.setattr(edge_tools, "_get", fake_get)
+        ctx = SimpleNamespace(session=None)
+        await edge_tools._list_agent_runs(ctx, {"waiting_on": "p@example.com"})
+        await edge_tools._list_agent_runs(ctx, {})
+        assert texts == [edge_tools.TEXT_WAITS_OFF, edge_tools.TEXT_TASK_NOT_FOUND]
 
     def test_the_tool_takes_an_email_only(self) -> None:
         prop = edge_tools.LIST_AGENT_RUNS.input_schema["properties"]["waiting_on"]
@@ -303,6 +322,19 @@ async def test_a_run_that_is_not_awaiting_never_waits(w, world) -> None:  # noqa
     tid = b.task(world.p, world.org, P, world.proj, title="Working, not waiting")
     rid = b.run(world.p, world.org, tid, P, "in_progress")
     b.activity(world.p, world.org, rid, tid, "elicitation", "An old question?", email=P)
+    async with _session(w.p) as call:
+        mine = {r["run_id"] for r in await _for_me(call, w.watcher)}
+        listed = {r["id"] for r in await _waiting_on(call, w.named_admin, P)}
+    assert rid not in mine, mine
+    assert rid not in listed, listed
+
+
+@_DB_GATE
+async def test_an_awaiting_run_with_no_open_question_never_waits(w, world) -> None:  # noqa: F811
+    """M9. A run of P in ``awaiting`` with no open question waits on nobody.
+    For me leaves it out, and ``waiting_on`` reads the same text."""
+    tid = b.task(world.p, world.org, P, world.proj, title="Awaiting, no question")
+    rid = b.run(world.p, world.org, tid, P, "awaiting")
     async with _session(w.p) as call:
         mine = {r["run_id"] for r in await _for_me(call, w.watcher)}
         listed = {r["id"] for r in await _waiting_on(call, w.named_admin, P)}

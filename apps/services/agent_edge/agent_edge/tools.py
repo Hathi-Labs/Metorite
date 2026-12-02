@@ -12605,6 +12605,13 @@ GET_AGENT_RUN = Tool(
 
 # ── list_agent_runs ─────────────────────────────────────────────────────────
 
+#: SW-122. The 404 of ``list_agent_runs`` with ``waiting_on``. The gateway
+#: answers 404 when For me is off for the organization.
+TEXT_WAITS_OFF = (
+    "The list of waits is off for this organization. For me is not turned on"
+    " here, so waiting_on cannot be read."
+)
+
 _LIST_RUNS_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -12644,6 +12651,9 @@ async def _list_agent_runs(ctx: Context, args: dict[str, Any]) -> dict[str, Any]
         query.append(("cursor", str(args["cursor"])))
     if "waiting_on" in args:
         query.append(("waiting_on", str(args["waiting_on"])))
+    # SW-122. With waiting_on, a 404 means that For me is off for the
+    # organization (AGENT_QUESTIONS_ORGS). No task is missing.
+    not_found = TEXT_WAITS_OFF if "waiting_on" in args else TEXT_TASK_NOT_FOUND
     mine_only = args.get("mine_only") is True
     if mine_only and ctx.session is None:
         # MCP-G4. No session owns no run, so there is nothing to read.
@@ -12653,7 +12663,7 @@ async def _list_agent_runs(ctx: Context, args: dict[str, Any]) -> dict[str, Any]
     # MCP-G4. The gateway pages before the edge filters. So with mine_only the
     # edge reads on, up to the page ceiling of my_work, until one run is kept.
     for _ in range(MY_WORK_RUNS_PAGES if mine_only else 1):
-        body = await _get(ctx, MY_RUNS_ROUTE, TEXT_TASK_NOT_FOUND, query=query)
+        body = await _get(ctx, MY_RUNS_ROUTE, not_found, query=query)
         following = body.get("next_cursor") if isinstance(body, dict) else None
         rows = _rows_of(body)
         if mine_only:
