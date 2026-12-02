@@ -244,7 +244,8 @@ Task 4257 holds the describe output of each resource.
 | Database | `aroh-sql-prod`, through the PSC endpoint `aroh-sql-prod-psc` (`10.44.0.10`) |
 | Secrets | `aroh-prod-*` in `aroh-prod`. `sa-aroh-prod` reads them through its project role |
 | Seed | `aroh-seed=none`: no demo organization. The ladder still makes its own org `default` ("Fracktal Works", migration 130). The owner decides what happens to it |
-| Executive email | Not set. The production admin is not decided yet |
+| First organization | Step 8c, once: the ladder's org `default` becomes Dewin (`dewin.in`). `ishaan.pilar@dewin.in` is its owner (the gateway's bootstrap, by `EXECUTIVE_EMAILS`), and `vijay.v@dewin.in` an admin. Ishaan decided this on 2026-12-02 (task 4927). No mail |
+| Env label | `ACB_ENV=prod`, so `/health` reports `prod` |
 | Operator Google sign-in | The client is in the env, but `OPERATOR_TOKEN_SOURCE` is unset, so it stays off |
 
 **The steps, in order.** Each step is safe to run again.
@@ -272,7 +273,7 @@ Task 4257 holds the describe output of each resource.
    `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh redeploy <ref>`.
 
 **The evidence** is in the serial port:
-`gcloud compute instances get-serial-port-output aroh-prod-1 --zone=asia-south1-a --project=aroh-prod | grep -a -E 'AROH-(DEPLOYED|PROBE)'`.
+`gcloud compute instances get-serial-port-output aroh-prod-1 --zone=asia-south1-a --project=aroh-prod | grep -a -E 'AROH-(DEPLOYED|ORG|PROBE)'`.
 
 - `AROH-DEPLOYED` gives the commit and the HTTP code of each host.
 - `AROH-PROBE` gives the database read: `ssl=t`, the count of migrations,
@@ -283,7 +284,16 @@ Task 4257 holds the describe output of each resource.
 `metorite-513907`. A VM elsewhere that reads no `aroh-seed` key, or that gets an
 error from the metadata server, stops the boot. It never seeds.
 
-**Not done by these steps:** the first organization and its admin, operator
-Google sign-in, and customer go-live. Each one waits on a decision of the owner.
+- `AROH-ORG` gives the first org: its name, its domain, the count of
+  organizations, and each active owner or admin.
+
+**Step 8c does the first setup only.** It renames the org while it still has
+the ladder's name, sets the domain while it is still `fracktal.in` or blank, and
+makes an admin only of an address with no member row. A person's later change in
+the app stays. To stop the step, remove its keys:
+`gcloud compute instances remove-metadata aroh-prod-1 --zone=asia-south1-a --project=aroh-prod --keys=aroh-org-name,aroh-org-domain,aroh-org-admins`.
+
+**Not done by these steps:** operator Google sign-in, and customer go-live.
+Each one waits on a decision of the owner.
 Before "New customer" works in the operator console, the Console needs a
 `deployment` row with the label `aroh-prod`. Without it, the console answers 404.

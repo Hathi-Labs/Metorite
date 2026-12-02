@@ -166,7 +166,7 @@ SQL
 if [ "$SEED" = none ]; then
   # Production (aroh-seed=none): no made-up tenant enters the real database.
   # A person makes the first organization in the operator console.
-  note "no seed: aroh-seed=none. The first organization is made in the operator console."
+  note "no seed: aroh-seed=none. Step 8c sets up the ladder's org default, when the metadata names it."
 else
 # A failed read must stop the deploy, not read as "seeded".
 count="$(seeded_count)" || fail "the seed check could not read the database"
@@ -203,8 +203,13 @@ fi
 # With aroh-seed=none, the ladder's org `default` (migration 130) is the one
 # organization. Its owner is the first EXECUTIVE_EMAILS address: the gateway's
 # own ensure_owner_bootstrap made it when the gateway started (step 7). At each
-# boot this step renames the org, sets its domain and makes each
-# aroh-org-admins address an active admin. Each member write goes through the
+# boot this step does the FIRST setup only, and never undoes a person's later
+# change in the app: it renames the org while it still has the ladder's name
+# (Fracktal Works), sets its domain while it is still fracktal.in or blank, and
+# makes an aroh-org-admins address an active admin only while that address has
+# no member row, or still has the invited admin row of an earlier boot. A
+# member who was removed, suspended or given another role stays so.
+# To stop the step: gcloud compute instances remove-metadata <vm> --keys=... Each member write goes through the
 # gateway's own routes, as that owner, on 127.0.0.1. The one hand-written SQL
 # is the domain, which no route sets: a guarded UPDATE of one row. No mail is
 # sent: MEMBER_INVITE_EMAIL_ENABLED=false, and the routes send none.
@@ -229,7 +234,8 @@ SELECT lower(u.email) FROM user_role ur JOIN org_role r ON r.id = ur.role_id AND
 SQL
 )" || fail "8c: could not read the owner of the org default"
   if ! [[ "$owner" =~ ^[a-z0-9._%+-]+@[a-z0-9.-]+$ ]]; then
-    note "8c: the org default has no active owner yet (EXECUTIVE_EMAILS is blank?). Nothing changed."
+    note "8c: the org default has no active owner (EXECUTIVE_EMAILS blank, or the gateway's bootstrap failed: read its log for ownership_bootstrap). Nothing changed."
+    no_owner=1
   else
     # gw METHOD PATH JSON: one gateway call as the owner. The token goes to
     # curl on stdin (-K -), never on a command line. It prints the HTTP code.
@@ -242,7 +248,8 @@ SQL
     }
     json() { python3 -I -c 'import json,sys; print(json.dumps(dict(zip(sys.argv[1::2], sys.argv[2::2]))))' "$@"; }
     current="$(printf 'SELECT display_name FROM organization WHERE slug = %s;\n' "'default'" | org_sql | tail -1)"
-    if [ -n "$org_name_v" ] && [ "$current" != "$org_name_v" ]; then
+    # Only the ladder's own name (130_org_access_control.sql) is replaced.
+    if [ -n "$org_name_v" ] && [ "$current" = "Fracktal Works" ]; then
       c="$(gw PATCH /admin/organization "$(json display_name "$org_name_v")")"
       [ "$c" = 200 ] || fail "8c: the rename answered HTTP $c: $(head -c 300 "$AROH_RUN/gw.json")"
       note "org default renamed from '$current' to '$org_name_v' by $owner"
@@ -251,7 +258,7 @@ SQL
       # The guard: the slug default, and only while it is the one organization.
       org_sql -v d="$org_domain_v" <<'SQL' >/dev/null || fail "8c: the domain update failed"
 UPDATE organization SET domain = :'d', updated_at = now()
- WHERE slug = 'default' AND domain IS DISTINCT FROM :'d'
+ WHERE slug = 'default' AND (domain IS NULL OR domain IN ('', 'fracktal.in')) AND domain IS DISTINCT FROM :'d'
    AND (SELECT count(*) FROM organization) = 1;
 SQL
     fi
@@ -270,15 +277,16 @@ SQL
         status="invited"; roles="admin"
         note "$admin: member row made, role admin (no mail)"
       fi
+      if [ "$status" != "invited" ] || ! [[ ",$roles," =~ ,admin, ]]; then
+        # removed, suspended, active, or invited with another role: a person's
+        # choice, or a row that this step did not make. Left as it is.
+        note "$admin: $status (${roles:-no role}), left as it is"
+        continue
+      fi
       if [ "$status" != active ]; then
         c="$(gw PATCH "/admin/members/$admin" '{"status": "active"}')"
         [ "$c" = 200 ] || fail "8c: activating $admin answered HTTP $c: $(head -c 300 "$AROH_RUN/gw.json")"
         note "$admin: active"
-      fi
-      if ! [[ ",$roles," =~ ,(owner|admin), ]]; then
-        c="$(gw PUT "/admin/members/$admin/roles" '{"roles": ["admin"]}')"
-        [ "$c" = 200 ] || fail "8c: the admin role of $admin answered HTTP $c: $(head -c 300 "$AROH_RUN/gw.json")"
-        note "$admin: role admin"
       fi
     done
   fi
@@ -297,8 +305,12 @@ SQL
 )" || fail "8c: could not read the org"
   IFS='|' read -r o_name o_domain o_count o_admins <<<"$org_line"
   printf 'AROH-ORG slug=default name="%s" domain=%s orgs=%s admins=%s\n' "$o_name" "$o_domain" "$o_count" "$o_admins"
-  [ -z "$org_name_v" ] || [ "$o_name" = "$org_name_v" ] || fail "8c: the org is named '$o_name', not '$org_name_v'"
-  [ -z "$org_domain_v" ] || [ "$o_domain" = "$org_domain_v" ] || fail "8c: the org domain is '$o_domain', not '$org_domain_v'"
+  # A name or domain that a person changed later is theirs, so only the
+  # ladder's own values count as a failed setup.
+  if [ -z "${no_owner:-}" ]; then
+    [ "$o_name" != "Fracktal Works" ] || [ -z "$org_name_v" ] || fail "8c: the org still has the ladder's name, not '$org_name_v'"
+    [ "$o_domain" != "fracktal.in" ] || [ -z "$org_domain_v" ] || fail "8c: the org domain is still fracktal.in, not '$org_domain_v'"
+  fi
 fi
 
 # ── 9. The evidence ─────────────────────────────────────────────────────────

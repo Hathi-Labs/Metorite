@@ -940,9 +940,14 @@ def test_the_first_org_step_uses_the_gateway_and_one_guarded_sql_write():
     step = deploy[deploy.index("# ── 8c. The first organization"):deploy.index("# ── 9. The evidence")]
     assert 'if [ "$SEED" = none ] && [ -n "$org_name_v$org_domain_v$org_admins_v" ]; then' in step
     # Each member write goes through the gateway's own routes, as the owner.
-    for call in ('gw PATCH /admin/organization', 'gw POST /admin/members', 'gw PATCH "/admin/members/$admin"',
-                 'gw PUT "/admin/members/$admin/roles"'):
+    for call in ('gw PATCH /admin/organization', 'gw POST /admin/members', 'gw PATCH "/admin/members/$admin"'):
         assert call in step, call
+    # First setup only: a person's later change in the app is never undone
+    # (diff-review P1, task 4927). No role is re-granted at a later boot.
+    assert "/roles" not in step
+    assert 'if [ -n "$org_name_v" ] && [ "$current" = "Fracktal Works" ]; then' in step
+    assert "(domain IS NULL OR domain IN ('', 'fracktal.in'))" in step
+    assert 'if [ "$status" != "invited" ] || ! [[ ",$roles," =~ ,admin, ]]; then' in step
     assert "curl -sS -K - " in step and '"http://127.0.0.1:8080$2"' in step
     # The one SQL write: the domain, one row, only while it is the one org.
     writes = re.findall(r"\b(?:INSERT INTO|UPDATE [a-z_]+ SET|DELETE FROM) ?[a-z_]*", step)
