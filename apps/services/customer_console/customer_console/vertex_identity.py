@@ -47,6 +47,8 @@ The rules of the rebuilt request:
   (:data:`_LOCAL_REF`). Any other ``$ref`` is refused, because no test shows
   what Vertex does with it.
 * ``response_format`` keeps the keys litellm reads for Vertex, and no more.
+* The rebuilt schemas stay inside the schema budget of the Router
+  (:mod:`customer_console.schema_budget`), with each ``$ref`` resolved.
 * ``stop`` is text or a list of text. ``tool_choice`` is a mode word or one
   named function, built again (AROH-4b, task 4376).
 
@@ -85,6 +87,8 @@ import threading
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+
+from customer_console import schema_budget
 
 __all__ = [
     "DEFAULT_LOCATION",
@@ -600,6 +604,11 @@ def signed_call(kwargs: dict[str, Any], invocation: str = _SERVED_VERB) -> dict[
     out["messages"] = [_message(m) for m in messages]
     if kwargs.get("tools"):
         out["tools"] = [_tool(t) for t in kwargs["tools"]]
+    # Task 4367: the rebuilt schemas, counted with the ONE count of the
+    # Router. litellm copies each `$ref` of them with no size limit.
+    rule = schema_budget.budget_rule(out.get("tools"), out.get("response_format"))
+    if rule is not None:
+        raise _refuse(rule)
     out["vertex_project"] = project
     out["vertex_location"] = _location()
     return out

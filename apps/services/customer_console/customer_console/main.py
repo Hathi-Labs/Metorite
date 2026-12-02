@@ -101,6 +101,7 @@ from customer_console import (
     provider_balance,
     provider_keys,
     provider_registry,
+    schema_budget,
     store,
     try_media,
     vertex_identity,
@@ -10383,6 +10384,21 @@ def _dsml_policy(req: CompletionRequest) -> DsmlPolicy:
     )
 
 
+def _refuse_a_schema_past_the_budget(req: CompletionRequest, org_id: Any) -> None:
+    """Raise 400 when the schemas of *req* pass the budget (task 4367).
+
+    litellm copies each `$ref` of a tool schema with no size limit on the
+    Gemini, Vertex and Bedrock paths, so a 3 KB request can fill the memory of
+    the serving loop that every tenant shares. `schema_budget` holds the count
+    and the cap. The 400 quotes nothing from the request. It writes no meter
+    row, because no tier was resolved and no vendor got the request.
+    """
+    rule = schema_budget.budget_rule(req.tools, req.response_format)
+    if rule is not None:
+        _log.warning("router.schema_budget", extra={"sb_org": str(org_id)})
+        raise HTTPException(status_code=400, detail=rule)
+
+
 @app.post("/v1/chat/completions")
 def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
     """Proxy one completion, gate it, and charge it.
@@ -10414,6 +10430,9 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
     driven through ``asyncio.run`` inside the threadpool worker instead.
     """
     org_id = caller.organization_id
+    # 🔴 **Task 4367. The schema budget comes FIRST**, before the tier, the
+    # gates and the provider. The helper says why.
+    _refuse_a_schema_past_the_budget(req, org_id)
     # 🔴 Taken ONCE, here, before anything talks to a vendor — and carried to
     # the meter on both the buffered and the streamed path. The vendor charges
     # the window a request ENTERED on, so a call that spans the boundary must
