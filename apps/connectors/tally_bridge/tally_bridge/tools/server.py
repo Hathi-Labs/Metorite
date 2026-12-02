@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from datetime import date
 from typing import Annotated, Any
 
 from mcp.server.fastmcp import FastMCP
@@ -48,6 +49,7 @@ from tally_bridge.tools.common import (
     READ_ONLY,
     TEXT_LIMIT,
     Refusal,
+    fy_start,
     guarded,
     pick_company,
     refuse,
@@ -62,6 +64,11 @@ log = logging.getLogger("tally_bridge.tools")
 Company = Annotated[str | None, Field(description="Company name. Optional with one company.")]
 
 
+# How long find_ledgers keeps one company's ledger list, in seconds. A new
+# ledger or a new balance shows after this time at the latest.
+LEDGER_CACHE_S = 300
+
+
 def _amount(a: Amount) -> dict[str, Any]:
     return {"amount": a.text, "side": a.side}
 
@@ -71,6 +78,8 @@ def build_read_server(
 ) -> FastMCP:
     """The MCP server with the read tools. The transport sets the HTTP options."""
     mcp = _BridgeMCP(CallLimiter(settings.calls_per_minute), name="tally")
+    # The ledger list of each company, with the time it was read (TLR-6).
+    ledger_cache: dict[str, tuple[float, list[records.Ledger]]] = {}
 
     @mcp.tool(
         name="status",
@@ -132,13 +141,29 @@ def build_read_server(
             # The query never goes to Tally. The bridge filters here, so no
             # text of the member reaches an envelope. With TallyPrime closed,
             # the local copy answers and names its age (TLY-4).
-            root, snap = await tally_or_copy(
-                lambda: reader.post(envelope.collection("BridgeLedgers", company=name)),
-                copy,
-                name,
-                settings.copy_max_age_days,
-            )
-            ledgers = records.ledgers(root) if root is not None else snap.ledgers
+            today = date.today()
+            held = ledger_cache.get(name)
+            snap = None
+            if held is not None and time.monotonic() - held[0] < LEDGER_CACHE_S:
+                ledgers = held[1]
+            else:
+                # R03 sent 4,012 ledgers (1.79 MB, 2.3 s) on each call, and no
+                # period, so 3,390 closing balances came back empty (TLR-6).
+                # The bridge now asks once with the period of this financial
+                # year to today, and keeps the answer for LEDGER_CACHE_S.
+                root, snap = await tally_or_copy(
+                    lambda: reader.post(
+                        envelope.ledgers_to_date(fy_start(today), today, company=name)
+                    ),
+                    copy,
+                    name,
+                    settings.copy_max_age_days,
+                )
+                if root is not None:
+                    ledgers = records.ledgers(root)
+                    ledger_cache[name] = (time.monotonic(), ledgers)
+                else:
+                    ledgers = snap.ledgers
             needle = query.casefold()
             hits = [
                 led
@@ -147,11 +172,17 @@ def build_read_server(
                 and (group is None or led.group.casefold() == group.casefold())
             ]
             rows = [
-                {"name": led.name, "group": led.group, "closing": _amount(led.closing)}
+                {
+                    "name": led.name,
+                    "group": led.group,
+                    # An empty CLOSINGBALANCE is "not given", never a zero.
+                    "closing": _amount(led.closing) if led.closing_given else None,
+                }
                 for led in hits[:limit]
             ]
             return {
                 "company": name,
+                **({"balance_on": today.isoformat()} if snap is None else {}),
                 "row_count": len(rows),
                 "truncated": len(hits) > limit,
                 "ledgers": rows,
