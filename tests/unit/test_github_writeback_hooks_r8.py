@@ -80,8 +80,8 @@ def _lanes(p: Any, org: str, proj: dict[str, Any]) -> None:
     for name, category, position in (("Triage", "triage", 5), ("Doing", "in_progress", 15)):
         sid = str(uuid.uuid4())
         _exec(p, "INSERT INTO pm_task_statuses (id, organization_id, project_id, name, "
-                 "category, position) VALUES (:id, :o, :p, :n, :c, :pos)",
-              id=sid, o=org, p=proj["root"], n=name, c=category, pos=position)
+                 "category, position) VALUES (:id, :o, :proj, :n, :c, :pos)",
+              id=sid, o=org, proj=proj["root"], n=name, c=category, pos=position)
         proj["lanes"][category] = sid
 
 
