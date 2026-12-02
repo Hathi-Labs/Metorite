@@ -302,3 +302,63 @@ def test_the_mcp_patch_without_manage_is_403() -> None:
     res = client.patch("/integrations/mcp/x", json={"description": "Data."})
     assert res.status_code == 403, res.text
     assert "integrations:manage" in res.json()["detail"]
+
+
+# ── LNK-4: the flag signal and the facts of a local connector row ──────────
+
+
+def test_the_list_says_whether_link_connectors_are_on_for_the_org(monkeypatch) -> None:
+    from acb_common import get_settings
+    from gateway.routes import integrations_connections as m
+
+    async def _rows(_org: str, _user: Any) -> tuple[list[Any], list[str]]:
+        return [], []
+
+    monkeypatch.setattr(m, "build_rows", _rows)
+    client = _client(["admin:members:read", "feature:integrations"])
+    org = "00000000-0000-0000-0000-000000000001"
+    monkeypatch.setattr(get_settings(), "link_connector_orgs", "", raising=False)
+    assert client.get("/integrations/connections").json()["link_connectors"] is False
+    monkeypatch.setattr(get_settings(), "link_connector_orgs", org, raising=False)
+    assert client.get("/integrations/connections").json()["link_connectors"] is True
+    other = "00000000-0000-0000-0000-000000000002"
+    monkeypatch.setattr(get_settings(), "link_connector_orgs", other, raising=False)
+    assert client.get("/integrations/connections").json()["link_connectors"] is False
+
+
+async def test_a_link_row_sends_its_display_facts_and_no_secret(monkeypatch) -> None:
+    from gateway.connections import mcp as mcp_registry
+
+    link = _stored(
+        "tally-office", transport="link", url="", status="needs_reconnect",
+        connector={
+            "kind": "tally", "machine": "OFFICE-PC", "version": "0.1.0",
+            "domain": "acme.in", "notice_version": "lnk-q2-draft",
+            "notice_accepted_at": "2026-12-02T10:00:00+00:00",
+            "credential_hash": "deadbeef", "token": "mlc_secret",
+        },
+    )
+
+    async def _list(_org: str) -> list[Any]:
+        return [link, _stored("fresh")]
+
+    monkeypatch.setattr(mcp_registry, "list_servers", _list)
+    rows = {r.detail["name"]: r for r in await mod._mcp_rows("org", _user("integrations:manage"))}
+    detail = rows["tally-office"].detail
+    assert detail["transport"] == "link"
+    assert detail["machine"] == "OFFICE-PC"
+    assert detail["version"] == "0.1.0"
+    assert detail["notice_accepted_at"] == "2026-12-02T10:00:00+00:00"
+    blob = repr(rows["tally-office"].model_dump())
+    assert "deadbeef" not in blob and "mlc_" not in blob and "credential" not in blob
+    assert "machine" not in rows["fresh"].detail
+
+
+def test_the_server_row_keeps_only_the_named_connector_keys() -> None:
+    from gateway.connections import mcp as mcp_registry
+
+    facts = mcp_registry._connector_facts(
+        {"connector": {"machine": "PC", "credential_hash": "x"}})
+    assert facts == {"machine": "PC"}
+    assert mcp_registry._connector_facts({}) == {}
+    assert mcp_registry._connector_facts({"connector": "no"}) == {}

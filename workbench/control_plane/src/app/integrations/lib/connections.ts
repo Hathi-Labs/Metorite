@@ -238,6 +238,8 @@ export interface PanelPlan {
   connect: "connect" | "reconnect" | null;
   /** IN-8c: "Acts as <admin> at <host>", or null. */
   actsAs: string | null;
+  /** LNK-4: the row is a local connector. The sheet draws its state line. */
+  link: boolean;
   /** For a member row: who manages it, and where. */
   memberNote: string | null;
 }
@@ -255,7 +257,10 @@ export function reconnectHref(row: Connection): string | null {
 
 export function panelPlan(row: Connection, canManage: boolean, viewer = ""): PanelPlan {
   const connect = mcpConnect(row, canManage);
-  const switches = row.kind === "mcp" && mcpName(row) !== null ? (canManage ? "edit" : "view") : null;
+  // LNK-4 (§3.8.8): a local connector has no URL to test and no consent to
+  // repeat, and its two switches are fixed in rung 2 (read only, never ask).
+  const link = row.kind === "mcp" && row.detail?.transport === "link";
+  const switches = row.kind === "mcp" && mcpName(row) !== null ? (canManage && !link ? "edit" : "view") : null;
   // MCP-C2 review (P2): the gateway refuses the key on an OAuth row, so the
   // tick there is disabled, with a line that says why.
   const oauth = switches !== null && mcpActsThroughOAuth(row);
@@ -265,16 +270,17 @@ export function panelPlan(row: Connection, canManage: boolean, viewer = ""): Pan
     // An MCP consent replaces the link: it would only open this page again.
     // A WhatsApp row offers no "Connect again": no page connects one (D241.18).
     reconnect:
-      Boolean(row.setup_href) && row.status === "needs_reconnect" && connect === null && row.owning_app !== "whatsapp",
+      !link && Boolean(row.setup_href) && row.status === "needs_reconnect" && connect === null && row.owning_app !== "whatsapp",
     reconnectHref: reconnectHref(row),
     disconnect: canManage && row.can_disconnect,
-    test: canManage && row.kind === "mcp" && mcpName(row) !== null,
+    test: canManage && !link && row.kind === "mcp" && mcpName(row) !== null,
     alwaysConfirm: switches,
     readOnlyKey: oauth ? "view" : switches,
     readOnlyKeyNote: oauth ? READ_ONLY_KEY_OAUTH_NOTE : null,
     memberNote: row.scope === "member" ? managesLine(row, viewer) : null,
     connect,
     actsAs: actsAsLine(row),
+    link,
   };
 }
 

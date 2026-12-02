@@ -33,10 +33,13 @@
 
 > 🔨 **LNK-4 BUILT, pending the owner preview (task 3661).** The console of
 > a local connector: "Pair a local connector" in the Add menu, the code form,
-> the approval screen and the row state line. The data notice is a DRAFT in
-> `lib/connectorNotice.ts` until the owner answers LNK-Q2. The health fields
-> (machine, last call, `link_source_down`, `link_no_poll`) wait for LNK-3b
-> (task 4852), so a row shows its stored status until then.
+> the approval screen and the row state line. The Add menu entry shows only
+> when `GET /integrations/connections` sends `link_connectors: true`. A link
+> row sends `machine`, `version` and `notice_accepted_at` in its `detail`. The
+> data notice is a DRAFT in `lib/connectorNotice.ts` until the owner answers
+> LNK-Q2. These health fields still wait for LNK-3b (task 4852): the last call
+> time, `link_source_down` and `link_no_poll`. Until then a row shows its
+> stored status.
 
 > **IN-13 (added 2026-12-01):** 🔨 BUILT, dark (2026-12-01, task 4698). The
 > catalog console of §3.10, behind `INTEGRATIONS_CATALOG_ORGS`. No migration.

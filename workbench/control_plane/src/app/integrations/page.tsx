@@ -104,6 +104,9 @@ function IntegrationsPageInner() {
   const [addingMcp, setAddingMcp] = useState(false);
   // LNK-4: the pairing dialog of a local connector.
   const [pairing, setPairing] = useState(false);
+  // The server says whether LINK_CONNECTOR_ORGS holds this org. A failed read is off.
+  const linkFlag = useCachedResource(canRead && canManage ? "integrations:link-flag" : null, api.getLinkConnectorsFlag);
+  const linkOn = mcpOpen && linkFlag.data === true;
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
 
   // I8a: Studio's ask opens the Add form once, with the name, when this member may add a server.
@@ -240,10 +243,10 @@ function IntegrationsPageInner() {
               onSelect: () => window.location.assign("/email?connect=1"),
             },
             ...(mcpOpen
-              ? [
-                  { kind: "item" as const, label: "MCP server", onSelect: () => setAddingMcp(true) },
-                  { kind: "item" as const, label: "Pair a local connector", onSelect: () => setPairing(true) },
-                ]
+              ? [{ kind: "item" as const, label: "MCP server", onSelect: () => setAddingMcp(true) }]
+              : []),
+            ...(linkOn
+              ? [{ kind: "item" as const, label: "Pair a local connector", onSelect: () => setPairing(true) }]
               : []),
             {
               kind: "item" as const,
@@ -263,6 +266,7 @@ function IntegrationsPageInner() {
 
       {pairing && (
         <ConnectorPairModal
+          rows={list.data ?? []}
           onClose={() => setPairing(false)}
           onPaired={() => {
             invalidateConnections();

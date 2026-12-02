@@ -5,8 +5,9 @@
 // ⚠️ What the data allows today. `GET /integrations/connections` sends a link
 // row as an MCP row with `detail.transport = "link"`, the stored `status`
 // and `last_error`. It sends no machine, no version and no health read model
-// yet (LNK-3b, task 4852). Each line below uses a field only when the row
-// carries it, and it never invents one.
+// yet (LNK-3b, task 4852). The row detail does carry `machine`, `version` and
+// `notice_accepted_at` (the approval time). Each line below uses a field only
+// when the row carries it.
 
 import { relativeTime } from "@/lib/taskCard";
 
@@ -35,8 +36,10 @@ export function linkStateLine(row: Connection, nowMs = Date.now()): string | nul
   if (!isLinkRow(row)) return null;
   const machine = machineOf(row);
   if (row.status === "needs_reconnect") {
-    const age = minutesSince(row.last_sync_at, nowMs);
-    if (age !== null && age * 60_000 >= PAIR_AGAIN_MS) return "Pair this machine again.";
+    // The approval time is `notice_accepted_at`, a fact that the server sends.
+    const since = row.detail?.notice_accepted_at;
+    const then = since ? new Date(since).getTime() : Number.NaN;
+    if (!Number.isNaN(then) && nowMs - then > PAIR_AGAIN_MS) return "Pair this machine again.";
     return `Waiting for ${machine}. The customer confirms there.`;
   }
   if (row.status === "error" && row.last_error === "link_source_down") {

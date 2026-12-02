@@ -15,7 +15,7 @@
  * access picker is the one of `WhoCanUse.tsx`.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
 import Icon from "@/components/Icon";
@@ -26,26 +26,30 @@ import Modal from "@/components/ui/Modal";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { relativeTime } from "@/lib/taskCard";
 
-import { ACCESS_KEY } from "../lib/accessSave";
 import * as api from "../lib/api";
 import { PairError, approvePairing, lookupPairing } from "../lib/connectorApi";
+import { CONNECTOR_NOTICE_PARAGRAPHS, CONNECTOR_NOTICE_TICK } from "../lib/connectorNotice";
+import type { Connection } from "../lib/connections";
 import {
-  CONNECTOR_NOTICE_PARAGRAPHS,
-  CONNECTOR_NOTICE_TICK,
-  CONNECTOR_NOTICE_VERSION,
-} from "../lib/connectorNotice";
-import {
+  EXPIRED_TEXT,
+  URL_CLASH_TEXT,
   accessChoices,
   approveBlock,
   approveBody,
+  countdown,
   defaultForm,
   formatCode,
+  isExpired,
+  nameClash,
   nameProblem,
   normaliseCode,
+  replaceWarning,
   successLine,
+  type AccessState,
   type ApproveBlock,
   type ApproveForm,
   type Lookup,
+  type NameClash,
 } from "../lib/connectorPairing";
 import {
   filterChoices,
@@ -56,6 +60,7 @@ import {
 import { Field } from "./AddMcpModal";
 import { Picker, type PickList } from "./WhoCanUse";
 
+const ACCESS_STATE_KEY = "integrations:link-access-state";
 const GROUPS_KEY = "integrations:access-groups";
 const PEOPLE_KEY = "integrations:access-people";
 
@@ -74,6 +79,8 @@ export function CodeStep({
   error,
   busy,
   disabled = false,
+  blocked = null,
+  onRetry,
   onCode,
   onLookup,
   onCancel,
@@ -82,6 +89,9 @@ export function CodeStep({
   error: string | null;
   busy: boolean;
   disabled?: boolean;
+  /** The access read failed. The form stays shut until a read works. */
+  blocked?: string | null;
+  onRetry?: () => void;
   onCode: (next: string) => void;
   onLookup: () => void;
   onCancel: () => void;
@@ -91,7 +101,7 @@ export function CodeStep({
       className="flex flex-col gap-4 p-4"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!disabled && normaliseCode(code)) onLookup();
+        if (!disabled && !blocked && normaliseCode(code)) onLookup();
       }}
     >
       <Field label="Code from the program" hint="The program on the customer's machine shows it. Case and the dash do not matter.">
@@ -102,9 +112,17 @@ export function CodeStep({
           autoComplete="off"
           autoCapitalize="characters"
           spellCheck={false}
-          disabled={disabled}
+          disabled={disabled || Boolean(blocked)}
         />
       </Field>
+      {blocked ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <span className="min-w-0 break-words">{blocked}</span>
+          <Button variant="secondary" size="sm" icon="RefreshCw" onClick={onRetry}>
+            Try again
+          </Button>
+        </div>
+      ) : null}
       {error ? <ErrorLine text={error} /> : null}
       <div className="flex justify-end gap-2">
         <Button variant="ghost" size="sm" onClick={onCancel}>
@@ -115,7 +133,7 @@ export function CodeStep({
           size="sm"
           type="submit"
           loading={busy}
-          disabled={disabled || normaliseCode(code) === null}
+          disabled={disabled || Boolean(blocked) || normaliseCode(code) === null}
         >
           Look up
         </Button>
@@ -143,6 +161,10 @@ function when(iso: string | null): string | null {
 }
 
 const BLOCK_NOTE: Record<ApproveBlock, string> = {
+  expired: EXPIRED_TEXT,
+  notice_stale: "Reload the page to read the new data notice.",
+  name_url: URL_CLASH_TEXT,
+  replace: "Confirm that you replace the connector.",
   name: "Give the connector a valid name.",
   nobody: "Pick one team or person, or choose another option.",
   other_domain: "Confirm that you know this company.",
@@ -152,7 +174,11 @@ const BLOCK_NOTE: Record<ApproveBlock, string> = {
 export function ApproveStep({
   lookup,
   form,
-  accessOn,
+  access,
+  clash,
+  nowMs,
+  noticeStale,
+  ended,
   teams,
   members,
   query,
@@ -165,7 +191,14 @@ export function ApproveStep({
 }: {
   lookup: Lookup;
   form: ApproveForm;
-  accessOn: boolean;
+  access: AccessState;
+  /** The row of the same name, if any. */
+  clash: NameClash;
+  nowMs: number;
+  /** The server holds a newer notice. This page must reload. */
+  noticeStale: boolean;
+  /** The server said the code is wrong, used or expired. */
+  ended: boolean;
   teams: PickList;
   members: PickList;
   query: string;
@@ -177,7 +210,9 @@ export function ApproveStep({
   onBack: () => void;
 }) {
   const set = (patch: Partial<ApproveForm>) => onForm({ ...form, ...patch });
-  const block = approveBlock(form, lookup, accessOn);
+  const expired = ended || isExpired(lookup, nowMs);
+  const left = countdown(lookup, nowMs);
+  const block = approveBlock(form, lookup, access, { clash, expired, noticeStale });
   const nameError = form.name ? nameProblem(form.name) : null;
   return (
     <div className="flex flex-col gap-4 p-4">
@@ -192,6 +227,15 @@ export function ApproveStep({
         <Fact label="Started" value={when(lookup.started_at)} />
         <Fact label="Code expires" value={when(lookup.expires_at)} />
       </dl>
+      {expired ? (
+        <p role="alert" className="text-xs text-destructive">
+          {EXPIRED_TEXT}
+        </p>
+      ) : left ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          Code ends in {left}
+        </p>
+      ) : null}
 
       {!lookup.domain_matches ? (
         <div role="alert" className="flex flex-col gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground">
@@ -218,9 +262,20 @@ export function ApproveStep({
         </Field>
       </div>
 
+      {clash.kind === "link" ? (
+        <div role="alert" className="flex flex-col gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground">
+          <p>{replaceWarning(clash, form.name)}</p>
+          <label className="flex items-center gap-2">
+            <Checkbox checked={form.confirmReplace} onChange={(e) => set({ confirmReplace: e.target.checked })} />
+            <span>I understand the program there stops</span>
+          </label>
+        </div>
+      ) : null}
+      {clash.kind === "url" ? <ErrorLine text={URL_CLASH_TEXT} /> : null}
+
       <div role="radiogroup" aria-label="Who can use it" className="flex flex-col gap-1.5">
         <span className="text-xs font-semibold text-foreground">Who can use it</span>
-        {accessChoices(accessOn).map((c) => (
+        {accessChoices(access).map((c) => (
           <Button
             key={c.value}
             variant="secondary"
@@ -237,14 +292,19 @@ export function ApproveStep({
             <span className="text-xs text-muted-foreground">{c.description}</span>
           </Button>
         ))}
-        {!accessOn ? (
+        {access === "off" ? (
           <p className="text-[11px] text-muted-foreground">
-            Your organization has no per-person access yet, or you lack the permission admin:access:manage. An admin who holds it can limit this connector after you approve.
+            Your organization has no per-person access rules. Each member whose role allows integrations can use this connector.
+          </p>
+        ) : null}
+        {access === "no_manage" ? (
+          <p className="text-[11px] text-muted-foreground">
+            Choosing people needs the permission admin:access:manage. You do not hold it. An admin who holds it can open this connector to chosen people after you approve.
           </p>
         ) : null}
       </div>
 
-      {accessOn && form.mode === "chosen" ? (
+      {access === "on" && form.mode === "chosen" ? (
         <div className="flex flex-col gap-3">
           <Picker
             title="Teams"
@@ -281,7 +341,7 @@ export function ApproveStep({
       </section>
 
       {error ? <ErrorLine text={error} /> : null}
-      {block && !busy ? <p className="text-[11px] text-muted-foreground">{BLOCK_NOTE[block]}</p> : null}
+      {block && !busy && block !== "expired" ? <p className="text-[11px] text-muted-foreground">{BLOCK_NOTE[block]}</p> : null}
       <div className="flex justify-end gap-2">
         <Button variant="ghost" size="sm" disabled={busy} onClick={onBack}>
           Back
@@ -314,40 +374,60 @@ export function DoneStep({ machine, onClose }: { machine: string; onClose: () =>
 // ── The dialog ────────────────────────────────────────────────────────────
 
 export default function ConnectorPairModal({
+  rows,
   onClose,
   onPaired,
 }: {
+  /** The connection rows, so a name that exists shows before the request. */
+  rows: readonly Connection[];
   onClose: () => void;
   /** The connection list reads again after an approval. */
   onPaired: () => void;
 }) {
-  const { access } = useAccess();
-  // §3.9 (d): the access read answers null for an org off the flag, and for
-  // an admin without `admin:access:manage`. Only Everyone is offered then.
-  const rules = useCachedResource(ACCESS_KEY, api.getIntegrationAccess);
-  const accessOn = rules.data !== undefined && rules.data !== null;
+  const { access: who } = useAccess();
+  // §3.9 (d): 404 is an org off the flag, 403 is an admin with no
+  // `admin:access:manage`. A failed read is neither: the form stays shut.
+  const rules = useCachedResource(ACCESS_STATE_KEY, api.getIntegrationAccessState);
+  const access: AccessState | null = rules.data ?? null;
   const teamsRead = useCachedResource(GROUPS_KEY, api.getAccessGroups);
   const peopleRead = useCachedResource(PEOPLE_KEY, api.getAccessPeople);
 
   const [code, setCode] = useState("");
   const [lookup, setLookup] = useState<Lookup | null>(null);
   const [form, setForm] = useState<ApproveForm | null>(null);
-  const [noticeVersion, setNoticeVersion] = useState(CONNECTOR_NOTICE_VERSION);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [off, setOff] = useState(false);
+  const [noticeStale, setNoticeStale] = useState(false);
+  const [ended, setEnded] = useState(false);
   const [doneMachine, setDoneMachine] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // The live countdown of the code. It runs only on the approval step.
+  useEffect(() => {
+    if (!lookup || doneMachine) return;
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [lookup, doneMachine]);
+
+  const blocked =
+    access === null && !rules.loading
+      ? `Could not read who can use integrations.${rules.error ? ` ${rules.error}` : ""}`
+      : null;
 
   async function runLookup() {
     const typed = normaliseCode(code);
-    if (!typed) return;
+    if (!typed || access === null) return;
     setBusy(true);
     setError(null);
     try {
       const found = await lookupPairing(typed);
       setLookup(found);
-      setForm(defaultForm(access.email ?? "", found.machine, accessOn));
+      setNowMs(Date.now());
+      setEnded(false);
+      setNoticeStale(false);
+      setForm(defaultForm(who.email ?? "", found.machine, access));
     } catch (err) {
       if (err instanceof PairError && err.failure.kind === "off") setOff(true);
       setError(err instanceof Error ? err.message : "The request failed.");
@@ -357,25 +437,31 @@ export default function ConnectorPairModal({
   }
 
   async function runApprove() {
-    if (!lookup || !form || approveBlock(form, lookup, accessOn)) return;
+    if (!lookup || !form || access === null) return;
+    const clash = nameClash(form.name, rows);
+    if (approveBlock(form, lookup, access, { clash, expired: ended || isExpired(lookup, Date.now()), noticeStale })) {
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      await approvePairing(approveBody(code, form, noticeVersion));
+      await approvePairing(approveBody(code, form));
       setDoneMachine(lookup.machine);
       onPaired();
     } catch (err) {
       if (err instanceof PairError) {
         const f = err.failure;
-        // 409 notice_changed: the server holds a newer version. The admin
-        // reads the notice again and approves once more with that version.
-        if (f.kind === "notice_changed" && f.noticeVersion) {
-          setNoticeVersion(f.noticeVersion);
-          setForm({ ...form, accepted: false });
-        }
-        if (f.kind === "wrong" || f.kind === "paused") {
-          setLookup(null);
-          setForm(null);
+        // A refusal never wipes the typed name, label or picks.
+        if (f.kind === "notice_changed") setNoticeStale(true);
+        if (f.kind === "wrong") setEnded(true);
+        if (f.kind === "domain_mismatch") {
+          // The lookup said the domain matched. Show the confirm box.
+          setLookup({
+            ...lookup,
+            domain_matches: false,
+            domain: f.domain ?? lookup.domain,
+            org_domain: f.orgDomain ?? lookup.org_domain,
+          });
         }
         setError(f.text);
       } else {
@@ -414,11 +500,15 @@ export default function ConnectorPairModal({
     >
       {doneMachine ? (
         <DoneStep machine={doneMachine} onClose={onClose} />
-      ) : lookup && form ? (
+      ) : lookup && form && access ? (
         <ApproveStep
           lookup={lookup}
           form={form}
-          accessOn={accessOn}
+          access={access}
+          clash={nameClash(form.name, rows)}
+          nowMs={nowMs}
+          noticeStale={noticeStale}
+          ended={ended}
           teams={teams}
           members={members}
           query={query}
@@ -439,6 +529,8 @@ export default function ConnectorPairModal({
           error={error}
           busy={busy}
           disabled={off || rules.loading}
+          blocked={blocked}
+          onRetry={rules.refresh}
           onCode={setCode}
           onLookup={runLookup}
           onCancel={onClose}

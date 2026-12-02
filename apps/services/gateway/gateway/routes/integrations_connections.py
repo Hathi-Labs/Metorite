@@ -188,6 +188,9 @@ class ConnectionsOut(BaseModel):
     connections: list[Row]
     #: The sources that could not be read, by name. Empty when all five read.
     unavailable: list[str] = Field(default_factory=list)
+    #: LNK-4: ``LINK_CONNECTOR_ORGS`` holds the org of the session. The console
+    #: shows "Pair a local connector" only when this is true.
+    link_connectors: bool = False
 
 
 class McpTestOut(BaseModel):
@@ -381,6 +384,10 @@ def _mcp_can_connect(srv: Any, user: UserContext, oauth_on: bool) -> bool:
     return bool(srv.oauth) or not srv.header_names
 
 
+#: The keys of ``provider_meta.connector`` that a link row sends to the console.
+_LINK_DETAIL_KEYS = ("machine", "version", "notice_accepted_at")
+
+
 async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
     """The MCP servers of *org*, from the registry (IN-4). Never a header."""
     from gateway.connections import mcp as mcp_registry
@@ -403,6 +410,12 @@ async def _mcp_rows(org: str, user: UserContext) -> list[Row]:
         host = _host_only(srv.url)
         if host:
             detail["host"] = host
+        if srv.transport == mcp_registry.LINK_TRANSPORT:
+            # LNK-4: the facts the console draws on the row of a local
+            # connector. Display facts only, never a credential (§3.8.3).
+            for key in _LINK_DETAIL_KEYS:
+                if srv.connector.get(key):
+                    detail[key] = srv.connector[key]
         out.append(Row(
             id=f"mcp:{srv.name}",
             kind="mcp",
@@ -535,7 +548,12 @@ async def list_connections(
     No credential, no message and no free text from a provider.
     """
     rows, unavailable = await build_rows(_org(user), user)
-    return ConnectionsOut(connections=rows, unavailable=unavailable)
+    from acb_auth import connector_pairing
+
+    return ConnectionsOut(
+        connections=rows, unavailable=unavailable,
+        link_connectors=connector_pairing.link_connector_allowed(user.organization_id),
+    )
 
 
 # ── Disconnect ──────────────────────────────────────────────────────────────

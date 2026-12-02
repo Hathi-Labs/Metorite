@@ -14,6 +14,7 @@
 import { productName } from "@/lib/brand";
 
 import { CONNECTOR_NOTICE_VERSION } from "./connectorNotice";
+import type { Connection } from "./connections";
 import type { AccessMode, RuleBody } from "./whoCanUse";
 
 // ── The code ───────────────────────────────────────────────────────────────
@@ -90,6 +91,7 @@ export type FailureKind =
   | "off"
   | "wrong"
   | "malformed"
+  | "locked"
   | "paused"
   | "busy"
   | "notice_changed"
@@ -102,8 +104,10 @@ export type FailureKind =
 export interface Failure {
   kind: FailureKind;
   text: string;
-  /** The notice version that the server holds (409 `notice_changed`). */
-  noticeVersion?: string;
+  /** 409 `domain_mismatch`: the domain that the program typed. */
+  domain?: string;
+  /** 409 `domain_mismatch`: the domain of the organization. */
+  orgDomain?: string;
 }
 
 function wait(seconds: number | null): string {
@@ -117,8 +121,17 @@ function shared(status: number, code: string | null, retryAfter: number | null):
   if (status === 404) {
     return { kind: "off", text: "Local connectors are not on for your organization." };
   }
+  if (status === 429 && code === "paused") {
+    return {
+      kind: "paused",
+      text: `${productName()} paused this form for every organization after many wrong codes. ${wait(retryAfter)}`,
+    };
+  }
   if (status === 429) {
-    return { kind: "paused", text: `Too many wrong codes, so ${productName()} paused this form. ${wait(retryAfter)}` };
+    return {
+      kind: "locked",
+      text: `Too many wrong codes came from your organization, so this form is locked. ${wait(retryAfter)}`,
+    };
   }
   if (status === 503) {
     return { kind: "busy", text: `${productName()} is busy. Try again in a minute.` };
@@ -148,6 +161,7 @@ export interface ApproveDetail {
   code?: string;
   notice_version?: string;
   org_domain?: string | null;
+  domain?: string;
   permission?: string;
 }
 
@@ -155,15 +169,18 @@ export function approveFailure(
   status: number,
   detail: ApproveDetail | null,
   retryAfter: number | null,
+  mode: AccessMode | null = null,
 ): Failure {
   const code = detail?.code ?? null;
   const common = shared(status, code, retryAfter);
   if (common) return common;
   if (status === 409 && code === "notice_changed") {
+    // ⚠️ Never send the version of the answer. This page shows the text of
+    // its own bundle, so a version that the bundle does not hold would
+    // accept a notice that the admin never read.
     return {
       kind: "notice_changed",
-      text: "The data notice changed. Read it again, then approve.",
-      noticeVersion: detail?.notice_version,
+      text: "The data notice changed. Reload the page to read the new text, then pair again.",
     };
   }
   if (status === 409 && code === "name_taken") {
@@ -171,13 +188,26 @@ export function approveFailure(
   }
   if (status === 409 && code === "domain_mismatch") {
     const org = detail?.org_domain ? ` Your organization is ${detail.org_domain}.` : "";
-    return { kind: "domain_mismatch", text: `The program named another company domain.${org} Tick the second confirm to go on.` };
+    return {
+      kind: "domain_mismatch",
+      text: `The program named another company domain.${org} Tick the second confirm to go on.`,
+      domain: detail?.domain,
+      orgDomain: detail?.org_domain ?? undefined,
+    };
   }
   if (status === 422 && code === "bad_name") {
     return { kind: "bad_name", text: NAME_HELP };
   }
   if (status === 403 && code === "access_manage_needed") {
     const permission = detail?.permission ?? "admin:access:manage";
+    if (mode === "everyone") {
+      return {
+        kind: "access_manage_needed",
+        text:
+          `A stored rule exists for this name. Choosing Everyone clears it, and that needs the permission ${permission}. ` +
+          "You do not hold it. An admin who holds it can open it for you. Or pick another choice.",
+      };
+    }
     return {
       kind: "access_manage_needed",
       text:
@@ -220,24 +250,50 @@ export interface AccessChoice {
 }
 
 /**
- * "Only these people" comes first (§3.8.8). An org off
- * `INTEGRATION_ACCESS_ORGS` gets only Everyone (§3.9 d): the access read
- * answers null there.
+ * What the console knows about the access rules (§3.9 d). `on`: the read
+ * answered. `off`: 404, the org is off `INTEGRATION_ACCESS_ORGS`. `no_manage`:
+ * 403, the rules are on and this admin lacks `admin:access:manage`.
  */
-export function accessChoices(accessOn: boolean): AccessChoice[] {
+export type AccessState = "on" | "off" | "no_manage";
+
+/** The state of an access read by its status, or null for a failed read. */
+export function accessStateOf(status: number): AccessState | null {
+  if (status >= 200 && status < 300) return "on";
+  if (status === 404) return "off";
+  if (status === 403) return "no_manage";
+  return null;
+}
+
+/** `LINK_CONNECTOR_ORGS` holds the org: the boolean of the connections read. */
+export function linkFlagOf(body: unknown): boolean {
+  return (body as { link_connectors?: unknown } | null)?.link_connectors === true;
+}
+
+/**
+ * "Only these people" comes first (§3.8.8). `chosen` needs
+ * `admin:access:manage`, so an admin without it gets Admins only and Everyone.
+ * An org off `INTEGRATION_ACCESS_ORGS` gets only Everyone (§3.9 d).
+ */
+export function accessChoices(state: AccessState): AccessChoice[] {
   const everyone: AccessChoice = {
     value: "everyone",
     label: "Everyone",
     description: "Each member whose role allows integrations.",
   };
-  if (!accessOn) return [everyone];
+  const admins: AccessChoice = {
+    value: "admins",
+    label: "Admins only",
+    description: "Only members who manage integrations.",
+  };
+  if (state === "off") return [everyone];
+  if (state === "no_manage") return [admins, everyone];
   return [
     {
       value: "chosen",
       label: "Only these people",
       description: "The teams and people that you pick. A member who joins later has no access.",
     },
-    { value: "admins", label: "Admins only", description: "Only members who manage integrations." },
+    admins,
     everyone,
   ];
 }
@@ -250,28 +306,94 @@ export interface ApproveForm {
   people: string[];
   accepted: boolean;
   confirmOther: boolean;
+  /** The admin agrees to replace the link row of the same name. */
+  confirmReplace: boolean;
 }
 
 /** The first state of the approval: Only these people, with the admin chosen. */
-export function defaultForm(adminEmail: string, machine: string, accessOn: boolean): ApproveForm {
+export function defaultForm(adminEmail: string, machine: string, access: AccessState): ApproveForm {
   const email = adminEmail.trim().toLowerCase();
   return {
     name: suggestName(machine),
     label: "",
-    mode: accessOn ? "chosen" : "everyone",
+    mode: access === "on" ? "chosen" : access === "no_manage" ? "admins" : "everyone",
     groups: [],
-    people: accessOn && email ? [email] : [],
+    people: access === "on" && email ? [email] : [],
     accepted: false,
     confirmOther: false,
+    confirmReplace: false,
   };
 }
 
-export type ApproveBlock = "name" | "nobody" | "notice" | "other_domain";
+// ── A name that exists ─────────────────────────────────────────────────────
+
+export type NameClash = { kind: "none" } | { kind: "url" } | { kind: "link"; machine: string };
+
+/** The row of the same name: a link row may be replaced, a URL row may not. */
+export function nameClash(name: string, rows: readonly Connection[]): NameClash {
+  const hit = rows.find(
+    (r) => r.kind === "mcp" && (r.detail?.name ?? (r.id.startsWith("mcp:") ? r.id.slice(4) : "")) === name,
+  );
+  if (!hit) return { kind: "none" };
+  if (hit.detail?.transport === "link") return { kind: "link", machine: hit.detail?.machine?.trim() ?? "" };
+  return { kind: "url" };
+}
+
+export function replaceWarning(clash: { kind: "link"; machine: string }, name: string): string {
+  return `This replaces the connector on ${clash.machine || name}. The program there stops until you pair it again.`;
+}
+
+export const URL_CLASH_TEXT = "A connection with this name exists. Use another name.";
+
+// ── The life of the code ───────────────────────────────────────────────────
+
+export function isExpired(lookup: Pick<Lookup, "expires_at">, nowMs: number): boolean {
+  if (!lookup.expires_at) return false;
+  const end = new Date(lookup.expires_at).getTime();
+  return !Number.isNaN(end) && nowMs >= end;
+}
+
+/** The time left as `m:ss`, or null after the end. */
+export function countdown(lookup: Pick<Lookup, "expires_at">, nowMs: number): string | null {
+  if (!lookup.expires_at) return null;
+  const end = new Date(lookup.expires_at).getTime();
+  if (Number.isNaN(end) || nowMs >= end) return null;
+  const left = Math.ceil((end - nowMs) / 1000);
+  return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+}
+
+export const EXPIRED_TEXT = "The code ended. Ask for a new code.";
+
+export type ApproveBlock =
+  | "expired"
+  | "notice_stale"
+  | "name"
+  | "name_url"
+  | "replace"
+  | "nobody"
+  | "notice"
+  | "other_domain";
+
+export interface BlockContext {
+  clash?: NameClash;
+  expired?: boolean;
+  /** The server holds a newer notice than this page shows. */
+  noticeStale?: boolean;
+}
 
 /** Why Approve stays off, or null when it may go. */
-export function approveBlock(form: ApproveForm, lookup: Lookup, accessOn: boolean): ApproveBlock | null {
+export function approveBlock(
+  form: ApproveForm,
+  lookup: Lookup,
+  access: AccessState,
+  ctx: BlockContext = {},
+): ApproveBlock | null {
+  if (ctx.expired) return "expired";
+  if (ctx.noticeStale) return "notice_stale";
   if (nameProblem(form.name)) return "name";
-  if (accessOn && form.mode === "chosen" && form.groups.length === 0 && form.people.length === 0) {
+  if (ctx.clash?.kind === "url") return "name_url";
+  if (ctx.clash?.kind === "link" && !form.confirmReplace) return "replace";
+  if (access === "on" && form.mode === "chosen" && form.groups.length === 0 && form.people.length === 0) {
     return "nobody";
   }
   if (!lookup.domain_matches && !form.confirmOther) return "other_domain";
@@ -288,11 +410,7 @@ export interface ApproveBody {
   confirm_other_domain: boolean;
 }
 
-export function approveBody(
-  code: string,
-  form: ApproveForm,
-  noticeVersion: string = CONNECTOR_NOTICE_VERSION,
-): ApproveBody {
+export function approveBody(code: string, form: ApproveForm): ApproveBody {
   const chosen = form.mode === "chosen";
   const body: ApproveBody = {
     user_code: normaliseCode(code) ?? code,
@@ -302,7 +420,7 @@ export function approveBody(
       people: chosen ? [...form.people] : [],
       groups: chosen ? [...form.groups] : [],
     },
-    notice_version: noticeVersion,
+    notice_version: CONNECTOR_NOTICE_VERSION,
     confirm_other_domain: form.confirmOther,
   };
   const label = form.label.trim();

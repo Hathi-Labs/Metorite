@@ -1,7 +1,7 @@
 // LNK-4 (task 3661): the state line of a link row (spec §3.8.6 table).
 import { describe, expect, it } from "vitest";
 
-import { disconnectCopy } from "./connections";
+import { disconnectCopy, panelPlan } from "./connections";
 import { isLinkRow, linkStateLine } from "./connectorLink";
 import { row } from "./testRows";
 
@@ -26,6 +26,17 @@ describe("a link row", () => {
     const line = linkStateLine(link({ status: "needs_reconnect" }), NOW);
     expect(line).toBe("Waiting for this machine. The customer confirms there.");
   });
+  it("still waits inside the 10 minutes", () => {
+    const r = link({
+      status: "needs_reconnect",
+      detail: { name: "t", transport: "link", machine: "OFFICE-PC", notice_accepted_at: "2026-12-02T11:55:00+00:00" },
+    });
+    expect(linkStateLine(r, NOW)).toBe("Waiting for OFFICE-PC. The customer confirms there.");
+  });
+  it("does not use last_sync_at for the pair-again rule", () => {
+    const r = link({ status: "needs_reconnect", last_sync_at: "2026-12-02T11:00:00Z" });
+    expect(linkStateLine(r, NOW)).toBe("Waiting for this machine. The customer confirms there.");
+  });
   it("names the machine when the row carries it", () => {
     const r = link({ status: "needs_reconnect", detail: { name: "t", transport: "link", machine: "OFFICE-PC" } });
     expect(linkStateLine(r, NOW)).toBe("Waiting for OFFICE-PC. The customer confirms there.");
@@ -33,8 +44,7 @@ describe("a link row", () => {
   it("asks to pair again after 10 minutes with no call", () => {
     const r = link({
       status: "needs_reconnect",
-      last_sync_at: "2026-12-02T11:40:00Z",
-      detail: { name: "t", transport: "link", machine: "OFFICE-PC" },
+      detail: { name: "t", transport: "link", machine: "OFFICE-PC", notice_accepted_at: "2026-12-02T11:40:00+00:00" },
     });
     expect(linkStateLine(r, NOW)).toBe("Pair this machine again.");
   });
@@ -74,5 +84,29 @@ describe("Disconnect", () => {
     expect(disconnectCopy(row({ kind: "mcp", detail: { transport: "http-sse" } })).title).toBe(
       "Remove this MCP server?",
     );
+  });
+});
+
+describe("the connection sheet of a link row", () => {
+  const plan = (r = link({ status: "needs_reconnect", setup_href: "/integrations" })) => panelPlan(r, true);
+  it("offers no Connect again and no Test", () => {
+    const p = plan();
+    expect(p.reconnect).toBe(false);
+    expect(p.test).toBe(false);
+  });
+  it("shows the switches as fixed, not editable", () => {
+    const p = plan();
+    expect(p.readOnlyKey).toBe("view");
+    expect(p.alwaysConfirm).toBe("view");
+    expect(p.link).toBe(true);
+  });
+  it("still lets an admin disconnect", () => {
+    expect(plan().disconnect).toBe(true);
+  });
+  it("leaves a URL server as it was", () => {
+    const p = panelPlan(row({ kind: "mcp", detail: { name: "brave", transport: "http-sse" } }), true);
+    expect(p.test).toBe(true);
+    expect(p.readOnlyKey).toBe("edit");
+    expect(p.link).toBe(false);
   });
 });

@@ -23,8 +23,12 @@ const list = { options: [], loading: false, error: null, onRetry: noop };
 function approve(over: Partial<Parameters<typeof ApproveStep>[0]> = {}) {
   const props = {
     lookup: LOOKUP,
-    form: { ...defaultForm("dana@acme.in", "OFFICE-PC", true), name: "tally-office-pc" },
-    accessOn: true,
+    form: { ...defaultForm("dana@acme.in", "OFFICE-PC", "on"), name: "tally-office-pc" },
+    access: "on" as const,
+    clash: { kind: "none" } as const,
+    nowMs: Date.parse("2026-12-02T10:05:00Z"),
+    noticeStale: false,
+    ended: false,
     teams: list,
     members: { ...list, options: [{ value: "dana@acme.in", label: "Dana", hint: "dana@acme.in" }] },
     query: "",
@@ -84,19 +88,63 @@ describe("the approval step", () => {
     expect(html.indexOf("Only these people")).toBeLessThan(html.indexOf("Everyone"));
   });
   it("offers only Everyone when the access rules are off", () => {
-    const html = approve({ accessOn: false, form: { ...defaultForm("d@a.in", "PC", false), name: "tally-pc" } });
+    const html = approve({ access: "off", form: { ...defaultForm("d@a.in", "PC", "off"), name: "tally-pc" } });
     expect(html).not.toContain("Only these people");
     expect(html).toContain("Everyone");
+    expect(html).not.toMatch(/can limit this connector after/i);
+  });
+  it("offers Admins only and Everyone for an admin without the access permission", () => {
+    const html = approve({ access: "no_manage", form: { ...defaultForm("d@a.in", "PC", "no_manage"), name: "tally-pc" } });
+    expect(html).not.toContain("Only these people");
+    expect(html).toContain("Admins only");
+    expect(html).toContain("admin:access:manage");
   });
   it("shows the notice and a required checkbox, and disables Approve until it is ticked", () => {
     const html = approve();
     expect(html).toContain("stays on the customer");
     expect(html).toMatch(/<button disabled=""[^>]*>Approve<\/button>/);
-    const ticked = approve({ form: { ...defaultForm("d@a.in", "OFFICE-PC", true), name: "tally-pc", accepted: true } });
+    const ticked = approve({ form: { ...defaultForm("d@a.in", "OFFICE-PC", "on"), name: "tally-pc", accepted: true } });
     expect(ticked).not.toMatch(/<button disabled=""[^>]*>Approve<\/button>/);
   });
   it("shows the refusal of the server", () => {
     expect(approve({ error: "That name is taken." })).toContain("That name is taken.");
+  });
+});
+
+describe("the replace confirm, the countdown and the stale notice", () => {
+  const link = { kind: "link", machine: "OFFICE-PC" } as const;
+  it("shows the replace warning and a tick for a link row of the same name", () => {
+    const html = approve({ clash: link });
+    expect(html).toContain("This replaces the connector on OFFICE-PC.");
+    expect(html).toContain("I understand the program there stops");
+  });
+  it("shows a stop line for a URL row of the same name", () => {
+    expect(approve({ clash: { kind: "url" } })).toContain("A connection with this name exists. Use another name.");
+  });
+  it("shows the time left", () => {
+    expect(approve()).toContain("Code ends in 5:00");
+  });
+  it("says the code ended, disables Approve, and keeps the typed name", () => {
+    const html = approve({ nowMs: Date.parse("2026-12-02T10:11:00Z") });
+    expect(html).toContain("The code ended. Ask for a new code.");
+    expect(html).toContain('value="tally-office-pc"');
+    expect(html).toMatch(/<button disabled=""[^>]*>Approve<\/button>/);
+  });
+  it("tells the admin to reload when the notice text is stale", () => {
+    const html = approve({ noticeStale: true });
+    expect(html).toMatch(/reload the page/i);
+    expect(html).toMatch(/<button disabled=""[^>]*>Approve<\/button>/);
+  });
+});
+
+describe("the access read", () => {
+  it("blocks the code form with a Retry when the read failed", () => {
+    const html = renderToStaticMarkup(
+      createElement(CodeStep, { code: "", error: null, busy: false, blocked: "Could not read who can use integrations.", onRetry: noop, onCode: noop, onLookup: noop, onCancel: noop }),
+    );
+    expect(html).toContain("Could not read who can use integrations.");
+    expect(html).toContain("Try again");
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Look up<\/button>/);
   });
 });
 

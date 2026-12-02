@@ -214,6 +214,10 @@ class StoredServer:
     #: IN-8b: THIS read refreshed the token of this OAuth row. A 401 on the
     #: connect then sets ``needs_reconnect`` (§3.6.7). Never set by a list.
     refreshed: bool = False
+    #: LNK-4: the display facts of a ``link`` row (``provider_meta.connector``,
+    #: keys of :data:`LINK_CONNECTOR_KEYS` only). Empty for a URL row. It holds
+    #: no credential and no hash: ``save_link`` refuses any other key.
+    connector: dict[str, str] = field(default_factory=dict, compare=False)
 
 
 def provider_for(name: str) -> str:
@@ -328,7 +332,16 @@ def _server(
         connected_by=conn.connected_by,
         status=conn.status,
         last_error=conn.last_error,
+        connector=_connector_facts(meta),
     )
+
+
+def _connector_facts(meta: dict[str, Any]) -> dict[str, str]:
+    """The display facts of ``provider_meta.connector``, allow-listed."""
+    raw = meta.get("connector")
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): str(v) for k, v in raw.items() if k in LINK_CONNECTOR_KEYS}
 
 
 def _is_oauth(conn: store.Connection) -> bool:
