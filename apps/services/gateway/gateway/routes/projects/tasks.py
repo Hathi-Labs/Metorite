@@ -162,6 +162,7 @@ from gateway.routes.projects.filters import (
     attach_parent_context,
     attach_relation_counts,
     build_task_filters,
+    hide_run_parents,
     holder_sql,
     task_closed_sql,
     unheld_clause,
@@ -1331,6 +1332,8 @@ async def get_task(
 
         await attach_work_stage(db, [result],
                                 organization_id=getattr(user, "organization_id", None))
+        # H-444 gap 4: for a dispatched run, a parent out of reach shows no id.
+        await hide_run_parents(db, vis, [result])
         return result
 
 
@@ -1836,6 +1839,8 @@ async def patch_task(
         # SW-18a — what the review rule did with an agent's done, only when it
         # ran: the review lane and its reviewer, or the note of no lane.
         attach_review_outcome(result, review)
+        # H-444 gap 4: for a dispatched run, a parent out of reach shows no id.
+        await hide_run_parents(db, vis, [result])
         if include_subtasks:
             result["subtasks_completed"] = len(cascade.ids) if cascade else 0
             result["subtask_changes"] = cascade.changes if cascade else []

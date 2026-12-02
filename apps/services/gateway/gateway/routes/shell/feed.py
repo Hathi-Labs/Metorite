@@ -1517,6 +1517,13 @@ def _provider_line(_facts: dict[str, Any]) -> str:
     return "An AI vendor account needs a look. Open the provider page."
 
 
+def _ask_line(_facts: dict[str, Any]) -> str:
+    """The why line of ``connection_ask`` (WS-STU I8b-1b). The source gives no
+    feed signal today, so no card uses it. A fixed sentence: it names no
+    member, because an ask holds no member text (``ai_studio.md`` §8.2)."""
+    return "A member asked an admin to connect this. Open the connect page."
+
+
 def _idle_work_line(facts: dict[str, Any]) -> str:
     """The why line of ``idle_work`` (IDLE-6d). A code template over two
     counts: never a word that a box wrote."""
@@ -1556,6 +1563,8 @@ _ORG_CARD_LINES: dict[str, tuple[str, Any]] = {
     "source_sync_failed": ("source_failed", lambda f, _tz, _today: _source_line(f)),
     # AO-2: the AI vendor alert of the operator's admins.
     "provider_alert": ("provider_alert", lambda f, _tz, _today: _provider_line(f)),
+    # WS-STU I8b-1b: a member asks an admin to connect a provider.
+    "connection_ask": ("connection_ask", lambda f, _tz, _today: _ask_line(f)),
     # IDLE-6d: the idle work of the machines that the member may see.
     "idle_work": ("idle_work", lambda f, _tz, _today: _idle_work_line(f)),
 }

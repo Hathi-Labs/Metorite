@@ -673,6 +673,29 @@ export function drawnUnder(tree: WholeTree, folds: TreeFolds, path: FindPath | n
   return way.length > 0 && way.filter((id) => !id.startsWith("s:")).every((id) => !foldedOnMap(folds, path, id));
 }
 
+/**
+ * AMR-21b (task 4744). The folded rows that hold a selected session. For each
+ * selected node id (`s:<session>`), the nearest folded row on its way hides it,
+ * and that row gets the count. A selected session whose way is open adds none.
+ * It reads the folds and changes none: the saved folds of the member stay.
+ * The root is no row of the outline, so a folded root holds nothing here.
+ */
+export function selectionHolders(
+  tree: WholeTree,
+  folds: TreeFolds,
+  selected: ReadonlySet<string>,
+  path: FindPath | null = null,
+): ReadonlyMap<string, number> {
+  const out = new Map<string, number>();
+  if (selected.size === 0) return out;
+  for (const s of tree.sessions) {
+    if (!selected.has(sessionNodeId(s.id))) continue;
+    const holder = pathTo(tree, s.id).find((id) => id !== TREE_ROOT_ID && foldedOnMap(folds, path, id));
+    if (holder) out.set(holder, (out.get(holder) ?? 0) + 1);
+  }
+  return out;
+}
+
 /** Opens each node of `ids`, and keeps every other fold. */
 export function openAll(folds: TreeFolds, ids: readonly string[]): TreeFolds {
   const flip = new Set(folds.flip);

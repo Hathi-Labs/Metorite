@@ -1,8 +1,8 @@
 """The Salesforce read adapter of the mirror (WS-MIR MIR-1a, ``crm_connectors.md`` §4).
 
 :class:`SalesforceSource` satisfies :class:`gateway.crm_sources.base.CrmSource`.
-It reads and never writes. It has no caller in MIR-1a. The runner of MIR-1b
-builds it and stores what it reads.
+It reads and never writes. The runner of MIR-1b builds it and stores what it
+reads. MIR-1c adds :meth:`SalesforceSource.list_ids`, the read of the id walk.
 
 The rules of the adapter:
 
@@ -892,6 +892,41 @@ class SalesforceSource:
             )
             for row in rows
         )
+
+    # ── The id walk (MIR-1c, §4.4) ──────────────────────────────────────────
+
+    async def list_ids(
+        self, entity: str, cursor: SourceCursor | None = None,
+    ) -> SourcePage:
+        """One page of the ids of an object, for the id walk of the deletes.
+
+        ``SELECT Id ... ORDER BY Id ASC LIMIT 2000``. Task and Event read
+        through ``queryAll`` with ``IsDeleted = false``, as
+        :meth:`list_changed` reads them. The cursor holds the last id in
+        ``page_token``. A record of the page holds its ``Id`` only.
+        ``next_cursor`` is ``None`` when the walk ends."""
+        d = await self._read_plan(entity)
+        endpoint, base_where = self._read_endpoint(d)
+        after = cursor.page_token if cursor is not None else None
+        if after is not None and not soql.is_record_id(after):
+            raise SalesforceObjectSkipped(d.sobject, "bad_cursor")
+        clause = soql.keyset_clause("Id", None, after)
+        text = soql.select(
+            ("Id",), d.sobject, where=(*base_where, *(c for c in (clause,) if c)),
+            order=soql.order_by("Id"), limit=PAGE_ROWS)
+        data = await self._query(endpoint, text, sobject=d.sobject)
+        rows = _rows(data)
+        records = tuple(
+            SourceRecord(entity=d.sobject, ext_id=str(r["Id"]), modified_at=None,
+                         fields={"Id": str(r["Id"])})
+            for r in rows)
+        done = isinstance(data, dict) and data.get("done") is True
+        if not rows or (done and len(rows) < PAGE_ROWS):
+            return SourcePage(records=records, next_cursor=None)
+        last = str(rows[-1]["Id"])
+        if last == after:
+            raise SalesforceObjectSkipped(d.sobject, "no_progress")
+        return SourcePage(records=records, next_cursor=SourceCursor(page_token=last))
 
     # ── 10. Counts ──────────────────────────────────────────────────────────
 

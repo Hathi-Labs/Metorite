@@ -10,6 +10,8 @@
  *
  * `Board options` holds the board choices in one panel: the stages that
  * hold no deal, and the order of the cards ("Sort cards"). Each choice is a pressed button.
+ * CRM-X8b adds the lane for the won and the lost deals, and "Card fields",
+ * which opens its own dialog. The Leads board has the panel too, for its cards.
  */
 
 import { useRef, useState, type ReactNode } from "react";
@@ -24,9 +26,12 @@ import { useDismiss } from "@/hooks/useDismiss";
 import type { ExportFormat } from "@/lib/export";
 import type { ChipCount } from "@/lib/savedViews/counts";
 
+import type { FieldDef } from "../lib/fields";
+import type { BoardShapeControl } from "../lib/useBoardShape";
 import type { ViewActions } from "../lib/useViewActions";
 import { CARD_SORT_CHOICES, type CardSort } from "../lib/nextActivity";
 import type { CrmLayout } from "../lib/urlState";
+import CardFieldsDialog from "./CardFieldsDialog";
 
 export type BoardOptions = {
   showEmpty: boolean;
@@ -50,6 +55,10 @@ export type CrmViewBarProps = {
   layout?: { mode: CrmLayout; label: string; onPick: (next: CrmLayout) => void } | null;
   /** The Deals board toggles. */
   board?: BoardOptions | null;
+  /** The member's choices for the board on screen (CRM-X8b). A board only. */
+  shape?: BoardShapeControl | null;
+  /** The custom fields that a card can show. */
+  cardDefs?: FieldDef[] | null;
   /** Open the columns dialog. A list only. */
   onColumns?: (() => void) | null;
   /** Export what is on screen. A list only. */
@@ -66,6 +75,8 @@ export default function CrmViewBar({
   picker = null,
   layout = null,
   board = null,
+  shape = null,
+  cardDefs = null,
   onColumns = null,
   onExport = null,
   exporting = false,
@@ -76,6 +87,10 @@ export default function CrmViewBar({
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
   useDismiss(optionsOpen, () => setOptionsOpen(false), root);
+  const [choosingCard, setChoosingCard] = useState(false);
+  // The Card fields dialog opens from inside the panel, and the panel closes. The
+  // dialog gives focus back to this button, which stays on the page.
+  const optionsButton = useRef<HTMLElement | null>(null);
 
   const trailing = (
     <div ref={root} className="flex items-center gap-1">
@@ -92,7 +107,7 @@ export default function CrmViewBar({
           label={layout.label}
         />
       ) : null}
-      {board ? (
+      {board || shape ? (
         <>
           <Button
             variant="ghost"
@@ -104,6 +119,7 @@ export default function CrmViewBar({
             aria-label="Board options"
             onClick={(e) => {
               setAnchor(e.currentTarget);
+              optionsButton.current = e.currentTarget;
               setOptionsOpen((open) => !open);
             }}
           >
@@ -114,45 +130,81 @@ export default function CrmViewBar({
             open={optionsOpen}
             align="end"
             className="w-56"
+            // Eight rows and a heading. The default of 256 px cut the sort
+            // choices off (CRM-X8b). The panel still stops at the window edge.
+            maxHeight={360}
             panelProps={{ role: "dialog", "aria-label": "Board options" }}
           >
             <div className="flex flex-col p-1">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="w-full justify-start"
-                icon={board.showEmpty ? "Eye" : "EyeOff"}
-                selected={board.showEmpty}
-                title={
-                  board.showEmpty
-                    ? "Hide the stages that hold no deal"
-                    : "Show the stages that hold no deal"
-                }
-                onClick={board.onToggleEmpty}
-              >
-                Empty stages
-              </Button>
-              <div
-                role="group"
-                aria-label="Sort cards"
-                className="mt-1 flex flex-col border-t border-border pt-1"
-              >
-                <span className="px-2 py-1 text-xs text-muted">Sort cards</span>
-                {CARD_SORT_CHOICES.map((choice) => (
-                  <Button
-                    key={choice.value}
-                    variant="ghost"
-                    size="sm"
-                    className="w-full justify-start"
-                    selected={board.cardSort === choice.value}
-                    aria-pressed={board.cardSort === choice.value}
-                    title={choice.hint}
-                    onClick={() => board.onPickCardSort(choice.value)}
-                  >
-                    {choice.label}
-                  </Button>
-                ))}
-              </div>
+              {board ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="w-full justify-start"
+                  icon={board.showEmpty ? "Eye" : "EyeOff"}
+                  selected={board.showEmpty}
+                  title={
+                    board.showEmpty
+                      ? "Hide the stages that hold no deal"
+                      : "Show the stages that hold no deal"
+                  }
+                  onClick={board.onToggleEmpty}
+                >
+                  Empty stages
+                </Button>
+              ) : null}
+              {shape?.entity === "deals" ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="w-full justify-start"
+                  icon="Archive"
+                  selected={shape.shape.mergeClosed}
+                  aria-pressed={shape.shape.mergeClosed}
+                  title="Show the won and the lost stages in one lane at the end"
+                  onClick={() => shape.change({ mergeClosed: !shape.shape.mergeClosed })}
+                >
+                  Won and lost in one lane
+                </Button>
+              ) : null}
+              {shape ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="w-full justify-start"
+                  icon="LayoutList"
+                  title="Choose what each card shows"
+                  onClick={() => {
+                    setOptionsOpen(false);
+                    setChoosingCard(true);
+                  }}
+                >
+                  Card fields
+                </Button>
+              ) : null}
+              {board ? (
+                <div
+                  role="group"
+                  aria-label="Sort cards"
+                  className="mt-1 flex flex-col border-t border-border pt-1"
+                >
+                  <span className="px-2 py-1 text-xs text-muted">Sort cards</span>
+                  {CARD_SORT_CHOICES.map((choice) => (
+                    <Button
+                      key={choice.value}
+                      variant="ghost"
+                      size="sm"
+                      className="w-full justify-start"
+                      selected={board.cardSort === choice.value}
+                      aria-pressed={board.cardSort === choice.value}
+                      title={choice.hint}
+                      onClick={() => board.onPickCardSort(choice.value)}
+                    >
+                      {choice.label}
+                    </Button>
+                  ))}
+                </div>
+              ) : null}
             </div>
           </AnchoredPanel>
         </>
@@ -179,6 +231,14 @@ export default function CrmViewBar({
           size={size}
           showLabel={!isMobile}
           what="the records of these filters"
+        />
+      ) : null}
+      {choosingCard && shape ? (
+        <CardFieldsDialog
+          control={shape}
+          defs={cardDefs}
+          returnFocusTo={optionsButton}
+          onClose={() => setChoosingCard(false)}
         />
       ) : null}
     </div>
