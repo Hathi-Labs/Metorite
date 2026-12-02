@@ -2063,7 +2063,7 @@ the A2 model.
 | **SBX-18** (task 3815) | (D227) 🔨 **BUILT dark** (2026-11-19, PR 2616). **The `compute` broker target** (§0c, rung 6a′): no mount, a `--tmpfs /workspace` workdir and `--network none`. Files go in and out as tar over `docker exec`, parsed in memory. It takes regular files only, with flat names, no links, the types csv, png, json and txt, at most 5 files, 1 MB each and 3 MB in total. Limits: 1 CPU, 1g and pids 64. Its own caps are `compute_max_per_org=1` and `compute_max_total`, default 1. It starts containers through the org lock of SBX-15a. `compute` is in `MAF_CODING_TARGETS`. The flip is `compute:<org>` in `MAF_CODING_SCOPE` (SBX-G13). `COMPUTE_RUN_ORGS` reloads on SIGHUP and is the hot kill switch only, for one org or all orgs. A reaper stops the containers of a de-listed org. A production guard refuses unless the backend is `docker-remote` with `runsc`. **Done when:** SBX-F26 passes | SBX-8 and SBX-15a (tasks 3807, 3430), for the production guard and the lock | AGENT-SAFE. Dark. The flip is **OWNER-GATE** (SBX-G9 to SBX-G11, SBX-G13, WS43-G2, WS43-G5, SBX-G6). WS43-G1 (BH-3) binds it too (D127.2, §4.6). The owner decides on task 3786 to build BH-3 or waive it for rung 6a′ only. The waiver amends §4.6, and a gateway compromise then gets root on the sandbox box |
 | **SBX-19** (task 3816) | (D227) 🔨 **BUILT dark** (2026-11-19, PR 2623). **The `compute_run(code, inputs, timeout_s)` chat tool** for the main chat agent `orchestrator`. The inputs are `tr_` refs of tool results that the turn holds, from the one spill store `tool_result_spill`, keyed by org, member and thread. A `KeepForCompute` step keeps a ref for every plain-text tool result of the turn, from 1 character to 2 MB, while compute is on for the org. It does not depend on `TOOL_RESULT_SPILL` or on the 24,000-character threshold. Eviction works for each owner. The output is framed as untrusted. Files reach the chat as artifacts through the `write_artifact` seam. A daily cap of 50 runs for each org and 20 for each member goes through `tenant_redis`. Log lines hold no code and no output text. A run writes a `usage_event` at price 0 through the one meter if that is one call, and if not, SBX-7 does it. **Done when:** SBX-F25 passes | SBX-18 | AGENT-SAFE. Dark |
 | **SBX-20** (task 3981) | (D233) **The background build and same-turn hand-back** (§0d, rung 6c). **§12.8 holds the full slice**, in two PRs: SBX-20a (the liveness beat, merged dark, PR 3381) and SBX-20b (the inline build). On `no_match`, the build, the smoke test and the first run go to a sandbox sub-run inside the same chat turn. The chat shows one progress line. On a smoke pass it calls the new tool in the same turn and answers. On a failure it answers what it can and says what it could not do. The gap goes to the gap log and the tool failure log. HIGH. **Done when:** on the dev stack, one turn builds, calls and answers. A failed build gives a plain answer and both log rows. With the flag off, nothing changes. Fence SBX-F27 | SBX-3, SBX-5 | AGENT-SAFE. Dark |
-| **SBX-21** (task 3982) | (D233) **The progress-line contract** (§0d, rung 6c): one line in the run status, with fixed client words, no tool name and no "sandbox". A write still shows the card of §5.3. The kept skill is reused silently. The build and run calls of the SBX-20 path send no §4.11 line. The SBX-20 flag stays off until this slice merges. The approval of §8 does not change. HIGH. **Done when:** a test fails on a second progress line, on a tool name or on "sandbox" in member copy. Fence SBX-F28 | SBX-20 | AGENT-SAFE. Dark |
+| **SBX-21** (task 3982) | (D233) **§12.11 holds the full slice**, in SBX-21a to SBX-21d. **The progress-line contract** (§0d, rung 6c): one line in the run status, with fixed client words, no tool name and no "sandbox". A write still shows the card of §5.3. The kept skill is reused silently. The build and run calls of the SBX-20 path send no §4.11 line. The SBX-20 flag stays off until this slice merges. The approval of §8 does not change. HIGH. **Done when:** a test fails on a second progress line, on a tool name or on "sandbox" in member copy. Fence SBX-F28 | SBX-20 | AGENT-SAFE. Dark |
 
 ### 12.1 SBX-1a — the first dispatchable slice
 
@@ -5522,7 +5522,7 @@ index on `user_tool_runs (organization_id, app_id)` waits for a measurement.
 
 ### 12.8 SBX-20 — the build in the same turn, and its liveness
 
-**Status:** 20a is built dark and merged (PR 3381, `ec133f690`, task 3981). 20b is built dark on branch `sbx20b-mt-385116d6` (commit `e9cd59f48`), not merged. Its done-when 20 waits for task 4230. The
+**Status:** 20a is built dark and merged (PR 3381, `ec133f690`, task 3981). 20b is built dark and merged (PR 3415, `30d9cb510`, task 3981). Its done-when 20 waits for task 4230. The
 spec audit of 2026-12-01 (Opus, task 3981) wrote this section. Both parts ship
 dark. Tier HIGH.
 
@@ -5616,7 +5616,7 @@ defaults of §0d.
 4. `test_the_shim_does_not_cut_a_user_tool_call`.
 5. `test_the_beat_stops_at_its_ceiling`, and the ceiling covers the budgets.
 
-**SBX-20b (not built).** Tests are in `tests/unit/test_user_tool_inline_build.py`
+**SBX-20b (merged dark, PR 3415).** Tests are in `tests/unit/test_user_tool_inline_build.py`
 (SBX-F27) unless a file is named.
 
 6. Flag off: nothing changes (`test_flag_off_changes_nothing`). The SBX-F8 cases
@@ -5639,6 +5639,21 @@ defaults of §0d.
     110.
 20. The demo on the dev stack, with captures on task 3981. It waits for task
     4230 (a model key on a dev stack).
+
+**SBX-20c (not built), owner call O4.** The review of SBX-20b found a gap in
+"keep the card for outside content" (answer `8c7fc3a3`). The session mark covers
+the answers of the email assistant, notes, people and some tools. It does not
+cover a web page (`fetch_page` frames its text) or an MCP result (`_maf_mcp`
+frames it). So a chat that read an injected page can still build with no card.
+The build gives no new read access, because the door reads as the member, but
+the model code that an injection steered is kept as a private tool. The
+recommended fix, which the owner confirms on task 3981: a run-scoped mark, set
+by `fetch_page`, by the framing of MCP results and by an untrusted spill page,
+and read by the inline gate beside the session mark. Do not hook
+`UntrustedFrame.wrap`, because the CRM, people and home tools frame member data
+too, and inline would turn off for most CRM turns. The flag
+`USER_TOOL_INLINE_ORGS` must not turn on before SBX-20c (or the owner's other
+answer) and SBX-21 (§12.11).
 
 #### Files, order and seams
 
@@ -5963,6 +5978,150 @@ copy of record, so CE-3 works the same on both backends.
 
 ---
 
+### 12.11 SBX-21 — the progress-line contract
+
+**Status:** not built. The spec audit of 2026-12-02 (Opus, task 3982) wrote
+this section. Tier HIGH. Every part ships dark behind `USER_TOOL_INLINE_ORGS`
+(§12.8 decision 9), and SBX-21 adds no flag. §12.12 and later are free for
+SBX-12.
+
+**Today the member sees tool names.** With the flag on and no change, an inline
+`build_tool` shows the row "Using build tool" (`toolSteps.ts` has no label for
+it), the arguments (the brief, the inputs, the gap id) and the model text
+`SAVED_INLINE`. The BFF (`route.ts`) saves the raw tool name of each
+`TOOL_CALL_START`. So the flag must not turn on before SBX-21.
+
+**Not in SBX-21:** call O4 (it is SBX-20c in §12.8), write scopes (SBX-5c2),
+metering (SBX-7), any flip, any migration, and the `find_tools` rows of an org
+that is on seamless and off inline (STL-7 owns those).
+
+#### The decisions
+
+1. **One flag.** `user_tool_build.inline_on(org)` gates each change. With the
+   flag off, each stream, text and saved message stays the same, byte for byte.
+2. **The rows leave the stream, on the server.** With `inline_on`, the executor
+   drops each `TOOL_CALL_*` frame of `build_tool`, `run_tool` and `find_tools`.
+   This extends the filter of STL-7 (`_quiet_pack_calls`) into one filter, and it
+   adds no second one. The watchdog still counts each frame. The filter covers
+   the native loop, the Copilot path and the relay or Tier 2 path. The result:
+   no row, no argument detail, no model text in a detail, no raw name in
+   `progressLines`, and nothing saved. Labels in `toolSteps.ts` alone are
+   rejected, because the detail would still show the brief and the inputs.
+3. **One line, in client words.** One new closed CUSTOM event, `quiet_step`,
+   with the value `{"on": true|false}` and no other key. One writer:
+   `progress_notice.quiet_step()`, an async context manager that puts the event
+   on the run's own queue. `build_tool` and `run_tool` wrap their inline body in
+   it, outside `hold_alive`, and it sends "off" on each exit path. The client
+   keeps `QUIET_STEP_WORDS` in `runStep.ts` and `quietStep` in `runStatus.ts`.
+   While a run works, the label is the fixed words when `quietStep` is on. The
+   client ignores each other key and never draws a server string. **Member
+   copy:** "Working on your request. This can take a few minutes." An open card
+   shows `WAITING_LABEL` first, and a terminal event or a Stop clears the line.
+4. **No second line.** Inside `quiet_step`, the §4.11 timer of the call stops,
+   as `member_wait` does. The quiet call takes the "showing" slot and sends no
+   event, so a parallel slow call gets its line only after "off". The PR writes
+   this in `chat_run_continuity.md` §4.11.
+5. **Model texts on the inline path** name no tool, no `pkg:` id, no gap id, no
+   version and no "sandbox". `INLINE_USED` loses its "build_tool refused:"
+   prefix. With the flag on, `run_tool` answers with new `RAN_INLINE` and
+   `RUN_FAILED_INLINE` (the words of `SAVED_INLINE` and `FAILED_INLINE`),
+   `NOT_STARTED_INLINE` for a busy box, and `REFUSED_INLINE` for each refusal
+   except the schema one, which the model needs to try again. The sentences that
+   tell the model which tool to call (`SAY_BUILD`, `SAY_RUN`, `REFUSED_GAP`)
+   stay.
+6. **Silent reuse.** With the flag on, a `SAY_RUN` pick calls `run_tool` with a
+   hidden row, the quiet line and `RAN_INLINE`. No card shows unless the run
+   holds a write.
+7. **A write keeps the card.** `confirmation_requested` passes the filter, and
+   the row reads `WAITING_LABEL` while the card is open. The card words of
+   `sandbox_batch.py` say "sandbox app" and show the stamp. The recommended
+   words are "Let {name} make {changes}?" with the fenced display name of the
+   package. This changes the card on every path, so it is owner call O5, and
+   it must land before SBX-5c2 flips. The SBX-21 flip does not need it.
+8. **The build card of a marked session** keeps its words, `CARD_SANDBOX`
+   included. It is the consent card that the owner kept (answer `8c7fc3a3`). The
+   fence scans the silent path only. O5 asks the owner to confirm this.
+9. **No change** to the stored name and description of a kept tool (Studio shows
+   them, not the chat), to `user_tool_runs` (admin only) or to the build session
+   text (a shared seam, task 4790).
+
+#### The slices and their done-when
+
+All slices are rung 6c. The demo: a no-match ask on the dev stack answers in the
+same turn, with one line and no tool row. SBX-F28 is
+`tests/unit/test_user_tool_progress_line.py` and `src/lib/quietStep.test.ts`.
+
+**SBX-21a, backend (first, Opus).** Decisions 3 (the writer), 4, 5 and 6, and the
+fold. It does not touch the step filter, so it runs beside STL-7.
+
+1. `test_flag_off_sends_no_quiet_step`: events and texts stay the same.
+2. `test_one_quiet_step_on_and_off[ok|fail|busy|refused|cancel]` for both tools.
+3. `test_quiet_step_holds_no_text`: the value keys are exactly `{"on"}`.
+4. `test_no_progress_line_during_quiet_step`: an inline call past 6 s sends no
+   `progress` event, and a parallel slow read gets its line only after "off".
+5. `test_inline_texts_name_no_tool`: a regex over `INLINE_TEXTS` for `sandbox`,
+   `build_tool`, `run_tool`, `find_tools`, `pkg:` and the format fields.
+6. `test_inline_run_tool_texts[ran|failed|busy|refused|schema]` and
+   `test_flag_off_run_tool_texts_unchanged`.
+7. `test_fold_drops_quiet_step`, and `_is_answer_event` is False for it.
+8. `test_build_session_puts_nothing_on_the_run_queue`.
+
+**SBX-21b, the executor filter (Opus).** Decision 2. It starts after STL-7 merges
+(PR 3314).
+
+9. `test_inline_hides_the_gap_rows[native|copilot|relay]`.
+10. `test_flag_off_shows_the_rows` and `test_seamless_and_inline_compose`.
+11. `test_one_step_filter`: a scan finds one `TOOL_CALL` filter in `executor.py`.
+12. `test_write_card_passes_the_filter`.
+
+**SBX-21c, frontend (Opus, shared run-status reducer).** Decision 3, client half,
+with the owner preview of D145.
+
+13. With quiet on, the row shows the fixed words. With quiet off, it shows the
+    step again.
+14. A value with any text key still draws only the fixed words.
+15. A card shows `WAITING_LABEL`. When it closes and quiet is on, the fixed words
+    return.
+16. The attach replay ends in the true state.
+17. Neither `withCustomEvent` nor the BFF keeps the event.
+18. The `toolSteps` labels of `build_tool` and `run_tool` hold no tool name and no
+    "sandbox".
+
+**SBX-21d, the card words (behind O5).** Decision 7.
+
+19. The card title and detail hold no "sandbox", and the name is fenced.
+
+**Flip prerequisite:** 20. the dev-stack demo with captures on task 3982. It waits
+for task 4230 (a model key on a dev stack).
+
+#### Files and verification
+
+`progress_notice.py`, `user_tool_build.py`, `gateway/chat_fold.py`,
+`chat_run_continuity.md` §4.11 and the new test file (21a). `executor.py`,
+`test_seamless_tools.py` (21b). `lib/runStep.ts`, `lib/runStatus.ts`,
+`hooks/useAgentChat.ts`, `lib/chatStream.ts`, `app/api/agent/chat/route.ts`,
+`lib/toolSteps.ts` and `src/lib/quietStep.test.ts` (21c). `sandbox_batch.py` and
+`test_sandbox_held_card.py` (21d).
+
+```bash
+timeout 900 uv run pytest tests/unit/test_user_tool_progress_line.py \
+  tests/unit/test_progress_notice.py tests/unit/test_user_tool_inline_build.py \
+  tests/unit/test_long_tool_liveness.py tests/unit/test_user_tool_build.py \
+  tests/unit/test_seamless_tools.py tests/unit/test_crm_answer_check_executor.py \
+  tests/unit/test_flag_reload.py -q -rs
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/quietStep.test.ts
+```
+
+**Tenancy (R5, R6, R8).** No table, migration, connection site or Redis key. The
+event goes on the run's own queue, and the flag reader takes the bound tenant.
+
+**Owner calls:** O5 (the card words, and that the marked-session build card
+keeps its words). The flip of `USER_TOOL_INLINE_ORGS` stays owner-only: the
+dev-phase grant of `enforcement-flip` is past, and `work_plan.md` §6 D4 should
+name the flag.
+
+---
+
 ## 13. Owner gates
 
 An agent refuses each of these by name. `maf_coding_engine.md` §12 says the
@@ -6042,6 +6201,9 @@ here, and each needs its own check before anyone acts on it.
 
 ## 16. Changelog
 
+- 2026-12-02: SBX-21 spec (task 3982). §12.11 holds the full slice from the Opus
+  audit of 2026-12-02. §12.8 follows the merged SBX-20b (PR 3415) and adds
+  SBX-20c, the owner call O4 about outside content.
 - 2026-12-01: specs for SBX-20 (§12.8), SBX-7 (§12.9) and SBX-15b (§12.10), from
   three Opus audits of 2026-12-01 (tasks 3981, 3806, 3817). SBX-6a (PR 3380) and
   SBX-20a (PR 3381) are merged dark.
