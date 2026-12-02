@@ -547,6 +547,7 @@ def test_par13a_the_push_rows_are_exempt_as_device(monkeypatch: pytest.MonkeyPat
     assert "device" in cp.EXEMPT_KINDS
     for key in PUSH_ROWS:
         assert cp.EXEMPT[key][0] == "device" and key not in cp.DEBT, key
+        assert key.split(" ", 1)[1].startswith("/api/push/"), key
     tables = _tables()
     tables["EXEMPT"]["POST /api/email/send"] = ("devices", "A kind that the owner never added.")
     assert bad_exemptions(tables) == [

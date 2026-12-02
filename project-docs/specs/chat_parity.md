@@ -824,9 +824,9 @@ says how many rows exist, and how to see the rest.
   exempts the four push rows as `device`, so the shell debt goes from 9 to 5.
   Only `POST /api/shell/intent` still waits. It is the model step of the
   command bar, and in the chat the turn of the member does that job. A ruling
-  on the intent row would take the shell debt to 2.
+  on the intent row would take the shell debt to 4.
 - **Decide (a): two rows wait for §7, item 6.** They are the approval queue
-  and its decision. With (a) and (b), the shell debt goes to 0. The safety
+  and its decision. With (a), (b) and AP-10, the shell debt goes to 0. The safety
   fence `test_no_person_present.py` refuses a tool that names
   `/actions/pending`, a read too. The decision waits for §7, item 6.
   `pending_actions` has no requester column, so a tool cannot tell an action
