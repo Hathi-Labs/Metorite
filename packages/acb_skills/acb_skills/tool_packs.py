@@ -3083,7 +3083,7 @@ PACK_TOKENS: dict[str, int] = {
     "mail-tasks": 1703,
     "calendar-day-state": 475,
     "settings": 1730,
-    "studio": 2858,
+    "studio": 2983,
     "studio-more": 4610,
     "studio-approvals": 1022,
     "studio-workflows": 2784,
