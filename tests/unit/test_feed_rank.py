@@ -49,6 +49,9 @@ class TestTheTable:
             # three reminder kinds above `agent_asks`.
             # AO-2: the AI vendor alert, above `overdue` as in KIND_ORDER.
             "provider_alert": 66,
+            # WS-STU I8b-1b: the connection ask, between `approval` and
+            # `due_today` as in KIND_ORDER.
+            "connection_ask": 57,
             "overdue": 63, "approval": 59, "due_today": 55, "notification": 51,
             "needs_reply": 47, "agent_asks": 43, "decision": 43,
             "agent_questions": 43, "promise_due": 42,
