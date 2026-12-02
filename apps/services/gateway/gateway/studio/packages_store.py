@@ -60,7 +60,7 @@ pointer of the author.
 
 **The save history (G17).** ``studio_draft_revisions`` holds each save of
 a draft: the whole manifest, its hash, a diff, a message and the author. The
-migration that adds the table (588 at build) owns its schema. Each writer of
+migration that adds the table (593 at build) owns its schema. Each writer of
 a draft takes a required ``author`` keyword with no default, so a new caller
 cannot skip the history by mistake (R7). :func:`create_package`,
 :func:`update_manifest` and :func:`rollback` append a revision in the same
@@ -1739,7 +1739,7 @@ async def list_pending_versions(db: Any, *, can_publish: bool,
 
 # --- the save history of a draft (WS-STU G17) --------------------------------
 #
-# Each save of a draft is a row of ``studio_draft_revisions`` (migration 588
+# Each save of a draft is a row of ``studio_draft_revisions`` (migration 593
 # at build): the whole manifest, its ``manifest_hash``, a diff against the
 # revision before it, a message and the author. History is append-only: no
 # statement here updates or deletes a revision. A revert writes a NEW revision
