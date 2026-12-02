@@ -67,7 +67,26 @@ tls_mode() {
   case "${m:-acme}" in acme|internal) printf '%s' "${m:-acme}" ;; *) fail "aroh-tls must be acme or internal" ;; esac
 }
 
-# The private address of aroh-sql-test, from the metadata that infra.sh set.
+# The demo seed (deploy.sh step 8). `demo` (the default) seeds the two
+# made-up organizations, as on the test stack. `none` seeds nothing: Aroh
+# production starts empty, and a person makes the first real organization in
+# the operator console (Ishaan, answer 145bd028, task 4257).
+seed_mode() {
+  local m
+  m="$(md instance/attributes/aroh-seed)"
+  case "${m:-demo}" in demo|none) printf '%s' "${m:-demo}" ;; *) fail "aroh-seed must be demo or none" ;; esac
+}
+
+# The deployment label that the operator console offers by default.
+deployment_label() {
+  local l
+  l="$(md instance/attributes/aroh-deployment-label)"
+  l="${l:-aroh-test}"
+  [[ "$l" =~ ^aroh-[a-z0-9-]+$ ]] || fail "aroh-deployment-label '$l' must start with aroh-"
+  printf '%s' "$l"
+}
+
+# The private address of the Cloud SQL instance, from the metadata that infra.sh set.
 sql_host() {
   local h
   h="$(md instance/attributes/aroh-sql-host)"

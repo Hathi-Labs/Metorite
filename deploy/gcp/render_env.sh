@@ -4,7 +4,7 @@
 # (AROH-2, task 4239). startup.sh runs it as root at each boot.
 #
 # The secrets come from Secret Manager, read with the VM's own Google identity
-# (the service account sa-aroh-app-test). Root reads them over the REST API
+# (sa-aroh-app-test on the test VM, sa-aroh-prod on aroh-prod-1). Root reads them over the REST API
 # with the token of the metadata server. The user acb cannot reach that server
 # (units/aroh-metadata-guard.service). No value is printed, and no value
 # touches the disk outside the four env files and the CA file.
@@ -81,9 +81,13 @@ base="$(base_host)"
 sslmode="$(md instance/attributes/aroh-sql-sslmode)"
 sslmode="${sslmode:-verify-ca}"
 case "$sslmode" in verify-ca|require) ;; *) fail "aroh-sql-sslmode must be verify-ca or require" ;; esac
+seed="$(seed_mode)"
 demo_email="$(md instance/attributes/aroh-demo-email)"
-demo_email="${demo_email:-dev@fracktal.in}"
-[[ "$demo_email" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail "aroh-demo-email is not an address"
+# The demo seed needs its executive, so `demo` keeps the dev_up.sh default.
+# With `none` (production) there is NO default: EXECUTIVE_EMAILS stays blank
+# until the metadata names a real person, so no stand-in address gets a role.
+if [ "$seed" = demo ]; then demo_email="${demo_email:-dev@fracktal.in}"; fi
+[ -z "$demo_email" ] || [[ "$demo_email" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail "aroh-demo-email is not an address"
 case "$AROH_BRAND" in aroh|metorite) ;; *) fail "AROH_BRAND in gcp.conf must be aroh or metorite" ;; esac
 declare -A var=(
   [APP_URL]="https://app.$base"
@@ -97,6 +101,7 @@ declare -A var=(
   [CONSOLE_DB]="$AROH_SQL_CONSOLE_DB"
   [DEMO_EMAIL]="$demo_email"
   [BRAND]="$AROH_BRAND"
+  [DEPLOYMENT_LABEL]="$(deployment_label)"
 )
 
 # render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.
@@ -153,14 +158,14 @@ fi
 
 # The public facts that deploy.sh prints. No secret.
 {
-  printf 'APP_URL=%s\nAPI_URL=%s\nOPERATOR_URL=%s\nDEMO_EMAIL=%s\nBRAND=%s\n' \
-    "${var[APP_URL]}" "${var[API_URL]}" "${var[OPERATOR_URL]}" "${var[DEMO_EMAIL]}" "${var[BRAND]}"
+  printf 'APP_URL=%s\nAPI_URL=%s\nOPERATOR_URL=%s\nDEMO_EMAIL=%s\nBRAND=%s\nSEED=%s\n' \
+    "${var[APP_URL]}" "${var[API_URL]}" "${var[OPERATOR_URL]}" "${var[DEMO_EMAIL]}" "${var[BRAND]}" "$seed"
 } > "$AROH_ETC/stack.conf"
 chmod 0644 "$AROH_ETC/stack.conf"
 
 if [ -n "$missing" ]; then
   fail "these secrets are missing, or the VM may not read them:$missing
-   HTTP 403: the admin has not given sa-aroh-app-test the accessor role (README.md §3, step 3).
+   HTTP 403: the VM's service account has no accessor role on them (README.md §3, step 3).
    HTTP 404: run  bash deploy/gcp/infra.sh secrets  on the operator's machine."
 fi
 say "Env files done"

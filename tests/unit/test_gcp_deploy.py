@@ -248,7 +248,9 @@ def test_the_psc_endpoint_must_target_this_instance():
     text = _read(GCP / "infra.sh")
     assert "pscServiceAttachmentLink" in text
     assert '"${target#*projects/}" != "${att#*projects/}"' in text
-    assert "case \"$ip\" in 10.41.*) printf" in text
+    # The range is a setting: 10.41. on test, 10.44. on production (AROH-7).
+    assert 'case "$ip" in "$AROH_SQL_ADDRESS_PREFIX"*) printf' in text
+    assert 'AROH_SQL_ADDRESS_PREFIX="${AROH_SQL_ADDRESS_PREFIX:-10.41.}"' in text
 
 
 def test_dbuser_keeps_the_password_off_the_command_line():
@@ -636,7 +638,7 @@ def test_the_brand_is_one_setting_in_gcp_conf():
     assert env["AROH_BRAND"] == "aroh"
     # One setting: no template or script writes the value itself.
     for p in sorted(GCP.rglob("*")):
-        if p.is_file() and p.name != "gcp.conf" and p.suffix != ".md":
+        if p.is_file() and p.name not in ("gcp.conf", "gcp.prod.conf") and p.suffix != ".md":
             assert not re.search(r"BRAND=['\"]?aroh\b", _read(p)), p.name
 
 
@@ -651,7 +653,8 @@ def test_the_render_and_the_builds_carry_the_brand():
     assert '[BRAND]="$AROH_BRAND"' in render
     assert "BRAND=%s" in render, "stack.conf carries the brand to deploy.sh"
     deploy = _read(GCP / "deploy.sh")
-    assert "export_names \"$AROH_ETC/stack.conf\"" in deploy and " BRAND\n" in deploy
+    stack_line = next(ln for ln in deploy.splitlines() if ln.startswith('export_names "$AROH_ETC/stack.conf"'))
+    assert "BRAND" in stack_line.split() and "SEED" in stack_line.split()
     builds = [ln for ln in deploy.splitlines() if "npm run build" in ln]
     assert builds and all("BRAND='$BRAND'" in ln for ln in builds)
     # A change of brand builds again.
@@ -679,3 +682,133 @@ def test_the_app_env_sets_the_tenancy_switches_of_production():
         assert app.get(name) == "true", name
     # The same section of the doc keeps these two off.
     assert app["EMAIL_SYNC_ENABLED"] == "false" and app["WORKFLOW_SCHEDULER_ENABLED"] == "false"
+
+
+# ── AROH-7 (task 4257): the production stack in the project aroh-prod ────────
+
+
+def _prod_env() -> dict[str, str]:
+    return _names(_read(GCP / "gcp.prod.conf"), commented=False)
+
+
+def test_the_prod_settings_keep_the_epic_fences():
+    import ipaddress
+    env = _prod_env()
+    assert env["AROH_PROJECT"] == "aroh-prod", "production lives in its own project"
+    for key in ("AROH_SUBNET", "AROH_VM", "AROH_FW_WEB", "AROH_FW_IAP_SSH", "AROH_SQL_INSTANCE",
+                "AROH_SQL_PSC_ENDPOINT", "AROH_NETWORK", "AROH_SECRET_PREFIX", "AROH_FW_DENY_INTERNAL",
+                "AROH_STATIC_IP_NAME", "AROH_DEPLOYMENT_LABEL"):
+        assert env[key].startswith("aroh-"), key
+    assert env["AROH_VM_SA_NAME"] == "sa-aroh-prod"
+    assert set(env["AROH_LABELS"].split(",")) == {"app=aroh", "env=prod"}
+    assert env["AROH_REGION"] == "asia-south1" and env["AROH_ZONE"].startswith("asia-south1-")
+    assert env["AROH_NETWORK"] == "aroh-prod-vpc", "never the default network"
+    assert env["AROH_BRAND"] == "aroh" and env["AROH_BASE_HOST"] == "aroh.si"
+    # The subnet sits in the Aroh block, apart from every test range, and the
+    # deny rule covers the rest of the block exactly.
+    aroh = ipaddress.ip_network("10.40.0.0/13")
+    own = ipaddress.ip_network(env["AROH_SUBNET_RANGE"])
+    assert own.subnet_of(aroh)
+    for test_range in ("10.40.0.0/20", "10.40.32.0/20", "10.40.48.0/20", "10.41.0.0/16"):
+        assert not own.overlaps(ipaddress.ip_network(test_range)), test_range
+    deny = [ipaddress.ip_network(r) for r in env["AROH_INTERNAL_DENY_RANGES"].split(",")]
+    for i, a in enumerate(deny):
+        assert a.subnet_of(aroh) and not a.overlaps(own), a
+        for b in deny[i + 1:]:
+            assert not a.overlaps(b), (a, b)
+    assert sum(n.num_addresses for n in deny) + own.num_addresses == aroh.num_addresses
+    # The PSC endpoint is a private address of the production subnet.
+    psc = ipaddress.ip_address(env["AROH_SQL_PSC_ADDRESS"])
+    assert psc in own and env["AROH_SQL_PSC_ADDRESS"].startswith(env["AROH_SQL_ADDRESS_PREFIX"])
+
+
+def test_prod_seeds_nothing_and_names_no_admin():
+    """Ishaan, answer 145bd028: no demo seed on production. The admin is not
+    decided, so the settings name no person (task 4257, 2026-12-02)."""
+    env = _prod_env()
+    assert env["AROH_SEED"] == "none"
+    assert "AROH_DEMO_EMAIL" not in env
+    assert "@" not in _read(GCP / "gcp.prod.conf").split("# Fence:")[1]
+    render = _read(GCP / "render_env.sh")
+    # The dev_up.sh default applies to the demo seed only.
+    assert 'if [ "$seed" = demo ]; then demo_email="${demo_email:-dev@fracktal.in}"; fi' in render
+    deploy = _read(GCP / "deploy.sh")
+    seed_block = deploy[deploy.index("# ── 8. The demo seed"):deploy.index("# ── 9. The evidence")]
+    first_if = seed_block.index('if [ "$SEED" = none ]; then')
+    assert first_if < seed_block.index("count=\"$(seeded_count)\""), "the switch comes before any seed step"
+    assert first_if < seed_block.index("uv run python scripts/demo_seed/seed_demo.py")
+
+
+def test_the_deploy_prints_the_probe_line():
+    deploy = _read(GCP / "deploy.sh")
+    assert "AROH-DEPLOYED sha=" in deploy and "AROH-PROBE sha=" in deploy
+    assert "pg_stat_ssl WHERE pid = pg_backend_pid()" in deploy
+    assert 'fail "AROH-PROBE: the database session is not encrypted"' in deploy
+
+
+def test_aroh_conf_takes_only_the_two_settings_files():
+    text = _read(GCP / "infra.sh")
+    assert 'case "$conf" in gcp.conf|gcp.prod.conf) ;; *) fail' in text
+
+
+def test_configure_never_starts_or_resets_the_vm():
+    text = _read(GCP / "infra.sh")
+    body = text[text.index("configure() {"):text.index("psc() {")]
+    calls = [ln.strip() for ln in body.splitlines() if ln.strip().startswith("gcloud ")]
+    assert calls, "configure calls gcloud"
+    for ln in calls:
+        assert " instances start " not in ln and " instances reset " not in ln, ln
+    assert "add-access-config" in body and 'status" != RESERVED' in body
+
+
+def _infra_prod(tmp_path: Path, cmd: str, **fake: str) -> subprocess.CompletedProcess[str]:
+    env = _stub_env(tmp_path, **fake)
+    env["AROH_CONF"] = "gcp.prod.conf"
+    return subprocess.run(["bash", str(GCP / "infra.sh"), cmd], capture_output=True, text=True,
+                          encoding="utf-8", env=env, timeout=60)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_prod_plan_calls_no_gcloud_and_targets_aroh_prod(tmp_path: Path):
+    bin_dir = _fake_gcloud(tmp_path)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": "gcp.prod.conf"}
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert not (bin_dir / "calls").exists(), "plan ran gcloud"
+    out = r.stdout.replace("\\,", ",")
+    assert "--project=aroh-prod" in out and "metorite-513907" not in out
+    assert "aroh-seed=none" in out and "aroh-base-host=aroh.si" in out
+    assert "aroh-deployment-label=aroh-prod" in out and "aroh-demo-email" not in out
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_another_settings_file_stops_infra(tmp_path: Path):
+    env = _stub_env(tmp_path)
+    env["AROH_CONF"] = "../../etc/passwd"
+    r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    assert r.returncode != 0 and "AROH_CONF must be" in r.stderr
+
+
+PROD_ATT = "projects/tenant-9/regions/asia-south1/serviceAttachments/a-prod"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(
+    ("fr", "found"),
+    [
+        (f"10.44.0.10\\t{URL}{PROD_ATT}\\tACCEPTED\\taroh-prod-vpc", True),
+        (f"10.41.0.10\\t{URL}{PROD_ATT}\\tACCEPTED\\taroh-prod-vpc", False),
+        (f"10.44.0.10\\t{URL}{PROD_ATT}\\tACCEPTED\\taroh-vpc", False),
+    ],
+    ids=["prod-range", "test-range-refused", "test-vpc-refused"],
+)
+def test_prod_vm_finds_only_its_own_psc_address(tmp_path: Path, fr: str, found: bool):
+    r = _infra_prod(tmp_path, "vm", FAKE_ATT=PROD_ATT, FAKE_FR=fr)
+    if found:
+        assert r.returncode == 0, r.stderr
+        assert "exists, kept" in r.stdout
+    else:
+        assert r.returncode != 0
+        assert "has no private address yet" in r.stderr

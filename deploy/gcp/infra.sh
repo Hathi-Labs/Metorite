@@ -14,6 +14,12 @@
 #   bash deploy/gcp/infra.sh vm            make the VM. It deploys at its first boot
 #   bash deploy/gcp/infra.sh redeploy REF  point the VM at REF, then reset it
 #   bash deploy/gcp/infra.sh status        read the VM, the rules and the secrets
+#   bash deploy/gcp/infra.sh psc           make the PSC endpoint of the Cloud SQL instance
+#   bash deploy/gcp/infra.sh configure     write the metadata of a VM that exists, attach
+#                                          its static IP. It never starts the VM.
+#
+# PRODUCTION (AROH-7, task 4257): put AROH_CONF=gcp.prod.conf before each
+# command. It then acts in the project aroh-prod, on aroh-prod-1 (README.md §12).
 #
 # What it makes, each with the name aroh-* and the label app=aroh:
 #   1. the subnet aroh-test, 10.40.48.0/20, in aroh-vpc (docs/gcp_aroh.md §3),
@@ -35,12 +41,28 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=deploy/gcp/gcp.conf
-. "$here/gcp.conf"
 
 say()  { printf '\n==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
 fail() { printf '\n!! %s\n' "$*" >&2; exit 1; }
+
+# The settings: gcp.conf (the test stack) by default, or gcp.prod.conf
+# (production, project aroh-prod, AROH-7) with AROH_CONF=gcp.prod.conf.
+# No other file name: the settings come from the repo, never from a path.
+conf="${AROH_CONF:-gcp.conf}"
+case "$conf" in gcp.conf|gcp.prod.conf) ;; *) fail "AROH_CONF must be gcp.conf or gcp.prod.conf" ;; esac
+# shellcheck source=deploy/gcp/gcp.conf
+. "$here/$conf"
+# Optional settings. gcp.prod.conf sets them, and gcp.conf leaves them out.
+AROH_SQL_ADDRESS_PREFIX="${AROH_SQL_ADDRESS_PREFIX:-10.41.}"
+AROH_SQL_PSC_ADDRESS="${AROH_SQL_PSC_ADDRESS:-}"
+AROH_STATIC_IP_NAME="${AROH_STATIC_IP_NAME:-}"
+AROH_BASE_HOST="${AROH_BASE_HOST:-}"
+AROH_DEMO_EMAIL="${AROH_DEMO_EMAIL:-}"
+AROH_SEED="${AROH_SEED:-}"
+AROH_DEPLOYMENT_LABEL="${AROH_DEPLOYMENT_LABEL:-}"
+[[ "$AROH_SQL_ADDRESS_PREFIX" =~ ^10\.[0-9]{1,3}\.$ ]] || fail "AROH_SQL_ADDRESS_PREFIX must look like 10.41."
+case "$AROH_SEED" in ""|demo|none) ;; *) fail "AROH_SEED must be demo or none" ;; esac
 
 cmd="${1:-plan}"
 shift || true
@@ -57,7 +79,7 @@ SA_EMAIL="$AROH_VM_SA_NAME@$AROH_PROJECT.iam.gserviceaccount.com"
 # ── The fences of the epic, checked on the settings before any call ─────────
 for n in "$AROH_SUBNET" "$AROH_VM" "$AROH_VM_SA_NAME" "$AROH_FW_WEB" "$AROH_FW_IAP_SSH" \
          "$AROH_SQL_INSTANCE" "$AROH_SQL_PSC_ENDPOINT" "$AROH_NETWORK" "$AROH_SECRET_PREFIX" \
-         "$AROH_FW_DENY_INTERNAL"; do
+         "$AROH_FW_DENY_INTERNAL" "${AROH_STATIC_IP_NAME:-aroh-unset}" "${AROH_DEPLOYMENT_LABEL:-aroh-unset}"; do
   case "$n" in
     aroh-*|sa-aroh-*) ;;
     *) fail "the name '$n' does not start with aroh-. Every resource takes the name aroh (D229)." ;;
@@ -113,7 +135,21 @@ sql_private_ip() {
     if [ -z "$att" ] || [ -z "$target" ] || [ "${target#*projects/}" != "${att#*projects/}" ] \
        || [ "$status" != ACCEPTED ] || [ "$net" != "$AROH_NETWORK" ]; then ip=""; fi
   fi
-  case "$ip" in 10.41.*) printf '%s' "$ip" ;; *) ;; esac
+  # The range of the stack: 10.41. for test (aroh-sql), 10.44. for production
+  # (the subnet aroh-prod). AROH_SQL_ADDRESS_PREFIX is checked at the top.
+  case "$ip" in "$AROH_SQL_ADDRESS_PREFIX"*) printf '%s' "$ip" ;; *) ;; esac
+}
+
+# The instance metadata of the VM. None of it is a secret. The optional keys
+# go in only when the settings name them, so the test stack keeps its defaults.
+vm_metadata() {  # SQL_IP
+  local m="block-project-ssh-keys=TRUE,aroh-repo=$AROH_REPO,aroh-ref=$AROH_REF,aroh-sql-host=$1"
+  m="$m,aroh-project=$AROH_PROJECT,aroh-secret-prefix=$AROH_SECRET_PREFIX"
+  [ -z "$AROH_BASE_HOST" ] || m="$m,aroh-base-host=$AROH_BASE_HOST"
+  [ -z "$AROH_DEMO_EMAIL" ] || m="$m,aroh-demo-email=$AROH_DEMO_EMAIL"
+  [ -z "$AROH_SEED" ] || m="$m,aroh-seed=$AROH_SEED"
+  [ -z "$AROH_DEPLOYMENT_LABEL" ] || m="$m,aroh-deployment-label=$AROH_DEPLOYMENT_LABEL"
+  printf '%s' "$m"
 }
 sql_has_public_ip() {
   gcloud sql instances describe "$AROH_SQL_INSTANCE" "${P[@]}" \
@@ -198,11 +234,89 @@ vm() {
       --boot-disk-size="${AROH_DISK_GB}GB" --boot-disk-type=pd-balanced \
       --shielded-secure-boot --shielded-vtpm --shielded-integrity-monitoring \
       --service-account="$SA_EMAIL" --scopes=cloud-platform \
-      --metadata="block-project-ssh-keys=TRUE,aroh-repo=$AROH_REPO,aroh-ref=$AROH_REF,aroh-sql-host=$sql_ip,aroh-project=$AROH_PROJECT,aroh-secret-prefix=$AROH_SECRET_PREFIX" \
+      --metadata="$(vm_metadata "$sql_ip")" \
       --metadata-from-file=startup-script="$here/startup.sh"
     # --labels labels the instance only. The boot disk takes the same name.
     run gcloud compute disks add-labels "$AROH_VM" "${P[@]}" --zone="$AROH_ZONE" --labels="$AROH_LABELS"
   fi
+}
+
+# ── configure: the settings of a VM that exists (production, AROH-7) ────────
+# aroh-prod-1 was made by hand on 2026-11-30, stopped, with no external IP.
+# configure writes its metadata and its startup script, and attaches the
+# reserved static IP $AROH_STATIC_IP_NAME. It NEVER starts the VM: the first
+# boot deploys, and a person starts it on purpose (README.md §12).
+configure() {
+  local sql_ip pub ip status nat
+  say "The VM $AROH_VM: metadata, startup script and static IP (it is not started)"
+  exists gcloud compute instances describe "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
+    || fail "$AROH_VM does not exist. configure changes a VM that exists, and makes none."
+  sql_ip="$(sql_private_ip)"
+  pub="$(sql_has_public_ip)"
+  [ -n "$sql_ip" ] || fail "$AROH_SQL_INSTANCE has no private address in $AROH_NETWORK yet. Run: AROH_CONF=$conf bash deploy/gcp/infra.sh psc"
+  [ "$pub" != "True" ] || fail "$AROH_SQL_INSTANCE has a public IP. The epic forbids it. Stop."
+  gcloud compute instances add-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
+    --metadata="$(vm_metadata "$sql_ip")" --metadata-from-file=startup-script="$here/startup.sh" >/dev/null
+  note "metadata written (aroh-sql-host=$sql_ip${AROH_BASE_HOST:+, aroh-base-host=$AROH_BASE_HOST}${AROH_SEED:+, aroh-seed=$AROH_SEED})"
+  [ -n "$AROH_STATIC_IP_NAME" ] || { note "no static IP in the settings, so none attached"; return 0; }
+  read -r ip status < <(gcloud compute addresses describe "$AROH_STATIC_IP_NAME" --region="$AROH_REGION" "${P[@]}" \
+    --format='value(address,status)' 2>/dev/null || true)
+  [[ "${ip:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "the static IP $AROH_STATIC_IP_NAME does not exist in $AROH_REGION"
+  nat="$(gcloud compute instances describe "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
+    --format='value(networkInterfaces[0].accessConfigs[0].natIP)' 2>/dev/null || true)"
+  if [ "$nat" = "$ip" ]; then
+    note "$AROH_STATIC_IP_NAME ($ip) is attached already, kept"
+  elif [ -n "$nat" ]; then
+    fail "$AROH_VM has the external IP $nat, not $AROH_STATIC_IP_NAME ($ip). Stop and check it."
+  elif [ "$status" != RESERVED ]; then
+    fail "$AROH_STATIC_IP_NAME ($ip) is $status: another resource uses it. Stop and check it."
+  else
+    gcloud compute instances add-access-config "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
+      --access-config-name="external-nat" --address="$ip" >/dev/null
+    note "$AROH_STATIC_IP_NAME ($ip) attached"
+  fi
+  note "Start it on purpose: gcloud compute instances start $AROH_VM --zone=$AROH_ZONE --project=$AROH_PROJECT"
+}
+
+# ── psc: the private endpoint of the Cloud SQL instance (production, AROH-7) ─
+# The same two steps as scripts/aroh/sql_test.sh --psc create, steps 3 and 4,
+# for $AROH_SQL_INSTANCE: an internal address in $AROH_SUBNET, and a
+# forwarding rule to the instance's service attachment. Google registers the
+# endpoint in Service Directory, so the account needs servicedirectory rights.
+psc() {
+  local attach have
+  [[ "$AROH_SQL_PSC_ADDRESS" =~ ^10\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "AROH_SQL_PSC_ADDRESS must be a 10.x address"
+  case "$AROH_SQL_PSC_ADDRESS" in "$AROH_SQL_ADDRESS_PREFIX"*) ;; *) fail "AROH_SQL_PSC_ADDRESS is not in $AROH_SQL_ADDRESS_PREFIX" ;; esac
+  attach="$(gcloud sql instances describe "$AROH_SQL_INSTANCE" "${P[@]}" --format='value(pscServiceAttachmentLink)' 2>/dev/null || true)"
+  [ -n "$attach" ] || fail "$AROH_SQL_INSTANCE has no PSC service attachment. Is PSC on?"
+  [ "$(sql_has_public_ip)" != "True" ] || fail "$AROH_SQL_INSTANCE has a public IP. The epic forbids it. Stop."
+
+  say "1. The endpoint address $AROH_SQL_PSC_ENDPOINT ($AROH_SQL_PSC_ADDRESS) in $AROH_SUBNET"
+  if have="$(gcloud compute addresses describe "$AROH_SQL_PSC_ENDPOINT" --region="$AROH_REGION" "${P[@]}" \
+      --format='value(address,subnetwork.basename())' 2>/dev/null)"; then
+    [ "$(printf '%s' "$have" | tr -s '[:space:]' ' ' | sed 's/ $//')" = "$AROH_SQL_PSC_ADDRESS $AROH_SUBNET" ] \
+      || fail "the address $AROH_SQL_PSC_ENDPOINT exists as '$have'. Stop and check it."
+    note "exists, kept"
+  else
+    gcloud compute addresses create "$AROH_SQL_PSC_ENDPOINT" --region="$AROH_REGION" "${P[@]}" \
+      --subnet="$AROH_SUBNET" --addresses="$AROH_SQL_PSC_ADDRESS" \
+      --description="PSC endpoint of $AROH_SQL_INSTANCE (AROH-7, task 4257)"
+    gcloud compute addresses update "$AROH_SQL_PSC_ENDPOINT" --region="$AROH_REGION" "${P[@]}" --update-labels="$AROH_LABELS"
+  fi
+
+  say "2. The endpoint (forwarding rule) $AROH_SQL_PSC_ENDPOINT to the service attachment"
+  if exists gcloud compute forwarding-rules describe "$AROH_SQL_PSC_ENDPOINT" --region="$AROH_REGION" "${P[@]}"; then
+    note "exists, kept"
+  else
+    gcloud compute forwarding-rules create "$AROH_SQL_PSC_ENDPOINT" --region="$AROH_REGION" "${P[@]}" \
+      --network="$AROH_NETWORK" --address="$AROH_SQL_PSC_ENDPOINT" --target-service-attachment="$attach" \
+      --description="PSC endpoint of $AROH_SQL_INSTANCE (AROH-7, task 4257)"
+    gcloud compute forwarding-rules update "$AROH_SQL_PSC_ENDPOINT" --region="$AROH_REGION" "${P[@]}" --update-labels="$AROH_LABELS"
+  fi
+  local found
+  found="$(sql_private_ip)"
+  [ -n "$found" ] || fail "the endpoint exists, but it is not ACCEPTED for $AROH_SQL_INSTANCE yet. Run psc again in a minute."
+  note "$AROH_SQL_INSTANCE answers on $found through $AROH_SQL_PSC_ENDPOINT"
 }
 
 # ── secrets: make each missing secret, with a generated value ───────────────
@@ -229,6 +343,8 @@ SECRETS=(
   "sql-server-ca:sqlca"
   "auth-google-id:operator"
   "auth-google-secret:operator"
+  "operator-google-id:operator"
+  "operator-google-secret:operator"
 )
 
 secrets() {
@@ -259,8 +375,8 @@ secrets() {
         note "$name: made from the server CA of $AROH_SQL_INSTANCE" ;;
     esac
   done
-  say "The admin gives $SA_EMAIL the role roles/secretmanager.secretAccessor on each secret above."
-  note "We do not give it. README.md §3, step 3, has the one command for each."
+  say "$SA_EMAIL must hold roles/secretmanager.secretAccessor on each secret above."
+  note "The admin gives it (per secret on test, on the project for aroh-prod). We never give it."
 }
 
 # ── dbuser: the Cloud SQL user of the stack ─────────────────────────────────
@@ -328,7 +444,7 @@ print(json.dumps({"name": sys.argv[1], "password": pw}))' \
 status() {
   gcloud compute instances describe "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
     --format='yaml(status,machineType.basename(),labels,tags.items,networkInterfaces[0].networkIP,networkInterfaces[0].accessConfigs[0].natIP,metadata.items[].key)' || true
-  gcloud compute firewall-rules list "${P[@]}" --filter="name~^aroh-vpc-allow-.*-app" \
+  gcloud compute firewall-rules list "${P[@]}" --filter="network~/$AROH_NETWORK\$ AND name~^aroh-" \
     --format='table(name,sourceRanges.list(),allowed[].map().firewall_rule().list(),targetTags.list())' || true
   gcloud secrets list "${P[@]}" --filter="name~$AROH_SECRET_PREFIX-" --format='value(name)' || true
 }
@@ -354,6 +470,8 @@ case "$cmd" in
   secrets)  mode=apply; check; secrets ;;
   dbuser)   mode=apply; check; dbuser ;;
   status)   mode=apply; check; status ;;
+  psc)      mode=apply; check; psc ;;
+  configure) mode=apply; check; configure ;;
   redeploy) redeploy "${1:-}" ;;
-  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, dbuser, vm, status or redeploy." ;;
+  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, dbuser, psc, vm, configure, status or redeploy." ;;
 esac

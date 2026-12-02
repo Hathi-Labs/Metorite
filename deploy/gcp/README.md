@@ -228,3 +228,52 @@ gcloud compute firewall-rules delete aroh-vpc-allow-web-app --project=metorite-5
 ```
 
 Keep the subnet, the service account and the secrets for the next stack.
+
+## 12. Production: `aroh-prod-1` in the project `aroh-prod` (AROH-7)
+
+Production has its own project, `aroh-prod`. The settings are in
+`gcp.prod.conf`. Put `AROH_CONF=gcp.prod.conf` before each `infra.sh` command.
+Task 4257 holds the describe output of each resource.
+
+**What is different from the test stack:**
+
+| Setting | Production |
+|---|---|
+| Hosts | `app.aroh.si`, `api.aroh.si`, `operator.aroh.si`, on the static IP `aroh-prod-ip` |
+| Network | `aroh-prod-vpc`, subnet `aroh-prod` (`10.44.0.0/20`), Cloud NAT `aroh-prod-nat` |
+| Database | `aroh-sql-prod`, through the PSC endpoint `aroh-sql-prod-psc` (`10.44.0.10`) |
+| Secrets | `aroh-prod-*` in `aroh-prod`. `sa-aroh-prod` reads them through its project role |
+| Seed | `aroh-seed=none`: no demo organization. The database starts empty |
+| Executive email | Not set. The production admin is not decided yet |
+| Operator Google sign-in | The client is in the env, but `OPERATOR_TOKEN_SOURCE` is unset, so it stays off |
+
+**The steps, in order.** Each step is safe to run again.
+
+1. `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh apply`. It keeps the
+   subnet, the two rules and the service account. It adds the deny rule.
+2. `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh secrets`. It keeps each
+   secret that has a value, and it names each one that a person must add.
+3. `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh psc`. It makes the private
+   endpoint of `aroh-sql-prod`. It needs `servicedirectory` rights in `aroh-prod`.
+4. `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh dbuser`. It makes the
+   Cloud SQL user `acb`.
+5. `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure`. It writes the
+   metadata of `aroh-prod-1` and attaches `aroh-prod-ip`. It does not start the VM.
+6. Check that the three host names resolve to the static IP:
+   `getent hosts app.aroh.si api.aroh.si operator.aroh.si`. Caddy needs this
+   for its certificates.
+7. Start the VM on purpose:
+   `gcloud compute instances start aroh-prod-1 --zone=asia-south1-a --project=aroh-prod`.
+   The first boot deploys. A later deploy is
+   `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh redeploy <ref>`.
+
+**The evidence** is in the serial port:
+`gcloud compute instances get-serial-port-output aroh-prod-1 --zone=asia-south1-a --project=aroh-prod | grep -a -E 'AROH-(DEPLOYED|PROBE)'`.
+
+- `AROH-DEPLOYED` gives the commit and the HTTP code of each host.
+- `AROH-PROBE` gives the database read: `ssl=t`, the count of migrations and
+  the count of organizations. With `aroh-seed=none`, `orgs=0` until a person
+  makes the first organization.
+
+**Not done by these steps:** the first organization and its admin, operator
+Google sign-in, and customer go-live. Each one waits on a decision of the owner.
