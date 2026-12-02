@@ -273,28 +273,39 @@ export type AskResult = { ok: true } | { ok: false; message: string };
 /** The words when the gateway gave none. */
 export const ASK_FAILED = `${productName()} could not send the ask. Try again in a moment.`;
 
-async function askCall(pkg: string, name: string, method: "POST" | "DELETE", fetchImpl: typeof fetch): Promise<AskResult> {
-  const base = `/api/studio/packages/${encodeURIComponent(pkg)}/connections/ask`;
+/** The answer of an ask or a withdraw. The gateway's own words win when it sends them. */
+async function askResult(res: Response): Promise<AskResult> {
+  if (res.ok) return { ok: true };
+  const body: unknown = await res.json().catch(() => null);
+  const detail = isObject(body) && isObject(body.detail) ? body.detail : null;
+  const message = detail && typeof detail.message === "string" && detail.message ? detail.message : ASK_FAILED;
+  return { ok: false, message };
+}
+
+/**
+ * Ask the admins to connect one name of the draft. The gateway decides if the caller may ask. The path
+ * and the verb are literals, so the chat parity fence can read them.
+ */
+export async function askAdmin(pkg: string, name: string, fetchImpl: typeof fetch = fetch): Promise<AskResult> {
   try {
-    const res = method === "POST"
-      ? await fetchImpl(base, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) })
-      : await fetchImpl(`${base}?name=${encodeURIComponent(name)}`, { method });
-    if (res.ok) return { ok: true };
-    const body: unknown = await res.json().catch(() => null);
-    const detail = isObject(body) && isObject(body.detail) ? body.detail : null;
-    const message = detail && typeof detail.message === "string" && detail.message ? detail.message : ASK_FAILED;
-    return { ok: false, message };
+    const res = await fetchImpl(`/api/studio/packages/${encodeURIComponent(pkg)}/connections/ask`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
+    });
+    return await askResult(res);
   } catch {
     return { ok: false, message: ASK_FAILED };
   }
 }
 
-/** Ask the admins to connect one name of the draft. The gateway decides if the caller may ask. */
-export function askAdmin(pkg: string, name: string, fetchImpl: typeof fetch = fetch): Promise<AskResult> {
-  return askCall(pkg, name, "POST", fetchImpl);
-}
-
-/** Withdraw the ask of the caller for one name. */
-export function withdrawAsk(pkg: string, name: string, fetchImpl: typeof fetch = fetch): Promise<AskResult> {
-  return askCall(pkg, name, "DELETE", fetchImpl);
+/** Withdraw the ask of the caller for one name. The path and the verb are literals. */
+export async function withdrawAsk(pkg: string, name: string, fetchImpl: typeof fetch = fetch): Promise<AskResult> {
+  try {
+    const res = await fetchImpl(
+      `/api/studio/packages/${encodeURIComponent(pkg)}/connections/ask?name=${encodeURIComponent(name)}`,
+      { method: "DELETE" },
+    );
+    return await askResult(res);
+  } catch {
+    return { ok: false, message: ASK_FAILED };
+  }
 }
