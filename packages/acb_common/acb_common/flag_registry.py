@@ -1580,6 +1580,17 @@ class FlagRegistry(BaseSettings):
     # section 6A.17b. Fence: tests/unit/test_provider_alerts.py.
     provider_alert_orgs: str = ""
 
+    # PUSH-ASK (task 4960): PUSH_INTERRUPTS_ORGS lists the org ids whose
+    # members get a web push for each bell row of an interrupt kind: an agent
+    # question, a decision, an assignment and a mention. It also opens the
+    # desktop chat card and the "Turn on" of the account switcher. `*` opens
+    # every org. Empty opens none, the default. It reaches a real person, so a
+    # production flip is the owner's. Reader:
+    # `gateway.push.flags.interrupts_allowed`. A SIGHUP reload applies a
+    # change. Spec: calendar_events_reminders.md section 10.5. Fence:
+    # tests/unit/test_interrupt_push.py.
+    push_interrupts_orgs: str = ""
+
     # OB-8: PUSH_PROMPT_ORGS lists the org ids whose phone members see the
     # chat sheet that asks them to turn on push. `*` opens every org. Empty
     # opens none. Reader: `gateway.push.flags.prompt_allowed`. Spec:
@@ -2139,6 +2150,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     projects_sprints_orgs
     projects_templates_orgs
     provider_alert_orgs
+    push_interrupts_orgs
     salesforce_mirror_orgs
     seamless_tools_orgs
     spawn_subagents_orgs

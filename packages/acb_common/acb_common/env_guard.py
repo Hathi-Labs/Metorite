@@ -772,6 +772,10 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # WS-OB OB-8: the push prompt. PUSH_PROMPT_ORGS opens the chat sheet for an
     # org, so a tenant that set it could open the sheet for every org.
     "PUSH_PROMPT_",
+    # PUSH-ASK (task 4960): PUSH_INTERRUPTS_ORGS sends a web push for each
+    # interrupt bell row of an org, so a tenant that set it could send a push
+    # to the members of every org.
+    "PUSH_INTERRUPTS_",
     # WS-VOX VOX-3: IMAGE_ANALYSIS_ORGS lets the chat send an image to a model
     # for an org, and each call draws credits. A tenant that set it could
     # open it for every org on the box.
