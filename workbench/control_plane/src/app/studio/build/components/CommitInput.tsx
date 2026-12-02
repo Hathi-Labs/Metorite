@@ -16,7 +16,7 @@
 import { useEffect, useState } from "react";
 
 import { Input } from "@/components/ui/Input";
-import { clipCodePoints, fieldMaxLength, typedText } from "@/lib/studio/codePoints";
+import { clipCodePoints, fieldMaxLength, keepCaret, typedText } from "@/lib/studio/codePoints";
 import { commitText } from "@/lib/studio/draftEdit";
 import { usePendingText } from "@/lib/studio/pendingText";
 
@@ -56,10 +56,7 @@ export default function CommitInput({ label, value, placeholder, className, disa
           const composing = (e.nativeEvent as InputEvent).isComposing === true;
           const next = typedText(prev, el.value, maxChars, composing);
           // A refused key puts the caret back where it was, after the browser moved it to the end.
-          if (next === prev && el.value !== prev) {
-            const caret = Math.max(0, (el.selectionStart ?? prev.length) - (el.value.length - prev.length));
-            setTimeout(() => el.setSelectionRange(caret, caret), 0);
-          }
+          if (next === prev && el.value !== prev) keepCaret(el, prev, (run) => setTimeout(run, 0));
           setText(next);
           onEdit?.();
         }}

@@ -39,3 +39,20 @@ export function typedText(prev: string, raw: string, cap: number, composing: boo
   if (codePointLength(prev) >= cap && raw.length - prev.length <= 2) return prev;
   return clipCodePoints(raw, cap);
 }
+
+/** The part of an input that `keepCaret` needs. */
+export interface CaretField {
+  value: string;
+  selectionStart: number | null;
+  setSelectionRange: (start: number, end: number) => void;
+}
+
+/**
+ * After a refused key the browser has put the new text in the field and moved the caret to the
+ * end. This puts the caret where the member typed. `later` runs it after React has set the old
+ * text back (`setTimeout` in the field).
+ */
+export function keepCaret(el: CaretField, prev: string, later: (run: () => void) => void): void {
+  const caret = Math.max(0, (el.selectionStart ?? prev.length) - (el.value.length - prev.length));
+  later(() => el.setSelectionRange(caret, caret));
+}
