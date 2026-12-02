@@ -175,6 +175,20 @@ describe("the node cards of the map", () => {
     expect(out).toContain('data-agent-sub-failed=""');
     expect(out).toContain("100 working");
   });
+  it("takes the narrow count on a paused card, so the Paused chip keeps its room (AMR-22 and LIMIT-1c)", () => {
+    const fleet = splitFleet();
+    fleet.sessions[0] = { ...fleet.sessions[0], paused_limit: "usage_limit", subagents: { total: 128, working: 100, failed: 0, done: 0, names: [] } };
+    const g = layoutGraph(buildLensModel(fleet), { ...NEW_VIEW, mode: "active", person: "", find: "", pin: null, unit: 1, nameOf: (e) => e });
+    const out = renderToStaticMarkup(createElement(GraphCard, { data: data(g.nodes.find((n) => n.id === "s:boss")!) }));
+    expect(out).toContain('data-agent-paused="usage_limit"');
+    expect(out).toContain('data-agent-down-short="narrow"');
+    // The numbers stay those of the full form, and the title keeps every word.
+    expect(out).toContain("100 working");
+    // A card that is not paused, with the same count and no wait pill, keeps the wide form.
+    fleet.sessions[0] = { ...fleet.sessions[0], paused_limit: undefined };
+    const free = layoutGraph(buildLensModel(fleet), { ...NEW_VIEW, mode: "active", person: "", find: "", pin: null, unit: 1, nameOf: (e) => e });
+    expect(renderToStaticMarkup(createElement(GraphCard, { data: data(free.nodes.find((n) => n.id === "s:boss")!) }))).not.toContain('data-agent-down-short="narrow"');
+  });
   it("shows the same job numbers in the narrow count as in the full one (AMR-22)", () => {
     type Card = Parameters<typeof DownShort>[0]["session"];
     const card = (subs: number, total: number, working: number, failed: number) =>

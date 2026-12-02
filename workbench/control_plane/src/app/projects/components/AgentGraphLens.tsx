@@ -125,7 +125,7 @@ import { agentRollupParts, isNeedsYou, machinesTip, personFootParts, rollupParts
 import { teamCountWords, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { EVERYONE } from "./AgentDetails";
 import { JobLine, JobLink } from "./AgentJobs";
-import { CARD_FACE, CHIP, COUNT_CHIP, COUNT_ROOM, CardFact, CountLine, DownShort, FootPills, HeadAge, MachineChip, PausedLimitChip, RoleChip, STATE_PILL, SessionCard, WORK_LINE_CLASS, narrowCount, ZoomCue, hasZoomCue, pressKeys } from "./AgentSessionCard";
+import { CARD_FACE, COUNT_CHIP, COUNT_ROOM, CardFact, CountLine, DownShort, FootPills, HeadAge, MachineChip, PausedLimitChip, RoleChip, STATE_PILL, SessionCard, WORK_LINE_CLASS, narrowCount, ZoomCue, hasZoomCue, pressKeys } from "./AgentSessionCard";
 import { MachineLimitBadges } from "./MachineLimit";
 import { BucketRow, Square, Squares, TileCounts, rowSquares } from "./AgentSquares";
 

@@ -275,11 +275,12 @@ export function MachineChip({ session, onOpen }: { session: Pick<LensSession, "h
 
 /**
  * AMR-22. When the count of a map card drops its "N working" words: beside a
- * wait pill, and with a failed sub-agent beside jobs. The numbers stay those of
+ * wait pill, with a paused limit chip (LIMIT-1c), and with a failed sub-agent beside jobs. The numbers stay those of
  * the full form, and the title of the count keeps every word.
  */
-export function narrowCount(session: Pick<LensSession, "subs" | "jobs" | "jobRows">, fact: string | null): boolean {
-  return fact !== null || (session.subs.failed > 0 && jobTotal(session) > 0);
+export function narrowCount(session: Pick<LensSession, "subs" | "jobs" | "jobRows"> & Partial<Pick<LensSession, "pausedLimit">>, fact: string | null): boolean {
+  // LIMIT-1c: the "Paused: limit" chip needs the room that a wide count would take, so a paused card counts in the narrow form.
+  return fact !== null || Boolean(session.pausedLimit) || (session.subs.failed > 0 && jobTotal(session) > 0);
 }
 
 /** The raised face of a card inside an agent edge. */
