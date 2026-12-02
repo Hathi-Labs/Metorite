@@ -169,7 +169,7 @@ call. No route calls them yet.
 
 **The draft files (G8a, task 4857).** ``ai_studio_rows/G8.md`` section G8a.
 The draft of a package may hold TS and TSX files in ``apps.draft_files``, with
-``apps.draft_files_sha256`` (the file that adds them is 588 at build). The
+``apps.draft_files_sha256`` (the file that adds them is 589 at build). The
 CHECK ``apps_draft_files`` holds the shape of 534 on the database.
 :func:`save_draft_files` is the one writer and :func:`get_draft_files` the
 one reader. Only the owner reads and writes them. Each save locks the row,
