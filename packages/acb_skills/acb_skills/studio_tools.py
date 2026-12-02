@@ -99,6 +99,7 @@ from acb_common.card_body import (
 from acb_common.door_values import KEY_RE, compact_json, door_value
 from acb_common.paging import bounds, page_line, paged
 from acb_common.settings import internal_auth_headers
+from acb_common.studio_consent import consent
 from acb_common.studio_manifest import (
     BLOCKS,
     LAYOUTS,
@@ -122,6 +123,9 @@ from acb_common.studio_manifest import (
     STUDIO_VERSION,
     Manifest,
     ManifestError,
+    action_class,
+    connection_item,
+    connection_scopes,
     held_targets,
     manifest_hash,
     parse_uses,
@@ -464,6 +468,17 @@ def _frame_lines(manifest: dict[str, Any], fence: bool) -> list[str]:
     return lines
 
 
+def _connection_name(item: Any, fence: bool = False) -> str:
+    """One connection of the outline. An object item (STU-I9a) shows its
+    name, and its account when it declares one. It never shows the Python
+    text of a dict. Each part is a name of :func:`_name`, so the cap holds."""
+    if not isinstance(item, dict):
+        return _name(item, fence)
+    name = _name(item.get("name", "?"), fence)
+    account = item.get("as")
+    return f"{name} as {_name(account, fence)}" if isinstance(account, str) else name
+
+
 def outline_text(manifest: Any, fence: bool = False) -> str:
     """A deterministic text of the counts and the names in *manifest*.
 
@@ -490,7 +505,7 @@ def outline_text(manifest: Any, fence: bool = False) -> str:
         n = len(actions) if isinstance(actions, list) else 0
         skill_line = f"Skill: yes ({n} actions)"
     conns = manifest.get("connections")
-    conn_names = [_name(c, fence) for c in conns] if isinstance(conns, list) else []
+    conn_names = [_connection_name(c, fence) for c in conns] if isinstance(conns, list) else []
     head = (f"App {_name(manifest.get('id', '?'), fence)}: "
             f"{_name(manifest.get('name', '?'), fence)}")
     return "\n".join([
@@ -6137,6 +6152,17 @@ _APV_NOTE = ("Approve to approve this version for the organization. Its owner ca
 _APV_REJECT_NOTE = ("Approve means yes: the version is rejected, and it stays rejected. "
                     "Reject means no: nothing changes.")
 _APV_WONT_FIT = "This version does not fit on one card, so nothing was {act}."
+#: The refusals of an approve card that cannot show all that the app can do
+#: (STU-J2b-3c). Each one sends the approver to the screen of the approvals.
+_APV_REVIEW_THERE = " Review the version whole on the approvals page, /studio/approvals."
+_APV_CARD_FULL = ("This version can do more than one card can show, so no card shows and "
+                  "nothing was approved." + _APV_REVIEW_THERE)
+_APV_CARD_CUT = ("The skill instructions of this version do not fit whole on one card, so no "
+                 "card shows and nothing was approved." + _APV_REVIEW_THERE)
+_APV_NO_CLASS = ("{n} actions of this version have no known class, so no card shows and nothing "
+                 "was approved." + _APV_REVIEW_THERE)
+_APV_NO_CATALOG = ("The classes of the actions could not be read, so no card shows and nothing "
+                   "was approved. {why}")
 _APV_NOT_LISTED = ("This version is not in the list of the apps that wait for an approval, so "
                    "no card shows and nothing was approved. Call studio_list_approvals.")
 _APV_TOO_LONG = ("The manifest of this version is too long to review in chat, so nothing was "
@@ -6362,6 +6388,109 @@ async def studio_list_approvals() -> dict[str, Any]:
                                    + (_APV_LIST_HIDDEN if hidden else "")))
 
 
+#: The consent keys that the approve card shows with rows of its own, or not
+#: at all. ``run_as`` names a member of an install, and a manifest has none.
+_APPROVE_OWN_TERMS = frozenset({"connections", "runtime", "run_as"})
+#: The tail of the count row of an approve card.
+_APPROVE_HIDDEN_TAIL = "No person sees them."
+
+
+def _approve_action_rows(manifest: dict[str, Any],
+                         classes: dict[str, str]) -> tuple[list[tuple[str, str]], int, int]:
+    """The action rows of an approve card, the count of the actions with no
+    class, and the count of the characters that the rows drop. Each action is
+    one short row ``- «id» uses «uses» (class X)``, the riskiest first. An
+    action with no class shows ``class ?``. :func:`action_class` is the rule."""
+    raw = manifest.get("actions")
+    items = [a for a in raw if isinstance(a, dict)] if isinstance(raw, list) else []
+    tagged = sorted(((action_class(a.get("uses"), classes), a) for a in items),
+                    key=lambda p: (_CLASS_ORDER.get(p[0] or "?", -1), str(p[1].get("id"))))
+    rows: list[tuple[str, str]] = [
+        ("actions", f"Actions and what each can do ({len(tagged)}):" if tagged
+         else "Actions and what each can do (0): none")]
+    dropped = 0
+    for cls, a in tagged:
+        aid, n_id = _shown_count(a.get("id"))
+        uses, n_uses = _shown_count(a.get("uses"))
+        dropped += n_id + n_uses
+        rows.append(("actions", f"- {aid} uses {uses} (class {cls or '?'})"))
+    return rows, sum(1 for cls, _ in tagged if cls is None), dropped
+
+
+def _approve_connection_rows(manifest: dict[str, Any]) -> tuple[list[tuple[str, str]], int]:
+    """One short row for each connection: the name, the account that
+    ``connection_as`` resolves, and EVERY scope. An item that the grammar
+    cannot read shows as its JSON text, so it never drops out."""
+    label = CONSENT_LABELS["connections"]
+    raw = manifest.get("connections")
+    items = raw if isinstance(raw, list) else []
+    if not items:
+        return [("connections", f"{label}: none")], 0
+    rows: list[tuple[str, str]] = []
+    dropped = 0
+    for item in items:
+        found = connection_item(item)
+        if found is None:
+            text, n = _shown_count(compact_json(item))
+            rows.append(("connections", f"{label}: {text}, which the card cannot read"))
+            dropped += n
+            continue
+        name, n = _shown_count(found[0])
+        dropped += n
+        scopes = connection_scopes(item)
+        if scopes is None:
+            asked = "a scope list that the card cannot read"
+        elif not scopes:
+            asked = "no scope named"
+        else:
+            parts = [_shown_count(scope) for scope in scopes]
+            dropped += sum(n for _, n in parts)
+            asked = "scopes " + ", ".join(text for text, _ in parts)
+        rows.append(("connections", f"{label}: {name} with the {found[1]} account, {asked}"))
+    return rows, dropped
+
+
+def _approve_rows(manifest: dict[str, Any],
+                  classes: dict[str, str]) -> tuple[list[tuple[str, str]], int]:
+    """The rows that only an approve card adds (STU-J2b-3c): what the app can
+    do. The actions with their classes, each connection, the roles, the
+    runtime, the terms of ``studio_consent.consent`` (the hooks, the triggers,
+    the sends and the shapes among them, by :func:`_consent_rows`), and the
+    skill instructions as the long row ``body``. The second value counts the
+    actions with no class. Each manifest string goes through
+    :func:`_shown_count`, so it cannot forge a row. A row of the count of the
+    characters that the card drops comes last."""
+    rows, no_class, dropped = _approve_action_rows(manifest, classes)
+    conns, n = _approve_connection_rows(manifest)
+    rows.extend(conns)
+    dropped += n
+    roles = manifest.get("roles")
+    shown_roles = [_shown_count(r) for r in (roles if isinstance(roles, list) else [])]
+    dropped += sum(n for _, n in shown_roles)
+    rows.append(("roles", "Roles: " + (", ".join(t for t, _ in shown_roles) or "none")))
+    kind, n = _shown_count(runtime_kind(manifest))
+    dropped += n
+    runtime = manifest.get("runtime")
+    pkgs = runtime.get("packages") if isinstance(runtime, dict) else None
+    pinned = [_shown_count(f"{k}=={v}") for k, v in (pkgs.items() if isinstance(pkgs, dict) else ())]
+    dropped += sum(n for _, n in pinned)
+    rows.append(("runtime", f"{CONSENT_LABELS['runtime']}: kind {kind}"
+                 + (", packages " + ", ".join(t for t, _ in pinned) if pinned else ", no package")))
+    agreed = consent(manifest)
+    terms, n = _consent_rows({k: v for k, v in agreed.items() if k not in _APPROVE_OWN_TERMS})
+    rows.extend(terms)
+    dropped += n
+    skill = manifest.get("skill")
+    if isinstance(skill, dict):
+        # card_body cuts only the keys of D169 item 9, so the instructions ride
+        # as ``body``, as in :func:`_skill_rows`. An approve refuses a cut.
+        text, n = _shown_count(skill.get("instructions"))
+        dropped += n
+        rows.append(("body", f"Instructions: {text}"))
+    rows.extend(_hidden_rows([("manifest", dropped)], _APPROVE_HIDDEN_TAIL))
+    return rows, no_class
+
+
 async def _move_card(pid: str, version: int, move: str) -> dict[str, Any] | None:
     """The ONE card of an approve or a reject (*move*), in every chat. Return
     None to go on, or the answer. The card shows the row of the list that
@@ -6371,7 +6500,13 @@ async def _move_card(pid: str, version: int, move: str) -> dict[str, Any] | None
     version that the POST moves. With no such row, no card shows and nothing
     moves. An approve of a row whose manifest the list cuts, or does not
     show, is refused with no card: the approver could not read all that they
-    approve. A row whose hash is not the hash of its manifest is refused."""
+    approve. A row whose hash is not the hash of its manifest is refused.
+
+    STU-J2b-3c: an approve card also holds the rows of :func:`_approve_rows`,
+    with the classes from the catalog of this call. It refuses with no card
+    when the catalog read fails, when an action has no class, when the short
+    rows do not fit and when the card is cut, in every chat. A reject card
+    stays the bounded summary."""
     act = "approved" if move == "approve" else "rejected"
     reply, rows = await _pending_rows()
     if not reply.ok:
@@ -6416,12 +6551,29 @@ async def _move_card(pid: str, version: int, move: str) -> dict[str, Any] | None
     if move == "approve":
         note, title = _APV_NOTE, f"Approve the app {name} for the organization?"
         detail = f"Version {version}. Its owner can then install it for everyone."
+        # STU-J2b-3c: the approver judges an app of another member for the
+        # whole organization, so the card shows what the app can do.
+        try:
+            classes = _skill_classes(await _read_catalog())
+        except _Refused as exc:
+            return _refusal(_APV_NO_CATALOG.format(why=exc))
+        more, no_class = _approve_rows(manifest, classes)
+        if no_class:
+            return _refusal(_APV_NO_CLASS.format(n=no_class))
+        card.extend(more)
+        try:
+            context: str = card_body(note, card)
+        except CardWontFit:
+            return _refusal(_APV_CARD_FULL)
+        if is_cut(context):
+            # In EVERY chat: a cut hides a part of what the approver agrees to.
+            return _refusal(_APV_CARD_CUT)
     else:
         note, title = _APV_REJECT_NOTE, f"Reject the app {name} for the organization?"
         detail = f"Version {version}. The organization cannot install it, and it stays rejected."
-    # Each row is short and capped, so the card fits for any manifest (about
-    # 3,100 of 4,000 characters at the caps). A reject is never refused for room.
-    context = await _card(note, card, _APV_WONT_FIT.format(act=act))
+        # Each row is short and capped, so the card fits for any manifest (about
+        # 3,100 of 4,000 characters at the caps). A reject is never refused for room.
+        context = await _card(note, card, _APV_WONT_FIT.format(act=act))
     decision = await _decide(title, detail, context)
     if decision != "approved":
         return _pkg_not_done(f"Nothing was {act}.", decision, context, card)
