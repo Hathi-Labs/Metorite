@@ -129,8 +129,8 @@ export type Operation = "read" | "write";
 export const NO_RIGHT =
   "Only a holder of admin:access:manage changes who writes code. Ask an admin of your organization.";
 export const NOT_AVAILABLE = "Code settings are not available for your organization.";
-export const UNREADABLE_READ = "The code setting cannot be read now. Try again in a few seconds.";
-export const UNREADABLE_WRITE = "The code setting cannot be saved now. Nothing changed. Try again in a few seconds.";
+export const UNREADABLE_READ = "The server cannot read the code setting now. Try again in a few seconds.";
+export const UNREADABLE_WRITE = "The server cannot save the code setting now. Nothing changed. Try again in a few seconds.";
 export const BAD_TIME = "The page sent a time that the server cannot read. Load the list again, then make your change.";
 export const TOO_LARGE = `The list is too large. A list holds at most ${MAX_WRITERS} writers.`;
 export const NOT_ACCEPTED = "The server did not accept that writer. Use an email address or group:<slug>.";
