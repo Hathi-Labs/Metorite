@@ -11,6 +11,8 @@
  *   - return early from the cache in `compile` without `cache.set` -> "a second compile hits the cache".
  *   - keep a timeout in the cache -> "a compile over the limit gives timeout".
  *   - raise COMPILE_CACHE_SIZE past 8 -> "holds at most 8 entries".
+ *   - drop `logOverride` from `compileWithEsbuild` -> "refuses a computed import(m) and require(n)".
+ *   - drop `resolveDir: NO_DISK_DIR` from the file loader -> "refuses a template import, and reads no disk".
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -25,6 +27,7 @@ import { KIT_ICON_NAMES, screenIconNames } from "./frameRuntime";
 import { STUDIO_LIMITS } from "./limits";
 import {
   COMPILE_CACHE_SIZE,
+  COMPUTED_IMPORT_TEXT,
   CompileCache,
   SCREEN_ALLOWED_IMPORTS,
   compileKey,
@@ -130,6 +133,54 @@ describe("refuses an import outside the five", () => {
     }
     expect(resolveScreenImport("./a", "x/b.tsx", { "x/a.ts": "" })).toEqual({ kind: "file", path: "x/a.ts" });
     expect(resolveScreenImport("../../a", "x/b.tsx", { "a.ts": "" }).kind).toBe("refused");
+  });
+
+  it("refuses a computed import(m) and require(n), with the file, the line and the column", async () => {
+    for (const [name, body] of [
+      ["import(m)", 'const m = "./part";\nexport async function load() { return import(m); }\n'],
+      ["require(n)", 'const n = "./part";\nexport function load() { return require(n); }\n'],
+      ["import(m + .tsx)", 'const m = "./part";\nexport async function load() { return import(m + ".tsx"); }\n'],
+      ["require(`${n}`)", 'const n = "./part";\nexport function load() { return require(`${n}`); }\n'],
+    ] as const) {
+      const r = await compileWithEsbuild(node, screen('import "./part";\n' + OK, { "part.ts": body }));
+      expect(r.ok, name).toBe(false);
+      if (r.ok) continue;
+      expect(r.error.code, name).toBe("compile_failed");
+      expect(r.error.problems?.[0], name).toMatchObject({ file: "part.ts", line: 2, text: COMPUTED_IMPORT_TEXT });
+      expect(r.error.problems?.[0].column, name).toBeGreaterThan(1);
+    }
+  });
+
+  it("refuses a template import, and reads no disk", async () => {
+    for (const [name, call] of [
+      ["import(`./${x}`)", "import(`./${x}`)"],
+      ["require(`./${x}`)", "require(`./${x}`)"],
+      ['import("./" + x)', 'import("./" + x)'],
+    ] as const) {
+      const started = Date.now();
+      const r = await compileWithEsbuild(node, screen(`const x = "words";\nexport async function load() { return ${call}; }\n` + OK, { "words.ts": "export const a = 1;\n" }));
+      expect(r.ok, name).toBe(false);
+      if (r.ok) continue;
+      expect(r.error.code, name).toBe("compile_failed");
+      expect(r.error.problems, name).toHaveLength(1);
+      expect(r.error.problems?.[0], name).toMatchObject({ file: "index.tsx", line: 2, text: COMPUTED_IMPORT_TEXT });
+      // A glob over the folder of the process reads the whole app, and takes seconds.
+      expect(Date.now() - started, name).toBeLessThan(2000);
+    }
+  });
+
+  it("keeps a literal import() and require() of a file of the map", async () => {
+    const files = screen(
+      'async function load() { return (await import("./lib/words")).label + require("./lib/more").more + (await import(`./lib/words`)).label; }\n' +
+        "export default function S() { void load(); return null; }\n",
+      { "lib/words.ts": 'export const label = "Visits";\n', "lib/more.ts": 'export const more = "Calls";\n' },
+    );
+    const r = await compileWithEsbuild(node, files);
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    if (r.ok) {
+      expect(r.js).toContain('"Visits"');
+      expect(r.js).toContain('"Calls"');
+    }
   });
 
   it("names the line and the column of a syntax error", async () => {

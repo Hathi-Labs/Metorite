@@ -161,6 +161,23 @@ const ENTRY_NS = "cc-screen-entry";
 const FILE_NS = "cc-screen";
 const RUNTIME_NS = "cc-runtime";
 
+/**
+ * A folder that is on no disk. Each file of a screen loads with it as its
+ * folder, so a template import such as `import(\`./${x}\`)` finds no file and
+ * fails. Without it, node esbuild reads the folder of the process for the glob.
+ */
+const NO_DISK_DIR = "/__cc_screen_no_disk__";
+
+/**
+ * The esbuild warnings of an import with a computed name, `import(m)` and
+ * `require(n)`. The compile makes each one an error (acceptance 2).
+ */
+const COMPUTED_IMPORT_LOG_IDS = ["unsupported-dynamic-import", "unsupported-require-call"] as const;
+
+/** The text of each refusal of a computed import, for the author. */
+export const COMPUTED_IMPORT_TEXT =
+  'A screen may not import a computed name. Write the name of the file in quotes, as in import("./part").';
+
 function loaderOf(p: string): "tsx" | "ts" | "jsx" | "js" {
   return p.endsWith(".tsx") ? "tsx" : p.endsWith(".ts") ? "ts" : p.endsWith(".jsx") ? "jsx" : "js";
 }
@@ -186,10 +203,12 @@ export function screenImportPlugin(files: ScreenFiles): Plugin {
           `import Screen from "./${SCREEN_ENTRY}";\n` +
           `globalThis.${SCREEN_RUNTIME_GLOBAL}.mount(Screen);\n`,
         loader: "js",
+        resolveDir: NO_DISK_DIR,
       }));
       b.onLoad({ filter: /.*/, namespace: FILE_NS }, (args) => ({
         contents: files[args.path],
         loader: loaderOf(args.path),
+        resolveDir: NO_DISK_DIR,
       }));
       b.onLoad({ filter: /.*/, namespace: RUNTIME_NS }, (args) => ({
         contents: `module.exports = globalThis.${SCREEN_RUNTIME_GLOBAL}.modules[${JSON.stringify(args.path)}];\n`,
@@ -204,10 +223,15 @@ export interface EsbuildApi {
   build(options: Record<string, unknown>): Promise<{ outputFiles?: { text: string }[] }>;
 }
 
+/** True for the error of a computed import: the two esbuild warnings, or a glob that found no file. */
+function isComputedImport(m: Message): boolean {
+  return (COMPUTED_IMPORT_LOG_IDS as readonly string[]).includes(m.id) || /^Could not resolve (?:import|require)\("[^"]*\*/.test(m.text);
+}
+
 function problemOf(m: Message): CompileProblem {
   const loc = m.location;
   const file = (loc?.file ?? SCREEN_ENTRY).replace(new RegExp(`^(?:${FILE_NS}|${ENTRY_NS}):`), "");
-  return { file, line: loc?.line ?? 1, column: (loc?.column ?? 0) + 1, text: m.text };
+  return { file, line: loc?.line ?? 1, column: (loc?.column ?? 0) + 1, text: isComputedImport(m) ? COMPUTED_IMPORT_TEXT : m.text };
 }
 
 /**
@@ -229,6 +253,8 @@ export async function compileWithEsbuild(esbuild: EsbuildApi, files: ScreenFiles
       logLevel: "silent",
       legalComments: "none",
       define: { "process.env.NODE_ENV": '"production"' },
+      // A computed `import(m)` or `require(n)` is an error, never a warning.
+      logOverride: Object.fromEntries(COMPUTED_IMPORT_LOG_IDS.map((id) => [id, "error"])),
       // Keep each import that has no `type` mark, so an unused import outside the
       // standard set is refused too, and is never left out without a word.
       tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true } },
