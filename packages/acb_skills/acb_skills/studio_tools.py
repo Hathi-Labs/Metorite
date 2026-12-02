@@ -3549,6 +3549,7 @@ _NOTES_TEXT = "The release notes are text."  # the 422 of the publish route
 _PACKAGE_EXISTS = "package_exists"
 _OUT_OF_SYNC = "objects_out_of_sync"
 _DRAFT_CHANGED = "draft_changed"  # packages.DRAFT_CHANGED
+_FILES_UNNAMED = "files_unnamed"  # packages.FILES_UNNAMED, the reason of a 409 draft_changed
 
 _PKG_NO_ID = "The package id must be a UUID. Use the package_id that studio_save gave."
 _PKG_NOT_YOURS = ("No package of yours has this id, or AI Studio is not open for this "
@@ -3581,6 +3582,11 @@ _PKG_RACED_PUBLISH = ("The stored draft changed after its plan was checked, so n
                       "published. Ask the member which draft to publish. To get the based_on of "
                       "the stored draft, call studio_save with your manifest and no package_id. "
                       "Save with it, show the plan card, then publish.")
+#: The answer to the 409 ``draft_changed`` with the reason ``files_unnamed``:
+#: the draft holds code files, and the chat publish names none (G16a, task
+#: 4887). It is not a race, so it names no save, no plan and no retry.
+_PKG_FILES_UNNAMED = ("This draft holds code files, and a chat cannot publish them yet. "
+                      "Publish it in Studio.")
 _PKG_MOVED = "The stored draft changed while the card was open. Nothing was {act}. Ask again."
 _PKG_EXISTS = ("You have a package with this manifest id. To save to it, call studio_save with "
                "its package_id and based_on.")
@@ -3888,6 +3894,13 @@ def _code(reply: _Reply) -> str:
     detail = _detail(reply)
     code = detail.get("code") if isinstance(detail, dict) else None
     return code if isinstance(code, str) else ""
+
+
+def _reason(reply: _Reply) -> str:
+    """The ``reason`` of a refusal body, or "" (G16a: ``files_unnamed``)."""
+    detail = _detail(reply)
+    reason = detail.get("reason") if isinstance(detail, dict) else None
+    return reason if isinstance(reason, str) else ""
 
 
 def _outline_of(manifest: Any) -> str:
@@ -4443,6 +4456,9 @@ async def studio_publish(package_id: str, notes: str = "") -> dict[str, Any]:
     except _Refused as exc:
         return _refusal(str(exc))
     if reply.status == 409 and _code(reply) == _DRAFT_CHANGED:
+        if _reason(reply) == _FILES_UNNAMED:
+            return _refusal(_PKG_FILES_UNNAMED, status=409, code=_DRAFT_CHANGED,
+                            reason=_FILES_UNNAMED, package_id=pid)
         return _refusal(_PKG_RACED_PUBLISH, status=409, code=_DRAFT_CHANGED, package_id=pid)
     if reply.status == 409 and _code(reply) == _OUT_OF_SYNC:
         return _problems(reply, stored)
