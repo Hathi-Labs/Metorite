@@ -100,11 +100,11 @@ def _go(world: Any, fn: Any) -> Any:
 async def _package_with_versions(org: str, count: int = 1) -> str:
     """A package of OLGA with *count* published versions."""
     async with tenant_session(org) as db:
-        pkg = await store.create_package(db, OLGA, _manifest())
+        pkg = await store.create_package(db, OLGA, _manifest(), author=store.NO_HISTORY)
     for i in range(count):
         if i:
             async with tenant_session(org) as db:
-                await store.update_manifest(db, OLGA, pkg.id, _manifest(purpose=f"Purpose {i}."))
+                await store.update_manifest(db, OLGA, pkg.id, _manifest(purpose=f"Purpose {i}."), author=store.NO_HISTORY)
         async with tenant_session(org) as db:
             assert await store.publish_version(db, OLGA, pkg.id, f"v{i + 1}", catalog=CATALOG)
     return pkg.id

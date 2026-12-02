@@ -11,8 +11,10 @@ Spec: ``project-docs/specs/crm_connectors.md`` §4.1 (Egress) and §7.1 SA6.
 * With ``max_bytes``, the request asks for ``Accept-Encoding: identity``.
 * ``request_https`` passes a cap to ``send`` only when the caller sets it, so
   an older double of ``send`` still serves every other caller.
-* A scan: only files under ``crm_sources/salesforce/`` pass ``max_bytes`` or
-  ``total_s`` to a guard call. A plant in a copy proves that the scan sees it.
+* A scan: only files under ``crm_sources/salesforce/`` and the one file
+  ``connections/api_discovery.py`` (API-8a S4a, ``api_connections.md``
+  §2.14, OT16) pass ``max_bytes`` or ``total_s`` to a guard call. A plant in
+  a copy proves that the scan sees it.
 
 Every request passes the REAL guard over an ``httpx.MockTransport``. No test
 needs DNS or a socket.
@@ -34,6 +36,16 @@ ROOT = Path(__file__).resolve().parents[2]
 GATEWAY = ROOT / "apps" / "services" / "gateway" / "gateway"
 #: The one folder whose files may pass a cap.
 CAP_DIR = "crm_sources/salesforce/"
+#: The one file outside :data:`CAP_DIR` that may pass a cap: the fetch of an
+#: OpenAPI document (API-8a S4a, 4 MiB in 20 seconds).
+CAP_FILE = "connections/api_discovery.py"
+
+
+def _allowed(found: str) -> bool:
+    """True for a ``<file>:<line>`` of a file that may pass a cap. The file
+    must be :data:`CAP_FILE` exactly, or under :data:`CAP_DIR`."""
+    rel = found.rsplit(":", 1)[0]
+    return rel == CAP_FILE or rel.startswith(CAP_DIR)
 
 PUBLIC_IP = "93.184.216.34"
 URL = "https://api.example.test/data"
@@ -276,12 +288,27 @@ def cap_calls(root: Path) -> list[str]:
     return found
 
 
-def test_only_the_salesforce_adapter_passes_a_cap() -> None:
+def test_only_the_salesforce_adapter_and_the_document_fetch_pass_a_cap() -> None:
+    """OT16 (API-8a S4a): exactly ``connections/api_discovery.py`` and
+    ``crm_sources/salesforce/`` pass a cap. Mutation: pass ``max_bytes`` in
+    any other gateway file, and this fails."""
     found = cap_calls(GATEWAY)
-    outside = [f for f in found if not f.startswith(CAP_DIR)]
+    outside = [f for f in found if not _allowed(f)]
     assert outside == [], outside
-    # Not vacuous: the adapter's one door passes both caps.
+    # Not vacuous: the adapter's one door passes both caps, and so does the
+    # one fetch of the document draft.
     assert any(f.startswith(CAP_DIR + "client.py") for f in found), found
+    assert [f for f in found if f.startswith(CAP_FILE + ":")], found
+
+
+@pytest.mark.parametrize("found", [
+    "connections/api_discovery.py.bak:3", "connections/api_discovery_two.py:3",
+    "connections/x/api_discovery.py:3", "routes/integrations_api_connect.py:9",
+])
+def test_the_allow_list_names_the_one_file_exactly(found: str) -> None:
+    assert not _allowed(found)
+    assert _allowed("connections/api_discovery.py:12")
+    assert _allowed("crm_sources/salesforce/client.py:40")
 
 
 @pytest.mark.parametrize("snippet", [

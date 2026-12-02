@@ -899,6 +899,19 @@ async def test_a_save_with_the_based_on_of_the_last_save_writes_and_gives_a_new_
     assert gw.packages[saved["package_id"]]["manifest"] == other
 
 
+async def test_each_draft_write_sends_the_chat_stamp_and_a_read_sends_none(gw) -> None:
+    """G17 review P1. The create and the save of ``studio_save`` send
+    ``X-Actor-Via: chat:studio``, so the save history names Mira as the
+    author. A read sends no stamp. Mutation: drop ``via=`` -> red."""
+    saved = await _save(_visit())
+    await st.studio_save(_visit(name="Other"), saved["package_id"], saved["based_on"])
+    sent = {(m, re.sub(r"[0-9a-f-]{36}", "{}", p)): h.get("X-Actor-Via")
+            for m, p, _b, h in gw.calls}
+    assert sent[("POST", "/studio/packages")] == "chat:studio" == st.ACTOR_VIA
+    assert sent[("PUT", "/studio/packages/{}/draft")] == "chat:studio"
+    assert all(h.get("X-Actor-Via") is None for m, _p, _b, h in gw.calls if m == "GET")
+
+
 async def test_a_save_equal_to_the_stored_draft_writes_nothing(gw) -> None:
     """A second try after a network miss is safe: the PUT that worked is not
     made twice, and the old based_on does not block it."""
