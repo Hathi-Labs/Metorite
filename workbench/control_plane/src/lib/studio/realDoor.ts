@@ -480,6 +480,13 @@ export interface PackageDetail {
   nav: NavSection[];
   /** The `access` of each object of the manifest, by object name (C8a). Absent when the answer has none. */
   objectAccess?: Record<string, Record<string, unknown>[] | null>;
+  /**
+   * REL-R4c-3. The names of ALL the objects that the manifest declares: the draft for the owner, the
+   * installed version for a viewer. It is the twin of `_declared_objects` in `invoke.py`, so a bare
+   * `task`, `person` or `project` that it does not hold is a core target (`coreKindOf`). `objects`
+   * is not the same: it holds the published rows. Absent: the form keeps the id box of such a target.
+   */
+  objectNames?: string[];
 }
 
 /**
@@ -581,8 +588,13 @@ export async function getPackage(id: string, fetchImpl: typeof fetch = fetch): P
   const pages = Array.isArray(manifest.pages) ? (manifest.pages.filter(isObject) as unknown as PageDef[]) : [];
   const nav = Array.isArray(manifest.nav) ? (manifest.nav.filter(isObject) as unknown as NavSection[]) : [];
   const objectAccess: Record<string, Record<string, unknown>[] | null> = {};
+  const objectNames: string[] = [];
   for (const o of Array.isArray(manifest.objects) ? manifest.objects.filter(isObject) : []) {
-    if (typeof o.name === "string") objectAccess[o.name] = Array.isArray(o.access) ? o.access.filter(isObject) : null;
+    if (typeof o.name !== "string") continue;
+    objectAccess[o.name] = Array.isArray(o.access) ? o.access.filter(isObject) : null;
+    objectNames.push(o.name);
   }
-  return { id, name: String(pkg.name ?? ""), access: packageAccess(pkg), actions, objects, views, pages, nav, objectAccess };
+  return {
+    id, name: String(pkg.name ?? ""), access: packageAccess(pkg), actions, objects, views, pages, nav, objectAccess, objectNames,
+  };
 }

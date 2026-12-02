@@ -17,7 +17,10 @@
  * M6. The picker of many links offers the held links again: "adds a link of many".
  * M7 (REL-R4b-2). `pickTarget` gives null for a CRM core target: the four CRM form cases fail.
  * M8 (REL-R4b-2). `pickerOf` gives a CRM target the failure words of the door: "searches the CRM list".
+ * M9 (REL-R4c-3). `pickTarget` gives null for a bare task, person or project: the related form cases fail.
+ * M10 (REL-R4c-3). `pickTarget` reads `targets` in place of the declared names: "reads ALL the declared objects".
  */
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -47,6 +50,8 @@ vi.mock("@/components/ui/Button", async (original) => {
 import { CrmError, TRY_AGAIN } from "@/app/crm/lib/api";
 import { LINKED_RECORD } from "@/lib/studio/blocks";
 import { CRM_SEARCH_REFUSED, corePickTarget } from "@/lib/studio/corePick";
+import { ProjectsApiError } from "@/app/projects/lib/api";
+import { ShortTaskQuery, TASK_QUERY_SHORT, relatedPickTarget } from "@/lib/studio/relatedPick";
 import { type Row, type StudioDataDoor, type StudioSource, withMeta } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { checkForm, initialDrafts, storedLinks } from "@/lib/studio/formModel";
@@ -55,7 +60,7 @@ import { relationTargets,
   PICK_FAILED, PICK_PAGE, PICK_SCAN, type RelationTargets, pickFailed, pickSource, pickTarget, searchRecords,
 } from "@/lib/studio/relationPick";
 
-import StudioForm, { FormView, PICK_PLACEHOLDER, UNLINK_WARNING } from "./StudioForm";
+import StudioForm, { FormView, MORE_LINKS_HINT, PICK_PLACEHOLDER, UNLINK_WARNING } from "./StudioForm";
 
 const NAMED = "11111111-aaaa-4aaa-8aaa-111111111111";
 const HIDDEN = "22222222-bbbb-4bbb-8bbb-222222222222";
@@ -347,5 +352,152 @@ describe("the relation control of the form", () => {
     // A form with no targets keeps the REL-R2 control: the workflow write form (a known gap).
     const plain = renderToStaticMarkup(createElement(StudioForm, { fields: [OWNER], door, action: "object:visit.create" }));
     expect(plain).toContain("The id of the linked record");
+  });
+});
+
+describe("the related pick of a bare task, person or project (REL-R4c-3)", () => {
+  const TASK: FieldSpec = { key: "job", type: "relation", label: "Job", to: "task" };
+  const LEAD: FieldSpec = { key: "lead", type: "relation", label: "Lead person", to: "person" };
+  const PLANT: FieldSpec = { key: "plant", type: "relation", label: "Plant", to: "project" };
+  const CREW: FieldSpec = { key: "crew", type: "relation", label: "Crew", to: "person", many: true };
+  // The app declares `visit` and `site`. `site` has a list verb, so it is in TARGETS too.
+  const DECLARED = ["visit", "customer", "site"];
+  const view = (drafts: Record<string, string>, onDraft: (k: string, d: unknown) => void, fields: FieldSpec[],
+    initial?: Row, declared: readonly string[] | null = DECLARED) =>
+    renderToStaticMarkup(createElement(FormView, {
+      fields, drafts, errors: {}, formId: "f", names: NAMES, links: storedLinks(fields, initial),
+      pick: { door, targets: TARGETS, declared: declared ?? undefined }, onDraft, onBlur: () => {}, onSubmit: () => {},
+    }));
+  const picker = () => pickers.at(-1)!;
+  const press = (match: (p: Record<string, unknown>) => boolean) => (buttons.find(match)!.onClick as () => void)();
+
+  it("picks a bare core name that the app declares as no object, and keeps the id box with no declared names", () => {
+    expect(pickTarget(TASK, TARGETS, DECLARED)).toBe(relatedPickTarget("task"));
+    expect(pickTarget(LEAD, TARGETS, DECLARED)).toBe(relatedPickTarget("person"));
+    expect(pickTarget(PLANT, {}, [])).toBe(relatedPickTarget("project"));
+    // No declared names: the form does not guess, so the id box stays.
+    expect(pickTarget(TASK, TARGETS)).toBeNull();
+    // No targets: the workflow write form and the step player keep the id box (a known gap).
+    expect(pickTarget(TASK, undefined, DECLARED)).toBeNull();
+  });
+
+  it("reads ALL the declared objects, and not only the objects with a list verb", () => {
+    // A declared `task` with no list verb is that object: no picker, and no Projects search.
+    expect(pickTarget(TASK, TARGETS, [...DECLARED, "task"])).toBeNull();
+    // A declared `task` with a list verb keeps the REL-R3 picker of the door.
+    const own = { ...TARGETS, task: { label: "Job card", fields: [{ key: "name", type: "text" as const }] } };
+    expect(pickTarget(TASK, own, [...DECLARED, "task"])).toBe(own.task);
+    // A published `task` row that the manifest dropped is no declared object: the core task, as on the server.
+    expect(pickTarget(TASK, own, DECLARED)).toBe(relatedPickTarget("task"));
+  });
+
+  it.each([
+    ["task", "Task"], ["person", "Person"], ["project", "Project"],
+  ])("gives a new record of %s the one picker, no id box and no id hint, and a pick sends the id", (to, label) => {
+    const onDraft = vi.fn();
+    const f: FieldSpec = { ...TASK, to };
+    const html = view({ job: "" }, onDraft, [f]);
+    expect(html).toContain('role="combobox"');
+    expect(html).toContain(`placeholder="${PICK_PLACEHOLDER}"`);
+    expect(pickers).toHaveLength(1);
+    expect(picker().label).toBe(label);
+    expect(picker().id).toBe("f-job");
+    noId(html);
+    (picker().onChange as (h: unknown) => void)({ id: FRESH, name: "Pump repair" });
+    expect(onDraft).toHaveBeenLastCalledWith("job", FRESH);
+    const out = checkForm([f], { job: FRESH });
+    expect(out.ok && out.value).toEqual({ job: { id: FRESH } });
+  });
+
+  it("searches tasks through the Projects client, sends no short query, and a refusal shows the fixed words", async () => {
+    view({ job: "" }, () => {}, [TASK]);
+    const search = picker().search as (q: string) => Promise<unknown>;
+    await expect(search("ab")).rejects.toBeInstanceOf(ShortTaskQuery);
+    expect(crmCalls).toEqual([]);
+    crmAnswer.body = { rows: [{ id: FRESH, title: "Fix the pump" }, { id: BARE, title: "" }], total: 2, truncated: false, query: "pump" };
+    expect(await search("pump")).toEqual([{ id: FRESH, name: "Fix the pump" }, { id: BARE, name: "(untitled)" }]);
+    expect(crmCalls).toEqual(["/api/projects/search?q=pump"]);
+    expect(reads).toHaveLength(0); // the door reads nothing for a core target
+    const failed = picker().errorText as (e: unknown) => string;
+    expect(failed(new ShortTaskQuery())).toBe(TASK_QUERY_SHORT);
+    expect(failed(new ProjectsApiError("projects_access_denied: ops only", 403))).toBe("You cannot search tasks.");
+    expect(failed(new ProjectsApiError("not found", 404))).toBe("You cannot search tasks.");
+  });
+
+  it("opens the picker on Change, never an id box, and Keep the current link puts the link back", () => {
+    const onDraft = vi.fn();
+    const row: Row = { id: "r1", plant: { id: NAMED } };
+    const named = view({ plant: NAMED }, onDraft, [PLANT], row);
+    expect(named).toContain(">Acme Plant</div>"); // the name of REL-R4c from `names`
+    expect(pickers).toHaveLength(0);
+    press((p) => p["aria-label"] === "Change Plant");
+    expect(onDraft).toHaveBeenLastCalledWith("plant", "");
+    buttons.length = 0;
+    const html = view({ plant: "" }, onDraft, [PLANT], row);
+    expect(html).toContain('role="combobox"');
+    expect(picker().id).toBe("f-plant"); // Change moves the focus to this box
+    expect(picker().label).toBe("Project");
+    expect(html).toContain("Keep the current link");
+    noId(html);
+    press((p) => p.children === "Keep the current link");
+    expect(onDraft).toHaveBeenLastCalledWith("plant", NAMED);
+  });
+
+  it("adds a person to a field of many links, offers no person it holds, and shows no hint of ids", async () => {
+    const row: Row = { id: "r1", crew: [{ id: NAMED }] };
+    const onDraft = vi.fn();
+    const html = view({ crew: NAMED }, onDraft, [CREW], row);
+    expect(html).toContain("Acme Plant");
+    expect(html).not.toContain(MORE_LINKS_HINT);
+    noId(html);
+    crmAnswer.body = { rows: [{ id: NAMED, name: "Held" }, { id: FRESH, name: "Asha Rao", preferred_name: "Ash" }], total: 2 };
+    expect(await (picker().search as (q: string) => Promise<unknown>)("a")).toEqual([{ id: FRESH, name: "Ash" }]);
+    expect(crmCalls).toEqual(["/api/people?q=a&status=active"]);
+    (picker().onChange as (h: unknown) => void)({ id: FRESH, name: "Ash" });
+    expect(onDraft).toHaveBeenLastCalledWith("crew", `${NAMED}\n${FRESH}`);
+    const out = checkForm([CREW], { crew: `${NAMED}\n${FRESH}` }, row);
+    expect(out.ok && out.value).toEqual({ crew: [{ id: NAMED }, { id: FRESH }] });
+  });
+
+  it("keeps the id box of a bare core name when the form gets no declared names", () => {
+    const html = view({ job: "" }, () => {}, [TASK], undefined, null);
+    expect(html).toContain("The id of the linked record");
+    expect(pickers).toHaveLength(0);
+  });
+
+  it("gives the create form and the edit of StudioForm the picker when the page passes the declared names", () => {
+    const html = renderToStaticMarkup(createElement(StudioForm, {
+      fields: [TASK, CREW], door, action: "object:visit.create", targets: {}, declared: [],
+    }));
+    expect(pickers).toHaveLength(2);
+    noId(html);
+    pickers.length = 0;
+    const edit = renderToStaticMarkup(createElement(StudioForm, {
+      fields: [PLANT], door, action: "object:visit.update", initial: { id: "r1", plant: { id: NAMED } }, names: NAMES,
+      targets: TARGETS, declared: DECLARED,
+    }));
+    expect(edit).toContain('aria-label="Plant: Acme Plant"');
+    noId(edit);
+    // A form with targets and no declared names keeps the id box.
+    const plain = renderToStaticMarkup(createElement(StudioForm, { fields: [TASK], door, action: "object:visit.create", targets: TARGETS }));
+    expect(plain).toContain("The id of the linked record");
+  });
+
+  it("each surface that passes targets passes the declared names too", () => {
+    const files = [
+      "../../app/studio/package-preview/page.tsx", "../../app/studio/package-preview/AppFrame.tsx",
+      "./StudioRecord.tsx", "./StudioNewButton.tsx",
+    ];
+    let n = 0;
+    for (const f of files) {
+      const src = readFileSync(new URL(f, import.meta.url), "utf8");
+      for (const m of src.matchAll(/<[A-Z]\w*\b[^<]*?targets=\{targets\}[\s\S]*?\/>/g)) {
+        n += 1;
+        expect(m[0], f).toMatch(/\bdeclared=\{/);
+      }
+    }
+    expect(n).toBe(9);
+    const frame = readFileSync(new URL(files[1], import.meta.url), "utf8");
+    expect(frame).toMatch(/<StudioRecord [^>]*declared=\{detail\.objectNames\}/);
   });
 });

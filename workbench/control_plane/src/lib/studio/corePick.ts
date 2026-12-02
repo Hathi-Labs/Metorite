@@ -30,6 +30,16 @@ export const CRM_SEARCH_REFUSED = "You cannot search the CRM.";
 const sameId = (a: string, b: string): boolean =>
   a.replace(/-/g, "").toLowerCase() === b.replace(/-/g, "").toLowerCase();
 
+/**
+ * The name of one hit of a core search. An empty name reads "(untitled)", and never the id. A name
+ * that only repeats the id of the record is no name, so it reads "(untitled)" too. The search of a
+ * task, a person and a project (`relatedPick.ts`) uses the same rule.
+ */
+export function hitNameOf(raw: unknown, id: string): string {
+  const name = typeof raw === "string" ? raw.trim() : "";
+  return name && !sameId(name, id) ? name : UNTITLED;
+}
+
 /** The list of the CRM that each core target searches. A company is an organization of the CRM. */
 export const CORE_ENTITY: Readonly<Record<CoreCrmTarget, EntitySlug>> = {
   "crm.lead": "leads",
@@ -73,9 +83,7 @@ export async function searchCore(
   for (const row of page.rows ?? []) {
     const hit = lookupValue(target.entity, row);
     if (!hit.id || skip.has(hit.id)) continue;
-    const name = hit.name.trim();
-    // A name that only repeats the id of the record is no name: it reads "(untitled)" too.
-    out.push({ id: hit.id, name: name && sameId(name, hit.id) ? UNTITLED : name || UNTITLED });
+    out.push({ id: hit.id, name: hitNameOf(hit.name, hit.id) });
   }
   return out;
 }
