@@ -1503,6 +1503,9 @@ NOT_STARTED_INLINE = ("No result can come back for this part of the request now,
                       "the capacity for it is full. Answer the parts of the request that you "
                       "can. Then say plainly which part you could not do, and that the member "
                       "can ask again later.")
+REFUSED_INLINE = ("No result can come back for this part of the request now. Answer the "
+                  "parts of the request that you can. Then say plainly which part you could "
+                  "not do.")
 INLINE_USED = ("build_tool refused: this request had its one new tool already. Answer the "
                "parts of the request that you can. Then say plainly which part you could not "
                "do. Nothing started.")
@@ -1979,10 +1982,14 @@ async def build_tool(gap_id: str, read_scopes: list[str], brief: str,
                 await stack.aclose()
                 # The build did not start, so no build row holds the gap, and
                 # an inline run keeps its one build (decision 10).
-                _log_build(org, run, gap, "not_started", int((time.monotonic() - started) * 1000), 0)
+                _log_build(org, run, gap,
+                           f"not_started_{type(exc).__name__}" if inline else "not_started",
+                           int((time.monotonic() - started) * 1000), 0)
                 if inline:
                     _INLINE_RUNS.pop((org, run), None)
-                    return NOT_STARTED_INLINE
+                    # Only a busy box is "full". A refusal comes back each time,
+                    # so the model must not tell the member to try again later.
+                    return NOT_STARTED_INLINE if isinstance(exc, sb.SandboxBusy) else REFUSED_INLINE
                 return NOT_STARTED.format(gap=gap, why=type(exc).__name__)
             except BuildStartFault:
                 # A fault after acquire_tool: the build row exists, so the gap

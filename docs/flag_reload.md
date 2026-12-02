@@ -1202,6 +1202,12 @@ call `build_tool` now. In a session with no mark, the build shows no card
 and uses the image packages only. A failed build writes a failure row.
 A marked session still shows the build card.
 
+Do not turn it on before the owner decides call O4 (task 3981). A web page or
+an MCP result frames its text and does not mark the session. So a chat that read
+an injected page can still build with no card. The build gives no new read
+access, because the door reads as the member. The harm is model code that an
+injection steered, kept as a private tool.
+
 The one reader is `acb_skills.user_tool_build.inline_on`. It reads the
 bound tenant only, and a fault reads as off. A reload applies a change.
 The flip stays OWNER-GATE (`enforcement-flip`). Do not turn it on before

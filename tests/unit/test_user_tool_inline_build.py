@@ -380,8 +380,12 @@ async def test_an_inline_build_with_a_lock_fails_and_grants_no_pypi(inline: Any)
     assert w.ute.INSTALL_HOSTS not in _grants(w)
     assert not any("pip install" in c[1] for c in w.broker.execs())
     assert "leave it empty" in w.ute._session_instructions(image_only=True)
-    assert w.ute._session_instructions() == w.ute._SESSION_INSTRUCTIONS.replace(
-        "{lock_rule}", w.ute._LOCK_RULE)
+    # The default text is the text of main, byte for byte. A literal hash pins it,
+    # so a change of the wording fails here and not silently (review P3).
+    import hashlib
+
+    assert hashlib.sha256(w.ute._session_instructions().encode()).hexdigest() == (
+        "d5b7336476f3ed5abd4ce20434aaa2f50653d63c44bb55b2710774274c1926b0")
     assert "{lock_rule}" not in w.ute._session_instructions()
 
 
@@ -646,6 +650,32 @@ async def test_inline_busy_leaves_the_gap_open(
     assert w.moves == [] and w.failures == [] and w.ute._INLINE_RUNS == {}
 
 
+async def test_inline_refusal_is_not_called_full(
+        inline: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review P3 of SBX-20b. A refusal (egress off, a bad value) comes back each
+    time, so its text never says the capacity is full and never tells the member
+    to ask again later. The log outcome names the exception class. A busy box
+    keeps its own text.
+
+    Mutation: return ``NOT_STARTED_INLINE`` for a refusal -> red."""
+    from orchestrator import sandbox_broker as sb
+
+    w = inline
+
+    async def refused() -> Any:
+        raise sb.SandboxRefused("egress is off")
+
+    monkeypatch.setattr(w.broker, "acquire_tool", refused)
+    events: list[dict[str, Any]] = []
+    monkeypatch.setattr(w.ute._log, "info", lambda ev, **kw: events.append({"ev": ev, **kw}))
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
+    assert told == w.ute.REFUSED_INLINE and told != w.ute.NOT_STARTED_INLINE
+    assert "capacity" not in told and "later" not in told
+    _no_sandbox_word(told)
+    assert any(e.get("outcome") == "not_started_SandboxRefused" for e in events), events
+    assert w.moves == [] and w.failures == [] and w.ute._INLINE_RUNS == {}
+
+
 async def test_one_inline_build_per_run(inline: Any) -> None:
     """Done-when 15 (decision 8). The second ``build_tool`` call of one run,
     for another gap, refuses with ``INLINE_USED`` and starts nothing. Two
@@ -790,7 +820,8 @@ def test_the_inline_texts_hold_no_build_talk() -> None:
     from acb_skills import user_tool_build as ute
     from orchestrator import tool_gap_path as tgp
 
-    for text in (ute.SAVED_INLINE, ute.FAILED_INLINE, ute.NOT_STARTED_INLINE, ute.INLINE_USED):
+    for text in (ute.SAVED_INLINE, ute.FAILED_INLINE, ute.NOT_STARTED_INLINE,
+                 ute.REFUSED_INLINE, ute.INLINE_USED):
         _no_sandbox_word(text)
         assert "{gap" not in text and "{why" not in text and "{package" not in text
         for word in ("smoke", "package", "version", "build "):
@@ -851,8 +882,8 @@ async def test_inline_build_grants_only_the_door_on_docker(
         real_build: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """Done-when 10, the docker half. An inline build on a real broker and a
     real proxy grants the door host only. The proxy sees the door and never
-    the package index, and a package with a lock refuses before any
-    install."""
+    the package index. The lock rule itself is proved by the hermetic test
+    ``test_an_inline_build_with_a_lock_fails_and_grants_no_pypi``."""
     from orchestrator import sandbox_broker as sb
 
     real = real_build

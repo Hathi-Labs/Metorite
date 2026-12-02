@@ -1909,6 +1909,10 @@ class FlagRegistry(BaseSettings):
     # and it reads the bound tenant only. A SIGHUP reload applies a change
     # (`docs/flag_reload.md`). 🔴 A change on a box is gate
     # `enforcement-flip`, and it must not turn on before SBX-21 merges.
+    # 🔴 It also must not turn on before the owner decides call O4 (task 3981):
+    # the card is skipped when the session has no mark, but a web page or an MCP
+    # result frames its text and does not mark the session. So an injected
+    # page can steer an inline build with no card.
     # Fences: tests/unit/test_user_tool_inline_build.py and
     # tests/unit/test_flag_reload.py.
     user_tool_inline_orgs: str = ""
