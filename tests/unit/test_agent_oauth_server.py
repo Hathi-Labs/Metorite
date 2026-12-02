@@ -61,8 +61,6 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 
-from tests.unit.r8_roles import alter_role
-
 pytest.importorskip("sqlalchemy")
 
 from acb_auth import agent_oauth, agent_tokens, get_current_user, require_authenticated
@@ -81,8 +79,9 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
-from tests.unit._tenant_ladder import apply_ladder, tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database  # noqa: E402
+from tests.unit._tenant_ladder import apply_ladder, tenant_engine_scope
+from tests.unit.r8_roles import alter_role
 
 _ROOT = Path(__file__).resolve().parents[2]
 _LADDER = _ROOT / "infra" / "postgres"

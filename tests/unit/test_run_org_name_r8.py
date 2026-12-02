@@ -18,16 +18,15 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.r8_roles import alter_role
-
 pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import create_engine, text  # noqa: E402
 from sqlalchemy.engine import make_url  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
-from tests.unit._tenant_ladder import apply_ladder  # noqa: E402
 from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database  # noqa: E402
+from tests.unit._tenant_ladder import apply_ladder  # noqa: E402
+from tests.unit.r8_roles import alter_role
 
 _ROOT = Path(__file__).resolve().parents[2]
 _GENERATED = _ROOT / "infra" / "postgres" / "generated"

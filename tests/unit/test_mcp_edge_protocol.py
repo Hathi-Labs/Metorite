@@ -53,8 +53,6 @@ from urllib.parse import parse_qsl
 import httpx
 import pytest
 
-from tests.unit.r8_roles import alter_role
-
 pytest.importorskip("sqlalchemy")
 
 from acb_auth import access as access_module
@@ -67,8 +65,9 @@ from agent_edge import bearer, cursor, gateway_client, mcp, prompts, tools
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
-from tests.unit._tenant_ladder import _LADDER_DIR, apply_ladder, tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database  # noqa: E402
+from tests.unit._tenant_ladder import _LADDER_DIR, apply_ladder, tenant_engine_scope
+from tests.unit.r8_roles import alter_role
 
 _ROOT_DIR = Path(__file__).resolve().parents[2]
 

@@ -36,15 +36,14 @@ from typing import Any
 
 import pytest
 
-from tests.unit.r8_roles import alter_role
-
 pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
-from tests.unit._tenant_ladder import _LADDER_DIR, apply_ladder
 from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database  # noqa: E402
+from tests.unit._tenant_ladder import _LADDER_DIR, apply_ladder
+from tests.unit.r8_roles import alter_role
 
 _SNAPSHOT = os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")
 _URL = (

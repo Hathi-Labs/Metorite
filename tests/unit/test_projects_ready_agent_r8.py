@@ -22,8 +22,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.unit.r8_roles import alter_role
-
 pytest.importorskip("sqlalchemy")
 
 from acb_auth import access as access_module
@@ -31,8 +29,9 @@ from acb_auth.access import invalidate as invalidate_access
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
-from tests.unit._tenant_ladder import apply_ladder
 from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database  # noqa: E402
+from tests.unit._tenant_ladder import apply_ladder
+from tests.unit.r8_roles import alter_role
 from tests.unit.test_projects_mine_r8 import (
     _DB_GATE,
     _GENERATED,
