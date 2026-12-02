@@ -10,7 +10,7 @@ Gate: AGENT-SAFE. After I1a. A flip of `STUDIO_CONNECTION_GATE_ORGS` is gate `en
 
 **The editor.** A refused rollback or enable shows plain sentences, never JSON. `src/app/workflows/lib/refusalNotice.ts` joins the issue sentences of the 422, and it skips an entry with no text. The catch blocks of `onRollback` and `onEnable` in `src/app/studio/workflows/[id]/page.tsx` put the text in `refusal`. The page shows it in full on the notice line under the top bar, at each width.
 
-**Where the editor shows it.** The top bar truncates `notice`, so the text never goes there. The issues belong to the version that the route makes live, so they never go on the draft canvas. The fence is `src/app/workflows/lib/refusalNotice.test.ts`.
+**Where the editor shows it.** The top bar cuts a long `notice`, so the page never puts a refusal in the top bar. The line uses `text-destructive`, the colour of a refused save. Each action that clears `notice` also clears `refusal`, and a new workflow id mounts a new editor (`key={id}`). The issues belong to the version that the route makes live, so they never go on the draft canvas. The fence is `src/app/workflows/lib/refusalNotice.test.ts`.
 
 **Where the names live.** A workflow names its connections in `data.config.connections` of its ONE trigger node, with the grammar of I1a. A top-level key would be lost, because the editor's `toGraph()` writes only `{nodes, edges}`. The version snapshot carries the trigger config, so I10 and IN-10 read the names there. ⚠️ `serialized.connections` is the list of EDGES of the run model. No reader takes the names from that key.
 
@@ -28,7 +28,7 @@ Gate: AGENT-SAFE. After I1a. A flip of `STUDIO_CONNECTION_GATE_ORGS` is gate `en
 
 **The sentences of an enable.** An enable reads the rows of the publisher, so one sentence covers `missing` and `reconnect`, and it names no member. A publisher who left gets its own sentence.
 
-**The org account.** An `org` need on a workflow fails closed until I9b-2 gives an approval record. The owner decided this on 2026-11-14 (task 3169, `I9.md` points 1 and 2). Only a holder of `studio:publish` approves an org need, and never the publisher of the version.
+**The org account.** Until I9b-2 gives an approval record, the check refuses each `org` need of a workflow. The owner decided this on 2026-11-14 (task 3169, `I9.md` points 1 and 2). Only a holder of `studio:publish` approves an org need, and never the publisher of the version.
 
 **The org rule in the code.** A `workflows:publish` holder, a manager too, gives no such approval. So `publish.WORKFLOW_ORG_APPROVED` is False, and an `org` need refuses with the I9b-1 sentence (`invoke.ORG_APPROVAL_TEXT`), whatever the org rows hold. The approval test comes first, so the answer tells nothing of the scopes of the org account. A change of this rule is the one line of that constant, with its test. The I9b-1 sentence says "this app", and the spec chose it, so it stays.
 

@@ -429,6 +429,7 @@ function EditorInner({ id }: { id: string }) {
   const save = useCallback(async (): Promise<boolean> => {
     setSaving(true);
     setNotice(null);
+    setRefusal(null);
     setSaveError(null);
     try {
       const wf = await updateWorkflow(id, {
@@ -813,6 +814,7 @@ function EditorInner({ id }: { id: string }) {
   const onValidate = useCallback(async () => {
     setBusy("validate");
     setNotice(null);
+    setRefusal(null);
     try {
       if (!(await save())) return;
       const res = await validateWorkflow(id);
@@ -879,6 +881,7 @@ function EditorInner({ id }: { id: string }) {
   const onTest = useCallback(async () => {
     setBusy("test");
     setNotice(null);
+    setRefusal(null);
     setRunEvents([]);
     setConsoleCollapsed(false);
     setNodes((ns) =>
@@ -1288,7 +1291,10 @@ function EditorInner({ id }: { id: string }) {
       {/* A phone has no room for the notice in the toolbar, so it shows on its own line (E7a).
           A refused rollback or enable (WS-STU I1b) uses the same line at each width, in full. */}
       {(refusal || (phone && notice)) && (
-        <p role="status" className="px-3 py-1.5 border-b border-border text-xs text-muted-foreground break-words shrink-0">
+        <p
+          role="status"
+          className={`px-3 py-1.5 border-b border-border text-xs break-words shrink-0 ${refusal ? "text-destructive" : "text-muted-foreground"}`}
+        >
           {refusal ?? notice}
         </p>
       )}
@@ -1543,7 +1549,8 @@ export default function WorkflowEditorPage({
       }
     >
       <ReactFlowProvider>
-        <EditorInner id={id} />
+        {/* WS-STU I1b: a new id mounts a new editor, so no state (a refusal too) carries over. */}
+        <EditorInner key={id} id={id} />
       </ReactFlowProvider>
     </Suspense>
   );

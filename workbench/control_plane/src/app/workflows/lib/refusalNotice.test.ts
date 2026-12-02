@@ -91,4 +91,39 @@ describe("a refused rollback or enable shows plain sentences", () => {
     expect(p).not.toContain("truncate");
     expect(p).toContain("{refusal ?? notice}");
   });
+
+  it("the refusal line is hidden at no breakpoint, and uses the error colour of a refused save", () => {
+    const at = PAGE.indexOf("{(refusal || (phone && notice)) && (");
+    const p = PAGE.slice(at, PAGE.indexOf("</p>", at));
+    const cls = p.slice(p.indexOf("className="), p.indexOf(">", p.indexOf("className=")));
+    expect(cls.length).toBeGreaterThan(10);
+    // No `hidden` class of any breakpoint (`hidden`, `md:hidden`, `sm:hidden`, ...).
+    expect(cls).not.toMatch(/(^|[\s"`{:])hidden\b/);
+    // The colour of a refused save (TriggerPanel `error`), and no new colour.
+    expect(cls).toContain('refusal ? "text-destructive" : "text-muted-foreground"');
+  });
+
+  it("each action that clears the notice clears the refusal too", () => {
+    const clears = PAGE.split("setNotice(null);").length - 1;
+    expect(clears).toBeGreaterThanOrEqual(7);
+    const parts = PAGE.split("setNotice(null);").slice(1);
+    for (const after of parts) {
+      expect(after.slice(0, 120)).toContain("setRefusal(null);");
+    }
+  });
+
+  it.each([
+    ["save", "const save = useCallback("],
+    ["onValidate", "const onValidate = useCallback("],
+    ["onTest", "const onTest = useCallback("],
+  ])("%s clears a stale refusal before it sets a notice", (_name, head) => {
+    const at = PAGE.indexOf(head);
+    expect(at).toBeGreaterThan(0);
+    const start = PAGE.slice(at, at + 400);
+    expect(start).toContain("setRefusal(null);");
+  });
+
+  it("a new workflow id mounts a new editor, so no refusal carries over", () => {
+    expect(PAGE).toContain("<EditorInner key={id} id={id} />");
+  });
 });
