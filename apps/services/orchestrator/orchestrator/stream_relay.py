@@ -190,7 +190,7 @@ async def _get_client() -> aioredis.Redis:
 _TERMINAL_EVENTS: frozenset[str] = frozenset({"RUN_FINISHED", "RUN_ERROR"})
 
 
-async def _give_back_steers(thread_id: str) -> None:
+async def _give_back_steers(thread_id: str, organization_id: str | None) -> None:
     """Before a run's terminal event lands, return the steers it never read.
 
     Ordered BEFORE the write on purpose: the chat reads the terminal event
@@ -198,27 +198,42 @@ async def _give_back_steers(thread_id: str) -> None:
     hold the steer when the event becomes visible (owner, 2026-10-12). One
     seam for every path that ends a run, because every one of them writes
     its terminal event here. Never raises.
+
+    The steer store is keyed by the org (task 4348). *organization_id* is the
+    caller's server-side org. With none, the bound tenant of the run is used:
+    ``start_detached`` binds it from its server argument, and the auth of a
+    request binds the session's org. With neither, the notes stay buffered
+    for ``steer.end_of_run``, and ``steer`` logs it.
     """
     try:
         from orchestrator.steer import return_unconsumed  # noqa: PLC0415
 
-        await return_unconsumed(thread_id)
+        org = organization_id
+        if not org:
+            from acb_common.db import current_tenant  # noqa: PLC0415
+
+            org = current_tenant()
+        await return_unconsumed(thread_id, organization_id=org)
     except Exception:  # noqa: BLE001 — a run must end whatever happens here
         _log.warning("stream_relay.steer_give_back_failed", thread_id=thread_id[:12])
 
 
-async def push_event(thread_id: str, event: dict[str, Any]) -> str:
+async def push_event(
+    thread_id: str, event: dict[str, Any], *, organization_id: str | None = None,
+) -> str:
     """Append a single event to the per-thread stream.
 
     Args:
         thread_id: Conversation thread ID.
         event:     Dict with at least ``"type"``; serialised as JSON.
+        organization_id: The server-side org of the run, for the steer
+            give-back of a terminal event. ``None`` reads the bound tenant.
 
     Returns:
         The Redis entry ID (e.g. ``"1719123456789-0"``).
     """
     if isinstance(event, dict) and event.get("type") in _TERMINAL_EVENTS:
-        await _give_back_steers(thread_id)
+        await _give_back_steers(thread_id, organization_id)
     r = await _get_client()
     try:
         eid = await r.xadd(
@@ -1901,7 +1916,7 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
         from orchestrator.steer import clear_guidance, clear_stopped  # noqa: PLC0415
         clear_guidance(thread_id)
         # A Stop of an earlier run says nothing about this one.
-        await clear_stopped(thread_id)
+        await clear_stopped(thread_id, organization_id=organization_id)
     except Exception:  # noqa: BLE001
         pass
 
@@ -2005,7 +2020,9 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
             with contextlib.suppress(BaseException):
                 from orchestrator.steer import end_of_run as _steer_end  # noqa: PLC0415
 
-                await asyncio.shield(_steer_end(thread_id))
+                await asyncio.shield(
+                    _steer_end(thread_id, organization_id=organization_id),
+                )
             # WS-51 S2: a card this run left open, and no wait settled, is
             # closed now. A parked card stays open (orchestrator.pending_ask).
             with contextlib.suppress(BaseException):
@@ -2104,8 +2121,11 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
     return task
 
 
-#: The default of ``cancel_run(organization_id=...)``: the caller checked
-#: the run itself, or acts for no member (the edit supersede, a bare stop).
+#: The default of ``cancel_run(organization_id=...)``: unchecked. It runs no
+#: run check, and it writes NO Stop mark (task 4348). It is for a caller that
+#: checked the run itself, or that acts for no member. No production caller
+#: passes it: every gateway caller gives the session's org (task 4831, task
+#: 4348), so the run check runs and the Stop mark has its org.
 _ORG_UNCHECKED: Any = object()
 
 
@@ -2129,8 +2149,34 @@ async def cancel_run(thread_id: str, *, organization_id: Any = _ORG_UNCHECKED) -
     routes answer 503 first for a thread with no row
     (``gateway.rooms.refuse_run_of_another_org``). A saved room has a member
     that the database names, so its Stop still cancels the local task when
-    Redis is down. With no *organization_id*, the function acts as before.
+    Redis is down. With no *organization_id* (the default ``_ORG_UNCHECKED``),
+    the function runs no run check, as before task 4831. Since task 4348 it
+    also writes no Stop mark. An explicit ``None`` is not the default: see
+    the rule of the two meanings below.
+
+    *organization_id* is the org of the session that asks for the Stop, never
+    a request field. The Stop mark is keyed by it (task 4348). With none, no
+    mark is written, and ``steer`` logs it.
+
+    The rule of the two meanings (task 4348 on task 4831):
+
+    * the default ``_ORG_UNCHECKED``: no run check, and NO Stop mark. No
+      production caller passes it;
+    * ``None``: checked. A live run reads ``foreign``, so the call returns
+      False, cancels nothing and writes no mark and no terminal event. With
+      no live run it goes on, and writes no mark;
+    * a ``str``: checked. A run that is not ``foreign`` is stopped, and the
+      Stop mark is ``cc:<org>:steer-stopped:<thread>``.
+
+    The Stop mark and the terminal event's steer give-back take the org only
+    when it is a ``str``. With the default or ``None``, ``steer`` logs
+    ``steer.no_org``, and the give-back reads the bound tenant, as
+    ``push_event`` does with no org. A refused run gets no mark, no cancel
+    and no terminal event. Fence: ``tests/unit/test_run_control_tenant.py``
+    (``test_cancel_run_union_*``).
     """
+    # The org of the Stop mark and of the terminal give-back: only a real org.
+    mark_org: str | None = organization_id if isinstance(organization_id, str) else None
     if organization_id is not _ORG_UNCHECKED:
         from orchestrator.run_liveness import (  # noqa: PLC0415
             RUN_FOREIGN,
@@ -2150,7 +2196,7 @@ async def cancel_run(thread_id: str, *, organization_id: Any = _ORG_UNCHECKED) -
     with contextlib.suppress(Exception):
         from orchestrator.steer import mark_stopped  # noqa: PLC0415
 
-        await mark_stopped(thread_id)
+        await mark_stopped(thread_id, organization_id=mark_org)
     task = _DETACHED_TASKS.get(thread_id)
     found = task is not None and not task.done()
 
@@ -2209,7 +2255,10 @@ async def cancel_run(thread_id: str, *, organization_id: Any = _ORG_UNCHECKED) -
     except Exception:  # noqa: BLE001
         pass
     try:
-        await push_event(thread_id, {"type": "RUN_FINISHED", "cancelled": True})
+        await push_event(
+            thread_id, {"type": "RUN_FINISHED", "cancelled": True},
+            organization_id=mark_org,
+        )
     except Exception:  # noqa: BLE001
         pass
 

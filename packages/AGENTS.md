@@ -82,6 +82,7 @@ Shared settings, logging, the activity and cost feed, and utilities.
 - `tenant_redis.TenantRedis` has three fixed-script commands, and no general `eval`. Each runs one fixed Lua script on one typed key, so a caller gives no script. Do not add a general `eval`. Fence: `tests/unit/test_tenant_redis.py`.
   - `delete_unless(k, value)` deletes the key unless it holds the value. `acb_skills.late_approve.drop_offer` is its caller (task 3467).
   - `delete_if(k, value)` deletes the key only when it holds the value. `replace_if(k, expected, value, seconds)` sets the key only when it holds `expected`. `orchestrator.send_once` is their caller (HRD-17a): a claim of a send moves or goes only when its own request still holds it.
+- `tenant_redis.TenantRedis.rename(src, dst)` refuses two keys of two orgs with `TenantMismatch`, before it sends a command. `ltrim` and `lrem` take one typed key. `orchestrator.steer` is their caller (task 4348). Fence: `tests/unit/test_tenant_redis.py`.
 - `tenant_redis.TenantPipeline` has `incr` and `expireat` (API-3). The daily budget of an API connection runs both in ONE MULTI block, so no counter key lives without an end. Fence: `tests/unit/test_api_call_limits.py`.
 
 Each module below holds ONE rule. Do not copy its rule into a caller.

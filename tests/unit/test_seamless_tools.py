@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import re
+import types
 from pathlib import Path
 from typing import Any
 
@@ -332,8 +333,8 @@ async def test_notes_hold_no_ask_again(seamless) -> None:
     or put "new message" back in ``WROTE_HANDOFF_REFUSED`` -> red."""
     names = [name for name in dir(tp) if _NOTE_NAME.fullmatch(name)
              and isinstance(getattr(tp, name), str)]
-    assert {"LOAD_NO_PATH", "LOAD_PAST_CAP", "PACKS_LEFT_OFF", "WROTE_HANDOFF_REFUSED",
-            "HANDED_WRITE_REFUSED"} <= set(names)
+    assert {"LOAD_NO_PATH", "LOAD_PAST_CAP", "LOAD_PAST_BUDGET", "PACKS_LEFT_OFF",
+            "WROTE_HANDOFF_REFUSED", "HANDED_WRITE_REFUSED"} <= set(names)
     for name in names:
         assert not _asks_again(getattr(tp, name)), name
     legacy = {name for name in dir(tp) if name.startswith("LEGACY_")}
@@ -406,6 +407,325 @@ def test_offer_takes_a_set_only_with_the_flag(on: bool, seamless) -> None:
     assert ("packs" in loader.tool.parameters()["properties"]) is on
     assert str(loader.tool.description) == str(tp.load_tool(
         ("email",), ("email",), multi=on).description)
+
+
+# ── 5c. STL-7: the later texts, the switch line and the loader rows ────────
+
+#: The words of a text that sends the member to a tool, an owner or a later
+#: message (§11.5.5). A later text gives the next act only.
+TOOL_TALK = (*ASK_AGAIN, "hand the task", "{owner}", "assistant", "the tools that you hold",
+             "answer with the tools")
+#: Each STL-7 text, with the old text that it stands beside.
+LATER = {
+    "LOAD_UNAVAILABLE": "LOAD_UNAVAILABLE_PLAIN",
+    "LOAD_BESIDE_MCP": "LOAD_BESIDE_MCP_PLAIN",
+    "FIND_NONE": "FIND_NONE_PLAIN",
+    "FIND_PAST_SEARCHES": "FIND_PAST_SEARCHES_PLAIN",
+    "FIND_PAST_FOUND": "FIND_PAST_FOUND_PLAIN",
+    "FIND_PAST_CAP": "FIND_PAST_CAP_PLAIN",
+    "FIND_PAST_BUDGET": "FIND_PAST_BUDGET_PLAIN",
+    "FIND_BESIDE_MCP": "FIND_BESIDE_MCP_PLAIN",
+}
+
+
+def _talk(text: str) -> list[str]:
+    low = text.lower()
+    return [phrase for phrase in TOOL_TALK if phrase in low]
+
+
+def _mcp_tool() -> Any:
+    from acb_skills import egress as eg
+    from agent_framework import tool
+
+    async def fn() -> str:
+        return "ok"
+
+    item = tool(fn, name="notion_0", description="notion", approval_mode="never_require")
+    item.additional_properties["_mcp_is_tool"] = True
+    assert eg._from_mcp(item), "non-vacuity: the egress rule reads it as MCP"
+    return item
+
+
+async def _built_texts(on: bool, seamless) -> dict[str, str]:
+    """The texts that the code builds at each STL-7 call site, for the flag
+    *on* or off."""
+    from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+    seamless(on)
+    out: dict[str, str] = {}
+
+    async def none(slug: str, ctx: Any, holds: frozenset[str]) -> Any:
+        return None
+
+    run = _run()
+    loader = tp.LoadSkillTools(offered=("crm-records", "email"), run_key="k", record=run,
+                               build=none)
+    out["LOAD_UNAVAILABLE"] = await loader._admit(tp.pack("crm-records"), {}, [], run)
+    out["LOAD_BESIDE_MCP"] = await loader._admit(tp.pack("email"), {}, [_mcp_tool()], run)
+    out["FIND_BESIDE_MCP"] = tp._admit_found(tp.pack("email"), [_mcp_tool()], run.org) or ""
+    cands = tp.FindCandidates(packs=("crm-records",), tools={"x_tool": "crm-records"},
+                              descriptions={"x_tool": "a crm tool"})
+    finder = tp.FindTools(candidates=cands, run_key="k", record=run, build=none,
+                          measure=lambda tools: 10 * len(tools))
+    out["FIND_NONE"] = await finder._no_match("nothing", [])
+    got = types.SimpleNamespace(texts={"crm-records": ""})
+    picked, why = finder._fit_budget(["x_tool"], got, [object()] * 200, {"x_tool": 1}, 128)
+    assert picked == [], picked
+    out["FIND_PAST_CAP"] = why
+    picked, why = finder._fit_budget(["x_tool"], got, [], {"x_tool": 10 ** 7}, 128)
+    out["FIND_PAST_BUDGET"] = why
+    with artifact_context_scope():
+        bind_artifact_context(**{tp.PACK_RUN_KEY: "k", tp.PACKS_KEY: run})
+        context = types.SimpleNamespace(tools=[], arguments={"query": "x"})
+        finder.searches = tp.FIND_SEARCHES
+        out["FIND_PAST_SEARCHES"] = finder._gate(context)
+        finder.searches = 0
+        finder.found = [f"f{i}" for i in range(tp.FIND_TOOLS_MAX)]
+        out["FIND_PAST_FOUND"] = finder._gate(context)
+    return out
+
+
+def _formatted(name: str) -> str:
+    """*name* of ``tool_packs``, with the values of :func:`_built_texts`."""
+    return getattr(tp, name).format(
+        label=tp._label("email" if "BESIDE" in name else "crm-records"),
+        owner=tp.pack("email").owner, searches=tp.FIND_SEARCHES, found=tp.FIND_TOOLS_MAX,
+        tools=128, budget=tp.PACK_TOKEN_BUDGET)
+
+
+async def test_later_texts_hold_no_tool_talk(seamless) -> None:
+    """§11.5.5, STL-7. Each later text with the flag on gives the next step of
+    §11.5.6 and names no owner, no assistant and no later message. The fence
+    reads the constants and the texts that each call site builds. With the
+    flag off, each call site gives the old constant with its bytes. Mutation:
+    a call site keeps the old constant with the flag on, or ``later_text``
+    gives the new text with the flag off, or a new text names ``{owner}``
+    -> red."""
+    import re as _re
+
+    for old, new in LATER.items():
+        text = getattr(tp, new)
+        assert not _talk(text), (new, _talk(text))
+        assert text.endswith(tp.PLAIN_END), new
+        assert getattr(tp, old) != text, old
+    assert "find_tools" in tp.LOAD_UNAVAILABLE_PLAIN
+    for name in ("FIND_PAST_SEARCHES", "FIND_PAST_FOUND", "FIND_PAST_CAP", "FIND_PAST_BUDGET"):
+        assert "load_skill_tools" in getattr(tp, LATER[name]), name
+    # The step-5 sentence names the work, never a tool or a later message.
+    assert not _re.search(r"\b(load_skill_tools|find_tools|pack)\b", tp.PLAIN_END)
+
+    on = await _built_texts(True, seamless)
+    for old, new in LATER.items():
+        assert on[old] == _formatted(new), (old, on[old])
+        assert not _talk(on[old]), (old, on[old])
+    off = await _built_texts(False, seamless)
+    for old in LATER:
+        assert off[old] == _formatted(old), (old, off[old])
+
+
+def _switch(applied_org: str) -> Any:
+    """``_pack_switch_event`` for a turn that adds ``projects`` to ``email``."""
+    import asyncio
+
+    from orchestrator import executor as ex
+
+    turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 3,
+                       (tp.Sticky(slug="email", first=(1, 0), used=2),), "", True)
+    ctx = {"run_id": "r1", "session_id": SESSION, "agent_name": "orchestrator",
+           "member": MEMBER, "batch_thread": False, "no_egress": False}
+
+    async def go() -> Any:
+        fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        fut.set_result((turn, frozenset(tp.PACKS)))
+        applied = types.SimpleNamespace(record=types.SimpleNamespace(
+            slugs=("email", "projects"), org=applied_org))
+        return await ex._pack_switch_event(fut, applied, ctx, agent_name="orchestrator")
+
+    return asyncio.run(go())
+
+
+def test_no_switch_event(seamless, monkeypatch) -> None:
+    """D244, STL-7. The server sends no ``chat_pack_switched`` frame for an
+    org on the flag. With the flag off, the WT-4 line of today goes out. The
+    org is the one of the record, the bound tenant (R5). Mutation: drop the
+    ``seamless_on`` check in ``_pack_switch_event`` -> red."""
+    from acb_common.tenant_redis import TenantRedis
+    from acb_skills import egress as eg
+
+    from tests.unit.test_pack_switch_line import _MarkRedis
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "tool_packs", "*", raising=False)
+    monkeypatch.setattr(settings, "tool_packs_orgs", "*", raising=False)
+    monkeypatch.setattr(eg, "get_tenant_redis", lambda: TenantRedis(_MarkRedis()))
+    monkeypatch.setattr("acb_common.db.current_tenant", lambda: ORG)
+    eg._MARKED_SESSIONS.clear()
+    seamless(False)
+    assert _switch(ORG) == {"type": "CUSTOM", "name": tp.PACK_SWITCH_EVENT,
+                            "value": {"label": "Projects"}}
+    seamless(True)
+    assert _switch(ORG) is None
+    # Another org of the list does not turn the line off for this one.
+    assert _switch("0a0a0a0a-0000-4000-8000-0000000000ff") is not None
+    eg._MARKED_SESSIONS.clear()
+
+
+# The stream: the rows of the two loaders, a row of a work tool, and text.
+_LOAD_ID, _FIND_ID, _WORK_ID = "call_load", "call_find", "call_work"
+
+
+def _updates() -> list[Any]:
+    from tests.unit.test_run_agent_stream_e2e import _fc, _fr, _text, _update
+
+    return [
+        _update([_fc(tp.LOAD_TOOL, '{"pack": "projects"}', _LOAD_ID)]),
+        _update([_fr(_LOAD_ID, "Loaded the Projects tools.")], role="tool"),
+        _update([_fc(tp.FIND_TOOL, '{"query": "overdue"}', _FIND_ID)]),
+        _update([_fr(_FIND_ID, "Found 1 tools.")], role="tool"),
+        _update([_fc("list_tasks", '{"due": "overdue"}', _WORK_ID)]),
+        _update([_fr(_WORK_ID, "2 tasks")], role="tool"),
+        _update([_text("You have 2 overdue tasks.")], message_id="m2"),
+    ]
+
+
+@pytest.fixture
+def stream_run(tmp_path, monkeypatch, seamless):
+    """A run of ``run_agent_stream`` on the native path, bound to :data:`ORG`.
+    It gives ``drive(on)``: the frames and each ``tools_open`` that the idle
+    watchdog read."""
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_skills.write_artifact import bind_artifact_context
+    from orchestrator import executor as ex
+
+    from tests.unit.test_run_agent_stream_e2e import _drive_native
+
+    monkeypatch.setattr(get_settings(), "agents_clone_dir", str(tmp_path / "agents"))
+    token = bind_tenant(ORG)
+    seen: list[int] = []
+    real = ex._WATCHDOG
+
+    class _Spy:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(real, name)
+
+        def idle_timeout(self, **kw: Any) -> float:
+            seen.append(int(kw.get("tools_open", 0)))
+            return real.idle_timeout(**kw)
+
+    monkeypatch.setattr(ex, "_WATCHDOG", _Spy())
+
+    def drive(on: bool, updates: list[Any] | None = None) -> tuple[list[dict[str, Any]], list[int]]:
+        seamless(on)
+        seen.clear()
+        frames = _drive_native(monkeypatch, updates if updates is not None else _updates())
+        return frames, list(seen)
+
+    try:
+        yield drive
+    finally:
+        release_tenant(token)
+        bind_artifact_context()
+        ex._RUN_QUEUES.clear()
+        ex._pending_user_input.clear()
+
+
+def _rows(frames: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [f for f in frames if str(f.get("type") or "").startswith("TOOL_CALL_")]
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_no_loader_rows_in_stream(on: bool, stream_run) -> None:
+    """STL-7. With the flag on, no ``TOOL_CALL_*`` frame of
+    ``load_skill_tools`` or ``find_tools`` reaches the member, and the row of
+    a work tool and the answer still do. With it off, each row goes out.
+    Mutation: ``_quiet_pack_calls`` hides nothing, or hides by the name on
+    each frame (the result frame holds no name) -> red."""
+    frames, _seen = stream_run(on)
+    ids = {f.get("toolCallId") for f in _rows(frames)}
+    assert _WORK_ID in ids
+    assert ({_LOAD_ID, _FIND_ID} & ids) == (set() if on else {_LOAD_ID, _FIND_ID}), ids
+    names = {f.get("toolCallName") for f in frames if f.get("type") == "TOOL_CALL_START"}
+    assert (tp.LOAD_TOOL in names) is not on and (tp.FIND_TOOL in names) is not on
+    text = "".join(f.get("delta", "") for f in frames if f.get("type") == "TEXT_MESSAGE_CONTENT")
+    assert text == "You have 2 overdue tasks."
+    assert not [f for f in frames if f.get("type") == "RUN_ERROR"]
+
+
+def test_flag_off_stream_is_byte_identical(stream_run) -> None:
+    """With the flag off, the rows of the stream are the frames of
+    ``_translate_update`` for the same updates, each with its bytes, and the
+    filter is the identity. Mutation: drop a frame, or change a frame, with
+    the flag off -> red."""
+    import json
+
+    from orchestrator import executor as ex
+
+    frames, _seen = stream_run(False)
+    state = ex._TranslationState("r-off")
+    want = [e for u in _updates() for e in ex._translate_update(u, state)]
+    # ``_sse`` stamps each frame with the id of its place in the stream.
+    sent = [{k: v for k, v in f.items() if k != "_stream_id"} for f in _rows(frames)]
+    assert [json.dumps(f, sort_keys=True) for f in sent] == [
+        json.dumps(e, sort_keys=True) for e in _rows(want)]
+    hides = ex._quiet_pack_calls(False)
+    assert not any(hides(e) for e in want)
+    # The filter with the flag on hides the loader rows only, by call id.
+    on = ex._quiet_pack_calls(True)
+    kept = [e for e in want if not on(e)]
+    assert {e.get("toolCallId") for e in _rows(kept)} == {_WORK_ID}
+    assert [e for e in want if not str(e.get("type")).startswith("TOOL_CALL_")] == [
+        e for e in kept if not str(e.get("type")).startswith("TOOL_CALL_")]
+
+
+def test_quiet_rows_keep_the_watchdog_count(stream_run) -> None:
+    """The idle watchdog counts the frames before the filter. A ``find_tools``
+    call in flight, with the flag on, parks the watchdog (``tools_open`` 1),
+    as it does with the flag off. So a slow search is not a stall. Mutation:
+    filter the events of ``_translate_update`` before the watchdog
+    bookkeeping -> ``tools_open`` stays 0 -> red."""
+    from tests.unit.test_run_agent_stream_e2e import _fc, _update
+
+    slow = [_update([_fc(tp.FIND_TOOL, '{"query": "overdue"}', _FIND_ID)])]
+    for on in (True, False):
+        frames, seen = stream_run(on, slow)
+        assert 1 in seen, (on, seen)
+        assert (_FIND_ID in {f.get("toolCallId") for f in _rows(frames)}) is not on
+
+
+def test_one_reader_for_the_flag(seamless, monkeypatch) -> None:
+    """STL-7 review P2. ``acb_common.seamless_tools_flag.seamless_tools_on`` is
+    THE one parse of ``SEAMLESS_TOOLS_ORGS``. ``tool_packs.seamless_on`` and
+    ``skill_projects.writes.card_note`` both follow it for a listed org, an
+    unlisted org, ``*`` and an empty value. Mutation: give ``card_note`` or
+    ``seamless_on`` its own parse again -> red."""
+    from acb_common import seamless_tools_flag as stf
+
+    pytest.importorskip("skill_projects", reason="skill-projects not installed")
+    from skill_projects import writes as W
+
+    settings = get_settings()
+    other = "0a0a0a0a-0000-4000-8000-0000000000ff"
+    cases = [(ORG, ORG, True), (ORG, other, False), (f" x, {ORG.upper()} ", ORG, True),
+             ("*", other, True), ("", ORG, False), ("*", "", False)]
+    for raw, org, want in cases:
+        monkeypatch.setattr(settings, "seamless_tools_orgs", raw, raising=False)
+        monkeypatch.setattr("acb_common.db.current_tenant", lambda o=org: o)
+        assert stf.seamless_tools_on(org) is want, (raw, org)
+        assert tp.seamless_on(org) is want, (raw, org)
+        assert (W.card_note() == W.CARD_NOTE_PLAIN) is want, (raw, org)
+    # Each caller reaches the one reader: a stub of it moves both.
+    calls: list[object] = []
+
+    def stub(org: object) -> bool:
+        calls.append(org)
+        return True
+
+    monkeypatch.setattr(stf, "seamless_tools_on", stub)
+    monkeypatch.setattr(settings, "seamless_tools_orgs", "", raising=False)
+    monkeypatch.setattr("acb_common.db.current_tenant", lambda: ORG)
+    assert tp.seamless_on(ORG) is True
+    assert W.card_note() == W.CARD_NOTE_PLAIN
+    assert calls == [ORG, ORG], calls
 
 
 # ── 6. The flag ─────────────────────────────────────────────────────────────

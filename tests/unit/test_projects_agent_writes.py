@@ -4528,3 +4528,57 @@ async def test_withdraw_ask_with_no_id_takes_the_only_ask_or_lists_them(monkeypa
     calls = fake_gateway(monkeypatch, two)
     out = await skill_projects.withdraw_ask(LIVE)
     assert ASK_ID in out and OTHER in out and asked == [] and writes(calls) == []
+
+
+# ── STL-7: the card note names no assistant with seamless tools on ──────────
+
+
+SEAMLESS_ORG = "0a0a0a0a-0000-4000-8000-0000000000c7"
+
+
+def _seamless(monkeypatch, orgs: str, tenant: str | None = SEAMLESS_ORG) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "seamless_tools_orgs", orgs, raising=False)
+    monkeypatch.setattr("acb_common.db.current_tenant", lambda: tenant)
+
+
+async def test_card_note_plain_under_flag(monkeypatch) -> None:
+    """STL-7 (``one_assistant_context.md`` §11.5.5). With ``SEAMLESS_TOOLS_ORGS``
+    naming the bound tenant, the card leads with ``CARD_NOTE_PLAIN``, and no
+    card text names the Projects assistant. ``*`` counts too. Mutation:
+    ``_fields_block`` reads ``CARD_NOTE`` again, or ``card_note`` ignores the
+    flag -> red."""
+    assert W.CARD_NOTE_PLAIN == "This change is recorded as yours."
+    for orgs in (SEAMLESS_ORG, "*", f"other, {SEAMLESS_ORG.upper()}"):
+        _seamless(monkeypatch, orgs)
+        assert W.card_note() == W.CARD_NOTE_PLAIN, orgs
+    asked = approve(monkeypatch)
+    fake_gateway(monkeypatch, responder)
+    await skill_projects.comment(UUID, "x" * 5000)
+    context = asked[0]["context"]
+    assert context.split("\n")[0] == W.CARD_NOTE_PLAIN
+    assert "assistant" not in context.lower()
+    assert len(context) <= W.CARD_CONTEXT_LIMIT
+    # The fit check takes the length of the note of the bound org.
+    room = W.CARD_CONTEXT_LIMIT - len(W.CARD_NOTE_PLAIN) - 1
+    assert W._fits_on_card({"t": "y" * (room - len("t: «»"))})
+
+
+async def test_card_note_off_is_the_old_constant(monkeypatch) -> None:
+    """With the flag off, for another org, or with no bound tenant, the card
+    keeps the bytes of today: ``CARD_NOTE`` first. Mutation: return
+    ``CARD_NOTE_PLAIN`` always, or read an empty tenant as on -> red."""
+    assert W.CARD_NOTE == (
+        "This change is recorded as yours, made through the Projects assistant.")
+    for orgs, tenant in (("", SEAMLESS_ORG), ("1f8fad5b-0000", SEAMLESS_ORG), ("*", None),
+                         ("*", "")):
+        _seamless(monkeypatch, orgs, tenant)
+        assert W.card_note() == W.CARD_NOTE, (orgs, tenant)
+    asked = approve(monkeypatch)
+    fake_gateway(monkeypatch, responder)
+    await skill_projects.comment(UUID, "x" * 5000)
+    assert asked[0]["context"].split("\n")[0] == W.CARD_NOTE
+    room = W.CARD_CONTEXT_LIMIT - len(W.CARD_NOTE) - 1
+    assert W._fits_on_card({"t": "y" * (room - len("t: «»"))})
+    assert not W._fits_on_card({"t": "y" * (room - len("t: «»") + 1)})
