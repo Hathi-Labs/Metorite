@@ -477,6 +477,9 @@ The R8 files must show no skip.
   - `mirror_read_records(source, object, filters, fields, limit, after)`
   - `mirror_count_records(source, object, filters, group_by)`
 - `source` takes only `salesforce`.
+- `mirror_find_objects` lists at most 60 fields of an object. A field that matches a
+  word comes first, then the rest by describe position (task 4856). A matched field
+  never falls behind the cap.
 - The gateway read is
   `apps/services/gateway/gateway/crm_sync/salesforce_mirror_read.py` (new).
 - The attach runs in `_tool_injection._inject_api_connections`, after

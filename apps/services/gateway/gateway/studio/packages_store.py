@@ -256,6 +256,7 @@ from acb_common.studio_manifest import (
     manifest_hash,
     validate_manifest,
 )
+from acb_skills.hidden_text import hidden_problem
 from sqlalchemy import text
 
 from gateway.package_host.sharing import OTHERS_SEE_THE_INSTALL
@@ -799,6 +800,13 @@ class DraftChanged(Exception):
     """The stored draft is not the draft that the caller read. Nothing was
     written. A write that names ``expected_hash`` raises it under the row lock
     (STU-G1c review round 1). The route answers 409 ``draft_changed``."""
+
+
+class DraftFilesUnnamed(DraftChanged):
+    """A publish of a draft that holds files named no ``files_based_on``
+    (G8b review, P2). It is a :class:`DraftChanged`, so the route still
+    answers 409 ``draft_changed``. Its body adds ``reason: files_unnamed``,
+    so a chat tool can tell it from a race (G16a, task 4887)."""
 
 
 def _expect(manifest: dict[str, Any], expected_hash: str | None) -> None:
@@ -1508,6 +1516,14 @@ FILE_SECRET_TEXT = ("A file or its path holds text with the shape of a key or a 
                     "it, and keep the secret in a connection.")
 
 
+#: R2 of the G16a review. The refusal of a file body with a character that no
+#: person sees: a bidi control, a zero-width character or a TAG character
+#: ("Trojan Source"). The ONE rule is ``acb_skills.hidden_text``. It names no
+#: path and no file text.
+FILE_HIDDEN_TEXT = ("A file holds a character that no person sees, such as a bidi control, a "
+                    "zero-width space or a tag character. Nothing was saved. Remove it.")
+
+
 class FilesLimitExceeded(Exception):
     """The draft files pass a limit of ``acb_common.studio_limits``: more
     files, or more bytes of jsonb text, than the ``browser`` kind holds.
@@ -1645,6 +1661,8 @@ def check_draft_files(files: object) -> tuple[str, str]:
     encoded, sha = check_files(files)
     if any(holds_key_shape(body) for body in files.values()) or _paths_hold_key_shape(files):
         raise _bad_files("$.files", FILE_SECRET_TEXT)
+    if any(hidden_problem(body, "$.files") is not None for body in files.values()):
+        raise _bad_files("$.files", FILE_HIDDEN_TEXT)
     return encoded, sha
 
 
@@ -1828,7 +1846,7 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
         if draft_sha is not None and files_expected_hash is None:
             # The strict rule of the save: a publish that names no hash of the
             # draft files never copies them (G8b review, P2).
-            raise DraftChanged(DRAFT_FILES_UNNAMED_TEXT)
+            raise DraftFilesUnnamed(DRAFT_FILES_UNNAMED_TEXT)
         if draft_sha is not None:
             refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
             if refusal is not None:

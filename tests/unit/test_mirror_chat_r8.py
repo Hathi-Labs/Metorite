@@ -599,3 +599,32 @@ async def test_mr14_the_log_line_holds_no_record_value(mr, app_engine) -> None:
     seen = repr(logs)
     for value in ("Kite Retail", "FilterSentinel", "kiteandco", SEED.SF_ORG_ID):
         assert value not in seen, value
+
+
+# ── MIR-4b ──────────────────────────────────────────────────────────────────
+
+
+async def test_mir4b_a_matched_field_past_the_cap_reaches_the_model(mr, app_engine) -> None:
+    """An object with 80 fields and a match at position 70 lists that field.
+    The cap of 60 cuts the unmatched fields, never the matched one, and the
+    rest keep the describe order. (Seed fields such as Id match "account".)"""
+    from gateway.crm_sync import salesforce_mirror_read as reader
+    from orchestrator import mirror_tools
+
+    _assert_non_priv(app_engine)
+    await _seed(mr, mr.org_a)
+    for k in range(80):
+        key = "Region__c" if k == 70 else f"Pad{k:02d}__c"
+        _q(mr, "INSERT INTO crm_field_defs (organization_id, entity, key, label, type, source, "
+               "position) VALUES (CAST(:o AS uuid), 'module:SF_Account', :k, :k, 'string', "
+               "'salesforce', :pos)", o=mr.org_a, k=key, pos=1000 + k)
+    body = _body(await _tool(mr, mr.org_a, mirror_tools.FIND_TOOL, source="salesforce",
+                             words="account region"))
+    account = next(o for o in body["objects"] if o["object"] == "Account")
+    keys = [f["key"] for f in account["fields"]]
+    assert len(keys) == reader.MAX_FIND_FIELDS
+    assert "Region__c" in keys, "the matched field at position 70 is listed"
+    pads = [i for i, k in enumerate(keys) if k.startswith("Pad")]
+    assert keys.index("Region__c") < min(pads), "matched fields come before the rest"
+    assert [keys[i] for i in pads] == sorted(keys[i] for i in pads), "the rest keep the order"
+    assert "Pad69__c" not in keys, "the unmatched fields still stop at the cap"

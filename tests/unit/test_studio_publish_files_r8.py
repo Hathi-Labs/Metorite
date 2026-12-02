@@ -617,6 +617,7 @@ def test_r8_a_publish_of_draft_files_needs_their_hash(world) -> None:
     pid, before, unnamed, after, named, plain, plain_one, built, explicit = _run(world, go)
     assert _is_http(unnamed, 409, "draft_changed"), unnamed
     assert unnamed.detail["message"] == store.DRAFT_FILES_UNNAMED_TEXT
+    assert unnamed.detail["reason"] == "files_unnamed", "G16a, task 4887: not a race"
     assert after == before == (before[0], 0, []), "no version, no audit row, no install"
     assert not isinstance(named, HTTPException), named.detail
     assert _versions(world, pid) == [(1, APP, _sha(APP), "auto")]

@@ -200,6 +200,8 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
             return None
         note = store._notes(notes)
         store._expect(row["manifest"], expected_hash)
+        if row.get("files") and files_expected_hash is None:  # G8b review, P2
+            raise store.DraftFilesUnnamed(store.DRAFT_FILES_UNNAMED_TEXT)
         encoded = store._check_publishable(row["manifest"], catalog)
         number = 1 + max((v["version"] for v in w.versions if v["app"] == pid), default=0)
         entry = {"app": pid, "version": number, "manifest": copy.deepcopy(row["manifest"]),
@@ -1209,6 +1211,22 @@ def test_a_publish_with_a_stale_based_on_is_409_draft_changed_and_writes_nothing
     assert r.json()["detail"] == {"code": packages.DRAFT_CHANGED,
                                   "message": store.DRAFT_CHANGED_TEXT}
     assert world.versions == [] and world.sync_calls == [] and world.audits[1:] == []
+
+
+def test_a_publish_of_draft_files_with_no_hash_is_409_with_its_reason(world):
+    """G16a, task 4887. The 409 ``draft_changed`` of a draft with files and no
+    ``files_based_on`` names the reason ``files_unnamed``, so a chat tool can
+    tell it from a race. Mutation: drop the ``isinstance`` branch of
+    ``_store_errors`` -> no reason -> red."""
+    c = _client(world)
+    pid = _create(c)
+    world.packages[pid]["files"] = True
+    r = c.post(f"/studio/packages/{pid}/versions", json={})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == {"code": packages.DRAFT_CHANGED,
+                                  "reason": packages.FILES_UNNAMED,
+                                  "message": store.DRAFT_FILES_UNNAMED_TEXT}
+    assert world.versions == [] and world.sync_calls == []
 
 
 def test_a_draft_save_with_a_stale_based_on_is_409_and_keeps_the_draft(world):

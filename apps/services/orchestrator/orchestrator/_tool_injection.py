@@ -4359,7 +4359,7 @@ async def _studio_member_open() -> bool:
 
 async def _drop_pack_unless_studio(
     tools: list[Any], dropped: list[str], *, held: bool = False, core: bool = True,
-    app: bool = False, viewer: bool = False,
+    app: bool = False, viewer: bool = False, run_ctx: Any = None,
 ) -> tuple[list[Any], list[str]]:
     """Build an empty ``studio`` pack for an org that ``STUDIO_ORGS`` lacks,
     and for a member without ``feature:studio`` (STU-G1 and J1-1,
@@ -4368,14 +4368,81 @@ async def _drop_pack_unless_studio(
     :func:`_drop_studio_more_unless_core` (F10b-1, *core*: the turn holds the
     ``studio`` core, *app*: an app skill of the turn brings ``studio-more``),
     then :func:`_keep_viewer_reads` (F10b-3, *viewer*: each app of the turn
-    is an install viewer app), and then :func:`_drop_studio_repair_unless_open`
-    (TOF-3a F12c)."""
+    is an install viewer app), then :func:`_drop_studio_repair_unless_open`
+    (TOF-3a F12c), and then :func:`_drop_studio_code_unless_writable` (G16a,
+    *run_ctx*: the run of the build, for the one read of each run)."""
     if await _studio_member_open():
         tools, dropped = await _drop_studio_writes_unless_requests(tools, dropped, held=held)
         tools, dropped = _drop_studio_more_unless_core(tools, dropped, core=core, app=app)
         tools, dropped = _keep_viewer_reads(tools, dropped, core=core, viewer=viewer)
-        return _drop_studio_repair_unless_open(tools, dropped)
+        tools, dropped = _drop_studio_repair_unless_open(tools, dropped)
+        return await _drop_studio_code_unless_writable(tools, dropped, run_ctx=run_ctx)
     return [], [*dropped, *(_tool_name(t) for t in tools)]
+
+
+#: WS-STU G16a. The answer of the code-right read, by run: ``(run key, org)``
+#: to True or False. The run key is ``tool_packs.PACK_RUN_KEY``, a value that
+#: the executor mints for each run, so one run reads the route once and no
+#: run reads the answer of another. The cache holds at most
+#: :data:`_CODE_RIGHT_CACHE_MAX` runs, and the oldest leaves first.
+#: The key holds no member, because the executor mints a run key for each run
+#: of one member, so the run key implies the member. Fence:
+#: ``test_two_run_keys_never_share_a_cache_entry``.
+_CODE_RIGHT_CACHE: dict[tuple[str, str], bool] = {}
+_CODE_RIGHT_CACHE_MAX = 512
+_CODE_RIGHT_LOCK = threading.Lock()
+
+
+async def _code_right_writable(run_ctx: Any) -> bool:
+    """True when ``GET /studio/settings/code/mine`` answers ``writable: true``
+    for the member of this run (WS-STU G16a). One read for each run, through
+    ``acb_skills.studio_tools.code_right_writable``, which acts as the run's
+    own member. The org and the run key come from the run binding, never
+    from input (R5). It fails closed: no run key, no org, a failed read or
+    any other answer read as False."""
+    from acb_skills import tool_packs
+
+    run_key = str((run_ctx or {}).get(tool_packs.PACK_RUN_KEY) or "") \
+        if isinstance(run_ctx, Mapping) else ""
+    org = str(_run_org_or_none() or "")
+    if not run_key or not org:
+        return False
+    key = (run_key, org)
+    with _CODE_RIGHT_LOCK:
+        if key in _CODE_RIGHT_CACHE:
+            return _CODE_RIGHT_CACHE[key]
+    try:
+        from acb_skills.studio_tools import code_right_writable
+
+        writable = bool(await code_right_writable())
+    except Exception as exc:  # fail closed
+        _log.info("executor.studio_code_right_unread", error_type=type(exc).__name__)
+        writable = False
+    with _CODE_RIGHT_LOCK:
+        while len(_CODE_RIGHT_CACHE) >= _CODE_RIGHT_CACHE_MAX:
+            _CODE_RIGHT_CACHE.pop(next(iter(_CODE_RIGHT_CACHE)))
+        _CODE_RIGHT_CACHE[key] = writable
+    return writable
+
+
+async def _drop_studio_code_unless_writable(
+    tools: list[Any], dropped: list[str], *, run_ctx: Any = None,
+) -> tuple[list[Any], list[str]]:
+    """Take BOTH code tools out of a ``studio-code`` pack unless the member
+    of the run may write code (WS-STU G16a, :func:`_code_right_writable`). A
+    pack with no code tool reads nothing. The names are
+    ``acb_skills.studio_tools.STUDIO_CODE_NAMES``, the one list. Fence:
+    ``tests/unit/test_studio_code_tools.py``."""
+    from acb_skills.studio_tools import STUDIO_CODE_NAMES
+
+    if not any(_tool_name(t) in STUDIO_CODE_NAMES for t in tools):
+        return tools, dropped
+    if await _code_right_writable(run_ctx):
+        return tools, dropped
+    kept = [t for t in tools if _tool_name(t) not in STUDIO_CODE_NAMES]
+    gone = [_tool_name(t) for t in tools if _tool_name(t) in STUDIO_CODE_NAMES]
+    _log.info("executor.studio_code_tools_dropped", tools=sorted(gone), source="pack")
+    return kept, [*dropped, *gone]
 
 
 #: WS-STU F10b-1. The key of the build context of layer (a) that holds the
@@ -4458,15 +4525,18 @@ def _turn_holds_an_app_skill(skills: Iterable[Any], named: Sequence[str]) -> boo
 def _owner_filter_facts(owner: str, run_ctx: Any, taken: Iterable[str]) -> dict[str, Any]:
     """The facts of the turn that the filter of *owner* takes, by keyword. Only
     the Studio filter takes them: ``core`` (:func:`_studio_core_held`),
-    ``app`` (the mark :data:`_APP_RECORDS_KEY` of the run context) and
-    ``viewer`` (the mark :data:`_APP_VIEWER_KEY`, F10b-3). Each other owner
+    ``app`` (the mark :data:`_APP_RECORDS_KEY` of the run context),
+    ``viewer`` (the mark :data:`_APP_VIEWER_KEY`, F10b-3) and ``run_ctx``
+    (G16a, :func:`_drop_studio_code_unless_writable`). Each other owner
     filter takes none, so its call does not change."""
     if owner != "studio-builder":
         return {}
     ctx = run_ctx if isinstance(run_ctx, Mapping) else {}
     return {"core": _studio_core_held(run_ctx, taken),
             "app": ctx.get(_APP_RECORDS_KEY) is True,
-            "viewer": ctx.get(_APP_VIEWER_KEY) is True}
+            "viewer": ctx.get(_APP_VIEWER_KEY) is True,
+            # G16a: the run, for the one code-right read of each run.
+            "run_ctx": run_ctx}
 
 
 def _studio_core_held(run_ctx: Any, taken: Iterable[str]) -> bool:
