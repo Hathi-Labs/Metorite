@@ -303,6 +303,19 @@ the Studio IDE opens with its five actions. The answer adds ``record_actions``
 with the ``added`` ids and the ``skipped`` object names (the app is too big).
 The ``based_on`` check reads the stored draft, so the addition never moves it.
 
+**The draft files (G8a, task 4857).** ``GET /packages/{id}/files`` and
+``PUT /packages/{id}/files?based_on=`` read and write the TS and TSX files of
+the draft (``store.get_draft_files`` and ``store.save_draft_files``). Only the
+owner reaches them, and each other caller gets the one 404 body. Each route
+asks ``members_holding_studio`` BEFORE it opens its session, and passes the
+answer to the store as ``studio_held`` (J7a). The store calls the code-right
+gate under the row lock, and the route answers 403 ``code_off`` or
+``code_paused``. A GET answers ``writable: false`` and the code then. A stale
+``based_on`` is 409 ``draft_changed``, and a draft over the limits is 422
+``limit_exceeded``. These two routes are the only readers of the code right in
+this file: a draft save and a publish never read it (J7a, acceptance 9).
+``routes/studio/files.py`` serves the files of a record (D13b), not these.
+
 **Create.** There is no idempotency key. A second create with the same
 manifest id by the same member answers 409 ``package_exists`` with the id of
 the first. Two creates at the same moment can both pass, and that is
@@ -374,6 +387,7 @@ from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from acb_common import studio_templates as templates
 from acb_common.studio_consent import consent, consent_hash, widens
+from acb_common.studio_limits import ERROR_CODES
 from acb_common.studio_manifest import manifest_hash
 from acb_skills.studio_tools import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
@@ -390,6 +404,7 @@ from gateway.studio import catalog as studio_catalog
 from gateway.studio import objects_store
 from gateway.studio import packages_admin_list as admin_list
 from gateway.studio import packages_store as store
+from gateway.studio.access import members_holding_studio
 
 __all__ = ["ADMIN_RIGHT", "COUNTS_CHANGED", "DELETE_BUDGET_SECONDS", "DRAFT_CHANGED",
            "MAX_BODY_BYTES", "MAX_DELETE_BODY_BYTES", "MAX_PACKAGES_PER_MEMBER", "MAX_PROBLEMS",
@@ -601,6 +616,12 @@ def _store_errors() -> Iterator[None]:
     except store.ToolPublishRefused as exc:
         raise HTTPException(status_code=409, detail={
             "code": SANDBOX_TOOL_PUBLISH_REFUSED, "message": str(exc)}) from None
+    except store.CodeRefused as exc:  # G8a: the code-right gate, nothing written
+        raise HTTPException(status_code=403, detail={
+            "code": exc.code, "message": ERROR_CODES[exc.code]}) from None
+    except store.FilesLimitExceeded as exc:  # G8a: the limits of the browser kind
+        raise HTTPException(status_code=422, detail={
+            "code": exc.code, "message": ERROR_CODES[exc.code], "errors": []}) from None
     except objects_store.StoreBusy as exc:
         raise HTTPException(
             status_code=503, detail={"code": STORE_BUSY, "message": str(exc)},
@@ -984,6 +1005,77 @@ async def save_draft(
             raise _not_found()
     return {"package": _package_out(package),
             "record_actions": {"added": [a["id"] for a in added], "skipped": skipped}}
+
+
+async def _studio_held(user: UserContext) -> bool | None:
+    """The answer of ``members_holding_studio`` for the caller (J7a). The
+    caller asks it BEFORE it opens its session, because the resolver opens its
+    own. Fails closed: the resolver never raises, and a missing key is None."""
+    who = str(user.email or "").strip().lower()
+    held = await members_holding_studio([who], str(user.organization_id or ""))
+    return held.get(who)
+
+
+def _draft_files_out(found: store.DraftFiles) -> dict[str, Any]:
+    return {"files": found.files, "draft_files_sha256": found.sha256,
+            "writable": found.writable, "refusal": found.refusal}
+
+
+@router.get("/packages/{package_id}/files")
+async def get_draft_files(
+    package_id: str,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The draft files of a package of the caller (G8a): ``files``,
+    ``draft_files_sha256`` (the ``based_on`` of a save), ``writable`` and
+    ``refusal`` (``code_off`` or ``code_paused`` when the gate refuses).
+    Only the owner reads them. Each other caller gets the one 404 body."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            found = await store.get_draft_files(db, user.email, pid, studio_held=held)
+    if found is None:
+        raise _not_found()
+    return _draft_files_out(found)
+
+
+#: G8a. The cap of the body of a file save. The binding limit is the jsonb
+#: text of the files (``store.MAX_FILES_BYTES``). A client may escape each
+#: character that is not ASCII, so the body may be longer than that text.
+MAX_FILES_BODY_BYTES = 4 * store.MAX_FILES_BYTES
+
+
+@router.put("/packages/{package_id}/files")
+async def save_draft_files(
+    package_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+    based_on: str | None = None,
+) -> dict[str, Any]:
+    """Replace the draft files of a package of the caller (G8a). The body is
+    one JSON object of path to text. ``?based_on=`` is the
+    ``draft_files_sha256`` of the read. Leave it out only when the draft has
+    no files. A different hash is 409 ``draft_changed``. The code-right gate
+    runs under the row lock: 403 ``code_off`` or ``code_paused``. A bad path,
+    a file with a key shape or a bad body is 422, and a draft over the limits
+    is 422 ``limit_exceeded``. Each refusal writes nothing. A manifest save
+    (``PUT .../draft``) never touches the files."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    pid = _package_id(package_id)
+    expected = _based_on(based_on, "?based_on")
+    files = _parse_json(await _raw_body(request, MAX_FILES_BODY_BYTES))
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            found = await store.save_draft_files(db, user.email, pid, files,
+                                                 expected_hash=expected, studio_held=held)
+        if found is None:
+            raise _not_found()
+    return _draft_files_out(found)
 
 
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,
