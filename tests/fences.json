@@ -354,6 +354,7 @@
       "tests/unit/test_chat_upsert_no_shrink_r8.py",
       "tests/unit/test_concern_reads_no_access.py",
       "tests/unit/test_connection_semantic_model_r8.py",
+      "tests/unit/test_connector_link_access_r8.py",
       "tests/unit/test_connector_link_r8.py",
       "tests/unit/test_connector_link_shape.py",
       "tests/unit/test_connector_link_transport_r8.py",
