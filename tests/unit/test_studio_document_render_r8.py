@@ -913,3 +913,189 @@ def test_r8_a_file_with_no_version_is_closed_to_a_viewer(world, hr, as_employee)
     viewer, owner = _run(world, read)
     assert viewer[0] == 404, viewer
     assert owner[0] == 200, owner
+
+
+# ── D13c-2. The lines of the record (``ai_studio_rows/D13c-2.md``) ──────────
+#
+# The app ``lines`` holds ``invoice`` with the lines field ``items`` and the
+# line object ``line`` (back relation ``invoice``, not hot, as C13 leaves
+# it). Org A and org B each hold one install of the same shape.
+#
+# **R7: mutate.** Run by the builder (2026-12-02), each restored after:
+#
+# * Ml1. ``invoke._lines_unchanged``: return True at once. Red:
+#   ``test_r8_a_line_change_between_the_sessions_gives_409`` and the hermetic
+#   stamp and budget tests.
+# * Ml2. ``invoke._line_target``: drop the check of ``access``. Red:
+#   ``test_r8_a_line_object_with_access_is_refused`` (a PDF with no rows, 200)
+#   and the hermetic ``lines_restricted`` tests.
+# * Ml3. ``invoke._render_lines``: drop the check of 500 rows. Red:
+#   ``test_r8_501_lines_give_413_and_no_file_row`` (the renderer refuses, after
+#   its child) and the hermetic 501 test.
+
+
+def _lines_manifest(mid: str, *, access: bool = False) -> dict[str, Any]:
+    line: dict[str, Any] = {"name": "line", "fields": [
+        {"key": "invoice", "type": "relation", "to": "invoice"},
+        {"key": "item", "type": "text"}, {"key": "qty", "type": "number"}]}
+    manifest: dict[str, Any] = {
+        "studio": 1, "id": mid, "name": "Invoices", "purpose": "Bill the work.",
+        "objects": [{"name": "invoice", "fields": [
+            {"key": "title", "type": "text"},
+            {"key": "items", "type": "relation", "to": "line", "lines": "invoice"},
+            {"key": "pdf", "type": "file"}]}, line],
+        "actions": [{"id": "slip", "uses": "object:invoice.render"},
+                    {"id": "peek", "uses": "object:invoice.get"},
+                    {"id": "rows", "uses": "object:line.list"}],
+    }
+    if access:
+        manifest["roles"] = ["clerk"]
+        line["access"] = [{"role": "clerk", "read": "all", "write": "all"}]
+    return manifest
+
+
+async def _lines_package(org: str, member: str, mid: str, *, access: bool = False) -> str:
+    status, got = await _route("create_package", org, member,
+                               payload=_lines_manifest(mid, access=access))
+    assert status == 200, got
+    pid = str(got["package"]["id"])
+    status, got = await _route("publish", org, member, pid, payload={})
+    assert status == 200, got
+    return pid
+
+
+async def _parent_with_lines(org: str, member: str, pid: str, title: str,
+                             items: list[str]) -> str:
+    """One invoice and its lines, the lines in saves of at most 50 writes."""
+    async with tenant_session(org) as db:
+        inv = await objects_store.get_object_by_name(db, "invoice", package_id=pid)
+        line = await objects_store.get_object_by_name(db, "line", package_id=pid)
+        assert inv is not None and line is not None
+        rec = await objects_store.create_record(db, member, inv.id, {"title": title},
+                                                package_id=pid, viewer=Viewer(member))
+        rid = str(rec.id)
+    for at in range(0, len(items), 50):
+        async with tenant_session(org) as db:
+            writes = [objects_store.Write("create", line.id, data={
+                "invoice": {"id": rid}, "item": item, "qty": n + at})
+                for n, item in enumerate(items[at:at + 50])]
+            await objects_store.apply_writes(db, member, package_id=pid, writes=writes,
+                                             viewer=Viewer(member))
+    return rid
+
+
+def _pdf_of(world: Any, rid: str) -> str:
+    (row,) = _files(world, rid)
+    return _pdf_text(bytes(row[5]))
+
+
+def test_r8_a_render_prints_the_lines_of_its_parent_only(world) -> None:
+    async def go() -> Any:
+        pid = await _lines_package(world.a, OWEN, f"d13c{TAG}-lines")
+        one = await _parent_with_lines(world.a, OWEN, pid, "INV 1",
+                                       ["LINEA1", "LINEA2", "LINEA3"])
+        two = await _parent_with_lines(world.a, OWEN, pid, "INV 2", ["LINEB1", "LINEB2"])
+        return pid, one, two, await _render(world.a, OWEN, pid, one)
+
+    pid, one, _two, (status, got) = _run(world, go)
+    assert status == 200, got
+    text_of = _pdf_of(world, one)
+    for item in ("LINEA1", "LINEA2", "LINEA3", "item", "qty"):
+        assert item in text_of, item
+    assert "LINEB1" not in text_of and "LINEB2" not in text_of
+    detail = _audits(world, pid)[-1]
+    assert (detail["line_rows"], detail["line_columns"]) == (3, 2)
+    assert "LINEA1" not in json.dumps(detail)
+
+
+def test_r8_a_line_of_org_b_never_prints_for_org_a(world) -> None:
+    """The superuser puts a line in org B whose back relation names a parent
+    of org A. RLS and the bound org keep it out of the PDF of org A."""
+    async def go() -> Any:
+        pid = await _lines_package(world.a, OWEN, f"d13c{TAG}-lines-a")
+        pid_b = await _lines_package(world.b, ZED, f"d13c{TAG}-lines-b")
+        one = await _parent_with_lines(world.a, OWEN, pid, "INV 1", ["LINEA1"])
+        return pid, pid_b, one
+
+    pid, pid_b, one = _run(world, go)
+    (line_b,) = _admin(world, "SELECT id::text FROM studio_objects WHERE package_id = "
+                              "CAST(:p AS uuid) AND name = 'line'", p=pid_b)[0]
+    _admin(world, "INSERT INTO studio_records (organization_id, object_id, data, created_by, "
+                  "updated_by) VALUES (CAST(:org AS uuid), CAST(:o AS uuid), CAST(:d AS jsonb), "
+                  "'zed', 'zed')", org=world.b, o=line_b,
+           d=json.dumps({"invoice": {"id": one}, "item": "LEAKB", "qty": 9}))
+    status, got = _run(world, lambda: _render(world.a, OWEN, pid, one))
+    assert status == 200, got
+    text_of = _pdf_of(world, one)
+    assert "LINEA1" in text_of and "LEAKB" not in text_of
+    assert _audits(world, pid)[-1]["line_rows"] == 1
+
+
+def test_r8_501_lines_give_413_and_no_file_row(world) -> None:
+    """500 lines render. One more line gives 413 ``render_too_large`` in
+    session A: no child process starts and no file row is added."""
+    async def go() -> Any:
+        pid = await _lines_package(world.a, OWEN, f"d13c{TAG}-lines-500")
+        rid = await _parent_with_lines(world.a, OWEN, pid, "INV 500",
+                                       [f"L{n:03d}" for n in range(500)])
+        first = await _render(world.a, OWEN, pid, rid)
+        await _parent_more(world.a, pid, rid)
+        world.rendered = asyncio.Event()
+        second = await _render(world.a, OWEN, pid, rid)
+        return pid, rid, first, second
+
+    pid, rid, (s1, g1), (s2, d2) = _run(world, go)
+    assert s1 == 200, g1
+    assert _audits(world, pid)[-2]["line_rows"] == 500
+    assert (s2, d2["code"]) == (413, "render_too_large"), d2
+    assert d2["message"] == record_document.TOO_MANY_LINES_TEXT
+    assert not world.rendered.is_set()
+    assert [r[0] for r in _files(world, rid)] == [g1["file"]["id"]]
+
+
+async def _parent_more(org: str, pid: str, rid: str) -> None:
+    async with tenant_session(org) as db:
+        line = await objects_store.get_object_by_name(db, "line", package_id=pid)
+        await objects_store.apply_writes(db, OWEN, package_id=pid, writes=[objects_store.Write(
+            "create", line.id, data={"invoice": {"id": rid}, "item": "L500", "qty": 500})],
+            viewer=Viewer(OWEN))
+
+
+def test_r8_a_line_change_between_the_sessions_gives_409(world) -> None:
+    """Another writer changes one line while the PDF is made. Session B reads
+    the lines again under the locks and finds another stamp: 409
+    ``record_changed``, and no file row. The parent did not change."""
+    async def setup() -> Any:
+        pid = await _lines_package(world.a, OWEN, f"d13c{TAG}-lines-409")
+        rid = await _parent_with_lines(world.a, OWEN, pid, "INV 9", ["LINEC1", "LINEC2"])
+        return pid, rid
+
+    pid, rid = _run(world, setup)
+
+    def between() -> None:
+        _admin(world, "UPDATE studio_records SET data = data || '{\"item\": \"EDITED\"}', "
+                      "updated_at = now() WHERE data -> 'invoice' ->> 'id' = :r "
+                      "AND data ->> 'item' = 'LINEC2'", r=rid)
+
+    world.between = between
+    status, detail = _run(world, lambda: _render(world.a, OWEN, pid, rid))
+    assert (status, detail["code"]) == (409, "record_changed"), detail
+    assert _files(world, rid) == [] and "pdf" not in _data(world, rid)
+    last = _audits(world, pid)[-1]
+    assert last["outcome"] == "refused" and last["reason"] == "record_changed"
+
+
+def test_r8_a_line_object_with_access_is_refused(world) -> None:
+    """Owner choice Q1, default A: 422 ``lines_restricted``, no child process
+    and no file row."""
+    async def go() -> Any:
+        pid = await _lines_package(world.a, OWEN, f"d13c{TAG}-lines-acc", access=True)
+        rid = await _parent_with_lines(world.a, OWEN, pid, "INV 3", ["LINED1"])
+        world.rendered = asyncio.Event()
+        return pid, rid, await _render(world.a, OWEN, pid, rid)
+
+    pid, rid, (status, detail) = _run(world, go)
+    assert (status, detail["code"]) == (422, "lines_restricted"), detail
+    assert detail["message"] == record_document.LINES_RESTRICTED_TEXT.format(name="line")
+    assert not world.rendered.is_set() and _files(world, rid) == []
+    assert _audits(world, pid)[-1]["reason"] == "lines_restricted"

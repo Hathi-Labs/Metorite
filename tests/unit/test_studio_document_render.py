@@ -78,6 +78,7 @@ import base64
 import json
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import replace as dataclasses_replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -894,3 +895,271 @@ def test_record_layout_leaves_out_each_hidden_key_and_hides_the_title() -> None:
                   hidden=frozenset({"note", "title"}))
     assert [p["label"] for p in got["fields"]] == ["Amount"]
     assert got["title"] == "Invoice — rec-1"
+
+
+# ── D13c-2. The lines table ────────────────────────────────────────────────
+#
+# The invoice gets the lines field ``items`` (to ``line``, back relation
+# ``invoice``). The line object holds the back relation, a text, a file, a
+# number, a lines relation of its own, a text that some reader may not see,
+# and a money field. The live version declares each of them, and a ``list``
+# of ``line``. ``read_lines`` is a fake: session A gets the first list of
+# ``line_reads`` and session B the next one.
+
+LINES_FIELD = FieldSpec(key="items", type="relation", to="line", lines="invoice")
+LINE_FIELDS = (
+    FieldSpec(key="invoice", type="relation", to="invoice"),
+    FieldSpec(key="item", type="text", label="Item"),
+    FieldSpec(key="scan", type="file"),
+    FieldSpec(key="qty", type="number", label="Qty"),
+    FieldSpec(key="parts", type="relation", to="part", lines="line"),
+    FieldSpec(key="secret", type="text"),
+    FieldSpec(key="price", type="money", label="Price"),
+)
+LINE_HEADS = ["Item", "Qty", "Price"]
+
+
+def _line_entry(fields: tuple[FieldSpec, ...] = LINE_FIELDS, **kw: Any) -> dict[str, Any]:
+    entry = {"name": "line", "fields": [{"key": f.key, "type": f.type} for f in fields]}
+    return {**entry, **kw}
+
+
+def _with_lines(w: Any, fields: tuple[FieldSpec, ...] = LINE_FIELDS) -> None:
+    """Give the world of *w* the lines field and the line object *fields*."""
+    w.objects["invoice"] = _obj(fields=(*FIELDS, LINES_FIELD))
+    w.objects["line"] = _obj("line", fields, label="Line")
+    for manifest in (w.manifest, w.live_manifest):
+        manifest["objects"][0]["fields"].append(
+            {"key": "items", "type": "relation", "to": "line", "lines": "invoice"})
+        manifest["objects"].append(_line_entry(fields))
+        manifest["actions"].append({"id": "rows", "uses": "object:line.list"})
+
+
+def _line(w: Any, i: int, **data: Any) -> Any:
+    base = {"invoice": {"id": w.rid}, "item": f"Bolt {i}", "scan": {"id": str(uuid.uuid4())},
+            "qty": i + 1, "secret": "S3CRET-LINE", "price": {"minor": 100 * (i + 1),
+                                                             "currency": "INR"}}
+    return objects_store.Record(str(uuid.uuid4()), w.objects["line"].id, {**base, **data},
+                                ANA, ANA, NOW, NOW)
+
+
+@pytest.fixture
+def lw(rw, monkeypatch):
+    """The render world with three lines."""
+    _with_lines(rw)
+    rw.line_hidden = frozenset({"secret"})
+    rw.line_calls = []
+    rw.lines_raise = None
+    rw.line_reads = [[_line(rw, i) for i in range(3)]]
+
+    async def read_lines(db: Any, **kw: Any) -> Any:
+        rw.log.append("read_lines")
+        rw.line_calls.append(kw)
+        if rw.lines_raise is not None and len(rw.line_calls) == rw.lines_raise[0]:
+            raise rw.lines_raise[1]
+        reads = rw.line_reads
+        return reads.pop(0) if len(reads) > 1 else reads[0]
+
+    async def hidden(db: Any, *, package_id: str, object_id: str) -> Any:
+        rw.log.append("hidden")
+        line = rw.objects.get("line")
+        return rw.line_hidden if line is not None and object_id == line.id else rw.hidden
+
+    monkeypatch.setattr(objects_store, "read_lines", read_lines)
+    monkeypatch.setattr(objects_store, "reader_hidden_keys", hidden)
+    return rw
+
+
+def test_a_parent_with_three_lines_prints_one_table_of_three_rows(lw) -> None:
+    """The columns keep the declared order, with no back relation, no file
+    field, no lines field and no hidden key. The audit row holds the counts."""
+    r = _render(lw)
+    assert r.status_code == 200, r.text
+    src = lw.renders[0]["source"]
+    assert src["columns"] == LINE_HEADS
+    assert src["rows"] == [["Bolt 0", "1", "INR 1.00"], ["Bolt 1", "2", "INR 2.00"],
+                           ["Bolt 2", "3", "INR 3.00"]]
+    assert "S3CRET-LINE" not in json.dumps(src)
+    detail = lw.audits_in[-1]["detail"]
+    assert (detail["line_rows"], detail["line_columns"]) == (3, 3)
+    assert "lines" not in detail and "Bolt" not in json.dumps(detail)
+    # Session A reads, then session B reads again before the one SAVEPOINT.
+    order = [x for x in lw.log if x in ("render_pdf", "lock_record", "read_lines", "put_file")]
+    assert order == ["read_lines", "render_pdf", "lock_record", "read_lines", "put_file"]
+    second = len(lw.log) - 1 - lw.log[::-1].index("read_lines")
+    assert lw.log[second + 1:].index("savepoint") < lw.log[second + 1:].index("put_file")
+
+
+def test_the_lines_read_is_the_narrowest_reader_with_the_limit_of_501(lw) -> None:
+    assert _render(lw).status_code == 200
+    first, second = lw.line_calls
+    want = {"package_id": lw.pid, "object_id": lw.objects["line"].id, "via": "invoice",
+            "parent_id": lw.rid, "viewer": objects_store.ANY_READER, "limit": 501}
+    assert {k: first[k] for k in want} == want and first.get("budget_s") is None
+    assert {k: second[k] for k in want} == want
+    assert record_document.MAX_LINE_ROWS == pdf_render.MAX_RECORD_ROWS == 500
+
+
+def test_a_field_after_the_twelfth_column_gives_no_column(rw, monkeypatch) -> None:
+    many = (FieldSpec(key="invoice", type="relation", to="invoice"),
+            *(FieldSpec(key=f"c{i}", type="text") for i in range(14)))
+    _with_lines(rw, many)
+    line = objects_store.Record(str(uuid.uuid4()), rw.objects["line"].id,
+                                {"invoice": {"id": rw.rid}, **{f"c{i}": f"v{i}" for i in range(14)}},
+                                ANA, ANA, NOW, NOW)
+
+    async def read_lines(db: Any, **kw: Any) -> Any:
+        return [line]
+
+    monkeypatch.setattr(objects_store, "read_lines", read_lines)
+    r = _render(rw)
+    assert r.status_code == 200, r.text
+    src = rw.renders[0]["source"]
+    assert src["columns"] == [f"c{i}" for i in range(12)]
+    assert src["rows"] == [[f"v{i}" for i in range(12)]]
+
+
+def test_record_layout_with_no_table_has_no_columns_and_no_rows() -> None:
+    got = _layout({"title": "INV 7"})
+    assert "columns" not in got and "rows" not in got
+    assert _layout({"title": "INV 7"}, table=(["A"], [["1"]]))["rows"] == [["1"]]
+
+
+def test_a_parent_with_no_lines_field_gives_the_pdf_of_d13c(rw) -> None:
+    assert _render(rw).status_code == 200
+    src = rw.renders[0]["source"]
+    assert "columns" not in src and "rows" not in src
+    assert "line_rows" not in rw.audits_in[-1]["detail"]
+
+
+def test_each_cell_comes_from_value_text(lw, monkeypatch) -> None:
+    """A spy on ``record_document.value_text`` counts one call for each cell
+    with a value. A blank cell is empty, and it makes no call."""
+    lw.line_reads = [[_line(lw, 0), _line(lw, 1, item="  "), _line(lw, 2, price=None)]]
+    real = record_document.value_text
+    calls: list[str] = []
+
+    def spy(field: FieldSpec, value: Any, names: Any) -> str:
+        calls.append(field.key)
+        return real(field, value, names)
+
+    monkeypatch.setattr(record_document, "value_text", spy)
+    assert _render(lw).status_code == 200
+    line_calls = [k for k in calls if k in ("item", "qty", "price")]
+    assert len(line_calls) == 7
+    rows = lw.renders[0]["source"]["rows"]
+    assert rows[1][0] == "" and rows[2][2] == ""
+
+
+def test_five_hundred_lines_render(lw) -> None:
+    lw.line_reads = [[_line(lw, i) for i in range(500)]]
+    r = _render(lw)
+    assert r.status_code == 200, r.text
+    assert len(lw.renders[0]["source"]["rows"]) == 500
+    assert lw.audits_in[-1]["detail"]["line_rows"] == 500
+
+
+def test_501_lines_are_413_and_no_child_process_starts(lw) -> None:
+    lw.line_reads = [[_line(lw, i) for i in range(501)]]
+    r = _render(lw)
+    assert (r.status_code, _code(r)) == (413, "render_too_large")
+    assert r.json()["detail"]["message"] == record_document.TOO_MANY_LINES_TEXT
+    assert lw.renders == [] and lw.puts == [] and lw.log.count("read_lines") == 1
+
+
+def test_lines_past_the_source_cap_are_413_before_any_child(lw) -> None:
+    """A legal set of lines whose cells pass ``MAX_RENDER_SOURCE_BYTES``: the
+    running count stops it in session A."""
+    lw.line_reads = [[_line(lw, i, item="😀" * 2000) for i in range(80)]]
+    r = _render(lw)
+    assert (r.status_code, _code(r)) == (413, "render_too_large")
+    assert "its lines" in r.json()["detail"]["message"]
+    assert lw.renders == [] and lw.puts == []
+
+
+@pytest.mark.parametrize("where", ["stored", "live"])
+def test_a_line_object_with_access_is_lines_restricted(lw, where) -> None:
+    """Owner choice Q1, default A: 422 ``lines_restricted``, no render, and no
+    file row. The stored object with ``access`` refuses, and so does a live
+    version that declares ``access`` on the line object."""
+    if where == "stored":
+        lw.objects["line"] = _obj("line", LINE_FIELDS, label="Line", access=())
+    else:
+        lw.live_manifest["objects"][-1]["access"] = [{"role": "hr", "read": "all"}]
+    r = _render(lw)
+    assert (r.status_code, _code(r)) == (422, "lines_restricted")
+    assert r.json()["detail"]["message"] == record_document.LINES_RESTRICTED_TEXT.format(
+        name="line")
+    assert lw.renders == [] and lw.puts == [] and lw.line_calls == []
+    assert lw.audits[-1]["detail"]["reason"] == "lines_restricted"
+
+
+def test_a_hidden_lines_key_or_no_read_of_the_line_object_gives_no_table(lw) -> None:
+    lw.hidden = frozenset({"items"})
+    assert _render(lw).status_code == 200
+    assert "columns" not in lw.renders[-1]["source"] and lw.line_calls == []
+    lw.hidden = frozenset()
+    lw.live_manifest["actions"] = [a for a in lw.live_manifest["actions"]
+                                   if a["uses"] != "object:line.list"]
+    assert _render(lw).status_code == 200
+    assert "columns" not in lw.renders[-1]["source"] and lw.line_calls == []
+
+
+def test_a_line_object_that_the_live_version_does_not_declare_gives_no_table(lw) -> None:
+    lw.live_manifest["objects"] = [o for o in lw.live_manifest["objects"] if o["name"] != "line"]
+    assert _render(lw).status_code == 200
+    assert "columns" not in lw.renders[-1]["source"] and lw.line_calls == []
+
+
+def test_a_declared_line_object_that_the_store_does_not_hold_is_404(lw) -> None:
+    del lw.objects["line"]
+    r = _render(lw)
+    assert r.status_code == 404 and lw.renders == [] and lw.puts == []
+
+
+def test_a_line_that_changed_between_the_sessions_is_409_and_puts_no_file(lw) -> None:
+    first = lw.line_reads[0]
+    moved = [first[0], dataclasses_replace(first[1], updated_at=datetime(2026, 12, 2, tzinfo=UTC)),
+             first[2]]
+    for second in (moved, first[:2], [*first, _line(lw, 3)]):
+        lw.line_reads, lw.puts, lw.writes = [first, second], [], []
+        r = _render(lw)
+        assert (r.status_code, _code(r)) == (409, "record_changed")
+        assert lw.puts == [] and lw.writes == []
+        assert lw.audits_in[-1]["detail"]["reason"] == "record_changed"
+
+
+def test_session_b_reads_with_a_budget_of_one_second_and_a_timeout_is_503(lw) -> None:
+    from acb_common import studio_query
+
+    assert invoke.LINES_RECHECK_BUDGET_S == 1.0
+    lw.lines_raise = (2, studio_query.QueryError(studio_query.TIMEOUT, "The read took too long."))
+    r = _render(lw)
+    assert (r.status_code, _code(r)) == (503, "query_timeout")
+    assert r.headers["Retry-After"] == invoke.RETRY_AFTER
+    assert lw.line_calls[1]["budget_s"] == 1.0
+    assert lw.puts == [] and lw.writes == [] and len(lw.renders) == 1
+    assert lw.audits_in[-1]["detail"]["outcome"] == "failed"
+
+
+def test_a_cold_back_relation_is_422_not_indexed_before_any_child(lw) -> None:
+    from acb_common import studio_query
+
+    lw.lines_raise = (1, studio_query.QueryError(studio_query.NOT_INDEXED, "Turn it hot.", "invoice"))
+    r = _render(lw)
+    assert (r.status_code, _code(r)) == (422, studio_query.NOT_INDEXED)
+    assert lw.renders == [] and lw.puts == []
+
+
+def test_the_recheck_runs_before_the_one_savepoint_of_the_render_store() -> None:
+    """Hazard c7: the read of session B comes after ``lock_record`` and the
+    version check, and before the one ``begin_nested`` of ``_render_store``."""
+    import inspect
+
+    src = inspect.getsource(invoke._render_store)
+    assert src.index("await objects_store.lock_record(") < src.index(
+        "await _resolve.live_version(") < src.index("await _lines_unchanged(") < src.index(
+        "async with db.begin_nested():")
+    assert src.count("begin_nested") == 1
+    recheck = inspect.getsource(invoke._lines_unchanged)
+    assert "budget_s=LINES_RECHECK_BUDGET_S" in recheck

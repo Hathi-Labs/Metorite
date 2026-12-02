@@ -3551,6 +3551,63 @@ def _empty_page(start: int, size: int) -> RecordPage:
     return RecordPage(records=(), total=0, total_at_least=None, offset=start, limit=size, line=line)
 
 
+async def _read_records(db: Any, *, package_id: str, object_id: str, viewer: Viewer,
+                        filter: Any, sort: Any, start: int, size: int,
+                        budget_s: float | None) -> tuple[int, tuple[Record, ...]] | None:
+    """The ONE read of a set of records with a filter (C2a). The page of
+    :func:`query_records` and the lines of :func:`read_lines` (D13c-2) both
+    come from here. Each caller passes its own *size*.
+
+    Answers ``(total, records)``, or None when the bound org holds no such
+    object in the package. A viewer whose roles read no record gets
+    ``(0, ())``. The deadline is :data:`~acb_common.studio_query.TIMEOUT_MS`,
+    or *budget_s* when it is lower. The statements run in the SAVEPOINT of
+    :func:`_time_limit`, so this function opens no SAVEPOINT of its own."""
+    who = _check_viewer(viewer)
+    span = studio_query.TIMEOUT_MS / 1000
+    if budget_s is not None:
+        span = min(span, max(0.0, float(budget_s)))
+    deadline = _clock() + span
+    oid = _uuid(object_id, "object_id")
+    pid = _uuid(package_id, "package_id")
+    items = studio_query.check_shape(filter, sort)
+    await _warm_f8(db, deadline)
+    async with _time_limit(db, deadline) as timed:
+        view = await _view(timed, oid, pid, who)
+        if view is None:
+            return None
+        _refuse_hidden_query(view, items, sort)
+        if not view.scope.reads:
+            return 0, ()
+        access = (view.scope.where_keys, who.email) if view.scope.row_bound else None
+        rows = await _read_page(timed, oid, pid, filter, sort, size, start, access)
+    records = tuple(view.shown(_record(row[3:])) for row in rows if row[3] is not None)
+    return int(rows[0][0]), records
+
+
+async def read_lines(db: Any, *, package_id: str, object_id: str, via: str, parent_id: str,
+                     viewer: Viewer, limit: int,
+                     budget_s: float | None = None) -> tuple[Record, ...] | None:
+    """D13c-2. The lines of the record *parent_id*: the records of the line
+    object *object_id* whose back relation *via* names that record. Answers
+    at most *limit* records in the order of the record id, or None when the
+    bound org holds no such object in the package.
+
+    It reads with one ``eq`` filter on *via*, the filter of the sheet
+    (``relatedArgs``), through the one read of :func:`query_records`. So the
+    package check, RLS, the row rule of *viewer* and ``hot_or_small`` bind it
+    as they bind a page. It takes no lock. A refusal raises
+    :class:`~acb_common.studio_query.QueryError`. The caller passes its own
+    *limit*, and it is not cut to ``PAGE_MAX``."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ObjectStoreError("limit must be a whole number of 1 or more")
+    parent = _uuid(parent_id, "parent_id")
+    lines = [{"field": via, "op": "eq", "value": parent}]
+    got = await _read_records(db, package_id=package_id, object_id=object_id, viewer=viewer,
+                              filter=lines, sort=None, start=0, size=limit, budget_s=budget_s)
+    return None if got is None else got[1]
+
+
 async def query_records(db: Any, *, package_id: str, object_id: str, viewer: Viewer,
                         filter: Any = None, sort: Any = None, limit: Any = None,
                         offset: Any = None,
@@ -3579,27 +3636,15 @@ async def query_records(db: Any, *, package_id: str, object_id: str, viewer: Vie
     :data:`~acb_common.studio_query.TIMEOUT_MS`. A budget of 0 or less refuses
     with ``query_timeout`` before any statement.
     """
-    who = _check_viewer(viewer)
-    span = studio_query.TIMEOUT_MS / 1000
-    if budget_s is not None:
-        span = min(span, max(0.0, float(budget_s)))
-    deadline = _clock() + span
-    oid = _uuid(object_id, "object_id")
-    pid = _uuid(package_id, "package_id")
     start, size = studio_query.page_bounds(offset, limit)
-    items = studio_query.check_shape(filter, sort)
-    await _warm_f8(db, deadline)
-    async with _time_limit(db, deadline) as timed:
-        view = await _view(timed, oid, pid, who)
-        if view is None:
-            return None
-        _refuse_hidden_query(view, items, sort)
-        if not view.scope.reads:
-            return _empty_page(start, size)
-        access = (view.scope.where_keys, who.email) if view.scope.row_bound else None
-        rows = await _read_page(timed, oid, pid, filter, sort, size, start, access)
-    count = int(rows[0][0])
-    records = tuple(view.shown(_record(row[3:])) for row in rows if row[3] is not None)
+    got = await _read_records(db, package_id=package_id, object_id=object_id, viewer=viewer,
+                              filter=filter, sort=sort, start=start, size=size,
+                              budget_s=budget_s)
+    if got is None:
+        return None
+    count, records = got
+    if count == 0 and not records:
+        return _empty_page(start, size)
     exact = count < studio_query.TOTAL_CAP
     shown = len(records)
     reach = studio_query.MAX_OFFSET
