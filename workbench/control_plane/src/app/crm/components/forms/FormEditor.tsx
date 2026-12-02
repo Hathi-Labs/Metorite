@@ -448,7 +448,7 @@ export default function FormEditor({
           aria-label="Back to forms"
           onClick={() => (dirty ? setLeaving(true) : onBack())}
         />
-        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{title}</h2>
+        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground" title={title}>{title}</h2>
         {dirty ? <UnsavedMark /> : null}
         {saved ? (
           <Tabs

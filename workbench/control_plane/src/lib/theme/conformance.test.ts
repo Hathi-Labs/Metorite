@@ -206,6 +206,9 @@ const count = (text: string, re: RegExp) => (strip(text).match(re) ?? []).length
  */
 const COLOR_EXCEPTIONS: Record<string, string> = {
   "lib/theme/": "theme manifests ARE the colour definitions",
+  "app/crm/lib/forms/embed.ts":
+    "the QR code is black on white by contract: a camera needs strong contrast, and a " +
+    "themed dark page or a light accent would make the code unreadable (CRM-FORMS-UI, task 4934)",
   "app/observability/pixel.tsx":
     "procedural pixel-art sprites — the file says theme-agnostic and means it; " +
     "a sprite recoloured by the active theme is not themed art, it is broken art",
