@@ -578,7 +578,8 @@ def _save(doc: dict[str, Any]) -> Any:
     from gateway.studio import packages_store
 
     db = _SaveDb()
-    got = asyncio.run(packages_store.update_manifest(db, "ana@x.test", PID, doc))
+    got = asyncio.run(packages_store.update_manifest(db, "ana@x.test", PID, doc,
+                                                       author=packages_store.NO_HISTORY))
     return got, db.calls
 
 

@@ -50,7 +50,8 @@ keyword-only ``max_bytes`` and ``total_s``. A value past
 :data:`MAX_ANSWER_CEILING` or :data:`TOTAL_CEILING_S` raises ``ValueError``
 before a lookup or a socket. With a cap, :func:`send` asks for
 ``Accept-Encoding: identity``. Only files under ``crm_sources/salesforce/``
-pass a cap. Fence: ``tests/unit/test_outbound_guard_cap.py``.
+and the document fetch ``connections/api_discovery.py`` (API-8a S4a) pass a
+cap. Fence: ``tests/unit/test_outbound_guard_cap.py``.
 
 ``_host_is_public`` and ``_is_safe_external_url`` keep the names that they had
 in ``senders.py``, which imports them again.

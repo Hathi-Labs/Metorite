@@ -82,9 +82,11 @@ function packagePaths(): Map<string, string[]> {
  * or 404, so the end-date bar draws nothing for a viewer. `connections` (WS-STU I8a) reads the
  * connections of the owner's draft. A viewer gets 404, so the IDE draws no Connect line for a viewer.
  * `install/consent` and `install` (J6b-2) need `_require_owned` and `studio:publish`. `InstallConsent`
- * draws only under `controls.owner`, so a viewer sees no consent screen.
+ * draws only under `controls.owner`, so a viewer sees no consent screen. `files` (G8c) holds the draft
+ * files. Only the owner reads them (G8a): each other caller gets the one 404, and the Files branch is
+ * part of the IDE, which a viewer never opens.
  */
-const OWNER_ROUTES = /^\/(draft\?|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|connections|install\/consent\?|install$)/;
+const OWNER_ROUTES = /^\/(draft\?|files$|versions|versions\/\$\{[^}]+\}|delete-preview|lifetime|keep|restore|connections|install\/consent\?|install$)/;
 
 /**
  * The routes that a viewer reaches on purpose. `views` (AF-10a) answers each member who reaches the

@@ -226,7 +226,7 @@ WAVES: dict[str, tuple[str, tuple[str, ...], tuple[int, ...]]] = {
             (3102, 3925, 3107, 3935, 3936, 3108, 3109, 3932, 3990, 4662)),
     # PAR-12 (task 4129): Keep, Restore, the version read and the tool gaps.
     # PAR-9b (task 4816): the install POST of the consent screen.
-    "P-9": ("AI Studio", ("studio",), (3115, 4129, 4816)),
+    "P-9": ("AI Studio", ("studio",), (3115, 4129, 4816, 4787)),
 }
 
 #: The kinds of a request that is not a member's act. An exemption names one.
@@ -1459,6 +1459,13 @@ DEBT: dict[str, str] = {
     "POST /api/push/subscriptions": "P-7",
     "POST /api/push/subscriptions/status": "P-7",
     "DELETE /api/push/subscriptions": "P-7",
+    # ── AI Studio ──
+    # G8c (task 4859): the Files branch of the IDE reads and saves the TS draft files of a package.
+    # The chat tools are G16a (task 4787): studio_files reads and studio_file_save saves, with one
+    # card. Until then the member's own click is the only path, and the code-right gate (J7a)
+    # refuses a member with no right. G16a pays both rows and lowers the ceiling.
+    "GET /api/studio/packages/{}/files": "P-9",
+    "PUT /api/studio/packages/{}/files": "P-9",
     # ── Settings and the assistant profile ──
     # SW-31b: Settings, Agents, Guidance reads the versions of a scope and
     # saves a new version. The chat tool is SW-31c (task 1531), so PAR-5
@@ -1565,7 +1572,7 @@ DEBT_CEILING: dict[str, int] = {
     "settings": 8,  # PZ-35 added the three chat summary actions, and RX-7 the zone read and write. SW-31b added the guidance read and save, paid by SW-31c (task 1531). PKG-20 added the appearance read and write. PAR-5 paid 20 rows with the settings pack (30 to 10). Paid by task 3108. Task 4662 paid GET /api/auth/me and GET /api/settings/llm with two parts of settings_read (10 to 8).
     "admin": 12,  # ACC-2 (task 3988) added the read and the write of who can use an integration (10 to 12). The chat tool is ACC-4 (task 3990), which waits for the owner decision of PAR-6b (task 3932). Paid by task 3990. PAR-2a (task 3102) paid the member list, the requests, the role list, the status, the roles and the answer of a request (36 to 30). PAR-4a (task 3107) paid the six group rows, the features read, the role create and delete, the access read, the overrides write, the removal preview and the org rename (30 to 17). PAR-4c (task 3935) paid the remove and the purge, and PAR-4d (task 3936) paid the five seat rows with read_seats and set_seat (17 to 10).
     "integrations": 7,  # MCP-P1b-1 added the app-request list and decision (task 1703). EA-17c-2 (task 1814) added the PATCH of Change access. PAR-6a (task 3109) paid 17 rows with the org-admin pack and made the MCP add a secret exemption (22 to 4). The grant change, the decision, the plugin install and the custom API wait for the owner (task 3932). MIR-2a (task 4710) added the read, Sync and Delete of the Salesforce copy (4 to 7), paid by task 3932.
-    "studio": 0,  # J6b-2 (task 1426) added the install POST of the consent screen (0 to 1). Paid by task 3115. J2b-4b (task 3377) added the pending list, the approve and the reject of /studio/approvals (4 to 7). J2b-3 (task 3090) paid all three (7 to 4). PKG-10e-2 added Keep and Restore of the end-date bar (task 2971), paid by P-9 (1 to 3). G5 adds the version read. A5c-2 paid the two delete requests of BETA-1. B2c-2b adds no debt: its writes are ALSO rows of the door route. STU-K1a-ui (task 1203) added the template list and the one-step install, which STU-K1d (task 2967) paid with studio_template_list and studio_create_from_template (5 to 3). SBX-1b (task 3984) added the tool-gaps read (3 to 4). PAR-12 (task 4129) paid Keep, Restore, the version read and the tool gaps (4 to 0). PAR-9b (task 4816) paid the install POST with studio_install_package, counted from the rows (1 to 0).
+    "studio": 2,  # G8c (task 4859) added the draft files read and save of the Files branch (0 to 2). The chat tools are G16a (task 4787), which pays both rows. J6b-2 (task 1426) added the install POST of the consent screen (0 to 1). Paid by task 3115. J2b-4b (task 3377) added the pending list, the approve and the reject of /studio/approvals (4 to 7). J2b-3 (task 3090) paid all three (7 to 4). PKG-10e-2 added Keep and Restore of the end-date bar (task 2971), paid by P-9 (1 to 3). G5 adds the version read. A5c-2 paid the two delete requests of BETA-1. B2c-2b adds no debt: its writes are ALSO rows of the door route. STU-K1a-ui (task 1203) added the template list and the one-step install, which STU-K1d (task 2967) paid with studio_template_list and studio_create_from_template (5 to 3). SBX-1b (task 3984) added the tool-gaps read (3 to 4). PAR-12 (task 4129) paid Keep, Restore, the version read and the tool gaps (4 to 0). PAR-9b (task 4816) paid the install POST with studio_install_package, counted from the rows (1 to 0).
 }
 
 #: A UI file -> the most requests in it that the fence cannot read. A new
@@ -1587,4 +1594,9 @@ UNREAD_CEILING: dict[str, int] = {
     # one of `reminderReceipt.ts`.
     "lib/reminderReceipt.ts": 1,
     "lib/shell/reminderOpen.ts": 8,
+    # STU-L1a (task 4785): the browser compile of a custom screen reads its own
+    # static files from `/studio/screen/` (the runtime, the CSS, the compiler
+    # worker and the wasm). They are assets of the app, not actions of a
+    # member, so no chat tool can stand for them.
+    "lib/studio/screenCompile.ts": 3,
 }
