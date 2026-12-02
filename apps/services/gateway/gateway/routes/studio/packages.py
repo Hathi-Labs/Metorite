@@ -480,6 +480,9 @@ TEMPLATE_OFF = ("This app is not open for your organization yet, so it was not p
                 "Ask an admin to turn it on.")
 CATALOG_DOWN = "The action catalog is not available now, so try the publish again later."
 BODY_OVER_CAP = "This body is too large, so send a smaller manifest."
+#: G8a. The 413 of ``PUT .../files``. The code stays ``body_too_large``.
+FILES_BODY_OVER_CAP = ("The files are too large to save in one request, so remove a file or "
+                       "make the files smaller.")
 NOT_JSON = "The body must be a JSON object."
 TOO_DEEP = "The body nests too deep to read. Flatten it."
 BAD_CURSOR = "The cursor before is a version number, so send a whole number from 1."
@@ -643,13 +646,14 @@ async def _read_body(request: Request, cap: int = MAX_BODY_BYTES) -> bytes | Non
     return b"".join(chunks)
 
 
-async def _raw_body(request: Request, cap: int = MAX_BODY_BYTES) -> bytes:
+async def _raw_body(request: Request, cap: int = MAX_BODY_BYTES,
+                    message: str = BODY_OVER_CAP) -> bytes:
     """The bytes of the body. No session is open during the read. A body past
-    *cap* is 413, before any read of the database."""
+    *cap* is 413 with *message*, before any read of the database."""
     raw = await _read_body(request, cap)
     if raw is None:
         raise HTTPException(status_code=413, detail={
-            "code": BODY_TOO_LARGE, "message": BODY_OVER_CAP})
+            "code": BODY_TOO_LARGE, "message": message})
     return raw
 
 
@@ -1067,7 +1071,7 @@ async def save_draft_files(
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
     expected = _based_on(based_on, "?based_on")
-    files = _parse_json(await _raw_body(request, MAX_FILES_BODY_BYTES))
+    files = _parse_json(await _raw_body(request, MAX_FILES_BODY_BYTES, FILES_BODY_OVER_CAP))
     held = await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():

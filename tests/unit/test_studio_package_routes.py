@@ -602,6 +602,23 @@ def test_a_non_owner_is_404_before_the_body_is_parsed(world):
                               headers=_JSON).status_code == 422
 
 
+def test_a_file_body_past_the_cap_is_413_with_its_own_sentence(world):
+    """G8a. ``PUT .../files`` keeps the code ``body_too_large`` and gives a
+    sentence about files, not the manifest sentence. No session opens."""
+    pid = _create(_client(world))
+    opened = world.sessions
+    r = _client(world).put(f"/studio/packages/{pid}/files",
+                           content=b"x" * (packages.MAX_FILES_BODY_BYTES + 1), headers=_JSON)
+    assert r.status_code == 413, r.text
+    assert r.json()["detail"] == {"code": "body_too_large",
+                                  "message": packages.FILES_BODY_OVER_CAP}
+    assert "manifest" not in packages.FILES_BODY_OVER_CAP
+    assert world.sessions == opened
+    big = _client(world).put(f"/studio/packages/{pid}/draft",
+                             content=b"x" * (packages.MAX_BODY_BYTES + 1), headers=_JSON)
+    assert big.json()["detail"]["message"] == packages.BODY_OVER_CAP
+
+
 def _body_route(c: TestClient, route: str, pid: str, body: bytes) -> Any:
     if route == "draft":
         return c.put(f"/studio/packages/{pid}/draft", content=body, headers=_JSON)
