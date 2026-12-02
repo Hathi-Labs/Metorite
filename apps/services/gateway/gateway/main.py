@@ -372,6 +372,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.wa_event_sweep_skipped", error=str(exc))
 
+    # WS-WB WB-5b: the consumer of the WhatsApp hand-over (whatsapp_bots.md
+    # §14.3). Every 5 s it binds each org of WHATSAPP_BOTS_ORGS in turn. With
+    # the flag empty, a pass reads nothing.
+    try:
+        from gateway.routes.whatsapp.org_handover import (
+            start_consumer as start_wa_handover_consumer,
+        )
+        await start_wa_handover_consumer()
+    except Exception as exc:
+        _log.warning("gateway.wa_handover_consumer_skipped", error=str(exc))
+
     # Workflow scheduling subsystem — the orphan-run reconcile sweep and the
     # cron schedule scanner. Both carry a default-ON launch-defang kill-switch
     # (WORKFLOW_SCHEDULER_ENABLED) INSIDE their own functions (WS-29); one flag
@@ -448,6 +459,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         _log.info("gateway.crm_mirror_sync", started=crm_mirror_started)
     except Exception as exc:
         _log.warning("gateway.crm_mirror_sync_skipped", error=str(exc))
+
+    # Start the Salesforce mirror loop (gateway/crm_sync/salesforce_scheduler.py;
+    # spec crm_connectors.md §7.5, WS-MIR MIR-1c). It READS Salesforce into the
+    # mirror and writes nothing back. It is its own loop, apart from the Zoho
+    # loop. It always starts, and each tick reads SALESFORCE_MIRROR_ORGS, so a
+    # reload applies. With the flag empty a tick makes no DB or HTTP call.
+    try:
+        from gateway.crm_sync.salesforce_scheduler import start_salesforce_mirror_sync
+        sf_mirror_started = await start_salesforce_mirror_sync()
+        _log.info("gateway.salesforce_mirror_sync", started=sf_mirror_started)
+    except Exception as exc:
+        _log.warning("gateway.salesforce_mirror_sync_skipped", error=str(exc))
 
     # Start the Knowledge sync loop (gateway/kb_sync/scheduler.py; spec
     # knowledge_curation.md §7.2 and §22, WS-61 KC-3). It READS the Drive
@@ -779,6 +802,19 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         pass
 
+    # WS-WB WB-5b: stop the hand-over consumer BEFORE the drain of the org
+    # send writes below, so a write of a reply that the stop cancelled is in
+    # that drain. Bounded to `CONSUMER_STOP_S` (0.5 s), and the restart gap
+    # counts it (test_gateway_drain.py). A row that the stop cut stays
+    # `running`, and the stale rule ends it `reply_unsure`. It never sends again.
+    try:
+        from gateway.routes.whatsapp.org_handover import (
+            stop_consumer as stop_wa_handover_consumer,
+        )
+        await stop_wa_handover_consumer()
+    except Exception:
+        pass
+
     # Stop the CRM ⟷ Zoho sync loop. Unconditional, like every other
     # supervised loop here: a flag-gated loop that never started is still
     # stopped, so the shutdown path never has to know why it is absent.
@@ -792,6 +828,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.crm_sync.scheduler import stop_crm_mirror_sync
         await stop_crm_mirror_sync()
+    except Exception:
+        pass
+
+    # Stop the Salesforce mirror loop and wait for a run that it started.
+    try:
+        from gateway.crm_sync.salesforce_scheduler import stop_salesforce_mirror_sync
+        await stop_salesforce_mirror_sync()
     except Exception:
         pass
 
@@ -951,6 +994,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             stop_runs as stop_whatsapp_bot_runs,
         )
         await stop_whatsapp_bot_runs()
+    except Exception:
+        pass
+
+    # WS-WB WB-1c: wait for each org send write that outlived a cancel of its
+    # caller. Meta already has those messages. Bounded to 2 s with the grace
+    # for each cancel, and a write that does not end logs `record_failed`
+    # (whatsapp_bots.md §14.3 WB-1c). The restart gap counts the 2 s
+    # (test_gateway_drain.py).
+    try:
+        from gateway.routes.whatsapp.org_send import drain_pending_writes
+        await drain_pending_writes()
     except Exception:
         pass
 
@@ -1179,12 +1233,17 @@ def docs_enabled(env: str) -> bool:
 
 _docs_enabled = docs_enabled(get_settings().acb_env)
 
+from gateway.routes.projects.run_gate import RUN_ALLOWED_ROUTES  # noqa: E402
+
 app = FastAPI(
     title="AI Company Brain — Gateway",
     version="0.0.1",
     description="Pull queries, push notifications, approvals. See project-docs/system_architecture.md §3.",
     lifespan=lifespan,
-    dependencies=[require_authenticated(public=PUBLIC_ROUTES)],
+    # H-444 gap 4: a dispatched run reaches only `RUN_ALLOWED_ROUTES`. The
+    # gate is this one dependency, so each route of the app passes it.
+    dependencies=[require_authenticated(
+        public=PUBLIC_ROUTES, run_allowed=RUN_ALLOWED_ROUTES)],
     docs_url="/docs" if _docs_enabled else None,
     redoc_url="/redoc" if _docs_enabled else None,
     openapi_url="/openapi.json" if _docs_enabled else None,
@@ -2011,6 +2070,18 @@ except Exception:  # pragma: no cover
     pass
 
 try:
+    # WS-LNK LNK-2 — the approve form of a local connector
+    # (integrations_console.md §3.8.4). Dark: while LINK_CONNECTOR_ORGS does
+    # not hold the org, each route answers 404. Behind the member session, so
+    # it is NOT in PUBLIC_ROUTES. The two public routes of the pairing live
+    # on the agent edge.
+    from gateway.routes.integrations_connectors import router as _connectors_router
+
+    app.include_router(_connectors_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
     # WS-54 IN-8a — MCP OAuth for an org connection. Dark: with
     # MCP_OAUTH_ENABLED off, each of its routes answers 404.
     from gateway.routes.integrations_mcp_oauth import router as _mcp_oauth_router
@@ -2027,6 +2098,16 @@ try:
     from gateway.routes.integrations_api_connect import router as _api_connect_router
 
     app.include_router(_api_connect_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # MIR-1b — the three routes of the Salesforce mirror. Dark: while
+    # API_CONNECTIONS_ORGS and SALESFORCE_MIRROR_ORGS do not both hold the
+    # org, each route answers 404.
+    from gateway.routes.integrations_salesforce_mirror import router as _sf_mirror_router
+
+    app.include_router(_sf_mirror_router)
 except Exception:  # pragma: no cover
     pass
 

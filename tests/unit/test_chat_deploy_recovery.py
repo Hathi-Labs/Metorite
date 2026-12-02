@@ -184,6 +184,12 @@ class _FakeRedis:
         self.store.setdefault(key, []).append((eid, dict(fields)))
         return eid
 
+    async def xrange(self, key, min="-", max="+", count=None):
+        """Oldest first, as Redis gives it. No caller of this fake needs a
+        bound other than ``-`` and ``+`` (task 4838)."""
+        entries = list(self.store.get(key) or [])
+        return entries[:count] if count else entries
+
     async def xread(self, streams, count=None, block=None):
         if block:
             # A real XREAD blocks. Yield to the loop so the run's drain task
@@ -237,6 +243,7 @@ def fake_redis(monkeypatch):
 
     monkeypatch.setattr(steer, "get_tenant_redis", lambda **_k: TenantRedis(r))
     monkeypatch.setattr(stream_relay, "_DETACHED_TASKS", {})
+    monkeypatch.setattr(stream_relay, "_RUN_TOKENS", {})
     monkeypatch.setattr(stream_relay, "_LOCAL_CONTROL_HANDLERS", {})
     monkeypatch.setattr(stream_relay, "_CONTROL_LISTENERS", {})
     # No real sleep in the zero-subscriber retry.

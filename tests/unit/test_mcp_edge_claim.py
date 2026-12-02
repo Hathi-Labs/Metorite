@@ -74,6 +74,8 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 
 from acb_auth import agent_signing, agent_tokens
@@ -503,8 +505,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
@@ -920,6 +922,16 @@ def _consistent(world, task: str) -> bool:
 #: The runs of each race test (fix round 3). No barrier: the two requests
 #: start together, and the database decides who goes first.
 RACE_RUNS = 10
+
+
+def _race_key(kind: str, n: int) -> str:
+    """An idempotency key that is new for each run of a test (CIV-4e-2).
+
+    pytest-rerunfailures runs a failed test again on the same module database.
+    A fixed key from the first try then names a run of another task, and the
+    start answers 409 "This idempotency_key started another run". Made when the
+    test runs, never at import, so no test id holds it."""
+    return f"race-{kind}-{n}-{uuid.uuid4().hex[:12]}"
 
 
 async def _together(world, *calls: tuple[str, str, dict[str, Any], str | None, str | None],
@@ -1435,7 +1447,7 @@ class TestTheClaimRaceWithRuns(TestTheClaimRace):
                 live,
                 ("POST", f"/projects/tasks/{task}/claim", {}, "write", None),
                 ("POST", f"/projects/tasks/{task}/agent-runs",
-                 {"idempotency_key": f"race-start-{n}"}, "write", None),
+                 {"idempotency_key": _race_key("start", n)}, "write", None),
                 errors=True)
             for answer in (claim, start):
                 assert "deadlock" not in str(answer).lower(), (n, answer)
@@ -1459,7 +1471,7 @@ class TestTheClaimRaceWithRuns(TestTheClaimRace):
                 ("POST", f"/projects/tasks/{task}/claim", {}, "write", None),
                 ("POST", f"/projects/tasks/{task}/agent-runs",
                  {"connection_id": live.c["write"], "body": "Fix it.",
-                  "idempotency_key": f"race-member-{n}"}, None, None),
+                  "idempotency_key": _race_key("member", n)}, None, None),
                 errors=True)
             for answer in (claim, start):
                 assert "deadlock" not in str(answer).lower(), (n, answer)
@@ -1478,7 +1490,7 @@ class TestTheClaimRaceWithRuns(TestTheClaimRace):
                 live,
                 ("POST", f"/projects/tasks/{task}/claim", {}, "write", None),
                 ("POST", f"/projects/tasks/{task}/archive-request",
-                 {"idempotency_key": f"race-archive-{n}"}, "write", None),
+                 {"idempotency_key": _race_key("archive", n)}, "write", None),
                 errors=True)
             for answer in (claim, ask):
                 assert "deadlock" not in str(answer).lower(), (n, answer)

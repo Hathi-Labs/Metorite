@@ -32,6 +32,7 @@ import { type Row, type StudioDataDoor, moreLine, rowsMeta, sourceKey } from "@/
 import { labelOf, tableBlock } from "@/lib/studio/blocks";
 import { editTitle, recordButtons } from "@/lib/studio/dialogModel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
+import { type RelationTargets, relationTargets } from "@/lib/studio/relationPick";
 import { detailFields, fieldSpecs, formFields, recordTitle, tableFields, titleKeyOf } from "@/lib/studio/packagePreview";
 import {
   type RelatedList, fileCount, fileFields, fileLabel, linkedDoor, recordFacts, linesFields, newButtonState, pickRecordTab, recordTabs, relatedArgs, relatedLists,
@@ -68,7 +69,7 @@ function useRecordRead(object: ObjectRow, recordId: string, door: StudioDataDoor
   return { declared, read, record: read.data?.[0], names: rowsMeta(read.data)?.names };
 }
 
-function Details({ object, recordId, door, actions, owner, onDeleted }: Pick<StudioRecordProps, "object" | "recordId" | "door" | "actions" | "owner" | "onDeleted">) {
+function Details({ object, recordId, door, actions, owner, onDeleted, targets }: Pick<StudioRecordProps, "object" | "recordId" | "door" | "actions" | "owner" | "onDeleted"> & { targets: RelationTargets }) {
   const fields = useMemo(() => detailFields(fieldSpecs(object)), [object]);
   const [editing, setEditing] = useState(false);
   const buttons = recordButtons(object.name, actions, owner);
@@ -94,7 +95,7 @@ function Details({ object, recordId, door, actions, owner, onDeleted }: Pick<Stu
         <StudioDetail fields={fields} record={record} names={names} />
         {buttons.edit ? (
           <StudioFormDialog open={editing} onClose={() => setEditing(false)} title={editTitle(object)}
-            fields={form} door={door} action={`object:${object.name}.update`} initial={record} names={names}
+            fields={form} door={door} action={`object:${object.name}.update`} initial={record} names={names} targets={targets}
             extraArgs={{ id: recordId }} submitLabel="Save changes" savedMessage="Changes saved" />
         ) : null}
       </div>
@@ -110,7 +111,8 @@ function Details({ object, recordId, door, actions, owner, onDeleted }: Pick<Stu
   return <RecordsStatus loading error={null} onRetry={read.refresh} />;
 }
 
-function RelatedTable({ list, recordId, door, actions, owner, recordBase, child }: {
+function RelatedTable({ list, recordId, door, actions, owner, recordBase, child, targets }: {
+  targets: RelationTargets;
   list: RelatedList; recordId: string; door: StudioDataDoor; actions: readonly DeclaredAction[];
   owner: boolean; recordBase: (object: string) => string | null; child: ObjectRow | undefined;
 }) {
@@ -150,7 +152,7 @@ function RelatedTable({ list, recordId, door, actions, owner, recordBase, child 
       {canCreate ? (
         // The same dialog as "New" on a page, with the link filled by `linkedDoor` (STU-AF6).
         <StudioFormDialog open={adding} onClose={() => setAdding(false)} title={`New ${list.objectLabel}`}
-          fields={form} door={formDoor} action={createAction} submitLabel="Add record" savedMessage="Record added" />
+          fields={form} door={formDoor} action={createAction} targets={targets} submitLabel="Add record" savedMessage="Record added" />
       ) : null}
       {canList ? <GenerativeUINode spec={node} /> : (
         <p role="status" className={NOTE}>This app does not declare a list of {list.objectLabel}, so it cannot show them.</p>
@@ -192,6 +194,7 @@ export default function StudioRecord({ object, objects, recordId, door, actions,
   const active = pickRecordTab(tabs, tab);
   const lists = useMemo(() => relatedLists(object.name, objects), [object.name, objects]);
   const sheets = useMemo(() => linesFields(object.name, objects), [object.name, objects]);
+  const targets = useMemo(() => relationTargets(objects, actions), [objects, actions]);
   // The title of the record shows on every tab, so the shell reads the record, not only Details.
   const { record, names } = useRecordRead(object, recordId, door, actions);
   const title = record ? recordTitle(detailFields(fieldSpecs(object)), record, names) : null;
@@ -221,7 +224,7 @@ export default function StudioRecord({ object, objects, recordId, door, actions,
           <Tabs variant="underline" activeTab={active} onTabChange={onTab}
             tabs={tabs.map((t) => ({ id: t.id, label: t.id === "files" && files > 0 ? `${t.title} (${files})` : t.title }))} />
         ) : null}
-        {active === "details" ? <Details object={object} recordId={recordId} door={door} actions={actions} owner={owner} onDeleted={onDeleted} /> : null}
+        {active === "details" ? <Details object={object} recordId={recordId} door={door} actions={actions} owner={owner} onDeleted={onDeleted} targets={targets} /> : null}
         {active === "lines" ? (
           <div className="space-y-5">
             {sheets.map((l) => {
@@ -238,7 +241,7 @@ export default function StudioRecord({ object, objects, recordId, door, actions,
             <div className="space-y-5">
               {lists.map((l) => (
                 <RelatedTable key={`${l.object}.${l.field}`} list={l} recordId={recordId} door={door} actions={actions}
-                  owner={owner} recordBase={recordBase} child={objects.find((o) => o.name === l.object)} />
+                  owner={owner} recordBase={recordBase} child={objects.find((o) => o.name === l.object)} targets={targets} />
               ))}
             </div>
           ) : <p role="status" className={NOTE}>No other object of this app links to {object.label ?? object.name}.</p>

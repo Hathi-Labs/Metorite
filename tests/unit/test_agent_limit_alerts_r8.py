@@ -1,0 +1,986 @@
+"""LIMIT-1b — a machine that ran out of Claude capacity (R8).
+
+Spec: ``project-docs/specs/agent_coordination.md`` §3.12.20 (task 4703), and
+the §3.7 amendment of 2026-12-01.
+
+**Hermetic half** (no database). The migration is found by CONTENT (R1) and
+is expand only (R6). The route model and the edge schema refuse each bad
+value of ``limits`` (rule 3, the LIMIT-1b bounds). The flag is per org. The
+edge keeps each value of a stored limit in its shape.
+
+**R8 half.** The real gateway app on a private, phase-4-promoted catalog, as
+a NON-privileged role, with two organizations. The "Done when" items of
+LIMIT-1b, each with its tests:
+
+1. The bounds refuse bad input (``BAD_LIMITS``, ``TestTheWrite``).
+2. The paused field is right for two organizations and two members, on the
+   runs wire, the map and the helper (``TestThePausedField``).
+3. One bell for each incident, also on the owner's own box and under two
+   concurrent first reports (``TestOneBell``).
+
+Mutations (R7), each turns the named test red. ``B`` is
+``gateway/routes/box_health.py``, ``L`` is
+``gateway/routes/projects/limit_pause.py``.
+
+* N1. ``L`` ``paused_limit_sql``: drop the member test.
+  ``test_the_paused_field_for_two_orgs_and_two_members``.
+* N2. ``L`` ``limit_match_sql``: drop the lane test (the ``EXISTS``).
+  ``test_the_paused_field_for_two_orgs_and_two_members``.
+* N3. ``B`` ``_store_limits``: compare with ``limits_notified`` as a read
+  before the upsert gave it, not as the locked row holds it.
+  ``test_two_concurrent_first_reports_send_one_bell`` (a race, so the test
+  runs the pair five times). The upsert itself locks the row, so a drop of
+  ``FOR UPDATE`` alone stays green: the ``SELECT ... FOR UPDATE`` states the
+  lock and re-reads the row after it.
+* N4. ``B`` ``_store_limits``: compare nothing (each report is due).
+  ``test_one_bell_for_each_incident``.
+* N5. ``B`` ``report_box_health``: no clear with the flag off.
+  ``test_the_flag_off_clears_the_three_columns``.
+
+Run::
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_agent_limit_alerts_r8.py -v -rs
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from tests.unit.r8_roles import alter_role
+
+pytest.importorskip("sqlalchemy")
+pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
+
+from acb_auth import access as access_module
+from acb_auth import agent_oauth
+from acb_auth.access import invalidate as invalidate_access
+from acb_common import get_settings, tenant_redis
+from acb_common.tenant_redis import TenantRedis
+from agent_edge import gateway_client, tools
+from gateway.routes import box_health
+from gateway.routes.projects import limit_pause
+from pydantic import ValidationError
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+
+from tests.unit import test_agent_box_health_r8 as bh
+from tests.unit import test_mcp_edge_writes as w
+from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database
+from tests.unit.test_mcp_edge_task_writes import _FakeRedis
+
+_REPO = Path(__file__).resolve().parents[2]
+_MIGRATIONS = _REPO / "infra" / "postgres"
+_PAIRS = _REPO / "tests" / "fixtures" / "agent_label_pairs.json"
+
+DOMAIN = bh.DOMAIN
+OWNER_A = bh.OWNER_A
+MEMBER_A2 = bh.MEMBER_A2
+ADMIN_A = bh.ADMIN_A
+MEMBER_B = bh.MEMBER_B
+#: An admin of org A who sees no task: the bell never reaches this one.
+BLIND_A = f"blind-a@{DOMAIN}"
+#: The permission of ``provider_alerts.recipients``.
+ADMIN_PERMISSION = "admin:members:read"
+MACHINES = agent_oauth.BOX_MACHINES_ROUTE
+
+_APP_ROLE = "acb_app_limitalerts"
+_APP_PW = "limitalerts_scratch_pw"
+
+#: The label of the box of OWNER_A, and a lane of it.
+HOST = "VJ PC"
+LANE = "lane-1"
+SINCE = "2026-12-01T05:55:00Z"
+
+
+def _limit(
+    kind: str = "subscription",
+    *,
+    since: str = SINCE,
+    lanes: list[str] | None = None,
+    resets_at: str | None = "2026-12-01T09:30:00Z",
+    account_masked: str | None = "a***@example.com",
+) -> dict[str, Any]:
+    return {
+        "kind": kind,
+        "since": since,
+        "resets_at": resets_at,
+        "account_masked": account_masked,
+        "lanes": [LANE] if lanes is None else lanes,
+    }
+
+
+# ── Hermetic: the migration (R1, R6) ────────────────────────────────────────
+
+
+def _migration_path() -> Path:
+    return bh._limits_migration_path()
+
+
+def test_the_migration_adds_three_nullable_columns_and_one_guarded_check() -> None:
+    sql = bh._sql_only(_migration_path().read_text(encoding="utf-8"))
+    added = re.findall(r"ADD COLUMN IF NOT EXISTS (\w+)\s+(\w+)", sql)
+    assert added == [
+        ("limits", "JSONB"),
+        ("limits_at", "TIMESTAMPTZ"),
+        ("limits_notified", "JSONB"),
+    ]
+    upper = sql.upper()
+    for word in (
+        "DROP ",
+        "RENAME",
+        "TRUNCATE",
+        "DELETE FROM",
+        "UPDATE ",
+        "ALTER COLUMN",
+        "CREATE TABLE",
+        "NOT NULL",
+        "DEFAULT",
+        "INSERT ",
+        "POLICY",
+        "GRANT",
+        "ROW LEVEL SECURITY",
+    ):
+        assert word not in upper, word
+    assert re.findall(r"ADD COLUMN (?!IF NOT EXISTS)", sql) == []
+    assert re.findall(r"ALTER TABLE\s+(\w+)", sql) == ["agent_box_health"] * 3
+    assert "AND conname = 'agent_box_health_limits'" in sql
+    assert sql.count(") NOT VALID;") == 1
+    assert "VALIDATE CONSTRAINT agent_box_health_limits;" in sql
+    assert "SET LOCAL lock_timeout" in sql
+    assert f"jsonb_array_length(limits) <= {agent_oauth.BOX_LIMITS_MAX}" in sql
+
+
+# ── Hermetic: the bounds (rule 3) ───────────────────────────────────────────
+
+#: Each ``limits`` that the route refuses with 422. The edge refuses each one
+#: first, with its schema or with ``tools.box_limits_ok``.
+BAD_LIMITS: list[Any] = [
+    "subscription",
+    {"kind": "subscription"},
+    [_limit(), _limit()],
+    [_limit(), _limit("api_credits"), _limit("subscription", since="2026-12-01T06:00:00Z")],
+    [{**_limit(), "kind": "weekly"}],
+    [{**_limit(), "kind": "Subscription"}],
+    [{**_limit(), "kind": 1}],
+    [{**_limit(), "since": "yesterday"}],
+    [{**_limit(), "since": "2026-12-01T05:55:00"}],
+    [{**_limit(), "since": "2026-13-01T05:55:00Z"}],
+    [{**_limit(), "since": None}],
+    [{**_limit(), "since": 1764568500}],
+    [{**_limit(), "resets_at": "soon"}],
+    [{**_limit(), "account_masked": "alice@example.com"}],
+    [{**_limit(), "account_masked": "a***@"}],
+    [{**_limit(), "account_masked": "***@x.com"}],
+    [{**_limit(), "account_masked": "a***@exa mple.com"}],
+    [{**_limit(), "account_masked": "a***@example.com\n"}],
+    [{**_limit(), "lanes": [""]}],
+    [{**_limit(), "lanes": ["x" * 41]}],
+    [{**_limit(), "lanes": ["lane\n1"]}],
+    [{**_limit(), "lanes": ["lane\u202e1"]}],
+    [{**_limit(), "lanes": ["lane\U000e00011"]}],
+    [{**_limit(), "lanes": [7]}],
+    [{**_limit(), "lanes": ["bob@example.com"]}],
+    [{**_limit(), "lanes": ["lane@1"]}],
+    [{**_limit(), "lanes": [f"l{i}" for i in range(agent_oauth.BOX_LIMIT_LANES_MAX + 1)]}],
+    [{**_limit(), "lanes": "lane-1"}],
+    [{k: v for k, v in _limit().items() if k != "lanes"}],
+    [{**_limit(), "error": "Your credit balance is too low"}],
+    [{**_limit(), "account": "alice@example.com"}],
+    # Review P2 c: a time near the edge of the calendar has no UTC time.
+    [{**_limit(), "since": "0001-01-01T00:00:00+01:00"}],
+    [{**_limit(), "resets_at": "9999-12-31T23:59:59-01:00"}],
+]
+#: Review P2 c. The two times that the calendar takes and UTC does not.
+EDGE_TIMES: list[Any] = BAD_LIMITS[-2:]
+
+
+@pytest.mark.parametrize("bad", BAD_LIMITS)
+def test_the_route_refuses_each_bad_limit(bad: Any) -> None:
+    with pytest.raises(ValidationError):
+        box_health.BoxHealthIn.model_validate({"limits": bad})
+
+
+@pytest.mark.parametrize("bad", BAD_LIMITS)
+def test_the_edge_refuses_each_bad_limit_first(bad: Any) -> None:
+    with pytest.raises(tools.ToolError):
+        args = tools.check_input(tools.REPORT_BOX_HEALTH.input_schema, {"limits": bad})
+        if not tools.box_limits_ok(args.get("limits")):
+            raise tools.ToolError(tools.TEXT_BOX_LIMITS_REFUSED)
+
+
+@pytest.mark.parametrize(
+    "good",
+    [
+        [],
+        [_limit()],
+        [_limit(), _limit("api_credits", lanes=[])],
+        [_limit(resets_at=None, account_masked=None)],
+        [_limit(since="2026-12-01T05:55:00.123+05:30")],
+        [_limit(lanes=[f"lane-{i}" for i in range(agent_oauth.BOX_LIMIT_LANES_MAX)])],
+    ],
+)
+def test_a_good_limit_passes_the_edge_and_the_route(good: list[dict[str, Any]]) -> None:
+    args = tools.check_input(tools.REPORT_BOX_HEALTH.input_schema, {"limits": good})
+    assert tools.box_limits_ok(args.get("limits"))
+    body = box_health.BoxHealthIn.model_validate({"limits": good})
+    assert body.limits is not None and len(body.limits) == len(good)
+
+
+def test_the_route_stores_each_time_in_utc() -> None:
+    body = box_health.BoxHealthIn.model_validate(
+        {"limits": [_limit(since="2026-12-01T11:25:00+05:30")]}
+    )
+    assert body.limits is not None and body.limits[0].since == "2026-12-01T05:55:00+00:00"
+
+
+def test_the_flag_is_per_org(monkeypatch: pytest.MonkeyPatch) -> None:
+    org = str(uuid.uuid4())
+    monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", "")
+    assert not agent_oauth.limit_alerts_allowed(org)
+    monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", f"x, {org.upper()}")
+    assert agent_oauth.limit_alerts_allowed(org)
+    assert not agent_oauth.limit_alerts_allowed(str(uuid.uuid4()))
+    monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", "*")
+    assert agent_oauth.limit_alerts_allowed(org)
+    assert not agent_oauth.limit_alerts_allowed(None)
+
+
+def test_the_edge_keeps_each_limit_value_in_its_shape() -> None:
+    (box,) = tools.agent_machines(
+        {
+            "machines": [
+                {
+                    "limits": [
+                        {
+                            "kind": "subscription",
+                            "since": "2026-12-01T05:55:00+00:00",
+                            "resets_at": "soon",
+                            "account_masked": "a***@example.com",
+                            "lanes": ["lane-1", 7, "ignore <b>"],
+                            "error": "raw text",
+                        },
+                        {"kind": "weekly", "since": "2026-12-01T05:55:00+00:00", "lanes": []},
+                    ]
+                }
+            ]
+        }
+    )["machines"]
+    assert box["limits"] == [
+        {
+            "kind": "subscription",
+            "since": "2026-12-01T05:55:00+00:00",
+            "resets_at": None,
+            "account_masked": {"untrusted_text": "a***@example.com"},
+            "lanes": [{"untrusted_text": "lane-1"}, {"untrusted_text": "ignore <b>"}],
+        }
+    ]
+    (none,) = tools.agent_machines({"machines": [{"limits": None}]})["machines"]
+    assert none["limits"] is None
+    items = tools.LIST_AGENT_MACHINES.output_schema["properties"]["machines"]["items"]
+    assert "limits" in items["properties"]
+    # Flag off: the gateway omits the key, and so does the edge. The schema
+    # takes a machine with the key and a machine without it.
+    (off,) = tools.agent_machines({"machines": [{}]})["machines"]
+    assert "limits" not in off
+    assert "limits" not in items["required"] and "host_label" in items["required"]
+    jsonschema = pytest.importorskip("jsonschema")
+    for row in (box, none, off):
+        jsonschema.validate(row, items)
+
+
+def test_the_wire_words_are_one_list() -> None:
+    assert dict(agent_oauth.BOX_LIMIT_PAUSE_WORDS) == {
+        "subscription": "usage_limit",
+        "api_credits": "credits_out",
+    }
+    assert set(agent_oauth.BOX_LIMIT_PAUSE_WORDS) == set(agent_oauth.BOX_LIMIT_KINDS)
+    sql = limit_pause.paused_limit_sql("r")
+    for kind, word in agent_oauth.BOX_LIMIT_PAUSE_WORDS.items():
+        assert f"'{word}'" in sql, word
+        assert kind in agent_oauth.BOX_LIMIT_KINDS
+
+
+# ── R8: the world ───────────────────────────────────────────────────────────
+
+
+@pytest.fixture(scope="module")
+def world():
+    """A private promoted catalog, two tenants, members, box connections and
+    a project of each member."""
+    if not w._URL:
+        pytest.skip("TENANT_LADDER_DATABASE_URL unset")
+    admin_url = make_url(w._URL)
+    dedicated = f"{admin_url.database}_limitalerts"
+    _clone_promoted_database(admin_url, dedicated)
+    ded_admin_url = admin_url.set(database=dedicated)
+    eng = create_engine(ded_admin_url, future=True)
+    with create_engine(ded_admin_url, isolation_level="AUTOCOMMIT").connect() as c:
+        c.execute(
+            text(
+                f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
+                f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"
+            )
+        )
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
+        c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
+        c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
+        c.execute(
+            text(
+                "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
+                f"IN SCHEMA public TO {_APP_ROLE}"
+            )
+        )
+        c.execute(text(f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {_APP_ROLE}"))
+        c.execute(text(f"GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO {_APP_ROLE}"))
+
+    org_a, org_b = str(uuid.uuid4()), str(uuid.uuid4())
+    with eng.begin() as c:
+        for oid, slug in ((org_a, "limits-a"), (org_b, "limits-b")):
+            c.execute(
+                text("INSERT INTO organization (id, slug, display_name) VALUES (:id, :s, :s)"),
+                {"id": oid, "s": slug},
+            )
+    a, b = w._Seeder(eng, org_a), w._Seeder(eng, org_b)
+    # OWNER_A is an admin too: the bell of the owner's own box goes once.
+    a.member(OWNER_A, ["feature:projects", ADMIN_PERMISSION])
+    a.member(MEMBER_A2, ["feature:projects"])
+    a.member(ADMIN_A, ["feature:projects", ADMIN_PERMISSION, "data:org:read"])
+    a.member(BLIND_A, ["feature:projects", ADMIN_PERMISSION])
+    b.member(MEMBER_B, ["feature:projects", ADMIN_PERMISSION])
+    runner = (agent_oauth.BOX_RUNNER,)
+    read = ("projects:read",)
+    ws = SimpleNamespace(
+        admin=eng,
+        org_a=org_a,
+        org_b=org_b,
+        c={},
+        tok={},
+        org={},
+        seed={org_a: a, org_b: b},
+        project={},
+        open={},
+    )
+    for name, seeder, member, scopes, box in (
+        ("box_a", a, OWNER_A, runner, "metorite-home"),
+        ("box_a_projects", a, OWNER_A, ("projects:read", "projects:write"), "a-projects"),
+        ("box_a2", a, MEMBER_A2, runner, "a2-box"),
+        ("box_b", b, MEMBER_B, runner, "b-box"),
+        ("read_owner_a", a, OWNER_A, read, None),
+        ("oauth_a", a, OWNER_A, ("projects:read", "projects:write"), None),
+    ):
+        ws.c[name], ws.tok[name] = bh._connection(seeder, member, scopes, box=box, live="1 day")
+        ws.org[name] = seeder.org
+    for seeder, member in ((a, OWNER_A), (a, MEMBER_A2), (b, MEMBER_B)):
+        pid = str(
+            seeder.one(
+                "INSERT INTO pm_projects (name, status, source, created_by, organization_id,"
+                " timezone, owns_statuses) VALUES (:n, 'active', 'manual', :m, CAST(:o AS uuid),"
+                " 'UTC', true) RETURNING id",
+                n=f"Lane work of {member}",
+                m=member,
+                o=seeder.org,
+            )
+        )
+        seeder.one(
+            "INSERT INTO pm_project_grants (project_id, subject, created_by,"
+            " organization_id) VALUES (CAST(:p AS uuid), :s, :s, CAST(:o AS uuid))"
+            " RETURNING project_id",
+            p=pid,
+            s=member,
+            o=seeder.org,
+        )
+        ws.project[member] = pid
+        ws.open[member] = seeder.status(pid, "Doing", "in_progress", 0)
+    ws.app_dsn = admin_url.set(
+        database=dedicated,
+        username=_APP_ROLE,
+        password=_APP_PW,
+    ).render_as_string(hide_password=False)
+    yield ws
+
+    eng.dispose()
+    w._drop_database(admin_url, dedicated)
+
+
+@pytest.fixture
+def live_app(monkeypatch, world):
+    """The real gateway app, with the heartbeat, the runs, the map and the
+    limit alerts on, and no machine row, run or bell at the start."""
+    from gateway.main import app as gateway_app
+
+    settings = get_settings()
+    for name, value in (
+        ("agent_access_enabled", True),
+        ("agent_access_writes_enabled", True),
+        ("agent_access_orgs", "*"),
+        ("agent_edge_signing_key", bh.KEY),
+        ("agent_edge_signing_key_previous", ""),
+        ("agent_issuer", bh.ISSUER),
+        ("agent_resource", bh.RESOURCE),
+        ("agent_edge_gateway_url", "http://gateway.test"),
+        ("agent_box_tokens_enabled", True),
+        ("agent_box_health_orgs", "*"),
+        ("agent_limit_alerts_orgs", "*"),
+        ("agent_runs_enabled", True),
+        ("agents_view_orgs", "*"),
+        ("agent_map_orgs", "*"),
+        ("agent_door_apps", ""),
+    ):
+        monkeypatch.setattr(settings, name, value, raising=False)
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", bh.INTERNAL)
+    monkeypatch.setenv("IDENTITY_CUTOVER", "1")
+    monkeypatch.setenv("ALLOWED_EMAIL_DOMAIN", DOMAIN)
+    monkeypatch.delenv("GATEWAY_TRUST_UNVERIFIED_SSO_HEADERS", raising=False)
+    monkeypatch.setattr(access_module, "_tables_missing", False)
+    fake = _FakeRedis()
+    monkeypatch.setattr(tenant_redis, "get_tenant_redis", lambda **_: TenantRedis(fake))
+    invalidate_access()
+    with world.admin.begin() as c:
+        c.execute(text("DELETE FROM agent_box_health"))
+        c.execute(text("DELETE FROM pm_agent_runs"))
+        c.execute(text("DELETE FROM pm_notifications"))
+    with gateway_client.use_transport(httpx.ASGITransport(app=gateway_app)):
+        try:
+            yield world
+        finally:
+            invalidate_access()
+
+
+@pytest.fixture
+async def live(live_app):
+    """:func:`live_app`, after one warm-up request to the gateway app."""
+    if not getattr(live_app, "warmed", False):
+        r = await bh._signed(live_app, "box_a_projects", "GET", "/projects/tree")
+        assert r.status_code == 200, r.text
+        live_app.warmed = True
+    return live_app
+
+
+def _task(world, member: str) -> str:
+    """A task in the project of *member*, which *member* can see."""
+    org = world.org_b if member == MEMBER_B else world.org_a
+    seeder = world.seed[org]
+    return seeder.task(world.project[member], world.open[member], f"Task of {member}")
+
+
+def _run(
+    world,
+    member: str,
+    *,
+    host: str | None = HOST,
+    label: str | None = LANE,
+    status: str = "in_progress",
+    ended_ago_h: float | None = None,
+    age_s: int = 0,
+    task: str | None = None,
+) -> tuple[str, str]:
+    """An agent run of *member* on a new task: ``(run_id, task_id)``."""
+    org = world.org_b if member == MEMBER_B else world.org_a
+    task = task or _task(world, member)
+    rid = str(uuid.uuid4())
+    via = bh._via(world, "oauth_a")
+    with world.admin.begin() as c:
+        c.execute(
+            text(
+                "INSERT INTO pm_agent_runs (id, organization_id, task_id, member_email,"
+                " client_via, status, started_by, started_at, last_activity_at, created_at,"
+                " ended_at, agent_host, agent_label)"
+                " VALUES (CAST(:id AS uuid), CAST(:o AS uuid), CAST(:t AS uuid), :m, :via, :s,"
+                " :via, now(), now(), now() - make_interval(secs => :age),"
+                " CASE WHEN CAST(:ended AS float) IS NULL THEN NULL"
+                "      ELSE now() - make_interval(secs => CAST(:ended AS float) * 3600) END,"
+                " :host, :label)"
+            ),
+            {
+                "id": rid,
+                "o": org,
+                "t": task,
+                "m": member,
+                "via": via,
+                "s": status,
+                "age": age_s,
+                "ended": ended_ago_h,
+                "host": host,
+                "label": label,
+            },
+        )
+    return rid, task
+
+
+async def _report(
+    world, name: str, limits: Any = None, *, host_label: str | None = HOST
+) -> httpx.Response:
+    body: dict[str, Any] = {"sessions": 1}
+    if host_label is not None:
+        body["host_label"] = host_label
+    if limits is not None:
+        body["limits"] = limits
+    return await bh._post(world, name, body)
+
+
+def _box(world, name: str) -> Any:
+    with world.admin.connect() as c:
+        return c.execute(
+            text(
+                "SELECT limits, limits_at, limits_notified, quota_state FROM agent_box_health"
+                " WHERE connection_id = CAST(:c AS uuid)"
+            ),
+            {"c": world.c[name]},
+        ).one()
+
+
+def _bells(world) -> list[Any]:
+    with world.admin.connect() as c:
+        return list(
+            c.execute(
+                text(
+                    "SELECT recipient, kind, actor, CAST(task_id AS text) AS task_id, excerpt"
+                    " FROM pm_notifications ORDER BY recipient, created_at"
+                )
+            )
+        )
+
+
+async def _person(world, email: str, path: str) -> httpx.Response:
+    return await bh._person_get(world, email, path)
+
+
+async def _paused(world, run_ids: list[str], org: str) -> dict[str, str]:
+    """:func:`limit_pause.paused_of` in a session of *org*, as the app role."""
+    from gateway.db import tenant_session
+
+    async def go() -> dict[str, str]:
+        async with tenant_session(org) as db:
+            return await limit_pause.paused_of(db, run_ids)
+
+    return await bh._in_scope(world, go)
+
+
+# ── R8: the write and the read ──────────────────────────────────────────────
+
+
+class TestTheWrite:
+    async def test_a_report_stores_the_limits_and_the_read_returns_them(self, live):
+        r = await _report(live, "box_a", [_limit(), _limit("api_credits", lanes=["lane-2"])])
+        assert r.status_code == 200, r.text
+        row = _box(live, "box_a")
+        assert [i["kind"] for i in row.limits] == ["api_credits", "subscription"]
+        read = {
+            "kind": "subscription",
+            "since": "2026-12-01T05:55:00+00:00",
+            "resets_at": "2026-12-01T09:30:00+00:00",
+            "account_masked": "a***@example.com",
+            "lanes": [LANE],
+        }
+        seen = row.limits[1].pop(box_health.LIMIT_SEEN_KEY)
+        assert row.limits[1] == read and seen == row.limits[0][box_health.LIMIT_SEEN_KEY]
+        assert row.limits_at is not None
+        boxes = bh._boxes(await _person(live, OWNER_A, MACHINES))
+        # The read never shows the server key `seen_at`.
+        assert boxes[live.c["box_a"]]["limits"][1] == read
+        # MCP read: the same limits, each text of the box as untrusted text.
+        out = bh._ok(await bh._call(live, "read_owner_a", "list_agent_machines"))
+        (mine,) = [m for m in out["machines"] if m["connection_id"] == live.c["box_a"]]
+        assert mine["limits"][1]["lanes"] == [{"untrusted_text": LANE}]
+
+    @pytest.mark.parametrize("bad", BAD_LIMITS[:6])
+    async def test_the_route_answers_422_and_writes_nothing(self, live, bad):
+        r = await bh._post(live, "box_a", {"limits": bad})
+        assert r.status_code == 422, r.text
+        with live.admin.connect() as c:
+            assert c.execute(text("SELECT count(*) FROM agent_box_health")).scalar() == 0
+
+    @pytest.mark.parametrize("bad", EDGE_TIMES)
+    async def test_a_time_at_the_calendar_edge_is_422_never_500(self, live, bad):
+        """Review P2 c. The route answers 422 and writes nothing, and the
+        real edge refuses the same time with its tool error."""
+        r = await bh._post(live, "box_a", {"limits": bad})
+        assert r.status_code == 422, r.text
+        with live.admin.connect() as c:
+            assert c.execute(text("SELECT count(*) FROM agent_box_health")).scalar() == 0
+        msg = bh._error(await bh._call(live, "box_a", limits=bad))
+        assert msg == tools.TEXT_BOX_LIMITS_REFUSED
+
+    async def test_a_report_through_the_real_edge_stores_the_limits(self, live):
+        bh._ok(await bh._call(live, "box_a", host_label=HOST, limits=[_limit()]))
+        assert [i["kind"] for i in _box(live, "box_a").limits] == ["subscription"]
+        msg = bh._error(
+            await bh._call(live, "box_a", limits=[{**_limit(), "lanes": ["a\U000e0001b"]}])
+        )
+        assert msg == tools.TEXT_BOX_LIMITS_REFUSED
+
+    async def test_a_report_without_limits_keeps_all_three(self, live):
+        _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit()])
+        before = _box(live, "box_a")
+        assert before.limits_notified == {"subscription": "2026-12-01T05:55:00+00:00"}
+        await _report(live, "box_a")
+        after = _box(live, "box_a")
+        assert (after.limits, after.limits_at, after.limits_notified) == (
+            before.limits,
+            before.limits_at,
+            before.limits_notified,
+        )
+
+    async def test_the_flag_off_clears_the_three_columns(self, live, monkeypatch):
+        _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit()])
+        assert _box(live, "box_a").limits_notified
+        monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", live.org_b)
+        await _report(live, "box_a", [_limit()])
+        row = _box(live, "box_a")
+        assert (row.limits, row.limits_at, row.limits_notified) == (None, None, None)
+        # Flag off: the read and the MCP read omit the key on each machine.
+        boxes = bh._boxes(await _person(live, OWNER_A, MACHINES))
+        assert "limits" not in boxes[live.c["box_a"]]
+        out = bh._ok(await bh._call(live, "read_owner_a", "list_agent_machines"))
+        assert out["machines"] and all("limits" not in m for m in out["machines"])
+
+    async def test_the_flag_on_read_sends_a_list_or_null(self, live):
+        await _report(live, "box_a", [_limit()])
+        await _report(live, "box_a2", host_label="a2")
+        boxes = bh._boxes(await _person(live, ADMIN_A, MACHINES))
+        assert boxes[live.c["box_a"]]["limits"][0]["kind"] == "subscription"
+        assert "limits" in boxes[live.c["box_a2"]] and boxes[live.c["box_a2"]]["limits"] is None
+        out = bh._ok(await bh._call(live, "read_owner_a", "list_agent_machines"))
+        assert out["machines"] and all("limits" in m for m in out["machines"])
+
+    async def test_the_server_keeps_the_first_time_it_saw_a_kind(self, live):
+        """F1. ``seen_at`` is the clock of the server when it first stored a
+        kind. A box that moves ``since``, also into the future, keeps it."""
+        await _report(live, "box_a", [_limit()])
+        first = _box(live, "box_a").limits[0][box_health.LIMIT_SEEN_KEY]
+        await _report(live, "box_a", [_limit(since="2030-01-01T00:00:00Z")])
+        again = _box(live, "box_a").limits[0]
+        assert again["since"] == "2030-01-01T00:00:00+00:00"
+        assert again[box_health.LIMIT_SEEN_KEY] == first
+        # A kind that leaves and comes back is a new incident, with a new time.
+        await _report(live, "box_a", [])
+        with live.admin.begin() as c:
+            c.execute(
+                text("UPDATE agent_box_health SET limits = CAST(:l AS jsonb)"),
+                {"l": json.dumps([{**_limit(), box_health.LIMIT_SEEN_KEY: "bad"}])},
+            )
+        await _report(live, "box_a", [_limit()])
+        fixed = _box(live, "box_a").limits[0][box_health.LIMIT_SEEN_KEY]
+        assert fixed != "bad" and box_health.limit_time(fixed)
+
+    async def test_a_stale_limit_shows_nothing(self, live):
+        rid, _ = _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit()])
+        assert await _paused(live, [rid], live.org_a) == {rid: "usage_limit"}
+        with live.admin.begin() as c:
+            c.execute(
+                text("UPDATE agent_box_health SET limits_at = now() - make_interval(secs => :s)"),
+                {"s": agent_oauth.BOX_LIMIT_FRESH_S + 5},
+            )
+        assert await _paused(live, [rid], live.org_a) == {}
+        boxes = bh._boxes(await _person(live, OWNER_A, MACHINES))
+        assert boxes[live.c["box_a"]]["limits"] is None
+
+    async def test_an_open_limit_on_org_b_never_shows_in_org_a(self, live):
+        await _report(live, "box_b", [_limit()])
+        boxes = bh._boxes(await _person(live, ADMIN_A, MACHINES))
+        assert live.c["box_b"] not in boxes
+
+
+# ── R8: the paused field (rules 4 to 7) ─────────────────────────────────────
+
+
+class TestThePausedField:
+    async def test_the_paused_field_for_two_orgs_and_two_members(self, live):
+        mine, mine_task = _run(live, OWNER_A, host=" vj pc ", label="LANE-1 ")
+        other_lane, _ = _run(live, OWNER_A, label="lane-2")
+        other_host, _ = _run(live, OWNER_A, host="metorite-home")
+        no_label, _ = _run(live, OWNER_A, label=None)
+        awaiting, _ = _run(live, OWNER_A, status="awaiting")
+        ended, _ = _run(live, OWNER_A, status="completed", ended_ago_h=1)
+        second, _ = _run(live, MEMBER_A2)
+        org_b, _ = _run(live, MEMBER_B)
+        await _report(live, "box_a", [_limit(), _limit("api_credits", lanes=["lane-9"])])
+        await _report(live, "box_a2", [])
+        await _report(live, "box_b", [])
+        assert await _paused(
+            live, [mine, other_lane, other_host, no_label, awaiting, ended, second], live.org_a
+        ) == {mine: "usage_limit", awaiting: "usage_limit"}
+        assert await _paused(live, [org_b, mine], live.org_b) == {}
+        # The runs wire of a task: the field, only while the flag is on.
+        r = await _person(live, OWNER_A, f"/projects/tasks/{mine_task}/agent-runs")
+        assert r.status_code == 200, r.text
+        (run,) = r.json()["runs"] if "runs" in r.json() else r.json()["rows"]
+        assert run["id"] == mine and run["paused_limit"] == "usage_limit"
+
+    async def test_credits_win_when_both_kinds_match(self, live):
+        rid, _ = _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit(), _limit("api_credits")])
+        assert await _paused(live, [rid], live.org_a) == {rid: "credits_out"}
+
+    async def test_the_member_of_the_box_must_be_the_member_of_the_run(self, live):
+        """MEMBER_A2 reports the same host and lane: OWNER_A's run stays
+        unpaused, and so does the run of org B with the same names."""
+        rid, _ = _run(live, OWNER_A)
+        org_b, _ = _run(live, MEMBER_B)
+        await _report(live, "box_a2", [_limit()])
+        assert await _paused(live, [rid], live.org_a) == {}
+        assert await _paused(live, [org_b], live.org_b) == {}
+        await _report(live, "box_b", [_limit()])
+        assert await _paused(live, [org_b], live.org_b) == {org_b: "usage_limit"}
+        assert await _paused(live, [rid], live.org_a) == {}
+
+    async def test_the_map_session_node_carries_the_field(self, live, monkeypatch):
+        _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit()])
+        r = await _person(live, OWNER_A, "/projects/agents/overview?shape=map")
+        assert r.status_code == 200, r.text
+        (node,) = r.json()["sessions"]
+        assert node["paused_limit"] == "usage_limit"
+        monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", "")
+        r = await _person(live, OWNER_A, "/projects/agents/overview?shape=map")
+        (node,) = r.json()["sessions"]
+        assert "paused_limit" not in node
+
+    @pytest.mark.parametrize("extra", ["&detail=summary", "&detail=tree"])
+    async def test_the_summary_and_the_tree_carry_the_field(self, live, monkeypatch, extra):
+        monkeypatch.setattr(get_settings(), "agent_lenses_orgs", "*", raising=False)
+        _run(live, OWNER_A)
+        _run(live, OWNER_A, label="lane-2")
+        await _report(live, "box_a", [_limit()])
+        path = "/projects/agents/overview?shape=map" + extra
+        r = await _person(live, OWNER_A, path)
+        assert r.status_code == 200, r.text
+        words = sorted((n["name"], n["paused_limit"]) for n in r.json()["sessions"])
+        assert words == [(LANE, "usage_limit"), ("lane-2", None)]
+        # The edge map tool reads the full map: it keeps the pinned keys only,
+        # and its output schema takes the answer.
+        out = bh._ok(await bh._call(live, "read_owner_a", "get_agent_map"))
+        assert out["sessions"] and all("paused_limit" not in n for n in out["sessions"])
+        monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", "")
+        r = await _person(live, OWNER_A, path)
+        assert r.json()["sessions"] and all("paused_limit" not in n for n in r.json()["sessions"])
+
+    async def test_the_session_read_carries_the_field(self, live, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_lenses_orgs", "*", raising=False)
+        _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit("api_credits")])
+        summary = await _person(live, OWNER_A, "/projects/agents/overview?shape=map&detail=summary")
+        (node,) = summary.json()["sessions"]
+        path = f"/projects/agents/overview?shape=map&session={node['id']}"
+        r = await _person(live, OWNER_A, path)
+        assert r.status_code == 200, r.text
+        (one,) = r.json()["sessions"]
+        assert one["paused_limit"] == "credits_out"
+        # The member of org B and another member of org A never see the node.
+        other = await _person(live, MEMBER_A2, path)
+        assert other.status_code == 200 and other.json()["sessions"] == []
+        monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", "")
+        r = await _person(live, OWNER_A, path)
+        (one,) = r.json()["sessions"]
+        assert "paused_limit" not in one
+
+    async def test_the_flag_off_wire_has_no_field(self, live, monkeypatch):
+        _, task = _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit()])
+        monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", "")
+        r = await _person(live, OWNER_A, f"/projects/tasks/{task}/agent-runs")
+        body = r.json()
+        (run,) = body["runs"] if "runs" in body else body["rows"]
+        assert "paused_limit" not in run
+
+    async def test_the_shared_label_pairs(self, live):
+        """Rule 5: the trim and the fold of the server match, on the list
+        that the host-chip match reads too."""
+        pairs = json.loads(_PAIRS.read_text(encoding="utf-8"))["pairs"]
+        assert pairs
+        sql = (
+            "SELECT "
+            + limit_pause.limit_match_sql("r", "CAST(:lanes AS jsonb)", "CAST(:host AS text)")
+            + " AS hit FROM (SELECT CAST(:a AS text) AS agent_host,"
+            " CAST(:a AS text) AS agent_label) r"
+        )
+        with live.admin.connect() as c:
+            for pair in pairs:
+                hit = c.execute(
+                    text(sql), {"a": pair["a"], "host": pair["b"], "lanes": json.dumps([pair["b"]])}
+                ).scalar()
+                assert bool(hit) is pair["match"], pair
+
+
+# ── R8: one bell for each incident ──────────────────────────────────────────
+
+
+class TestOneBell:
+    async def test_one_bell_for_each_incident(self, live):
+        """The member and each admin who can see a task get ONE bell. The
+        owner of the box is an admin too, and still gets one. An admin who
+        sees no task gets none. A report with the same ``since`` sends no
+        second bell. A new ``since`` is a new incident."""
+        _, old_task = _run(live, OWNER_A, age_s=60)
+        _, new_task = _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit()])
+        bells = _bells(live)
+        assert sorted(b.recipient for b in bells) == [ADMIN_A, OWNER_A]
+        assert {(b.kind, b.actor) for b in bells} == {("nudge", box_health.LIMIT_ACTOR)}
+        # The newest matched run gives the task.
+        assert {b.task_id for b in bells} == {new_task} and old_task != new_task
+        assert "a***@example.com" in bells[0].excerpt and HOST in bells[0].excerpt
+        await _report(live, "box_a", [_limit()])
+        await _report(live, "box_a", [_limit()])
+        assert len(_bells(live)) == 2
+        await _report(live, "box_a", [_limit(since="2026-12-01T12:00:00Z")])
+        assert len(_bells(live)) == 4
+
+    async def test_the_bell_of_another_member_reaches_that_member(self, live):
+        _run(live, MEMBER_A2)
+        await _report(live, "box_a2", [_limit()])
+        assert sorted(b.recipient for b in _bells(live)) == [ADMIN_A, MEMBER_A2]
+
+    async def test_two_concurrent_first_reports_send_one_bell(self, live):
+        _run(live, OWNER_A)
+        for round_no in range(5):
+            with live.admin.begin() as c:
+                c.execute(text("DELETE FROM agent_box_health"))
+                c.execute(text("DELETE FROM pm_notifications"))
+            since = (datetime(2026, 12, 1, 6, tzinfo=UTC) + timedelta(minutes=round_no)).isoformat()
+            first, second = await asyncio.gather(
+                _report(live, "box_a", [_limit(since=since)]),
+                _report(live, "box_a", [_limit(since=since)]),
+            )
+            assert first.status_code == second.status_code == 200, (first.text, second.text)
+            assert sorted(b.recipient for b in _bells(live)) == [ADMIN_A, OWNER_A], round_no
+
+    async def test_no_run_means_no_bell_and_a_later_report_sends_it(self, live):
+        await _report(live, "box_a", [_limit()])
+        assert _bells(live) == [] and _box(live, "box_a").limits_notified == {}
+        _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit()])
+        assert len(_bells(live)) == 2
+
+    async def test_the_recovery_sends_one_back_bell(self, live):
+        _run(live, OWNER_A, status="completed", ended_ago_h=0)
+        _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit()])
+        assert len(_bells(live)) == 2
+        with live.admin.begin() as c:
+            c.execute(
+                text(
+                    "UPDATE pm_agent_runs SET status = 'completed',"
+                    " ended_at = now() WHERE status = 'in_progress'"
+                )
+            )
+        await _report(live, "box_a", [])
+        bells = _bells(live)
+        backs = [b for b in bells if "again" in b.excerpt]
+        assert sorted(b.recipient for b in backs) == [ADMIN_A, OWNER_A]
+        assert _box(live, "box_a").limits_notified == {}
+        await _report(live, "box_a", [])
+        assert len(_bells(live)) == len(bells)
+
+    async def test_a_parallel_report_never_drops_a_kind_without_a_back_bell(
+        self, live, monkeypatch
+    ):
+        """F3. The read that decides ``need`` takes no lock. A parallel report
+        can write ``limits_notified`` after it. Then a report with no limit
+        has no recipients, and the kind must stay, so a later report sends
+        the "back" bell."""
+        _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit()])
+        assert len(_bells(live)) == 2
+        real = box_health._stored_notified
+        stale = AsyncMock(return_value={})
+        monkeypatch.setattr(box_health, "_stored_notified", stale)
+        await _report(live, "box_a", [])
+        assert stale.await_count == 1
+        assert _box(live, "box_a").limits_notified == {
+            "subscription": "2026-12-01T05:55:00+00:00",
+            box_health.LIMIT_HELD_LANES_KEY: {"subscription": [LANE]},
+        }
+        assert len(_bells(live)) == 2
+        monkeypatch.setattr(box_health, "_stored_notified", real)
+        await _report(live, "box_a", [])
+        backs = [b for b in _bells(live) if "again" in b.excerpt]
+        assert sorted(b.recipient for b in backs) == [ADMIN_A, OWNER_A]
+        assert _box(live, "box_a").limits_notified == {}
+
+    async def test_a_repeat_report_asks_for_no_recipients(self, live, monkeypatch):
+        """Review P2 a. The route asks ``provider_alerts.recipients`` only
+        when a bell may be due: a new kind, a new ``since``, or a kind that
+        left or waits on its "back" bell. A repeat report asks zero times."""
+        from gateway import provider_alerts
+
+        real = provider_alerts.recipients
+        calls: list[str] = []
+
+        async def counted(org: str) -> list[str]:
+            calls.append(org)
+            return await real(org)
+
+        monkeypatch.setattr(provider_alerts, "recipients", counted)
+        _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit()])
+        assert len(calls) == 1 and len(_bells(live)) == 2
+        for _ in range(3):
+            await _report(live, "box_a", [_limit()])
+        assert len(calls) == 1 and len(_bells(live)) == 2
+        # No limit before and none now: no recipients either.
+        await _report(live, "box_a2", [])
+        assert len(calls) == 1
+        # A new `since` is a new incident, so the route asks again.
+        await _report(live, "box_a", [_limit(since="2026-12-01T12:00:00Z")])
+        assert len(calls) == 2 and len(_bells(live)) == 4
+        # The kind leaves: the route asks once, and sends the "back" bell.
+        await _report(live, "box_a", [])
+        assert len(calls) == 3
+        assert len([b for b in _bells(live) if "again" in b.excerpt]) == 2
+        await _report(live, "box_a", [])
+        assert len(calls) == 3
+
+    async def test_a_kind_that_waits_on_its_back_bell_asks_for_recipients(self, live, monkeypatch):
+        """Review P2 a with F3. A notified kind that left with no "back" bell
+        stays in ``limits_notified``. Each later report asks for recipients
+        until the "back" bell goes, also a report with the same open kinds."""
+        from gateway import provider_alerts
+
+        real = provider_alerts.recipients
+        _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit()])
+        # A fault of the recipient read keeps the kind, with its lanes.
+        broken = AsyncMock(side_effect=RuntimeError("down"))
+        monkeypatch.setattr(provider_alerts, "recipients", broken)
+        await _report(live, "box_a", [])
+        assert broken.await_count == 1
+        assert _box(live, "box_a").limits_notified[box_health.LIMIT_HELD_LANES_KEY] == {
+            "subscription": [LANE]
+        }
+        calls: list[str] = []
+
+        async def counted(org: str) -> list[str]:
+            calls.append(org)
+            return await real(org)
+
+        monkeypatch.setattr(provider_alerts, "recipients", counted)
+        await _report(live, "box_a", [])
+        assert len(calls) == 1
+        assert sorted(b.recipient for b in _bells(live) if "again" in b.excerpt) == [
+            ADMIN_A,
+            OWNER_A,
+        ]
+        assert _box(live, "box_a").limits_notified == {}
+
+    async def test_the_bell_holds_no_raw_address_and_no_error_text(self, live):
+        _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit("api_credits", account_masked=None)])
+        (one, _) = _bells(live)
+        assert "an unknown account" in one.excerpt and "@" not in one.excerpt

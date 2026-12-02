@@ -246,7 +246,7 @@ def test_blocks_part_teaches_the_tree_and_aggregate_actions_with_an_example_that
         "connections": [], "views": [], "workflows": [],
         "objects": [{"name": "site", "fields": [{"key": "name", "type": "text"},
                                                 {"key": "parent", "type": "relation",
-                                                 "to": "sites.site", "hot": True}]}],
+                                                 "to": "site", "hot": True}]}],
         "actions": [oa["example"]],
     }
     from acb_common.studio_manifest import validate_manifest

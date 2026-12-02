@@ -2236,6 +2236,19 @@ constructed without one **refuses to run** rather than defaulting.
 > answer. It never raises. A terminal event with no org keeps the unread notes in the
 > buffer (`steer.give_back_no_org`), and `end_of_run` gives them back with the run's org.
 >
+> **`cancel_run` with the run check of task 4831.** One `organization_id` keyword has two
+> jobs. Task 4831 (`projects_ai_chat.md` §21.19) uses it as the caller's org of the run
+> check. Its default `_ORG_UNCHECKED` means "the caller checked the run itself". Every
+> other value runs the check, `None` too, and the check refuses a `foreign` run. A refused run
+> gets no Stop mark, no cancel and no terminal event.
+>
+> The Stop mark and the terminal
+> give-back take the org only when it is a string. The default and `None` write no mark,
+> and `steer` logs `steer.no_org`. Each gateway caller gives the session's org. The callers
+> are the cancel route, the edit (`settle_active_run`) and a bare "stop" (`_apply_turn_decision`,
+> ABORT).
+> Fence: `tests/unit/test_run_control_tenant.py` (`test_cancel_run_union_*`).
+>
 > **The deploy of slice 2a (R6).** There is no dual read. The pending steers (TTL 1800 s)
 > and the Stop marks at the restart are lost once. A lost steer is still in the transcript,
 > but no follow-up answers it. Owner accepted the one-release loss, task 4348, answer
