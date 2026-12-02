@@ -195,6 +195,12 @@ describe("containFocus (task 4909)", () => {
     expect(src).toMatch(/back\?\.focus\(\{ preventScroll: true \}\);/);
   });
 
+  it("keeps the opener that it notes, and adds no tabIndex outside the prop", () => {
+    expect(src).toMatch(/opener\.current = active instanceof HTMLElement && active !== document\.body \? active : null;/);
+    // One tabIndex in the file, and it sits inside the `containFocus` spread.
+    expect(src.match(/tabIndex/g)?.length).toBe(1);
+  });
+
   it("moves the focus in once the panel draws", () => {
     expect(src).toMatch(/openFocus\(node, document\.activeElement\)\?\.focus\(/);
   });
