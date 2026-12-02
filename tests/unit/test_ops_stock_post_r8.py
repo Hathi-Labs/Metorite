@@ -575,8 +575,10 @@ def test_r8_a_key_of_org_a_gives_org_b_a_fresh_posting(ops, monkeypatch) -> None
         return str(got["record"]["id"])
 
     loc_b = make("location_create", {"name": "Main", "kind": "own"})
-    item_b = make("item_stock_create", {"name": "Part B", "product": {"id": str(uuid.uuid4())},
-                                        "kind": "raw"})
+    # OPM-1f: the store refuses a product id that names no product of the org, so org B
+    # needs a real product of its own (a random id was fine before the relation check).
+    item_b = make("item_stock_create", {"name": "Part B",
+                                        "product": {"id": _product(w, w.b, ZED)}, "kind": "raw"})
     body_b = {"kind": "receipt", "key": key, "lines": [
         {"item": item_b, "location": loc_b, "qty": 4, "rate": _rate(50)}]}
     status, got = _post(w, body_b, org=w.b, pid=pid_b, email=ZED)
