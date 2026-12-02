@@ -12,11 +12,18 @@
  *    as `SandboxedReact` does it;
  *  - the shims and refusals of the kit build (L4 pin 4).
  *
+ * L1a (task 4785) adds the icon shim and the JSON form of the mount (S1): the
+ * code of a screen crosses as JSON text and runs through `new Function`, so no
+ * member text can move the HTML parser out of the script element.
+ *
  * The frame runs React 19.2.4, the React of the app (L4 pin 1). Chat artifacts
  * keep `preact/compat` in `lib/compileArtifact.ts`, and this module changes
  * nothing there. `frameBuild.ts` holds the node build that uses these parts.
  * Fence: `frameRuntime.test.ts`.
  */
+
+import { iconsUsedIn } from "../iconRefs";
+import { safeScriptJson } from "../theme/sandbox-frame";
 
 /** The bare specifier of the kit entry for a custom screen. */
 export const KIT_BLOCKS_SPECIFIER = "@cc/ui/blocks";
@@ -26,6 +33,41 @@ export const KIT_BLOCKS_ENTRY = "src/lib/artifactUiBlocks.ts";
 
 /** What the kit build puts in place of `next/link`: a plain `<a>`. */
 export const KIT_LINK_SHIM = "src/lib/studio/kitLink.tsx";
+
+/**
+ * What the runtime build of a screen puts in place of `lib/icons.tsx` (L1a D3).
+ * `lib/icons.tsx` imports all of `lucide-react`, about 1 MB of the 1.3 MB kit
+ * bundle. The shim draws the SVG that the bridge already carries (`ccIcon`).
+ */
+export const KIT_ICON_SHIM = "src/lib/studio/kitIcon.tsx";
+
+/**
+ * The icon names that the kit blocks draw by themselves: the spinner of `Button`,
+ * the arrows of `StudioStat` and the states of `StudioBlockState`. The parent
+ * adds them to the icon map of each screen. `frameRuntime.test.ts` holds the list
+ * equal to the names in the kit closure.
+ */
+export const KIT_ICON_NAMES: readonly string[] = Object.freeze([
+  "Loader2", "ArrowUp", "ArrowDown", "CircleCheck", "CalendarX", "Inbox", "SearchX", "Lock", "TriangleAlert",
+]);
+
+const ICON_PROP_RE = /\bicon\s*[:=]\s*\{?\s*["']([A-Z][A-Za-z0-9]*)["']/g;
+
+/**
+ * The icon names of a screen, for the icon map of the bridge (L1a D3): each
+ * literal `<Icon name="X">`, `icon="X"` and `icon: "X"` of the source, then the
+ * names that the kit blocks draw by themselves. A name computed at run time is
+ * not seen. `files` maps each path of the screen to its source.
+ */
+export function screenIconNames(files: Readonly<Record<string, string>>): string[] {
+  const out = new Set<string>();
+  for (const src of Object.values(files)) {
+    for (const n of iconsUsedIn(src)) out.add(n);
+    for (const m of src.matchAll(ICON_PROP_RE)) out.add(m[1]);
+  }
+  for (const n of KIT_ICON_NAMES) out.add(n);
+  return [...out];
+}
 
 /**
  * Text that a file of the kit closure may not hold. The frame has no network
@@ -120,15 +162,31 @@ export const COLOUR_LITERAL = /#[0-9a-f]{3,8}\b|\b(?:hsla?|rgba?|oklch|oklab|lab
 
 /**
  * The body of the frame for one screen: the kit stylesheet, the root and the
- * bundle. `buildSrcDoc` puts it in the frame with `FRAME_CSP` and the bridge.
- * The mount waits for `load`, so it runs after the bridge, as in `SandboxedReact`.
+ * code. `buildSrcDoc` puts it in the frame with `FRAME_CSP` and the bridge. The
+ * mount waits for `load`, so it runs after the bridge, as in `SandboxedReact`.
+ *
+ * `js` is one script, or a list that runs in order (the runtime, then the bundle
+ * of the screen). Each script crosses as JSON text (`safeScriptJson` escapes each
+ * `<`), and `new Function` runs it. `FRAME_CSP` allows `'unsafe-eval'`. So member
+ * text such as `<!--<script>` never reaches the HTML parser, which would then
+ * swallow the bridge script after the body (L1a S1). Do not escape `<!--` in the
+ * text instead: `\!` is a syntax error in a regex with the `u` flag.
+ *
+ * The script removes its own element when it runs, before the load. So the DOM
+ * that the code of the screen reads holds no script of the frame (L1a fix round,
+ * P1-1). The screen SDK does the same, and it holds the nonce.
  */
-export function frameMarkup(js: string, css: string): string {
+export function frameMarkup(js: string | readonly string[], css: string): string {
   const style = css.replace(/<\/(style)/gi, "<\\/$1");
-  const script = js.replace(/<\/(script)/gi, "<\\/$1");
+  const scripts = typeof js === "string" ? [js] : [...js];
   return (
     `<style data-cc-kit="">${style}</style>\n` +
     '<div id="root"></div>\n' +
-    `<script>window.addEventListener("load",function(){${script}});</script>`
+    "<script>(function(){" +
+    "var me=document.currentScript;if(me&&me.parentNode)me.parentNode.removeChild(me);me=null;" +
+    `var s=${safeScriptJson(scripts)};` +
+    "window.addEventListener(\"load\",function(){" +
+    "for(var i=0;i!==s.length;i++){(new Function(s[i]))();}" +
+    "});})();</script>"
   );
 }

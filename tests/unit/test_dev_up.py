@@ -810,3 +810,42 @@ def test_stop_one_still_stops_the_stacks_own_pid_and_listener(tmp_path):
     rc, calls, out = _stop_one(tmp_path, {500: mine / "workbench", 600: mine}, pid_file=500, listeners=[600])
     assert rc == 0, out
     assert calls == ["-TERM -- -500", "-TERM 600"]
+
+
+@needs_bash
+@pytest.mark.skipif(os.name == "nt", reason="the fake npm is a posix shell script")
+def test_the_screen_runtime_builds_before_next_dev_only_with_its_flag(tmp_path):
+    """STU-L1a (task 4785): the stack starts `next dev` direct, so `predev`
+    never runs. `build_screen_runtime` runs `npm run build:screen` once when
+    the web app gets NEXT_PUBLIC_STUDIO_CODE_SCREENS=1, and never without it.
+    The test runs the function in bash with a fake `npm` on PATH.
+    Mutation: drop the flag test of `build_screen_runtime` -> red."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    marker = tmp_path / "npm-args"
+    npm = bin_dir / "npm"
+    npm.write_text(f"#!/bin/sh\necho \"$*\" > '{marker.as_posix()}'\n", encoding="utf-8")
+    npm.chmod(0o755)
+    state = tmp_path / "state"
+    state.mkdir()
+
+    def run(flag_line: str) -> subprocess.CompletedProcess:
+        harness = "\n".join([
+            "set -euo pipefail",
+            f"STATE_DIR='{state.as_posix()}'",
+            "say() { printf '%s\\n' \"$*\"; }",
+            f"web_env() {{ printf '%s\\n' 'PATH={bin_dir.as_posix()}:/usr/bin:/bin' '{flag_line}'; }}",
+            _function("build_screen_runtime"),
+            f"build_screen_runtime '{tmp_path.as_posix()}'",
+        ])
+        return subprocess.run([_BASH, "-c", harness], capture_output=True, text=True,
+                              timeout=30, env={**os.environ})
+
+    for off in ("NEXT_PUBLIC_STUDIO_CODE_SCREENS=0", "NEXT_PUBLIC_OTHER=1", "NEXT_PUBLIC_STUDIO_CODE_SCREENS=true"):
+        res = run(off)
+        assert res.returncode == 0, res.stderr
+        assert not marker.exists(), off
+    res = run("NEXT_PUBLIC_STUDIO_CODE_SCREENS=1")
+    assert res.returncode == 0, res.stderr
+    assert marker.read_text(encoding="utf-8").strip() == "run build:screen"
+    assert "building the custom screen runtime" in res.stdout

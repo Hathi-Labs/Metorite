@@ -548,6 +548,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # capture run sets them. They choose the look and the size of a capture.
     "HELLO_ACCENT", "HELLO_DENSITY", "HELLO_HEIGHT", "HELLO_NAME",
     "HELLO_SHOTS", "HELLO_THEME", "HELLO_WIDTH",
+    # STU-L1a (task 4785): the capture rig of e2e/studio-custom-screen.spec.ts.
+    # Only a local capture run sets it. It names the folder for the captures.
+    "CUSTOM_SCREEN_SHOTS",
     # WS-MDC CC-11: the visual capture of e2e/visual/cc11.visual.ts. Only a
     # local capture run sets it. It adds the long card lots to the feed.
     "CC11_LOTS",
