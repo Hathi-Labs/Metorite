@@ -28,8 +28,10 @@ class Recording:
     build: Callable[[str, str], bytes]  # (company, ledger) -> request
 
 
-_FY_FROM, _FY_TO = date(2025, 4, 1), date(2026, 3, 31)
-_MONTH_FROM, _MONTH_TO = date(2026, 1, 1), date(2026, 1, 31)
+# The dates of the recording of 2026-12-02: the books start 2026-04-01, and
+# November 2026 holds vouchers. TLR-9 makes them inputs.
+_FY_FROM, _FY_TO = date(2026, 4, 1), date(2026, 11, 30)
+_MONTH_FROM, _MONTH_TO = date(2026, 11, 1), date(2026, 11, 30)
 _SAMPLE_GUID = "00000000-0000-0000-0000-000000000000-00000000"
 
 RECORDINGS: tuple[Recording, ...] = (
@@ -75,11 +77,10 @@ RECORDINGS: tuple[Recording, ...] = (
         lambda c, led: envelope.report("Bills Payable", company=c, to_date=_FY_TO),
     ),
     Recording(
-        "R09_day_book.xml",
-        "list_vouchers over one month",
-        lambda c, led: envelope.report(
-            "Day Book", company=c, from_date=_MONTH_FROM, to_date=_MONTH_TO
-        ),
+        "R09b_vouchers_in_range.xml",
+        "list_vouchers over one month: a voucher collection with the period and "
+        "named fields (R09, the Day Book report, ignored the range)",
+        lambda c, led: envelope.vouchers_in_range(_MONTH_FROM, _MONTH_TO, company=c),
     ),
     Recording(
         "R10_stock_summary.xml",
@@ -87,8 +88,9 @@ RECORDINGS: tuple[Recording, ...] = (
         lambda c, led: envelope.report("Stock Summary", company=c, to_date=_FY_TO),
     ),
     Recording(
-        "R11_one_voucher.xml",
-        "get_voucher: put the GUID of one voucher from R09 in place of the zeros",
+        "R11b_voucher_by_guid.xml",
+        "get_voucher by GUID as a collection (R11, the object export, failed): "
+        "put the GUID of one voucher from R09 in place of the zeros",
         lambda c, led: envelope.voucher(_SAMPLE_GUID, company=c),
     ),
     Recording(
@@ -97,8 +99,9 @@ RECORDINGS: tuple[Recording, ...] = (
         lambda c, led: envelope.voucher_by_number("VOUCHER TYPE", "NUMBER", company=c),
     ),
     Recording(
-        "R13_vouchers_since.xml",
-        "TLY-4 local copy: the vouchers of January 2026 changed after AlterID 0",
+        "R13b_vouchers_since.xml",
+        "TLY-4 local copy: the vouchers of the month changed after AlterID 0, with "
+        "the period in SVFROMDATE and SVTODATE (R13, with date variables, came back empty)",
         lambda c, led: envelope.vouchers_since(0, _MONTH_FROM, _MONTH_TO, company=c),
     ),
 )

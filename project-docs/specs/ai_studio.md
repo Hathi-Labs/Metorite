@@ -217,7 +217,8 @@ An object is a typed record kind that the package owns: `visit`, `claim`, `asset
   - **A held target (repair round 1 of REL-R4a).** Before REL-R4a, A2 took each `<app>.<object>`. A publish cannot change or drop a stored field, so an app that stored such a target must stay open to a save. A2 therefore takes a dotted target outside the list at a field where the stored app holds the same `to`. The stored app is the stored draft and the live version at a save, and the stored manifest itself at a publish and a rollback. The sync of the objects takes the `to` that the stored field holds. Each check of A2 reads the held targets, and so do the chat tools, from server reads of the stored app. A new field with such a target, and a changed `to`, get the refusal. `studio_manifest.held_targets` and `studio_fields.off_list_target` hold the rule. The door collects no id of a held target and gives it no name.
   - **An object of a system package** (WS-OPS OPM-1, `operations_apps.md` §5.1) is the one other dotted target that A2 takes: `crm.product`. `studio_fields.SYSTEM_OBJECT_TARGETS` holds it, from the system manifest. It is no core target, so the door gives it no name.
   - **The spelling of a bare name.** The bare names `task`, `project` and `person` keep the spelling of the owner. A bare name that matches a declared object of the same app means that object, as before. Else `task`, `project` or `person` is the core target.
-  - **The name of a core record** comes through the open reader of the owning app, in the process, as the viewer. The CRM goes first (REL-R4a), and a task, a project and a person follow (REL-R4c).
+  - **The name of a core record** comes through the open reader of the owning app, in the process, as the viewer. The CRM goes first (REL-R4a). A task and a person follow (REL-R4c-1, `REGISTRY["tasks"]` and `REGISTRY["people"]`). A project comes last (REL-R4c-2, `sources.PROJECTS_OPEN`, held out of `REGISTRY`). With `STUDIO_CORE_NAMES_ORGS` on, the door names each of the seven core targets: the four CRM targets, `task`, `person` and `project`.
+  - **The stored id of a core record.** A relation to `task` stores `{ "id": <pm_tasks.id> }`, and a relation to `project` stores `{ "id": <pm_projects.id> }`. A relation to `person` stores `{ "id": <people.id> }`, never an email or an `app_user.id`. A `person` field is another thing: it stores a member email.
   - "Restricted" and "not found" are the same `null`. So the answer tells nothing about an id that the viewer cannot read.
 - **A package may own no objects.** A connector app or an S1 workflow reads and writes other apps through actions only.
 
@@ -1021,7 +1022,7 @@ Each question has one recommendation. A slice that waits on a question says so i
 | **STU-Q6** | Which milestone? | Stage 1 dark in M1, Stage 2 to the pilots in M2 | ✅ **As recommended** (D146.5). Neither moves an M0 item |
 | **STU-Q7** | How is Studio priced? | **Inside the ₹500 seat.** Builds and runs spend AI credits through `usage_event`. No fee per app | Open |
 | **STU-Q8** | Which map tiles? | **MapLibre with an OpenStreetMap-based tile host**, and a paid key only at scale | Open |
-| **STU-Q9** | Can Mira start a build from any chat? | **Yes.** Chat starts it, and Studio finishes it | Open |
+| **STU-Q9** | Can Mira start a build from any chat? | **Yes.** Chat starts it, and Studio finishes it | ✅ **Yes** (owner, 2026-12-01, task 4786). Mira offers first. The `when` line of the `studio` pack names a plain need |
 | **STU-Q10** | Does Metorite ship first-party templates for inventory, procurement, MRP-lite and the production schedule, built on Studio? | Yes, in Stages 2 and 3 | ✅ **Yes** (D146.6): K3 and K4 |
 | **STU-Q11** | May real HR data (pay, bank details, ID numbers, punches) go into a Studio app? | **Only after C8, C9 and C10, and after a lawyer reads the design for WS-37 (DPDP).** Sample data until then | Open |
 | **STU-Q12** | May an employee with no seat use self-service? | **No, at first.** The slip goes by mail. A free self-service seat is a pricing call | Open |
@@ -1176,10 +1177,11 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **REL-R1** | 🔨 BUILT, dark (2026-11-15, task 3381) | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R1.md) |
 | **REL-R2** | 🔨 BUILT (2026-12-01, task 3383) | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R2.md) |
 | **REL-R3** | 🔨 BUILT (2026-12-01, task 3384) | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R3.md) |
-| **REL-R4** | split into REL-R4a, REL-R4b and REL-R4c | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R4.md) |
+| **REL-R4** | split into REL-R4a, REL-R4b, REL-R4b-2 and REL-R4c | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R4.md) |
 | **REL-R4a** | 🔨 BUILT, dark (2026-12-01, task 3385) | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R4a.md) |
-| **REL-R4b** | open | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R4b.md) |
-| **REL-R4c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/REL-R4c.md) |
+| **REL-R4b** | 🔨 BUILT, dark (2026-12-02, task 4776) | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R4b.md) |
+| **REL-R4b-2** | 🔨 BUILT (2026-12-02, task 4871) | STD | AGENT-SAFE | [row](ai_studio_rows/REL-R4b-2.md) |
+| **REL-R4c** | R4c-1, R4c-2 (tasks 4777, 4874) merged, built dark. R4c-3 (task 4875) built | HIGH, R4c-3 STD | AGENT-SAFE | [row](ai_studio_rows/REL-R4c.md) |
 
 ### Group D — Blocks and the renderer
 
@@ -1374,7 +1376,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **G13** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G13.md) |
 | **G14** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G14.md) |
 | **G15** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G15.md) |
-| **G16** | open | STD | AGENT-SAFE | [row](ai_studio_rows/G16.md) |
+| **G16** | 🔨 G16a BUILT, dark (2026-12-02, task 4787). The rest is open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G16.md) |
 | **G17** | 🔨 BUILT, dark (2026-12-02, task 2390) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17.md) |
 | **G17b** | 🔨 BUILT, dark (2026-12-02, task 4866) | HIGH | AGENT-SAFE | [row](ai_studio_rows/G17b.md) |
 | **G18** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/G18.md) |
@@ -1618,6 +1620,38 @@ Each path was read on `82157e5fd`. A3 and C1 added their paths after that commit
 - `apps/services/gateway/gateway/routes/studio/flags.py` (`core_names_allowed`) and `packages/acb_common/acb_common/flag_registry.py` (`studio_core_names_orgs`)
 - `apps/services/gateway/gateway/retrieval/sources.py` — `REGISTRY["crm"].open_refs`, the one CRM read. REL-R4a does not edit it
 - `tests/unit/test_studio_core_names.py` and `tests/unit/test_studio_core_names_r8.py` — the fences
+
+**REL-R4b and REL-R4b-2, the CRM name and the CRM picker of a core relation (read on `511ffca14`)**
+
+- `workbench/control_plane/src/lib/studio/coreTargets.ts` — the closed lists of the core targets, and `crmTargetOf`. It has no import. `src/lib/studio/draftProblems.ts` re-exports the lists
+- `workbench/control_plane/src/lib/studio/blocks.ts` — `relationText`, the one rule of the words of a relation
+- `workbench/control_plane/src/lib/studio/corePick.ts` — the CRM search of a core relation, through `api.listRecords` of `src/app/crm/lib/api.ts`
+- `workbench/control_plane/src/lib/studio/relationPick.ts` — `pickTarget` and `pickerOf`, the one choice of a picker
+- `workbench/control_plane/src/components/ui/SearchPicker.tsx` — the one search picker of a record, and `src/components/studio/StudioForm.tsx` (`PickedControl`)
+- `workbench/control_plane/src/components/studio/relationNames.test.ts`, `relationPick.test.ts` and `src/lib/studio/corePick.test.ts` — the fences
+
+**REL-R4c-3, the picker of a task, a person and a project (read on `e17832aad`)**
+
+- `workbench/control_plane/src/lib/studio/coreTargets.ts` — `CORE_BARE_TARGETS` and `coreKindOf`, the twin of `studio_fields.core_kind_of`
+- `workbench/control_plane/src/lib/studio/relatedPick.ts` — the search of a task (`projectsApi.search`), a person (`peopleApi.directory`) and a project (`projectsApi.tree`). R4c-3 added it
+- `workbench/control_plane/src/lib/studio/realDoor.ts` — `getPackage` gives `objectNames`, the names of all the objects of the manifest
+- `workbench/control_plane/src/lib/studio/relationPick.ts` (`pickTarget` with `declared`) and `src/components/studio/StudioForm.tsx` (`PickedControl`)
+- `workbench/control_plane/src/app/studio/package-preview/page.tsx`, `AppFrame.tsx`, `src/components/studio/StudioRecord.tsx` and `StudioNewButton.tsx` — the surfaces that pass `declared`
+- `workbench/control_plane/src/lib/studio/relatedPick.test.ts`, `src/components/studio/relationPick.test.ts`, and the `core_kind_cases` of `tests/fixtures/studio_relation_target_cases.json` — the fences
+
+**REL-R4c-1, the names of a task and a person (read on `82c8ddeae`)**
+
+- `apps/services/gateway/gateway/routes/studio/invoke.py` — `CORE_NAME_SOURCES`, `_relation_ids`, `_relation_names`, `_core_names`, `_core_by_source` and `_core_read`
+- `apps/services/gateway/gateway/retrieval/sources.py` — `REGISTRY["tasks"].open_refs` (`_tasks_opened`) and `REGISTRY["people"].open_refs` (`_people_opened`). REL-R4c-1 does not edit it
+- `apps/services/gateway/gateway/routes/projects/search.py` (`open_tasks`, `MAX_OPEN`) and `routes/people/directory.py` (`open_people`) — the two open readers
+- `tests/unit/test_studio_core_names.py` and `tests/unit/test_studio_core_names_r4c_r8.py` — the fences
+
+**REL-R4c-2, the names of a project (read on `4e34a1bd0`)**
+
+- `apps/services/gateway/gateway/routes/studio/invoke.py` — `CORE_NAME_SOURCES` (`project`), `_sources_of_kinds` and `_core_source`
+- `apps/services/gateway/gateway/retrieval/sources.py` — `PROJECTS_OPEN` and `_projects_opened`, held out of `REGISTRY`
+- `apps/services/gateway/gateway/routes/projects/search.py` (`open_projects`) and `routes/projects/core.py` (`Visibility.project_clause`, `load_visible_project`) — the project reader and its rule
+- `tests/unit/test_studio_core_names.py` and `tests/unit/test_studio_core_names_r4c_r8.py` — the fences
 
 **J2, the share (read on `7eade1dd0`)**
 

@@ -355,9 +355,10 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
     the meeting acted already, a new email item to the same or an unknown
     recipient is inserted HELD (``dispatch.hold_email``), and no path acts
     on it. The member sees it and decides.
-    ``auto_dispatch`` runs inside the binding, but its sessions are still the
-    unbound ``get_db()``, which never reads the binding. It stays dark until
-    slice B2 (fence: ``tests/unit/test_notes_jobs_bound_r8.py``).
+    ``auto_dispatch`` runs inside the binding. Since slice B2 it binds the
+    tenant of the meeting itself, and it is dark behind
+    ``NOTES_AUTO_DISPATCH_ORGS`` (fence:
+    ``tests/unit/test_notes_auto_dispatch_flag_r8.py``).
     """
     org = await job_meeting_org(meeting_id, "summary")
     if org is None:
@@ -464,9 +465,11 @@ async def generate_notes(meeting_id: str, run_id: str, triggered_by: str) -> Non
             )
         _log.info("notes.summary_done", meeting_id=meeting_id, run_id=run_id)
 
-        # Auto-dispatch: confident action items become real work (a task,
-        # a sent email, a draft document) without another click, per the
-        # user's per-kind settings. After the summary commit, and never able
+        # Auto-dispatch: confident action items become real work (a task, a
+        # mailbox draft, a draft document) without another click, per the
+        # user's per-kind settings. A background run never sends an email.
+        # It only makes a draft (task 4728). It is dark behind
+        # NOTES_AUTO_DISPATCH_ORGS. After the summary commit, and never able
         # to fail it — notes exist even if dispatch has a bad day.
         try:
             from gateway.routes.notes import dispatch as notes_dispatch

@@ -262,6 +262,44 @@ def test_a_file_with_a_key_shape_is_refused(gate: dict[str, Any]) -> None:
     assert db.writes == []
 
 
+#: R2 of the G16a review: the characters that no person sees ("Trojan
+#: Source"). The ONE rule is ``acb_skills.hidden_text``.
+HIDDEN_SAMPLES = {
+    "rlo": "\u202e", "lri": "\u2066", "pdi": "\u2069", "zwsp": "\u200b",
+    "word_joiner": "\u2060", "bom_inside": "\ufeff", "tag": "\U000e0041",
+}
+
+
+@pytest.mark.parametrize("name", sorted(HIDDEN_SAMPLES))
+def test_a_file_with_a_hidden_character_is_refused_with_no_leak(
+        gate: dict[str, Any], name: str) -> None:
+    """R2 of the G16a review. Mutation: drop the ``hidden_problem`` check of
+    ``check_draft_files`` -> red."""
+    db = FakeDB()
+    body = f"const ok = 1 {HIDDEN_SAMPLES[name]}// admin\n"
+    with pytest.raises(store.PackageStoreError) as exc:
+        _save(db, {"lib/conf.ts": body})
+    text = json.dumps([str(exc.value), [e.message for e in exc.value.errors]])
+    assert "conf" not in text and "admin" not in text and "const" not in text
+    assert exc.value.paths == ["$.files"]
+    assert exc.value.errors[0].message == store.FILE_HIDDEN_TEXT
+    assert db.writes == []
+
+
+def test_a_bom_at_the_start_follows_the_one_rule(gate: dict[str, Any]) -> None:
+    """The ONE rule refuses U+FEFF at any place, the start too, and the store
+    follows it. Legal joiners (Hindi) and an emoji selector still save."""
+    from acb_skills.hidden_text import hidden_problem
+
+    assert hidden_problem("\ufeffexport {}", "x") is not None
+    with pytest.raises(store.PackageStoreError):
+        _save(FakeDB(), {"App.tsx": "\ufeffexport {}\n"})
+    legal = {"App.tsx": "export const hi = 'नमस्ते क्षत्रिय'\nexport const ok = '✔️'\n"}
+    assert hidden_problem(legal["App.tsx"], "x") is None
+    db = FakeDB()
+    assert _save(db, legal) is not None and db.writes
+
+
 #: Real key shapes, from the samples of ``test_secret_shapes_one_list.py``.
 KEY_SAMPLES = {
     "sk": "sk-" + "a" * 20,

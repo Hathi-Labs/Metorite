@@ -88,8 +88,9 @@ from datetime import UTC, datetime
 
 from acb_audit import AuditEvent, record, refuse_tenantless
 from acb_auth import UserContext, get_current_user
+from acb_common import get_settings
 from acb_common.brand import branded
-from acb_common.db import current_tenant
+from acb_common.db import bind_tenant, current_tenant, release_tenant
 from acb_llm.voice import voice_prompt
 from fastapi import Depends, HTTPException
 from gateway.routes.notes.actions import (
@@ -114,6 +115,25 @@ from sqlalchemy import text
 #: Auto-dispatch only fires at or above this confidence — the same bar the
 #: bulk-approve button has always used. Manual dispatch has no floor.
 MIN_AUTO_CONFIDENCE = 0.8
+
+
+def auto_dispatch_allowed(organization_id: str | None) -> bool:
+    """True when ``NOTES_AUTO_DISPATCH_ORGS`` holds the org, or holds ``*``.
+    Default OFF.
+
+    The one reader of the flag of the background dispatch (task 4778 slice
+    B2). Off, ``auto_dispatch`` acts on nothing. The org comes from the
+    meeting row through ``live.job_meeting_org``, never from request input
+    (R5). An empty org is off. It reads ``get_settings()`` on each call, so a
+    flag reload applies a change.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "notes_auto_dispatch_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
 
 #: The agent whose workspace owns generated meeting documents.
 DOC_AGENT = "note-taker"
@@ -604,8 +624,8 @@ async def _dispatch_email(
     # Task 4778: the session comes from `_dispatch_session(bound)`, never from
     # the unbound `_get_db` of the email package. A member's click
     # (`bound=True`) reads the mailbox in the tenant of the request, under
-    # RLS. The background path (`bound=False`) keeps its unbound session.
-    # Slice B2 of task 4778 owns that path.
+    # RLS. Since slice B2 of task 4778, the background path binds the tenant
+    # of the meeting and passes `bound=True` too.
     # Two sessions, so that no transaction stays open across the model call.
     async with _dispatch_session(bound) as db:
         account_id = await _default_email_account(db, owner_email)
@@ -704,16 +724,17 @@ async def _dispatch_session(bound: bool):
 
     ``bound=True`` is a member request that already checked the owner
     (``POST /actions/{id}/dispatch``, ``POST /meetings/{id}/actions/approve-all``).
-    It opens ``_tenant_session()`` in the tenant of that request.
-    ``bound=False`` is ``auto_dispatch``, which keeps its unbound session.
+    It opens ``_tenant_session()`` in the tenant of that request. Since
+    slice B2 of task 4778, ``auto_dispatch`` binds the tenant of the meeting
+    and passes ``bound=True`` too. No production caller passes False now.
+    The False path stays for the default of the helpers.
     """
     if bound:
         async with _tenant_session() as db:
             yield db
         return
-    # H4: reached from the background summary pipeline (`generate_notes` →
-    # `auto_dispatch`) and the meeting-bot poller — no ambient tenant; derive
-    # it from the meeting/action_item row.
+    # H4: the unbound session. Under FORCE RLS it reads no row. No production
+    # caller takes this path since slice B2 of task 4778.
     async with await _get_db() as db:
         yield db
 
@@ -1019,7 +1040,8 @@ async def _dispatch(
 
     ``bound`` is True for the two member routes. The task write, the
     document read, the email step and the mark then run in the tenant of the
-    request (task 3966, task 4778 for the email step)."""
+    request (task 3966, task 4778 for the email step). ``auto_dispatch``
+    passes True too, in the tenant of the meeting (task 4778 slice B2)."""
     owner = meeting.owner_email or actor or "anonymous"
     kind = action.kind if action.kind in KINDS else "task"
     ref: str | None = None
@@ -1185,50 +1207,86 @@ async def auto_dispatch(meeting_id: str, triggered_by: str) -> dict:
     For the meeting-bot ingest, which nobody clicks, the caller reads the
     meeting's own ``owner_email`` and passes that — authority derived from the
     row rather than asserted by a string.
+
+    Task 4778 slice B2: the function binds the tenant of the meeting. The org
+    comes from ``live.job_meeting_org`` (the SECURITY DEFINER
+    ``notes_meeting_org``), never from request input. A meeting that does not
+    resolve, or an ambient tenant of another org, acts on nothing. Then
+    ``NOTES_AUTO_DISPATCH_ORGS`` must hold the org (``auto_dispatch_allowed``).
+    Off, the function returns ``flag: off`` before it opens a session, so it
+    reads no action item and no settings. On, every session is
+    ``_tenant_session()`` in the org of the meeting, and ``_dispatch`` takes
+    ``bound=True``. So the claim, the recheck of task 4829, the task write,
+    the mailbox read and the mark all run under RLS. Fence:
+    ``tests/unit/test_notes_auto_dispatch_flag_r8.py``.
     """
+    from gateway.routes.notes import live
     from gateway.routes.notes import settings as notes_settings
 
-    # H4: background entry point — called from `generate_notes` (a spawned
-    # task) and the meeting-bot ingest; no ambient tenant. Derive it from the
-    # meeting row (`triggered_by`/`owner_email`) when H4 threads it through.
-    async with await _get_db() as db:
-        meeting = await _load_meeting(db, meeting_id)
-        if meeting is None:
-            return {"dispatched": 0}
-        rows = (
-            await db.execute(
-                text(
-                    _ACTION_COLS
-                    + "WHERE meeting_id=:mid AND status='draft' "
-                    "AND dispatch_ref IS NULL AND resulting_task_id IS NULL "
-                    f"AND NOT {HELD_SQL} "
-                    "AND confidence >= :min ORDER BY created_at"
-                ),
-                {"mid": meeting_id, "min": MIN_AUTO_CONFIDENCE,
-                 **HELD_PARAMS},
-            )
-        ).fetchall()
-
-    cfg = await notes_settings.load(meeting.owner_email or "")
-    allowed = {
-        "task": cfg.auto_dispatch_tasks,
-        "email": cfg.auto_dispatch_emails,
-        "document": cfg.auto_dispatch_docs,
-    }
     done = failed = skipped = 0
-    for action in rows:
-        kind = action.kind if action.kind in KINDS else "task"
-        if not allowed.get(kind, False):
-            skipped += 1
-            continue
-        # Task 4728: nobody clicked, so an email item drafts only, from
-        # every mailbox.
-        ref, error = await _dispatch(
-            action, meeting, triggered_by, background=True)
-        if error is None and ref is not None:
-            done += 1
-        else:
-            failed += 1
+    org = await live.job_meeting_org(meeting_id, "auto_dispatch")
+    if org is None:
+        return {"dispatched": 0, "failed": 0, "skipped": 0}
+    if not auto_dispatch_allowed(org):
+        _log.info("notes.auto_dispatch_flag_off",
+                  meeting_id=str(meeting_id)[:64])
+        return {"dispatched": 0, "failed": 0, "skipped": 0, "flag": "off"}
+    token = bind_tenant(org)
+    try:
+        async with _tenant_session() as db:
+            meeting = await _load_meeting(db, meeting_id)
+            if meeting is None:
+                return {"dispatched": 0, "failed": 0, "skipped": 0}
+            rows = (
+                await db.execute(
+                    text(
+                        _ACTION_COLS
+                        + "WHERE meeting_id=:mid AND status='draft' "
+                        "AND dispatch_ref IS NULL AND resulting_task_id IS NULL "
+                        f"AND NOT {HELD_SQL} "
+                        "AND confidence >= :min ORDER BY created_at"
+                    ),
+                    {"mid": meeting_id, "min": MIN_AUTO_CONFIDENCE,
+                     **HELD_PARAMS},
+                )
+            ).fetchall()
+            # The settings of the owner, read in the same bound session. An
+            # unbound read sees no row under RLS and gives the defaults.
+            # The strict read raises on an error, because the defaults turn
+            # every kind on. A failed read dispatches nothing. An old
+            # meeting can have no owner, so the trigger is the fallback.
+            try:
+                cfg = await notes_settings.load_strict(
+                    meeting.owner_email or triggered_by, db)
+            except Exception as exc:
+                _log.warning(
+                    "notes.auto_dispatch_settings_failed",
+                    meeting_id=str(meeting_id)[:64],
+                    error=f"{type(exc).__name__}: {str(exc)}"[:200])
+                return {"dispatched": 0, "failed": 0, "skipped": 0}
+        allowed = {
+            "task": cfg.auto_dispatch_tasks,
+            "email": cfg.auto_dispatch_emails,
+            "document": cfg.auto_dispatch_docs,
+        }
+        for action in rows:
+            kind = action.kind if action.kind in KINDS else "task"
+            if not allowed.get(kind, False):
+                skipped += 1
+                continue
+            # Task 4728: nobody clicked, so an email item drafts only, from
+            # every mailbox. Slice B2: the tenant is bound above.
+            ref, error = await _dispatch(
+                action, meeting, triggered_by, background=True, bound=True)
+            if error is None and ref is not None:
+                done += 1
+            else:
+                failed += 1
+    except Exception as exc:
+        _log.warning("notes.auto_dispatch_failed", meeting_id=str(meeting_id)[:64],
+                     error=f"{type(exc).__name__}: {str(exc)[:200]}")
+    finally:
+        release_tenant(token)
     _log.info(
         "notes.auto_dispatched",
         meeting_id=meeting_id, dispatched=done, failed=failed, skipped=skipped,

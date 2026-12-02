@@ -521,7 +521,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
         return (
           <div className={PANEL}>
             <StudioForm fields={model.fields} door={door} action={model.action} title={model.title} targets={targets}
-              submitLabel="Add record" savedMessage="Record added" />
+              declared={detail.objectNames} submitLabel="Add record" savedMessage="Record added" />
           </div>
         );
       case "tree":
@@ -586,7 +586,8 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
       {parts.lifetime && controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
       {adds.map((b) => {
         const o = detail.objects.find((x) => x.name === b.object);
-        return o ? <StudioNewButton key={b.object} button={b} object={o} door={door} targets={targets} /> : null;
+        return o ? <StudioNewButton key={b.object} button={b} object={o} door={door} targets={targets}
+          declared={detail.objectNames} /> : null;
       })}
       {isMobile ? ownerBar : null}
     </>
@@ -617,7 +618,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
           onFull: parts.toPanel ? (full) => go((s) => withFullPage(s, full)) : undefined,
           backLabel: built.page.title || "the page",
           body: (
-            <StudioRecord object={recordObject} objects={detail.objects} recordId={opened.id} door={door}
+            <StudioRecord object={recordObject} objects={detail.objects} declared={detail.objectNames} recordId={opened.id} door={door}
               actions={controls.actions} owner={controls.owner} tab={opened.tab}
               onTab={(t) => go((s) => withRecordTab(s, t))} recordBase={recordBase} onTitle={onTitle}
               onDeleted={() => go(closeRecord)} />

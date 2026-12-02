@@ -8,8 +8,8 @@
 > in the tenant session of the caller, with a per-org key (IN-D13).
 > 🔨 **LNK-3a is BUILT** (2026-12-01, task 3660, repair round 1 on
 > 2026-12-02), dark behind `LINK_CONNECTOR_ORGS`. The agent edge serves the
-> link door of a local connector: poll, reply and revoke (§3.8.5). LNK-3b and
-> LNK-3c are open.
+> link door of a local connector: poll, reply and revoke (§3.8.5).
+> 🔨 **LNK-3b is BUILT** (2026-12-02, task 4852) and dark, and LNK-3c is open.
 > 🔨 **The flag of the new integrations catalog is BUILT** (2026-12-01, task
 > 4701), backend only and dark. `INTEGRATIONS_CATALOG_ORGS` (default empty) has
 > one reader, and `GET /auth/me/shell` serves it as `integrations_catalog`. No
@@ -1169,6 +1169,42 @@ The pairing start and the pairing poll use the same door, because they come befo
 1. `tests/unit/test_crm_connection_scan.py` lets only `connections/store.py` write `integration_connections`, and LNK-2 pinned the one other use to a plain SELECT. The edge cannot import the store. A write from `acb_auth` needs a second pinned widening of that SAFETY fence, and the gateway write needs none.
 2. §3.8.6 implies that the first poll moves the stored status from `needs_reconnect` to `connected`. It also implies that a program revoke moves it back. The audit does not record that status write. LNK-3b builds it with the row write, from the health key.
 
+**Built (LNK-3b, 2026-12-02): the client branch.** `gateway/connections/link_transport.py` holds the link transport, and `outbound_guard.client_for` picks the client. The build changed these details of the decisions.
+
+| Point | What the build does | Why |
+|---|---|---|
+| The one branch (§3.8.3) | `outbound_guard.client_for(server, *, budget=None)` gives a URL row `mcp_client`, so `check_mcp_url` still runs for each URL row. A `link` row gets an `httpx.AsyncClient` over `LinkTransport`, with the org and the connection of the registry row. It refuses a `link` row that names no connection, and a row of an org off `LINK_CONNECTOR_ORGS`. The chat (`_maf_mcp.py`) and Studio (`mcp_tools._pinned`) call it once each | The link ships dark. No request input names the org or the connection (R5) |
+| The fields | `StoredServer` and `McpServer` carry `transport`, `connection_id` and `organization_id`. `mcp._server` reads a `link` row as `link`, whatever its case and spaces | The org comes from the row. Each filter and `client_for` read one value |
+| Rule c | `_tool_injection._link_member_present` keeps a `link` row only with a verified member (`executor._verified_run_member`) and a grant check that is not `None`. `_row_may_attach` and `_maf_servers` both call it. `_oauth_wanted` never takes a `link` row | `_integration_authorizer` returns `None` for a run with no active member. So a `None` check refuses too |
+| The 60 s filter (§3.8.3) | The run read `mcp.servers_for_org` keeps a `link` row only when it is `connected`, its org is on the flag, and its health `at` is 60 s old or less. A Redis fault drops each `link` row. The Studio live read uses the same read, so it gets the filter too. The Studio catalog (`enabled_meta`) does not | A closed machine never costs a turn its connect budget |
+| D9, the row write | The run read writes the row on a change of state only, through `store.set_status` and `store.mark_synced_at`, under a row lock. A waiting row with a fresh poll, and a live credential claimed before that poll, moves to `connected`. Tally down writes `link_source_down`. No poll in 60 s writes `link_no_poll`. No live credential (`connector_pairing.live_credential_at`) moves a `connected` row to `needs_reconnect` with `link_revoked`. `last_sync_at` takes the time of the poll | The decision of the orchestrator above. The three codes are values of `last_error`, not new statuses. A program revoke shows on the row only after the health is 60 s old, because the door refuses each poll of a revoked credential |
+| D6, the reply read | The transport reads the reply key in steps of a random length from 100 to 200 ms. Each Redis act of the link in one gateway process takes a slot of `LINK_REDIS_SLOTS` (8). The acts are the enqueue, each reply read, the health read and the delete of the keys. The enqueue tries once more only after a fault of the marker, before the `xadd`. A fault of the `xadd` is not tried again, because Redis can hold the item. A fault of the `expire` only logs. So no reply goes to the wrong call, and the transport and MAF never send one call twice by themselves. After an `xadd` fault or a timeout, the program can still run the call while the caller sees a failure. In MAF that failure is the 30 s timeout. A model that calls the tool again then makes a second run | The measurement below. 20 calls at once filled the main pool of 16, and the pool refuses a 17th connection at once |
+| D8 | Each method that is not POST gets 405 from the transport, GET and DELETE too. Nothing goes to the queue | The program serves its MCP layer stateless |
+| D12 | `mcp.remove` calls `connector_link.forget` after the delete commits. It deletes the queue, the health, each pending marker and each reply key of the connection. A fault only logs | Each key ends at its TTL anyway. The reply keys go too, because they belong to the same connection |
+
+**Measured (LNK-3b, 2026-12-02).** Three processes ran on one machine with 32 cores. The first was the real edge app under uvicorn, and the second ran N fake programs. The third ran the real `LinkTransport` through the real tenant wrapper. A private Redis 7 served all three.
+
+Each program answers at once, so each time below is the time that the link adds. The door kept its production timers: a read every 250 ms and a hold of 25 seconds. Each process used the main pool of the wrapper (16 connections). The scripts lived outside the repo.
+
+| Measure | 50 connectors | 500 connectors |
+|---|---|---|
+| Redis commands each second, with no call | 200 (4 reads each second for each held poll) | 713. A full run would be about 2,000, so most reads failed |
+| Redis connections held: door, gateway | 16 (the whole pool), 8 | 16 (the whole pool), 7 |
+| Door CPU, with no call | 4% of one core | 18% of one core |
+| Door memory of one held poll (RSS) | about 51 KiB | about 31 KiB |
+| Redis memory | 1.5 MiB | 1.8 MiB |
+| One call, p50 and p95 | 185 ms and 345 ms, 0 of 200 failed | 831 ms and 8.6 s, 2 of 40 timed out at 30 s |
+| 20 calls at once, p50 and p95, and Redis commands each second | 198 ms and 357 ms, 0 of 540 failed, 936 a second | 859 ms and 30 s, 2 of 40 timed out, 696 a second |
+| A connect (initialize, the notice, `tools/list`), p50 and p95, against 10 s | 733 ms and 903 ms, 0 of 20 over 10 s | 1.2 s and 8.7 s, 1 of 20 over 10 s |
+| Every program polls again after a kill of the door | 0.6 s | 14.8 s (1.5 s in a second run) |
+
+The reading:
+
+1. **50 connectors fit one edge process.** A call adds about 0.2 s, and a connect takes under 1 s of its 10 s budget.
+2. **500 connectors do not fit one edge process today.** The door filled its main pool of 16. In one run of 500, the door logged 4,927 failed reads and 1,283 failed health writes. Each was the "Too many connections" refusal of the pool. Calls timed out, and some connects took more than 10 seconds. The door CPU stayed at 18%, so the pool is the limit. The door code is LNK-3a, so LNK-3b does not change it. §3.8.12 row (i) holds the follow-up.
+3. Before the slot limit, 20 calls at once on the gateway side failed 6 times in 560. The cause was the same pool error. With 8 slots, none failed, and the gateway held 8 connections.
+4. Not measured: the open connections at Caddy, because no Caddy runs on this machine. The time to come back after a restart depends on the backoff of the real program (TLY-2). The fake program retries after 1 s.
+
 #### 3.8.6 Health and revoke
 
 The door writes the last poll time and the Tally state to a tenant Redis key on each poll. It writes the registry row (`last_sync_at`, `last_error`) only when the state changes. The read model reads the key, and a missing key reads as "no poll". This section adds no status string. The status check allows four values: the three of migration 245 (`245_integration_connections.sql:61-63`) and `needs_reset`, which migration 252 added.
@@ -1265,7 +1301,7 @@ The local build brief of task 3655 (version 2) holds a draft contract in its §6
 | Where the pending pairing lives | Settled by the LNK-2 audit (2026-12-01) | Path B, Postgres, migration 582 (§3.8.4) |
 | The credential store | Settled by the LNK-2 audit (2026-12-01) | Its own table, `connector_link_credential`. A value of `agent_connection.credential` would let the credential act as the admin on `/mcp` (§3.8.4) |
 | The door: the edge or a gateway route | Settled by the LNK-2 audit (the pairing) and the LNK-3 audit (the link, 2026-12-01) | The edge, for both (§3.8.4, §3.8.5 D1) |
-| The queue primitive and the capacity ceiling | The primitive: settled by the LNK-3 audit (2026-12-01). The measures: LNK-3b | One Redis stream for each connection, short reads every 250 ms, and the `xdel` claim (§3.8.5 D3). LNK-3b records the measures of §3.8.5 at 50 and 500 connectors |
+| The queue primitive and the capacity ceiling | The primitive: settled by the LNK-3 audit (2026-12-01). The measures: recorded by LNK-3b (2026-12-02) | One Redis stream for each connection, short reads every 250 ms, and the `xdel` claim (§3.8.5 D3). The measures are in §3.8.5, "Measured (LNK-3b)". One edge process holds 50 connectors and does not hold 500 (row i) |
 | The reply cap, the flag answer, the health key and the idle clock | Settled by the LNK-3 audit (2026-12-01) | §3.8.5 D7, D9, D10 and D11 |
 | Whether the frame and the session mark of rule d also bind a URL server | The board | A finding of its own. This section binds the link only |
 | Whether "Only these people" works for a later joiner | Closed by §3.9 | The rule of §3.9 adds a deny at resolve time, and the shared session keeps a deny |
@@ -1274,10 +1310,12 @@ The local build brief of task 3655 (version 2) holds a draft contract in its §6
 | (b) The start limit has no global ceiling (LNK-2 review) | A slice before a public launch | The limit counts 10 an hour for each IPv4 address or IPv6 /64. A sender with a large IPv6 prefix can grow `connector_pairing` between two sweeps, and no alert fires. Add a global ceiling of starts an hour, with an alert |
 | (c) A re-pair near the 10-minute end (LNK-2 review) | LNK-3 or LNK-4 | An approve revokes the old credential at once. When the program then polls after the record expires, it gets `expired_token`, and the connector stays unpaired until a new pairing. Revoke at the claim only, or show the admin the state |
 | (d) An access rule in an org off `INTEGRATION_ACCESS_ORGS` (LNK-2 review) | LNK-4, with the owner | An approve with `chosen` or `admins` writes a rule, and the resolver applies it whatever the flag says. An org off that flag has no console control to change the rule. Offer only `everyone` there, or turn the flag on with `LINK_CONNECTOR_ORGS` |
-| (e) The row write of D9, and the status of a `link` row after the first poll (LNK-3a build) | Settled by the orchestrator (2026-12-02). LNK-3b builds it | §3.8.5 D9 and "Decided (orchestrator, 2026-12-02)". The door writes the health key only. LNK-3b writes the row and the status from the gateway, through `connections/store.py`, so the SAFETY fence `test_crm_connection_scan.py` needs no second widening |
+| (e) The row write of D9, and the status of a `link` row after the first poll (LNK-3a build) | Settled by the orchestrator (2026-12-02). Built by LNK-3b (2026-12-02) | §3.8.5 D9, "Decided (orchestrator, 2026-12-02)" and "Built (LNK-3b)". The door writes the health key only. The run read of the gateway writes the row and the status, through `connections/store.py`, so the SAFETY fence `test_crm_connection_scan.py` needs no second widening |
 | (f) The claim race on a real Redis (LNK-3a review) | A CI slice | `TestTheClaimOnARealRedis` of `test_connector_link_r8.py` runs only when `LINK_R8_REDIS_URL` is set. No CI file sets it, as for the other `*_R8_REDIS_URL` suites. The hermetic fake now interleaves two pollers between `xrange` and `xdel`, so it catches a claim that ignores the result of `xdel`. Give the R8 job a Redis 7 and set the variable |
 | (g) The body cap of the program (LNK-3a review) | Note for the owner of the program. Metorite changes nothing | `tally_bridge/transport/link/dispatch.py` (about lines 73 to 79) counts the raw bytes of the MCP answer against 1,000,000. The reply then carries `answer.text`, decoded and sent as UTF-8, which can be longer for another charset or for bytes that are not UTF-8. A reply over 1 MiB then gets 413, and the program drops it. Count the bytes of the text that the reply sends |
 | (h) A closed socket after a claim (LNK-3a review, P3-5) | A known gap, not in LNK-3a | When the program closes its socket after the door took the items, the answer never arrives. Those requests fail at their 30 s deadline |
+| (i) The door at 500 connectors (LNK-3b measurement) | A slice before more than about 50 connectors share one edge process | The door runs about 4 Redis reads each second for each held poll on the main pool of 16. At 500 connectors that pool refused connections, and calls timed out. Give the door a limit of slots, as the gateway side has (`LINK_REDIS_SLOTS`), or a pool of its own for the link (choice 3 of the capacity list). Then measure again |
+| (j) A program revoke and the run filter (LNK-3b build) | A known gap, not in LNK-3b. LNK-4 owns it | After a program revoke, a run can still list the row for up to 60 s, until its health ages. A call in that time fails at its 30 s deadline. A `connected` row can already hold `link_no_poll`. When its credential then ends (a revoke, or 90 idle days), the door answers the next poll with 401 before it writes the health. So the health does not change, and the row stays `connected` with `link_no_poll`. LNK-4 reads the credential for a `link_no_poll` row. The Studio catalog (`enabled_meta`) lists a `link` row with no 60 s filter |
 
 #### 3.8.13 The program on the customer's machine (owner, 2026-11-18)
 
@@ -1847,7 +1885,7 @@ The board numbers the slices: LNK-1 is task 3658, the `link` row and its writer.
 | **LNK-0** | 3653 | This section, §3.8, the questions LNK-Q1 to LNK-Q9 and the INDEX row. Docs only | The owner approves §3.8 on task 3653 and answers LNK-Q1 and LNK-Q7 | `test_index_completeness.py`, `test_doc_names_resolve.py` (existing) | LOW | None |
 | **LNK-1** | 3658 | ✅ **MERGED (2026-11-30, `07ddae694`).** The `link` row and its one writer: the store writer `mcp.save_link`, the name lock, the 409 of a URL register over a `link` row and the fence `test_connector_link_shape.py` | A URL register over a `link` row answers 409. A `link` row never reaches a URL client | `test_connector_link_shape.py` | HIGH: the registry | LNK-0 |
 | **LNK-2** | 3659 | 🔨 **BUILT (2026-12-01), dark.** Pairing (§3.8.4): start and poll on the edge, lookup and approve in the console routes, the pending record and the credential table (migration 582), the codes, the rate limits, the lockout and the pause. The mint, the lookup and the revoke of the credential. The only caller of `mcp.save_link`. Disconnect and a delete end the credential, and `mcp.remove` takes the old row before the registry row. The flag `LINK_CONNECTOR_ORGS` | A pairing that an admin of org A approves writes a row in A only. The start names no org. Five wrong codes lock the form. The credential shows once. A different domain shows the warning. A link credential opens no other door | `test_connector_pairing.py`, `test_connector_pairing_r8.py`, `test_connector_link_shape.py` | HIGH: identity, a credential and a migration | LNK-1 |
-| **LNK-3** | 3660 | 🔨 **LNK-3a BUILT (2026-12-01, repair round 1 on 2026-12-02), dark:** the door, with `test_connector_link_door.py` and `test_connector_link_r8.py`. LNK-3b (the client branch) and LNK-3c (rules d and g) are open. The door (§3.8.5, §3.8.6) and the client branch (§3.8.3). The door: poll, reply and revoke, with `lookup_link_credential`, the queue keys, the health key, the row write on a change of state, and the audit of the door, the queue primitive and the capacity (§3.8.5). The client branch: the one client function, the link transport, the transport lists, the row filters and the Studio client. Rules b, c, d and g, with the check of rule g that the audit picks (§3.8.8) | A credential of org A cannot take or answer a request of org B. A revoked credential gets 401 at its next poll. The door drops a reply after its deadline. The audit records the measures and the seven facts of §3.8.5. A member asks the chat, and a tool call goes through the link to a test program and back inside 30 seconds. A run with no member gets no `link` tool. A later joiner gets no tool of an "Only these people" row. A link answer reaches the model framed, and the session is marked | `test_connector_link_r8.py`, `test_connector_link_door.py`, `test_connector_link_transport.py`, `test_connector_link_injection.py`, `test_connector_link_access_r8.py` | HIGH: a credential, the tenant boundary, a concurrency path, three services and the untrusted frame | LNK-2 |
+| **LNK-3** | 3660 | 🔨 **LNK-3a BUILT (2026-12-01, repair round 1 on 2026-12-02), dark:** the door, with `test_connector_link_door.py` and `test_connector_link_r8.py`. 🔨 **LNK-3b BUILT (2026-12-02, task 4852), dark:** the client branch, the 60 s filter, the row write of D9, rule c, the delete of the keys at Disconnect and the measures of §3.8.5, with `test_connector_link_transport.py`, `test_connector_link_injection.py` (rule c) and `test_connector_link_transport_r8.py`. LNK-3c (rules d and g) is open. The door (§3.8.5, §3.8.6) and the client branch (§3.8.3). The door: poll, reply and revoke, with `lookup_link_credential`, the queue keys, the health key, the row write on a change of state, and the audit of the door, the queue primitive and the capacity (§3.8.5). The client branch: the one client function, the link transport, the transport lists, the row filters and the Studio client. Rules b, c, d and g, with the check of rule g that the audit picks (§3.8.8) | A credential of org A cannot take or answer a request of org B. A revoked credential gets 401 at its next poll. The door drops a reply after its deadline. The audit records the measures and the seven facts of §3.8.5. A member asks the chat, and a tool call goes through the link to a test program and back inside 30 seconds. A run with no member gets no `link` tool. A later joiner gets no tool of an "Only these people" row. A link answer reaches the model framed, and the session is marked | `test_connector_link_r8.py`, `test_connector_link_door.py`, `test_connector_link_transport.py`, `test_connector_link_injection.py`, `test_connector_link_access_r8.py` | HIGH: a credential, the tenant boundary, a concurrency path, three services and the untrusted frame | LNK-2 |
 | **LNK-4** | 3661 | The console (§3.8.6, §3.8.8): "Pair a local connector" in the Add menu, the code form, and the approval screen with the machine, the domain warning, who may use it and the data notice. The row states and Disconnect | Visual review passes in four contexts. The owner sees the preview and approves it | A vitest under `src/app/integrations` | STANDARD: UI, with an owner preview | LNK-2 and LNK-3. The owner's answer to LNK-Q2 |
 | **LNK-5** | 3662 | Distribution: the signed installer, the update file and its signature check, and the address where Metorite serves them | A clean Windows 11 machine installs the program with no SmartScreen block. The program refuses an update with a bad signature | The tests of the program | STANDARD. Owner gate: the code-signing certificate (LNK-Q3). It gates the general release, not the rung 2 demo | LNK-0, LNK-Q3, LNK-Q4 |
 | **TLY-1** | 3656 | Rung 1: the Tally program in address mode, through our tunnel, with read tools only. No Metorite code | The owner sees the demo of task 3655. The rung 1 tests of the build brief pass | The tests of the program | STANDARD | None |
@@ -1968,6 +2006,24 @@ LINK_R8_REDIS_URL=redis://127.0.0.1:16407/0 timeout 1200 uv run pytest \
 uv run ruff check packages/acb_auth apps/services/agent_edge
 ```
 
+**Verify LNK-3b (§3.8.3, §3.8.5).** No R8 suite may skip. `LINK_R8_REDIS_URL` names a private Redis 7. Without it, the R8 file runs on the fake under the real tenant wrapper, and the R8 class of LNK-3a skips.
+
+```bash
+export METORITE_SCRATCH_SLOT=<a free slot>
+eval "$(bash scripts/dev_db.sh --export)"
+docker run -d --rm --name lnk3-r8-redis -p 127.0.0.1:16407:6379 redis:7-alpine
+LINK_R8_REDIS_URL=redis://127.0.0.1:16407/0 timeout 1200 uv run pytest \
+  tests/unit/test_connector_link_transport.py tests/unit/test_connector_link_injection.py \
+  tests/unit/test_connector_link_transport_r8.py tests/unit/test_connector_link_shape.py \
+  tests/unit/test_connector_link_door.py tests/unit/test_connector_link_r8.py \
+  tests/unit/test_studio_live_preview.py tests/unit/test_studio_mcp_tools.py \
+  tests/unit/test_studio_preview_sends_nothing.py \
+  tests/unit/test_maf_mcp_injection.py tests/unit/test_mcp_outbound_pin.py \
+  tests/unit/test_crm_connection_scan.py tests/unit/test_studio_connection_ask.py -v -rs
+uv run ruff check packages/acb_auth apps/services/gateway/gateway/connections \
+  apps/services/gateway/gateway/outbound_guard.py
+```
+
 **Verify LNK-2 (§3.8.4).** No R8 suite may skip.
 
 ```bash
@@ -2002,6 +2058,10 @@ uv run python scripts/gen_tenant_migration.py --dry-run
 | Only a credential that the lookup refuses gets 401 `revoked`. An org off the flag gets 403, and an outage gets 503. A reply over 1 MiB gets 413 | `test_connector_link_door.py` (new) | LNK-3a |
 | The door takes the org and the connection from the credential row, never from a body field, a header or a query | `test_connector_link_door.py` and R8, `test_connector_link_r8.py` (the `..._with_the_ids_of_org_b_...` cases) | LNK-3a |
 | A run with no member gets no link tool | `test_connector_link_injection.py` (new) | LNK-3 |
+| One function picks the client of an MCP row. The chat and Studio call it, and neither calls `mcp_client` itself | `test_connector_link_shape.py`, `test_studio_live_preview.py`, `test_studio_mcp_tools.py` | LNK-3b |
+| A link client sends only to the link URL, refuses a 3xx, answers GET and DELETE with 405, caps a reply at 1 MiB, and raises `ReadTimeout` after 30 s | `test_connector_link_transport.py` (new) | LNK-3b |
+| A run leaves out a `link` row with no poll in 60 s, and the first poll moves the row to `connected` through the store | `test_connector_link_transport.py` and R8, `test_connector_link_transport_r8.py` (new) | LNK-3b |
+| Disconnect deletes the link keys of the connection, and no key of another | `test_connector_link_transport.py` and R8, `test_connector_link_transport_r8.py` | LNK-3b |
 | "Only these people" holds for a member who joins later | R8, `test_connector_link_access_r8.py` (new) | LNK-3 |
 | The pairing start names no org, and the pending record holds no tenant data | `test_connector_pairing.py` | LNK-2 |
 | Each link answer is framed, and it marks the session | `test_connector_link_injection.py` (new) | LNK-3 |

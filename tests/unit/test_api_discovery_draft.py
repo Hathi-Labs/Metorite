@@ -304,7 +304,8 @@ async def test_ot31_the_longest_address_passes_and_a_bad_body_is_422(monkeypatch
     r = await _draft(url=longest)
     assert r.status_code == 200, r.text
     assert fetch.calls[0]["url"] == longest
-    for body in ({"document_url": DOC_URL, "name": "x"}, {"name": "x"}, [DOC_URL], {}):
+    # S4b made ``{"name": ...}`` a body of its own (test_api_discovery_ai.py).
+    for body in ({"document_url": DOC_URL, "name": "x"}, {"names": "x"}, [DOC_URL], {}):
         r = await f.call_draft(_admin(), body)
         assert r.status_code == 422 and r.json()["detail"] == {"code": "bad_body"}, r.text
     r = await f.call_draft(_admin(), content=b"{" * 5000)
