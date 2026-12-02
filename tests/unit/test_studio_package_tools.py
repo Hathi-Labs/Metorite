@@ -119,6 +119,14 @@ takes no org, member or date argument
 
 * M34, send no origin with the publish: ``name_the_hash_that_they_checked``.
 * M35, add an ``ends_at`` argument to ``studio_publish``: ``takes_no_org_member_or_date``.
+
+G16a, task 4887 (2026-12-02). The 409 ``draft_changed`` of a draft with files
+has the reason ``files_unnamed`` and its own plain sentence.
+
+* M36, drop the ``_reason`` branch of ``studio_publish``:
+  ``draft_with_files_gets_one_plain_sentence``.
+* M37, give each 409 ``draft_changed`` the files sentence:
+  ``changes_between_the_read_and_the_publish``.
 """
 from __future__ import annotations
 
@@ -307,6 +315,9 @@ class Gateway:
         with packages._store_errors():
             store._notes(notes)
             store._expect(p["manifest"], expected)
+            if p.get("files") and sent.get("files_based_on") is None:
+                # The strict rule of the store (G8b review, P2), as the store raises it.
+                raise store.DraftFilesUnnamed(store.DRAFT_FILES_UNNAMED_TEXT)
             if not p["trust"]:
                 store._check_publishable(p["manifest"], CLASSES)
             if self.problems is not None:
@@ -784,7 +795,26 @@ async def test_a_draft_that_changes_between_the_read_and_the_publish_is_not_publ
     out = await st.studio_publish(pid)
     assert out["ok"] is False and out["status"] == 409 and out["code"] == "draft_changed"
     assert _msg(out) == st._PKG_RACED_PUBLISH and gw.versions[pid] == []
+    assert "reason" not in out, "a race keeps the old answer"
     assert len(redis.data) == 1, "the record stays: nothing was published"
+
+
+async def test_a_chat_publish_of_a_draft_with_files_gets_one_plain_sentence(gw, redis) -> None:
+    """G16a, task 4887 (``G8.md``, before a chat path writes files). The store
+    refuses a publish that names no ``files_based_on`` while the draft holds
+    files: 409 ``draft_changed`` with the reason ``files_unnamed``. The tool
+    says the plain sentence, and it names no save, no plan and no retry.
+    Mutation: drop the ``_reason`` branch -> the race text -> red."""
+    _m, pid = await _built()
+    gw.packages[pid]["files"] = True
+    out = await st.studio_publish(pid)
+    assert out["ok"] is False and out["status"] == 409 and out["code"] == "draft_changed"
+    assert out["reason"] == "files_unnamed" and _msg(out) == st._PKG_FILES_UNNAMED
+    assert st._PKG_FILES_UNNAMED == ("This draft holds code files, and a chat cannot publish "
+                                     "them yet. Publish it in Studio.")
+    for word in ("studio_save", "plan", "again", "retry", "try"):
+        assert word not in _msg(out).lower(), word
+    assert gw.versions[pid] == [] and len(redis.data) == 1, "nothing was published"
 
 
 async def test_a_draft_that_changes_between_the_read_and_the_save_is_kept(gw) -> None:
@@ -1348,6 +1378,7 @@ def test_each_copy_of_the_route_matches_the_route() -> None:
     assert st._PACKAGE_EXISTS == packages.PACKAGE_EXISTS
     assert st._OUT_OF_SYNC == packages.OBJECTS_OUT_OF_SYNC
     assert st._DRAFT_CHANGED == packages.DRAFT_CHANGED
+    assert st._FILES_UNNAMED == packages.FILES_UNNAMED
     # ONE hash of a draft: the tools and the store import the same function.
     from acb_common import studio_manifest
 

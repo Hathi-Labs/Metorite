@@ -4,8 +4,13 @@
    ``charset`` of the Content-Type, then the XML declaration, then UTF-8.
 2. **Bad characters.** Remove each control character that XML 1.0 cannot
    hold, both raw and as a character reference such as ``&#4;``.
-3. **Parse with defusedxml**, which refuses entity and DTD attacks.
-4. **Status.** A ``STATUS`` of ``0`` is a refusal by TallyPrime.
+3. **Undeclared prefixes.** A Tally plug-in can add a tag such as
+   ``<UDF:ICICIBANKTRANSID>`` to a collection answer with no ``xmlns:UDF``
+   (recorded R12, 2026-12-02). A strict parser refuses an unbound prefix. So
+   the root gets a declaration for each prefix that it does not declare.
+   The readers never read those tags: they pass over them.
+4. **Parse with defusedxml**, which refuses entity and DTD attacks.
+5. **Status.** A ``STATUS`` of ``0`` is a refusal by TallyPrime.
 
 The text of a refusal comes from Tally. The tools never show it to the
 member as it is: they answer one plain sentence, and the log keeps the text.
@@ -24,6 +29,11 @@ _CHAR_REF = re.compile(r"&#(x[0-9a-fA-F]+|[0-9]+);")
 _DECL = re.compile(rb"^\s*<\?xml[^>]*encoding=[\"']([A-Za-z0-9._-]+)[\"']", re.I)
 _DECL_TEXT = re.compile(r"^\s*<\?xml[^>]*\?>")
 _CHARSET = re.compile(r"charset=\"?([A-Za-z0-9._-]+)", re.I)
+# A prefix on a tag name or an attribute name, such as UDF in <UDF:X> or UDF:X="".
+_PREFIX_USE = re.compile(r"(?:</?|\s)([A-Za-z_][A-Za-z0-9_.-]*):[A-Za-z_][A-Za-z0-9_.-]*")
+_NAME_AT = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]*")
+_DECLARED = re.compile(r"xmlns:([A-Za-z_][A-Za-z0-9_.-]*)\s*=")
+_UNDECLARED_NS = "urn:tally-bridge:undeclared:"
 _BOMS = (
     # UTF-32 first: its little-endian mark starts with the UTF-16 one.
     (codecs.BOM_UTF32_LE, "utf-32"),
@@ -87,7 +97,71 @@ def clean(body: bytes, content_type: str | None = None) -> str:
         raise TallyAnswerError(f"The answer is not readable as {name}.") from exc
     text = _DECL_TEXT.sub("", text.lstrip("﻿"), count=1)
     text = _RAW_CTRL.sub("", text)
-    return _CHAR_REF.sub(_drop_bad_ref, text)
+    return _declare_prefixes(_CHAR_REF.sub(_drop_bad_ref, text))
+
+
+def _root_attrs(text: str) -> tuple[int, int] | None:
+    """Where the attributes of the root start tag lie: (start, end).
+
+    A plain scan, linear in the text: it passes over comments, processing
+    instructions and a DOCTYPE before the root, and over quoted attribute
+    values, where a ``>`` does not end the tag. None when no root reads.
+    """
+    i, n = 0, len(text)
+    while True:
+        i = text.find("<", i)
+        if i < 0 or i + 1 >= n:
+            return None
+        if text.startswith("<!--", i):
+            end = text.find("-->", i + 4)
+            if end < 0:
+                return None
+            i = end + 3
+        elif text[i + 1] in "?!":
+            end = text.find(">", i + 2)
+            if end < 0:
+                return None
+            i = end + 1
+        else:
+            break
+    name = _NAME_AT.match(text, i + 1)
+    if name is None:
+        return None
+    start = j = name.end()
+    quote = ""
+    while j < n:
+        ch = text[j]
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch == ">":
+            end = j - 1 if text[j - 1] == "/" else j
+            return start, end
+        j += 1
+    return None
+
+
+def _declare_prefixes(text: str) -> str:
+    """Declare on the root each prefix that the root does not declare.
+
+    A declaration deeper in the answer still wins for its own subtree. The
+    namespace of an added declaration is a fixed URN, so no answer text ever
+    becomes part of a namespace name.
+    """
+    used = {m.group(1) for m in _PREFIX_USE.finditer(text)} - {"xml", "xmlns"}
+    if not used:
+        return text
+    root = _root_attrs(text)
+    if root is None:
+        return text
+    declared = set(_DECLARED.findall(text, root[0], root[1]))
+    missing = sorted(used - declared)
+    if not missing:
+        return text
+    decls = "".join(f' xmlns:{p}="{_UNDECLARED_NS}{p}"' for p in missing)
+    return text[: root[0]] + decls + text[root[0] :]
 
 
 def parse_answer(

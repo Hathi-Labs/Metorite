@@ -42,7 +42,7 @@ import ipaddress
 import itertools
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -55,6 +55,7 @@ from gateway.connections.api.template import (
     MAX_ORG_QUERY_KEYS,
     MAX_TEXT,
     ORG_KEY_HEADERS,
+    ORG_KEY_SCHEMES,
     PRIVATE_SUFFIXES,
     ClientHosts,
     SignIn,
@@ -119,6 +120,24 @@ UNSUPPORTED_KINDS: tuple[str, ...] = (
 #: The one summary of a document draft. The converter copies no summary of
 #: the document into it.
 DRAFT_SUMMARY = "Read operations from an OpenAPI document."
+
+#: The AI draft (S4b). The one summary of an AI draft: the converter copies
+#: no summary of the model into it.
+AI_DRAFT_SUMMARY = "Read operations that an AI model drafted."
+#: The longest model answer that the parse reads, and its most JSON nodes.
+#: The answer is untrusted text, so the size cap runs before the parse.
+MODEL_ANSWER_MAX_CHARS = 64 * 1024
+MAX_MODEL_NODES = 20_000
+#: The most ops and query keys of one op that the walk reads from a model
+#: answer. The draft keeps at most ``MAX_ORG_OPS`` ops.
+MAX_MODEL_OPS = 100
+MAX_MODEL_QUERY_KEYS = 32
+#: The closed shape of a model answer: the draft keys that the model fills,
+#: and ``openapi_url``. Each other key is dropped. ``source`` and
+#: ``source_url`` are not in it: an AI draft has ``source`` ``ai`` and no
+#: ``source_url``.
+MODEL_ANSWER_KEYS: frozenset[str] = frozenset({
+    "service_id", "label", "summary", "host", "sign_in", "operations", "openapi_url"})
 
 _METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
 _OPENAPI_3 = re.compile(r"3\.[01](?:\.[0-9]{1,3})?(?:-[0-9A-Za-z.]{1,32})?")
@@ -402,19 +421,23 @@ class Draft:
                    dropped=tuple(dropped), truncated=item["truncated"], seen=item["seen"],
                    kept=item["kept"], dropped_count=item["dropped_count"])
 
-    def answer(self, *, replaces_existing: bool) -> dict[str, Any]:
-        """The answer of the draft route: the contract of S5 (§2.14)."""
+    def answer(self, *, replaces_existing: bool, guessed: bool = False,
+               suggested_document_url: str | None = None) -> dict[str, Any]:
+        """The answer of the draft route: the contract of S5 (§2.14). An AI
+        draft (S4b) has no document host, so ``document_host`` is null and
+        ``host_differs`` is false. It sets ``guessed``, and it may give a
+        ``suggested_document_url`` that the gateway never fetched."""
         return {
             "draft": self.draft,
             "test_op_candidates": list(self.test_op_candidates),
-            "document_host": self.document_host,
-            "host_differs": self.host != self.document_host,
-            "guessed": False,
+            "document_host": self.document_host or None,
+            "host_differs": bool(self.document_host) and self.host != self.document_host,
+            "guessed": bool(guessed),
             "dropped": [dict(d) for d in self.dropped],
             "truncated": self.truncated,
             "counts": {"seen": self.seen, "kept": self.kept, "dropped": self.dropped_count},
             "replaces_existing": bool(replaces_existing),
-            "suggested_document_url": None,
+            "suggested_document_url": suggested_document_url,
         }
 
 
@@ -480,6 +503,12 @@ def draft_from_document(document: Any, *, document_url: str, reserved: frozenset
     }
     ops.budget = DRAFT_MAX_BYTES - _size(draft)
     ops.run(paths)
+    return _finish(ops, draft, document_host=document_host)
+
+
+def _finish(ops: _Ops, draft: dict[str, Any], *, document_host: str) -> Draft:
+    """The draft of a walk, or the refusal of a walk that kept no op or no
+    test candidate. A document draft and an AI draft both end here."""
     if not ops.kept:
         if ops.unsupported_kind is not None:
             raise Refused(422, "sign_in_unsupported", kind=ops.unsupported_kind)
@@ -490,10 +519,114 @@ def draft_from_document(document: Any, *, document_url: str, reserved: frozenset
     draft["sign_in"] = dict(ops.sign_in or _NONE)
     draft["operations"] = ops.kept
     return Draft(
-        draft=draft, template_id=template_id, host=host, document_host=document_host,
+        draft=draft, template_id=ops.template_id, host=ops.host, document_host=document_host,
         test_op_candidates=candidates, dropped=tuple(ops.dropped), truncated=ops.truncated,
         seen=ops.seen, kept=len(ops.kept), dropped_count=ops.dropped_count,
     )
+
+
+# ── The AI draft (S4b) ──────────────────────────────────────────────────────
+
+
+def parse_model_answer(text: object) -> Any:
+    """The JSON tree of a model answer, or 502 ``bad_ai_answer``.
+
+    The answer is untrusted text. The size cap and the node count run on
+    the text before ``json.loads`` builds a tree, and :func:`check_tree`
+    then caps the depth. The text is at most :data:`MODEL_ANSWER_MAX_CHARS`
+    long, so the parse runs in the process. No refusal holds the text.
+    """
+    bad = Refused(502, "bad_ai_answer")
+    if not isinstance(text, str) or not text.strip() or len(text) > MODEL_ANSWER_MAX_CHARS:
+        raise bad
+    if json_node_count(text) > MAX_MODEL_NODES:
+        raise bad
+    try:
+        tree = json.loads(text)
+        check_tree(tree)
+    except (ValueError, RecursionError, Refused):
+        raise bad from None
+    return tree
+
+
+def public_host(value: object) -> bool:
+    """True for a bare public host name: letters, digits, dots and hyphens,
+    no IP, no ``xn--`` label, no private last label, and an origin that
+    passes ``_check_origin``. The server rule of S4a and the AI draft use
+    it, and so do the two fields of ``discover_api``."""
+    return (isinstance(value, str) and _SERVER_NETLOC.fullmatch(value) is not None
+            and _public_name(value.lower()))
+
+
+def _model_sign_in(raw: object) -> dict[str, str] | _Unsupported:
+    """The draft sign-in of the ``sign_in`` of a model answer.
+
+    No value, or the kind ``none``, gives ``none``. ``key_header`` with a
+    header of ``ORG_KEY_HEADERS`` and a scheme of ``ORG_KEY_SCHEMES`` gives
+    the canonical names. Each other value is :class:`_Unsupported`, with a
+    kind of :data:`UNSUPPORTED_KINDS`."""
+    if raw is None:
+        return _NONE
+    kind = raw.get("kind") if isinstance(raw, dict) else None
+    if kind == "none":
+        return _NONE
+    if kind == "key_header":
+        header, scheme = raw.get("header"), raw.get("scheme") or ""
+        found = next((h for h in ORG_KEY_HEADERS
+                      if isinstance(header, str) and header.lower() == h.lower()), None)
+        named = next((s for s in ORG_KEY_SCHEMES
+                      if isinstance(scheme, str) and scheme.lower() == s.lower()), None)
+        if found is None or named is None:
+            return _Unsupported("header")
+        return {"kind": "key_header", "header": found, **({"scheme": named} if named else {})}
+    return _Unsupported(kind if kind in UNSUPPORTED_KINDS else "undefined")
+
+
+def draft_from_model(answer: Any, *, reserved: frozenset[str],
+                     client_hosts: ClientHosts) -> tuple[Draft, str | None]:
+    """The AI draft of a parsed model answer (§2.14 "The AI draft"), and the
+    checked ``openapi_url`` or ``None``. Pure: no I/O.
+
+    Each key outside :data:`MODEL_ANSWER_KEYS` is dropped. The host is a
+    :func:`public_host` (else 422 ``no_usable_server``). The sign-in passes
+    :func:`_model_sign_in` (else 422 ``sign_in_unsupported``). The id comes
+    from ``service_id`` or the host, and a T1 id is 409 ``id_reserved``. Each
+    op goes through the same :meth:`_Ops.keep` as an op of a document. The
+    draft has ``source`` ``ai`` and no ``source_url``. ``openapi_url``
+    comes back only when it passes rule 1 of the fetch. Nothing fetches it.
+    """
+    if not isinstance(answer, dict):
+        raise Refused(502, "bad_ai_answer")
+    shaped = {k: answer[k] for k in MODEL_ANSWER_KEYS if k in answer}
+    host = shaped.get("host")
+    if not public_host(host):
+        raise Refused(422, "no_usable_server")
+    host = str(host).lower()
+    sign_in = _model_sign_in(shaped.get("sign_in"))
+    if isinstance(sign_in, _Unsupported):
+        raise Refused(422, "sign_in_unsupported", kind=sign_in.kind)
+    named = shaped.get("service_id")
+    template_id = template_id_of(named) if isinstance(named, str) else None
+    template_id = template_id or template_id_of(f"api_{host.split('.')[0]}")
+    if template_id is None:  # an LDH label always gives an id; kept for safety
+        raise Refused(422, "no_usable_server")
+    if template_id in reserved:
+        raise Refused(409, "id_reserved")
+    label = _label({"info": {"title": shaped.get("label")}}, template_id)
+    refs = _Refs({})
+    ops = _Ops(refs=refs, signs=_SignIns({}, "3", refs), global_auth=sign_in,
+               client_hosts=client_hosts, version="3", base="", template_id=template_id,
+               label=label, host=host)
+    draft: dict[str, Any] = {
+        "service_id": template_id, "label": label, "summary": AI_DRAFT_SUMMARY, "host": host,
+        "sign_in": dict(_LARGEST_SIGN_IN), "source": "ai", "operations": [],
+    }
+    ops.budget = DRAFT_MAX_BYTES - _size(draft)
+    ops.run_model(shaped.get("operations"))
+    suggested = shaped.get("openapi_url")
+    checked = suggested if isinstance(suggested, str) and plain_https_url(
+        suggested, MAX_SOURCE_URL) else None
+    return _finish(ops, draft, document_host=""), checked
 
 
 def _size(value: Any) -> int:
@@ -951,12 +1084,44 @@ class _Ops:
         except _Drop as exc:
             self.drop(_op_name(op.get("operationId"), _segments(raw_path)), exc.reason)
             return
+        own = op.get("security")
+        self.keep(found, lambda: self.signs.of(own) if isinstance(own, list) else self.global_auth)
+
+    def run_model(self, raw_ops: object) -> None:
+        """The walk of the ops of a model answer (S4b). Each op goes through
+        :meth:`model_candidate`, then the same :meth:`keep` as an op of a
+        document. It reads at most :data:`MAX_MODEL_OPS` entries."""
+        for index, raw in enumerate(raw_ops if isinstance(raw_ops, list) else []):
+            if index >= MAX_MODEL_OPS:
+                self.truncated = True
+                break
+            self.seen += 1
+            if not isinstance(raw, dict):
+                self.drop(None, "bad_op")
+                continue
+            name = _op_name(raw.get("name"), _segments(raw.get("path")))
+            if self._full_and_settled():
+                self.drop(name, "too_many_ops")
+                continue
+            try:
+                found = self.model_candidate(raw)
+            except _Drop as exc:
+                self.drop(name, exc.reason)
+                continue
+            self.keep(found, lambda: self.global_auth)
+        self.settle()
+
+    def keep(self, found: _Candidate,
+             auth_of: Callable[[], dict[str, str] | _Unsupported]) -> None:
+        """The checks of one op after its candidate: the 50th op, the
+        sign-in, the name, ``preset_operation`` and ``validate_org`` alone,
+        and the size. A document op and a model op both pass here.
+        *auth_of* runs only for an op that can enter."""
         full = len(self.kept) >= MAX_ORG_OPS
         if full and not found.testable:
             self.drop(found.base_name, "too_many_ops")
             return
-        own = op.get("security")
-        auth = self.signs.of(own) if isinstance(own, list) else self.global_auth
+        auth = auth_of()
         if isinstance(auth, _Unsupported):
             self.unsupported_kind = self.unsupported_kind or auth.kind
             self.drop(found.base_name, "sign_in_unsupported")
@@ -1003,6 +1168,22 @@ class _Ops:
     def candidate(self, raw_path: object, item: Mapping[str, Any],
                   op: Mapping[str, Any]) -> _Candidate:
         """The path, the keys and the title of one GET op, or :class:`_Drop`."""
+        path, renamed = self.path_of(raw_path)
+        path_keys, required, optional = self.params(item, op, renamed)
+        if len(required) > MAX_ORG_QUERY_KEYS:
+            raise _Drop("too_many_query_keys")
+        query = (required + optional)[:MAX_ORG_QUERY_KEYS]
+        summary = op.get("summary")
+        return _Candidate(
+            base_name=_op_name(op.get("operationId"), raw_path[1:].split("/")), path=path,
+            title=str(summary) if _plain(summary) and len(str(summary)) <= MAX_TEXT else None,
+            path_keys=path_keys, query_keys=dict(query), needs_query=bool(required))
+
+    def path_of(self, raw_path: object) -> tuple[str, dict[str, str]]:
+        """The draft path of *raw_path*, and the snake-case key of each
+        placeholder. The base path of the server comes first. A path that
+        does not start with ``/``, ends with ``/``, holds a bad segment or
+        is longer than ``MAX_TEXT`` raises ``bad_path``."""
         if (not isinstance(raw_path, str) or not raw_path.startswith("/")
                 or raw_path.endswith("/") or len(raw_path) > MAX_TEXT):
             raise _Drop("bad_path")
@@ -1024,15 +1205,43 @@ class _Ops:
         if len(path) > MAX_TEXT:
             # The connect plan holds each text of a draft to MAX_TEXT.
             raise _Drop("bad_path")
-        path_keys, required, optional = self.params(item, op, renamed)
-        if len(required) > MAX_ORG_QUERY_KEYS:
-            raise _Drop("too_many_query_keys")
-        query = (required + optional)[:MAX_ORG_QUERY_KEYS]
-        summary = op.get("summary")
+        return path, renamed
+
+    def model_candidate(self, raw: Mapping[str, Any]) -> _Candidate:
+        """The candidate of one op of a model answer (S4b), or :class:`_Drop`.
+
+        The model names each preset itself, so this step reads the two maps
+        and does not map a schema. The path goes through :meth:`path_of`.
+        Each placeholder needs a path key, and each path key needs a
+        placeholder (``no_preset``). The op leaves out a query key off the key
+        grammar, and it keeps at most ``MAX_ORG_QUERY_KEYS`` query keys. A
+        model op has no required mark, so no query key makes it untestable.
+        :meth:`keep` then runs ``preset_operation``, which refuses a preset
+        off ``SHAPE_PRESETS``.
+        """
+        raw_path = raw.get("path")
+        path, renamed = self.path_of(raw_path)
+        given_path, given_query = raw.get("path_keys", {}), raw.get("query_keys", {})
+        if not isinstance(given_path, dict) or not isinstance(given_query, dict):
+            raise _Drop("no_preset")
+        path_keys: dict[str, str] = {}
+        for name, preset in itertools.islice(given_path.items(), MAX_SCHEME_NAMES):
+            key = renamed.get(name, name) if isinstance(name, str) else None
+            if key not in renamed.values() or not isinstance(preset, str):
+                raise _Drop("no_preset")
+            path_keys[key] = preset
+        if set(path_keys) != set(renamed.values()):
+            raise _Drop("no_preset")
+        query: dict[str, str] = {}
+        for name, preset in itertools.islice(given_query.items(), MAX_MODEL_QUERY_KEYS):
+            if (isinstance(name, str) and _QUERY_KEY.fullmatch(name) and isinstance(preset, str)
+                    and len(query) < MAX_ORG_QUERY_KEYS):
+                query[name] = preset
+        title = raw.get("title")
         return _Candidate(
-            base_name=_op_name(op.get("operationId"), raw_path[1:].split("/")), path=path,
-            title=str(summary) if _plain(summary) and len(str(summary)) <= MAX_TEXT else None,
-            path_keys=path_keys, query_keys=dict(query), needs_query=bool(required))
+            base_name=_op_name(raw.get("name"), raw_path[1:].split("/")), path=path,
+            title=str(title) if _plain(title) and len(str(title)) <= MAX_TEXT else None,
+            path_keys=path_keys, query_keys=query)
 
     def params(self, item: Mapping[str, Any], op: Mapping[str, Any], renamed: dict[str, str],
                ) -> tuple[dict[str, str], list[tuple[str, str]], list[tuple[str, str]]]:
@@ -1094,17 +1303,22 @@ def _title_of(name: str) -> str:
 
 
 __all__ = [
+    "AI_DRAFT_SUMMARY",
     "DOCUMENT_MAX_BYTES",
     "DRAFT_MAX_BYTES",
     "DRAFT_SUMMARY",
     "MAX_DEPTH",
     "MAX_DROPPED",
+    "MAX_MODEL_NODES",
+    "MAX_MODEL_OPS",
     "MAX_NODES",
     "MAX_OPERATIONS",
     "MAX_PATH_ITEMS",
     "MAX_REF_CHARS",
     "MAX_REF_RESOLUTIONS",
     "MAX_REF_STEPS",
+    "MODEL_ANSWER_KEYS",
+    "MODEL_ANSWER_MAX_CHARS",
     "PAGE_SIZE_NAMES",
     "UNSUPPORTED_KINDS",
     "Draft",
@@ -1113,7 +1327,10 @@ __all__ = [
     "check_document_url",
     "check_tree",
     "draft_from_document",
+    "draft_from_model",
     "json_node_count",
     "parse_document",
+    "parse_model_answer",
+    "public_host",
     "scan_yaml",
 ]

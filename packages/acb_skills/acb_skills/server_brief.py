@@ -20,6 +20,10 @@ third-party text, so it sits under :data:`DOCUMENT_HEADER` and gets the rule of
 (:func:`set_api_attached`), so the MCP step and the API step never replace each
 other's lines, and :func:`attached_block` shows both in one block.
 
+MIR-4 (task 4709, ``crm_connectors.md`` §7.4 MR15): :data:`MIRROR_LINE` is the
+one fixed Metorite line of the Salesforce copy. It names no object, no host
+and no count. It has a slot of its own too (:func:`set_mirror_attached`).
+
 Fences: ``tests/unit/test_server_brief.py``, ``tests/unit/test_connected_systems_block.py``,
 ``tests/unit/test_api_chat_tools.py``.
 """
@@ -217,6 +221,18 @@ def api_brief(label: str, name: str, summary: str = "", ops: Iterable[str] = (),
     return "\n".join(lines)
 
 
+#: MIR-4 (MR15): the one line of the Metorite copy of Salesforce. Metorite
+#: wrote it. It names no object, no host and no count. A pinned text.
+MIRROR_LINE = (
+    branded("- Salesforce copy (Metorite mirror)\n  ")
+    + METORITE_HEADER
+    + branded(" Metorite keeps a read-only copy of the Salesforce records of this organization. ")
+    + "Call mirror_find_objects with source salesforce to find an object "
+    "and its field keys. Then read its records with mirror_read_records, or count them "
+    "with mirror_count_records. Each answer says how old the copy is."
+)
+
+
 def reason_line(label: str, name: str, reason: str) -> str:
     """One line for a server that is out of reach: its label and the fixed text of
     its reason. An unknown reason gives no line."""
@@ -268,6 +284,13 @@ _API_NOTES: contextvars.ContextVar[tuple[tuple[str, str], ...]] = contextvars.Co
     "acb_api_notes", default=(),
 )
 _API_RUN: contextvars.ContextVar[str] = contextvars.ContextVar("acb_api_briefs_run", default="")
+#: MIR-4: the ``(name, line)`` pairs of the mirror copy of THIS run, and the
+#: run that set them. A slot of its own, so the API step never replaces it.
+_MIRROR_ATTACHED: contextvars.ContextVar[tuple[tuple[str, str], ...]] = contextvars.ContextVar(
+    "acb_mirror_briefs", default=(),
+)
+_MIRROR_RUN: contextvars.ContextVar[str] = contextvars.ContextVar("acb_mirror_briefs_run",
+                                                                  default="")
 
 
 def _run_id() -> str:
@@ -295,6 +318,13 @@ def set_api_attached(briefs: Iterable[tuple[str, str]],
     _API_RUN.set(_run_id())
 
 
+def set_mirror_attached(briefs: Iterable[tuple[str, str]]) -> None:
+    """MIR-4: replace the mirror lines of this run. The MCP lines and the API
+    lines stay."""
+    _MIRROR_ATTACHED.set(tuple((str(n), str(b)) for n, b in briefs))
+    _MIRROR_RUN.set(_run_id())
+
+
 def attached_block() -> str:
     """The block of the servers and the API connections of this run, or "".
 
@@ -312,4 +342,6 @@ def attached_block() -> str:
         briefs, notes = _ATTACHED.get(), _NOTES.get()
     if _own(_API_RUN.get()):
         briefs, notes = briefs + _API_ATTACHED.get(), notes + _API_NOTES.get()
+    if _own(_MIRROR_RUN.get()):
+        briefs = briefs + _MIRROR_ATTACHED.get()
     return block(briefs, notes)

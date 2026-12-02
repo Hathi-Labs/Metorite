@@ -299,7 +299,8 @@ def test_the_pack_sits_before_the_share_pack_which_stays_the_last_studio_pack() 
     """Mutation: put ``studio-views`` after ``studio-share`` -> red."""
     order = list(tp.PACKS)
     at = order.index("studio-views")
-    assert order[at - 1:at + 2] == ["studio-apps", "studio-views", "studio-share"]
+    # WS-STU G16a (task 4787): the code pack sits between this pack and the share pack.
+    assert order[at - 1:at + 3] == ["studio-apps", "studio-views", "studio-code", "studio-share"]
     owned = [s for s in tp.PACKS if tp.PACKS[s].owner == "studio-builder"]
     assert owned[-1] == "studio-share"
 

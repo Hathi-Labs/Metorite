@@ -335,6 +335,8 @@ async def test_notes_hold_no_ask_again(seamless) -> None:
              and isinstance(getattr(tp, name), str)]
     assert {"LOAD_NO_PATH", "LOAD_PAST_CAP", "LOAD_PAST_BUDGET", "PACKS_LEFT_OFF",
             "WROTE_HANDOFF_REFUSED", "HANDED_WRITE_REFUSED"} <= set(names)
+    # STL-4: the three new texts are in the scope of the fence.
+    assert {"LOAD_MADE_ROOM_PLAIN", "LOAD_PAST_CAP_WAIT", "LOAD_PAST_CAP_PLAIN"} <= set(names)
     for name in names:
         assert not _asks_again(getattr(tp, name)), name
     legacy = {name for name in dir(tp) if name.startswith("LEGACY_")}
@@ -348,9 +350,8 @@ async def test_notes_hold_no_ask_again(seamless) -> None:
         labels=tp._label("projects")), left
     run.leaves("studio")
     room = tp.made_room_line(run, ("studio",))
-    # A word pack that left with no hand-off still gets a next act (review P1).
-    assert room == tp.LOAD_MADE_ROOM_ASKED.format(
-        labels=tp._label("studio")) + tp.LOAD_MADE_ROOM_TELL, room
+    # STL-4: a pack that left gets one line with its next act, and no hand-off.
+    assert room == tp.LOAD_MADE_ROOM_PLAIN.format(labels=tp._label("studio")), room
     run.wrote["email-assistant"] = "send_email"
     wrote = run.wrote_refusal("email-assistant") or ""
     assert wrote == tp.WROTE_HANDOFF_REFUSED.format(tool="send_email"), wrote
@@ -370,6 +371,7 @@ async def test_notes_hold_no_ask_again(seamless) -> None:
         assert isinstance(answer, str) and answer.startswith("Not loaded."), answer
         assert "the tools that you hold" not in answer, answer
         texts.append(answer)
+        texts.append(tp._past_cap(found, held, wait=True))
     for text in texts:
         assert not _asks_again(text), text
 
@@ -380,6 +382,116 @@ async def test_notes_hold_no_ask_again(seamless) -> None:
     old.wrote["email-assistant"] = "send_email"
     assert old.wrote_refusal("email-assistant") == tp.LEGACY_WROTE_HANDOFF_REFUSED.format(
         tool="send_email")
+
+
+# ── 5a. STL-4: the texts of a swap (§11.5.4, §11.5.5) ──────────────────────
+
+#: The words of a hand-off or of a path that STL-4 takes out of the texts of a
+#: swap with the flag on.
+HAND_OFF = ("call_agent", "spawn_subagents", "hand the", "agent_name", "assistant")
+
+
+def test_made_room_line_plain_no_hand_off(seamless) -> None:
+    """With the flag on, a load that moved packs out gives ONE line, with no
+    hand-off, also for a word pack whose owner takes a hand-off. With the
+    flag off, the same run gives the hand-off. Mutation: keep the old texts
+    of ``made_room_line`` with the flag on -> red."""
+    leaving = ("crm-records", "projects")
+    labels = ", ".join(tp._label(slug) for slug in leaving)
+
+    seamless(False)
+    old = _run(("email", "crm-records", "projects"), words=("projects",))
+    for slug in leaving:
+        old.leaves(slug)
+    assert "call_agent" in tp.made_room_line(old, leaving), "non-vacuity: the hand-off is open"
+
+    seamless(True)
+    run = _run(("email", "crm-records", "projects"), words=("projects",))
+    for slug in leaving:
+        run.leaves(slug)
+    line = tp.made_room_line(run, leaving)
+    assert line == tp.LOAD_MADE_ROOM_PLAIN.format(labels=labels), line
+    assert "\n" not in line and not _asks_again(line)
+    assert not [w for w in HAND_OFF if w in line.lower()], line
+    assert "load_skill_tools" in line and "results stay in this chat" in line
+
+
+def test_in_flight_text_one_line(seamless) -> None:
+    """A load that would fit once a call in flight ends gives ONE line that
+    says to finish that call, then load again. A pack of a ``via_loader``
+    owner gives the same line. Mutation: answer the plain text with *wait*,
+    or the hand-off of ``_no_path`` -> red."""
+    seamless(True)
+    found = tp.pack("crm-records")
+    want = tp.LOAD_PAST_CAP_WAIT.format(label=tp._label("crm-records"), slug="crm-records")
+    for via in (frozenset(), frozenset({found.owner})):
+        text = tp._past_cap(found, _run(("email",), via_loader=via), wait=True)
+        assert text == want, text
+    assert "\n" not in want and not _asks_again(want) and not _talk(want)
+    assert not [w for w in HAND_OFF if w in want.lower()], want
+    assert '"crm-records" again' in want and "Finish that call" in want
+
+
+def test_past_limit_text_model_only(seamless) -> None:
+    """A load that does not fit, with no call in flight, gives the plain text:
+    the next step of §11.5.6 and no tool talk for the member. ``_past_cap``
+    and ``_no_path`` give it. Mutation: keep the hand-off or the sub-agent of
+    STL-1 with the flag on -> red."""
+    seamless(True)
+    found = tp.pack("crm-records")
+    want = tp.LOAD_PAST_CAP_PLAIN.format(label=tp._label("crm-records"))
+    run = _run(("email",))
+    via = _run(("email",), via_loader=frozenset({found.owner}))
+    assert tp._past_cap(found, run) == want and tp._past_cap(found, via) == want
+    assert tp._no_path(found, run) == want
+    assert want.endswith(tp.PLAIN_END) and not _talk(want) and not _asks_again(want)
+    assert not [w for w in HAND_OFF if w in want.lower()], want
+    assert found.owner not in want
+
+
+async def test_flag_off_texts_byte_identical(seamless) -> None:
+    """With the flag off, each text of a swap is the text of before STL-4, byte
+    for byte. Mutation: read the flag the other way round at one call site,
+    or change a byte of an old constant -> red."""
+    seamless(False)
+    found = tp.pack("crm-records")
+    label = tp._label("crm-records")
+    owner = found.owner
+    past_cap = (
+        f"Not loaded. The {label} tools do not fit in this request: a request holds at most "
+        f"3 packs and 110 tools. Give that work to a sub-agent: call spawn_subagents with a "
+        f"job that names the pack \"crm-records\". If spawn_subagents is not in your tools, "
+        f"hand the task to {owner}, or answer with the tools that you hold.")
+    no_path = (
+        f"Not loaded. The {label} tools do not fit with the tools that you hold in this "
+        f"request. Hand the {label} work to {owner}: call call_agent with agent_name "
+        f"\"{owner}\" and the task. That hand-off is open now. If spawn_subagents is in your "
+        f"tools, you may call it with a job that names the pack \"crm-records\".")
+    run = _run(("email",))
+    via = _run(("email",), via_loader=frozenset({owner}))
+    assert tp._past_cap(found, run) == tp._past_cap(found, run, wait=True) == past_cap
+    assert tp._past_cap(found, via, wait=True) == tp._no_path(found, via, wait=True) == no_path
+
+    async def build(slug: str, ctx: Any, holds: frozenset[str]) -> Any:
+        return None
+
+    full = [object()] * (tp.MAX_REQUEST_TOOLS + 1)
+    for record, want in ((run, past_cap), (via, no_path)):
+        loader = tp.LoadSkillTools(offered=("crm-records",), run_key="k", record=record,
+                                   build=build)
+        assert await loader._admit(found, {}, full, record) == want
+
+    made = _run(("email", "crm-records", "studio"), words=("studio",))
+    made.leaves("crm-records")
+    made.leaves("studio")
+    line = tp.made_room_line(made, ("crm-records", "studio"))
+    studio = tp._label("studio")
+    assert line == (
+        f"To make room, the {label} tools left this chat. Do not call them in this turn. "
+        "When the member needs them again, they come back.\n\n"
+        f"To make room, the {studio} tools left this chat. The member's words in this turn "
+        "asked for that work. Do not call those tools in this turn. Tell the member which "
+        "part of the work did not run, and that the next message can do it."), line
 
 
 # ── 5b. STL-5: the loader takes a set with the flag on ──────────────────────
