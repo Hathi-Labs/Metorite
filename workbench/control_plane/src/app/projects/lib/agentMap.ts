@@ -30,6 +30,7 @@ import { type JobKind, type JobState, JOB_UNNAMED, jobKindOf, jobStateOf, safeLi
 import type { MachineLimit } from "./agentMachines";
 import { type AgentWaitingOn, type PausedLimit, WAITING_ON_LABELS, pausedLimitOf } from "./agentRuns";
 import { outcomeWord } from "./agentsAtWork";
+import { routeDispatchLines } from "./agentMapRoutes";
 
 /** `failed` and `done` come from the summary read of AMR-4 only (§3.12.9). */
 export type MapSessionState = "waiting_on_person" | "waiting" | "working" | "quiet" | "failed" | "done";
@@ -889,6 +890,11 @@ export interface MapEdge {
   from: string;
   to: string;
   kind: "tree" | "line";
+  /**
+   * AMR-24. A dispatch line: the orthogonal route from the card of the
+   * dispatcher to the card of the target, as corner points. A tree edge has none.
+   */
+  points?: { x: number; y: number }[];
 }
 
 export interface MapLayout {
@@ -1454,10 +1460,20 @@ export function layoutAgentMap(
   }
 
   // The lines of SW-107, cleaned by `dispatchGraph`: a pair of sessions that this map draws.
-  for (const line of dispatch.lines) {
+  const lineEdges: MapEdge[] = dispatch.lines.map((line) => {
     const from = `s:${line.from}`;
     const to = `s:${line.to}`;
-    edges.push({ id: `${from}~${to}`, from, to, kind: "line" });
+    return { id: `${from}~${to}`, from, to, kind: "line" };
+  });
+  // AMR-24. The routes come after the placing. Grouped, they move the columns right to make room.
+  const routes = routeDispatchLines(nodes, lineEdges, {
+    grouped,
+    bandFrom: NODE_W.task,
+    bandWidth: DEPTH_STEP - NODE_W.task,
+  });
+  for (const edge of lineEdges) {
+    const points = routes.get(edge.id);
+    edges.push(points ? { ...edge, points } : edge);
   }
   return { nodes, edges };
 }

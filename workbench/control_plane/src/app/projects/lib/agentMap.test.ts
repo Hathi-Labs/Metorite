@@ -589,11 +589,17 @@ describe("layoutAgentMap: dispatch lines", () => {
     const { sessions, lines } = chain(4);
     const withLines = parse(sessions, [run({ session_id: "a0" })], lines);
     const without = parse(sessions, [run({ session_id: "a0" })], []);
-    expect(positions(withLines, BY_MACHINE)).toEqual(positions(without, BY_MACHINE));
-    expect(new Set(layoutAgentMap(withLines, NOW, BY_MACHINE).nodes.filter((n) => n.kind === "session").map((n) => n.x))).toEqual(
-      new Set([280]),
+    // AMR-24: the lanes of the lines widen the gutter, so the sessions and what follows move right as one. Every y stays.
+    const ys = (m: AgentMap) => positions(m, BY_MACHINE).map(([id, , y]) => [id, y]);
+    expect(ys(withLines)).toEqual(ys(without));
+    const sessionXs = new Set(
+      layoutAgentMap(withLines, NOW, BY_MACHINE).nodes.filter((n) => n.kind === "session").map((n) => n.x),
     );
-    expect(lineEdges(withLines, BY_MACHINE)).toHaveLength(3);
+    expect(sessionXs.size).toBe(1);
+    expect([...sessionXs][0]).toBeGreaterThan(280);
+    expect(new Set(layoutAgentMap(without, NOW, BY_MACHINE).nodes.filter((n) => n.kind === "session").map((n) => n.x))).toEqual(
+      new Set([280]),
+    );    expect(lineEdges(withLines, BY_MACHINE)).toHaveLength(3);
     expectNoOverlap(withLines, BY_MACHINE);
   });
 });
