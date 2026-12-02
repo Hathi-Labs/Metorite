@@ -8653,8 +8653,8 @@ STUDIO_SHARE_TOOLS = (studio_skill_share,)
 #   « » (:func:`_view_spec_rows`), because every member reads it. A private write
 #   shows counts only.
 #
-# No row of ``chat_parity.py`` names the tool yet: no UI file sends these routes
-# until AF-10b-2, and a COVERED row that no UI file sends is stale.
+# The four COVERED rows of ``chat_parity.py`` name the tool. AF-10b-2 (task 3291)
+# added them with the saved-view strip, the first UI file that sends these routes.
 # Fences: ``tests/unit/test_studio_view_tool.py`` and ``test_studio_view_tool_r8.py``.
 
 #: The keys of a spec. The gateway holds the same set (``views.SPEC_KEYS``), and

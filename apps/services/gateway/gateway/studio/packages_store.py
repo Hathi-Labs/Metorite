@@ -193,6 +193,21 @@ find a package of any member of the bound org, because an admin stops a
 package (``ai_studio.md`` §9 item 7). The store does not decide who may
 call. No route calls them yet.
 
+**The draft files (G8a, task 4857).** ``ai_studio_rows/G8.md`` section G8a.
+The draft of a package may hold TS and TSX files in ``apps.draft_files``, with
+``apps.draft_files_sha256`` (the file that adds them is 592 at build). The
+CHECK ``apps_draft_files`` holds the shape of 534 on the database.
+:func:`save_draft_files` is the one writer and :func:`get_draft_files` the
+one reader. Only the owner reads and writes them. Each save locks the row,
+checks the hash, calls the code-right gate (``code_right.code_refusal``) in
+the same session before the write, then checks the paths, the limits and the
+key shapes (:func:`holds_key_shape`, the key-shaped subset of the one list).
+``_PACKAGE_COLUMNS`` does not name the files, so
+:func:`get_package` and :func:`list_packages` never carry them, and
+:func:`update_manifest` never touches them. The draft and publish of a
+manifest never read the code right (J7a, acceptance 9). G8b copies the files
+into a version.
+
 **Not here.** No UI. Install is WS-PKG. The routes are
 ``routes/studio/packages.py`` (A5, A5c-1 and A5c-2), which runs no SQL of
 its own. The chat tool of a delete is ``acb_skills.studio_tools``
@@ -205,6 +220,7 @@ import difflib
 import hashlib
 import json
 import math
+import re
 import uuid
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -212,7 +228,13 @@ from datetime import datetime
 from typing import Any
 
 from acb_common.app_manifests import crm_objects
-from acb_common.secret_shapes import looks_like_secret
+from acb_common.secret_shapes import (
+    JWT_SHAPE,
+    KEY_SHAPES,
+    PRIVATE_KEY_SHAPE,
+    looks_like_secret,
+)
+from acb_common.studio_limits import LIMIT_EXCEEDED, check_source_size
 from acb_common.studio_manifest import (
     ManifestError,
     held_targets,
@@ -222,7 +244,7 @@ from acb_common.studio_manifest import (
 from sqlalchemy import text
 
 from gateway.package_host.sharing import OTHERS_SEE_THE_INSTALL
-from gateway.studio import objects_store, tool_gaps
+from gateway.studio import code_right, objects_store, tool_gaps
 
 #: The value of ``apps.format`` for a Studio package.
 FORMAT = "manifest"
@@ -232,6 +254,19 @@ MAX_MANIFEST_BYTES = 262144
 #: The bound of the CHECK ``app_versions_files`` (SBX-5a): the jsonb text of
 #: the files of a version, in bytes (256 KiB).
 MAX_FILES_BYTES = 262144
+#: G8a. The longest path of one draft file, in characters.
+MAX_FILE_PATH_CHARS = 200
+#: G8a. The most segments in the path of one draft file.
+MAX_FILE_PATH_DEPTH = 8
+#: G8a. The extensions of a draft file. CE-3 widens the list in its own slice.
+FILE_EXTENSIONS = (".ts", ".tsx")
+#: G8a. The reserved names of a Windows disk. A path segment whose stem (the
+#: text before its first ``.``) is one of these, in any case, is refused.
+WINDOWS_RESERVED = frozenset({"CON", "PRN", "AUX", "NUL",
+                              *(f"COM{n}" for n in range(1, 10)),
+                              *(f"LPT{n}" for n in range(1, 10))})
+#: G8a. The kind of the limits of ``acb_common.studio_limits`` for a draft file.
+FILES_LIMIT_KIND = "browser"
 #: A float of this size or more is refused. See :func:`first_bad_value`.
 MAX_FLOAT = 1e15
 #: The tries of a new id when the slug is taken.
@@ -325,6 +360,31 @@ _UPDATE_SQL = (
     f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
     "AND owner_email = :m AND id = CAST(:id AS uuid) "
     f"RETURNING {_PACKAGE_COLUMNS}"
+)
+
+#: G8a. The draft files of ONE package of the member. Only this statement and
+#: the lock below read ``draft_files``: ``_PACKAGE_COLUMNS`` does not name it,
+#: so a list read never carries 256 KiB more (fence:
+#: ``test_the_package_reads_do_not_select_the_draft_files``).
+_DRAFT_FILES_SQL = (
+    "SELECT draft_files, draft_files_sha256 FROM apps "
+    f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
+    "AND owner_email = :m AND id = CAST(:id AS uuid)"
+)
+
+#: G8a. The row lock of a file save, with the stored hash only.
+_DRAFT_FILES_LOCK_SQL = (
+    "SELECT draft_files_sha256 FROM apps "
+    f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
+    "AND owner_email = :m AND id = CAST(:id AS uuid) FOR UPDATE"
+)
+
+#: G8a. The one write of ``draft_files``. NULL for both columns clears them.
+_DRAFT_FILES_UPDATE_SQL = (
+    "UPDATE apps SET draft_files = CAST(:files AS jsonb), draft_files_sha256 = :sha, "
+    "updated_at = now() "
+    f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
+    "AND owner_email = :m AND id = CAST(:id AS uuid) RETURNING draft_files_sha256"
 )
 
 _VERSION_FIELDS = (
@@ -1110,6 +1170,9 @@ class AppSkill:
     content_hash: str
     skill: Any
     objects: Any
+    #: F10b-3. True for a row of ``package_host/viewer.app_skills``: the
+    #: installed version of an app that the member does not own.
+    viewer: bool = False
 
 
 async def list_app_skills(db: Any, member: str) -> list[AppSkill]:
@@ -1328,6 +1391,219 @@ def check_files(files: object) -> tuple[str, str]:
         raise _bad_files(
             "$.files", f"The files are larger than {MAX_FILES_BYTES // 1024} KiB. Shorten them.")
     return encoded, _sha256(files_text(plain))
+
+
+# --- the draft files of a package (WS-STU G8a) ------------------------------
+
+_FILE_SEGMENT = re.compile(r"[A-Za-z0-9._-]+", re.ASCII)
+
+#: G8a. The shapes of a key in code: the vendor keys, a JWT and a PEM private
+#: key block, from the one list (``acb_common.secret_shapes``). The bearer
+#: rule and the ``password=`` rule of ``looks_like_secret`` are left out on
+#: purpose, because ordinary TypeScript such as ``{ token: string }`` matches
+#: them. ``routes/apps/_conformance.py`` and ``routes/workflows/engine/graph.py``
+#: scan code the same way.
+_CODE_KEY_SHAPES = (*KEY_SHAPES, JWT_SHAPE, PRIVATE_KEY_SHAPE)
+
+
+def holds_key_shape(text: str) -> bool:
+    """True when *text* holds a key shape of :data:`_CODE_KEY_SHAPES` (G8a)."""
+    return any(rx.search(text) for rx in _CODE_KEY_SHAPES)
+
+
+def _paths_hold_key_shape(files: Mapping[Any, Any]) -> bool:
+    """True when a path holds a key shape (G8a). The scan reads the paths as
+    sent, one path to a line."""
+    return holds_key_shape("\n".join(str(p) for p in files))
+
+
+#: The refusal of a file body or a path with the shape of a credential. It
+#: names no path and no file text.
+FILE_SECRET_TEXT = ("A file or its path holds text with the shape of a key or a token. Remove "
+                    "it, and keep the secret in a connection.")
+
+
+class FilesLimitExceeded(Exception):
+    """The draft files pass a limit of ``acb_common.studio_limits``: more
+    files, or more bytes of jsonb text, than the ``browser`` kind holds.
+    Nothing was written. The route answers 422 ``limit_exceeded``."""
+
+    code = LIMIT_EXCEEDED
+
+
+class CodeRefused(Exception):
+    """The code-right gate (``code_right.code_refusal``) refused the member.
+    Nothing was written. :attr:`code` is ``code_off`` or ``code_paused``. The
+    route answers 403 with the code."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class DraftFiles:
+    """The draft files of one package (G8a). ``sha256`` is None when the
+    draft has no files. ``refusal`` is the answer of the code-right gate for
+    the reader: None when the reader may write the files."""
+
+    files: dict[str, str]
+    sha256: str | None
+    refusal: str | None
+
+    @property
+    def writable(self) -> bool:
+        return self.refusal is None
+
+
+def _bad_path(message: str) -> PackageStoreError:
+    return _bad_files("$.files", message)
+
+
+def _check_path_segment(segment: str) -> None:
+    """Refuse one segment of a draft file path (G8a). See :func:`check_file_paths`."""
+    if segment in ("", ".", ".."):
+        raise _bad_path("A path holds an empty, a . or a .. part.")
+    if not _FILE_SEGMENT.fullmatch(segment):
+        raise _bad_path("Each part of a path uses only A to Z, a to z, 0 to 9, ., _ and -.")
+    if segment.startswith("-") or segment.endswith((".", " ")):
+        raise _bad_path("A part of a path starts with - or ends with a . or a space.")
+    if segment.split(".", 1)[0].upper() in WINDOWS_RESERVED:
+        raise _bad_path("A part of a path is a reserved Windows name, such as CON or "
+                        "COM1. Rename it.")
+
+
+def check_file_paths(files: object) -> None:
+    """Refuse a draft file path that is not safe (G8a). Raises
+    :class:`PackageStoreError` at ``$.files``. The refusal names the rule,
+    never the path and never the text.
+
+    A path is relative and POSIX. Each segment matches ``[A-Za-z0-9._-]+``,
+    and no segment is empty, ``.`` or ``..``. No leading ``/``, no ``\\``, no
+    ``:`` and no control character. At most :data:`MAX_FILE_PATH_CHARS`
+    characters and :data:`MAX_FILE_PATH_DEPTH` segments. The last segment
+    ends in one of :data:`FILE_EXTENSIONS`, with a name before it.
+
+    A disk that folds case, or a Windows disk, must hold the files too. So no
+    segment starts with ``-`` or ends with ``.`` or a space, and no segment
+    has the stem of a reserved Windows name (:data:`WINDOWS_RESERVED`, in any
+    case, with any extension). Two paths that differ only in case are
+    refused. A file and a folder of one name are refused, and so are two
+    folders whose names differ only in case."""
+    if not isinstance(files, Mapping):
+        raise _bad_path("The files are a JSON object of path to text.")
+    folded_files: set[str] = set()
+    folders: dict[str, str] = {}  # the case-folded folder prefix -> the prefix as sent
+    for path in files:
+        if not isinstance(path, str) or not path:
+            raise _bad_path("Each path must be text that is not empty.")
+        if len(path) > MAX_FILE_PATH_CHARS:
+            raise _bad_path(f"A path is longer than {MAX_FILE_PATH_CHARS} characters.")
+        if path.startswith("/"):
+            raise _bad_path("A path is relative. Remove the first /.")
+        if any(ch in path for ch in "\\:") or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+            raise _bad_path("A path holds a \\, a : or a control character. Use / only.")
+        segments = path.split("/")
+        if len(segments) > MAX_FILE_PATH_DEPTH:
+            raise _bad_path(f"A path has more than {MAX_FILE_PATH_DEPTH} folders and files.")
+        for segment in segments:
+            _check_path_segment(segment)
+        name = segments[-1]
+        ext = next((e for e in FILE_EXTENSIONS if name.endswith(e)), None)
+        if ext is None or len(name) == len(ext):
+            raise _bad_path("Each file is a .ts or a .tsx file with a name.")
+        key = path.lower()  # ASCII only after the segment rule
+        if key in folded_files:
+            raise _bad_path("Two paths differ only in case. Rename one of them.")
+        folded_files.add(key)
+        for depth in range(1, len(segments)):
+            prefix = "/".join(segments[:depth])
+            seen = folders.setdefault(prefix.lower(), prefix)
+            if seen != prefix:
+                raise _bad_path("Two folders differ only in case. Rename one of them.")
+    if folded_files & folders.keys():
+        raise _bad_path("A file and a folder have the same name. Rename one of them.")
+
+
+def _files_size(files: Mapping[Any, Any]) -> int | None:
+    """The bytes of the jsonb text of *files*, or None when the text does not
+    encode. Then :func:`check_files` gives the refusal."""
+    try:
+        return len(json.dumps(dict(files), ensure_ascii=False).encode("utf-8"))
+    except (TypeError, ValueError, UnicodeEncodeError):
+        return None
+
+
+def _files_doc(value: Any) -> dict[str, str]:
+    if value is None:
+        return {}
+    if isinstance(value, str | bytes):
+        value = json.loads(value)
+    return {str(k): str(v) for k, v in dict(value).items()}
+
+
+async def get_draft_files(db: Any, member: str, package_id: str, *,
+                          studio_held: bool | None) -> DraftFiles | None:
+    """The draft files of the package *package_id* of *member*, or None (G8a).
+
+    Only the owner reads them: a package of another member or of another
+    org answers None, and the route answers its one 404 body. ``refusal`` is
+    the answer of ``code_right.code_refusal`` for *member*. *studio_held* is
+    the answer of ``studio/access.members_holding_studio`` that the caller
+    asked BEFORE it opened *db* (J7a)."""
+    m = _member(member)
+    pid = _package_id(package_id)
+    row = (await db.execute(text(_DRAFT_FILES_SQL), {"m": m, "id": pid})).first()
+    if row is None:
+        return None
+    refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
+    return DraftFiles(files=_files_doc(row[0]), sha256=None if row[1] is None else str(row[1]),
+                      refusal=refusal)
+
+
+async def save_draft_files(db: Any, member: str, package_id: str, files: object, *,
+                           expected_hash: str | None,
+                           studio_held: bool | None) -> DraftFiles | None:
+    """Replace the draft files of the package *package_id* of *member* (G8a).
+
+    The order is fixed. The row lock first (``FOR UPDATE``), with the stored
+    hash. *expected_hash* must be that hash, and None stands for a draft
+    with no files, or :class:`DraftChanged` raises. So of two saves of one
+    hash, one writes. Then the code-right gate, in this session, before any
+    write: a refusal raises :class:`CodeRefused`. Then the path rules
+    (:func:`check_file_paths`), the limits (``check_source_size`` of the
+    ``browser`` kind on the jsonb text, :class:`FilesLimitExceeded`),
+    :func:`check_files`, and the key shapes (:func:`holds_key_shape`) on each
+    file body. Then the write. An empty map clears both columns. Answers None, and writes
+    nothing, when the member owns no such package. The store computes the
+    hash and never takes it from a caller."""
+    m = _member(member)
+    pid = _package_id(package_id)
+    row = (await db.execute(text(_DRAFT_FILES_LOCK_SQL), {"m": m, "id": pid})).first()
+    if row is None:
+        return None
+    stored = None if row[0] is None else str(row[0])
+    if expected_hash != stored:
+        raise DraftChanged(DRAFT_CHANGED_TEXT)
+    refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
+    if refusal is not None:
+        raise CodeRefused(refusal)
+    check_file_paths(files)
+    if not isinstance(files, Mapping):  # pragma: no cover - check_file_paths refused it
+        raise _bad_path("The files are a JSON object of path to text.")
+    size = _files_size(files)
+    if size is not None and check_source_size(size, len(files), FILES_LIMIT_KIND):
+        raise FilesLimitExceeded(LIMIT_EXCEEDED)
+    encoded, sha = check_files(files)
+    if any(holds_key_shape(body) for body in files.values()) or _paths_hold_key_shape(files):
+        raise _bad_files("$.files", FILE_SECRET_TEXT)
+    params: dict[str, Any] = {"m": m, "id": pid, "files": encoded, "sha": sha}
+    if not files:
+        params["files"] = params["sha"] = None
+    written = (await db.execute(text(_DRAFT_FILES_UPDATE_SQL), params)).first()
+    if written is None:  # pragma: no cover - the locked row is gone
+        return None
+    return DraftFiles(files=dict(files), sha256=params["sha"], refusal=None)
 
 
 async def _append_version(db: Any, m: str, pid: str, encoded: str, notes: str, *,

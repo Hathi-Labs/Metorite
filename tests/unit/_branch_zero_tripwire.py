@@ -74,11 +74,11 @@ SANDBOX_HEADERS = frozenset({
     "x-sandbox-ticket",
 })
 
-#: Task 4842: the header of a dispatched run. Branch 1a of
-#: ``get_current_user`` reads it with ``getlist``, after the internal bearer
+#: Task 4842: the headers of a dispatched run. Branches 1a and 1b of
+#: ``get_current_user`` read them with ``getlist``, after the internal bearer
 #: checked. Allowed ONLY through ``getlist``, and ONLY while
-#: :data:`_RUN_WINDOW` is open. So a read of it in branch 0 trips.
-RUN_HEADERS = frozenset({"x-run-agent"})
+#: :data:`_RUN_WINDOW` is open. So a read of one in branch 0 trips.
+RUN_HEADERS = frozenset({"x-run-agent", "x-run-task"})
 
 #: ``route`` and ``app`` find the matched template. ``path`` and
 #: ``query_string`` are the signed path and query. CIV-14b:
