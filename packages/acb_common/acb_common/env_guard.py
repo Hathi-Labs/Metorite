@@ -273,6 +273,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # template of their own. It opens an egress path to a host that an admin
     # gives, so only the operator writes it.
     "API_DISCOVERY_ORGS",
+    # crm_connectors.md MIR-1b: the orgs whose admins may run the Salesforce
+    # mirror. It reads a third party's records into Metorite and spends the
+    # org's Salesforce API calls, so only the operator writes it.
+    "SALESFORCE_MIRROR_ORGS",
     # integrations_console.md §3.9 ACC-1: the orgs whose admins may set who
     # can use each integration. It opens an access-control route for the org,
     # so only the operator writes it.

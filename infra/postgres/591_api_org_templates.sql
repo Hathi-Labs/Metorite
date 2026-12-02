@@ -1,5 +1,5 @@
 -- ============================================================================
--- 584_api_org_templates.sql — the API templates that an org approved
+-- 591_api_org_templates.sql — the API templates that an org approved
 --
 -- What: one new table, `api_org_templates`. Each row is one API template that
 --       an admin of the org approved through "Connect an API": the template

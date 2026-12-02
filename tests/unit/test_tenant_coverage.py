@@ -529,7 +529,7 @@ def test_the_dispatch_cap_ledger_is_tenant_scoped() -> None:
 
 
 def test_the_api_org_templates_table_is_tenant_scoped() -> None:
-    """API-8a S3b (``api_connections.md`` §2.14, OT1, migration 584).
+    """API-8a S3b (``api_connections.md`` §2.14, OT1, migration 591).
     ``api_org_templates`` holds the API templates that one org approved. It
     must never be exempt, and the committed phases must carry it (R5).
     Mutation: remove the table from ``generated/04``, and this fails."""

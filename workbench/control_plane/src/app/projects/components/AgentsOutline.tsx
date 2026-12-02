@@ -5,9 +5,12 @@
  * `agent_coordination.md` §3.12.13 item 10).
  *
  * Reading this as: the whole map as an outline list, with the same levels as
- * the canvas (person, orchestrator, agent, sub-agent) and the same chevrons.
- * AMR-20 (task 4374): the machine row shows only with the switch "Group by
- * machine", which sits at the top, off by default. A tap on a chevron folds or opens that row in place. Shift and a
+ * the canvas (person, machine, orchestrator, agent, sub-agent) and the same
+ * chevrons. AMR-20d (task 4597): the machine row shows with the switch "Group
+ * by machine", which sits at the top, ON by default. A "Machine not named" row
+ * shows how to fix it as text (`noMachineHint`), because a phone has no
+ * hover. Each agent stands under the machine of its own host. A lane under
+ * another machine than its orchestrator says "of <orchestrator>". A tap on a chevron folds or opens that row in place. Shift and a
  * tap (a keyboard on a tablet) folds the whole branch. "Collapse all" and
  * "Expand all" sit at the top. A tap on an agent opens it in the bottom sheet.
  * Find opens the path to each match and dims the rest.
@@ -51,7 +54,17 @@ import { type DownRow, JOB_STATE_WORDS } from "../lib/agentDownstream";
 import { type LensSession, lensWord } from "../lib/agentLenses";
 import { GROUP_BY_MACHINE_LABEL } from "../lib/agentMap";
 import { hostKindIcon } from "../lib/agentPlace";
-import { type OutlineRow, type TreeFolds, type WholeTree, agentRollupParts, machinesTip, outlineRows, rollupText } from "../lib/agentTree";
+import {
+  type OutlineRow,
+  type TreeFolds,
+  type WholeTree,
+  agentRollupParts,
+  machineUnnamed,
+  machinesTip,
+  noMachineHint,
+  outlineRows,
+  rollupText,
+} from "../lib/agentTree";
 import { type Team, teamRollupParts, topologyChip } from "../lib/agentTeams";
 import { JobLine } from "./AgentJobs";
 import { CHEVRON_TIP } from "./AgentGraphLens";
@@ -64,6 +77,9 @@ export const OUTLINE_COLLAPSE = "Collapse all";
 export const OUTLINE_EXPAND = "Expand all";
 /** The words of a sub-agent row that the tree read did not load. The canvas note says the same. */
 export const OUTLINE_SUBS_FAILED = "The subagents did not load. Open the session.";
+
+/** AMR-20d: the words of a lane that stands under another machine than its orchestrator. */
+export const laneOfWords = (orchestrator: string): string => `of ${orchestrator}`;
 
 /** The indent of each level, in the spacing scale. */
 const INDENT = ["pl-0", "pl-4", "pl-8", "pl-12", "pl-16"] as const;
@@ -194,11 +210,28 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
     );
   }
   if (row.kind === "machine") {
+    const icon = <Icon name={hostKindIcon(row.place.kind)} size={14} className="shrink-0 text-muted-foreground" aria-hidden />;
+    const rollupCell = <span className={COUNT_CLASS}>{rollupText(row.sessions)}</span>;
+    if (!machineUnnamed(row.place)) {
+      return (
+        <>
+          {icon}
+          <OverflowTip text={row.label} className="min-w-0 font-medium text-foreground" />
+          {rollupCell}
+        </>
+      );
+    }
+    // AMR-20d: "Machine not named" says how to fix it, as text under the name.
     return (
       <>
-        <Icon name={hostKindIcon(row.place.kind)} size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-        <OverflowTip text={row.label} className="min-w-0 font-medium text-foreground" />
-        <span className={COUNT_CLASS}>{rollupText(row.sessions)}</span>
+        {icon}
+        <span className="flex min-w-0 flex-col">
+          <OverflowTip text={row.label} className="min-w-0 font-medium text-foreground" />
+          <span className="text-[11px] text-muted-foreground" data-agent-machine-hint="">
+            {noMachineHint(row.sessions.length)}
+          </span>
+        </span>
+        {rollupCell}
       </>
     );
   }
@@ -222,6 +255,12 @@ function RowBody({ row, nameOf }: { row: OutlineRow; nameOf: (email: string) => 
       <>
         <Square state={s.state} />
         <span className="min-w-0 truncate text-foreground">{s.name}</span>
+        {row.of ? (
+          // AMR-20d: a lane under another machine than its orchestrator says whose it is.
+          <span className="min-w-0 shrink truncate text-[11px] text-muted-foreground" title={laneOfWords(row.of.name)} data-agent-outline-of="">
+            {laneOfWords(row.of.name)}
+          </span>
+        ) : null}
         {row.team ? <TeamChip team={row.team} /> : null}
         <StateCell session={s} folded={Boolean(row.folded)}>
           {row.folded ? [lensWord(s.state), ...agentRollupParts(s)].join(" · ") : lensWord(s.state)}

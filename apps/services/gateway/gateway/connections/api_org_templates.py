@@ -3,7 +3,7 @@
 
 Spec: ``project-docs/specs/api_connections.md`` §2.14. A T1 template is a
 reviewed file (``connections/api.TEMPLATES``). A template that an admin of an
-org approved lives in the table ``api_org_templates`` (migration 584), and
+org approved lives in the table ``api_org_templates`` (migration 591), and
 each reader that must see one loads it through :func:`load`. This module
 holds each statement of that table, so no second module reads or writes it.
 

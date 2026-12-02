@@ -206,7 +206,7 @@ EXPECTED_SCOPED = {
     # H-444 gap 1 (2026-12-01, task 4693): migration 575, the ledger of the
     # cap on dispatched agent runs, keyed at CREATE time, FORCE RLS.
     "pm_agent_dispatch_runs",
-    # API-8a S3b (2026-12-02, task 4833): migration 584, the API templates
+    # API-8a S3b (2026-12-02, task 4833): migration 591, the API templates
     # that an org approved, keyed at CREATE time, FORCE RLS.
     "api_org_templates",
 }

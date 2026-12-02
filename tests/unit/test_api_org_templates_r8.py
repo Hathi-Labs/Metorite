@@ -322,7 +322,7 @@ async def test_ot22_the_26th_template_is_refused_by_the_real_count(ns) -> None:
 
 
 def _hostile_drafts() -> list[tuple[str, dict[str, Any], str]]:
-    """Drafts and members at the edge of each CHECK of migration 584."""
+    """Drafts and members at the edge of each CHECK of migration 591."""
     long_host = ".".join(["a" * 63, "b" * 63, "c" * 63]) + ".com"
     ops = [{"name": f"list_{i}", "path": f"/items/p{i}", "title": "List the items of one kind. " * 7,
             "query_keys": {f"filter_key_number_{k:02d}": "word" for k in range(10)}}

@@ -1575,6 +1575,18 @@ class FlagRegistry(BaseSettings):
 
     reach_orgs: str = ""
 
+    # `salesforce_mirror_orgs` (WS-MIR MIR-1b, task 4706, 2026-12-01) lists
+    # the organization ids whose admins may start, read and delete the
+    # Salesforce mirror (`crm_connectors.md` §4.8), in the grammar of
+    # `crm_orgs`. Default empty means NO organization: each route of the
+    # mirror answers 404. A route also needs `api_connections_orgs`. The one
+    # reader is `gateway.crm_sync.salesforce_mirror.mirror_allowed`. A
+    # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`).
+    # The flip is owner-only: a run reads a third party's records into
+    # Metorite and spends the org's Salesforce API calls (`work_plan.md` §6
+    # D4). Fence: tests/unit/test_salesforce_mirror_r8.py.
+    salesforce_mirror_orgs: str = ""
+
     # SBX-2 (agent_sandbox.md 12.2 decision 4): the hot kill switch of the
     # sandbox door. A `*_orgs` list ("" off, "*" all, else org ids), so SIGHUP
     # reloads it (docs/flag_reload.md). Empty, each request with a capability
@@ -1912,6 +1924,26 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_sandbox_broker_tools.py and tests/unit/test_flag_reload.py.
     user_tool_disabled_orgs: str = ""
 
+    # ── The inline build of a user tool (SBX-20b, agent_sandbox.md §12.8) ──
+    #
+    # USER_TOOL_INLINE_ORGS: a comma list of organization ids, or `*` for
+    # each one. Empty, the default, is off. On for an org, a `no_match`
+    # answer of `find_tools` tells the chat to call `build_tool` now. The
+    # build then shows no card in a session with no mark, takes the image
+    # packages only, and writes a failure row when it fails. It opens
+    # nothing alone: `build_tool_open` and `sandbox_broker.tools_enabled`
+    # still decide. The one reader is `acb_skills.user_tool_build.inline_on`,
+    # and it reads the bound tenant only. A SIGHUP reload applies a change
+    # (`docs/flag_reload.md`). 🔴 A change on a box is gate
+    # `enforcement-flip`, and it must not turn on before SBX-21 merges.
+    # 🔴 It also must not turn on before the owner decides call O4 (task 3981):
+    # the card is skipped when the session has no mark, but a web page or an MCP
+    # result frames its text and does not mark the session. So an injected
+    # page can steer an inline build with no card.
+    # Fences: tests/unit/test_user_tool_inline_build.py and
+    # tests/unit/test_flag_reload.py.
+    user_tool_inline_orgs: str = ""
+
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -2046,6 +2078,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     projects_sprints_orgs
     projects_templates_orgs
     provider_alert_orgs
+    salesforce_mirror_orgs
     seamless_tools_orgs
     spawn_subagents_orgs
     specialists_retired_orgs

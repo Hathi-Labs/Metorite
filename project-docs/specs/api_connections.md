@@ -38,7 +38,7 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   `ready` for `none` and `key_header`, and `api_egress.test_read`. No route,
   table or flag reaches it yet.
 - **API-8a S3b is built dark (task 4833).** The table `api_org_templates`
-  (migration 584), the loader `connections/api_org_templates.py`, the call
+  (migration 591), the loader `connections/api_org_templates.py`, the call
   sites, `closed_list`, `POST /integrations/api/org/connect`, the org
   disconnect and the flag `API_DISCOVERY_ORGS`. The flag is empty, and its
   flip is owner-only. No live call ran with a real key.
