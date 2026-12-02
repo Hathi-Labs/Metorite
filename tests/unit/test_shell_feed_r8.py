@@ -260,7 +260,7 @@ class TestTheFeedOnARealDatabase:
             alone = await shell.shell_needs(limit=shell.DEFAULT_LIMIT, user=_member(ME))
         assert answer["needs"] == alone
         assert set(alone["sources"]) == {"tasks", "projects", "email", "studio", "reminders",
-                                      "approvals", "providers"}
+                                      "approvals", "providers", "integrations"}
 
 
 def _in_org(email: str, org: str) -> UserContext:

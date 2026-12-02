@@ -18,7 +18,7 @@ Gate: AGENT-SAFE. After I8b-1a. Rung 7, demo task 3167
 
 **The kind.** `connection_ask` sits in `KIND_ORDER` right after `approval`, the oldest first, and it yields to the member's own work (`YIELDING_KINDS`). Its feed base is 57, its group is `needs_you`, and its Reach class is `none`. It gives no feed signal. `MAX_KINDS` is now 33. `navigation_shell.md` §7.2 records the amendment.
 
-**Files:** `routes/shell/needs.py`, `routes/shell/feed_rank.py`, `routes/shell/feed.py` (the why line), `reach/classes.py`, `routes/shell/prefs.py`.
+**Files:** `routes/shell/needs.py`, `routes/shell/feed_rank.py`, `routes/shell/feed.py` (the why line), `reach/classes.py`, `routes/shell/prefs.py`, and one label in `FEED_KIND_LABELS` (`src/lib/shell/feed.ts`). `test_feed_task_kinds.py` demands a label for each kind.
 
 **Fences:** `TestTheConnectionAskSource` in `tests/unit/test_shell_needs.py` and in `tests/unit/test_shell_needs_r8.py` (R8). The source lists in `test_shell_needs.py`, `test_shell_feed.py`, `test_shell_feed_r8.py`, `test_my_day_cache_r8.py` and `fixtures/my_day_feed_golden.json`. The tables in `test_feed_rank.py`, `test_feed_fold_fingerprint.py`, `test_kb_my_day.py`, `test_my_day_prefs.py` and `test_reach_plan.py`.
 
