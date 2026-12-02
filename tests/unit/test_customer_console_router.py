@@ -2083,9 +2083,12 @@ class TestTheBuildCap:
 
     * ``store.build_spend`` drops ``organization_id = :org``:
       ``test_org_B_with_the_same_build_id_sees_none_of_A_s_spend`` goes red.
-    * ``_spend_refusal`` asks the build cap with the gate off (the route
-      calls it whatever the gate says): ``test_the_gate_off_records_only``
-      goes red.
+    * The chat route calls the build check with the gate off too (the
+      check split out of ``_spend_refusal`` and called on the ``else`` arm):
+      ``test_the_gate_off_records_only`` goes red.
+    * ``store.build_spend`` drops the org clause also turns
+      ``test_a_build_at_the_cap_is_403_and_the_provider_is_not_called`` red,
+      because the other orgs of this file share the key.
     * ``_record_refusal`` drops ``build_id=``:
       ``test_the_refusal_writes_one_row_with_its_build`` goes red.
     """
