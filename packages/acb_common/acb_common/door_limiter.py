@@ -32,7 +32,8 @@ forged tokens is not counted here. Each forged post costs one indexed lookup
 of the token hash and nothing more (``crm_conversational.md`` CRM-M10 accepts
 this cost).
 
-**The address.** :func:`address_hash` keys a BLAKE2b hash with the door id,
+**The address.** :func:`normalize_address` counts an IPv6 address by its /64,
+and an IPv4-mapped address as IPv4. :func:`address_hash` keys a BLAKE2b hash with the door id,
 so one address gives a different key on each door, and no key holds a plain
 address. The caller decides which address to pass (the door takes
 ``X-Real-IP`` from the proxy, see ``gateway/public_door.py``).
@@ -48,6 +49,7 @@ Redis share the count).
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import math
 import time
 from dataclasses import dataclass
@@ -63,6 +65,7 @@ __all__ = [
     "Verdict",
     "Window",
     "address_hash",
+    "normalize_address",
     "take",
 ]
 
@@ -109,13 +112,33 @@ class LimiterUnavailable(RuntimeError):
     """Redis did not answer, so the limiter cannot count. The caller refuses."""
 
 
+def normalize_address(address: str) -> str:
+    """The unit that the limiter counts for one client address.
+
+    An IPv6 address counts by its /64, because one host often holds a whole
+    /64 and can change its address in it at will. An IPv4-mapped IPv6 address
+    (``::ffff:a.b.c.d``) counts as its IPv4 address. Any other text is kept,
+    in lower case."""
+    text = address.strip().lower()
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        return text
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return str(ip)
+
+
 def address_hash(door_id: str, address: str) -> str:
     """A hash of the client address, keyed with the door id (32 hex chars).
 
     The key is the door id, so one address gives a different hash on each
-    door. No key in Redis holds a plain address."""
+    door. No key in Redis holds a plain address. The address goes through
+    :func:`normalize_address` first."""
     h = hashlib.blake2b(
-        address.strip().lower().encode("utf-8"),
+        normalize_address(address).encode("utf-8"),
         digest_size=16,
         key=door_id.encode("utf-8")[:64],
         person=b"door-addr",

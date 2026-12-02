@@ -9,6 +9,9 @@ each register a surface handler here.
 **The order of one request** (each step is a test in
 ``tests/unit/test_public_door.py``):
 
+0. **The empty flag.** While ``PUBLIC_DOOR_ORGS`` is empty, every request
+   gets the flat 404 at once, with no lookup. So an anonymous request costs
+   no database query while the door is dark for every org.
 1. **The size cap.** A post body is read as a stream and stops at
    :data:`BODY_MAX_BYTES` (16 KiB): 413 ``{"error":"too_large"}``.
 2. **The token.** The shape is checked, and the SHA-256 of the token goes to
@@ -20,8 +23,8 @@ each register a surface handler here.
 3. **The flag.** :func:`door_allowed` reads ``PUBLIC_DOOR_ORGS`` for the org
    of the row. Off: the flat 404.
 4. **The surface.** No handler for the kind of the row: the flat 404.
-5. **The Origin.** A request with an ``Origin`` header, on a door with
-   allowed origins, must name one of them: else 403 ``{"error":"origin"}``.
+5. **The Origin.** See "The Origin rule" below. A refusal is 403
+   ``{"error":"origin"}``.
 6. **The limit.** ``acb_common.door_limiter`` counts the request for the door
    and the hashed client address, in the org of the row. Over: 429
    ``{"error":"rate_limited"}`` with ``Retry-After``. A Redis fault: 503
@@ -35,6 +38,24 @@ token, a closed row, an org off the flag, a kind with no handler and a bad
 shape. A token of org A never reaches org B, because the org comes only from
 the token row. The browser never names the org (R5, contract R11).
 
+**The Origin rule.** A post from the hosted page or from its iframe carries
+the Origin of the host that serves the door, not the Origin of the parent
+page. So :func:`own_origins` always passes: the origin of
+``PUBLIC_API_BASE_URL`` when it is set, and the host of this request (the
+``Host`` that the proxy passed on) with ``https`` or the scheme of the
+request. ``allowed_origins`` decides only for OTHER origins: an empty list
+takes any origin, and a list takes only its own entries. The string
+``null`` (a sandboxed frame) is refused when the list is not empty. A
+request with no ``Origin`` passes: a browser sends no ``Origin`` on a
+same-origin page read, and a client that is not a browser can send any
+header, so the check guards browsers only. The same list is the
+``frame-ancestors`` of the page in S3.
+
+**Notes for a handler (S3 and later).** A handler must return a response.
+An ``HTTPException`` that a handler raises becomes the flat 404, as any other
+error does. ``GET /f/embed.js`` (S6) must register before ``GET /f/{token}``,
+or the token route takes the path.
+
 **No cookie.** The door never reads a cookie: a handler gets no headers and
 no cookies. :func:`finish` strips every ``Set-Cookie`` from a door answer,
 and sets ``Cache-Control: no-store``.
@@ -42,9 +63,14 @@ and sets ``Cache-Control: no-store``.
 **The client address.** The proxy (Caddy) sets ``X-Real-IP`` to the socket
 peer that it saw, and writes over any value that the client sent
 (``deploy/*/caddy/Caddyfile*``, ``header_up X-Real-IP {remote_host}``). The
-gateway listens on loopback behind the proxy, so only an internal caller can
-send its own ``X-Real-IP``. A value that is not an IP address reads as
-absent, and then the socket peer counts.
+gateway does NOT always listen on loopback: the Hostinger unit runs uvicorn
+on ``0.0.0.0:8080`` (``deploy/hostinger/acb-gateway.service``). So
+:func:`client_address` reads ``X-Real-IP`` only when the socket peer is a
+loopback address (127.0.0.0/8 or ::1) or is in
+``PUBLIC_DOOR_TRUSTED_PROXIES`` (a comma list of addresses or networks,
+empty by default). For any other peer, the peer address counts. A header
+value that is not an IP address reads as absent. ``acb_common.door_limiter``
+counts an IPv6 address by its /64 and an IPv4-mapped address as IPv4.
 """
 
 from __future__ import annotations
@@ -57,6 +83,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from acb_common import door_limiter, get_logger, get_settings
 from fastapi import Request
@@ -217,6 +244,15 @@ def door_allowed(organization_id: str | None) -> bool:
     return "*" in listed or org in listed
 
 
+def _any_door_open() -> bool:
+    """False while ``PUBLIC_DOOR_ORGS`` is empty: no org has a door, so the door
+    answers the flat 404 with no lookup. A fault reads as closed."""
+    try:
+        return bool(_parse_orgs(str(getattr(get_settings(), "public_door_orgs", "") or "")))
+    except Exception:
+        return False
+
+
 # ── The surfaces ────────────────────────────────────────────────────────────
 
 
@@ -310,24 +346,74 @@ def _norm_origin(value: str) -> str:
     return value.strip().rstrip("/").lower()
 
 
-def origin_ok(origin: str | None, allowed: Sequence[str]) -> bool:
-    """True when the request names no Origin, the door lists none, or the
-    Origin is on the list."""
-    if origin is None or not allowed:
+def own_origins(request: Request) -> frozenset[str]:
+    """The origins of the host that serves the door. A post of the hosted page
+    or of its iframe carries one of them. The ``Host`` header is the one that
+    the proxy passed on; the client sets no other input here."""
+    out: set[str] = set()
+    base = str(getattr(get_settings(), "public_api_base_url", "") or "").strip()
+    if base:
+        parts = urlsplit(base)
+        if parts.scheme and parts.netloc:
+            out.add(f"{parts.scheme}://{parts.netloc}".lower())
+    host = request.headers.get("host", "").strip().lower()
+    if host:
+        out.add(f"https://{host}")
+        out.add(f"{request.url.scheme}://{host}".lower())
+    return frozenset(out)
+
+
+def origin_ok(origin: str | None, allowed: Sequence[str],
+              own: frozenset[str] = frozenset()) -> bool:
+    """The Origin rule of the module docstring."""
+    if origin is None:
         return True
-    return _norm_origin(origin) in {_norm_origin(a) for a in allowed}
+    norm = _norm_origin(origin)
+    if norm in own:
+        return True
+    if not allowed:
+        return True
+    if norm == "null":
+        return False
+    return norm in {_norm_origin(a) for a in allowed}
+
+
+def _parse_networks(raw: str) -> tuple[Any, ...]:
+    nets = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(part, strict=False))
+        except ValueError:
+            _log.warning("public_door.bad_trusted_proxy")
+    return tuple(nets)
+
+
+def _trusted_peer(peer: str) -> bool:
+    """True when *peer* may set ``X-Real-IP``: a loopback address, or an
+    address in ``PUBLIC_DOOR_TRUSTED_PROXIES``."""
+    try:
+        ip = ipaddress.ip_address(peer)
+    except ValueError:
+        return False
+    if ip.is_loopback:
+        return True
+    raw = str(getattr(get_settings(), "public_door_trusted_proxies", "") or "")
+    return any(ip in net for net in _parse_networks(raw) if ip.version == net.version)
 
 
 def client_address(request: Request) -> str:
-    """The client address: ``X-Real-IP`` from the proxy when it is an IP,
-    else the socket peer. See the module docstring for the trust rule."""
-    real = request.headers.get("x-real-ip", "").strip()
-    if real:
-        try:
-            return str(ipaddress.ip_address(real))
-        except ValueError:
-            pass
+    """The client address. See "The client address" in the module docstring."""
     peer = request.client.host if request.client else ""
+    if peer and _trusted_peer(peer):
+        real = request.headers.get("x-real-ip", "").strip()
+        if real:
+            try:
+                return str(ipaddress.ip_address(real))
+            except ValueError:
+                pass
     return peer or "unknown"
 
 
@@ -336,6 +422,8 @@ def client_address(request: Request) -> str:
 
 async def serve(request: Request, token: str, action: str) -> Response:
     """Run one door request through steps 1 to 7 of the module docstring."""
+    if not _any_door_open():
+        return not_found()
     body = b""
     if action == SUBMIT:
         try:
@@ -351,7 +439,7 @@ async def serve(request: Request, token: str, action: str) -> Response:
         return not_found()
 
     origin = request.headers.get("origin")
-    if not origin_ok(origin, door.allowed_origins):
+    if not origin_ok(origin, door.allowed_origins, own_origins(request)):
         return _error(403, "origin")
 
     addr = door_limiter.address_hash(door.id, client_address(request))
@@ -398,6 +486,7 @@ __all__ = [
     "mint_token",
     "not_found",
     "origin_ok",
+    "own_origins",
     "read_capped",
     "register_surface",
     "resolve",

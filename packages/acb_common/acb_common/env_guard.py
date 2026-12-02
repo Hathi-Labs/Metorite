@@ -289,6 +289,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # doors answer with no sign-in. It opens a surface to the internet for the
     # org, so only the owner writes it.
     "PUBLIC_DOOR_ORGS",
+    # STU-O1 (task 1506): the proxies whose X-Real-IP the public door trusts.
+    # A wrong entry lets a caller pick the address that the limiter counts,
+    # so only the operator writes it.
+    "PUBLIC_DOOR_TRUSTED_PROXIES",
     # Task 4701: the orgs whose console draws the new integrations catalog.
     # It changes what each member of the org sees, so only the operator writes
     # it.

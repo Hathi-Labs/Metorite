@@ -154,7 +154,7 @@ def world(monkeypatch):
     app = FastAPI()
     app.include_router(routes.router)
     return SimpleNamespace(
-        client=TestClient(app), rows=rows, lookups=lookups, sessions=sessions,
+        client=TestClient(app, client=("127.0.0.1", 50000)), app=app, rows=rows, lookups=lookups, sessions=sessions,
         raw=raw, handler=handler, add=add)
 
 
@@ -218,6 +218,18 @@ def test_every_failure_is_the_same_flat_404(world, action: str) -> None:
     assert world.raw.data == {}, "no failure counts in Redis"
 
 
+def test_an_empty_flag_is_the_flat_404_with_no_lookup(world, monkeypatch) -> None:
+    """While no org has a door, an anonymous request costs no query. Each
+    failure kind still gets the same bytes."""
+    tokens = [world.add(ORG_A), public_door.mint_token(), "abc"]
+    for raw in ("", " , "):
+        monkeypatch.setattr(get_settings(), "public_door_orgs", raw)
+        answers = {(r.status_code, r.content, r.headers.get("cache-control"))
+                   for t in tokens for r in (world.client.get(f"/f/{t}"), _submit(world, t))}
+        assert answers == {(404, b'{"error":"not_found"}', "no-store")}
+    assert world.lookups == [] and world.raw.data == {} and world.handler.seen == []
+
+
 def test_a_bad_shape_still_runs_one_lookup_of_a_hash_no_row_holds(world) -> None:
     world.client.get("/f/abc")
     assert len(world.lookups) == 1
@@ -268,6 +280,29 @@ def test_an_origin_off_the_list_is_403(world) -> None:
     for ok in ("https://shop.example", "https://SHOP.example/", "https://www.shop.example:8443"):
         assert _submit(world, token, origin=ok).status_code == 200, ok
     assert _submit(world, token).status_code == 200, "no Origin header passes"
+
+
+def test_the_own_host_origin_passes_with_a_list(world) -> None:
+    """An iframe post carries the Origin of the forms host, not of the parent."""
+    token = world.add(ORG_A, origins=("https://shop.example",))
+    for own in ("https://testserver", "http://testserver"):
+        assert _submit(world, token, origin=own).status_code == 200, own
+
+
+def test_the_public_api_origin_passes_with_a_list(world, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "public_api_base_url",
+                        "https://api.example.test/", raising=False)
+    token = world.add(ORG_A, origins=("https://shop.example",))
+    assert _submit(world, token, origin="https://api.example.test").status_code == 200
+    assert _submit(world, token, origin="https://other.example.test").status_code == 403
+
+
+def test_a_parent_origin_on_the_list_passes_and_null_is_403(world) -> None:
+    token = world.add(ORG_A, origins=("https://shop.example",))
+    assert _submit(world, token, origin="https://shop.example").status_code == 200
+    res = _submit(world, token, origin="null")
+    assert (res.status_code, res.json()) == (403, {"error": "origin"})
+    assert _submit(world, token, origin="https://evil.example").status_code == 403
 
 
 def test_a_door_with_no_list_takes_any_origin(world) -> None:
@@ -386,16 +421,63 @@ def test_the_address_hash_is_keyed_by_the_door() -> None:
     assert a == door_limiter.address_hash("door-1", " 192.0.2.1 ")
 
 
-def test_the_client_address_trusts_an_ip_from_the_proxy_only() -> None:
-    def req(real: str | None, peer: str | None) -> Any:
-        headers = {"x-real-ip": real} if real is not None else {}
-        return SimpleNamespace(headers=headers,
-                               client=SimpleNamespace(host=peer) if peer else None)
-    assert public_door.client_address(req("203.0.113.5", "127.0.0.1")) == "203.0.113.5"
-    assert public_door.client_address(req("2001:DB8::1", "127.0.0.1")) == "2001:db8::1"
-    assert public_door.client_address(req("not-an-ip", "127.0.0.1")) == "127.0.0.1"
-    assert public_door.client_address(req(None, "10.0.0.2")) == "10.0.0.2"
-    assert public_door.client_address(req(None, None)) == "unknown"
+def _req(real: str | None, peer: str | None) -> Any:
+    headers = {"x-real-ip": real} if real is not None else {}
+    return SimpleNamespace(headers=headers,
+                           client=SimpleNamespace(host=peer) if peer else None)
+
+
+def test_a_loopback_peer_may_name_the_client(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "public_door_trusted_proxies", "", raising=False)
+    assert public_door.client_address(_req("203.0.113.5", "127.0.0.1")) == "203.0.113.5"
+    assert public_door.client_address(_req("203.0.113.5", "127.8.9.10")) == "203.0.113.5"
+    assert public_door.client_address(_req("2001:DB8::1", "::1")) == "2001:db8::1"
+    assert public_door.client_address(_req("not-an-ip", "127.0.0.1")) == "127.0.0.1"
+    assert public_door.client_address(_req(None, "10.0.0.2")) == "10.0.0.2"
+    assert public_door.client_address(_req(None, None)) == "unknown"
+
+
+def test_a_peer_that_is_not_a_proxy_counts_by_its_own_address(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "public_door_trusted_proxies", "", raising=False)
+    assert public_door.client_address(_req("198.51.100.1", "203.0.113.77")) == "203.0.113.77"
+    assert public_door.client_address(_req("198.51.100.1", "testclient")) == "testclient"
+    monkeypatch.setattr(get_settings(), "public_door_trusted_proxies",
+                        "10.0.0.0/8, 192.0.2.9, bad-entry")
+    assert public_door.client_address(_req("198.51.100.1", "10.1.2.3")) == "198.51.100.1"
+    assert public_door.client_address(_req("198.51.100.1", "192.0.2.9")) == "198.51.100.1"
+    assert public_door.client_address(_req("198.51.100.1", "192.0.2.10")) == "192.0.2.10"
+
+
+def test_the_door_counts_a_far_peer_by_its_peer_address(world) -> None:
+    """A peer off loopback and off the proxy list sends X-Real-IP. The
+    limiter counts the peer, not the header."""
+    token = world.add(ORG_A)
+    far = TestClient(world.app, client=("203.0.113.77", 40000))
+    res = far.post(f"/f/{token}/submit", content=b"{}", headers={"X-Real-IP": "198.51.100.1"})
+    assert res.status_code == 200
+    door_id = next(iter(world.rows.values())).door_id
+    peer = door_limiter.address_hash(door_id, "203.0.113.77")
+    header = door_limiter.address_hash(door_id, "198.51.100.1")
+    keys = list(world.raw.data)
+    assert keys and all(k.endswith(peer) for k in keys)
+    assert not any(k.endswith(header) for k in keys)
+
+
+def test_an_ipv6_client_counts_by_its_64() -> None:
+    norm = door_limiter.normalize_address
+    assert norm("2001:db8:1:2:aaaa::1") == "2001:db8:1:2::/64"
+    assert norm("2001:DB8:1:2:ffff:ffff:ffff:ffff") == "2001:db8:1:2::/64"
+    assert norm("2001:db8:1:3::1") == "2001:db8:1:3::/64"
+    a = door_limiter.address_hash("d", "2001:db8:1:2::1")
+    assert a == door_limiter.address_hash("d", "2001:db8:1:2:dead:beef:0:9")
+    assert a != door_limiter.address_hash("d", "2001:db8:1:3::1")
+
+
+def test_an_ipv4_mapped_address_counts_as_ipv4() -> None:
+    assert door_limiter.normalize_address("::ffff:192.0.2.1") == "192.0.2.1"
+    assert (door_limiter.address_hash("d", "::ffff:192.0.2.1")
+            == door_limiter.address_hash("d", "192.0.2.1"))
+    assert door_limiter.normalize_address("testclient") == "testclient"
 
 
 # ── The token is stored hashed ──────────────────────────────────────────────

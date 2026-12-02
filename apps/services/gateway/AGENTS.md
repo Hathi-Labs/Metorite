@@ -297,7 +297,10 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - 🔴 Every failure of the token, the flag, the kind or the handler is the same flat 404 `{"error":"not_found"}`. The org comes only from the token row of the SECURITY DEFINER `public_door_for_token`. Never take the org from the request.
    - `_door_for_token` is the one unbound read (`H2_TENANT_DISCOVERY_SITES`). The table keeps only the SHA-256 of a token.
    - The door reads no cookie. `finish` strips each `Set-Cookie` and sets `Cache-Control: no-store`. A handler gets no headers.
-   - The client address is `X-Real-IP` from Caddy when it is an IP, else the socket peer. The limiter is `acb_common.door_limiter`.
+   - While `PUBLIC_DOOR_ORGS` is empty, the door gives the flat 404 with no lookup.
+   - The Origin of the serving host always passes. `allowed_origins` decides only for other origins, and `null` fails against a list.
+   - `X-Real-IP` counts only from a loopback peer or a peer in `PUBLIC_DOOR_TRUSTED_PROXIES` (empty by default). Uvicorn listens on `0.0.0.0` on Hostinger.
+   - The limiter is `acb_common.door_limiter`. It counts IPv6 by its /64 and an IPv4-mapped address as IPv4.
    - Fences: `test_public_door.py`, `test_public_door_r8.py` (R8), `test_default_deny_auth.py`.
 5e. github_writeback.py -- **The write-back to GitHub issues** (SF-8a, `software_factory.md` §4.3, migration 557). Dark behind `GITHUB_WRITEBACK_ORGS`.
    - The detached, idempotent kind `github.writeback` (`effect="send"`) posts one comment for each step: `triaged`, `in_progress` and `live`. At `live` the issue closes. `enqueue_step` is the one producer, and SF-8b calls it from its hooks.
