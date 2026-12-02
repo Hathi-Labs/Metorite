@@ -946,6 +946,9 @@ default is empty. Its one reader is
 `gateway.crm_sync.salesforce_mirror.mirror_allowed`, so a reload applies a
 change. The flip is owner-only (`work_plan.md` §6 D4). A run reads the
 records of a third party and spends the Salesforce API calls of the org.
+The chat read tools of MIR-4 need it too, beside `API_CONNECTIONS_ORGS`,
+`API_CHAT_ORGS` and `CONNECTED_SYSTEMS_ORGS`. Each call reads the four
+lists again, so a reload closes the tools at the next call.
 
 `SANDBOX_DOOR_ORGS` opens the sandbox door (`agent_sandbox.md` §12.2,
 SBX-2). Empty, each request with a capability gets 401 before any read. `*`

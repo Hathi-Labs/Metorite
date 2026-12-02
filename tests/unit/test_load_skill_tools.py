@@ -1137,8 +1137,8 @@ async def test_partial_fit_loads_the_subset(seamless, store, monkeypatch) -> Non
         answer = await _call_with(loader, {"packs": ["pa", "pb", "pc"]}, live)
     assert loader.record.holds() == ("pa", "pc")
     assert len(live) == tp.SEAMLESS_REQUEST_TOOLS
-    refusal = tp.LOAD_PAST_CAP_SEAMLESS.format(
-        label="PB", tools=tp.SEAMLESS_REQUEST_TOOLS, slug="pb", owner=X_OWNER)
+    # STL-4: the refusal with the flag on is the plain text, with no hand-off.
+    refusal = tp.LOAD_PAST_CAP_PLAIN.format(label="PB")
     assert answer.index("Loaded the PA") < answer.index("Loaded the PC") < answer.index(refusal)
     assert answer.endswith(refusal), answer
 
@@ -1159,7 +1159,7 @@ async def test_set_never_moves_its_own_pack(seamless, store, monkeypatch) -> Non
     assert run.left == {"pa"}, run.left
     assert run.holds() == ("pb", "pc")
     assert tp.LOAD_ALREADY.format(label="PB") in answer
-    assert "To make room, the PA tools left this chat." in answer
+    assert tp.LOAD_MADE_ROOM_PLAIN.format(labels="PA") in answer
     assert len(live) == tp.SEAMLESS_REQUEST_TOOLS
 
 
@@ -1184,8 +1184,7 @@ async def test_one_make_room_for_the_set(seamless, store, monkeypatch) -> None:
     assert moves == [("pa", "pb")], moves
     assert run.left == {"pa", "pb"} and run.holds() == ("pc", "pd")
     assert len(live) == 124 + 4
-    assert answer.endswith("To make room, the PA, PB tools left this chat. Do not call them in "
-                           "this turn. When the member needs them again, they come back.")
+    assert answer.endswith(tp.LOAD_MADE_ROOM_PLAIN.format(labels="PA, PB")), answer
 
 
 async def test_mcp_rule_binds_each_pack_of_the_set(seamless, store, monkeypatch) -> None:
@@ -1210,7 +1209,8 @@ async def test_mcp_rule_binds_each_pack_of_the_set(seamless, store, monkeypatch)
     with _in_run(loader):
         answer = await _call_with(loader, {"packs": ["pm", "email"]}, live)
     assert loader.record.holds() == ("pm",) and len(live) == 21
-    assert answer.endswith(tp.LOAD_BESIDE_MCP.format(label="Email", owner=EA)), answer
+    # STL-7: a set load runs with seamless tools on, so the plain text answers.
+    assert answer.endswith(tp.LOAD_BESIDE_MCP_PLAIN.format(label="Email", owner=EA)), answer
     clean = _set_loader(_record(), ("pm", "email"), build=build)
     with _in_run(clean):
         ok = await _call_with(clean, {"packs": ["email"]}, _dummies(20))
@@ -1239,7 +1239,7 @@ async def test_add_tools_error_loads_none_and_undoes_the_record(
         answer = await _call_with(loader, {"packs": ["pc", "pd"]}, live)
         sticky = await tp.begin_turn(ORG, SESSION, MEMBER, "")
     assert answer == "\n\n".join(
-        tp.LOAD_UNAVAILABLE.format(label=label) for label in ("PC", "PD"))
+        tp.LOAD_UNAVAILABLE_PLAIN.format(label=label) for label in ("PC", "PD"))
     assert run.later == {} and run.holds() == ("pa",) and run.left == set()
     assert len(live) == 126 and sticky.sticky == ()
 

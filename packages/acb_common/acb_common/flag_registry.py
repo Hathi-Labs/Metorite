@@ -1584,7 +1584,12 @@ class FlagRegistry(BaseSettings):
     # `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`).
     # The flip is owner-only: a run reads a third party's records into
     # Metorite and spends the org's Salesforce API calls (`work_plan.md` §6
-    # D4). Fence: tests/unit/test_salesforce_mirror_r8.py.
+    # D4). MIR-4 (task 4709): the chat read tools of the copy need it too,
+    # beside `api_connections_orgs`, `api_chat_orgs` and
+    # `connected_systems_orgs`. So a flip on an org with those three opens
+    # the chat read to admins at once (`crm_connectors.md` §8, MIR-Q9).
+    # Fences: tests/unit/test_salesforce_mirror_r8.py,
+    # tests/unit/test_mirror_chat_tools.py.
     salesforce_mirror_orgs: str = ""
 
     # SBX-2 (agent_sandbox.md 12.2 decision 4): the hot kill switch of the
@@ -1601,8 +1606,10 @@ class FlagRegistry(BaseSettings):
     # loads tool packs with no count of packs and a guard of 128 tools
     # (`one_assistant_context.md` §11), or `*` for each one. Empty means off,
     # and each run counts as before: at most 3 packs and 110 tools. The one
-    # reader is `acb_skills.tool_packs.seamless_on`, and it fails closed. It
-    # acts only where the tool pack flags give a pack. A SIGHUP reload
+    # reader is `acb_common.seamless_tools_flag.seamless_tools_on`, and it
+    # fails closed. Its callers: `acb_skills.tool_packs.seamless_on` (the
+    # packs, the loader texts and the stream, where the tool pack flags give a
+    # pack) and `skill_projects.writes.card_note` (STL-7). A SIGHUP reload
     # applies a change (docs/flag_reload.md).
     #
     # 🔴 OWNER-ONLY on a box: any value other than empty (`work_plan.md` §6

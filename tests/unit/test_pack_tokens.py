@@ -516,7 +516,7 @@ async def test_budget_binds_on_the_load_path(monkeypatch) -> None:
 async def test_budget_refusal_names_the_budget(monkeypatch) -> None:
     """A load refused on the budget answers ``LOAD_PAST_BUDGET`` and logs
     ``reason=budget`` with the token fields. A load refused on the count of
-    tools keeps the text of 128 tools. Mutation: answer ``_past_cap`` in
+    tools answers ``LOAD_PAST_CAP_PLAIN`` (STL-4). Mutation: answer ``_past_cap`` in
     ``_cap_refused`` -> red. Mutation: classify by the budget alone -> the
     count case goes red."""
     from structlog.testing import capture_logs
@@ -536,11 +536,11 @@ async def test_budget_refusal_names_the_budget(monkeypatch) -> None:
     assert detail[-1]["pack_tokens"] == 36_000 and detail[-1]["budget"] == tp.PACK_TOKEN_BUDGET
     assert detail[-1]["found_tokens"] == 0
 
-    # Past 128 tools, the count text stays: under the budget, and over it too.
+    # Past 128 tools, the count text answers: under the budget, and over it too.
     for tokens in (100, 31_000):
         monkeypatch.setitem(tp.PACK_TOKENS, "pb", tokens)
         count = lst._loader(lst._record(("pz",)), offered=("pb",))
         with lst._in_run(count):
             answer, _ = await lst._call(count, "pb", lst._dummies(tp.SEAMLESS_REQUEST_TOOLS - 1))
-        assert answer == tp.LOAD_PAST_CAP_SEAMLESS.format(
-            label="PB", tools=tp.SEAMLESS_REQUEST_TOOLS, slug="pb", owner=lst.X_OWNER), answer
+        # STL-4: the count text with the flag on is the plain text.
+        assert answer == tp.LOAD_PAST_CAP_PLAIN.format(label="PB"), answer

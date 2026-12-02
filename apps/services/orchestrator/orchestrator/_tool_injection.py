@@ -4802,6 +4802,7 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
         marks_chat,
         note_used,
         owner_scope,
+        pack_tool_done,
         pack_tool_runs,
         pack_write_refusal,
     )
@@ -4833,25 +4834,30 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
         if twice is not None:
             return twice
         pack_tool_runs(slug, ctx)  # RX-1, before any await: its pack stays
-        call_args = _call_args(fn, args, kwargs)
-        if marks_chat(owner, name, call_args):  # task 2492: only a call that can bring outside text
-            await _mark_pack_session(owner, ctx)
-        # TOF-3a F12b: a tool of a loaded skill notes its outcome on the run.
-        notes = _skill_notes_of(ctx, run_key, name)
-        _clear_card_outcome(notes)
         try:
-            with owner_scope(owner, held_now):
-                result = await gated(*args, **kwargs)
-        except Exception as exc:
-            _note_skill_call(notes, name, fn, args, kwargs, raised=exc)
-            raise
+            call_args = _call_args(fn, args, kwargs)
+            if marks_chat(owner, name, call_args):  # task 2492: only a call that can bring outside text
+                await _mark_pack_session(owner, ctx)
+            # TOF-3a F12b: a tool of a loaded skill notes its outcome on the run.
+            notes = _skill_notes_of(ctx, run_key, name)
+            _clear_card_outcome(notes)
+            try:
+                with owner_scope(owner, held_now):
+                    result = await gated(*args, **kwargs)
+            except Exception as exc:
+                _note_skill_call(notes, name, fn, args, kwargs, raised=exc)
+                raise
+            finally:
+                _close_pack_profile_writes()
+            _note_skill_call(notes, name, fn, args, kwargs, result=result)
+            await _record_pack_call(owner, ctx, name, call_args, result)
+            if slug:
+                await note_used(slug, ctx)
+            return result
         finally:
-            _close_pack_profile_writes()
-        _note_skill_call(notes, name, fn, args, kwargs, result=result)
-        await _record_pack_call(owner, ctx, name, call_args, result)
-        if slug:
-            await note_used(slug, ctx)
-        return result
+            # STL-4 (§11.5.4): the call ended, also by a raise. A card that
+            # waits blocks inside ``gated``, so its pack stays in flight.
+            pack_tool_done(slug, ctx)
 
     _pack_tool.__cc_gated__ = True  # type: ignore[attr-defined]
     setattr(_pack_tool, PACK_OWNER_ATTR, owner)
@@ -7288,11 +7294,19 @@ async def _inject_api_connections(
     ``orchestrator.api_tools.attach`` then reads the connections, applies the
     grant of the routes, adds the tools, installs the gate and writes the
     brief lines. A fault never blocks the run.
-    Fence: ``tests/unit/test_api_chat_tools.py``."""
+
+    MIR-4 (``crm_connectors.md`` §7.4): ``orchestrator.mirror_tools.attach``
+    runs after it, as a step of its own. So a fault or a refusal of the API
+    step, such as a changed Salesforce template, never blocks the mirror
+    tools. That step also needs ``SALESFORCE_MIRROR_ORGS``, and refuses a run
+    that refuses cards (a WhatsApp run).
+    Fences: ``tests/unit/test_api_chat_tools.py``,
+    ``tests/unit/test_mirror_chat_tools.py``."""
     try:
         from acb_skills import server_brief
 
         server_brief.set_api_attached([], [])  # no API line of an older run stays
+        server_brief.set_mirror_attached([])  # and no mirror line (MIR-4)
     except Exception as exc:  # the class only
         _log.warning("api.briefs_unavailable", error=type(exc).__name__)
     if no_egress or batch_thread or is_authorized is None:
@@ -7309,6 +7323,7 @@ async def _inject_api_connections(
     org = organization_id or _run_org_or_none()
     if not org:
         return
+    member = ""
     try:
         from orchestrator import _maf_mcp, api_tools
 
@@ -7331,6 +7346,14 @@ async def _inject_api_connections(
         await api_tools.attach(agent, org=str(org), member=member, has=has)
     except Exception as exc:  # the class only: a DB message can echo a value
         _log.warning("api.attach_failed", error=type(exc).__name__)
+        if not member:
+            return
+    try:
+        from orchestrator import mirror_tools
+
+        await mirror_tools.attach(agent, org=str(org), member=member, has=has)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("mirror.attach_failed", error=type(exc).__name__)
 
 
 async def _note_withheld_servers(

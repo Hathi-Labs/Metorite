@@ -2423,6 +2423,13 @@ async def _comment(
     the question. It ships dark with the read routes. :func:`ask_for_of`
     already checked them. The run's member keeps the bell too, because the
     answer goes back to the member's session.
+
+    SW-126 (``agent_coordination.md`` §5.13, FM 6). With the flag on, the
+    audience of a question is :func:`question_audience`: each person whom the
+    answer set names, read from :func:`person_may_answer_sql`, the text of For
+    me and of the write route. So a watcher who may not answer gets no bell,
+    and the bell never names a person whom For me leaves out. With the flag
+    off, the audience stays the member and ``task_audience()``.
     """
     task_id = str(run.task_id)
     meta: dict[str, Any] = {
@@ -2448,12 +2455,12 @@ async def _comment(
     audience = [] if member_only else await task_audience(db, task_id)
     snippet = excerpt_of(text_)
     if question:
-        recipients = [run.member_email, *audience]
         if not member_only and agent_questions_allowed(getattr(run, "organization_id", None)):
-            recipients.append(await _task_creator(db, task_id))
-        if addressee is not None and agent_questions_allowed(
-                getattr(run, "organization_id", None)):
-            recipients.append(addressee)
+            recipients = await question_audience(db, run, [
+                *await _task_assignees(db, task_id), await _task_creator(db, task_id),
+                addressee])
+        else:
+            recipients = [run.member_email, *audience]
         await notify(
             db, recipients=recipients, kind="agent_question",
             task_id=task_id, actor_id=run.client_via, activity_id=str(comment.id),
@@ -2465,6 +2472,17 @@ async def _comment(
             actor_id=author, activity_id=str(comment.id), excerpt=snippet,
         )
     return linked
+
+
+async def _task_assignees(db: Any, task_id: str) -> list[str]:
+    """SW-126. The assignees of one task, as written. The pool of
+    :func:`question_audience` offers them, and not the watchers: no watcher
+    is in the answer set unless named, so a column per watcher of a long
+    project chain is waste (and Postgres refuses 1664 columns)."""
+    return [r.assignee for r in (await db.execute(
+        text("SELECT assignee FROM pm_task_assignees WHERE task_id = CAST(:tid AS uuid)"),
+        {"tid": task_id},
+    )).fetchall() if r.assignee]
 
 
 async def _task_creator(db: Any, task_id: str) -> str | None:
@@ -5308,6 +5326,47 @@ async def may_answer_run(db: Any, run: Any, user: UserContext) -> bool:
         {"rid": str(run.id), "me": _member(user)},
     )).scalar()
     return bool(held)
+
+
+async def question_audience(db: Any, run: Any, pool: list[str | None]) -> list[str]:
+    """SW-126 (``agent_coordination.md`` §5.13, FM 6). Who gets the bell of
+    the open question of *run*, with ``AGENT_QUESTIONS_ORGS`` on: the run's
+    member, and each address of *pool* that the answer set names.
+
+    ONE text. Each address passes :func:`listed_question_sql` and
+    :func:`person_may_answer_sql`, the texts that For me reads
+    (``agent_questions.questions_sql``) and that the write route reads
+    (:func:`may_answer_run`). *pool* only offers people. It never decides.
+    The caller offers the assignees, the creator and the addressee: the
+    people whom the answer set can name. The pool stays small, so the one
+    SELECT has a few columns.
+    The role half of the answer set (:func:`holds_answer_role`) gets no bell:
+    an owner, admin or manager reads Everyone, and gets the bell only when
+    the agent names them in ``for``.
+
+    The question row must exist before the call, because the ``asked_you``
+    arm reads the newest open question. ``notify`` still drops the actor and
+    each person who cannot open the task. Fence:
+    ``tests/unit/test_question_bell_audience_r8.py``.
+    """
+    offered = sorted({str(a).strip().lower() for a in pool if a and str(a).strip()})
+    keep: list[str] = [run.member_email]
+    if not offered:
+        return keep
+    binds: dict[str, Any] = {"rid": str(run.id)}
+    cols = []
+    for i, address in enumerate(offered):
+        binds[f"c{i}"] = address
+        cols.append(f"({listed_question_sql('r', me=f'c{i}')}"
+                    f" AND {person_may_answer_sql('r', me=f'c{i}')}) AS a{i}")
+    row = (await db.execute(
+        text(f"SELECT {', '.join(cols)} FROM pm_agent_runs r"
+             " WHERE r.id = CAST(:rid AS uuid) AND r.task_id IS NOT NULL"),
+        binds,
+    )).fetchone()
+    if row is None:
+        return keep
+    return keep + [a for i, a in enumerate(offered) if getattr(row, f"a{i}")]
 
 
 # ── The lane of a released task (task 3648) ─────────────────────────────────

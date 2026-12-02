@@ -18,6 +18,13 @@ host, and a run against another host stops with `source_changed`. The deny
 rules and the secret-name field rule of §4.2 hold, and the fence scans every
 reader file. MIR-4 holds the reader checks of MIR-12.
 
+MIR-4 is BUILT (task 4709, MR1 to MR17 and MR19), dark behind the four flags
+of MR1. The chat reads the copy with three tools, and the reader is
+`crm_sync/salesforce_mirror_read.py`. Each run and each read compares the
+sealed Salesforce org id beside the host (MR5). The dev seed of MR18 is
+`scripts/dev_seed_salesforce_mirror.py`, and the R8 suite runs it. The
+owner run of MR18 on dev_up, with the captures, is open.
+
 MIR-2a is BUILT (task 4710): the admin section of the mirror in the
 Salesforce connection sheet, dark behind the same flag.
 
@@ -479,11 +486,57 @@ The R8 files must show no skip.
 
 **Non-goals.** No live Salesforce call, no SOQL, and no sum or average
 (MIR-4b). No write, no session mark (D-API-9), no new flag and no CRM screen.
-No WhatsApp until the owner answers MIR-Q7.
+No WhatsApp in rung 1 (MIR-Q7, answered 2026-12-02).
 
 **The copy can hold a secret.** A name rule cannot be complete. So the caps
 and the framing of MR8, MR9 and MR14 must not assume that the copy holds no
 secret.
+
+**Facts of the build (task 4709).**
+
+- MR5: the org id is the `00D` part of the `id` URL of each token answer.
+  `connect.client_token` writes it into the sealed meta as `source_org_id`
+  (`connect.META_SOURCE_ORG_ID`), and drops an older one. A credential with
+  no org id asks for one new token (`salesforce_mirror._needs_refresh`).
+- MR5, round 3: a copy that a build before MIR-4 made names a host and no
+  org id. On the same host the code is `copy_org_unknown`, and on another
+  host it is `source_changed` (`salesforce_mirror.copy_problem`). The runner
+  does not adopt the org id of the credential for such a copy. A sandbox
+  refresh keeps the host and makes a new org, so the adopted id could name
+  another org than the copy. A delete of the copy is the only repair.
+- MR5, round 2: `salesforce_mirror.NEXT_STEPS` is the one source of three
+  texts. The runner state, the reader and the tools read it.
+  - `source_changed`: "The Salesforce connection now names another
+    Salesforce org than the copy. Delete the copy, then sync again."
+  - `credential_unreadable`, and the runner code `needs_reconnect`:
+    "The stored Salesforce credential does not work. An admin connects
+    Salesforce again. Do not delete the copy."
+  - `org_id_unknown`: "The Salesforce connection does not name its
+    Salesforce org yet. Sync once more to read the org id. Do not delete the
+    copy."
+  - `copy_org_unknown`: "A sync is not enough to repair this. The copy names
+    no Salesforce org, because an older build made it. To read the copy
+    again, an admin deletes the copy, then syncs again."
+- MR9, round 2: an answer never holds no record while records remain. It
+  drops whole records, and keeps the first one. When that one record does
+  not fit, the tool cuts its values to 500, 100 and then 16 characters. Each
+  marker keeps the full length. If it still does not fit, a fixed text
+  gives the `after` cursor past it. Each answer has a `more` flag. Find and
+  count keep at least one object or group the same way.
+- MR9, round 3: an answer cleans and writes each record, object or group
+  once. The sum of their sizes picks the count, and one render checks it,
+  so a page of 50 records takes a fixed number of renders. An empty page
+  takes the same cuts of its field list. A key and a field type are cut at
+  100 characters.
+- MR4: a row in `needs_reconnect` gives the reconnect text of API-4, after
+  the grant. A copy with no object cursor attaches no tool.
+- MR9: `crm_field_defs` keeps no field length. So the default fields leave
+  out every `textarea` field, and not only the long ones.
+- MR17: each call checks the WhatsApp run and the card channel again.
+- MR18: dev_up holds no master key and no model key (`scripts/dev_up.sh`).
+  So the seed cannot seal the row there, and no model answers a chat turn.
+  `test_mirror_chat_r8.test_mr18_the_seed_answers_the_demo_question` proves
+  the data half. The chat half needs a stack with both keys.
 
 | # | Done when | Fence |
 |---|---|---|
@@ -491,7 +544,7 @@ secret.
 | MR2 | Rows 2 to 4 of API-4 hold: nothing attaches with no member, a grant check of None, `no_person_scope`, a batch thread, no egress, the email pack, or an agent in `UNTRUSTED_INPUT_AGENTS` | The same file |
 | MR3 | The grant is `routes/api_connections.granted(has, "salesforce", row)` over the folded check of the run. A member with no `integrations:manage` gets no tool and no brief line. A shared chat with one such member gets no tool either | The same file, and `test_org_access_credentials.py` |
 | MR4 | Each call reads the `api:salesforce` row again in the tenant session of the run. All of these give one fixed "not found" text: a `disconnected` row, a missing row, a refused grant, an unknown source, an unknown object. A disconnect between two calls of one run makes the second call "not found" | The same file |
-| MR5 | When the row host differs from `source_host`, the call gives the reconnect text and no record. The check compares the sealed host AND the Salesforce org id of the token answer. The `id` URL of that answer holds `/id/00D.../005...`. A sandbox refresh keeps the host and makes a new org, so the host alone is not enough. MIR-4 builds it: it seals the org id beside `source_host`, and a run or a read with another org id stops the same way | The same file |
+| MR5 | The check compares the sealed host AND the Salesforce org id of the token answer with `source_host` and `source_org_id`. The `id` URL of that answer holds `/id/00D.../005...`. A sandbox refresh keeps the host and makes a new org, so the host alone is not enough. MIR-4 seals the org id beside `source_host`. Three causes give three codes and texts, and no record: another host or org gives `source_changed` (delete the copy, then sync). A credential that does not open gives `credential_unreadable` (connect again). A credential with no org id gives `org_id_unknown` (sync once more). A copy on the same host with no stored org id gives `copy_org_unknown` (delete the copy, then sync) | The same file, and `test_mirror_chat_r8.py`, `test_salesforce_mirror_r8.py` |
 | MR6 | Each statement of the reader names `ext_source = 'salesforce'`, and takes its module from `crm_field_defs` with `source = 'salesforce'`. A Zoho row under `SF_<Object>` never shows. The reverse fence `test_the_mir_4_reader_reads_only_salesforce_rows` skips until the reader exists. Then each statement of the reader that names a mirror table must name `ext_source = 'salesforce'` or `source = 'salesforce'` at its own query level | `test_salesforce_mirror_fence.py`, plus R8 |
 | MR7 | A filter has at most 5 terms. Each term has a field key that `crm_field_defs` holds for the module, an operator `eq`, `contains`, `gte` or `lte`, and a value of at most 200 characters. Keys and values are bound parameters. An unknown key gives the fixed bad-argument text | `test_mirror_chat_tools.py` |
 | MR8 | Each answer goes through `acb_skills.hidden_text.strip_hidden` and then into ONE `UntrustedFrame` with the label `TOOL DATA`. Object labels and field labels are framed too. A record with a fake end marker, a zero-width character and "ignore your rules" stays inside the block | The same file |
@@ -605,28 +658,24 @@ The flip of `SALESFORCE_MIRROR_ORGS` stays an owner act, and the owner preview g
   `packages/acb_common/acb_common/flag_registry.py`, the name beside
   `API_CONNECTIONS_ORGS` in `packages/acb_common/acb_common/env_guard.py`, and
   `work_plan.md` §6 D4.
-- **MIR-Q6, who reads the copy.** §4.7 gives the grant of the connection. A wider
-  read (a sharing setting for the CRM team) is an owner decision after the demo.
-  The narrow question is open: may every member with `integrations:manage` read
-  every mirrored record and field, whatever that member's own Salesforce access?
-  Recommendation: yes for rung 1, with the grant admin-only.
-- **MIR-Q7, WhatsApp (open).** May the mirror read run in a member's own
-  WhatsApp chat? Recommendation: no for rung 1. Salesforce PII would go to a
-  third channel.
-- **MIR-Q8, deleted records (open).** May records deleted in Salesforce still
-  show until MIR-1c, with the `as_of` line? Recommendation: yes, and MIR-1c
-  comes next.
-- **MIR-Q9, the flags (open).** One set of flags, or a new
-  `SALESFORCE_MIRROR_CHAT_ORGS`? Recommendation: no new flag. The consequence:
-  a flip of `SALESFORCE_MIRROR_ORGS` on an org that has `API_CHAT_ORGS` opens
-  chat reads to admins at once.
-- **MIR-Q10, the session mark (open).** Does D-API-9 (no session mark) cover
-  mirror answers too? Recommendation: yes, for parity.
-- **What MIR-4 builds while MIR-Q6 to MIR-Q10 are open.** MIR-4 builds the
-  recommended behaviour, which is narrower than each other answer or equal to
-  it. It has no WhatsApp read. A deleted record shows, with the `as_of` line.
-  It adds no new flag, and it writes no session mark. No question blocks the
-  build. Each one binds before the flag flip.
+- **MIR-Q6 to MIR-Q10, answered 2026-12-02.** The owner chose "Accept all five"
+  (answer `ce3191b7` on task 4708, 2026-12-02 05:30 UTC). The five rules:
+  - **MIR-Q6, who reads the copy.** §4.7 gives the grant of the connection.
+    Every member with `integrations:manage` reads every mirrored record and
+    field, whatever that member's own Salesforce access. The grant is
+    admin-only today. A wider read (a sharing setting for the CRM team) is an
+    owner decision after the demo.
+  - **MIR-Q7, WhatsApp.** The mirror read does not run in a WhatsApp chat in
+    rung 1. Salesforce PII would go to a third channel.
+  - **MIR-Q8, deleted records.** A record that Salesforce deleted can still
+    show until MIR-1c. Each answer has the `as_of` line.
+  - **MIR-Q9, the flags.** No new flag. A flip of `SALESFORCE_MIRROR_ORGS` on
+    an org that has `API_CHAT_ORGS` opens chat reads to admins at once.
+  - **MIR-Q10, the session mark.** D-API-9 (no session mark) covers mirror
+    answers too.
+- **What MIR-4 builds.** MIR-4 builds these five rules. The answer does not
+  open the flag flip: the flip of each flag still needs the owner's own
+  approval.
 - **Residual risk, shared with API-4.** A mirror answer can enter the member's
   Mem0 memory and the Graphiti episode at run end (`routes/agent.py`
   `_extract_run_memory`). It stays after a disconnect or a grant change. A
