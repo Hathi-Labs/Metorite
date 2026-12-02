@@ -102,6 +102,7 @@ from typing import Any
 from uuid import UUID
 
 import httpx
+from acb_common.brand import product_name
 from acb_common.paging import Page, page_line, paged, prefix_page
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
@@ -3519,7 +3520,7 @@ KEEP_LABEL = "Keep this for now"
 KEEP_HINT = "The AI keeps its assumption, and asks again later"
 #: What a run of a chat with no card says about its one question.
 TEXT_ASK_LINE = (
-    f"{FOLLOW_UP}: Metorite adds one question for the member after your reply, with "
+    f"{FOLLOW_UP}: {product_name()} adds one question for the member after your reply, with "
     "numbered options. Do not write that question yourself. Give the figure and the note."
 )
 
@@ -3792,7 +3793,7 @@ TERM_TOTALS = 2
 ASK_FIRST = "ASK FIRST"
 #: What a WhatsApp run says when the gateway asks the term after the reply.
 TEXT_ASK_FIRST = (
-    f"{ASK_FIRST}: Metorite asks the member one question after your reply, with numbered "
+    f"{ASK_FIRST}: {product_name()} asks the member one question after your reply, with numbered "
     "options and the total of each. Write ONE short line that you need one detail first. "
     "Give no total, and do not write the question yourself."
 )
@@ -4683,7 +4684,7 @@ async def crm_propose_rule(text: str, scope: str = "me") -> str:
         return _rule_card(held)
     texts = run_text_asks()
     if texts is not None and texts.take("rule", token):
-        return (f"{FOLLOW_UP}: the rule is NOT saved. Metorite asks the member to reply YES "
+        return (f"{FOLLOW_UP}: the rule is NOT saved. {product_name()} asks the member to reply YES "
                 "after your reply. Do not ask it yourself.")
     return ("Nothing is saved. The member can add the rule in CRM settings, Business rules.")
 
