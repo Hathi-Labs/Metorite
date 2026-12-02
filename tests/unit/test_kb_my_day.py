@@ -322,8 +322,9 @@ class TestTheCards:
 
         # 26 after KB-9b slice 2, and 29 since WS-66 RM-2 added the three
         # reminder kinds (§5.9 item 10.6: a ticket that adds a kind raises the cap).
-        # 32 since AO-2 added `provider_alert`, 33 since IDLE-6d added `idle_work`.
-        assert prefs.MAX_KINDS == 33 == len(prefs.feed_kinds())
+        # 32 since AO-2 added `provider_alert`, 33 since WS-STU I8b-1b added
+        # `connection_ask`, and 34 since IDLE-6d added `idle_work`.
+        assert prefs.MAX_KINDS == 34 == len(prefs.feed_kinds())
 
 
 # ── The bump after the commit (A6) ──────────────────────────────────────────

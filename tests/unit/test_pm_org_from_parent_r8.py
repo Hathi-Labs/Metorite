@@ -76,6 +76,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit._tenant_ladder import triggers_off
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     promoted,
@@ -436,10 +437,9 @@ class TestTheUpdateProbes:
 def straddling(world):
     """A watcher row of org A that names a task of org B: the shape the gap
     left before 471. No write can make it now, so the admin writes it with
-    the triggers off (``session_replication_role = replica``)."""
+    the triggers off (``triggers_off``)."""
     promoted_, _eng, _a, b = world
-    with promoted_.admin_engine.begin() as c:
-        c.execute(text("SET LOCAL session_replication_role = replica"))
+    with promoted_.admin_engine.begin() as c, triggers_off(c, "pm_task_watchers"):
         wid = c.execute(text(
             "INSERT INTO pm_task_watchers (task_id, watcher, organization_id) "
             "VALUES (:t, 'straddle@pmorg.test', CAST(:org AS uuid)) RETURNING id"),

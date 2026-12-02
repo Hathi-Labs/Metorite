@@ -250,6 +250,10 @@ async def test_a_valid_signed_request_resolves_to_the_connections_member(world):
         "actor_via": VIA,
         # SW-7: no signed X-Agent-Session, so no session key.
         "session_key": None,
+        # H-444 gap 4: the two fields of a dispatched run keep their defaults.
+        # Branch 0 never sets them, so an outside agent is not narrowed more.
+        "run_task": "",
+        "email_grants": True,
     }
     assert world.reads == [(ORG_A, CONN)], "the connection is read in the SIGNED org"
 

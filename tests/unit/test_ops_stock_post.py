@@ -26,6 +26,12 @@ i. A module under the org lock that passes its 2 s deadline refuses with 503
    ``store_busy`` before any write, and a read with no time left does too.
 j. The flag: an org off ``OPS_APPS_ORGS`` gets ``source_not_open`` in
    ``_run_logic``, and the catalog leaves the module out.
+k. The key (OPM-1e-1): a key sets the ``posting_id``, and its first read is the
+   ledger by that id. The same lines replay with no write, in any line order
+   and in any spelling of the UUID. Other lines, another ``source``, a key on
+   a reversal and a key in the ``<id>:rev`` form refuse ``bad_input``. A
+   replay through ``_run_logic`` writes the one call-level audit row with
+   ``writes: 0`` and ``replayed: true``, and no event.
 
 **The mutations (R7), each run alone on 2026-12-01.** M1: in ``stock_math.rhu``
 use ``ROUND_HALF_EVEN``. ``test_half_up_rounding`` goes red. M2: in
@@ -34,6 +40,8 @@ M3: in ``invoke._run_logic`` drop the deadline check after the run.
 ``test_a_run_past_the_deadline_is_store_busy_before_a_write`` goes red. M4: in
 ``invoke._run_logic`` drop the module flag check.
 ``test_an_org_off_the_flag_gets_source_not_open_in_run_logic`` goes red.
+M5 (OPM-1e-1): in ``ops_post_stock._same_posting`` return True. The test
+``test_a_key_with_other_lines_or_another_source_refuses`` goes red.
 """
 
 from __future__ import annotations
@@ -294,8 +302,14 @@ def _world(items: int = 1, places: int = 2, kind: str = "own") -> tuple[Mem, lis
     return mem, its, locs
 
 
+def _result(body: dict[str, Any], mem: Mem) -> logic.ModuleResult:
+    got = asyncio.run(ops.run(ops.PostInput.model_validate(body), mem))
+    assert type(got) is logic.ModuleResult
+    return got
+
+
 def _run(body: dict[str, Any], mem: Mem) -> list[logic.ProposedWrite]:
-    return asyncio.run(ops.run(ops.PostInput.model_validate(body), mem))
+    return _result(body, mem).writes
 
 
 def _rate(minor: int) -> dict[str, Any]:
@@ -779,3 +793,195 @@ def test_the_catalog_leaves_the_module_out_for_an_org_off_the_flag(monkeypatch) 
             assert [r["id"] for r in actions._logic_rows()] == want, org
         finally:
             release_tenant(token)
+
+
+# --- k. The key (OPM-1e-1) ------------------------------------------------------
+
+
+class _Seen(Mem):
+    """A :class:`Mem` that records the object and the filter of each read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.log: list[tuple[str, Any]] = []
+
+    async def __call__(self, name: str, **kw: Any) -> list[dict[str, Any]]:
+        self.log.append((name, kw.get("filter")))
+        return await super().__call__(name, **kw)
+
+    async def get(self, name: str, rid: str) -> dict[str, Any] | None:
+        self.log.append((name, rid))
+        return await super().get(name, rid)
+
+
+def _keyed_world() -> tuple[_Seen, list[str], list[str]]:
+    mem = _Seen()
+    its = [mem.add("item_stock", {"name": f"Item {i}"}) for i in range(2)]
+    locs = [mem.add("location", {"name": f"Place {i}", "kind": "own"}) for i in range(2)]
+    return mem, its, locs
+
+
+def _lines(its: list[str], locs: list[str]) -> list[dict[str, Any]]:
+    return [{"item": its[0], "location": locs[0], "qty": "2.5", "rate": _rate(1000)},
+            {"item": its[1], "location": locs[0], "qty": 3, "rate": _rate(70)}]
+
+
+def test_a_key_sets_the_posting_id_and_its_first_read_is_the_ledger() -> None:
+    mem, its, locs = _keyed_world()
+    key = str(uuid.uuid4())
+    got = _result({"kind": "receipt", "key": key, "lines": _lines(its, locs)}, mem)
+    assert got.reply == {"posting_id": key, "replayed": False}
+    assert {w.data["posting_id"] for w in got.writes  # type: ignore[index]
+            if w.object == "stock_ledger"} == {key}
+    assert mem.log[0] == ("stock_ledger", [{"field": "posting_id", "op": "eq", "value": key}])
+    assert ops.MODULE.reply_keys == {"posting_id", "replayed"}
+
+
+def test_a_post_with_no_key_makes_an_id_and_says_not_replayed() -> None:
+    mem, its, locs = _keyed_world()
+    got = _result({"kind": "receipt", "lines": _lines(its, locs)}, mem)
+    made = str(got.reply["posting_id"])
+    assert got.reply["replayed"] is False and str(uuid.UUID(made)) == made
+    assert mem.log[0][0] == "item_stock"
+
+
+@pytest.mark.parametrize("spell", [str.upper, lambda k: k.replace("-", ""),
+                                   lambda k: "{" + k + "}"], ids=["upper", "bare", "braces"])
+def test_the_same_lines_replay_in_any_order_and_any_spelling_of_the_key(spell: Any) -> None:
+    mem, its, locs = _keyed_world()
+    key = str(uuid.uuid4())
+    body = {"kind": "receipt", "source": "grn:7", "key": key, "lines": _lines(its, locs)}
+    mem.apply(_run(body, mem))
+    ledger = len(mem.rows["stock_ledger"])
+    again = {**body, "key": spell(key), "lines": list(reversed(body["lines"]))}
+    got = _result(again, mem)
+    assert got.writes == [] and got.reply == {"posting_id": key, "replayed": True}
+    assert len(mem.rows["stock_ledger"]) == ledger
+
+
+def test_each_posting_kind_replays_its_own_lines() -> None:
+    """The signature follows ``stock_math.post``: a transfer gives two entries,
+    an outward entry keeps no rate, and a ``rounding`` entry is left out."""
+    mem, (a, b), (l1, l2) = _keyed_world()
+    bodies = [
+        {"kind": "opening", "lines": [{"item": a, "location": l1, "qty": 3, "rate": _rate(10)},
+                                      {"item": a, "location": l2, "qty": 3, "rate": _rate(11)},
+                                      {"item": b, "location": l1, "qty": 2, "rate": _rate(3)}]},
+        {"kind": "transfer", "lines": [{"item": b, "location": l1, "qty": 1, "to_location": l2}]},
+        {"kind": "adjustment", "lines": [{"item": b, "location": l1, "qty": "0.5",
+                                          "direction": "in", "rate": _rate(9)}]},
+        {"kind": "adjustment", "lines": [{"item": b, "location": l1, "qty": 1,
+                                          "direction": "out"}]},
+        {"kind": "consumption", "lines": [{"item": b, "location": l2, "qty": 1}]},
+        # Item a: an issue of 3 at l1 takes 32 (31.5 rounds up). The rest of a
+        # then leaves l2, so that posting adds one rounding entry at each row.
+        {"kind": "issue", "lines": [{"item": a, "location": l1, "qty": 3}]},
+        {"kind": "issue", "lines": [{"item": a, "location": l2, "qty": 3}]},
+    ]
+    for body in bodies:
+        keyed = {**body, "key": str(uuid.uuid4())}
+        mem.apply(_run(keyed, mem))
+        got = _result(keyed, mem)
+        assert got.writes == [] and got.reply["replayed"] is True, body["kind"]
+    rounding = [r for r in mem.rows["stock_ledger"].values() if r["data"]["kind"] == "rounding"]
+    assert sorted(r["data"]["value"]["minor"] for r in rounding) == [-2, 2]
+
+
+def test_a_key_with_other_lines_or_another_source_refuses() -> None:
+    mem, its, locs = _keyed_world()
+    key = str(uuid.uuid4())
+    body = {"kind": "receipt", "source": "grn:7", "key": key, "lines": _lines(its, locs)}
+    mem.apply(_run(body, mem))
+    one, two = _lines(its, locs)
+    for other in (
+            {**body, "lines": [one]},
+            {**body, "lines": [one, two, one]},
+            {**body, "lines": [{**one, "qty": "2.6"}, two]},
+            {**body, "lines": [{**one, "rate": _rate(1001)}, two]},
+            {**body, "lines": [{**one, "location": locs[1]}, two]},
+            {**body, "kind": "opening"},
+            {**body, "source": "grn:8"},
+            {key: v for key, v in body.items() if key != "source"}):
+        assert _refusal(other, mem) == "bad_input", other
+    ledger = len(mem.rows["stock_ledger"])
+    assert _refusal({**body, "kind": "adjustment", "lines": [
+        {**one, "direction": "in"}, {**two, "direction": "in"}]}, mem) == "bad_input"
+    assert len(mem.rows["stock_ledger"]) == ledger
+    # Verifier gap 2: a keyed transfer, sent again to another to_location.
+    third = mem.add("location", {"name": "Place 2", "kind": "own"})
+    move = {"kind": "transfer", "key": str(uuid.uuid4()), "lines": [
+        {"item": its[0], "location": locs[0], "qty": 1, "to_location": locs[1]}]}
+    mem.apply(_run(move, mem))
+    assert _result(move, mem).reply["replayed"] is True
+    ledger = len(mem.rows["stock_ledger"])
+    assert _refusal({**move, "lines": [{**move["lines"][0], "to_location": third}]},
+                    mem) == "bad_input"
+    assert len(mem.rows["stock_ledger"]) == ledger
+
+
+def test_a_key_with_another_batch_refuses() -> None:
+    """Verifier gap 1: the batch is part of the signature."""
+    mem, its, locs = _keyed_world()
+    first, other = (mem.add("batch", {"item": {"id": its[0]}, "batch_no": n})
+                    for n in ("B1", "B2"))
+    one = {"item": its[0], "location": locs[0], "qty": 2, "rate": _rate(40), "batch": first}
+    body = {"kind": "receipt", "key": str(uuid.uuid4()), "lines": [one]}
+    mem.apply(_run(body, mem))
+    assert _result(body, mem).reply["replayed"] is True
+    ledger = len(mem.rows["stock_ledger"])
+    for line in ({**one, "batch": other}, {k: v for k, v in one.items() if k != "batch"}):
+        assert _refusal({**body, "lines": [line]}, mem) == "bad_input", line
+    assert len(mem.rows["stock_ledger"]) == ledger
+
+
+def test_a_key_on_a_reversal_or_in_the_rev_form_refuses() -> None:
+    mem, its, locs = _keyed_world()
+    key = str(uuid.uuid4())
+    mem.apply(_run({"kind": "receipt", "key": key, "lines": _lines(its, locs)}, mem))
+    reads = len(mem.log)
+    assert _refusal({"kind": "receipt", "key": key + ops.REV, "lines": _lines(its, locs)},
+                    mem) == "bad_input"
+    assert _refusal({"kind": "reversal", "reverses": key, "key": str(uuid.uuid4())},
+                    mem) == "bad_input"
+    assert _refusal({"kind": "receipt", "key": "not-a-uuid", "lines": _lines(its, locs)},
+                    mem) == "bad_input"
+    # The input model refuses them, so the module read nothing.
+    assert len(mem.log) == reads
+
+
+def test_a_reversal_replies_its_posting_id() -> None:
+    mem, its, locs = _keyed_world()
+    key = str(uuid.uuid4())
+    mem.apply(_run({"kind": "receipt", "key": key, "lines": _lines(its, locs)}, mem))
+    got = _result({"kind": "reversal", "reverses": key}, mem)
+    assert got.reply == {"posting_id": key + ops.REV, "replayed": False} and got.writes
+
+
+def test_a_replay_through_run_logic_writes_one_audit_row_and_no_event(door) -> None:
+    key = str(uuid.uuid4())
+
+    async def replay(inp: Any, reader: Any) -> logic.ModuleResult:
+        return logic.ModuleResult([], {"posting_id": key, "replayed": True})
+
+    module = dataclasses.replace(_slow(door.clock, 0.0), run=replay,
+                                 reply_keys=frozenset({"posting_id", "replayed"}))
+    out = _call_run_logic(module, door.monkeypatch)
+    assert out.fail is None and out.logic_writes == [] and out.logic_events == []
+    assert door.seen["audit"] == [{"action": "slow", "uses": None, "class": None,
+                                   "outcome": "ran", "writes": 0, "replayed": True}]
+    assert invoke._logic_answer(out) == {"writes": [], "posting_id": key, "replayed": True}
+    out.preview = True
+    answer = invoke._logic_answer(out)
+    assert answer["preview"] is True and answer["writes"] == []
+    assert (answer["posting_id"], answer["replayed"]) == (key, True)
+
+
+def test_a_reply_with_an_undeclared_key_is_logic_bad_output_at_the_door(door) -> None:
+    async def leaky(inp: Any, reader: Any) -> logic.ModuleResult:
+        return logic.ModuleResult([], {"value": "1000"})
+
+    module = dataclasses.replace(_slow(door.clock, 0.0), run=leaky,
+                                 reply_keys=frozenset({"posting_id"}))
+    out = _call_run_logic(module, door.monkeypatch)
+    assert out.fail is not None and out.fail.reason == "logic_bad_output"
+    assert out.logic_reply == {} and door.seen["applied"] == 0
