@@ -547,6 +547,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-MDC CC-11: the visual capture of e2e/visual/cc11.visual.ts. Only a
     # local capture run sets it. It adds the long card lots to the feed.
     "CC11_LOTS",
+    # STU-L4a (task 4784): the capture rig of e2e/studio-kit-frame.spec.ts.
+    # Only a local capture run sets it. It names the folder for the captures.
+    "KIT_FRAME_SHOTS",
     # Server: uvicorn reads these from the env of acb-gateway.service.
     "FORWARDED_ALLOW_IPS", "WEB_CONCURRENCY",
     # CIV-14f: the answer watcher of the home box (scripts/home_server). The
