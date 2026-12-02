@@ -1190,7 +1190,10 @@ async def _item_start_over(p: Any, org: str, ids: dict[str, str]) -> Any:
 
 async def _item_settings_counts(p: Any, org: str, ids: dict[str, str]) -> Any:
     res = await _call(p, _admin(org), "GET", "/crm/settings/counts")
-    return res.status_code, res.json()
+    body = dict(res.json())
+    # The copy has its own key, apart from `total` (SB7b checks it).
+    body.pop("salesforce_records", None)
+    return res.status_code, body
 
 
 async def _item_switch_counts(p: Any, org: str, ids: dict[str, str]) -> Any:
@@ -1267,6 +1270,23 @@ def _get_item(path: str) -> Any:
 #: ``modules.mirrored_modules``, and the CRM chat tools that read the generic
 #: store or its fields. Each runs once with no Salesforce row and once with
 #: the copy of a real run, and the two answers must be equal.
+async def test_the_counts_answer_names_the_copy_apart_from_the_total(sf, app_engine) -> None:
+    """SB7b: the dialog reads `salesforce_records`, and `total` leaves it out."""
+    _assert_non_priv(app_engine)
+    _seed_zoho(sf, sf.org_b, mode="mirror", records=True)
+    none = await _call(sf, _admin(sf.org_b), "GET", "/crm/settings/counts")
+    assert none.status_code == 200, none.text
+    assert none.json()["salesforce_records"] == 0
+    _seed_zoho(sf, sf.org_a, mode="mirror", records=True)
+    await _sf_rows(sf, sf.org_a)
+    res = await _call(sf, _admin(sf.org_a), "GET", "/crm/settings/counts")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    expected = _sf_counts(sf, sf.org_a)
+    assert body["salesforce_records"] == sum(expected.values()) > 0
+    assert body["total"] == none.json()["total"] == sum(body["counts"].values())
+
+
 SB7_ITEMS: list[tuple[str, str, bool, Any]] = [
     ("start_over", "mirror", True, _item_start_over),
     ("settings_counts_hub", "mirror", True, _item_settings_counts),

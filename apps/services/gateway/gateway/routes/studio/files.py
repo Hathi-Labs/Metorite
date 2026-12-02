@@ -35,15 +35,18 @@ It runs no SQL. ``studio/files_store.read_file`` reads the bytes.
    they fail here.
 8. ``files_store.read_file``, bound to the package, the object, the record,
    the field and the file.
-9. D13c round 2 (P0). A viewer reads a file only when the installed version
-   is the live version of the package (``resolve.live_version``), and only a
-   file made at or after the publish of that version. A render (D13c) builds
-   its PDF from the live version with each key that some reader may not see
-   left out. A later publish can add a hide or a field, so an older file can
-   hold a value that the access of now hides. The owner reads each file. The
-   render is the one writer of a file today. An upload (FO-10, FO-67) must
-   decide again whether this rule binds its files. Fence:
-   ``test_studio_document_render_r8.py``.
+9. D13c round 2 (P0) and D13c-3. A viewer reads a file only when the
+   installed version is the live version of the package
+   (``resolve.live_version``), and only when the row of the file holds that
+   version (``app_version``). A render (D13c) builds its PDF from the live
+   version with each key that some reader may not see left out, and stamps
+   that version on the row. A later publish can add a hide or a field, so a
+   file of an older version can hold a value that the access of now hides.
+   The rule compares version numbers, never two times: a render that read
+   version N and committed after the publish of N+1 still holds N. A row with
+   no version (NULL) is closed to each viewer. The owner reads each file. The
+   render is the one writer of a file today. An upload (FO-10, FO-67) writes
+   NULL until its row decides. Fence: ``test_studio_document_render_r8.py``.
 
 **EVERY other failure is 404, with one body.** Another org, no row access, an
 uninstalled or paused install, a deleted record, a hidden key and a bad id
@@ -225,9 +228,10 @@ async def _read(db: Any, user: UserContext, package: Any, is_viewer: bool,
                     field_key=key, file_id=fid)
             except files_store.FileStoreError:
                 return None
-            # D13c round 2 (P0): a file made before the live publish may hold a
-            # value that the access of now hides, so a viewer gets none.
-            if found is not None and live is not None and found.created_at < live.published_at:
+            # D13c round 2 (P0) and D13c-3: a file of another version, or of
+            # no known version, may hold a value that the access of now
+            # hides, so a viewer gets none. Compare the numbers, never times.
+            if found is not None and live is not None and found.app_version != live.version:
                 return None
             return found
     return None
