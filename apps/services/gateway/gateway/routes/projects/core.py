@@ -39,7 +39,7 @@ import json
 import re
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
@@ -1695,6 +1695,33 @@ _AGENT_REACH_FROM_PINS = "pp.id = ANY(CAST(:vis_pins AS uuid[]))"
 _AGENT_REACH_FROM_ROOTS = "pp.parent_project_id IS NULL"
 
 
+#: H-444 gap 4 (§6.4, owner answer 88bdf55e). Added when the scope of a
+#: dispatched run sets ``email_grants`` false: a project stays in only when
+#: an ``org`` grant or a ``group:`` grant of the member reaches it. A grant to
+#: the member's own address does not count, so a task that such a grant alone
+#: shows stays out of the run. Each step filters by ``:vis_org``. The seal
+#: and the personal line of :data:`_VISIBLE_PROJECTS_SQL` still apply,
+#: because the clause it narrows keeps them. ``:vis_run_groups`` is a bind of
+#: its own, so a statement that drops ``:vis_groups`` still binds it.
+_AGENT_SHARED_ONLY_SQL = """
+  AND id IN (
+    WITH RECURSIVE shared AS (
+        SELECT g.project_id AS id FROM pm_project_grants g
+        WHERE g.organization_id = CAST(:vis_org AS uuid)
+          AND (g.subject = 'org' OR g.subject = ANY(:vis_run_groups))
+        UNION
+        SELECT c.id FROM pm_projects c
+        JOIN shared q ON c.parent_project_id = q.id
+        WHERE c.organization_id = CAST(:vis_org AS uuid)
+    )
+    SELECT id FROM shared
+  )"""
+
+#: H-444 gap 4. The pin of a run scope that has no task in reach. No project
+#: has this id, so the reach is empty and the run sees nothing.
+NO_RUN_REACH = "00000000-0000-0000-0000-000000000000"
+
+
 def _agent_has_marks(agent: AgentScope) -> bool:
     """True when the connection has pins or a left-out list (D-EA-12 rule 8).
 
@@ -1706,11 +1733,19 @@ def _agent_has_marks(agent: AgentScope) -> bool:
     return bool(agent.pinned_projects or agent.left_out_projects)
 
 
-def _narrow_for_agent(clause: str, column: str, agent: AgentScope | None) -> str:
+def _narrow_for_agent(
+    clause: str, column: str, agent: AgentScope | None, row_id: str | None = None,
+) -> str:
     """*clause*, ANDed with the agent's project set when *agent* is set.
 
     ⚠️ With ``agent`` None this returns *clause* itself, so every string is
     byte-identical to the human path (fence: ``test_mcp_edge_authority.py``).
+
+    H-444 gap 4: the scope of a dispatched run is an :class:`AgentScope` too
+    (:func:`run_scope`). ``email_grants`` false adds
+    :data:`_AGENT_SHARED_ONLY_SQL`. *row_id* is the id column of a task row.
+    With ``agent.run_task`` set, that one task stays in reach beside the
+    project set, and *clause* still applies to it.
     """
     if agent is None:
         return clause
@@ -1723,6 +1758,13 @@ def _narrow_for_agent(clause: str, column: str, agent: AgentScope | None) -> str
             else _AGENT_REACH_FROM_ROOTS
         )
         projects += _AGENT_REACH_SQL.replace("{start}", start)
+    if not agent.email_grants:
+        projects += _AGENT_SHARED_ONLY_SQL
+    if row_id is not None and agent.run_task:
+        return (
+            f"({clause} AND ({column} IN ({projects}\n)"
+            f" OR {row_id} = CAST(:vis_run_task AS uuid)))"
+        )
     return f"({clause} AND {column} IN ({projects}\n))"
 
 
@@ -1778,6 +1820,11 @@ class Visibility:
             params["vis_pins"] = [str(p) for p in self.agent.pinned_projects]
             params["vis_left_out"] = [
                 str(p) for p in self.agent.left_out_projects]
+        # H-444 gap 4: the binds of the scope of a dispatched run.
+        if self.agent is not None and self.agent.run_task:
+            params["vis_run_task"] = self.agent.run_task
+        if self.agent is not None and not self.agent.email_grants:
+            params["vis_run_groups"] = list(self.groups)
         return params
 
     def project_clause(self, column: str = "id") -> str:
@@ -1828,18 +1875,111 @@ async def resolve_visibility(db: Any, user: UserContext) -> Visibility:
     agent = getattr(user, "agent", None)
     if user is not None and user.has_permission(ORG_READ):
         # The email rides along for the task clause's assignee arm (H-304).
-        return Visibility(
+        vis = Visibility(
             unrestricted=True, email=email, groups=(),
             organization_id=organization_id, agent=agent,
         )
-    rows = (await db.execute(text(_MY_GROUPS_SQL), {"email": email})).fetchall()
-    return Visibility(
-        unrestricted=False,
-        email=email,
-        groups=tuple(r.subject for r in rows if getattr(r, "subject", None)),
-        organization_id=organization_id,
-        agent=agent,
+    else:
+        rows = (await db.execute(text(_MY_GROUPS_SQL), {"email": email})).fetchall()
+        vis = Visibility(
+            unrestricted=False,
+            email=email,
+            groups=tuple(r.subject for r in rows if getattr(r, "subject", None)),
+            organization_id=organization_id,
+            agent=agent,
+        )
+    # H-444 gap 4: a call of a dispatched run reads through the run's scope.
+    # Branch 0 never sets `run_agent`, so `agent` is None here for a run.
+    scope = await run_scope(db, user, vis)
+    return vis if scope is None else replace(vis, agent=scope)
+
+
+async def run_scope(db: Any, user: Any, vis: Visibility) -> AgentScope | None:
+    """The read scope of a call of a dispatched run, or ``None`` for any other.
+
+    H-444 gap 4 (§6.4, owner answer 88bdf55e). A dispatched run reads only
+    its task and the project tree of that task. The scope is the
+    :class:`AgentScope` shape of an outside agent, so
+    :func:`_narrow_for_agent` is the one place that narrows both:
+
+    * the pin is the root of the task's tree, so the reach is that tree;
+    * ``include_personal`` is false, so no personal project is in reach;
+    * ``email_grants`` is false for a member without ``data:org:read``, so a
+      project that a grant to the member's address alone shows is out;
+    * ``run_task`` keeps the task itself in reach.
+
+    *vis* is the member's own visibility. The task must be in it, or the
+    scope pins :data:`NO_RUN_REACH` and the run sees nothing. A run with no
+    ``run_task`` sees nothing too. Only branch 1a sets ``run_agent`` and
+    ``run_task``, after the internal bearer checked.
+    """
+    agent = getattr(user, "run_agent", None)
+    if not (isinstance(agent, str) and agent):
+        return None
+    task_id = getattr(user, "run_task", None) or ""
+    root = None
+    if task_id:
+        row = (await db.execute(
+            text(
+                "SELECT t.root_project_id FROM pm_tasks t "
+                "WHERE t.id = CAST(:run_task AS uuid) "
+                f"AND {task_visibility_clause(vis)}"
+            ),
+            {"run_task": task_id, **vis.params},
+        )).fetchone()
+        root = getattr(row, "root_project_id", None) if row is not None else None
+    if root is None:
+        _log.warning("projects.run_reach_empty", agent=agent, task_id=task_id)
+        return AgentScope(
+            connection_id=f"{DISPATCH_VIA_PREFIX}{agent}",
+            pinned_projects=(NO_RUN_REACH,), include_personal=False,
+        )
+    return AgentScope(
+        connection_id=f"{DISPATCH_VIA_PREFIX}{agent}",
+        pinned_projects=(str(root),), include_personal=False,
+        run_task=task_id, email_grants=vis.unrestricted,
     )
+
+
+async def run_reach(
+    db: Any, user: Any, alias: str = "t",
+) -> tuple[str, dict[str, Any]]:
+    """For a call of a dispatched run: ``" AND <clause>"`` and its binds.
+
+    H-444 gap 4. The personal lens (``/projects/my/...``) reads through
+    ``personal.MY_TASKS_FROM``, not through :class:`Visibility`. A read of
+    that lens ANDs this clause, so a run sees the same rows there as on the
+    board: :func:`task_visibility_clause` of the run's scope. Any other caller
+    gets ``("", {})``, and the read does not change. The binds that this
+    shares with ``mine_binds`` (``vis_email``, ``vis_org``, ``vis_groups``)
+    hold the same values.
+    """
+    return vis_reach(await run_visibility(db, user), alias)
+
+
+def vis_reach(vis: Visibility | None, alias: str = "t") -> tuple[str, dict[str, Any]]:
+    """``(" AND <task clause of vis>", binds)``, or ``("", {})`` for ``None``.
+
+    H-444 gap 4. The one rendering of a run's reach for a read outside
+    :class:`Visibility`. *vis* is :func:`run_visibility`.
+    """
+    if vis is None:
+        return "", {}
+    return f" AND {task_visibility_clause(vis, alias)}", vis.params
+
+
+async def run_visibility(db: Any, user: Any) -> Visibility | None:
+    """The :class:`Visibility` of a call of a dispatched run, or ``None``.
+
+    H-444 gap 4. A read outside the seam that must narrow a run uses this:
+    ``task_visibility_clause`` for a task row, ``project_clause`` for a
+    project row. Any other caller gets ``None``, and the read does not
+    change. It is :func:`resolve_visibility`, so the run's scope is
+    :func:`run_scope` and nothing else.
+    """
+    if not getattr(user, "run_agent", None):
+        return None
+    return await resolve_visibility(db, user)
 
 
 #: One member's effective permissions, assembled the way `/auth/me` assembles
@@ -2374,7 +2514,10 @@ def task_visibility_clause(vis: Visibility, alias: str = "t") -> str:
     # Strict `vis.agent` on purpose: a Visibility-like stand-in without the
     # field raises AttributeError, so a future duck-typed scope cannot drop
     # the agent narrowing by leaving the field out (fails closed).
-    return _narrow_for_agent(clause, f"{alias}.project_id", vis.agent)
+    # H-444 gap 4: `row_id` keeps the task of a dispatched run in reach.
+    return _narrow_for_agent(
+        clause, f"{alias}.project_id", vis.agent, row_id=f"{alias}.id",
+    )
 
 
 def triage_exclusion_clause(alias: str = "t") -> str:

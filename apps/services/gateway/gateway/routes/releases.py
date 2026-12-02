@@ -60,6 +60,8 @@ from acb_common import get_logger, get_settings
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from gateway.db import tenant_session
+from gateway.github_writeback import on_release as writeback_on_release
+from gateway.github_writeback import writeback_allowed
 from gateway.routes.github.webhook import signature_ok
 from pydantic import (
     AwareDatetime,
@@ -211,8 +213,34 @@ WHERE (cardinality(e.pr_refs) < 500 AND NOT (e.pr_refs @> EXCLUDED.pr_refs))
    OR EXCLUDED.released_at < e.released_at
    OR (EXCLUDED.live_at IS NOT NULL
        AND (e.live_at IS NULL OR EXCLUDED.live_at < e.live_at))
-RETURNING id, (xmax = 0) AS inserted
+RETURNING id, (xmax = 0) AS inserted, pr_refs, live_at
 """
+
+#: SF-8b: the stored record of the same key, before the write.
+_BEFORE_SQL = """
+SELECT pr_refs, live_at
+  FROM pm_release_events
+ WHERE organization_id = CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)
+   AND repository = :repository
+   AND served_sha = :served_sha
+"""
+
+
+#: The read before the write failed: post nothing, so no ref posts twice.
+_UNREAD = object()
+
+
+def _newly_live(before: Any, row: Any) -> list[str]:
+    """The refs that this write made live (SF-8b). A new record: all of its
+    refs. A merge: the added refs, or every ref when ``live_at`` was null
+    before. With no ``live_at``, none."""
+    if before is _UNREAD or getattr(row, "live_at", None) is None:
+        return []
+    refs = [str(r) for r in (getattr(row, "pr_refs", None) or [])]
+    if before is None or before.live_at is None:
+        return refs
+    old = {str(r) for r in (before.pr_refs or [])}
+    return [r for r in refs if r not in old]
 
 #: The newest stored record of one repository in the box org. The org arm
 #: repeats what FORCE RLS holds.
@@ -277,6 +305,19 @@ async def receive_release_record(request: Request) -> JSONResponse:
         return _bad_shape(exc, "bad_record")
     # 6. The write, bound to the box org. The DEFAULT stamps the org.
     async with tenant_session(org) as db:
+        # SF-8b: the record before the write, to find the newly live refs.
+        # Only when the write-back is on for the org, so off reads nothing.
+        before = None
+        if writeback_allowed(org):
+            try:
+                async with db.begin_nested():
+                    before = (await db.execute(text(_BEFORE_SQL), {
+                        "repository": record.repository,
+                        "served_sha": record.served_sha,
+                    })).first()
+            except Exception as exc:
+                _log.warning("releases.writeback_read_failed", error=type(exc).__name__)
+                before = _UNREAD
         row = (await db.execute(text(_INSERT_SQL), {
             "repository": record.repository,
             "release_sha": record.release_sha,
@@ -289,6 +330,9 @@ async def receive_release_record(request: Request) -> JSONResponse:
             "released_at": record.released_at,
             "live_at": record.live_at,
         })).first()
+        if row is not None:
+            await writeback_on_release(db, org, _newly_live(before, row),
+                                       getattr(row, "live_at", None))
     if row is None:
         _log.info("releases.duplicate", served_sha=record.served_sha[:12])
         return JSONResponse({"duplicate": True}, status_code=200)

@@ -40,6 +40,7 @@ from uuid import uuid4
 import pytest
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit._tenant_ladder import triggers_off
 
 pytest.importorskip("sqlalchemy")
 
@@ -1674,8 +1675,7 @@ def _strip(p: Any, row: Any, *keys: str) -> None:
     """Take *keys* out of "before" and "after" of one change row, as main's
     code wrote it before CRM-M3b. The guard trigger of migration 341 keeps a
     row fixed, so the test turns the triggers off for its own write."""
-    with p.admin_engine.begin() as c:
-        c.execute(text("SET LOCAL session_replication_role = replica"))
+    with p.admin_engine.begin() as c, triggers_off(c, "crm_change_log"):
         for key in keys:
             c.execute(text(
                 "UPDATE crm_change_log SET before = before - CAST(:k AS text), "

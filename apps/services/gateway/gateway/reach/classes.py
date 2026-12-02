@@ -109,6 +109,10 @@ REACH_CLASS: dict[str, str] = {
     # provider_alerts` sends its own push through the one sender, once an
     # hour at most, so the Reach loop never sends it a second time.
     "provider_alert": "none",
+    # WS-STU I8b-1b (ai_studio.md §8.2, "The reach"): a member asks an admin
+    # to connect a provider. The item stays in the app: no mail and no push.
+    # A wider class waits for an owner decision.
+    "connection_ask": "none",
 }
 
 #: The kinds that never go on WhatsApp: no brief, no template parameter, no
