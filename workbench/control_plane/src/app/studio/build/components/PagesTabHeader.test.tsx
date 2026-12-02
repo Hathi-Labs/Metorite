@@ -5,6 +5,10 @@
  * Mutation 1: drop `<HeaderEditor` from the page card. "draws the header controls with labels" turns red.
  * Mutation 2: drop `disabled={locked` from a header control. "locks every header control" turns red.
  * Mutation 3: drop the `countShows` note. "says when the count needs a list action" turns red.
+ *
+ * STU-AF7f (task 4865):
+ * Mutation 4: give the header text `maxLength={PAGE_CAPS.headerText}`. "takes a full header of emoji in the field" turns red.
+ * Mutation 5: drop `invalid=` from a header field. "marks a refused header field invalid" turns red.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -13,7 +17,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { HEADER_BLANK } from "@/lib/studio/pagesTabModel";
+import { PAGE_CAPS } from "@/lib/studio/pageModel";
+import { COUNT_LABEL_LONG, HEADER_BLANK, HEADER_LONG, countLabelWhy, headerTextWhy } from "@/lib/studio/pagesTabModel";
 
 import PagesTab from "./PagesTab";
 
@@ -48,8 +53,8 @@ describe("PagesTab header editor", () => {
     const html = draw(base({ text: "Open orders.", count: { object: "order", label: "open" } }));
     for (const l of LABELS) tagOf(html, l);
     expect(tagOf(html, LABELS[0])).toContain('value="Open orders."');
-    expect(tagOf(html, LABELS[0])).toContain('maxLength="160"');
-    expect(tagOf(html, LABELS[3])).toContain('maxLength="40"');
+    expect(tagOf(html, LABELS[0])).toContain('maxLength="320"');
+    expect(tagOf(html, LABELS[3])).toContain('maxLength="80"');
   });
 
   it("shows the words that its message names on the remove button", () => {
@@ -64,7 +69,30 @@ describe("PagesTab header editor", () => {
     expect(src.split("onEdit={clear}")).toHaveLength(3); // the header text and the count label
     expect(src.indexOf('{refusal("text")}')).toBeLessThan(src.indexOf("Count of the ${pageId} page"));
     const input = readFileSync(fileURLToPath(new URL("./CommitInput.tsx", import.meta.url)), "utf8");
-    expect(input).toContain("setText(e.target.value); onEdit?.();");
+    expect(input).toContain("typedText(prev, el.value, maxChars, composing)");
+    expect(input).toContain("onCompositionEnd=");
+    expect(input).toContain("onEdit?.();");
+  });
+
+  it("takes a full header of emoji in the field, and the model refuses one more", () => {
+    const html = draw(base({ text: "Open orders.", count: { object: "order", label: "open" } }));
+    const maxOf = (l: string) => Number(/maxLength="(\d+)"/.exec(tagOf(html, l))?.[1]);
+    for (const [l, cap, why, say] of [
+      [LABELS[0], PAGE_CAPS.headerText, headerTextWhy, HEADER_LONG],
+      [LABELS[3], PAGE_CAPS.countLabel, countLabelWhy, COUNT_LABEL_LONG],
+    ] as const) {
+      expect("😀".repeat(cap).length, l).toBeLessThanOrEqual(maxOf(l));
+      expect(why("😀".repeat(cap)), l).toBeNull();
+      expect(why("😀".repeat(cap + 1)), l).toBe(say);
+    }
+  });
+
+  it("marks a refused header field invalid, as the sections editor does", () => {
+    const src = readFileSync(fileURLToPath(new URL("./PagesTab.tsx", import.meta.url)), "utf8");
+    expect(src).toContain('invalid={invalidOf("text")}');
+    expect(src).toContain('invalid={invalidOf("label")}');
+    expect(src).toContain("<p id={whyId} role=\"alert\"");
+    expect(draw(base({ text: "Open orders.", count: { object: "order", label: "open" } }))).not.toContain("aria-invalid");
   });
 
   it("locks every header control", () => {

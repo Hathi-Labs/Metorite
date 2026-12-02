@@ -1440,8 +1440,21 @@ def _check_skill_ref(
 def _check_set_keys(
     ai: int, a: ActionDef, objects: dict[str, set[str]], out: list[ManifestError]
 ) -> None:
-    """A create or update action sets only fields of its target object."""
+    """A create or update action sets only fields of its target object.
+
+    STU-F10b-2a (decision 4): a ``set`` binds a create or an update only. A
+    ``set`` with a key on another verb of an object, such as a delete or a
+    read, is an error at ``$.actions[i].set`` that names the verb. The door
+    refuses it at run time too (``invoke.BAD_SET``)."""
     m = _USES_RE.fullmatch(a.uses)
+    if m and m.group("obj") and a.set and m.group("op") not in ("create", "update"):
+        out.append(
+            _err(
+                f"$.actions[{ai}].set",
+                f"Only a create or an update can set fields, and this action is `{m.group('op')}`.",
+            )
+        )
+        return
     if not (m and m.group("obj") in objects and m.group("op") in ("create", "update")):
         return
     for key in a.set or {}:

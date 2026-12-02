@@ -1324,6 +1324,21 @@ html[data-look="glass"] .cc-control:is(input, textarea) {
   outline-offset: -1px;
 }
 
+/* A field that the model refused (STU-AF7f, task 4865). The field carries
+   `data-refused="true"`, so it takes the danger border, and its focus ring
+   turns to the danger colour too. A blue ring on a refused field told the
+   member that nothing was wrong. One rule for the field of an editor that sets the
+   attribute (CommitInput), so no app writes its own colour. It is not keyed
+   on `aria-invalid`: other screens set that, and nobody has looked at them
+   with a red border. Fence:
+   src/lib/theme/fieldFocus.test.ts. */
+.cc-control:is(input, textarea)[data-refused="true"] {
+  border-color: var(--destructive);
+}
+.cc-control:is(input, textarea)[data-refused="true"]:focus-visible {
+  outline-color: var(--destructive);
+}
+
 /* ── Prose that follows the theme ───────────────────────────────────────
    `@tailwindcss/typography` ships one grey palette for light and
    `prose-invert` for dark. This app is dark by default and turns light
