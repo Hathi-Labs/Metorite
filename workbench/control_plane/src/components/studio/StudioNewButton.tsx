@@ -13,10 +13,13 @@ import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { NewButton } from "@/lib/studio/dialogModel";
 import { computedKeys } from "@/lib/studio/inlineEdit";
 import { fieldSpecs, formFields } from "@/lib/studio/packagePreview";
+import type { RelationTargets } from "@/lib/studio/relationPick";
 import type { ObjectRow } from "@/lib/studio/realDoor";
 
-export default function StudioNewButton({ button, object, door }: {
+export default function StudioNewButton({ button, object, door, targets }: {
   button: NewButton; object: ObjectRow; door: StudioDataDoor;
+  /** REL-R3. The objects that a relation field of the form picks from. */
+  targets?: RelationTargets;
 }) {
   const [open, setOpen] = useState(false);
   const fields = useMemo(() => formFields(fieldSpecs(object), computedKeys(object.rules)), [object]);
@@ -26,7 +29,7 @@ export default function StudioNewButton({ button, object, door }: {
         {button.label}
       </Button>
       <StudioFormDialog open={open} onClose={() => setOpen(false)} title={button.title} fields={fields}
-        door={door} action={button.action} submitLabel="Add record" savedMessage="Record added" />
+        door={door} action={button.action} targets={targets} submitLabel="Add record" savedMessage="Record added" />
     </>
   );
 }

@@ -105,7 +105,18 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
     WS-STU B1b-3 adds one reader of another right: `approve_mcp_tool` reads
     `integrations:manage` (`routes/integrations.MANAGE_PERMISSION`), the right
     that connects and edits an MCP server. It reads no share verb. The test
-    takes out its one entry first."""
+    takes out its one entry first.
+
+    WS-STU J7a adds one reader of another right: `_admin_gate` of
+    `code_settings.py` reads `admin:access:manage` (`CODE_ADMIN_RIGHT`), the
+    right of `routes/crm/access.py` `ADMIN_PERMISSION`. Each of the four
+    admin routes of the code right calls it. It reads no share verb. The
+    test takes out its one entry first.
+
+    WS-STU J3c-2 adds one reader in `skills.py`: `set_skill_state`, with one
+    `user.has_permission(SHARE_RIGHT)`. A holder of the verb pauses and
+    resumes an `org` skill of another member (the answer goes to the store
+    as `can_publish`), only for an org in `WORKFLOW_STOP_ORGS`."""
     import ast
 
     from gateway.routes.studio import packages
@@ -143,8 +154,9 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
         names.remove(share_name)
         calls.remove(share_call)
     # WS-STU J2c: the skill share reads the verb once in each of four handlers.
+    # WS-STU J3c-2: the holder path of the skill state reads it once too.
     for handler in ("list_skill_shares", "approve_skill_share", "reject_skill_share",
-                    "unshare_skill"):
+                    "unshare_skill", "set_skill_state"):
         share_name = ("skills.py", handler, "Load")
         share_call = ("skills.py", handler, "user.has_permission(SHARE_RIGHT)")
         assert names.count(share_name) == 1 and calls.count(share_call) == 1, (
@@ -162,6 +174,10 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
                     "user.has_permission(_integrations.MANAGE_PERMISSION)")
     assert calls.count(approve_call) == 1, calls
     calls.remove(approve_call)
+    # WS-STU J7a: the admin routes of the code right read the access right once.
+    code_call = ("code_settings.py", "_admin_gate", "user.has_permission(CODE_ADMIN_RIGHT)")
+    assert calls.count(code_call) == 1, calls
+    calls.remove(code_call)
 
     assert verbs == [("packages.py", "<module>", "constant")], verbs
     assert sorted(names) == [("packages.py", "<module>", "Store"),

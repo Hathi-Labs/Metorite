@@ -54,6 +54,7 @@ from urllib.parse import quote
 
 import httpx
 from acb_common import get_logger
+from acb_common.brand import branded
 from acb_common.settings import internal_auth_headers
 
 from acb_skills.company_search_tools import _gateway_url
@@ -76,12 +77,12 @@ UNPINNED = ('Unpinned this chat. Your chat list shows the change after you reloa
 
 #: The refusals that send no request.
 NOT_A_CHOICE = "Nothing changed. Say whether to pin this chat or to unpin it."
-NO_MEMBER = ("Nothing changed. Metorite could not confirm who asked in this chat. "
-             "Use Pin on the chat's row in your chat list.")
-NO_CHAT = ("Nothing changed. This run has no chat to pin. Open the chat in the "
-           "Metorite web app and use Pin on its row.")
-ON_WHATSAPP = ("Nothing changed. A pin belongs to your chat list in the Metorite web "
-               "app. Open the chat there and use Pin on its row.")
+NO_MEMBER = (branded("Nothing changed. Metorite could not confirm who asked in this chat. "
+             "Use Pin on the chat's row in your chat list."))
+NO_CHAT = (branded("Nothing changed. This run has no chat to pin. Open the chat in the "
+           "Metorite web app and use Pin on its row."))
+ON_WHATSAPP = (branded("Nothing changed. A pin belongs to your chat list in the Metorite web "
+               "app. Open the chat there and use Pin on its row."))
 
 #: The answers of a request that the route refused or did not answer.
 NOT_FOUND = ("Nothing changed. Pin is off for your organization, or this chat is not "
@@ -90,8 +91,8 @@ ARCHIVED = ("This chat is archived. Restore it from your archived chats, then pi
             "it.")
 FORBIDDEN = ("Nothing changed. Your account cannot pin a chat here. It needs its own "
              "address and the chat feature. Ask your admin.")
-NO_IDENTITY = ("Nothing changed. Metorite could not confirm your account. Try again "
-               "in a minute.")
+NO_IDENTITY = (branded("Nothing changed. Metorite could not confirm your account. Try again "
+               "in a minute."))
 NO_ANSWER = ("Nothing changed. The chat list did not answer. Try again, or use Pin "
              "on the chat's row.")
 

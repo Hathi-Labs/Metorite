@@ -967,9 +967,12 @@ async def call_agent_background(agent_name: str, message: str) -> str:
 
     # STU-G1: a background run keeps delegation (§4.3.1), so it asks no pack
     # refusal. A pack-only owner never runs at all, so it asks that one.
-    from acb_skills.tool_packs import pack_only_refusal
+    # RSA-2 (B2c): a run that retires the owner refuses it too. The rule reads
+    # the record of the run only, so a run with no record keeps the hand-off.
+    from acb_skills.tool_packs import pack_only_refusal, retired_refusal
 
-    refusal = _delegation_refusal(agent_name) or pack_only_refusal(agent_name)
+    refusal = (_delegation_refusal(agent_name) or pack_only_refusal(agent_name)
+               or retired_refusal(agent_name))
     if refusal:
         return refusal
 

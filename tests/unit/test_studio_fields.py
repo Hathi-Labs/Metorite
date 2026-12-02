@@ -438,7 +438,7 @@ def test_record_json_holds_at_most_the_cap() -> None:
     ({"type": "text", "options": ["a"]}, "options", "Only a select"),
     ({"type": "text", "to": "crm.account"}, "to", "Only a relation"),
     ({"type": "relation"}, "to", "needs a `to`"),
-    ({"type": "relation", "to": "Account"}, "to", "<app>.<object>"),
+    ({"type": "relation", "to": "Account"}, "to", "core target"),
     ({"type": "longText", "hot": True}, "hot", "cannot be hot"),
     ({"type": "text", "hot": True, "many": True}, "hot", "`many` cannot be hot"),
     ({"type": "multiSelect", "options": ["a"], "many": True}, "many", "no `many`"),

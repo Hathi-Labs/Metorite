@@ -85,6 +85,7 @@ from collections.abc import Collection
 from typing import Annotated
 
 from acb_common import app_manifests, bind_run_context, db_busy, get_logger, tenant_redis
+from acb_common.brand import branded
 from acb_common.db import bind_tenant, clear_tenant
 from acb_common.settings import (
     RUN_AGENT_HEADER,
@@ -582,7 +583,7 @@ async def _read_connection(
 
 
 #: The detail of the 503 of a Redis outage on a write (EA3-28).
-WRITES_UNAVAILABLE_DETAIL = "Metorite could not check this change. Try again."
+WRITES_UNAVAILABLE_DETAIL = branded("Metorite could not check this change. Try again.")
 
 #: The details of the two 429 answers of the cap (EA3-30, MCP-G28a). The
 #: edge reads them from ``agent_oauth`` to name the counter that refused.
@@ -747,7 +748,7 @@ async def _claim_write(
 
 
 #: The detail of the 503 of a Redis outage on a door read (MCP-P1a, AD-13).
-DOOR_UNAVAILABLE_DETAIL = "Metorite could not check this read. Try again."
+DOOR_UNAVAILABLE_DETAIL = branded("Metorite could not check this read. Try again.")
 
 #: The detail of the 429 of the door read cap (AD-13).
 DOOR_READ_CAP_DETAIL = "Too many reads from this connection. Wait a few minutes."
