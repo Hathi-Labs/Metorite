@@ -289,6 +289,22 @@ describe("Postgres constraint text (round 3)", () => {
     expect(failureWords(new Error(message))).toBe(FAILURE_FALLBACK);
   });
 
+  it.each([
+    "ERROR:  INSERT INTO crm_deals (id, name) VALUES ($1, $2)",
+    "ERROR:  update crm_deals set stage = $1 where id = $2",
+    "ERROR:  select id from crm_deals where org = 1",
+    "ERROR:  DELETE FROM crm_field_defs WHERE organization_id = CAST(:o AS uuid)",
+    'ERROR:  syntax error at or near "FROM"',
+    "ERROR:  permission denied for table crm_deals",
+    'ERROR: INSERT INTO crm_deals (id) VALUES ($1)',
+    "connect ECONNREFUSED 127.0.0.1:5432",
+    "getaddrinfo ENOTFOUND db",
+    'Traceback (most recent call last):\n  File "x.py", line 1',
+  ])("raw database, Node or Python text %s gives the fallback", (message) => {
+    expect(failureWords(new Error(message))).toBe(FAILURE_FALLBACK);
+    expect(failureWords(message)).toBe(FAILURE_FALLBACK);
+  });
+
   it("a bare Error: prefix stays, because it can start a sentence", () => {
     expect(failureWords(new Error("Error: the stage name is empty."))).toBe("Error: the stage name is empty.");
   });

@@ -147,7 +147,13 @@ const RAW: readonly RegExp[] = [
   // snake_case name. "Update the stage name, then save." has no cue. A "?"
   // is no cue, because a sentence ends with one. A bracket is one, so
   // "Update the stage (Won) first." falls back: a rare false positive.
-  /^\s*(?:select|insert\s+into|update|delete\s+from|with)\b(?=[\s\S]*(?:\$\d|(?<![\w:]):[a-z_]\w*|%s|[=<>]|\(|;|\*|\b[a-z][a-z0-9]*_[a-z0-9_]+\b))/i,
+  /^\s*(?:ERROR:\s*)?(?:select|insert\s+into|update|delete\s+from|with)\b(?=[\s\S]*(?:\$\d|(?<![\w:]):[a-z_]\w*|%s|[=<>]|\(|;|\*|\b[a-z][a-z0-9]*_[a-z0-9_]+\b))/i,
+  // psql and the server log print "ERROR:" and two spaces before the text of
+  // the database: that shape is raw, whatever follows. A sentence that starts
+  // with "Error: " and one space stays.
+  /^\s*ERROR:\s{2,}\S/,
+  // Node and Python phrasing in front of a code or a trace.
+  /^(?:connect|getaddrinfo|read|write)\s+E[A-Z]{3,}\b|^Traceback \(most recent call last\)/,
   // More engine and Node phrasing, at the start.
   /^(?:Assignment to constant variable|Converting circular structure to JSON|Cannot convert undefined or null to object|Invalid or unexpected token)\b/,
   /^(?:ENOENT|ECONNREFUSED|ETIMEDOUT|ECONNRESET|EAI_AGAIN|EACCES|EPERM|EPIPE|ENOTFOUND|EHOSTUNREACH|EADDRINUSE)\b/,
