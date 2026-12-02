@@ -67,8 +67,7 @@ WHEN = {
     # so the line says "read and change". STB-6a adds the workflow reads.
     # WS-67 TS-1b: the core builds an app, and studio-more holds the rest.
     "studio": (
-        "Load for AI Studio: build an app from a brief (manifest, actions), check it, "
-        "show the plan card, save and publish it."),
+        "Load for AI Studio, or a new tracker, register, log or approval flow: offer a small app first, then build and publish it."),
     "studio-more": (
         "Load for AI Studio: manage skills, ready apps, delete an app, read workflows, "
         "or read and change the records of a package."),
