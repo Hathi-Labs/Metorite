@@ -1042,7 +1042,8 @@ def nworld(world, monkeypatch):
 
     async def setup() -> None:
         async with tenant_session(w.a) as db:
-            made = await packages_store.create_package(db, ANA, _visits_manifest(mid))
+            made = await packages_store.create_package(
+                db, ANA, _visits_manifest(mid), author=packages_store.NO_HISTORY)
             assert await packages_store.publish_version(db, ANA, made.id, "v1", catalog={})
             obj = await objects_store.define_object(db, ANA, package_id=made.id, name="visit",
                                                     fields=_VISIT_FIELDS)
@@ -1124,7 +1125,8 @@ def test_r8_f10b2b_field_visits_loads_with_the_create_and_the_update_tool(
 
     async def make() -> str:
         async with tenant_session(world.a) as db:
-            made = await packages_store.create_package(db, ANA, manifest)
+            made = await packages_store.create_package(
+                db, ANA, manifest, author=packages_store.NO_HISTORY)
             assert await packages_store.publish_version(db, ANA, made.id, "v1", catalog={})
         return made.id
 
