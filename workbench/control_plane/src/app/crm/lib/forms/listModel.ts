@@ -43,3 +43,11 @@ export function updatedText(iso: string): string {
   if (Number.isNaN(d.getTime())) return "";
   return d.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
 }
+
+/**
+ * Does a click inside a row open the form? Not when it lands on a link, a button, a menu or a field:
+ * those do their own work. The row menu is portalled, and its clicks still bubble to the row in React.
+ */
+export function rowOpensOnClick(target: { closest: (selector: string) => unknown } | null): boolean {
+  return !target || !target.closest("a, button, input, select, textarea, [role='menu'], [role='menuitem']");
+}

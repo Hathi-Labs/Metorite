@@ -2,7 +2,7 @@
 
 /**
  * One field of the form being edited (CRM-FORMS-UI, task 4934): label, kind,
- * Required, placeholder, the options of a choice list, and "Maps to". The
+ * Required, placeholder, the options of a dropdown list, and "Saves to". The
  * move buttons are real buttons, so the keyboard reaches them. The repo has
  * no shared sortable list, so there is no drag handle.
  */
@@ -75,10 +75,10 @@ export default function FieldRow({
           />
         </div>
         <div className="space-y-1">
-          <label htmlFor={`${uid}-kind`} className="block text-xs font-medium text-foreground">Kind</label>
+          <label htmlFor={`${uid}-kind`} className="block text-xs font-medium text-foreground">Type</label>
           <SelectButton
             id={`${uid}-kind`}
-            label="Kind"
+            label="Type"
             value={field.kind}
             options={KINDS.map((k) => ({ value: k, label: KIND_LABELS[k] }))}
             onChange={(v) => onKind(v as FormFieldKind)}
@@ -86,10 +86,10 @@ export default function FieldRow({
           />
         </div>
         <div className="space-y-1 sm:col-span-2">
-          <label htmlFor={`${uid}-map`} className="block text-xs font-medium text-foreground">Maps to</label>
+          <label htmlFor={`${uid}-map`} className="block text-xs font-medium text-foreground">Saves to (CRM field)</label>
           <SelectButton
             id={`${uid}-map`}
-            label="Maps to"
+            label="Saves to (CRM field)"
             value={keyOf(field.maps_to)}
             options={mapOptions}
             onChange={(v) => {

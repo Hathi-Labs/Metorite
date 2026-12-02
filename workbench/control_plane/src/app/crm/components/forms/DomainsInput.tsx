@@ -20,7 +20,8 @@ export function takeDomains(
   raw: string,
 ): { next: string[]; error: string | null } {
   const next = [...current];
-  for (const piece of raw.split(/[,\s]+/)) {
+  // Split on commas and new lines only: a space inside an entry is a mistake to show, not a second entry.
+  for (const piece of raw.split(/[,\n]+/)) {
     const value = normaliseDomain(piece);
     if (!value) continue;
     if (!isAllowedDomain(value)) return { next, error: `"${piece.trim()}" is not a website name. Write it like example.com.` };

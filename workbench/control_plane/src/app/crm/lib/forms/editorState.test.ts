@@ -113,7 +113,7 @@ describe("validation", () => {
   it("needs an owner, and two or more for a round robin", () => {
     expect(msgs({ ...valid(), owner_rule: { kind: "member", email: "" } })).toContain("Pick the member who owns new submissions.");
     expect(msgs({ ...valid(), owner_rule: { kind: "round_robin", emails: ["asha@example.com"] } })).toContain(
-      "Round robin needs at least two members. Pick two or more.",
+      "Taking turns needs at least two members. Pick two or more.",
     );
     expect(msgs({ ...valid(), owner_rule: { kind: "round_robin", emails: OWNERS.slice(0, 2).map((o) => o.email) } })).toEqual([]);
   });

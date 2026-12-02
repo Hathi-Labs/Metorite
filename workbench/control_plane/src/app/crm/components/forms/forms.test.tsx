@@ -60,7 +60,7 @@ describe("FormEditor", () => {
       "Where do submissions go?",
       "Each submission becomes a Lead.",
       "Fields",
-      "Maps to",
+      "Saves to (CRM field)",
       "Owner of new submissions",
       "Where may the form show up?",
       ANY_SITE_WARNING,
@@ -71,7 +71,7 @@ describe("FormEditor", () => {
       "Discard",
       "Preview",
       "Save the form to take it live.",
-      "The Embed tab opens after you save the form.",
+      "Save the form first. Then the Embed tab opens.",
     ]) {
       expect(out).toContain(w);
     }
@@ -100,6 +100,32 @@ describe("FormEditor", () => {
       const named = /aria-label=/.test(tag) || (id && out.includes(`for="${id}"`));
       expect(named, tag).toBeTruthy();
     }
+  });
+  it("says Not saved yet for a new form, and never All changes saved", () => {
+    const out = html(createElement(FormEditor, { ...props, form: null }));
+    expect(out).toContain("Not saved yet");
+    expect(out).not.toContain("All changes saved.");
+    const save = [...out.matchAll(/<button[^>]*>/g)].map((m) => m[0]).filter((t) => t.includes("cc-button")).find((_, i, all) => i === all.length - 1)!;
+    expect(out.slice(out.lastIndexOf("<button")).startsWith(save)).toBe(true);
+    expect(save).not.toContain(' disabled=""');
+  });
+  it("disables the Embed tab of a new form with aria-disabled and a hint", () => {
+    const out = html(createElement(FormEditor, { ...props, form: null }));
+    expect(out).toMatch(/<button[^>]*role="tab"[^>]*aria-disabled="true"/);
+    expect(out).toContain("Save the form first");
+  });
+  it("uses plain words: Saves to, Type, Dropdown list, Take turns", async () => {
+    const deal = (await forms()).find((f) => f.target.kind === "deal")!;
+    const out = html(createElement(FormEditor, { ...props, form: deal }));
+    expect(out).toContain(">Type<");
+    expect(out).toContain("Saves to (CRM field)");
+    expect(out).toContain("Take turns");
+    expect(out).not.toContain("Round robin");
+    expect(out).not.toContain(">Kind<");
+    expect(out).not.toContain("Maps to");
+    const rr = (await forms()).find((f) => f.owner_rule.kind === "round_robin")!;
+    const out2 = html(createElement(FormEditor, { ...props, form: rr }));
+    expect(out2).toContain("Each new lead goes to the next member in turn.");
   });
   it("draws the Embed tab for a saved form", async () => {
     const live = (await forms()).find((f) => f.status === "live")!;
@@ -169,6 +195,12 @@ describe("EmbedTab", () => {
     expect(out).toContain('aria-live="polite"');
     expect(out).toContain("readOnly");
   });
+  it("gives no two elements the same aria-label", async () => {
+    const live = (await forms()).find((f) => f.status === "live")!;
+    const out = html(createElement(EmbedTab, { form: live }));
+    const labels = [...out.matchAll(/aria-label="([^"]+)"/g)].map((m) => m[1]);
+    expect(new Set(labels).size).toBe(labels.length);
+  });
   it("says a live form takes submissions", async () => {
     const live = (await forms()).find((f) => f.status === "live")!;
     expect(html(createElement(EmbedTab, { form: live }))).toContain("Anyone with the link can send you a submission.");
@@ -200,9 +232,14 @@ describe("DomainsInput", () => {
     expect(takeDomains([], "HTTPS://A.com/x, b.org").next).toEqual(["a.com", "b.org"]);
   });
   it("stops at a bad entry and says it", () => {
-    const out = takeDomains(["a.com"], "b.org nope!");
+    const out = takeDomains(["a.com"], "b.org, nope!");
     expect(out.error).toContain("nope!");
     expect(out.next).toEqual(["a.com", "b.org"]);
+  });
+  it("shows a bad entry whole and does not split it at the space", () => {
+    const out = takeDomains([], "bad domain!");
+    expect(out.error).toContain("bad domain!");
+    expect(out.next).toEqual([]);
   });
   it("does not add one twice", () => {
     expect(takeDomains(["a.com"], "a.com").next).toEqual(["a.com"]);

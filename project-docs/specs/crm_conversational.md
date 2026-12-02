@@ -648,7 +648,7 @@ A `form` value needs a migration on the `source` CHECK of four tables. A Mirror 
 
 Task 4934 built the Forms section of the CRM. It is client only and dark behind `CRM_FORMS_ORGS`. It talks to a mock in memory until task 4933 lands the gateway client.
 
-**Tab and URL.** The tab is `?tab=forms`. It shows the list. `&form=<id>` opens the editor of one form, and `&form=new` opens a new form. `&ftab=edit` or `&ftab=embed` picks the tab inside the editor, and an unknown value opens Edit.
+**Tab and URL.** The tab is `?tab=forms`. It shows the list. `&form=<id>` opens the editor of one form, and `&form=new` opens a new form, and it always opens on Edit. `&ftab=edit` or `&ftab=embed` picks the tab inside the editor, and an unknown value opens Edit.
 
 **Rail row and gates.** The rail row "Forms" shows only for a Native org with the flag on. A Mirror org and an org with the flag off get one plain line in the shared empty state.
 
@@ -656,13 +656,13 @@ Task 4934 built the Forms section of the CRM. It is client only and dark behind 
 
 1. Name, required, 80 letters at most.
 2. Where do submissions go. A Lead is the default. A Deal adds a Pipeline and a Stage, and the editor preselects the first stage.
-3. Fields. Each field has a label, a kind, Required, a placeholder, the options of a choice list and "Maps to". The buttons move a field up or down. There is no drag handle, because the repo has no shared sortable list.
-4. Owner of new submissions. One member, or round robin with two members or more.
+3. Fields. Each field has a label, a type, Required, a placeholder and "Saves to (CRM field)". A dropdown list also has options. The buttons move a field up or down. There is no drag handle, because the repo has no shared sortable list.
+4. Owner of new submissions. One member, or Take turns with two members or more. Each new lead goes to the next member in turn.
 5. Where the form may show up. Chips of website names. An empty list means any website, and the editor warns.
 6. After the visitor sends it. A message of 300 letters at most, or an `https://` address of 500 letters at most.
 7. Consent and limits. The marketing box switch, and the daily cap from 1 to 10000. The wording of the notice and of the box comes from the server.
 
-The status control in the header sets Draft, Live or Closed. The first go-live asks once: "Anyone with the link can send you a submission."
+The status control in the header sets Draft, Live or Closed. A new form shows "Not saved yet" until the first save. A dirty editor asks before the Back button, the Back arrow and a rail click leave it. The first go-live asks once: "Anyone with the link can send you a submission."
 
 **Rules the editor enforces** (`lib/forms/editorState.ts`).
 
@@ -670,13 +670,13 @@ The status control in the header sets Draft, Live or Closed. The first go-live a
 - A Lead needs a mapped name, email or phone. A Deal needs a mapped contact name or email.
 - Two fields may not map to the same CRM field.
 - A mapped CRM field that the CRM requires needs a required form field.
-- A mapping must fit the kind of the field and the target of the form. A change of kind or target clears a mapping that no longer fits.
-- A choice list has at least one option. Round robin has two owners or more.
+- A mapping must fit the type of the field and the target of the form. A change of type or target clears a mapping that no longer fits.
+- A dropdown list has at least one option. Taking turns needs two owners or more.
 - Each website name passes `normaliseDomain` and `isAllowedDomain`.
 
 **The preview rule.** `lib/forms/previewModel.ts` turns a form into a view model. `FormPreview` draws that model with the shared inputs, so the hosted page can draw the same model later. The preview is inert and makes no request. "Preview the thank-you" shows a message or an address as text and never follows the address.
 
-**The Embed tab.** It opens for a saved form. It has four cards, each with a short explanation, a read-only code box and a Copy button. The Copy button reads "Copied" for two seconds.
+**The Embed tab.** It opens for a saved form. Before the first save, the tab does not open and says "Save the form first". It has four cards, each with a short explanation, a read-only code box and a Copy button. The Copy button reads "Copied" for two seconds. The QR PNG is at least 512 px wide.
 
 1. Script, the recommended one line.
 2. iframe.

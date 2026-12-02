@@ -9,7 +9,7 @@
  * The rules are in `lib/forms/editorState.ts`. This file only draws them.
  */
 
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import UnsavedMark from "@/components/UnsavedMark";
 import { StatusChip } from "@/components/StatusChip";
@@ -29,7 +29,9 @@ import {
   COMMON_FIELDS,
   dealTarget,
   DEFAULT_THANKS,
+  canSave,
   isDirty,
+  saveNote,
   MESSAGE_MAX,
   modelOf,
   moveField,
@@ -50,6 +52,7 @@ import {
   type IssueSection,
 } from "../../lib/forms/editorState";
 import { FormsApiError } from "../../lib/forms/formsApiError";
+import { installBackGuard, restoreBackGuard } from "../../lib/forms/backGuard";
 import { setFormsDirty } from "../../lib/forms/leaveGuard";
 import { STATUS_WORDS, statusAccentOf } from "../../lib/forms/listModel";
 import type { FormDef, FormDraft, FormStatus, FormsHost, FormsLists } from "../../lib/forms/types";
@@ -113,6 +116,9 @@ export default function FormEditor({
   const [clash, setClash] = useState(false);
   const [mobilePreview, setMobilePreview] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  // True when the dialog came from the browser Back button, so "Leave" goes back once more.
+  const [fromBrowser, setFromBrowser] = useState(false);
+  const leaveForGood = useRef(false);
   const [goLive, setGoLive] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [saved, setSaved] = useState<FormDef | null>(form);
@@ -132,6 +138,15 @@ export default function FormEditor({
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  // The browser Back button asks first (`lib/forms/backGuard.ts`).
+  useEffect(() => {
+    if (!dirty) return;
+    return installBackGuard(window, () => {
+      if (leaveForGood.current) return;
+      setFromBrowser(true);
+      setLeaving(true);
+    });
   }, [dirty]);
 
   const set = (patch: Partial<FormModel>) => {
@@ -183,6 +198,7 @@ export default function FormEditor({
     }
   }
 
+  const note = saveNote(!!saved, dirty);
   const title = saved?.name || model.name.trim() || "New form";
   const target = model.target;
   const pipelines = [...lists.pipelines].sort((a, b) => a.position - b.position);
@@ -253,7 +269,7 @@ export default function FormEditor({
         </div>
       </Card>
 
-      <Card title="Fields" note="What the visitor fills in. Maps to says where each answer goes in your CRM.">
+      <Card title="Fields" note="What the visitor fills in. Saves to says where each answer goes in your CRM.">
         <div className="space-y-3 p-4">
           <ul className="space-y-3">
             {model.fields.map((f, i) => (
@@ -298,7 +314,7 @@ export default function FormEditor({
           <Tabs
             tabs={[
               { id: "member", label: "One member" },
-              { id: "round_robin", label: "Round robin" },
+              { id: "round_robin", label: "Take turns" },
             ]}
             activeTab={model.owner_rule.kind}
             onTabChange={(id) =>
@@ -327,6 +343,7 @@ export default function FormEditor({
           ) : (
             <fieldset className="space-y-1.5">
               <legend className="text-xs font-medium text-foreground">Members who take turns (pick two or more)</legend>
+              <p className="text-xs text-muted-foreground">Each new lead goes to the next member in turn.</p>
               {lists.owners.map((o) => {
                 const rule = model.owner_rule;
                 const emails = rule.kind === "round_robin" ? rule.emails : [];
@@ -446,7 +463,11 @@ export default function FormEditor({
           size="icon-sm"
           icon="ArrowLeft"
           aria-label="Back to forms"
-          onClick={() => (dirty ? setLeaving(true) : onBack())}
+          onClick={() => {
+            if (!dirty) return onBack();
+            setFromBrowser(false);
+            setLeaving(true);
+          }}
         />
         <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground" title={title}>{title}</h2>
         {dirty ? <UnsavedMark /> : null}
@@ -470,7 +491,7 @@ export default function FormEditor({
         <Tabs
           tabs={[
             { id: "edit", label: "Edit" },
-            { id: "embed", label: "Embed" },
+            { id: "embed", label: "Embed", disabled: !saved, note: saved ? undefined : "Save the form first" },
           ]}
           activeTab={tab}
           onTabChange={(id) => {
@@ -480,7 +501,7 @@ export default function FormEditor({
           variant="underline"
           chrome="inline"
         />
-        {!saved ? <p className="pb-2 text-xs text-muted-foreground">The Embed tab opens after you save the form.</p> : null}
+        {!saved ? <p className="pb-2 text-xs text-muted-foreground">Save the form first. Then the Embed tab opens.</p> : null}
       </div>
 
       {tab === "embed" && saved ? (
@@ -519,16 +540,16 @@ export default function FormEditor({
                 <span className="text-destructive" role="alert">
                   {issues.length === 1 ? "1 thing to fix before you save." : `${issues.length} things to fix before you save.`}
                 </span>
-              ) : dirty ? (
+              ) : note === "dirty" ? (
                 <UnsavedMark label />
               ) : (
-                <span className="text-muted-foreground">All changes saved.</span>
+                <span className="text-muted-foreground">{note === "not_saved" ? "Not saved yet" : "All changes saved."}</span>
               )}
             </div>
             <Button variant="ghost" size="md" onClick={discard} disabled={!dirty || saving}>
               Discard
             </Button>
-            <Button variant="primary" size="md" onClick={() => void save()} loading={saving} disabled={!dirty && !!saved}>
+            <Button variant="primary" size="md" onClick={() => void save()} loading={saving} disabled={!canSave(!!saved, dirty)}>
               {saved ? "Save" : "Save form"}
             </Button>
           </footer>
@@ -544,9 +565,18 @@ export default function FormEditor({
         icon="LogOut"
         onConfirm={() => {
           setLeaving(false);
-          onBack();
+          if (fromBrowser) {
+            // Drop the dirty state, so the guard is gone, then step back past the guard entry.
+            leaveForGood.current = true;
+            setFormsDirty(false);
+            window.history.back();
+          } else onBack();
         }}
-        onCancel={() => setLeaving(false)}
+        onCancel={() => {
+          setLeaving(false);
+          if (fromBrowser) restoreBackGuard(window);
+          setFromBrowser(false);
+        }}
       />
       <ConfirmDialog
         open={goLive}

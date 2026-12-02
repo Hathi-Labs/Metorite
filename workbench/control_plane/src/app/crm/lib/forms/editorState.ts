@@ -34,7 +34,7 @@ export const KIND_LABELS: Record<FormFieldKind, string> = {
   email: "Email",
   phone: "Phone",
   textarea: "Long text",
-  select: "Choice list",
+  select: "Dropdown list",
   checkbox: "Tick box",
   number: "Number",
   date: "Date",
@@ -179,7 +179,7 @@ export function moveField(m: FormModel, id: string, dir: -1 | 1): FormModel {
 
 /**
  * A new kind. A mapping that does not fit the new kind is cleared, and a
- * choice list gets a first option so it is never empty by accident.
+ * dropdown list gets a first option so it is never empty by accident.
  */
 export function setKind(m: FormModel, id: string, kind: FormFieldKind, lists: Pick<FormsLists, "mappable">): FormModel {
   return {
@@ -240,7 +240,7 @@ export function removeDomain(m: FormModel, value: string): FormModel {
 
 // ── Saving ─────────────────────────────────────────────────────────────────
 
-/** What the API takes: trimmed, with no empty placeholder and options only on a choice list. */
+/** What the API takes: trimmed, with no empty placeholder and options only on a dropdown list. */
 export function toDraft(m: FormModel): FormDraft {
   return {
     name: m.name.trim(),
@@ -314,7 +314,7 @@ export function validate(m: FormModel, lists: FormsLists): Issue[] {
     if (!label) out.push({ section: "fields", fieldId: f.id, message: "Every field needs a label." });
     else if (label.length > LABEL_MAX) out.push({ section: "fields", fieldId: f.id, message: `The label "${label.slice(0, 20)}…" is too long. Use ${LABEL_MAX} letters at most.` });
     if (f.kind === "select" && optionsCount(f) === 0) {
-      out.push({ section: "fields", fieldId: f.id, message: `"${label || "A choice list"}" needs at least one option.` });
+      out.push({ section: "fields", fieldId: f.id, message: `"${label || "A dropdown list"}" needs at least one option.` });
     }
     const hit = findMappable(lists, f.maps_to);
     if (f.maps_to && !hit) {
@@ -348,7 +348,7 @@ export function validate(m: FormModel, lists: FormsLists): Issue[] {
   if (m.owner_rule.kind === "member") {
     if (!m.owner_rule.email) out.push({ section: "owner", message: "Pick the member who owns new submissions." });
   } else if (m.owner_rule.emails.length < 2) {
-    out.push({ section: "owner", message: "Round robin needs at least two members. Pick two or more." });
+    out.push({ section: "owner", message: "Taking turns needs at least two members. Pick two or more." });
   }
 
   // Domains.
@@ -385,3 +385,14 @@ export function targetSentence(m: Pick<FormModel, "target">, lists: Pick<FormsLi
 }
 
 export type { OwnerRule, ThankYou };
+
+/** What the footer says. A new form is "not saved yet" until the first save, and Save stays on. */
+export type SaveNote = "not_saved" | "dirty" | "clean";
+export function saveNote(saved: boolean, dirty: boolean): SaveNote {
+  return !saved ? "not_saved" : dirty ? "dirty" : "clean";
+}
+
+/** Can the Save button act? A new form always can. A saved form needs an edit. */
+export function canSave(saved: boolean, dirty: boolean): boolean {
+  return !saved || dirty;
+}

@@ -315,7 +315,8 @@ export function parseView(search: string | URLSearchParams): CrmView {
     section: tab === "settings" ? parseSection(params.get("section")) : null,
     // Only the forms tab has a form, and only an open form has a tab.
     form: tab === "forms" ? params.get("form") || null : null,
-    formTab: tab === "forms" && params.get("form") ? parseFormTab(params.get("ftab")) : "edit",
+    // A new form has no Embed tab, so it always opens on Edit.
+    formTab: tab === "forms" && params.get("form") && params.get("form") !== NEW_FORM ? parseFormTab(params.get("ftab")) : "edit",
   };
 }
 
@@ -425,7 +426,7 @@ export function serializeView(view: CrmView): string {
   if (view.tab === "settings" && view.section) params.set("section", view.section);
   if (view.tab === "forms" && view.form) {
     params.set("form", view.form);
-    if (view.formTab === "embed") params.set("ftab", "embed");
+    if (view.formTab === "embed" && view.form !== NEW_FORM) params.set("ftab", "embed");
   }
   // A board that carries a filter says so, or the link would reopen as a list
   // (parseLayout): the filter is what the reader sent.

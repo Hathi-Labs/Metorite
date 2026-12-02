@@ -104,12 +104,15 @@ const QR_OPTIONS = {
   color: { dark: "#000000", light: "#ffffff" },
 };
 
+/** The PNG is at least 512 px wide, so it prints sharp. The SVG on screen scales by itself. */
+export const QR_PNG_WIDTH = 512;
+
 export async function qrSvg(text: string): Promise<string> {
   return QRCode.toString(text, { ...QR_OPTIONS, type: "svg" });
 }
 
 export async function qrDataUrl(text: string): Promise<string> {
-  return QRCode.toDataURL(text, { ...QR_OPTIONS, type: "image/png" });
+  return QRCode.toDataURL(text, { ...QR_OPTIONS, type: "image/png", width: QR_PNG_WIDTH });
 }
 
 // A host name only: lower case letters, digits, `.` and `-`. An optional port.

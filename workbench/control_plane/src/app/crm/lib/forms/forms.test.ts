@@ -6,8 +6,10 @@ import { describe, expect, it } from "vitest";
 
 import { formsGate, formsOn, showFormsRow } from "./formsFlag";
 import { getFormsHost } from "./formsHost";
-import { rowActions, statusAccentOf, STATUS_WORDS, submissionsText, targetText, updatedText } from "./listModel";
+import { rowActions, rowOpensOnClick, statusAccentOf, STATUS_WORDS, submissionsText, targetText, updatedText } from "./listModel";
 import { mayLeaveForms, setFormsDirty } from "./leaveGuard";
+import { installBackGuard, restoreBackGuard } from "./backGuard";
+import { canSave, saveNote } from "./editorState";
 import { PIPELINES } from "./formsMock";
 import { CRM_FORMS_VIEW, CRM_RAIL, viewLabel } from "../views";
 import {
@@ -155,5 +157,75 @@ describe("the brand word", () => {
     expect(files.length).toBeGreaterThan(10);
     const bad = files.filter((f) => /metorite/i.test(readFileSync(join(HERE, f), "utf8")));
     expect(bad).toEqual([]);
+  });
+});
+
+describe("the browser Back guard (P2-1)", () => {
+  function fakeWindow() {
+    const pushed: unknown[] = [];
+    const listeners = new Set<() => void>();
+    return {
+      pushed,
+      listeners,
+      win: {
+        history: { pushState: (state: unknown) => void pushed.push(state) },
+        location: { href: "http://x.test/crm?tab=forms&form=f1" },
+        addEventListener: (_t: "popstate", fn: () => void) => void listeners.add(fn),
+        removeEventListener: (_t: "popstate", fn: () => void) => void listeners.delete(fn),
+      },
+    };
+  }
+  it("pushes one entry and asks on popstate", () => {
+    const f = fakeWindow();
+    let asked = 0;
+    const off = installBackGuard(f.win, () => void asked++);
+    expect(f.pushed).toHaveLength(1);
+    for (const l of f.listeners) l();
+    expect(asked).toBe(1);
+    off();
+    expect(f.listeners.size).toBe(0);
+  });
+  it("puts the entry back after Keep editing", () => {
+    const f = fakeWindow();
+    restoreBackGuard(f.win);
+    expect(f.pushed).toHaveLength(1);
+  });
+  it("is used by the editor, and the page asks through ConfirmDialog and not window.confirm", () => {
+    const editor = readFileSync(join(COMPONENTS, "FormEditor.tsx"), "utf8");
+    expect(editor).toContain("installBackGuard(window");
+    const page = readFileSync(join(HERE, "..", "..", "page.tsx"), "utf8");
+    expect(page).not.toContain("window.confirm");
+    expect(page).toContain("setLeaveTab(tab)");
+  });
+});
+
+describe("the footer note and the Save state (P2-4)", () => {
+  it("says not saved yet for a new form and keeps Save on", () => {
+    expect(saveNote(false, false)).toBe("not_saved");
+    expect(saveNote(false, true)).toBe("not_saved");
+    expect(canSave(false, false)).toBe(true);
+  });
+  it("says dirty or clean for a saved form, and Save follows", () => {
+    expect(saveNote(true, true)).toBe("dirty");
+    expect(saveNote(true, false)).toBe("clean");
+    expect(canSave(true, true)).toBe(true);
+    expect(canSave(true, false)).toBe(false);
+  });
+});
+
+describe("a new form has no Embed tab in the URL (P3a)", () => {
+  it("falls back to Edit and writes no ftab", () => {
+    const v = parseView("tab=forms&form=new&ftab=embed");
+    expect(v.formTab).toBe("edit");
+    expect(serializeView(v)).toBe("tab=forms&form=new");
+    expect(serializeView({ ...v, formTab: "embed" })).toBe("tab=forms&form=new");
+  });
+});
+
+describe("a click on a row (P3d)", () => {
+  const el = (hit: boolean) => ({ closest: () => (hit ? {} : null) });
+  it("opens the form unless it lands on a link, button or menu", () => {
+    expect(rowOpensOnClick(el(false))).toBe(true);
+    expect(rowOpensOnClick(el(true))).toBe(false);
   });
 });

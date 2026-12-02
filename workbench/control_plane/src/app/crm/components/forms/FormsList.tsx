@@ -14,6 +14,7 @@ import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import {
   rowActions,
+  rowOpensOnClick,
   STATUS_WORDS,
   statusAccentOf,
   submissionsText,
@@ -123,8 +124,12 @@ export default function FormsList({
           {forms.map((f) => (
             <li
               key={f.id}
-              className={`grid items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2.5 hover:bg-secondary/40 ${GRID}`}
+              className={`grid cursor-pointer items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2.5 hover:bg-secondary/40 ${GRID}`}
               data-forms-row={f.id}
+              // The whole row opens the form. The name stays a real link for the keyboard.
+              onClick={(e) => {
+                if (rowOpensOnClick(e.target as Element | null)) onAction(f.id, "edit");
+              }}
             >
               <div className="flex min-w-0 items-center gap-2">
                 <ControlLink

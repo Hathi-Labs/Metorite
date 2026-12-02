@@ -246,3 +246,13 @@ describe("QR", () => {
     expect(q.errorCorrectionLevel.bit).toBe(0);
   });
 });
+
+describe("the QR PNG (CRM-FORMS-UI P2-2)", () => {
+  it("is at least 512 px wide and as high, so it prints sharp", async () => {
+    const url = await qrDataUrl("https://forms.example.test/f/abcdefgh1234");
+    const bytes = Buffer.from(url.split(",")[1], "base64");
+    // PNG header: 8 bytes of signature, then IHDR with the width and height at 16 and 20.
+    expect(bytes.readUInt32BE(16)).toBeGreaterThanOrEqual(512);
+    expect(bytes.readUInt32BE(20)).toBeGreaterThanOrEqual(512);
+  });
+});

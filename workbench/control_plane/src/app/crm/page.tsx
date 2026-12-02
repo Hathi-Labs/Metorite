@@ -40,7 +40,8 @@ import { NEW_DEAL_MIRROR, NEW_LEAD_MIRROR, refusalOf } from "./lib/access";
 import { CrmModeContext } from "./lib/modeContext";
 import FormsSection from "./components/forms/FormsSection";
 import { showFormsRow, useFormsGate } from "./lib/forms/formsFlag";
-import { mayLeaveForms } from "./lib/forms/leaveGuard";
+import { formsDirty, setFormsDirty } from "./lib/forms/leaveGuard";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import {
   CRM_JOB_IDS,
   afterDialogsClose,
@@ -245,6 +246,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const { gate: formsGate, flagOn: formsFlag } = useFormsGate(ctx.mode);
   const formsRow = showFormsRow(ctx.mode, formsFlag);
   const [formsReload, setFormsReload] = useState(0);
+  // The rail row that a member clicked while the editor held edits (asks through ConfirmDialog).
+  const [leaveTab, setLeaveTab] = useState<CrmView["tab"] | null>(null);
   // CRM-M4a: the lead pipelines of a Native CRM, for the Lead statuses card
   // of CRM settings. No other tab reads them yet.
   const { pipelines: leadPipelines } = useLeadPipelines(
@@ -835,7 +838,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   /** A rail row, from the desktop column or the phone's drawer. */
   function chooseView(tab: CrmView["tab"]): void {
     // CRM-FORMS-UI: an editor with edits that are not saved asks first.
-    if (view.tab === "forms" && tab !== view.tab && !mayLeaveForms((words) => window.confirm(words))) return;
+    if (view.tab === "forms" && tab !== view.tab && formsDirty()) return void setLeaveTab(tab);
     // A click on the view on screen adds no history entry (CRM-C1 review).
     const next = selectTab(view, tab);
     if (next !== view) go(next);
@@ -1512,6 +1515,22 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           }}
         />
       )}
+      {/* CRM-FORMS-UI: a rail click while the form editor holds edits that are not saved. */}
+      <ConfirmDialog
+        open={leaveTab !== null}
+        title="Leave without saving?"
+        body="You have changes that are not saved. If you leave now, you lose them."
+        confirmLabel="Leave"
+        cancelLabel="Keep editing"
+        icon="LogOut"
+        onConfirm={() => {
+          const to = leaveTab;
+          setLeaveTab(null);
+          setFormsDirty(false);
+          if (to) chooseView(to);
+        }}
+        onCancel={() => setLeaveTab(null)}
+      />
     </div>
     </CrmModeContext.Provider>
   );

@@ -20,7 +20,7 @@ import type { FormDef } from "../../lib/forms/types";
 
 type PreviewSource = Pick<FormDef, "name" | "fields" | "show_marketing_box" | "thank_you">;
 
-/** A choice list. The preview keeps the pick in memory and sends nothing. */
+/** A dropdown list. The preview keeps the pick in memory and sends nothing. */
 function PreviewChoice({ id, label, placeholder, options }: { id: string; label: string; placeholder: string; options: string[] }) {
   const [value, setValue] = useState("");
   return (

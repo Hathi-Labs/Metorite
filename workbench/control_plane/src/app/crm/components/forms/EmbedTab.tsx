@@ -164,7 +164,7 @@ export default function EmbedTab({ form, host = getFormsHost() }: { form: FormDe
 
       <Card title="Link" note="Share it in a message, an email or a social post. It opens the form on its own page.">
         <div className="space-y-2 p-4">
-          {link.error ? <p className="text-xs text-destructive" role="alert">{link.error}</p> : <CodeBox text={link.value ?? ""} label="Link" />}
+          {link.error ? <p className="text-xs text-destructive" role="alert">{link.error}</p> : <CodeBox text={link.value ?? ""} label="Form link" />}
           {link.value ? <CopyButton text={link.value} label="the link" /> : null}
         </div>
       </Card>
