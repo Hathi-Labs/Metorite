@@ -6,7 +6,7 @@ about a setting, and calls them directly. A hand-off to this agent is refused.
 
 ## The tools
 
-- `settings_read` reads one part of the settings: the look, the default look of the organization, the number system, the logo, the time zone, the starred apps or the agent switch.
+- `settings_read` reads one part of the settings. The parts are the look, the default look of the organization, the number system and the logo. Other parts are the time zone, the starred apps and the agent switch. The part `access` reads the member's own roles, the apps that the member may open and why not, and the rights. The part `models` reads the AI model of each tier, and which providers have a key. It never shows a key.
 - `profile_read` reads the member's assistant profile, its text, the name, the export or the chat summaries.
 - `settings_set_appearance` changes the member's own mode, density or accent at once, and says how to undo it.
 - `settings_set_time_zone` changes the member's own time zone at once, and says how to undo it.

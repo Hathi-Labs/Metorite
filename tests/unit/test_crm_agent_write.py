@@ -65,6 +65,8 @@ from tests.unit._crm_agent_fakes import (
 from tests.unit._crm_record_fakes import NOT_MINE as NOT_RECORD
 from tests.unit._crm_record_fakes import record_answer
 from tests.unit._crm_rules_views_fakes import NOT_MINE, rules_views_answer, said
+from tests.unit._crm_setup_admin_fakes import NOT_MINE as NOT_SETUP_ADMIN
+from tests.unit._crm_setup_admin_fakes import setup_answer
 from tests.unit._crm_studio_fakes import NOT_STUDIO, studio_answer
 from tests.unit._crm_sync_fakes import NOT_MINE as NOT_SYNC
 from tests.unit._crm_sync_fakes import sync_answer
@@ -200,6 +202,10 @@ def _setup(call: dict) -> Any:
     synced = sync_answer(call)
     if synced is not NOT_SYNC:
         return synced
+    # P-3i (task 3959): the cutover, the settings and the record names.
+    admin = setup_answer(call)
+    if admin is not NOT_SETUP_ADMIN:
+        return admin
     if path.startswith(("/crm/statuses/", "/crm/lost-reasons")) and method in ("POST", "PATCH"):
         # CRM-M2e (task 3951): the set-up writes answer the row they wrote.
         made = path.rsplit("/", 1)[-1] if method == "PATCH" else str(uuid4())
@@ -551,6 +557,13 @@ _CALLS["crm_sync_now"] = lambda: _M.crm_sync_now()
 _CALLS["crm_set_module_sync"] = lambda: _M.crm_set_module_sync("Invoices", True)
 _CARD_MUST_NAME["crm_sync_now"] = "1200 of 5000 used in the last 24 hours"  # the credits
 _CARD_MUST_NAME["crm_set_module_sync"] = "the module «Invoices»"   # the module that changes
+
+
+# P-3i (task 3959): the rename of a record type. It reads the settings first.
+_WRITE_TOOLS += ["crm_rename_records"]
+_CALLS["crm_rename_records"] = lambda: said(
+    "rename deals to Projects", lambda: _M.crm_rename_records("deals", "Projects"))
+_CARD_MUST_NAME["crm_rename_records"] = "«Projects»"               # the new name
 
 
 def test_the_call_table_covers_every_write_tool() -> None:
@@ -1591,7 +1604,7 @@ async def test_a_declined_record_edit_sends_nothing(monkeypatch) -> None:
     ("leads", _LEAD_ID, "Ravi Menon", {"phone": "99"}),
     ("contacts", _CONTACT_ID, "Ravi", {"title": "CTO"}),
     ("companies", _ORG_ID, "Acme AMC", {"industry": "Pumps"}),
-])
+], ids=["leads", "contacts", "companies"])
 async def test_a_record_edit_reaches_leads_contacts_and_companies(
     entity: str, record: str, title: str, fields: dict, monkeypatch,
 ) -> None:
