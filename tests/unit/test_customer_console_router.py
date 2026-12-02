@@ -17,7 +17,6 @@ import asyncio
 import json
 import logging
 import os
-import time
 import uuid
 from decimal import Decimal
 
@@ -356,46 +355,58 @@ class TestTheSchemaBudget:
         return [{"type": "function", "function": {
             "name": "lookup", "description": self.SECRET, "parameters": schema}}]
 
-    def _assert_refused(self, r, started: float) -> None:
+    def _assert_refused(self, r, steps: list[int]) -> None:
+        """400 with OUR rule, in a few hundred count steps.
+
+        Steps and not a clock: ``test_no_new_clock_flakes.py`` refuses a
+        wall-clock budget. On a dev box the refusal took 4 to 6 ms."""
         from customer_console import schema_budget
 
-        elapsed = time.perf_counter() - started
         assert r.status_code == 400, r.text
         assert r.json() == {"detail": schema_budget.RULE}
         # The answer quotes no part of the request.
         for word in (self.SECRET, "lookup", "D0", "$defs/", "tier-balanced"):
             assert word not in r.text
-        assert elapsed < 0.05, elapsed
+        assert 0 < steps[0] < 500, steps[0]
 
-    def test_the_bomb_is_refused_on_the_buffered_call(self, client, org_key, calls, db):
+    def test_the_bomb_is_refused_on_the_buffered_call(
+            self, client, org_key, calls, db, monkeypatch):
+        from tests.unit.test_router_schema_budget import count_steps
+
         slug, key = org_key
         before = TestMetering._count(db, slug)
-        body = self._body(tools=self._tools(self._bomb()))
-        started = time.perf_counter()
-        r = client.post("/v1/chat/completions", headers=key, json=body)
-        self._assert_refused(r, started)
+        steps = count_steps(monkeypatch)
+        r = client.post("/v1/chat/completions", headers=key,
+                        json=self._body(tools=self._tools(self._bomb())))
+        self._assert_refused(r, steps)
         assert calls == []
         assert TestMetering._count(db, slug) == before
 
-    def test_the_bomb_is_refused_on_the_stream_call(self, client, org_key, calls, db):
+    def test_the_bomb_is_refused_on_the_stream_call(
+            self, client, org_key, calls, db, monkeypatch):
+        from tests.unit.test_router_schema_budget import count_steps
+
         slug, key = org_key
         before = TestMetering._count(db, slug)
+        steps = count_steps(monkeypatch)
         body = self._body(stream=True, tools=self._tools(self._bomb()))
-        started = time.perf_counter()
         with client.stream("POST", "/v1/chat/completions", headers=key, json=body) as r:
             r.read()
-        self._assert_refused(r, started)
+        self._assert_refused(r, steps)
         assert calls == []
         assert TestMetering._count(db, slug) == before
 
-    def test_the_bomb_as_a_response_format_is_refused(self, client, org_key, calls, db):
+    def test_the_bomb_as_a_response_format_is_refused(
+            self, client, org_key, calls, db, monkeypatch):
+        from tests.unit.test_router_schema_budget import count_steps
+
         slug, key = org_key
         before = TestMetering._count(db, slug)
+        steps = count_steps(monkeypatch)
         form = {"type": "json_schema", "json_schema": {"name": "r", "schema": self._bomb()}}
-        started = time.perf_counter()
         r = client.post("/v1/chat/completions", headers=key,
                         json=self._body(response_format=form))
-        self._assert_refused(r, started)
+        self._assert_refused(r, steps)
         assert calls == []
         assert TestMetering._count(db, slug) == before
 

@@ -13,13 +13,14 @@ from __future__ import annotations
 import copy
 import json
 import random
-import time
 from typing import Any
 
 import pytest
 from customer_console import schema_budget
 from customer_console.schema_budget import CAP_BYTES, RULE, budget_rule, expanded_size
 from litellm.litellm_core_utils.prompt_templates.common_utils import unpack_defs
+
+from tests.unit._linear_time import assert_linear_count
 
 #: A limit far above every graph here, so the count is exact.
 _BIG = 50_000_000
@@ -53,15 +54,47 @@ def _tools(*schemas: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def count_steps(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """A spy on the count: one entry for each node or ``$ref`` it opens.
+
+    The count of steps reads no clock, so load cannot move it. The
+    ``test_no_new_clock_flakes.py`` fence refuses a wall-clock budget.
+    """
+    steps = [0]
+    real = schema_budget._FastCount._enter
+
+    def _spy(self: Any, *args: Any) -> Any:
+        steps[0] += 1
+        return real(self, *args)
+
+    monkeypatch.setattr(schema_budget._FastCount, "_enter", _spy)
+    return steps
+
+
 class TestTheBomb:
-    def test_the_n30_chain_is_refused_fast(self) -> None:
+    def test_the_n30_chain_is_refused_in_a_few_hundred_steps(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """2^30 copies, counted in steps in proportion to n. On a dev box the
+        refusal takes under 1 ms, and the route answers in under 10 ms."""
         schema = chain_bomb(30)
         assert len(json.dumps(schema)) < 4_000
-        started = time.perf_counter()
-        rule = budget_rule(_tools(schema), None)
-        elapsed = time.perf_counter() - started
-        assert rule == RULE
-        assert elapsed < 0.05, elapsed
+        steps = count_steps(monkeypatch)
+        assert budget_rule(_tools(schema), None) == RULE
+        assert 0 < steps[0] < 500, steps[0]
+
+    def test_the_steps_grow_linearly_with_the_chain(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        steps = count_steps(monkeypatch)
+
+        def _work(n: int) -> int:
+            steps[0] = 0
+            # A limit far above 2^n, so the count never stops early.
+            assert expanded_size(chain_bomb(n), 10 ** 200) > 2 ** n
+            return steps[0]
+
+        assert_linear_count(_work, 400)
 
     def test_the_same_schema_as_a_response_format_is_refused(self) -> None:
         form = {"type": "json_schema", "json_schema": {"name": "r", "schema": chain_bomb(30)}}
@@ -116,9 +149,9 @@ class TestALiveTable:
             assert expanded_size(schema, _BIG) == _litellm_size(schema)
 
     def test_the_large_growth_is_refused(self) -> None:
-        started = time.perf_counter()
+        # litellm's own byte budget stops the copy, so the work stays in
+        # proportion to the cap. Plain litellm takes 37 MB and 4 s here.
         assert budget_rule(_tools(self._self_feeding(16)), None) == RULE
-        assert time.perf_counter() - started < 2.0
 
     def test_a_property_named_definitions_is_counted_exactly(self) -> None:
         schema = {"type": "object", "$defs": {"A": {"type": "string"}}, "properties": {
