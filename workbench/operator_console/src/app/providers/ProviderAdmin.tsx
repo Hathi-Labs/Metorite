@@ -59,7 +59,11 @@ import {
 import { chipClass, type Tone } from "@/lib/tone";
 import { FORM } from "@/lib/words";
 
-type Props = { creds: ProviderAccount[] };
+type Props = {
+  creds: ProviderAccount[];
+  /** Vendors that sign with the platform's identity and hold no row (AROH-4c). */
+  machineIdentityVendors?: string[];
+};
 
 /** The word on a vendor card, and its tone.
  *
@@ -374,7 +378,7 @@ function Card({
   );
 }
 
-export default function ProviderAdmin({ creds }: Props) {
+export default function ProviderAdmin({ creds, machineIdentityVendors = [] }: Props) {
   const router = useRouter();
 
   const [openFor, setOpenFor] = useState<string | null>(null);
@@ -524,7 +528,7 @@ export default function ProviderAdmin({ creds }: Props) {
   return (
     <>
       <div className={live.length === 0 ? "banner danger" : "note"}>
-        {coverageLine(creds)}
+        {coverageLine(creds, machineIdentityVendors)}
         {byok.length > 0 && ` Organizations with their own key: ${byok.join(", ")}.`}
       </div>
 

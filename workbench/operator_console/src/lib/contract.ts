@@ -487,4 +487,7 @@ export type VendorHealth = {
   lastSuccessAt: string | null;
   refusals24h: number;
   serverErrors24h: number;
+  /** True when the vendor signs with the platform's own identity and holds
+   *  no key (AROH-4c). Absent on every other row. */
+  machineIdentity?: boolean;
 };

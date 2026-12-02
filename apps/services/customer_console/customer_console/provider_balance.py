@@ -910,6 +910,10 @@ def health_report(
                 "last_refusal_at": _iso(seen.get("last_at")),
                 "refusals_24h": seen.get("refusals", 0),
                 "server_errors_24h": seen.get("server_errors", 0),
+                # AROH-4c (review P2-c): the console words a failure of this
+                # row as the identity's, not a key's. Only on such a row, so
+                # the off state keeps its bytes.
+                **({"machine_identity": True} if name in signed else {}),
             }
         )
     return out

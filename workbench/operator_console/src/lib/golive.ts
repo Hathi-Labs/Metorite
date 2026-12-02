@@ -20,7 +20,7 @@
 import type { AiCatalog } from "./contract";
 import type { OrgRow } from "./format";
 import { type ChainContext, tierNextStep } from "./fallback";
-import { armedProviders, reportsCost } from "./providers";
+import { armedProviders, identityLine, reportsCost } from "./providers";
 import type { Tone } from "./tone";
 
 export type StepState = "done" | "partial" | "todo" | "info";
@@ -80,7 +80,13 @@ export function customersWithoutKeys(
 
 /** The six steps, judged. Pure, so `golive.test.ts` can hold every state. */
 export function goLiveSteps(cat: AiCatalog, orgs?: OrgRow[]): GoLiveStep[] {
-  const armed = armedProviders(cat.accounts);
+  // AROH-4c (review P1): a vendor that signs with the platform's identity is
+  // armed with no row. Appended after the sorted rows, so the off state reads
+  // the same as before.
+  const signed = (cat.machineIdentityVendors ?? []).filter(
+    (v) => !armedProviders(cat.accounts).includes(v),
+  );
+  const armed = [...armedProviders(cat.accounts), ...signed];
   const declared = cat.models.filter((m) => m.declared);
   // 🔴 **A model on a REPORTING vendor needs no recorded price** (migration
   // 031). Until OpenRouter, every unpriced model was a real hole: nothing
@@ -130,7 +136,8 @@ export function goLiveSteps(cat: AiCatalog, orgs?: OrgRow[]): GoLiveStep[] {
           "armed is UNKNOWN — open Providers to see the Console's refusal."
         : armed.length > 0
           ? `Armed for ${armed.join(", ")}. Every customer without their own ` +
-            "key runs on these accounts."
+            "key runs on these accounts." +
+            (signed.length > 0 ? ` ${identityLine(signed)}` : "")
           : "No platform credential is installed, so every AI call fails. " +
             "Two vendors is the useful minimum — the second is the backup.",
       href: "/providers",

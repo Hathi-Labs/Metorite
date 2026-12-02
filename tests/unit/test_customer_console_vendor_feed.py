@@ -648,27 +648,39 @@ def test_catalog_splits_declared_drift_from_connected_available(
 # ── AROH-4c (task 4812): the machine's identity offers Vertex chat ─────────
 
 
+#: REAL rows of the litellm price list (review P2-b), by their feed id.
+_VERTEX_FEED = {
+    # A GA model: litellm files it under `vertex_ai-language-models`.
+    "ga": "vertex_ai-language-models/gemini-2.5-flash",
+    # One model under both providers. One offer must stay.
+    "native": "vertex_ai/gemini-3.5-flash",
+    "twin": "vertex_ai-language-models/gemini-3.5-flash",
+    # A speech model on Vertex. The Router does not serve it.
+    "speech": "vertex_ai/gemini-2.5-flash-tts",
+}
+
+
 @pytest.fixture
 def vertex_rows(db):
-    """Three Vertex feed rows OWNED by this test: one that the machine's
-    identity serves, a partner model and a speech model that it does not."""
-    run = uuid.uuid4().hex[:8]
-    names = {
-        "served": f"vertex_ai/gemini-vf{run}",
-        "partner": f"vertex_ai/claude-vf{run}",
-        "speech": f"vertex_ai/gemini-vf{run}-tts",
-    }
+    """Land the real price-list rows above, as the sync would. Only the rows
+    this fixture added are removed afterwards."""
+    import litellm
+
+    wanted = set(_VERTEX_FEED.values())
+    rows = [r for r in feed.parse_feed(litellm.model_cost) if r.model in wanted]
+    assert {r.model for r in rows} == wanted, "the price list moved; pick real rows again"
     with db.begin() as conn:
-        feed.sync(conn, [
-            _row("vertex_ai", names["served"].split("/", 1)[1]),
-            _row("vertex_ai", names["partner"].split("/", 1)[1]),
-            _row("vertex_ai", names["speech"].split("/", 1)[1], mode="audio_speech",
-                 task="speak", invocation="aspeech"),
-        ], "github", datetime.now(UTC))
-    yield names
+        before = {m for (m,) in conn.execute(
+            text("SELECT model FROM vendor_price_feed WHERE model = ANY(:m)"),
+            {"m": list(wanted)})}
+        declared = {m for (m,) in conn.execute(text(
+            "SELECT model FROM model_capability WHERE model LIKE 'vertex_ai/%'"))}
+        assert not declared & {"vertex_ai/gemini-2.5-flash", "vertex_ai/gemini-3.5-flash"}
+        feed.sync(conn, rows, "github", datetime.now(UTC))
+    yield _VERTEX_FEED
     with db.begin() as conn:
         conn.execute(text("DELETE FROM vendor_price_feed WHERE model = ANY(:m)"),
-                     {"m": list(names.values())})
+                     {"m": sorted(wanted - before)})
 
 
 @pytestmark_db
@@ -687,7 +699,7 @@ def test_with_the_setting_off_the_catalog_offers_no_vertex_and_adds_no_key(
     body = client.get("/catalog/models", headers=OP).json()
     assert "machine_identity_vendors" not in body
     offered = {r["model"] for r in body["feed"]["available"]}
-    assert not offered & set(vertex_rows.values())
+    assert not offered & {"vertex_ai/gemini-2.5-flash", "vertex_ai/gemini-3.5-flash"}
 
 
 @pytestmark_db
@@ -698,13 +710,27 @@ def test_with_the_setting_on_the_catalog_offers_vertex_gemini_chat_only(
     monkeypatch.setenv(vertex_identity.PROJECT_ENV, "aroh-test-project")
     body = client.get("/catalog/models", headers=OP).json()
     assert body["machine_identity_vendors"] == ["vertex_ai"]
-    offered = {r["model"] for r in body["feed"]["available"]}
-    assert vertex_rows["served"] in offered
-    assert vertex_rows["partner"] not in offered
-    assert vertex_rows["speech"] not in offered
-    for r in body["feed"]["available"]:
-        if r["provider"] == "vertex_ai":
-            assert vertex_identity.serves(r["model"], r["invocation"]), r["model"]
+    vx = [r for r in body["feed"]["available"] if r["provider"] == "vertex_ai"]
+    ids = [r["model"] for r in vx]
+    # The GA row arrives under the Router's id, and the twins become one offer.
+    assert "vertex_ai/gemini-2.5-flash" in ids
+    assert ids.count("vertex_ai/gemini-3.5-flash") == 1
+    assert "vertex_ai/gemini-2.5-flash-tts" not in ids
+    assert not any(m.startswith("vertex_ai-language-models/") for m in ids)
+    assert all(not r["provider"].startswith("vertex_ai-") for r in body["feed"]["available"])
+    for r in vx:
+        assert vertex_identity.serves(r["model"], r["invocation"]), r["model"]
+
+
+def test_every_vertex_feed_id_maps_to_the_router_id():
+    from customer_console import vertex_identity as v
+
+    assert v.feed_router_model("vertex_ai-language-models/gemini-2.5-flash") == (
+        "vertex_ai/gemini-2.5-flash")
+    assert v.feed_router_model("vertex_ai-language-models/vertex_ai/gemini-3.1-flash-lite") == (
+        "vertex_ai/gemini-3.1-flash-lite")
+    assert v.feed_router_model("vertex_ai/gemini-3.5-flash") == "vertex_ai/gemini-3.5-flash"
+    assert v.feed_router_model("gemini/gemini-2.5-flash") is None
 
 
 def test_a_poisoned_entry_is_skipped_never_fatal():

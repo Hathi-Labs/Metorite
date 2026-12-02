@@ -63,7 +63,10 @@ export default async function ProvidersPage() {
           "armed". Its own origin and note travel with it, so a Console that
           predates the route says so here without blanking the rest. */}
       <ProviderHealthPanel rows={health.data} origin={health.origin} note={health.note} />
-      <ProviderAdmin creds={accounts.data} />
+      <ProviderAdmin
+        creds={accounts.data}
+        machineIdentityVendors={accounts.machineIdentityVendors}
+      />
       {/* What the vendors billed us moved to the Money page (WS-50 slice 4):
           it is a bill, and a bill belongs with the money. */}
       <p className="note">

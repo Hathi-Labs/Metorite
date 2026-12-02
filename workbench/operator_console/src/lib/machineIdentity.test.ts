@@ -19,9 +19,10 @@ import { describe, expect, it } from "vitest";
 import type { ProviderAccount, TierJob } from "./contract";
 import { chainProblems } from "./fallback";
 import { availableByVendor } from "./feed";
+import { goLiveSteps } from "./golive";
 import { healthAlert, healthFromWire } from "./providerHealth";
-import { servingProviders } from "./providers";
-import { catalogFromWire } from "./read";
+import { coverageLine, identityLabel, servingProviders } from "./providers";
+import { catalogFromWire, identityVendorsFromWire } from "./read";
 import { vendorWarning } from "./readiness";
 
 const VERTEX = "vertex_ai/gemini-2.5-flash";
@@ -139,25 +140,119 @@ describe("with the setting on, Vertex is armed with no key row", () => {
   });
 });
 
+const healthRow = (over: Record<string, unknown> = {}) => ({
+  provider: "vertex_ai", status: "refusing", cause: "key",
+  reason:
+    "The platform's Google identity got no token, or Google refused it, on " +
+    "recent calls. Check the service account of the machine and its role.",
+  last_success_at: null, balance: null, currency: null, available: null,
+  balance_checked_at: null, probe_status: null, probe_error: null,
+  probe_attempted_at: null, balance_exposed: false, threshold: null,
+  days_left: null, cost_7d_usd: null, last_refusal_status: 401,
+  last_refusal_at: "2026-12-02T10:00:00+00:00", refusals_24h: 1,
+  server_errors_24h: 0, machine_identity: true,
+  ...over,
+});
+
 describe("a Vertex outage reaches the health banner", () => {
   it("🔴 a failed token step reads as a failing vendor", () => {
-    const rows = healthFromWire({
-      providers: [{
-        provider: "vertex_ai", status: "refusing", cause: "key",
-        reason:
-          "The platform's Google identity got no token, or Google refused it, on " +
-          "recent calls. Check the service account of the machine and its role.",
-        last_success_at: null, balance: null, currency: null, available: null,
-        balance_checked_at: null, probe_status: null, probe_error: null,
-        probe_attempted_at: null, balance_exposed: false, threshold: null,
-        days_left: null, cost_7d_usd: null, last_refusal_status: 401,
-        last_refusal_at: "2026-12-02T10:00:00+00:00", refusals_24h: 1,
-        server_errors_24h: 0,
-      }],
-    });
+    const rows = healthFromWire({ providers: [healthRow()] });
     expect(rows.map((r) => r.provider)).toEqual(["vertex_ai"]);
     const alert = healthAlert(rows);
     expect(alert?.tone).toBe("danger");
     expect(alert?.providers).toEqual(["vertex_ai"]);
+  });
+
+  it("🔴 says the Google identity gets no token, names the next step, and no key", () => {
+    const alert = healthAlert(healthFromWire({ providers: [healthRow()] }));
+    expect(alert?.headline).toBe("No Google identity token.");
+    expect(alert?.text).toContain("Vertex gets no token from the platform's Google identity");
+    expect(alert?.text).toContain("service account");
+    expect(alert?.text).toContain("roles/aiplatform.user");
+    expect(alert?.text).not.toMatch(/key/i);
+    expect(alert?.text).not.toContain("vertex_ai");
+  });
+
+  it("a key row beside it keeps its own sentence, and the headline says both", () => {
+    const alert = healthAlert(healthFromWire({
+      providers: [healthRow(), { ...healthRow(), provider: "openai", machine_identity: undefined }],
+    }));
+    expect(alert?.headline).toBe("AI is failing.");
+    expect(alert?.text).toContain("openai is rejecting our key.");
+  });
+
+  it("🔴 off: a row without the flag reads as before", () => {
+    const rows = healthFromWire({
+      providers: [{ ...healthRow(), provider: "openai", machine_identity: undefined }],
+    });
+    expect("machineIdentity" in rows[0]).toBe(false);
+    const alert = healthAlert(rows);
+    expect(alert?.headline).toBe("Key rejected.");
+    expect(alert?.text).toBe(
+      "openai is rejecting our key. Every AI call through it fails until the key is fixed.",
+    );
+  });
+});
+
+describe("the Providers page and the go-live rail (review P1)", () => {
+  it("the credential list carries the identity vendors only when sent", () => {
+    expect(identityVendorsFromWire({ credentials: [] })).toEqual([]);
+    expect(identityVendorsFromWire({ credentials: [], machine_identity_vendors: ["vertex_ai"] }))
+      .toEqual(["vertex_ai"]);
+  });
+
+  it("names Vertex by its product name, not its slug", () => {
+    expect(identityLabel("vertex_ai")).toBe("Vertex");
+    expect(identityLabel("somevendor")).toBe("somevendor");
+  });
+
+  it("🔴 off: the coverage line is unchanged", () => {
+    expect(coverageLine(ACCOUNTS)).toBe("Platform account armed for: deepseek, openai.");
+    expect(coverageLine([])).toBe(
+      "No platform credential is installed, so every AI call fails. Install one below.",
+    );
+  });
+
+  it("on: the coverage line names the identity, with keys or without", () => {
+    expect(coverageLine([], ["vertex_ai"])).toBe(
+      "Vertex signs with the platform's Google identity, so it needs no key.",
+    );
+    expect(coverageLine(ACCOUNTS, ["vertex_ai"])).toBe(
+      "Platform account armed for: deepseek, openai. " +
+        "Vertex signs with the platform's Google identity, so it needs no key.",
+    );
+  });
+
+  const railCatalog = (over: Record<string, unknown> = {}) => ({
+    ...catalogFromWire(WIRE({
+      bindings: [{ tier: "fast", task: "chat", model: VERTEX, rank: 1 }],
+      ...over,
+    })),
+    accounts: ACCOUNTS,
+  });
+
+  it("🔴 off: the rail still says a Vertex chain will fail", () => {
+    const steps = goLiveSteps(railCatalog());
+    const tiers = steps.find((x) => x.key === "tiers");
+    expect(JSON.stringify(tiers)).toContain("no live vertex_ai account");
+    const keys = steps.find((x) => x.key === "keys");
+    expect(keys?.detail).toBe(
+      "Armed for deepseek, openai. Every customer without their own key runs on these accounts.",
+    );
+  });
+
+  it("on: the rail arms Vertex and names the identity", () => {
+    const steps = goLiveSteps(railCatalog({ machine_identity_vendors: ["vertex_ai"] }));
+    const tiers = steps.find((x) => x.key === "tiers");
+    expect(JSON.stringify(tiers)).not.toContain("no live vertex_ai account");
+    const keys = steps.find((x) => x.key === "keys");
+    expect(keys?.state).toBe("done");
+    expect(keys?.detail).toContain("Armed for deepseek, openai, vertex_ai.");
+    expect(keys?.detail).toContain("Vertex signs with the platform's Google identity");
+  });
+
+  it("on with no key row at all: the keys step is done", () => {
+    const cat = { ...railCatalog({ machine_identity_vendors: ["vertex_ai"] }), accounts: [] };
+    expect(goLiveSteps(cat).find((x) => x.key === "keys")?.state).toBe("done");
   });
 });
