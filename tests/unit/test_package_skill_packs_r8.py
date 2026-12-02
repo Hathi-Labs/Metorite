@@ -572,7 +572,7 @@ async def _shared(w: Any, name: str, *, scope: str = "org", review: str = "appro
     manifest = _manifest(vr._mid(), name, **{"actions": list(actions or _READ_AND_WRITE),
                                               **skill})
     async with tenant_session(w.a) as db:
-        made = await packages_store.create_package(db, vr.OWEN, manifest)
+        made = await packages_store.create_package(db, vr.OWEN, manifest, author=packages_store.NO_HISTORY)
         assert await packages_store.publish_version(db, vr.OWEN, made.id, "v1", catalog={})
         await objects_store.define_object(db, vr.OWEN, package_id=made.id, name="claim",
                                           fields=_FIELDS)
@@ -775,7 +775,7 @@ async def _own(w: Any, member: str, name: str, **skill: Any) -> str:
     takes an id of the viewer world, so its teardown removes it."""
     manifest = _manifest(vr._mid(), name, **{"actions": list(_READ_AND_WRITE), **skill})
     async with tenant_session(w.a) as db:
-        made = await packages_store.create_package(db, member, manifest)
+        made = await packages_store.create_package(db, member, manifest, author=packages_store.NO_HISTORY)
         assert await packages_store.publish_version(db, member, made.id, "v1", catalog={})
         await objects_store.define_object(db, member, package_id=made.id, name="claim",
                                           fields=_FIELDS)
@@ -911,7 +911,7 @@ def test_r8_f10b3_the_reader_keeps_the_rules_of_visible_installs(vworld, monkeyp
 
         manifest = _manifest(vr._mid(), "Rule org b claims", actions=list(_READ_AND_WRITE))
         async with tenant_session(w.b) as db:
-            made = await packages_store.create_package(db, vr.ZED, manifest)
+            made = await packages_store.create_package(db, vr.ZED, manifest, author=packages_store.NO_HISTORY)
             assert await packages_store.publish_version(db, vr.ZED, made.id, "v1", catalog={})
             await store.install(db, app_id=made.id, version=1, scope_subject="org",
                                 scope_kind="org", installed_by=vr.ZED.lower(), ends_at=None,
