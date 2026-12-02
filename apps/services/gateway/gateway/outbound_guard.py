@@ -39,6 +39,11 @@ WS-STU STU-B1b-2 adds an optional :class:`AnswerBudget` to it. With one, each
 answer is counted while it is read, and a cap raises :class:`AnswerTooLarge`.
 A run passes none (fence: ``tests/unit/test_studio_mcp_tools.py``).
 
+WS-LNK LNK-3b adds :func:`client_for`, the ONE function that picks the
+client of an MCP row. A URL row gets :func:`mcp_client`. A ``link`` row (a
+program on the customer's machine) gets the link transport of
+``connections/link_transport.py``, which has no URL and no socket of its own.
+
 WS-54 IN-8a adds :func:`request_https`, the mode of each MCP OAuth fetch
 (``gateway/connections/mcp_oauth.py``). It is :func:`request` with the two MCP
 rules: ``https`` only, on port 443 only.
@@ -578,6 +583,59 @@ async def mcp_client(url: str, *, budget: AnswerBudget | None = None) -> httpx.A
     )
 
 
+#: The transport of a ``link`` row (``connections/mcp.LINK_TRANSPORT``).
+LINK_TRANSPORT = "link"
+
+
+def is_link_server(server: Any) -> bool:
+    """True when *server* is a ``link`` row (§3.8.3). The case and the spaces
+    of the stored value do not matter, as in ``connections/mcp._is_link``."""
+    return str(getattr(server, "transport", "") or "").strip().lower() == LINK_TRANSPORT
+
+
+def url_for(server: Any) -> str:
+    """The URL that an MCP client of *server* sends to: the fixed link URL for
+    a ``link`` row (D8), else the URL of the row."""
+    if is_link_server(server):
+        from gateway.connections.link_transport import LINK_URL
+
+        return LINK_URL
+    return str(getattr(server, "url", "") or "")
+
+
+async def client_for(server: Any, *, budget: AnswerBudget | None = None) -> httpx.AsyncClient:
+    """THE one function that picks the client of an MCP row (WS-LNK LNK-3b,
+    ``integrations_console.md`` §3.8.3, "the one branch").
+
+    A URL row gets :func:`mcp_client`, as before, so :func:`check_mcp_url`
+    still runs for EVERY URL row. A ``link`` row gets a client over
+    ``connections.link_transport.LinkTransport``, with the org and the
+    connection of the row, never a URL of its own. Its org must be on
+    ``LINK_CONNECTOR_ORGS``, else :class:`OutboundRefused`, so the link ships
+    dark. The chat (``orchestrator/_maf_mcp.py``) and Studio
+    (``connections/mcp_tools.py``) call it, and neither builds a client of
+    its own. Fences: ``tests/unit/test_connector_link_transport.py`` and
+    ``tests/unit/test_connector_link_shape.py``."""
+    if is_link_server(server):
+        from acb_auth.connector_pairing import link_connector_allowed
+
+        from gateway.connections.link_transport import LINK_HOST, link_client
+
+        org = str(getattr(server, "organization_id", "") or "")
+        conn = str(getattr(server, "connection_id", "") or "")
+        if not org or not conn:
+            raise OutboundRefused(LINK_HOST, "no connection")
+        if not link_connector_allowed(org):
+            raise OutboundRefused(LINK_HOST, "flag off")
+        return link_client(org, conn, budget=budget)
+    url = str(getattr(server, "url", "") or "")
+    if budget is None:
+        # A run passes no budget. A test double of the older signature
+        # ``mcp_client(url)`` still serves it.
+        return await mcp_client(url)
+    return await mcp_client(url, budget=budget)
+
+
 __all__ = [
     "CONNECT_TIMEOUT_S",
     "MAX_ANSWER_BYTES",
@@ -595,9 +653,12 @@ __all__ = [
     "check_caps",
     "check_mcp_url",
     "check_url",
+    "client_for",
     "deadline",
+    "is_link_server",
     "mcp_client",
     "request",
     "request_https",
     "send",
+    "url_for",
 ]

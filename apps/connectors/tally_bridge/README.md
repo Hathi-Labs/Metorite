@@ -134,7 +134,7 @@ How it copies:
 1. The first copy of the day reads the ledgers. Then it reads the vouchers of
    this financial year and the last one, one month in each request.
 2. Each later copy reads the ledgers again. Then it reads only the vouchers
-   with an `AlterID` above the highest one in the copy (recording R13).
+   with an `AlterID` above the highest one in the copy (recording R13b).
 3. A voucher that someone deletes in TallyPrime moves no `AlterID`. The copy
    keeps it until the next first copy of the day. This is a known gap.
 4. This slice copies the ledgers and the vouchers, because only those tools
@@ -354,7 +354,7 @@ when the recorded one lands.
 | # | Request | Why |
 |---|---|---|
 | R01 | `curl -s -i http://127.0.0.1:9000/` (a GET with no body) | `is_up` reads "up" from any 200 answer. Record the exact body, so that the bridge can tell TallyPrime from another program on port 9000 |
-| R02 to R13 | The files that `record-requests` writes (below) | Each tool builds on one of them. `reader/recording.py` says why for each. In R11, put the GUID of one voucher from the R09 answer in place of the zeros. In R12, put the type and the number of that voucher in place of the placeholders. R13 must return the January vouchers with an `ALTERID` in each |
+| R02 to R13 | The files that `record-requests` writes (below) | Each tool builds on one of them. `reader/recording.py` says why for each. In R11, put the GUID of one voucher from the R09 answer in place of the zeros. In R12, put the type and the number of that voucher in place of the placeholders. R13b must return the vouchers of the month with an `ALTERID` in each. `RERECORD.md` lists the requests that wait for the next recording |
 
 Write the requests with the real names. Then send each one, and keep the
 answer and its headers:

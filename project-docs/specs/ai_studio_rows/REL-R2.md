@@ -14,7 +14,7 @@ Gate: AGENT-SAFE. After REL-R1. **Status: Built 2026-12-01 (STU-REL-R2, task 338
 |---|---|
 | An id with a title in `names` | The title |
 | An id with `null` in `names` | "Restricted" |
-| A core target (`<app>.<object>`) | "Linked record" |
+| A core target (`<app>.<object>`) | "Linked record". REL-R4b shows the CRM name for `crm.lead`, `crm.contact`, `crm.company`, `crm.deal` and `crm.account` |
 | An id with no entry, or a read with no `names` | "Linked record" |
 | An id that the door named by itself (a record with no title text) | "Linked record" |
 
