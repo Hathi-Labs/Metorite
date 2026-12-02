@@ -61,7 +61,16 @@ the two pools and the health line once:
 |---|---|
 | `metorite-tests.slice` | CPUWeight 1000, MemoryLow 8G. `heavy.sh` runs each heavy job here. |
 | `metorite-lanes.slice` | CPUWeight 100, MemoryHigh 9G. A lane start (box.sh, and the keeper with `KEEPER_LANE_SLICE=metorite-lanes.slice` in its env file) runs in a scope here. |
-| `metorite-box-health.timer` | Each minute, one line in `~/lanes/box-health.tsv`. |
+| `metorite-box-health.timer` | Each minute, one line in `~/lanes/box-health.tsv`, and the machine record (IDLE-6b). |
+
+**The machine record (IDLE-6b, task 4496).** `box_health.sh` also sends the
+idle counts of `scripts/idle_work.py` with the MCP tool `report_box_health`.
+It needs a box token with the scope `box:runner` alone, in
+`~/.config/metorite/box-runner.env`. The file holds the one line
+`METORITE_BOX_TOKEN=<token>`, with mode 0600, and the helper
+`~/.local/bin/metorite-box-headers` of `box_connect.sh` reads it. With no file,
+the script writes one journal line and sends nothing. The owner mints the
+token (SW-77a) and writes the file.
 
 - **The weights compare only inside `user@1001.service`.** Lanes that run in
   a login session's scope (a claude daemon that a shell started) are not in

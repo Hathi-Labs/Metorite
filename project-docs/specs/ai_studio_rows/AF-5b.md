@@ -2,7 +2,7 @@
 
 Tier: STD
 
-Gate: AGENT-SAFE. After AF-5. No migration and no flag. **Status: BUILT 2026-11-14 (STU-AF5b, task 3254).** Fences: `test_studio_manifest.py` (record cases), `test_studio_manifest_ts_parity.py`, `recordCaps.test.ts`. **Not built:** the frame still reads its objects from the object rows of the API, and those rows do not carry `record`. A later slice must pass the manifest `record` to `recordTabs`. AF-8 owns `studio_describe` and the skeleton, so they do not write `record` yet.
+Gate: AGENT-SAFE. After AF-5. No migration and no flag. **Status: BUILT 2026-11-14 (STU-AF5b, task 3254).** Fences: `test_studio_manifest.py` (record cases), `test_studio_manifest_ts_parity.py`, `recordCaps.test.ts`. The object rows of the API carry no `record`. AF-5c (task 3257) passes the manifest `record` to `recordTabs`. AF-8 owns `studio_describe` and the skeleton, so they do not write `record` yet.
 
 ## What
 

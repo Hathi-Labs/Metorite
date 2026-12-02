@@ -97,6 +97,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 
 from acb_common.db import get_session_factory, tenant_session
@@ -404,9 +406,8 @@ def owner_url(world):
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
             f"rolname = '{_OWNER_ROLE}') THEN CREATE ROLE {_OWNER_ROLE} LOGIN; "
             f"END IF; END $$;"))
-        c.execute(text(
-            f"ALTER ROLE {_OWNER_ROLE} WITH LOGIN PASSWORD '{_OWNER_PW}' "
-            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"))
+        alter_role(c, f"ALTER ROLE {_OWNER_ROLE} WITH LOGIN PASSWORD '{_OWNER_PW}' "
+            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{db_name}" TO {_OWNER_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_OWNER_ROLE}"))
         for table in TABLES:

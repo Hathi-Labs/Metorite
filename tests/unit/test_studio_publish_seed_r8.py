@@ -78,6 +78,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 
 from acb_auth import UserContext, UserRole, build_access
@@ -385,9 +387,8 @@ def test_a_table_owner_under_force_rls_runs_the_file(world) -> None:
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = "
             f"'{_OWNER_ROLE}') THEN CREATE ROLE {_OWNER_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(
-            f"ALTER ROLE {_OWNER_ROLE} WITH LOGIN PASSWORD '{_OWNER_PW}' "
-            "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"))
+        alter_role(c, f"ALTER ROLE {_OWNER_ROLE} WITH LOGIN PASSWORD '{_OWNER_PW}' "
+            "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{database}" TO {_OWNER_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_OWNER_ROLE}"))
         c.execute(text(f"GRANT SELECT ON organization, org_role TO {_OWNER_ROLE}"))

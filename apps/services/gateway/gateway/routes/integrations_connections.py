@@ -596,6 +596,14 @@ async def _member_row(org: str, sql: str, key: str) -> Any | None:
         return (await db.execute(text(sql), {"id": key})).first()
 
 
+def _api_templates() -> Any:
+    """The T1 templates (``connections/api``), imported late as the other
+    disconnect paths are."""
+    from gateway.connections import api as api_templates
+
+    return api_templates
+
+
 async def _disconnect_registry(org: str, provider: str, key: str, user: UserContext) -> Row:
     async with tenant_session(org) as db:
         conn = await store.get_by_id(db, org, key)
@@ -627,6 +635,13 @@ async def _disconnect_registry(org: str, provider: str, key: str, user: UserCont
         from gateway.routes.integrations_api_connect import disconnect_salesforce
 
         after = await disconnect_salesforce(org)
+    elif conn.provider.startswith("api:") and conn.owning_app == "integrations" and (
+            conn.provider[len("api:"):] not in _api_templates().TEMPLATES):
+        # API-8a S3b: an org template. The template row and the sealed key go
+        # in one transaction, under the connect lock.
+        from gateway.routes.integrations_api_connect import disconnect_org_template
+
+        after = await disconnect_org_template(org, conn.provider)
     else:
         async with tenant_session(org) as db:
             after = await store.disconnect(db, org, conn.id)
