@@ -45,9 +45,15 @@
 
 **AMR-12 (task 4292, the arrows of the Agents map, §3.12.17) is built, 2026-11-29, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr12-mt-01cc94bc-arrows`. It stacks on AMR-8. The visual review and the owner preview are open.**
 
+**AMR-20c (task 4418, the machine count is the distinct named hosts, §3.12.13 rule 3) is built, 2026-11-30. It is client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr20c-mt-352cdf88-host-count`. It amends §3.12.13 rules 3 and 5 and §3.12.18 by delegated decision (metorite-78). The captures and the owner preview are open.**
+
+**AMR-20d (task 4597, the machine level by default again, §3.12.18) is built, 2026-11-30. The owner reversed the default of AMR-20. It is client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr20d-mt-80b4fe78-machine-level`. It stacks on AMR-21 and AMR-20c. Each agent now stands under the machine of its own host (owner, §3.12.13 rule 2), and the owner preview is open.**
+
 **AMR-20 (task 4374, no machine level by default, §3.12.18) is built, 2026-11-29, client only and dark behind `AGENT_LENSES_ORGS`, on branch `amr20-mt-1690dcb3-no-machine-level`. It stacks on AMR-12 and task 4341. It amends §3.12.13 rules 2, 4, 5 and 10 by delegated decision (metorite-78). The machine state on the chip waits for SW-77b (task 4289) and SW-110 (task 3631). The captures and the owner preview are open.**
 
 **MCAP-0 (task 4488, machines and capacity on the Agents map, §3.12.19) is specified, 2026-11-30. It plans MCAP-1 to MCAP-5 (tasks 4489, 4398, 4490, 4491, 4492), epic 4487. MCAP-1 (task 4489) is built and dark behind `AGENT_BOX_HEALTH_ORGS`, 2026-11-30: migration 572, the capacity fields and the reporter. MCAP-3 (task 4490) is built, dark behind `AGENT_BOX_HEALTH_ORGS`. MCAP-2, MCAP-4 and MCAP-5 are not built.**
+
+**AMR-21 (task 4379, one of each in the project toolbar, §3.12.22) is built, 2026-11-30, client only, on branch `amr21-mt-58816337-one-of-each`, on top of AMR-20. Under All, the desktop map gets "Map | List", dark behind `AGENT_LENSES_ORGS`, and the lens button keeps HDR-Q1. It amends §3.12.13 rule 10 by delegated decision (metorite-78). The captures and the owner preview are open.**
 
 **SW-48 (the app lead may Release and Resume a teammate's run) is built and dark, behind `APP_LEAD_RUNS_ORGS` (task 1881).**
 
@@ -893,7 +899,7 @@ of agent graph view as well, in addition to the timeline, list, board, etc.
    - `server`: a VPS or a box, such as metorite-home.
    - `cloud`: a hosted agent sandbox, such as Claude Code on the web.
 
-   The kind is reported display data under the rules of §3.12.4. A box token sets `server` and the mark "checked". The map draws the machine as a badge on the session node: the icon of the kind, then the name. "Group by machine" groups by the kind, then by the name.
+   The kind is reported display data under the rules of §3.12.4. A box token sets `server` and the mark "checked". The map draws the machine as a badge on the session node: the icon of the kind, then the name. "Group by machine" groups by the kind, then by the name. AMR-20c: the Agents map with `AGENT_LENSES_ORGS` on groups by the name only (§3.12.13 rule 3).
 6. **The name of a machine.** The agent sends a short name that its member chooses, such as "VJ laptop". The plugin sends the host name of the OS only when the member set no name. The map shows no network address (§3.12.4 rule 5).
 7. **The canvas acts on nothing, and the run panel holds every act.** A click on a session node opens its run panel (`AgentRunPanel.tsx`). The panel holds three ways in:
    - **Open session.** The `external_link` of the run, with its host. With Remote Control on, the link of a Claude Code session is `https://claude.ai/code/<session id>`. The Remote Control docs show a session in the Claude apps of the account that runs it, and name no way in for another account. So for any other viewer, the panel says "Opens for the Claude account of <member>".
@@ -1155,21 +1161,48 @@ The orchestrator metorite-78 wrote the binding brief as comment 315078ad on the 
 
 **The ask.** On 2026-11-28 the owner asked for a fully open map under All. It shows every agent, sub-agent and orchestrator, the people who run them, and their machines. The member can fold any part of it. On `main`, a deeper click takes the other branches off the map.
 
-Where this section and §3.12.8 or §3.12.9 differ, this section wins under All. Under Active, §3.12.8 and §3.12.9 do not change.
+Where this section and §3.12.8 or §3.12.9 differ, this section wins under All. *Amended by AMR-23 (task 4782, owner, 2026-12-01).* Active draws this same map with the live agents only, so this section wins under Active too. The state boxes of §3.12.8 and §3.12.9 ("N idle or done") no longer draw on the desktop. The phone keeps its level view under Active.
 
 **The causes on `main`.** The People choice re-roots the map (`options.person` in `layoutGraph`). The sub-agent rows load for one agent at a time (`OpenSubs`, `session=`, `SUB_ROWS_MAX` = 8). `CARDS_MAX` = 40 folds the other cards. No machine level exists.
 
 **The rules.**
 
-1. **All opens the whole tree.** Under All, the canvas draws each level open: scope, person, orchestrator, agent and sub-agent. The machine level draws only with "Group by machine" (rule 2, amended by AMR-20). An idle or done agent draws too, at 60 % opacity. Active keeps the summary view of §3.12.8.
-2. **The machine level.** *Amended by AMR-20 (task 4374), a delegated decision of metorite-78 under the owner delegation of 2026-11-27.* By default the tree has no machine level: person, orchestrator, agent and sub-agent. A line of the tree says who started whom, and a machine starts nothing. An agent with no orchestrator hangs from its person. The host chip on each card is the machine (§3.12.18).
-   - **Group by machine** (SW-106) stays, off by default. With it on, the machine level stands between the person and the orchestrator, as before. It shows the host name and a kind icon: computer, server or cloud. Both come from `host` and `host_kind` of the session. A session with no host goes under "Machine not named". The level reuses THE machine grouping (`groupMachines` in `lib/agentMap.ts`). An orchestrator stands on its own machine, and its lanes hang from it wherever they run. Each lane card names its own machine. A lane with no orchestrator stands on its own machine.
+1. **All opens the whole tree.** Under All, the canvas draws each level open: scope, person, orchestrator, agent and sub-agent. The machine level draws only with "Group by machine" (rule 2, amended by AMR-20). *Amended by the owner, 2026-11-30 (AMR-20d, task 4597).* The switch is on by default. So the machine level draws by default. An idle or done agent draws too, at 60 % opacity. *Amended by AMR-23.* Active draws the same map with the live agents only (needs you, failed, working and waiting). It reads the tree too. The "Ended" pill shows under All only, because Active draws no ended agent.
+2. **The machine level.** *Amended by the owner, 2026-11-30 (AMR-20d, task 4597). This reverses the default of AMR-20.* By default the tree has the machine level: person, machine, orchestrator, agent and sub-agent. The owner wants the machine card on the map. Then a member sees which agents run on which machine. With "Group by machine" off, the tree has no machine level, as AMR-20 drew it. The host chip on each card names the machine in both (§3.12.18).
+   - **Group by machine** (SW-106) stays. AMR-20d: it is on by default, and the choice stays for each account (§3.12.18 rule 5). With it on, the machine level stands between the person and the orchestrator, as before. It shows the host name and a kind icon: computer, server or cloud. Both come from `host` and `host_kind` of the session. A session with no host goes under "Machine not named". The level reuses THE machine grouping (`groupMachines` in `lib/agentMap.ts`). AMR-20c: here one machine is one host name (rule 3).
+   - **Each agent stands under the machine of its own host.** *Owner amendment, 2026-11-30 (task 4597).* Before it, a lane hung from its orchestrator, under the machine of the orchestrator. The verifier found the fault. One orchestrator ran on Ingenuity, and six of its lanes ran on other hosts. The node "Ingenuity, 7 agents" then stood beside the Ingenuity card with 2 agents. So the map put agents under machines that they do not run on. Now the tree is person, machine, then the agents of that host (`hostUnits` in `lib/agentTree.ts`).
+     - Inside one machine node, an orchestrator of that host holds its lanes of the same host.
+     - A lane on another host stands under the machine node of that host. A lane whose orchestrator has no host does the same. Its dispatch line still joins it to its orchestrator, or to the member that dispatched it.
+     - A lane with no host stands under the one "Machine not named" node of its person.
+     - A lane with no orchestrator stands on its own machine, as before. Sub-agents stay under their agent.
+     - **The truth.** The agents of a machine node are the agents of the machine card of that name for that person. Over the people, the nodes of one name add up to the Health fact of that name and to the strip.
+     - **Team frames (AMR-8).** A team draws its frame only when all its members stand under one machine node (`unitFramed`). Else it draws no frame. So a frame never holds a card of another machine, and never claims a member that it does not hold.
+     - **The head of a team with no frame** shows the topology chip of the frame on its card, also at Fit. The chip has its own line under the name, with "2 elsewhere" after it. So it never covers the sub-agent button, the wait fact or the role chip. The chip may shrink (`HEAD_TEAM_CHIP_CLASS`): a long name ends with "…", and its title holds the whole words.
+     - **Its card is taller.** A head with lanes on other machines is 118 tall (`GRAPH_H.orchSpread`), not 96. The pure layout knows the height, so the fences of no overlap still hold.
+     - **The words.** The tip and the spoken label say "Team Pipeline: 4 agents · 1 verifier, 2 on other machines". The title of "2 elsewhere" says "2 on other machines". The dock shows the fact "Team": "Pipeline · 4 agents · 1 verifier · 2 here · 2 on other machines" (`teamSpread` in `lib/agentTree.ts`). "Here" counts the head, so the parts add up to the team. The lines and the role chips stay.
+     - **The head speaks for its whole team.** A folded head says "1 folded here" on its rollup line. The chip and the count elsewhere stand on the spread line only, so the topology shows once. Its chevron folds only its lanes on this machine, and its label says so.
+     - **The line rule.** With the machine level, each dispatch line and each line of a topology joins two DRAWN agent cards only. A folded orchestrator card stands for its lanes. A folded machine, person or root draws no line for the agents that it hides. So no line reads as a machine that dispatches a machine, and no line passes a card. A context card draws only while a lane of it draws a card. The fence folds each machine alone, with Shift, to the machine level and with Collapse all, on five rig fleets (`agentTree.test.ts`).
+     - **A machine pick.** A machine node or its card lights the node and the agent cards of that person on that machine. The rest of the map dims.
+     - **Rows and rings.** With the machine level, a team of the row or the ring layout starts in the agent column. So the gap left of the agents stays free for the lines between machines.
+     - With "Group by machine" off, the tree of AMR-20 does not change: a lane hangs from its orchestrator wherever it runs.
+     - **Known, not repaired.** A large fleet across machines has many lines between machine blocks, and they cross each other (verify round 2: 167 line crossings on 52 agents). With the switch off, the cards do not change, but the route repair changes the routes of 7 lines of the rig "teams" fleet. On a 390 px phone, a long lane name and its "of <orchestrator>" words are both cut. The lines from a head with open sub-agent rows to its sub-agents can cross a lane card, also with the switch off. A baton line can cross the sub-agent rows.
 3. **The scale group.** The strip of AMR-10 gets one more group. It comes first in both forms of the line. These are the wrap row at `md` and wider, and the `ScrollStrip` under `md`. An example: "3 people · 4 machines · 9 orchestrators · 72 agents · 31 subagents · 14 working now". It is not a second strip. A level number opens the map down to that level and folds what is under it. "Working now" narrows the map to the working agents, and a second click clears it. The phone has no scale group.
-   - **The machine count.** It counts one machine for each machine node that "Group by machine" draws, so one for each person and machine. The count keeps this rule when the switch is off (AMR-20). "Machine not named" is not a machine. Its groups count apart, and the tip of the number names them. A click on "N machines" turns "Group by machine" on, and then opens the map to the machine level.
+   - **The machine count.** *Amended by AMR-20c (task 4418), a delegated decision of metorite-78, 2026-11-30.* It counts the distinct named hosts of the sessions that the map shows. A lane on another host counts, also when "Group by machine" draws no node for it. Until this change, it counted one machine node for each person and machine. So the strip read "1 machine" while its Health line named four.
+     - **One helper.** `namedMachines` in `lib/agentTree.ts` gives the hosts, and `machineCount` counts them. The strip, its Health line, the person card with its rollup, the phone outline row and the details dock use it.
+     - **One name, one machine.** The host name decides, trimmed and in any case (`hostNameKey`). So one name has one count, one Health fact, one node and one machine card. THE machine grouping takes this rule as `BY_HOST_NAME`.
+     - **The kind** chooses only the icon and the tip (`namePlace`). A known kind wins over no kind. The kind of a checked session wins over a reported one. With two kinds of one source, the order computer, server, cloud decides.
+     - **The verified mark.** A machine reads "checked" only when every session of that name on the map is checked. Else it reads "reported". So an agent that only reports a name never stands under "checked". The node and the machine card read the same set. The Health line shows no source. Each session keeps its own source.
+     - **The old map** of SW-106, with `AGENT_LENSES_ORGS` off, does not change. It groups by the kind, the name and the source (§3.12.7 rule 5).
+     - **No machine named.** A session with no host name is on no machine, also when it reports a kind. The count leaves it out. The tip then reads "4 machines, and agents with no machine named". With no named host, the strip reads "0 machines" with the same tip.
+     - **The sessions that the map shows** are the sessions of the tree (`wholeTree`). The People choice narrows them. A station, "working now" and a topology count narrow them too. An orchestrator stays while one of its lanes shows. A chevron fold and Find remove no session.
+     - **The ended fold.** With the "Ended (N)" pill folded, an ended session does not count. With the pill open, it counts. The selected session always counts. A session that the caps of the read left out does not count, and the number reads "N+".
+     - **Two people on one host.** The strip counts the host once, and each of their rollups counts it once. So the strip can be less than the sum of the person rollups.
+     - **The click.** A click on "N machines" opens the map to the machine level (`openToLevel`). AMR-20d: the level shows by default, so the click only folds the map to it. When the member turned the switch off, the click turns it on and keeps that choice, as the switch does. The grouping does not change. A node stands for one person and one machine. AMR-20d: each agent puts its person on the machine of its own host (rule 2). So each named host of a person has one node. A shared host or "Machine not named" can give more nodes than the count. Each lane card names its own machine.
    - **The "+" marks.** A count reads "N+" only when the read left out what it counts. The session counts take "+" when `truncated_counts.sessions` is above 0. The sub-agent count takes "+" when `truncated_counts.subagents` is above 0. The Now counts of the strip follow the same rule.
-4. **Expand in place, never re-root.** A click on a node selects it and opens the details dock. It never changes the scope. "Only this person" stays the People choice. A machine node of "Group by machine" opens the details of its person. AMR-20: the host chip of a card opens the card of its machine (§3.12.18).
-5. **The chevrons.** *Amended by AMR-20 (task 4374), a delegated decision of metorite-78 under the owner delegation of 2026-11-27.* The root, a person, an orchestrator and an agent with sub-agents each have one. A machine has one only with "Group by machine". A folded node keeps its place and shows its rollup. For a person: "1 needs you · 2 machines · 12 agents · 20 subagents · 3 working". The person rollup keeps "2 machines" with the switch off: it counts the machines of the person.
-   - *Amended by the delegated decision of metorite-78, 2026-11-30.* The person rollup counts machines by rule 3: "Machine not named" is not a machine. Its tip names the rest, for example "3 machines, and agents with no machine named". One helper gives both counts (`machineCount`). "Needs you" comes first, in the warning tone, so no cut hides it. A machine and an orchestrator leave out the machines. An agent says "20 subagents · 3 working · 1 failed". A part whose count is 0 is left out, except the agents. Under 60 % zoom, a folded node still shows its rollup, in a large type. So the rollup reads at the zoom of Fit. There, "needs you" takes its own line, and the other parts clamp to the lines that the card holds. The title holds the full text. The phone outline shows the same parts. The other branches stay. Shift and a click on a chevron folds or opens the whole branch. "Collapse all" folds each person and keeps the root open. "Expand all" opens every node. Both sit beside Active or All, under All only. The folds stay for each member in `localStorage`, under a key of their own (`readTreeFolds` in `lib/agentMapPrefs.ts`). The key holds the member and the scope (the project). So one project never erases the folds of another. Each write drops the folds of nodes that are gone, and past 2,000 the newest folds stay. A fold, "Collapse all" or a level of the scale group that hides the selected session closes its details.
+4. **Expand in place, never re-root.** A click on a node selects it and opens the details dock. It never changes the scope. "Only this person" stays the People choice. AMR-20: the host chip of a card opens the card of its machine (§3.12.18). *Owner amendment, 2026-11-30 (AMR-20d, task 4597).* A machine node opens the MACHINE card of its person in the dock, not the person. A machine row of the desktop List does the same. The card counts the agents of the node (`machineNodeSelection` and `machineCardSessions` in `components/AgentDetails.tsx`). A card for "Machine not named" shows the hint of §3.12.18 rule 9. The chevron still folds. On the phone, a tap on a machine row still folds it.
+5. **The chevrons.** *Amended by AMR-20 (task 4374), a delegated decision of metorite-78 under the owner delegation of 2026-11-27. Amended by the owner, 2026-11-30 (AMR-20d).* The root, a person, a machine, an orchestrator and an agent with sub-agents each have one. A machine has one only with "Group by machine", which is on by default. A folded node keeps its place and shows its rollup. For a person: "1 needs you · 2 machines · 12 agents · 20 subagents · 3 working". The person rollup keeps "2 machines" with the switch off: it counts the machines of the person. AMR-20c: these are the distinct named hosts of the sessions of the person (rule 3).
+   - **The details dock** (AMR-20c). "Machines" of a person or of the root names the machines of the sessions of that node that the map shows, with `namedMachines`. When some of them name no machine, the line ends with "and agents with no machine named". With none named it reads "Machine not named". With no session on the map it reads "None". Under Active it reads each session of the person or of the root.
+   - *Amended by the delegated decision of metorite-78, 2026-11-30.* The person rollup counts machines by rule 3: "Machine not named" is not a machine. Its tip names the rest, for example "3 machines, and agents with no machine named". One helper gives both counts (`machineCount`). AMR-20c: the helper reads the sessions, so a lane of an orchestrator on another host counts. "Needs you" comes first, in the warning tone, so no cut hides it. A machine and an orchestrator leave out the machines. An agent says "20 subagents · 3 working · 1 failed". A part whose count is 0 is left out, except the agents. Under 60 % zoom, a folded node still shows its rollup, in a large type. So the rollup reads at the zoom of Fit. There, "needs you" takes its own line, and the other parts clamp to the lines that the card holds. The title holds the full text. The phone outline shows the same parts. The other branches stay. Shift and a click on a chevron folds or opens the whole branch. "Collapse all" folds each person and keeps the root open. "Expand all" opens every node. Both sit beside Active or All, under All only. The folds stay for each member in `localStorage`, under a key of their own (`readTreeFolds` in `lib/agentMapPrefs.ts`). The key holds the member and the scope (the project). So one project never erases the folds of another. Each write drops the folds of nodes that are gone, and past 2,000 the newest folds stay. A fold, "Collapse all" or a level of the scale group that hides the selected session closes its details.
 6. **One read for the whole tree.** `GET /projects/agents/overview?shape=map&detail=tree` is the summary of §3.12.9, and the sub-agent rows of each listed session. Each row has the keys of `MAP_CHILD_KEYS`: the name, the state, the model and the age. AMR-6 adds the job rows (§3.12.14).
    - **The caps.** At most 50 sub-agent rows for one session (`MAP_TREE_SUBAGENTS_MAX`) and 2,000 nodes in all (`MAP_TREE_NODES_MAX`). The sessions keep the cap of the summary and come first. The rows of the first sessions in the order of the summary come next. `truncated_counts` holds `sessions` and `subagents`: how many of each the caps left out.
    - **Visibility.** The read is the ONE summary read with one more statement (`_MAP_TREE_CHILDREN_SQL`). It reads `cur`, so the ONE `seen` text (`_SEEN_RUNS_SQL`, `{only}`, `_reach_sql`, `task_visibility_clause`). It has the same flag (`AGENT_LENSES_ORGS`) and the same `project_id` scope, with the AMR-5b context rows. A context row holds no sub-agent. It adds no visibility rule and no connection site.
@@ -1182,13 +1215,15 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 8. **Waits.** AMR-9 replaced G1. The whole map keeps the baton lines, the delivery rail and the People station of AMR-9. Each card keeps one baton. A card can have its sub-agent rows open. Then its baton to a station or a People row starts at the right edge of its last row. So no baton crosses the sub-agent column. The rail stands clear of that column, with room for the trunk nodes. It draws no "You" or "A person" wait node. A waiting card keeps its chip.
 9. **Find.** Find opens the path to each match, and dims each node off that path. It removes no node. Fit centres on the matches.
 10. **The phone.** The phone keeps Active or All. Under All, it draws the whole map as an outline list (`components/AgentsOutline.tsx`).
-    - The levels and the chevrons are those of the canvas: person, orchestrator, agent and sub-agent. AMR-20: the machine row shows only with "Group by machine". The outline has the same switch at its top, off by default. The rows come from `outlineRows` in `lib/agentTree.ts`.
+    - The levels and the chevrons are those of the canvas: person, machine, orchestrator, agent and sub-agent. AMR-20: the machine row shows only with "Group by machine". *Amended by the owner, 2026-11-30 (AMR-20d).* The outline has the same switch at its top. It is on by default, and it reads the one kept choice of the account. A "Machine not named" row shows the hint of §3.12.18 rule 9 as text, because a phone has no hover. The rows come from `outlineRows` in `lib/agentTree.ts`.
+    - AMR-20d: each row stands under the machine of its own host (rule 2). A lane under another machine than its orchestrator reads "of <orchestrator>" (`laneOfWords` in `components/AgentsOutline.tsx`). The desktop List shows the same rows.
     - The folds are the one `TreeFolds` with `toggleFold`, so a fold on the canvas holds on the phone too. Shift and a tap folds the whole branch. "Collapse all" and "Expand all" sit at the top.
     - A tap on a person or a machine folds it. A tap on an orchestrator, an agent or a sub-agent row opens the agent in the bottom sheet.
     - Find opens the path to each match and dims the rest.
     - An orchestrator's own sub-agents are a count on its row. Its sheet lists them.
     - The ended fold stays folded on the phone, because the phone has no "Ended (N)" pill.
     - Under Active, the level view of §3.12.9 does not change.
+    - *Amended by AMR-21 (task 4379), a delegated decision of metorite-78.* The desktop draws the same outline under All when the member picks List (§3.12.22). The phone keeps the outline only, and it shows no "Map | List" switch.
 11. **One pure layout function.** `layoutGraph` places the whole map too, with no layout library (§3.12.4 rule 6). `lib/agentTree.ts` holds the tree, the folds, the rollups, the counts and the find path.
 
 **The ended fold.** The "Ended (N)" pill of AMR-10 applies on the whole map too, and it starts folded. So a done session draws only when the member opens the pill. An idle session of the last 24 hours draws at once.
@@ -1306,9 +1341,23 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 6. **The labels** (review D3). The lines of one kind into one SIDE of a card draw ONE label with a count. Lines on three sides draw three labels, such as "reviews ×4" at the left and "reviews" at the top. The counts add up to the lines. Joined lines put the label just before the join, or beside the one shared run. Lines with their own ends put it on their runs behind the heads. A label never covers a head (§3.12.16 rule 5).
 7. **The handles (task 4340).** Each node declares its size and its handles (`flowNodeFrame`, `nodeHandles`). React Flow then never drops them when the list of nodes changes. So a line always has its two ends, and Fit counts every node, also the ones off screen.
 
-**Not in this slice.** The bounded map of Active keeps its lines, and a line in one column there still enters the right edge.
+8. **One routing for every line (AMR-23, task 4782, owner, 2026-12-01).** `routeCards` routes every line of the map.
+   - **Every kind.** A tree line, a dispatch line, a baton, a trunk line and a line to a sub-agent row all route. No line keeps the curve of React Flow.
+   - **The head.** Every line ends in the one head, a tree line too. A baton into a trunk node draws none.
+   - **The end.** A line enters the LEFT side of its card, level, with the head outside the card. A lone end stands on the middle of that side. Ends that share a card spread from 20 to 80 % (rule 5), never at a corner.
+   - **The exception.** A line between two cards of one column enters the top. So does a line of a row or a ring of a team.
+   - **The start.** A line from the root, a person or a machine leaves the right side of that card. The tree lines that leave one node are one bus, so they may share a run.
+   - **No crossing.** A route through a card weighs more than any count of runs beside other lines. A route that runs out of the cards it saw routes again with every box of the map.
+   - **Room.** The gap after the person card is 48, so these lines have room to turn.
+   - **Fences.** `lib/agentActiveMap.test.ts` and `lib/agentLines.test.ts`.
+
+**Not in this slice.** The old map of SW-106 keeps its lines.
 
 #### 3.12.18 No machine level by default (AMR-20, task 4374, 2026-11-29)
+
+**Amended by the owner, 2026-11-30 (AMR-20d, task 4597).** The owner reversed the default, to keep the machine card on the map. Then a member sees which agents run on which machine. The map shows the machine level by default again. Rules 1, 2, 5, 6 and 8 change, and rule 9 is new. The host chip, the machine card, the one count and the routes of AMR-20 and AMR-20c stay, and so does the heading.
+
+**Amended by the owner, 2026-11-30, a second time (task 4597).** Each agent stands under the machine of its own host, not of its orchestrator (§3.12.13 rule 2). A machine node opens its machine card (§3.12.13 rule 4).
 
 **The ask.** The owner asked on 2026-11-29: the device card "Ingenuity" is a card of its own, and each card already names its machine. Can the map skip the device card and show the agents under each person? metorite-78 decided yes, under the owner delegation of 2026-11-27. This section amends §3.12.13 rules 2, 4, 5 and 10.
 
@@ -1316,27 +1365,38 @@ Where this section and §3.12.8 or §3.12.9 differ, this section wins under All.
 
 **The rules.**
 
-1. **The default tree.** Person, orchestrator, agent and sub-agent. An agent with no orchestrator hangs from its person. `wholeTree` takes `byMachine`, off by default. `branchesOf` gives the levels under a person. `layoutGraph` stays the one pure layout function.
-2. **The columns.** With no machine level, the orchestrator takes the column of the machine. Each column to its right moves left by the same step (`TREE_X`). The gaps stay. The gap before the agents is 94, and the gap before the sub-agents is 32. The rail keeps the room of the trunk nodes. "Group by machine" keeps the columns of AMR-7 (`TREE_X_BY_MACHINE`). The AMR-12 routes and clearances are relative to the cards, so they do not change.
+1. **The default tree.** *Amended by the owner (AMR-20d).* Person, machine, orchestrator, agent and sub-agent. Each agent stands under the machine of its own host (§3.12.13 rule 2). With "Group by machine" off: person, orchestrator, agent and sub-agent, and an agent with no orchestrator hangs from its person. `wholeTree` takes `byMachine`, and the tree has no machine level when it is absent. The view passes the choice of the member, on by default (`DEFAULT_BY_MACHINE` in `lib/agentMapLayout.ts`). `branchesOf` gives the levels under a person. `layoutGraph` stays the one pure layout function.
+2. **The columns.** *Amended by the owner (AMR-20d).* The default draws `TREE_X_BY_MACHINE`. With no machine level, the orchestrator takes the column of the machine. Each column to its right moves left by the same step (`TREE_X`). The gaps stay. The gap before the agents is 94, and the gap before the sub-agents is 32. The rail keeps the room of the trunk nodes. "Group by machine" keeps the columns of AMR-7 (`TREE_X_BY_MACHINE`). The AMR-12 routes and clearances are relative to the cards, so they do not change.
    - **A lane with no orchestrator** stays in the agent column. Its line from the person takes a route when it would pass behind a card (review P2-2).
    - **A tree line that crosses a node.** A tree line can start at the root, a person or a machine. When its curve crosses a node that it does not join, `layoutGraph` routes it with `routeLine`. The line from the root to a context card is one example.
    - **A dispatch line from a context card** always takes a route, clear of every card.
-   - **The fence** draws each tree line and each dispatch line as the view does. It finds no crossing, by default and with "Group by machine" (`agentTree.test.ts`).
-3. **The host chip is the machine.** Each map card shows the kind icon and the host (`machineChip` in `lib/agentTree.ts`). A card with no host shows "Machine not named". The chip key is the key of THE machine grouping (`machineKey`). On the map, the chip is a button. Its click opens the machine card in the details dock, and never the card under it. No card lights while the dock shows a machine.
+   - **The fence** draws each tree line and each dispatch line as the view does. It finds no crossing with the machine level, the default, and with "Group by machine" off (`agentTree.test.ts`). AMR-20d adds the fleets of the verify rig. They hold lanes on other hosts, a lane with no host under a named orchestrator, teams across hosts and 52 agents. A route that runs out of the box of its two cards routes again, with the cards that it passes.
+3. **The host chip is the machine.** Each map card shows the kind icon and the host (`machineChip` in `lib/agentTree.ts`). A card with no host shows "Machine not named". The chip key is the key of the host name (`hostNameKey`, AMR-20c). Each chip keeps its own capitals, kind icon and source. On the map, the chip is a button. Its click opens the machine card in the details dock, and never the card under it. No card lights while the dock shows a machine.
    - **The chip keeps its whole text** while the row has room (review P2-1). It takes the width of its text, up to 75 % of the row, and the work line beside it gives way first.
-4. **The machine card.** It shows what the map read gives. These are the host, the kind and the source. It also shows the count of agents on the machine and its live sessions. Its Health row reads "Not reported".
-5. **Group by machine.** A switch beside "Collapse all" and "Expand all", under All only, off by default. With it on, the map draws the machine level of AMR-7. The view keeps no choice of it, as the switch of SW-106 kept none. A viewer who opens the map gets the default. A machine fold stays in the kept folds, so it holds when the switch goes off and on again (`treeFoldIds`).
-6. **"N machines".** A click on the machine count turns the switch on. Then the map opens to the machine level (`openToLevel`).
-7. **The counts.** The person rollup and the machine count of the strip use the one rule of §3.12.13 rule 3 (`machineCount`). The phone outline row says the same.
-   - **A long machine name in the Health line** is cut to 24 letters and "…" (`stripMachineName`). Its tip holds the whole name, and the fact never wraps. The strip names at most four machines (`MACHINES_MAX`), so the line stays short.
-8. **The phone.** The outline has no machine row by default. The same switch sits at the top of the outline, beside the total.
+4. **The machine card.** It shows what the map read gives. These are the host, the kind and the source. AMR-20c: one card holds each session of one host name. It reads "checked" only when all of them are checked (§3.12.13 rule 3). It also shows the count of agents on the machine and its live sessions. Its Health row reads "Not reported".
+5. **Group by machine.** *Amended by the owner (AMR-20d).* A switch beside "Collapse all" and "Expand all", under All only, ON by default. With it on, the map draws the machine level of AMR-7. The choice stays for each account in `localStorage`, under the scope `<email>|<orgId>`. `readByMachine` and `writeByMachine` in `lib/agentMapLayout.ts` keep it, as Map or List is kept (§3.12.20). With no kept choice it is on. A kept OFF wins. A sign-out clears it (`clearMapLayouts`). The canvas, the List and the phone outline read the one choice. Until AMR-20d, the view kept no choice of it. A machine fold stays in the kept folds, so it holds when the switch goes off and on again (`treeFoldIds`).
+6. **"N machines".** *Amended by the owner (AMR-20d).* A click on the machine count opens the map to the machine level (`openToLevel`). Each machine folds, and the levels above it open. With the switch on, the default, the click only folds. With the switch off, the click turns it on. The account keeps that choice.
+7. **The counts.** *Amended by AMR-20c (task 4418), a delegated decision of metorite-78, 2026-11-30.* The person rollup and the machine count of the strip use the one rule of §3.12.13 rule 3 (`machineCount`). The phone outline row says the same.
+   - **The Health line, in each view.** A machine with no live session has no fact (AMR-10). The line names at most four machines (`MACHINES_MAX`), the most live first, then by name. One host name has one fact.
+   - **Under All** the machines are those of the sessions of "N machines". "+N" stands for each counted machine that the line does not name: the quiet ones, and the live ones after the fourth. So the named machines and "+N" add up to the count. The tip of "+N" lists the hidden names.
+   - **No live machine.** When no counted machine is live, the one fact reads "+4 quiet", with the same tip.
+   - **Agents with no machine named** read "Machine not named 2 live", as on the cards and the group node. Under All the fact comes after "+N". It counts in neither the four nor the count, and it shows only with a live session.
+   - **Under Active** the strip has no machine count. The line reads the live sessions of the People choice, as in AMR-10. The agents with no machine named stand among the machines there, in the place that "Not reported" had. The phone line under Active reads the same. The Now group and the orchestrator fact read the People choice under both.
+   - **A long machine name in the Health line** is cut to 24 letters and "…" (`stripMachineName`). Its tip holds the whole name, and the fact never wraps. The Health line stays short, because it names at most four machines.
+8. **The phone.** *Amended by the owner (AMR-20d).* The outline has the machine row by default. The same switch sits at the top of the outline, beside the total, with the same kept choice.
+9. **"Machine not named" says how to fix it** (AMR-20d). A run with no host goes under one "Machine not named" node for its person. The node, its machine card and its outline row show one hint (`noMachineHint` in `lib/agentTree.ts`). The hint reads: "These agents sent no machine name." Then: "To fix it, each agent sends its machine name as host when it calls claim_task." For one agent it reads: "This agent sent no machine name." Then: "To fix it, the agent sends its machine name as host when it calls claim_task." Each machine node is 84 tall (`GRAPH_H.machine`), and its name wraps to two lines. So "Machine not named" and a long host such as "metorite-home" read whole at Fit. The MCP takes `host` on `claim_task` and `start_agent_run` today. The schemas are `_CLAIM_INPUT` in `agent_edge/tools.py` and `ClaimIn` in the gateway. The node has it as its tip and at the end of its spoken label. The host chip of a card with no host has it in its tip. The machine card in the dock and the outline row show it as text. So a phone shows it with no hover. The server fix is task 4594 (MCP-HOST), built elsewhere.
 
 **What waits.**
 
 - **The machine state on the chip.** The map read gives no heartbeat, quota or disk field for a machine. SW-77a writes the machine record, and its read `GET /agent-machines` is SW-77b (task 4289). That read is built and dark (PR 3099), and the map does not call it yet. So the chip shows no warning tone yet. When MCAP-2 lands, the chip shows offline, near its quota or low on disk in the warning tone of `statusAccent.ts`.
 - **The heartbeat card.** The machine card of SW-110 (task 3631) is not built. AMR-20 draws a small machine card from the map read in its place. SW-110 replaces its Health row with memory, load, sessions and the time of the last report. §3.12.19 (MCAP-2) plans the hover card and the Machines panel that read this record.
 
-**Fence.** `lib/agentTree.test.ts` (`AMR-20: no machine level by default`), `lib/agentMap.test.ts`, `components/AgentMapNodes.test.ts` (`the host chip is the machine`) and `components/AgentLenses.test.ts`.
+**AMR-20c and the Machines panel (MCAP-3, §3.12.19).** The two use the same fold of a name: a trim and a lower case (`hostNameKey` and `hostLabelMatches`). Both write "Machine not named" (`NO_MACHINE_WORD`). Two counts stay different on purpose, and an open question waits for metorite-78:
+
+- "Machines (N)" of the panel counts machine records, one for each connection. The strip counts the distinct host names of the sessions on the map. So two members with one host name give 2 rows in the panel and "1 machine" on the strip.
+- A row of the panel lights the agents of its member on its label (`sessionsOfMachine`). The machine card of the dock holds each session of the name, of every member (`machineSessions`).
+
+**Fence.** `lib/agentTree.test.ts` (`AMR-20: no machine level with Group by machine off`), `lib/agentMapLayout.test.ts` (AMR-20d, the kept choice), `components/AgentLensesLayout.test.ts`, `lib/agentMap.test.ts`, `components/AgentMapNodes.test.ts` (`the host chip is the machine`) and `components/AgentLenses.test.ts`. AMR-20c: `lib/agentTree.test.ts` and `components/AgentLenses.test.ts` (the `AMR-20c` blocks).
 
 #### 3.12.19 Machines and capacity on the Agents map (MCAP-0, task 4488, epic 4487, 2026-11-30)
 
@@ -1538,7 +1598,7 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 
 #### 3.12.20 A machine that ran out of Claude capacity (LIMIT-1, task 4680, 2026-12-01)
 
-**Status: LIMIT-1b BUILT AND DARK (2026-12-01, migration 580), behind `AGENT_LIMIT_ALERTS_ORGS`. LIMIT-1a is merged (#3291), and no machine has it installed. LIMIT-1c waits for its merge.** MCAP-1 (PR 3192, task 4489) is merged. An Opus spec audit on 2026-12-01 cleared LIMIT-1a and asked for the changes of LIMIT-1b and LIMIT-1c below. This section adds no D-number. Everything ships dark.
+**Status: LIMIT-1a and LIMIT-1b are MERGED and dark (2026-12-01, migration 580), behind `AGENT_LIMIT_ALERTS_ORGS`. LIMIT-1c is BUILT and waits for its merge. No machine runs the new keeper or reporter yet.** MCAP-1 (PR 3192, task 4489) is merged. An Opus spec audit on 2026-12-01 cleared LIMIT-1a and asked for the changes of LIMIT-1b and LIMIT-1c below. This section adds no D-number. Everything ships dark.
 
 **The ask.** The owner wrote in chat on 2026-12-01, at 05:55 UTC:
 
@@ -1621,6 +1681,16 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 - A paused run shows "Paused: limit" on its session card (`AgentSessionCard.tsx`) and on its map node. Each colour comes from `statusAccent.ts`.
 - With no field from the server, the surface shows no badge and no chip.
 
+**LIMIT-1c as built (task 4704, 2026-12-01).** The build adds these points to the text above.
+
+- `MachineLimit.tsx` draws the badge for the panel and for both maps. On a node card the words wrap, so the reset time is never cut.
+- The chip also shows in the outline, the phone cards, the details, the node sheet and the run panel. A card with the chip shows no role chip, so its foot fits.
+- A machine node takes the limits of the records that match a session on its own host (`sessionsOfMachine`). With "Group by machine" on the whole map, a lane on another host hangs under its orchestrator. The limit of that host then shows in the Machines panel and on the paused lane only.
+- The machine read repeats each 60 seconds while the tab shows. It repeats only after a read with a `limits` key on a row, or while a map answer holds the `paused_limit` key. A failed read drops each limit.
+- The SW-103 map reads the machines only when a session has the `paused_limit` key. With the flag off, the page sends no extra request.
+- **Accepted.** Two members with one host label share one node of the SW-103 map, and its badge can name both accounts.
+- The summary, tree and session reads of the map send `paused_limit` (the LIMIT-1b fix of 2026-12-01), so the lens map shows the chip too.
+
 **Done when.** On a local stack on aroh-dev-1, a test lane with a fixture usage error shows the badge and the "Paused: limit" run within 10 minutes. The owner gets exactly one notification. A recovery clears the badge and the chip, and sends one "back".
 
 **The slices.**
@@ -1644,10 +1714,15 @@ MCAP-3 builds on the read contract of MCAP-1, and MCAP-4 later adds `room_for` a
 
 #### 3.12.21 The Idle work view (IDLE-6, task 4221, 2026-11-30)
 
-**Status.** Spec (IDLE-6a). Not built. An Opus audit of 2026-11-30 gave
-NO-GO for the build, because the section did not exist and nothing sends
-the counts. This section answers it. The decisions below are
-recommendations. metorite-78 accepts or refuses them before IDLE-6b starts.
+**Status.** The owner accepted the seven decisions on 2026-12-01 (task 4221,
+answer 7e7947a7), and IDLE-6b is its own slice. IDLE-6b, the sender, is
+BUILT (task 4496). It sends nothing until the owner mints a `box:runner`
+token for the box. IDLE-6c, the half of the pill, is BUILT (task 4497).
+
+IDLE-6d, the My Day card, is BUILT (task 4498, 2026-12-02). It is dark
+behind `AGENT_BOX_HEALTH_ORGS` and `MY_DAY_PROVIDERS`. The gateway sums M
+from the read `list_agent_machines` (`box_health.idle_would`). The card opens
+Projects, because no link opens the Agents map directly.
 
 **What it is.** The owner sees how much idle work the machines hold, without
 a second store. The view adds two things:
@@ -1715,6 +1790,59 @@ uv run pytest -q -p no:cacheprovider tests/unit/test_shell_feed.py \
   tests/unit/test_my_day_prefs.py tests/unit/test_feed_rank.py tests/unit/test_reach_plan.py \
   tests/unit/test_agent_box_health_r8.py tests/unit/test_idle_work.py tests/unit/test_heavy_sh.py
 ```
+
+#### 3.12.22 One of each in the project toolbar (AMR-21, task 4379, 2026-11-30)
+
+**The ask.** The owner wrote this question on 2026-11-29, with two captures. The words are as the owner wrote them:
+
+```text
+Needs attention shows up twice. You can also remove the other agents option view right? since the agent graph anyway shows agents at work and can be viewed as a list as well? though currently I cant see the rolluppable list view we made earlier in the agents graph view.
+```
+
+The owner asked a question, and gave no order. metorite-78 decided the details, under the owner delegation of 2026-11-27. This section amends §3.12.13 rule 10.
+
+**The rules.**
+
+1. **One Needs attention.** HDR-1 (PR 3090) made the toolbar tab the one door (`data-attention-toggle`). It carries the count, and the page presses it while the lens is open. The project header draws no count chip. The phone has one door too: the count above the board (`data-attention-open`). AMR-21 adds the tests of the phone.
+2. **One Agents.** Since HDR-1, this is true wherever the Agents tab shows. There, the lens button of Agents at work leaves the toolbar (HDR-Q1). AMR-21 changes nothing in that rule. Where the Agents tab does not show, the button stays. So a member of an organization with `AGENTS_VIEW_ORGS` and without `AGENT_MAP_ORGS` keeps an agents view.
+3. **Map | List.** Under All, the desktop toolbar has a second switch beside Active and All. It is the shared `ModeSwitch`. Map draws the canvas. List draws the whole map as the outline (`AgentsOutline`).
+4. **List is under All only.** The outline draws the tree of All, and Active draws a summary that has no outline. So under Active the switch does not show, and the summary map draws. The kept choice comes back when the member picks All again.
+5. **One toolbar row.** The switch adds no row. With no "Ended (N)" pill and no question pager, the toolbar is one row at 1920, 1600, 1440 and 1024. It is one row at 1440 with the dock open too. With the pager it is one row at 1600 too. With the pill or the pager, the row still wraps at 1440 and 1024, as it did before AMR-21. With the "Machines (N)" button of MCAP-3 (`AGENT_BOX_HEALTH_ORGS` on), the row also wraps at 1440 and 1024, and at 1600 with the pager, as `main` does. Map and List show their icons only below 80 rem, and the other words hide below 40 rem. Each control that can show its icon alone has a tip. The cue "Loading…" takes room only while a new choice loads.
+6. **The same tree.** List takes THE tree of the canvas (`wholeTree`) and its folds (`TreeFolds`). Find, "Group by machine", the scale group, the station filter and the ended pill apply to it too. A fold that hides the open session closes its details.
+7. **The same details.** A click on a row opens the same details dock as a click on its node. A person row opens the person, as on the canvas (§3.12.13 rule 4). AMR-20d: a machine row opens its machine card. The chevron folds. The outline selects the row of the open node. The host chip of a card (§3.12.18) stays on the canvas.
+8. **The row in view.** On the desktop List, a jump and a new Find scroll their row to the middle of the list. A jump is the `focus` of the canvas: "Waits on people", a link of the dock or "Needs you". The Agents view keeps what scrolled, so each jump scrolls once only while the view lives. No jump comes back after Map and back, Active and All, a cleared Find, or a fold and an unfold. A Find scrolls again only when its text changes. A plain click and the refresh of each 30 s move nothing.
+9. **The toolbar holds the tools.** Under List, the outline draws no Find, "Collapse all", "Expand all" or "Group by machine" of its own. Fit, zoom, the legend and the minimap belong to the canvas, so they do not show.
+10. **A sensible width.** The rows of the desktop list are at most 48 rem wide (`max-w-3xl`). The scroll area stays full width.
+11. **Kept for each account.** The choice stays in `localStorage` under `cc-agents-map-layout:<email>|<orgId>`, the member scope of `chatScope` (`lib/agentMapLayout.ts`). The shell keys its own copies by the same scope. A sign-out clears the key. Map is the default.
+12. **The phone.** The phone keeps the outline under All and its own tools, and it shows no "Map | List" switch. A tap on a person or a machine folds it (§3.12.13 rule 10). The phone outline keeps its behaviour. Its rows only get the one focus ring of the product.
+
+**What the lens of Agents at work shows, and where the Agents map shows it.** The lens reads `GET /projects/agents/overview`, one row for each agent of three sources: built-in, org and outside. The map reads the same route with `shape=map`. Its cards come only from the runs of outside agents (`pm_agent_runs`). A built-in or an org agent runs in `agent_run`, so it gets no card.
+
+HDR-1 hides the lens button wherever the map is on. There, the state and the recent runs (AGA-9) of a built-in or an org agent have no screen in Projects.
+
+| The lens shows | The Agents map |
+|---|---|
+| A row for each built-in or org agent | No card. No screen in Projects where the map is on |
+| A row for each outside agent: the name | A card for each session, with its name |
+| The label, such as "shared by Metorite" | Not shown |
+| The job of the agent | Not shown. The card shows the task of its run |
+| The state: working, idle or waiting on a person | The state of the session on the card, and Active or All. Outside agents only |
+| The last error, with its next step | The Failed state on the card, and the run panel of the task in the details dock. The next step is not shown |
+| The last run: when, and its outcome | "Last event" in the details dock, and the state of the run. Outside agents only |
+| The count of runs | "Quiet runs" and the task list in the details dock. No total of runs |
+| "Recent runs" (AGA-9): the last 40 runs, with outcome, start, run time, task and error | The task list of a session in the details dock. No run time and no outcome list. None for a built-in or an org agent |
+| The SW-103 map (the Map side of the lens) | The Agents canvas draws SW-103 when `AGENT_LENSES_ORGS` is off |
+| Every agent of the organization | Only the sessions of the project subtree |
+
+**What waits.** Each gap of the table is not in this slice. These are the built-in and org agents, the label, the job, the next step of an error, and a run time and outcome list. A later slice decides where each gap goes.
+
+**A known gap.** The phone list does not scroll to a Find match, because its Find box sits inside the scroll area.
+
+**With the Machines panel (MCAP-3, §3.12.19).** The "Machines (N)" button follows rule 5: below 40 rem it shows its icon and its count, and its name and tip keep the word. Under List, a machine row of the panel selects the rows of its agents, as it lights their cards on the canvas. The List does not dim the other rows and does not scroll to them. A row inside a folded branch shows no selection. A row click under List while the panel is open selects that row only, and the panel keeps its pressed row.
+
+**Open question for metorite-78.** Must the lens button go where the Agents tab does not show, too? Today HDR-Q1 keeps it there, and it is then the only agents view of that member. AMR-21 does not decide it.
+
+**Fence.** `components/AgentLensesLayout.test.ts`, `lib/agentMapLayout.test.ts`, the AMR-21 tests in `components/compactChrome.test.ts`, and the toolbar test of `components/AgentLenses.test.ts`.
 
 ### 3.13 What other apps do: agent-autoloop (SW-0d, task 2506)
 
@@ -3389,11 +3517,11 @@ They keep their own gates.
 - **Non-goals.** No server change, no new read and no migration. "Agents at work" (AGA-8), the baton, the rail and the People behaviour of AMR-9 do not change.
 - **The fold rule.** `isEnded` in `lib/agentScale.ts` is the one rule. A session folds when its state is Done, or when it is Idle and its `last_at` is older than 24 hours. The constant `ENDED_AFTER_MS` mirrors `MAP_ENDED_WINDOW_S` of the summary read. A Failed session keeps its card, because it needs a person (decision G3), and the read drops it after 24 hours. An Idle session with no time keeps its card.
 - **The fold and the switch.** Active already folds Idle and Done into the "idle or done" node of each person. But that node opens into full cards, and All draws every state as a card. So the fold applies under both. Folded, an ended session draws no card and counts in no "idle or done" node. Open, it draws a card under Active and under All. The find, the station filter and the selection ignore the fold, as they ignore the other folds. The pill counts the ended sessions of the People choice, outside the bound of 40 cards. With none, the toolbar draws no pill.
-- **Idle work.** The "Idle work (M)" half of the pill is the view of IDLE-6 (task 4221, §3.12.21). The read of the machine record exists (SW-77b). The sender of the counts and the view do not, so the pill has no such half yet.
+- **Idle work.** The "Idle work (M)" half of the pill is the view of IDLE-6 (task 4221, §3.12.21). The read of the machine record exists (SW-77b). The sender (IDLE-6b) and the half of the pill (IDLE-6c) are built. The My Day card (IDLE-6d) is not.
 - **The data of today, by group.** A fact that no read gives draws its label and a muted "—", never a 0. A group with no fact draws its label and one "—".
   - **Flow today.** "—". Merged and released wait for the release record of SW-72 (task 4251). The next release has no row: the release slots are a rule of one organization, so a read must give them.
   - **Now.** Working counts the sessions in Working. On CI and Waits on people read the AMR-9 `batonBoard`, the one count of the rail. Waits on people adds the age of the oldest wait, after a comma: "Waits on people 2, oldest 30 h". Merge queue reads "—" until SW-117, SW-118 and SW-119 fill the station through `stationOf`. The read can be `truncated`, and then it holds only the first sessions. So each count reads "N+", and 0 reads "0+": a session past the cut can hold the count.
-  - **Health.** `isLive` in `lib/agentProgram.ts` judges a session by its own state from the read (`ownState`). SW-109 maps a quiet orchestrator with a live lane to Waiting, and the strip ignores that map. A session in `waiting` or `waiting_on_person` is live at every age, because the read never marks a wait quiet (`quiet` in `agent_summary.py`). A session in `working` is live when its `last_at` is at most 2 hours old (`MAP_QUIET_AFTER_S`). The strip names each machine with at least one live session, at most four, then "+N". A machine with no live session is left out. The orchestrator is a session that dispatched a lane and has no dispatcher on the map. It reads "live" when one orchestrator is live. When each is quiet, it reads "quiet" and the age of the newest event, in the warning tone. With no orchestrator on the map, it reads "—". Main green or red has no row yet, and reads "—". Quota and Disk wait for the machine record of SW-77a (task 1923), which carries `quota_state` and `disk_free_mb`, and its read SW-77b (task 4289).
+  - **Health.** `isLive` in `lib/agentProgram.ts` judges a session by its own state from the read (`ownState`). SW-109 maps a quiet orchestrator with a live lane to Waiting, and the strip ignores that map. A session in `waiting` or `waiting_on_person` is live at every age, because the read never marks a wait quiet (`quiet` in `agent_summary.py`). A session in `working` is live when its `last_at` is at most 2 hours old (`MAP_QUIET_AFTER_S`). The strip names each machine with at least one live session, at most four, then "+N". A machine with no live session is left out. AMR-20c: one host name is one machine, "Not reported" reads "Machine not named", and "+N" has a tip. Under All, "+N" covers each counted machine that the line does not name (§3.12.18 rule 7). The orchestrator is a session that dispatched a lane and has no dispatcher on the map. It reads "live" when one orchestrator is live. When each is quiet, it reads "quiet" and the age of the newest event, in the warning tone. With no orchestrator on the map, it reads "—". Main green or red has no row yet, and reads "—". Quota and Disk wait for the machine record of SW-77a (task 1923), which carries `quota_state` and `disk_free_mb`, and its read SW-77b (task 4289).
   - **Plan.** "—". The Order view of WS-ORD (ORD-1 to ORD-5, epic task 4068) and a read of the current rung do not exist yet. The strip adds no second plan.
 - **One strip.** The strip is one row that wraps on a desktop and scrolls under 768 px. At `md` and wider it is a flex row that wraps to a second line, so no fact hides behind an arrow. Under `md` it is the shared `ScrollStrip`, so an edge with facts behind it fades and gets an arrow. The map line and the phone list use one order: Now, Health, Flow today and Plan. The first question of a PM is what moves now. Both draw every group and every fact, and a "—" fact reads dim in its place, with no tail. A dot stands between two facts. Each dot ends the span of its fact, so a wrapped line never starts with a dot. With no ready read, no strip draws.
 - **The numbers that filter.** A click on On CI sets the AMR-9 station filter, and a second click clears it. A click on Waits on people goes to the People row of the oldest wait, as a click on that row does. Every other number is plain text. On the phone, every number is plain text.
@@ -3479,6 +3607,51 @@ They keep their own gates.
 - **Built, 2026-11-29.** Rules 1 to 8 of §3.12.18 are built, client only.
 - **Review fixes, 2026-11-30.** The chip keeps "Machine not named" whole. A tree line that crosses a node gets a route, and so does a dispatch line from a context card. No card lights for a machine.
 - **Decisions of metorite-78, 2026-11-30.** The person rollup counts no "Machine not named" group, as the strip. The Health line cuts a long machine name, with the whole name in its tip.
+
+#### AMR-20c · The machine count is the distinct named hosts
+
+- **Metorite task.** 4418. Epic 321. Decision: metorite-78, 2026-11-30, option a.
+- **Scope.** §3.12.13 rules 3 and 5, and §3.12.18 rules 3, 4 and 7. One host name is one machine. One helper counts the distinct named hosts for the strip, the person rollup, the person card, the phone outline row and the details dock. Under All, the Health line takes its machines from the same sessions.
+- **Non-goals.** No read, no write and no migration. The old map of SW-106 does not change. A click on "N machines" does not change.
+- **Done when.** Vitest pins each named host once for an orchestrator whose lanes run on other hosts. It pins "N machines" equal to the named machines and "+N" of the Health line, with a long name. It pins a host of two people once in the strip and once in each rollup. It pins one machine for one name with two kinds or two sources, under All, under Active and on the phone line. It pins the count of agents with no machine named, and the tip with zero named hosts. tsc, eslint and the projects vitest pass.
+- **Fence.** `lib/agentTree.test.ts` and `components/AgentLenses.test.ts`.
+- **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-20.
+- **Built, 2026-11-30.** The rules are built, client only.
+- **Review fixes, 2026-11-30.** One name is one machine. The Health line shows no "0 live", and "+N" lists its names. The details dock reads the helper. A merged machine reads "checked" only when every session of the name is checked.
+- **Open.** A click on "N machines" can draw fewer machine nodes than the count (metorite-78 decides). Two long names with the same first 24 letters read the same in the Health line (AMR-20). Chips keep their own capitals.
+
+#### AMR-21 · One of each in the project toolbar
+
+- **Metorite task.** 4379. Epic 321. Decision: metorite-78, under the owner delegation of 2026-11-27.
+- **Scope.** §3.12.22. The tests of one Needs attention door on the phone, and "Map | List" on the desktop map under All.
+- **Non-goals.** No read, no write and no migration. The lens button of AGA-8 keeps the rule of HDR-Q1. The gaps of the table in §3.12.22 are not in this slice.
+- **Done when.** Vitest pins one attention door on the phone, and the lens button only where the Agents tab does not show. It pins the outline under List and the canvas under Map, the toolbar words that hide, the row details, the scroll and the width. It pins the choice through the account key, with no leak to another account. The phone shows the outline and no switch. tsc, eslint and the projects vitest pass.
+- **Fence.** `components/AgentLensesLayout.test.ts`, `lib/agentMapLayout.test.ts` and `components/compactChrome.test.ts`.
+- **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE. List is dark behind `AGENT_LENSES_ORGS`. The lens button keeps the rule of HDR-Q1. D145 owner preview. **Depends on.** AMR-20.
+- **Built, 2026-11-30.** Rules 1 to 12 of §3.12.22 are built, client only.
+- **Verifier fixes, 2026-11-30.** The switch adds no row to the toolbar (rule 5 names the widths). The lens button keeps the rule of HDR-Q1. The list scrolls a jump and a Find into view. A person or a machine row opens its details. The rows have a sensible width. The table of §3.12.22 names the built-in and org agents.
+- **Verifier fixes, round 2, 2026-11-30.** The outline of the phone scrolls nothing. A jump scrolls once only while the view lives. Map and List keep their icons below 80 rem, and each icon control has a tip.
+
+#### AMR-20d · The machine level by default again
+
+- **Metorite task.** 4597. Epic 321. Decision: the owner, 2026-11-30. It reverses the default of AMR-20.
+- **Scope.** §3.12.13 rules 1, 2, 3, 5 and 10, and §3.12.18 rules 1, 2, 5, 6, 8 and 9. "Group by machine" is on by default on the canvas, the List and the phone outline. The choice stays for each account, as Map or List does, and a sign-out clears it. "Machine not named" says how to fix it. Owner amendment, 2026-11-30: each agent stands under the machine of its own host (§3.12.13 rule 2). A machine node opens its machine card (§3.12.13 rule 4).
+- **Non-goals.** No read, no write and no migration. The old map of SW-106 (`AgentMapView`) keeps its switch off. The server fix of a missing host is task 4594 (MCP-HOST).
+- **Done when.** Vitest pins the switch on by default under All, and the machine rows of the List and of the phone outline. It pins the kept OFF that wins. It pins the key for each account and its clear on sign-out. It pins the hint on the node, the chip, the machine card and the outline row. The line fences pass with the machine level. tsc, eslint and the vitest of the changed files and their neighbours pass.
+- **Done when, the amendment.** On each fleet of the verify rig, each machine node holds the agents of its own host only. Its count equals the machine card of that name for that person, and the sum over the people equals the strip and the Health line. This test fails on commit `04ec25b78c`. No line crosses a card with the machine level. A team frame holds the cards of one machine only, and every member that it claims. A lane apart reads "of <orchestrator>" on the List and the phone outline. A machine node and a machine row open the machine card.
+- **Fence.** `lib/agentMapLayout.test.ts`, `components/AgentLensesLayout.test.ts`, `components/AgentLenses.test.ts`, `components/AgentMapNodes.test.ts` and `lib/agentTree.test.ts`.
+- **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-20c, AMR-21.
+- **Built, 2026-11-30.** The rules are built, client only. The amendment for each agent's own host is built too, client only. Verify round 2 added five repairs. A team with no frame shows its chip, and a folded machine draws no line. The head says its spread, a machine pick lights its agents, and each machine name wraps.
+
+#### AMR-23 · Active is the whole map with the live agents
+
+- **Metorite task.** 4782. Decision: the owner, 2026-12-01 ("Yes, Active uses the All layout"). The owner also asked for one routing of every arrow.
+- **Scope.** §3.12.13 rule 1, §3.12.17 rule 8, and the Active parts of §3.12.8 and §3.12.9. Active draws the map of All with the live agents only. It reads the tree (`mapDetail(lenses)` has one argument). It holds Map and List, the folds, "Group by machine" and the scale group. The "Ended" pill is of All. The state boxes are gone from the desktop. The phone keeps its levels. All lines use one routing.
+- **Non-goals.** No read change on the server, no flag, no migration. No change to the phone view.
+- **Done when.** Vitest runs on a fleet of 20 agents on 3 machines. It runs under Active and under All, with "Group by machine" on and off. It pins that every line is routed and enters the left side. A lone end stands on the middle. Shared ends stay between 20 and 80 %. No two heads are closer than one head, and no head stands under a card. No route crosses a card. Each line of the root starts on the root card. Each line into the stage column enters from the left, level. The source of every line is the right parent (person, machine of its own host, or orchestrator). Render captures at 1440 and 1280, light and dark, compact and with a changed accent, show no crossed bundle.
+- **Fence.** `lib/agentActiveMap.test.ts`, `lib/agentLines.test.ts`, `components/AgentLenses.test.ts`, `components/AgentLensesLayout.test.ts`, `components/agentMapRead.test.ts`.
+- **Risk.** STANDARD (UI, client only). **Gate.** AGENT-SAFE, dark behind `AGENT_LENSES_ORGS`. D145 owner preview. **Depends on.** AMR-20d, AMR-21.
+- **Built, 2026-12-01.** Built, client only. The owner preview is open.
 
 #### SW-39 · Child runs
 
@@ -4044,6 +4217,9 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 | AMR-8 | `uv run pytest -q tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_mcp_edge_run_plan.py` on a real database, `npx tsc --noEmit -p .` and `npx vitest run src/app/projects src/lib/statusAccent.test.ts` in `workbench/control_plane`, then `visual-review` |
 | AMR-12 | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects src/lib/statusAccent.test.ts` and eslint on the changed files in `workbench/control_plane`, then `visual-review` of the five cases of step 1 |
 | AMR-20 | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects src/lib/statusAccent.test.ts` and eslint on the changed files in `workbench/control_plane`, then captures of the map with "Group by machine" off and on, and of the machine card |
+| AMR-20c | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects`, `npx vitest run src/lib/shell src/lib/statusAccent.test.ts` and eslint on the changed files in `workbench/control_plane`, then captures of the strip, a person rollup and the details dock with lanes on four hosts |
+| AMR-21 | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects src/lib` and eslint on the changed files in `workbench/control_plane`, then captures of the toolbar at 1440 and 1024, the map under List and under Map, and the phone outline |
+| AMR-20d | `npx tsc --noEmit -p .`, `npx vitest run src/app/projects src/lib/sessions.test.ts` and eslint on the changed files in `workbench/control_plane`, then captures of the map and the List with the machine level by default, a "Machine not named" node with its tip, and the phone outline |
 | AMR-4 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_map_r8.py tests/unit/test_agent_label_fence.py tests/unit/test_app_requests_r8.py tests/unit/test_chat_parity.py`, `npx vitest run src/app/projects src/lib src/components` in `workbench/control_plane`, then `visual-review` |
 | SW-113 | `uv run pytest -q -p no:cacheprovider tests/unit/test_mcp_edge_coverage.py tests/unit/test_agent_map_r8.py tests/unit/test_mcp_edge_prompts.py` |
 | SW-39 | `uv run pytest -q -p no:cacheprovider tests/unit/test_agent_child_runs_r8.py tests/unit/test_agent_runs_r8.py tests/unit/test_tenant_coverage.py` (new file first) |
@@ -4262,8 +4438,15 @@ Run the frontend checks in `workbench/control_plane`. A file that a slice adds i
 - **2026-11-28, the whole map.** Task 4208. It adds §3.12.13, the row AMR-7 and its verify row. The slice is built and dark, the phone outline included.
 - **2026-11-29, downstream activity.** Task 4205. It adds §3.12.14, the row AMR-6 and its verify row. The slice is built and dark. The tree read gives the job rows, inside the one `seen` text and the caps.
 - **2026-11-29, the work path.** Task 4229. It adds §3.12.15, the row AMR-11 and its verify row. The slice is built and dark. `session=` gives the task of each handoff line.
+- **2026-12-01, the foot of an agent card.** Task 4781 (AMR-22), an owner report. The sub-agent count never sits on a pill. The wait pill keeps its width. The role chip cuts, and under 3.5rem it does not show. The count drops its "N working" words beside a wait pill, with a failure beside jobs, and on the narrow orchestrator card with a failure or a job. Its numbers do not change, and its title keeps the words. Built, client only.
+- **2026-12-01, the person card of the map.** Task 4781 (AMR-22), a second owner report. The folded person card was cut. Its squares are one row that never wraps, with "+N" for the rest. The foot says the machines and the sub-agents only, and its title says all. The card heights hold the worst case at compact density. Built, client only.
 - **2026-11-29, the arrows of the map.** Task 4292. It adds §3.12.17, the row AMR-12 and its verify row, and it changes the label rules of §3.12.16 rule 5. The slice is built, client only, and dark.
 - **2026-11-29, no machine level by default.** Task 4374, a delegated decision of metorite-78 (owner delegation, 2026-11-27). It adds §3.12.18, the row AMR-20 and its verify row. It amends §3.12.13 rules 1 to 5 and rule 10. The slice is built, client only, and dark.
+- **2026-11-30, the machine count.** Task 4418, a delegated decision of metorite-78. It adds the row AMR-20c and its verify row. It amends §3.12.13 rules 3 and 5 and §3.12.18 rules 3, 4 and 7: the count is the distinct named hosts. One name is one machine. The slice is built, client only, and dark.
+- **2026-11-30, the machine level by default again.** Task 4597, an amendment by the owner. It reverses the default of AMR-20. It adds the row AMR-20d and its verify row. It amends §3.12.13 rules 1, 2, 3, 5 and 10 and §3.12.18 rules 1, 2, 5, 6 and 8, and adds rule 9. The slice is built, client only, and dark.
+- **2026-12-01, Active is the whole map, and one routing.** Task 4782 (AMR-23), an owner report and decision. Active draws the map of All with the live agents only. One routing draws every line, and each line enters the left side of its card. It amends §3.12.8, §3.12.9, §3.12.13 rule 1 and §3.12.17 (rule 8), and adds the row AMR-23. Built, client only.
+- **2026-11-30, each agent under its own host.** Task 4597, a second amendment by the owner. The verifier found that a lane stood under the machine of its orchestrator. It amends §3.12.13 rules 2, 3 and 4, §3.12.18 rules 1 and 9, §3.12.20 rule 7 and the AMR-20d row. Built, client only, and dark.
+- **2026-11-30, one of each in the project toolbar.** Task 4379, a delegated decision of metorite-78 (owner delegation, 2026-11-27). It adds §3.12.22, the row AMR-21 and its verify row. It amends §3.12.13 rule 10. The slice is built, client only, and List is dark. The lens button keeps the rule of HDR-Q1.
 - **2026-11-29, teams on the map.** Task 4209. It adds §3.12.16, the row AMR-8 and its verify row. The slice is built, client only, and dark. It reuses the SW-115 write and adds none.
 - **2026-11-26, at scale.** The owner's rules for a large fleet. It adds §3.12.9, the row AMR-4 and its verify row. The slice is built and dark behind `AGENT_LENSES_ORGS`.
 - **2026-11-29.** Task 4223 builds SW-116b: the lane scripts report their jobs, and the kit text says the same. The release job is deferred.

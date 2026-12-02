@@ -543,6 +543,10 @@ CAPTURE_SITES = {
     "apps/services/gateway/gateway/main.py",
     "apps/services/orchestrator/orchestrator/_maf_mcp.py",
     "apps/services/gateway/gateway/connections/mcp_tools.py",
+    # SBX-20b (task 3981): an inline build that ends in build_failed writes one row
+    # (source chat_tool, kind user_tool), in inline mode only (agent_sandbox.md §12.8
+    # decision 6). The card path writes none.
+    "packages/acb_skills/acb_skills/user_tool_build.py",
 }
 #: The SQL names of the store (§9 P6). Whole words only.
 SQL_NAMES = re.compile(

@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from acb_common import get_settings
+from acb_common.brand import branded
 from acb_skills.custom_app_tools import CUSTOM_APP_TOOLS
 from acb_skills.studio_tools import (
     STUDIO_APPROVAL_TOOLS,
@@ -58,7 +59,7 @@ from acb_skills.studio_tools import (
 
 _INSTRUCTIONS_FILE = Path(__file__).parent / "instructions.md"
 INSTRUCTIONS = (
-    _INSTRUCTIONS_FILE.read_text(encoding="utf-8")
+    branded(_INSTRUCTIONS_FILE.read_text(encoding="utf-8"))
     if _INSTRUCTIONS_FILE.exists()
     else "You hold the AI Studio builder tools. You are not a second assistant."
 )

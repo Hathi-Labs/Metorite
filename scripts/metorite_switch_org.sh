@@ -4,9 +4,10 @@
 # Owner directive 2026-11-26: a machine stays signed in, unless an owner
 # switches its organization. This script is the ONE deliberate, logged act that
 # ends a sign-in. The user-scope MCP entry `metorite` runs the header helper
-# `~/.local/bin/metorite-box-headers <abs path of box.env>` on each connect
-# (EA-19g). So a switch swaps the token in box.env, then the sessions restart.
-# No `claude mcp` command runs.
+# `~/.local/bin/mcp-box-headers <abs path of box.env>` on each connect (EA-19g).
+# An entry from before BOX-ON-0 (task 4779) names the old name of the helper,
+# `metorite-box-headers`, and the script takes it too. So a switch swaps the
+# token in box.env, then the sessions restart. No `claude mcp` command runs.
 #
 #   metorite_switch_org.sh add <label> [--replace]
 #   metorite_switch_org.sh list
@@ -145,8 +146,11 @@ env_file="$env_dir/box.env"
 prev_file="$env_dir/box.env.prev"
 orgs_dir="$env_dir/orgs"
 active_file="$env_dir/active-org"
-helper_path="$HOME/.local/bin/metorite-box-headers"
-helper_cmd="$helper_path $env_file"
+# The two names of the installed helper. The user entry names one of them
+# (step 3b), and the switch uses that one.
+helper_new="$HOME/.local/bin/mcp-box-headers"
+helper_old="$HOME/.local/bin/metorite-box-headers"
+helper_path=""
 state_log="$HOME/.local/state/metorite/org-switch.log"
 note_log="$HOME/lanes/merge-queue.log"
 claude_json="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
@@ -269,18 +273,20 @@ org_file="$orgs_dir/$label.env"
 # box_connect.sh writes it. Its address must pass the rule of mcpUrl() in
 # .claude/hooks/session-handoff.mjs: https://mcp.metorite.com, or http(s) to
 # 127.0.0.1 or localhost, and no user or password. A token goes to no other
-# host. Prints the address. Never a header.
+# host. Prints the helper path and the address. Never a header.
 entry_rc=0
-url="$(python3 -I - "$claude_json" "$helper_cmd" <<'PY'
+found="$(python3 -I - "$claude_json" "$env_file" "$helper_new" "$helper_old" <<'PY'
 import json, sys
 from urllib.parse import urlsplit
-path, helper_cmd = sys.argv[1:3]
+path, box_env, helpers = sys.argv[1], sys.argv[2], sys.argv[3:]
 try:
     with open(path, encoding="utf-8") as fh:
         entry = (json.load(fh).get("mcpServers") or {}).get("metorite")
 except (OSError, ValueError, AttributeError):
     sys.exit(3)
-if not isinstance(entry, dict) or entry.get("headersHelper") != helper_cmd:
+commands = {f"{helper} {box_env}": helper for helper in helpers}
+named = entry.get("headersHelper") if isinstance(entry, dict) else None
+if not isinstance(named, str) or named not in commands:
     sys.exit(3)
 if entry.get("headers"):
     sys.exit(4)
@@ -299,15 +305,17 @@ local = host in ("127.0.0.1", "localhost")
 metorite = u.scheme == "https" and host == "mcp.metorite.com"
 if not (metorite or (local and u.scheme in ("http", "https"))):
     sys.exit(5)
-print(url)
+print(f"{commands[named]}\t{url}")
 PY
 )" || entry_rc=$?
 case "$entry_rc" in
   0) ;;
   4) die "the user-scope 'metorite' entry holds a static header next to the header helper. Run scripts/box_connect.sh --replace first." 7 ;;
   5) die "the address of the 'metorite' entry is not https://mcp.metorite.com (or http(s) to 127.0.0.1 or localhost), or it holds a user name. No token goes to it. Run scripts/box_connect.sh --replace." 2 ;;
-  *) die "the user-scope 'metorite' entry in $claude_json does not name the header helper $helper_cmd. Run scripts/box_connect.sh first (docs/box_connect.md)." 7 ;;
+  *) die "the user-scope 'metorite' entry in $claude_json does not name the header helper $helper_new $env_file. Run scripts/box_connect.sh first (docs/box_connect.md)." 7 ;;
 esac
+helper_path="${found%%$'\t'*}"
+url="${found#*$'\t'}"
 [ -x "$helper_path" ] && [ ! -L "$helper_path" ] \
   || die "the header helper $helper_path is not installed. Run scripts/box_connect.sh --replace." 7
 

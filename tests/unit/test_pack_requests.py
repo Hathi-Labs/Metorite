@@ -272,6 +272,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # "known bug", a word of the authority pack.
     "triage_verdict": ("show the triage verdict: is this report a known bug?",),
     "check_known_bug": ("I captured the report. Is it a known bug? Act on its verdict.",),
+    # WS-AGA AGA-11: the agents at work, and the recent runs of one agent.
+    "agents_list": ("show the agents at work", "what are the agents at work doing?"),
+    "agent_recent_runs": ("show the runs of the agent", "list this agent's runs"),
     # -- projects-waiting (WS-AP AP-10a) --
     "ask_person": ("ask her about this task",),
     "withdraw_ask": ("withdraw my ask on this task",),
@@ -458,6 +461,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "notes_delete_meeting": ("delete my meeting notes of the old sales sync",),
     "notes_approve_action": ("approve the meeting action items of the sales sync",),
     "notes_reject_action": ("reject a meeting action item of the sales sync",),
+    # -- notes: the AI question about one meeting (task 4727) --
+    "notes_ask_meeting": ("ask the meeting transcript of the sales sync who owns the quote",),
     # -- chat-threads: the chat list of the member (PAR-11 part a, task 4012) --
     # The pack is dark, and EVERY names each pack, so this table reads the pack
     # set of a box whose TOOL_PACKS line names it.
@@ -610,6 +615,11 @@ CONTROLS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # so these turns load no pack. A bare "unpin" once loaded projects-authority.
     ("unpin this chat", ()),
     ("pin this chat", ()),
+    # AGA-11 review: a bare "our agents" or "my agents" once moved these turns.
+    # "list my agents" is a phrase of the Agent Registry pack.
+    ("assign this task to one of our agents", ("projects",)),
+    ("email the status report to our agents", ("email", "projects-reports")),
+    ("list my agents", ("agent-registry",)),
 )
 
 
