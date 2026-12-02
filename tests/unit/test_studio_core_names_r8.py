@@ -153,7 +153,7 @@ async def world(ns, monkeypatch):  # noqa: F811
     async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
         async with tenant_session(w.a) as db:
             # The save of a draft that holds crm.account (check_manifest, A2).
-            made = await packages_store.create_package(db, OWEN, _manifest(mid))
+            made = await packages_store.create_package(db, OWEN, _manifest(mid), author=packages_store.NO_HISTORY)
             w.pkg = made.id
             obj = await objects_store.define_object(db, OWEN, package_id=w.pkg, name="visit",
                                                     fields=FIELDS)
@@ -475,7 +475,7 @@ async def test_r8_a_stored_target_outside_the_list_saves_publishes_and_reads(wor
     url = world.p.app_url.render_as_string(hide_password=False)
     async with tenant_engine_scope(url):
         async with tenant_session(world.a) as db:
-            pid = (await packages_store.create_package(db, OWEN, _old_manifest(mid))).id
+            pid = (await packages_store.create_package(db, OWEN, _old_manifest(mid), author=packages_store.NO_HISTORY)).id
         async with tenant_session(world.a) as db:
             assert await packages_store.publish_version(db, OWEN, pid, "v1", catalog={})
             assert await objects_store.sync_objects(db, OWEN, package_id=pid,
@@ -498,7 +498,7 @@ async def test_r8_a_stored_target_outside_the_list_saves_publishes_and_reads(wor
 
         async def save(doc: dict[str, Any]) -> Any:
             async with tenant_session(world.a) as db:
-                return await packages_store.update_manifest(db, OWEN, pid, doc)
+                return await packages_store.update_manifest(db, OWEN, pid, doc, author=packages_store.NO_HISTORY)
 
         async def go() -> Any:
             # 1. A save of a changed draft that keeps the old target.
@@ -585,7 +585,7 @@ async def test_r8_a_rollup_over_an_object_with_a_stored_old_target_saves_and_pub
     url = world.p.app_url.render_as_string(hide_password=False)
     async with tenant_engine_scope(url):
         async with tenant_session(world.a) as db:
-            pid = (await packages_store.create_package(db, OWEN, _ledger_manifest(mid))).id
+            pid = (await packages_store.create_package(db, OWEN, _ledger_manifest(mid), author=packages_store.NO_HISTORY)).id
         async with tenant_session(world.a) as db:
             assert await packages_store.publish_version(db, OWEN, pid, "v1", catalog={})
             assert await objects_store.sync_objects(db, OWEN, package_id=pid,
@@ -607,7 +607,8 @@ async def test_r8_a_rollup_over_an_object_with_a_stored_old_target_saves_and_pub
         async def go() -> Any:
             async with tenant_session(world.a) as db:
                 assert await packages_store.update_manifest(
-                    db, OWEN, pid, _ledger_manifest(mid, _OLD_TO, "The ledger of the team."))
+                    db, OWEN, pid, _ledger_manifest(mid, _OLD_TO, "The ledger of the team."),
+                    author=packages_store.NO_HISTORY)
             async with tenant_session(world.a) as db:
                 version = await packages_store.publish_version(db, OWEN, pid, "v2", catalog={})
                 assert version is not None and version.manifest is not None
