@@ -573,26 +573,28 @@ html[data-look="glass"].light {
    glass light block and comes after it. The light block below (0,3,1) wins
    in light mode.
 
-   ⚠️ The values are ESTIMATES from the brand board. The designer sends the
-   real hex later. Change them here, and nowhere else. A brand colour may
+   The values are the Aroh tokens (AROH-3e, task 4689): Living Leaf #19b036
+   in dark mode and Evergreen #1f6e4b in light mode. The source is
+   Dewin-Solutions/aroh-web, brand/palette/tokens.json. Change them here, and
+   nowhere else. A brand colour may
    appear only between the two markers. Fence: lib/brandLayer.test.ts. */
 html[data-look="glass"][data-brand="aroh"] {
-  /* Ink by accentInk(): this green is light, so the ink is black. */
-  --primary: #5cc85e;
+  /* Ink by accentInk(): Living Leaf is light, so the ink is black. */
+  --primary: #19b036;
   --primary-fill: var(--primary);
   --primary-foreground: #000000;
-  --ring: #5cc85e;
-  --sidebar-primary: #5cc85e;
+  --ring: #19b036;
+  --sidebar-primary: #19b036;
   --sidebar-primary-foreground: #000000;
   /* UI-INK-2: the brand colour is its own text, as it was. */
   --primary-text: var(--primary-text-on-dark, var(--primary));
 }
 html[data-look="glass"][data-brand="aroh"].light {
-  --primary: #24451e;
+  --primary: #1f6e4b;
   --primary-fill: var(--primary);
   --primary-foreground: #ffffff;
-  --ring: #24451e;
-  --sidebar-primary: #24451e;
+  --ring: #1f6e4b;
+  --sidebar-primary: #1f6e4b;
   --sidebar-primary-foreground: #ffffff;
   /* UI-INK-2: the same, light mode. */
   --primary-text: var(--primary-text-on-light, var(--primary));
