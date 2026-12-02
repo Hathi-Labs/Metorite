@@ -28,11 +28,6 @@ from tally_bridge.reader.parse import TallyAnswerError, parse_answer
 _RUNNING = re.compile(r"Tally[^<>]{0,40}Server is Running")
 
 
-# "TallyPrime Server is Running" (recorded R01). Tally.ERP 9 says
-# "Tally.ERP 9 Server is Running", so the pattern takes both.
-_RUNNING = re.compile(r"Tally[^<>]{0,40}Server is Running")
-
-
 class TallyDown(Exception):
     """TallyPrime does not answer on its port."""
 
