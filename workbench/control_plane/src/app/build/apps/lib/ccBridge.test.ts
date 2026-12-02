@@ -1,11 +1,26 @@
+import vm from "node:vm";
+
 import { describe, expect, it } from "vitest";
 
+import { STUDIO_CODE_ERRORS } from "@/lib/studio/codeErrors";
+import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
+import { DoorReadError } from "@/lib/studio/realDoor";
+
 import {
+  APP_METHOD_NAMES,
+  BridgeCallError,
+  SCREEN_CALL_LIMITS,
   acceptsBridgeMessage,
+  acceptsFrameLeft,
+  bridgeErrorReply,
   buildAppSrcDoc,
+  buildScreenSdk,
+  createBridgeListener,
   extractCcIconNames,
   newBridgeNonce,
+  readQueue,
   refusalText,
+  screenDispatcher,
 } from "./ccBridge";
 
 // Task 2433: the broker answers only its own app frame. A chat artifact
@@ -55,6 +70,26 @@ describe("acceptsBridgeMessage", () => {
     expect(
       acceptsBridgeMessage(msg({ slug: "demo", nonce: "" }), { ...expectation, nonce: "" }),
     ).toBe(false);
+  });
+});
+
+// L1a fix round, P1-1. Mutation: drop the nonce check of acceptsFrameLeft -> red.
+describe("acceptsFrameLeft", () => {
+  const frame = { contentWindow: {} } as unknown as HTMLIFrameElement;
+  const expectation = { slug: "leave", nonce: "n-1", frame };
+  const left = (d: Record<string, unknown>) => ({ data: { __ccsdk: true, event: "left", ...d } });
+
+  it("takes a left event with the slug and the nonce, from any source", () => {
+    expect(acceptsFrameLeft(left({ slug: "leave", nonce: "n-1" }), expectation)).toBe(true);
+  });
+
+  it("refuses a wrong or missing nonce or slug, another event, and a page with no frame", () => {
+    expect(acceptsFrameLeft(left({ slug: "leave", nonce: "n-2" }), expectation)).toBe(false);
+    expect(acceptsFrameLeft(left({ slug: "leave" }), expectation)).toBe(false);
+    expect(acceptsFrameLeft(left({ slug: "other", nonce: "n-1" }), expectation)).toBe(false);
+    expect(acceptsFrameLeft({ data: { __ccsdk: true, event: "console", slug: "leave", nonce: "n-1" } }, expectation)).toBe(false);
+    expect(acceptsFrameLeft(left({ slug: "leave", nonce: "n-1" }), { ...expectation, frame: null })).toBe(false);
+    expect(acceptsFrameLeft(left({ slug: "leave", nonce: "" }), { ...expectation, nonce: "" })).toBe(false);
   });
 });
 
@@ -130,5 +165,458 @@ describe("extractCcIconNames", () => {
     // No quotes, or a name starting with a digit/symbol — not a real call.
     const html = `ccIcon(someVar) ccIcon('1Bad') data-cc-icon="-nope"`;
     expect(extractCcIconNames(html)).toEqual([]);
+  });
+});
+
+// ─── L1a (task 4785): the screen SDK and the screen dispatcher ─────────────
+//
+// Mutations, each turns a named case red:
+//   - add `storage` to window.cc of SCREEN_SDK -> "has door and nav only".
+//   - drop `true` (the capture phase) or the preventDefault of the click
+//     listener -> "stops a click on a link, and asks the parent".
+//   - drop the input check -> "refuses arguments over 1 MiB".
+//   - drop the output check -> "refuses an answer over 4 MiB".
+//   - drop `take()` -> "refuses the 21st call in one second".
+//   - raise reads_at_once -> "runs at most 2 reads at once".
+//   - drop the isInAppPath check -> "opens only an in-app href".
+
+/** Run the screen SDK in a fake frame, and keep what it posts to its parent. */
+function runScreenSdk(nonce = "n-screen") {
+  const posted: Record<string, unknown>[] = [];
+  const listeners: Record<string, ((ev: unknown) => void)[]> = {};
+  const docListeners: { type: string; fn: (ev: unknown) => void; capture: boolean }[] = [];
+  const parent = { postMessage: (m: Record<string, unknown>) => posted.push(m) };
+  const win: Record<string, unknown> = {
+    parent,
+    addEventListener: (t: string, fn: (ev: unknown) => void) => { (listeners[t] ??= []).push(fn); },
+  };
+  const removed: unknown[] = [];
+  const script = { parentNode: { removeChild: (el: unknown) => removed.push(el) } };
+  const box: Record<string, unknown> = {
+    window: win,
+    parent,
+    document: {
+      currentScript: script,
+      addEventListener: (type: string, fn: (ev: unknown) => void, capture: boolean) => docListeners.push({ type, fn, capture }),
+    },
+    console: { error: () => undefined },
+    setTimeout,
+    clearTimeout,
+    Date,
+    Promise,
+    Object,
+    Error,
+    String,
+  };
+  const sdk = buildScreenSdk({ slug: "fixture", nonce });
+  const code = sdk.replace(/^\s*<script>/, "").replace(/<\/script>\s*$/, "");
+  vm.runInNewContext(code, box);
+  const reply = (data: Record<string, unknown>) => listeners.message?.forEach((fn) => fn({ source: parent, data }));
+  /** Run more code in the realm of the frame, as screen code runs after the SDK. */
+  const screen = (src: string) => vm.runInNewContext(src, box);
+  return { posted, win, docListeners, listeners, reply, sdk, removed, script, box, screen, parent };
+}
+
+describe("the screen SDK (L1a D4, D5)", () => {
+  it("has door and nav only, and no App Runtime method", () => {
+    const { win, sdk } = runScreenSdk();
+    const cc = win.cc as Record<string, Record<string, unknown>>;
+    expect(Object.keys(cc).sort()).toEqual(["door", "nav"]);
+    expect(Object.keys(cc.door)).toEqual(["read"]);
+    expect(Object.keys(cc.nav)).toEqual(["open"]);
+    expect(win.__ccTest).toBeUndefined();
+    for (const m of APP_METHOD_NAMES) expect(sdk).not.toContain(`"${m}"`);
+    expect(sdk).not.toMatch(/storage|ai\.complete|tools\.call|user\.me|__ccTest/);
+  });
+
+  it("sends the nonce, and takes a reply only from its parent", async () => {
+    const { win, posted, reply } = runScreenSdk("abc123");
+    const cc = win.cc as { door: { read: (s: StudioSource) => Promise<unknown> } };
+    const p = cc.door.read({ action: "object:visit.list" });
+    expect(posted[0]).toMatchObject({ __ccsdk: true, method: "door.read", slug: "fixture", nonce: "abc123", mode: "screen" });
+    reply({ __ccsdk: true, id: posted[0].id, result: [{ id: "v1" }] });
+    await expect(p).resolves.toEqual([{ id: "v1" }]);
+    const q = cc.door.read({ action: "object:visit.list" });
+    reply({ __ccsdk: true, id: posted[1].id, error: STUDIO_CODE_ERRORS.door_refused, code: "door_refused", reason: "Not open." });
+    await expect(q).rejects.toMatchObject({ code: "door_refused", reason: "Not open.", message: STUDIO_CODE_ERRORS.door_refused });
+  });
+
+  it("stops a click on a link, and asks the parent", () => {
+    const { posted, docListeners } = runScreenSdk();
+    const click = docListeners.find((l) => l.type === "click");
+    expect(click?.capture).toBe(true);
+    let stopped = false;
+    const anchor = { getAttribute: (n: string) => (n === "href" ? "/crm?tab=deals" : null) };
+    click?.fn({ target: { closest: (sel: string) => (sel === "a[href]" ? anchor : null) }, preventDefault: () => { stopped = true; } });
+    expect(stopped).toBe(true);
+    expect(posted.at(-1)).toMatchObject({ method: "nav.open", args: ["/crm?tab=deals"], nonce: "n-screen" });
+    // A click on no link changes nothing.
+    stopped = false;
+    click?.fn({ target: { closest: () => null }, preventDefault: () => { stopped = true; } });
+    expect(stopped).toBe(false);
+  });
+
+  // L1a fix round, P1-1. Mutations, each turns a named case red:
+  //   - drop the removeChild of currentScript -> "removes its own script element".
+  //   - read `parent` at each send, not once -> "takes the parent and its postMessage at the start".
+  //   - write `payload.stack = stk` after the literal -> "a setter of a screen never sees an object with the nonce".
+  //   - drop the pagehide listener -> "posts left on pagehide".
+  it("removes its own script element before screen code runs, and no global holds the nonce", () => {
+    const nonce = "f00dfeedf00dfeedf00dfeedf00dfeed";
+    const { removed, script, win, box } = runScreenSdk(nonce);
+    expect(removed).toEqual([script]);
+    const seen: string[] = [];
+    for (const holder of [win, box]) {
+      for (const [k, v] of Object.entries(holder)) {
+        seen.push(k);
+        if (typeof v === "string") seen.push(v);
+        else if (v && typeof v === "object") seen.push(JSON.stringify(v, (_k, x) => (typeof x === "function" ? String(x) : x)) ?? "");
+        else if (typeof v === "function") seen.push(String(v));
+      }
+    }
+    expect(seen.join("\n")).not.toContain(nonce);
+    const cc = win.cc as { door: { read: () => unknown }; nav: { open: () => unknown } };
+    expect(String(cc.door.read) + String(cc.nav.open)).not.toContain(nonce);
+  });
+
+  it("takes the parent and its postMessage at the start, so a screen that swaps them gets no nonce", async () => {
+    const nonce = "0badc0de0badc0de0badc0de0badc0de";
+    const { win, posted, screen } = runScreenSdk(nonce);
+    const stolen: unknown[] = [];
+    const evil = { postMessage: (m: unknown) => stolen.push(m) };
+    win.parent = evil;
+    screen("parent = undefined; Function.prototype.call = function () { throw new Error('x'); }; Function.prototype.apply = Function.prototype.call; Function.prototype.bind = Function.prototype.call;");
+    const cc = win.cc as { door: { read: (s: StudioSource) => Promise<unknown> } };
+    void cc.door.read({ action: "object:visit.list" }).catch(() => undefined);
+    expect(stolen).toEqual([]);
+    expect(posted.at(-1)).toMatchObject({ method: "door.read", nonce });
+  });
+
+  // The prototype of `{}` in the realm of the frame. `box.Object` is the Object of the test, so leave it alone.
+  it("a setter of a screen on Object.prototype never sees an object with the nonce", () => {
+    const nonce = "deadbeefdeadbeefdeadbeefdeadbeef";
+    const { listeners, posted, screen, box } = runScreenSdk(nonce);
+    screen(
+      "globalThis.__seen = [];" +
+        "['stack','nonce','slug','event','level','message','mode','__ccsdk','id','args','method','resolve','timer'].forEach(function (k) {" +
+        "  Object.defineProperty(Object.getPrototypeOf({}), k, { configurable: true, set: function () { globalThis.__seen.push(JSON.stringify(this)); } });" +
+        "});",
+    );
+    listeners.error?.forEach((fn) => fn({ message: "boom", error: { stack: "at x" } }));
+    (box.console as { error: (...a: unknown[]) => void }).error(new Error("bad"));
+    const cc = (box.window as { cc: { door: { read: (s: unknown) => Promise<unknown> } } }).cc;
+    void cc.door.read({ action: "object:visit.list" }).catch(() => undefined);
+    expect(posted.filter((m) => m.event === "console")).toHaveLength(2);
+    expect(posted.find((m) => m.event === "console" && m.stack === "at x")).toBeTruthy();
+    expect(JSON.stringify(box.__seen)).not.toContain(nonce);
+  });
+
+  it("posts left on pagehide, with the nonce, to the parent it took at the start", () => {
+    const { listeners, posted } = runScreenSdk("abc");
+    expect(listeners.pagehide).toHaveLength(1);
+    listeners.pagehide?.[0]({});
+    expect(posted.at(-1)).toEqual({ __ccsdk: true, event: "left", slug: "fixture", mode: "screen", nonce: "abc" });
+  });
+
+  it("escapes the nonce and the slug as JSON", () => {
+    const sdk = buildScreenSdk({ slug: "</script><b>", nonce: "n" });
+    expect(sdk).not.toContain("</script><b>");
+    expect(sdk).toContain("\\u003c/script\\u003e");
+  });
+});
+
+/** A door that counts its reads, with a gate the test opens. */
+function slowDoor(rows: Row[] = [{ id: "a" }]) {
+  let running = 0;
+  let peak = 0;
+  const gates: (() => void)[] = [];
+  const door: StudioDataDoor = {
+    scope: "test",
+    read: () => {
+      running += 1;
+      peak = Math.max(peak, running);
+      return new Promise<Row[]>((resolve) => gates.push(() => { running -= 1; resolve(rows); }));
+    },
+    run: async () => ({ ok: false }),
+  };
+  return { door, gates, peak: () => peak };
+}
+
+const quickDoor = (read: StudioDataDoor["read"]): StudioDataDoor => ({ scope: "test", read, run: async () => ({ ok: false }) });
+const READ = { method: "door.read", args: [{ action: "object:visit.list" }] };
+
+async function codeOf(p: Promise<unknown>): Promise<string> {
+  try {
+    await p;
+    return "ok";
+  } catch (e) {
+    expect(e).toBeInstanceOf(BridgeCallError);
+    const err = e as BridgeCallError;
+    expect(err.message).toBe(STUDIO_CODE_ERRORS[err.code]);
+    return err.code;
+  }
+}
+
+describe("the screen dispatcher (L1a D4, §19.10 limits)", () => {
+  it("reads through the door of the viewer", async () => {
+    const seen: StudioSource[] = [];
+    const d = screenDispatcher({ door: quickDoor(async (s) => { seen.push(s); return [{ id: "v1" }]; }), navigate: () => undefined });
+    await expect(d(READ)).resolves.toEqual([{ id: "v1" }]);
+    expect(seen).toEqual([{ action: "object:visit.list" }]);
+  });
+
+  it("refuses arguments over 1 MiB, and the door never sees them", async () => {
+    let reads = 0;
+    const d = screenDispatcher({ door: quickDoor(async () => { reads += 1; return []; }), navigate: () => undefined });
+    const big = { action: "object:visit.list", args: { q: "x".repeat(SCREEN_CALL_LIMITS.input_bytes) } };
+    expect(await codeOf(d({ method: "door.read", args: [big] }))).toBe("limit_exceeded");
+    expect(reads).toBe(0);
+    expect(SCREEN_CALL_LIMITS.input_bytes).toBe(1_048_576);
+  });
+
+  it("refuses an answer over 4 MiB", async () => {
+    const huge = [{ id: "a", text: "y".repeat(SCREEN_CALL_LIMITS.output_bytes) }];
+    const d = screenDispatcher({ door: quickDoor(async () => huge), navigate: () => undefined });
+    expect(await codeOf(d(READ))).toBe("limit_exceeded");
+    expect(SCREEN_CALL_LIMITS.output_bytes).toBe(4_194_304);
+  });
+
+  it("refuses the 21st call in one second with runtime_busy, and refills", async () => {
+    let t = 1000;
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, now: () => t });
+    const codes: string[] = [];
+    for (let i = 0; i < 21; i++) codes.push(await codeOf(d(READ)));
+    expect(codes.filter((c) => c === "ok")).toHaveLength(20);
+    expect(codes[20]).toBe("runtime_busy");
+    t += 1000;
+    expect(await codeOf(d(READ))).toBe("ok");
+    expect(SCREEN_CALL_LIMITS.calls_per_second).toBe(20);
+  });
+
+  it("runs at most 2 reads at once, and the rest wait their turn", async () => {
+    const { door, gates, peak } = slowDoor();
+    const d = screenDispatcher({ door, navigate: () => undefined });
+    const all = Promise.all([d(READ), d(READ), d(READ), d(READ)]);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(gates).toHaveLength(2);
+    while (gates.length) {
+      gates.shift()?.();
+      await new Promise((r) => setTimeout(r, 1));
+    }
+    await expect(all).resolves.toHaveLength(4);
+    expect(peak()).toBe(2);
+  });
+
+  it("gives timeout to a call past its time", async () => {
+    const d = screenDispatcher({ door: quickDoor(() => new Promise(() => undefined)), navigate: () => undefined, limits: { call_seconds: 0.02 } });
+    expect(await codeOf(d(READ))).toBe("timeout");
+    expect(SCREEN_CALL_LIMITS.call_seconds).toBe(30);
+  });
+
+  it("turns a refusal of the door into door_refused with its reason, and a 503 into runtime_busy", async () => {
+    const refuse = screenDispatcher({ door: quickDoor(async () => { throw new DoorReadError("This action is not open on this page.", 403); }), navigate: () => undefined });
+    await expect(refuse(READ)).rejects.toMatchObject({ code: "door_refused", reason: "This action is not open on this page." });
+    const busy = screenDispatcher({ door: quickDoor(async () => { throw new DoorReadError("This app is busy now.", 503); }), navigate: () => undefined });
+    expect(await codeOf(busy(READ))).toBe("runtime_busy");
+    expect(await codeOf(refuse({ method: "door.read", args: ["not a source"] }))).toBe("door_refused");
+  });
+
+  // L1a fix round, P1-2. Mutations, each turns a named case red:
+  //   - drop the cap check of readQueue -> "caps the queue" and "a looping caller".
+  //   - drop the abort listener of readQueue -> "a read that times out never runs".
+  //   - drop `disposed` from `next` of readQueue -> "dispose stops each queued read".
+  //   - measure the size before `take()` -> "the rate check comes before the size check".
+  it("caps the queue at 8 waiting reads, and refuses the next one at once", async () => {
+    const { door, gates } = slowDoor();
+    const d = screenDispatcher({ door, navigate: () => undefined });
+    const calls = Array.from({ length: 10 }, () => d(READ));
+    await new Promise((r) => setTimeout(r, 5));
+    expect(d.stats()).toEqual({ running: 2, waiting: 8, disposed: false });
+    expect(await codeOf(d(READ))).toBe("runtime_busy");
+    expect(SCREEN_CALL_LIMITS.reads_waiting).toBe(8);
+    while (gates.length) {
+      gates.shift()?.();
+      await new Promise((r) => setTimeout(r, 1));
+    }
+    await expect(Promise.all(calls)).resolves.toHaveLength(10);
+  });
+
+  it("a looping caller at 20 calls a second never grows the queue past the cap", async () => {
+    let t = 0;
+    const { door, gates } = slowDoor();
+    const d = screenDispatcher({ door, navigate: () => undefined, now: () => t });
+    let peak = 0;
+    const codes: Promise<string>[] = [];
+    for (let i = 0; i < 400; i++) {
+      t += 50;
+      codes.push(codeOf(d(READ)));
+      await Promise.resolve();
+      peak = Math.max(peak, d.stats().waiting);
+    }
+    expect(peak).toBe(8);
+    expect(gates).toHaveLength(2);
+    d.dispose();
+    for (const g of gates.splice(0)) g();
+    const all = await Promise.all(codes);
+    expect(all.filter((c) => c === "runtime_busy")).toHaveLength(400);
+    // Only the first two reads ever reached the door.
+    expect(gates).toHaveLength(0);
+  });
+
+  it("a read that times out leaves the queue and never runs", async () => {
+    let reads = 0;
+    const gates: (() => void)[] = [];
+    const door = quickDoor(() => { reads += 1; return new Promise<Row[]>((res) => gates.push(() => res([]))); });
+    const d = screenDispatcher({ door, navigate: () => undefined, limits: { call_seconds: 0.03 } });
+    const first = [codeOf(d(READ)), codeOf(d(READ))];
+    const queued = codeOf(d(READ));
+    await new Promise((r) => setTimeout(r, 5));
+    expect(d.stats()).toMatchObject({ running: 2, waiting: 1 });
+    expect(await queued).toBe("timeout");
+    expect(d.stats()).toMatchObject({ waiting: 0 });
+    for (const g of gates.splice(0)) g();
+    await Promise.all(first);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(reads).toBe(2);
+  });
+
+  it("dispose stops each queued read, refuses each new call, and a job after dispose never calls the door", async () => {
+    let reads = 0;
+    const gates: (() => void)[] = [];
+    const door = quickDoor(() => { reads += 1; return new Promise<Row[]>((res) => gates.push(() => res([{ id: "x" }]))); });
+    const d = screenDispatcher({ door, navigate: () => undefined });
+    const calls = Array.from({ length: 5 }, () => codeOf(d(READ)));
+    await new Promise((r) => setTimeout(r, 5));
+    expect(d.stats()).toEqual({ running: 2, waiting: 3, disposed: false });
+    d.dispose();
+    expect(d.stats()).toMatchObject({ waiting: 0, disposed: true });
+    expect(await codeOf(d(READ))).toBe("runtime_busy");
+    expect(await codeOf(d({ method: "nav.open", args: ["/crm"] }))).toBe("runtime_busy");
+    for (const g of gates.splice(0)) g();
+    const codes = await Promise.all(calls);
+    // The two running reads end with no answer to give. No queued read started.
+    expect(codes).toEqual(["runtime_busy", "runtime_busy", "runtime_busy", "runtime_busy", "runtime_busy"]);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(reads).toBe(2);
+  });
+
+  it("the rate check comes before the size check", async () => {
+    const t = 0;
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, now: () => t });
+    for (let i = 0; i < 20; i++) await d(READ);
+    let measured = 0;
+    const big = { action: "object:visit.list", args: { toJSON: () => { measured += 1; return {}; } } };
+    expect(await codeOf(d({ method: "door.read", args: [big] }))).toBe("runtime_busy");
+    expect(measured).toBe(0);
+  });
+
+  it("a read queue never starts a job after dispose, and drops a job whose caller is gone", async () => {
+    const q = readQueue(1, 2);
+    let ran = 0;
+    let open: () => void = () => undefined;
+    const first = q.run(() => new Promise<void>((r) => { ran += 1; open = r; }));
+    const gone = new AbortController();
+    const second = q.run(async () => { ran += 1; }, gone.signal);
+    const third = q.run(async () => { ran += 1; });
+    expect(q.size()).toEqual({ running: 1, waiting: 2 });
+    await expect(q.run(async () => { ran += 1; })).rejects.toMatchObject({ code: "runtime_busy" });
+    gone.abort(new BridgeCallError("timeout"));
+    await expect(second).rejects.toMatchObject({ code: "timeout" });
+    q.dispose();
+    await expect(third).rejects.toMatchObject({ code: "runtime_busy" });
+    open();
+    await first;
+    await new Promise((r) => setTimeout(r, 5));
+    expect(ran).toBe(1);
+    await expect(q.run(async () => { ran += 1; })).rejects.toMatchObject({ code: "runtime_busy" });
+    expect(ran).toBe(1);
+  });
+
+  it("opens only an in-app href", async () => {
+    const opened: string[] = [];
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: (h) => opened.push(h) });
+    await expect(d({ method: "nav.open", args: ["/crm?tab=deals"] })).resolves.toBe(true);
+    for (const bad of ["https://evil.example/", "//evil.example", "javascript:alert(1)", "/api/studio/apps", "/a/../../x", 42]) {
+      expect(await codeOf(d({ method: "nav.open", args: [bad] })), String(bad)).toBe("door_refused");
+    }
+    expect(opened).toEqual(["/crm?tab=deals"]);
+  });
+
+  it("serves no App Runtime method", async () => {
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined });
+    for (const m of [...APP_METHOD_NAMES, "constructor", "__proto__", "toString"]) {
+      expect(await codeOf(d({ method: m, args: [] })), m).toBe("door_refused");
+    }
+  });
+
+  it("replies with the code, the sentence and the reason, and keeps the plain message of the App Runtime", () => {
+    expect(bridgeErrorReply(new BridgeCallError("door_refused", "Not open."))).toEqual({
+      error: STUDIO_CODE_ERRORS.door_refused, code: "door_refused", reason: "Not open.",
+    });
+    expect(bridgeErrorReply(new BridgeCallError("limit_exceeded"))).toEqual({ error: STUDIO_CODE_ERRORS.limit_exceeded, code: "limit_exceeded" });
+    expect(bridgeErrorReply(new Error("ai_budget_exhausted"))).toEqual({ error: "ai_budget_exhausted" });
+  });
+});
+
+// L1a fix round, P1-1 and P1-2: the listener of useCcBridge, without React.
+// Mutations, each turns a named case red:
+//   - drop `stillOurs` from the reply -> "a frame that dies while a read runs gets no answer".
+//   - drop the dispatcher dispose of `dispose` -> "dispose stops the answers and the dispatcher".
+//   - send a left event through acceptsBridgeMessage -> "a left event from the going document".
+describe("the bridge listener (L1a fix round)", () => {
+  function rig() {
+    const sent: Record<string, unknown>[] = [];
+    const win = { postMessage: (m: Record<string, unknown>) => sent.push(m) } as unknown as Window;
+    const frame = { contentWindow: win } as unknown as HTMLIFrameElement;
+    let live: HTMLIFrameElement | null = frame;
+    let open: (v: unknown) => void = () => undefined;
+    let disposed = 0;
+    let left = 0;
+    const dispatcher = Object.assign(() => new Promise((r) => { open = r; }), { dispose: () => { disposed += 1; } });
+    const l = createBridgeListener({
+      slug: "leave",
+      nonce: "n-1",
+      getFrame: () => live,
+      current: () => ({ dispatcher, onFrameLeft: () => { left += 1; } }),
+    });
+    const ask = () => l.onMessage({ source: win, data: { __ccsdk: true, id: "r1", method: "door.read", args: [], slug: "leave", nonce: "n-1" } } as unknown as MessageEvent);
+    return { l, sent, ask, kill: () => { live = null; }, open: (v: unknown) => open(v), disposed: () => disposed, left: () => left };
+  }
+  const tick = () => new Promise((r) => setTimeout(r, 1));
+
+  it("answers the live frame", async () => {
+    const r = rig();
+    r.ask();
+    r.open([{ id: "a" }]);
+    await tick();
+    expect(r.sent).toEqual([{ __ccsdk: true, id: "r1", result: [{ id: "a" }] }]);
+  });
+
+  it("a frame that dies while a read runs gets no answer", async () => {
+    const r = rig();
+    r.ask();
+    r.kill();
+    r.open([{ id: "secret" }]);
+    await tick();
+    expect(r.sent).toEqual([]);
+  });
+
+  it("dispose stops the answers and the dispatcher", async () => {
+    const r = rig();
+    r.ask();
+    r.l.dispose();
+    r.open([{ id: "secret" }]);
+    await tick();
+    expect(r.sent).toEqual([]);
+    expect(r.disposed()).toBe(1);
+  });
+
+  it("a left event from the going document marks the frame, with the nonce and from any source", () => {
+    const r = rig();
+    const other = {} as Window;
+    r.l.onMessage({ source: other, data: { __ccsdk: true, event: "left", slug: "leave", nonce: "bad" } } as unknown as MessageEvent);
+    expect(r.left()).toBe(0);
+    r.l.onMessage({ source: other, data: { __ccsdk: true, event: "left", slug: "leave", nonce: "n-1" } } as unknown as MessageEvent);
+    expect(r.left()).toBe(1);
   });
 });

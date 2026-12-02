@@ -262,7 +262,14 @@ def _notes_rig(monkeypatch, provider: str) -> _Mailbox:
     async def _segments(*_a):
         return []
 
-    monkeypatch.setattr(email_core, "_get_db", _db)
+    # Task 4778: the email step opens `_dispatch_session(bound)`, the one
+    # session seam of the notes dispatch. It no longer opens the email
+    # package's `_get_db`.
+    @asynccontextmanager
+    async def _dispatch_session(_bound: bool):
+        yield await _db()
+
+    monkeypatch.setattr(dispatch, "_dispatch_session", _dispatch_session)
     monkeypatch.setattr(email_core, "provider_session", _session)
     monkeypatch.setattr(dispatch, "_draft_email", _draft)
     monkeypatch.setattr(dispatch, "_segment_texts", _segments)
@@ -276,9 +283,10 @@ def _note_action() -> Any:
 
 
 def _note_meeting() -> Any:
+    # Task 4778: a click sends only to an attendee, so Sarah attends.
     return SimpleNamespace(
         id="m-1", owner_email=OWNER, title="Weekly", start_at=None,
-        summary_md="", attendees=[])
+        summary_md="", attendees=[{"name": "Sarah", "email": "sarah@acme.test"}])
 
 
 async def test_notes_dispatch_on_gmail_only_drafts(monkeypatch) -> None:

@@ -86,6 +86,7 @@ from gateway.routes.workflows.engine.graph import compile_graph
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
+from tests.unit._tenant_ladder import triggers_off
 from tests.unit.test_auto_park import (
     _drop_database,
     _node,
@@ -293,9 +294,8 @@ def test_r2_a_pause_row_of_org_b_that_names_a_run_of_a_never_shows(w) -> None:
     RLS the session of A does not see it, so the step keeps the task of A."""
     run_a, task_a = _paused(w, "Step in A")
     run_b, task_b = _paused(w, "Step in B")
-    with w.admin_engine.begin() as c:
-        # No trigger may move the row into org A: the planted row stays a row of B.
-        c.execute(text("SET LOCAL session_replication_role = replica"))
+    # No trigger may move the row into org A: the planted row stays a row of B.
+    with w.admin_engine.begin() as c, triggers_off(c, "workflow_run_pauses"):
         c.execute(text(
             "INSERT INTO workflow_run_pauses (run_id, node_id, snapshot, reason, status, "
             "organization_id, created_at) VALUES (CAST(:r AS uuid), 'step', "

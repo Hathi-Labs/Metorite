@@ -38,9 +38,15 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
+from acb_common.brand import BRANDS, product_name
+
 #: The heading that opens the agent block. The injection reads it as its
-#: idempotency marker, so a second injection adds nothing.
-VOICE_HEADING = "## How Metorite writes"
+#: idempotency marker, so a second injection adds nothing. AROH-3d (task
+#: 4272): the heading names the product of this process.
+VOICE_HEADING = f"## How {product_name()} writes"
+#: The heading of each brand. The injection accepts each one as the marker,
+#: so a text that holds the block of another brand gets no second block.
+VOICE_HEADINGS = tuple(f"## How {b.product_name} writes" for b in BRANDS.values())
 
 #: The contract (owner's list, refined 2026-10-10). Keep it at about 300
 #: tokens or fewer: ``test_agent_voice.py`` measures it.
@@ -310,5 +316,5 @@ __all__ = [
     "AGENT", "AGENT_ROLES", "CHIEF_OF_STAFF_HEADING", "CORE", "CORPORATE_STEMS",
     "FILLER_WORDS", "Finding", "JSON_NOTE", "OVERLAYS", "ROLES",
     "core_prompt", "role_for",
-    "SURFACES", "VOICE_HEADING", "voice_lint", "voice_prompt",
+    "SURFACES", "VOICE_HEADING", "VOICE_HEADINGS", "voice_lint", "voice_prompt",
 ]

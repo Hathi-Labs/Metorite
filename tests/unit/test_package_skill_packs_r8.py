@@ -53,6 +53,59 @@ result below was run on 2026-11-30.
 * The org filter. Each table of the read has FORCE RLS, so a drop of the
   ``organization_id`` filter alone stays green. Both walls hold the org, as in
   ``test_skill_packs_r8.py`` (M3 there).
+
+**The fence of F10b-3 (F10.md, F10b-3).** The chat of an install viewer, on the
+world of ``test_studio_package_viewer_r8.py``, with ``STUDIO_APP_SKILLS_ORGS``,
+``PACKAGE_HOST_ORGS`` and ``STUDIO_APP_SKILL_VIEWER_ORGS`` on for org A. Owen
+owns each app, Ana and Ben are in ``ops``, and Cat is in ``eng``.
+
+a. A viewer of an approved org install, whose skill names ``object:claim.list``
+   and ``object:claim.create``, gets the app pack and ``studio-more``. The run
+   holds ``studio_record_list`` and no other ``studio_`` tool.
+b. A ``pending`` version, a share by name and a group install with an ``auto``
+   version give no pack.
+c. The owner's turn loads one pack for that app, by the owner path.
+d. A name with a new line, or longer than 120 characters, gives no pack, and
+   the other apps still load.
+e. A skill whose actions are all writes gives no pack.
+f. With any one of the three flags off, a viewer gets no pack.
+g. The goldens of the pack choice do not move: a builder turn with the three
+   flags on holds the 23 Studio tools (and ``test_tool_search_off.py``,
+   ``test_studio_split_matrix.py``).
+
+Pin 7 (a viewer without ``feature:studio``) and pin 12 (two apps with one
+name) have a case each too.
+
+**The mutations of F10b-3 (R7).** Each result below was run on 2026-12-01.
+
+* V1. ``viewer.skill_rows``: drop the ``org_install_approved`` test. Case b
+  goes red (1 failed).
+* V2. ``_tool_injection._drop_pack_unless_studio``: drop
+  ``_keep_viewer_reads`` from the chain. Case a goes red.
+* V3. ``_tool_injection._viewer_app_skill_rows``: drop the call of
+  ``check_viewer_name``. Case d goes red.
+* V4. ``viewer.skill_rows``: drop the ``owns`` test. Case c goes red: the
+  owner's app comes twice, and the apply gives None.
+* V5. ``tool_packs.note_used``: drop the ``_viewer_turn_studio_pack`` check.
+  The two sticky cases of F10b-3 go red (2 failed). With the assert of turn 1
+  taken out, turn 2 holds the sticky ``studio-more``.
+* V6. ``viewer.app_skills``: read ``package_install`` raw in place of
+  ``resolve.visible_installs``. The reader case goes red: the paused, the
+  archived, the expired and the removed installs, and the paused and the
+  archived apps, load. FORCE RLS still hides the install of org B, and
+  ``org_install_approved`` still refuses the private install, so those two
+  cases do not go red alone.
+
+* V7. ``_tool_injection._named_by_description``: pass every app, the viewer
+  rows too, to ``_app_descriptions``. The description case goes red: Owen's
+  stuffed description ties with Ana's own skill, so no pack loads (review
+  finding 1).
+
+**The sticky turn after a viewer turn (verifier finding 1, 2026-12-01).** A
+viewer turn makes no pack of the Studio owner sticky
+(``tool_packs._viewer_turn_studio_pack``). So the next turn, which names no
+app, holds no Studio write tool. An owner turn still makes ``studio-more``
+sticky, as in case 7.
 """
 from __future__ import annotations
 
@@ -78,6 +131,7 @@ from gateway.studio import objects_store, packages_store
 from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit import test_studio_package_viewer_r8 as vr
 from tests.unit._native_maf_harness import load_agent_module
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -86,6 +140,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     promoted,
 )
 from tests.unit.test_studio_action_door_r8 import _Request, _user
+from tests.unit.test_studio_package_viewer_r8 import world as _viewer_world  # noqa: F401
 
 pytestmark = _DB_GATE
 
@@ -149,7 +204,7 @@ async def _make(org: str, member: str, name: str, *, publish: bool = True,
     False. Its object is defined, so the door can list it."""
     mid = f"{name.lower().replace(' ', '-')}-{TAG}"
     async with tenant_session(org) as db:
-        made = await packages_store.create_package(db, member, _manifest(mid, name, **skill))
+        made = await packages_store.create_package(db, member, _manifest(mid, name, **skill), author=packages_store.NO_HISTORY)
         if publish:
             assert await packages_store.publish_version(db, member, made.id, "v1", catalog={})
         await objects_store.define_object(db, member, package_id=made.id, name="claim",
@@ -163,17 +218,32 @@ def world(promoted, monkeypatch):  # noqa: F811
     ``STUDIO_APP_SKILLS_ORGS`` for org A. ``PACKAGE_HOST_ORGS`` is off (row
     point 8). The member check, the approval store and the held answer are
     stubs, because ``test_tool_packs_registry.py`` holds them."""
-    from orchestrator import _tool_injection as ti
-    from orchestrator import in_app_path as iap
 
     p = promoted
     settings = get_settings()
     monkeypatch.setattr(settings, "studio_orgs", "*", raising=False)
     monkeypatch.setattr(settings, "studio_app_skills_orgs", p.org_a, raising=False)
     monkeypatch.setattr(settings, "package_host_orgs", "", raising=False)
+    _chat_stubs(monkeypatch)
+    yield SimpleNamespace(p=p, a=p.org_a, b=p.org_b)
+    with p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM app_audit WHERE user_email LIKE :t"), {"t": _LIKE})
+        c.execute(text(
+            "DELETE FROM studio_objects WHERE package_id IN "
+            "(SELECT id FROM apps WHERE owner_email LIKE :t)"), {"t": _LIKE})
+        c.execute(text("DELETE FROM apps WHERE owner_email LIKE :t"), {"t": _LIKE})
+
+
+def _chat_stubs(monkeypatch: Any, features: frozenset[str] = frozenset({"studio", "chat"}),
+                ) -> None:
+    """The stubs of a chat turn of both worlds: the member check (*features*),
+    the approval store, the held answer, the base count and the real Studio
+    owner module."""
+    from orchestrator import _tool_injection as ti
+    from orchestrator import in_app_path as iap
 
     async def _features() -> frozenset[str]:
-        return frozenset({"studio", "chat"})
+        return features
 
     async def _clear(_owner: str, _ctx: Any) -> bool:
         return False
@@ -185,13 +255,6 @@ def world(promoted, monkeypatch):  # noqa: F811
     monkeypatch.setattr(ti, "_pack_base_count", lambda *_a, **_k: 40)
     monkeypatch.setattr(ti, "_pack_base_names", lambda *_a, **_k: set())
     monkeypatch.setitem(ti._PACK_OWNER_MODULES, STUDIO, load_agent_module(STUDIO_DIR))
-    yield SimpleNamespace(p=p, a=p.org_a, b=p.org_b)
-    with p.admin_engine.begin() as c:
-        c.execute(text("DELETE FROM app_audit WHERE user_email LIKE :t"), {"t": _LIKE})
-        c.execute(text(
-            "DELETE FROM studio_objects WHERE package_id IN "
-            "(SELECT id FROM apps WHERE owner_email LIKE :t)"), {"t": _LIKE})
-        c.execute(text("DELETE FROM apps WHERE owner_email LIKE :t"), {"t": _LIKE})
 
 
 def _as(monkeypatch: Any, member: str) -> None:
@@ -330,7 +393,7 @@ def test_r8_a_paused_an_archived_and_an_unpublished_package_give_no_pack(
             changed = copy.deepcopy(pkg.manifest)
             changed["name"] = "Renamed claims"
             changed["skill"]["instructions"] = "The draft text must never load."
-            await packages_store.update_manifest(db, ANA, ids["live"], changed)
+            await packages_store.update_manifest(db, ANA, ids["live"], changed, author=packages_store.NO_HISTORY)
         return ids
 
     ids = _go(world, seed)
@@ -473,6 +536,433 @@ def test_r8_studio_more_stays_sticky_without_its_parent_after_an_app_turn(
     assert {n for n in names2 if n.startswith("studio_")} == set(
         sf.SKILL_FAMILIES["studio-more"]["tools"])
     assert tp.DECAY_TURNS == 8
+
+
+# ── F10b-3: the chat of an install viewer ───────────────────────────────────
+
+#: A skill that names a read and a write of the object ``claim``.
+_READ_AND_WRITE = ["object:claim.list", "object:claim.create"]
+
+
+@pytest.fixture
+def vworld(_viewer_world, monkeypatch):  # noqa: F811
+    """The world of ``test_studio_package_viewer_r8.py`` (Owen owns, Ana and
+    Ben in ``ops``, Cat in ``eng``, ``PACKAGE_HOST_ORGS`` on), with the
+    three flags of the viewer half on for org A and the stubs of a chat
+    turn. Each app here takes an id of that world, so its teardown removes
+    it."""
+    settings = get_settings()
+    w = _viewer_world
+    monkeypatch.setattr(settings, "studio_app_skills_orgs", w.a, raising=False)
+    monkeypatch.setattr(settings, "studio_app_skill_viewer_orgs", w.a, raising=False)
+    _chat_stubs(monkeypatch)
+    return w
+
+
+async def _shared(w: Any, name: str, *, scope: str = "org", review: str = "approved",
+                  actions: list[str] | None = None, **skill: Any) -> str:
+    """An app of Owen with a skill, published once and installed at version 1
+    at *scope* (``org``, ``group`` for ``ops``, or ``share`` for a private
+    install that Owen shares with Ana by name). The admin then sets the
+    review status of version 1 to *review*. Each key of *skill* replaces that
+    key of the skill."""
+    from gateway.package_host import store
+
+    owen = vr.OWEN.lower()
+    manifest = _manifest(vr._mid(), name, **{"actions": list(actions or _READ_AND_WRITE),
+                                              **skill})
+    async with tenant_session(w.a) as db:
+        made = await packages_store.create_package(db, vr.OWEN, manifest, author=packages_store.NO_HISTORY)
+        assert await packages_store.publish_version(db, vr.OWEN, made.id, "v1", catalog={})
+        await objects_store.define_object(db, vr.OWEN, package_id=made.id, name="claim",
+                                          fields=_FIELDS)
+        subject, kind = {"org": ("org", "org"), "group": (vr.OPS, "group"),
+                         "share": (owen, "private")}[scope]
+        await store.install(db, app_id=made.id, version=1, scope_subject=subject,
+                            scope_kind=kind, installed_by=owen, ends_at=None, contributions=())
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE app_versions SET review_status = :r "
+                       "WHERE app_id = CAST(:i AS uuid) AND version = 1"),
+                  {"r": review, "i": made.id})
+        if scope == "share":
+            c.execute(text("INSERT INTO app_grants (app_id, subject, granted_by, "
+                           "organization_id) VALUES (CAST(:a AS uuid), :s, :by, "
+                           "CAST(:o AS uuid))"),
+                      {"a": made.id, "s": vr.ANA_LOW, "by": owen, "o": w.a})
+    return made.id
+
+
+def _rename(w: Any, pid: str, name: str) -> None:
+    """Write *name* into the manifest of version 1, as the admin. The
+    validator of a draft does not bound the name, so another member can
+    publish any name (F10.md, "Before the flip" item 7)."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE app_versions SET manifest = jsonb_set(manifest, '{name}', "
+                       "to_jsonb(CAST(:n AS text))) WHERE app_id = CAST(:i AS uuid) "
+                       "AND version = 1"), {"n": name, "i": pid})
+
+
+def _seen_by(w: Any, member: str) -> dict[str, tuple[str, str | None]]:
+    """The scope and the review status of each install that *member* sees."""
+    from gateway.package_host import resolve
+
+    async def go() -> Any:
+        async with tenant_session(w.a) as db:
+            return await resolve.visible_installs(db, viewer=member)
+
+    return {r.app_id: (r.scope_kind, r.review_status) for r in _go(w, go)}
+
+
+def test_r8_f10b3_a_viewer_of_an_approved_org_install_holds_the_record_read_only(
+    vworld, monkeypatch,
+) -> None:
+    """Case a. Ana sees Owen's approved org install. Her turn loads the app
+    pack and ``studio-more``, and the run holds ``studio_record_list`` and no
+    other ``studio_`` tool. The persona holds the fixed line of a viewer.
+    Mutation V2 of the header -> the run holds four record tools -> red."""
+    w = vworld
+    pid = _go(w, lambda: _shared(w, "Shared claims"))
+    applied, names, persona = _apply(w, monkeypatch, w.a, vr.ANA, "show the Shared claims")
+    assert applied is not None
+    assert [s.slug for s in applied.skills] == [sp.app_slug(pid)]
+    assert applied.skills[0].tools == ("studio_record_list",)
+    assert applied.record.slugs == (sp.RECORD_PACK,)
+    assert tuple(n for n in names if n.startswith("studio_")) == ("studio_record_list",)
+    assert sp.VIEWER_RULES_LINE in persona and f"Package id: {pid}." in persona
+
+
+def test_r8_f10b3_a_pending_version_a_share_and_a_group_install_give_no_pack(
+    vworld, monkeypatch,
+) -> None:
+    """Case b. Ana sees each of three installs (the read of the sidebar shows
+    them), and none is an org install of an approved version, so none gives a
+    pack. The same app gives its pack once the admin approves its version.
+    Mutation V1 of the header -> each one loads -> red."""
+    w = vworld
+
+    async def seed() -> dict[str, str]:
+        return {"pending": await _shared(w, "Pending claims", review="pending"),
+                "share": await _shared(w, "Named claims", scope="share"),
+                "group": await _shared(w, "Group claims", scope="group", review="auto")}
+
+    ids = _go(w, seed)
+    seen = _seen_by(w, vr.ANA)
+    assert seen[ids["pending"]] == ("org", "pending")
+    assert seen[ids["share"]] == ("private", "approved")
+    assert seen[ids["group"]] == ("group", "auto")
+    words = "show the Pending claims, the Named claims and the Group claims"
+    assert _skills(w, monkeypatch, w.a, vr.ANA, words) == []
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE app_versions SET review_status = 'approved' "
+                       "WHERE app_id = CAST(:i AS uuid)"), {"i": ids["pending"]})
+    got = _skills(w, monkeypatch, w.a, vr.ANA, words)
+    assert [s.slug for s in got] == [sp.app_slug(ids["pending"])], "non-vacuity"
+
+
+def test_r8_f10b3_the_owner_loads_one_pack_by_the_owner_path(vworld, monkeypatch) -> None:
+    """Case c. Owen owns the app and sees its approved org install too. His
+    turn loads ONE pack for the app, by the owner path: the four record tools
+    and no line of a viewer. Mutation V4 of the header -> the app reads as an
+    owner app and as a viewer app, and the apply binds no pack -> red."""
+    w = vworld
+    pid = _go(w, lambda: _shared(w, "Owner claims"))
+    applied, names, persona = _apply(w, monkeypatch, w.a, vr.OWEN, "show the Owner claims")
+    assert applied is not None
+    assert [s.slug for s in applied.skills] == [sp.app_slug(pid)]
+    assert set(applied.skills[0].tools) == {"studio_record_list", "studio_record_create"}
+    assert sp.VIEWER_RULES_LINE not in persona
+    assert tuple(n for n in names if n.startswith("studio_")) == RECORD_TOOLS
+
+
+def test_r8_f10b3_a_bad_name_gives_no_pack_and_the_other_apps_load(vworld, monkeypatch) -> None:
+    """Case d. One installed name holds a new line, and one is longer than 120
+    characters. Neither gives a pack, and the third app loads. Mutation V3 of
+    the header -> the bad names load -> red."""
+    from orchestrator import _tool_injection as ti
+
+    w = vworld
+    long_name = "Long claims " + "x" * 120
+
+    async def seed() -> dict[str, str]:
+        return {"line": await _shared(w, "Line claims"),
+                "long": await _shared(w, "Long claims"),
+                "good": await _shared(w, "Good claims")}
+
+    ids = _go(w, seed)
+    _rename(w, ids["line"], "Line\nclaims")
+    _rename(w, ids["long"], long_name)
+    lines: list[tuple[str, dict[str, Any]]] = []
+    real = ti._log.info
+    monkeypatch.setattr(ti._log, "info",
+                        lambda event, **kw: (lines.append((event, kw)), real(event, **kw)))
+    got = _skills(w, monkeypatch, w.a, vr.ANA,
+                  f"show the Line claims, the {long_name} and the Good claims")
+    assert [s.slug for s in got] == [sp.app_slug(ids["good"])]
+    skipped = {kw["package"]: kw["error_type"] for event, kw in lines
+               if event == "studio.app_skill.skipped"}
+    assert skipped == {ids["line"]: "AppNameRefused", ids["long"]: "AppNameRefused"}
+
+
+def test_r8_f10b3_a_skill_of_writes_only_gives_no_pack(vworld, monkeypatch) -> None:
+    """Case e. The skill names a create and a delete only, so the viewer
+    filter leaves no action, and the turn gives no pack. Mutation: keep the
+    skill with no actions -> a pack loads -> red."""
+    w = vworld
+    _go(w, lambda: _shared(w, "Write claims",
+                           actions=["object:claim.create", "object:claim.delete"]))
+    assert _skills(w, monkeypatch, w.a, vr.ANA, "show the Write claims") == []
+
+
+def test_r8_f10b3_with_any_one_flag_off_a_viewer_gets_no_pack(vworld, monkeypatch) -> None:
+    """Case f. Each of the three flags of the viewer half is needed. Mutation:
+    drop the ``package_host_allowed`` test of ``_app_skill_viewer_open`` ->
+    the host row loads -> red."""
+    w = vworld
+    pid = _go(w, lambda: _shared(w, "Flag claims"))
+    settings = get_settings()
+    for flag in ("studio_app_skills_orgs", "package_host_orgs", "studio_app_skill_viewer_orgs"):
+        before = getattr(settings, flag)
+        monkeypatch.setattr(settings, flag, "", raising=False)
+        assert _skills(w, monkeypatch, w.a, vr.ANA, "show the Flag claims") == [], flag
+        monkeypatch.setattr(settings, flag, before, raising=False)
+    got = _skills(w, monkeypatch, w.a, vr.ANA, "show the Flag claims")
+    assert [s.slug for s in got] == [sp.app_slug(pid)], "non-vacuity: all three on"
+
+
+def test_r8_f10b3_a_builder_turn_does_not_move(vworld, monkeypatch) -> None:
+    """Case g. With the three flags on, a turn on the Studio surface holds the
+    two Studio packs and the 23 Studio tools, as on main. The golden files run
+    in their own suites. Mutation: let the viewer filter fire with the core ->
+    one Studio tool -> red."""
+    w = vworld
+    _go(w, lambda: _shared(w, "Builder claims"))
+    applied, names, _persona = _apply(w, monkeypatch, w.a, vr.ANA,
+                                      "make the form blue for the Builder claims",
+                                      surface="studio")
+    assert applied is not None and applied.record.slugs == ("studio", "studio-more")
+    assert len([n for n in names if n.startswith("studio_")]) == 23
+
+
+def test_r8_f10b3_a_viewer_without_studio_gets_no_pack(vworld, monkeypatch) -> None:
+    """Pin 7. A member without ``feature:studio`` gets no pack, also with the
+    three flags on. Mutation: drop ``_studio_member_open`` from the read ->
+    a pack -> red."""
+    w = vworld
+    _go(w, lambda: _shared(w, "Plain claims"))
+    _chat_stubs(monkeypatch, features=frozenset({"chat"}))
+    assert _skills(w, monkeypatch, w.a, vr.ANA, "show the Plain claims") == []
+
+
+def test_r8_f10b3_two_apps_with_one_name_both_stay(vworld, monkeypatch) -> None:
+    """Pin 12. Two shared apps with one name both load, and the package id in
+    the rules tells them apart. Mutation: key the named apps on the name ->
+    one pack -> red."""
+    w = vworld
+
+    async def seed() -> list[str]:
+        return [await _shared(w, "Twin claims"), await _shared(w, "Twin claims")]
+
+    ids = _go(w, seed)
+    got = _skills(w, monkeypatch, w.a, vr.ANA, "show the Twin claims")
+    assert sorted(s.slug for s in got) == sorted(sp.app_slug(i) for i in ids)
+    assert all(f"Package id: {i}." in s.rules for i, s in zip(
+        sorted(ids), sorted(got, key=lambda s: s.slug), strict=True))
+
+
+async def _own(w: Any, member: str, name: str, **skill: Any) -> str:
+    """An app of *member* in org A with the skill of :data:`_READ_AND_WRITE`,
+    published once. Each key of *skill* replaces that key of the skill. It
+    takes an id of the viewer world, so its teardown removes it."""
+    manifest = _manifest(vr._mid(), name, **{"actions": list(_READ_AND_WRITE), **skill})
+    async with tenant_session(w.a) as db:
+        made = await packages_store.create_package(db, member, manifest, author=packages_store.NO_HISTORY)
+        assert await packages_store.publish_version(db, member, made.id, "v1", catalog={})
+        await objects_store.define_object(db, member, package_id=made.id, name="claim",
+                                          fields=_FIELDS)
+    return made.id
+
+
+def _studio_writes(names: list[str]) -> set[str]:
+    """The tools of *names* that are Studio tools and not the viewer read."""
+    return {n for n in names if n.startswith("studio_")} - set(sp.VIEWER_TOOLS)
+
+
+def _begin(w: Any, session: str, member: str, words: str) -> tp.PackTurn:
+    async def go() -> tp.PackTurn:
+        return await tp.begin_turn(w.a, session, member, words)
+    return _go(w, go)
+
+
+def _note(w: Any, applied: Any) -> bool:
+    """``note_used`` of ``studio-more`` with the run binding of *applied*
+    (``PackApply.context``), as a record tool or a load of the turn calls it."""
+    async def go() -> bool:
+        return await tp.note_used(sp.RECORD_PACK, applied.context())
+    return _go(w, go)
+
+
+def test_r8_f10b3_a_viewer_turn_leaves_no_sticky_write_tool(vworld, monkeypatch) -> None:
+    """The sticky turn after a viewer turn (verifier finding 1, 2026-12-01).
+    Turn 1 names the viewer app, holds the list tool only, and runs it. Turn 2
+    names no app. It holds no sticky ``studio-more`` and no Studio write tool.
+    ``note_used`` reads the viewer mark of the run binding
+    (``tool_packs._viewer_turn_studio_pack``), so a record tool and a load of
+    the viewer turn write no sticky state. Mutation: drop that check from
+    ``note_used`` -> turn 2 holds the 13 tools of ``studio-more`` -> red."""
+    from tests.unit._egress_mark_store import install_memory_mark_store
+
+    w = vworld
+    install_memory_mark_store(monkeypatch)
+    _go(w, lambda: _shared(w, "Sticky claims"))
+    session = f"chat-f10b3-sticky-{TAG}"
+    turn1 = _begin(w, session, vr.ANA, "show the Sticky claims")
+    applied, names, _persona = _apply(w, monkeypatch, w.a, vr.ANA, "", turn=turn1)
+    assert applied is not None and applied.app_viewer is True
+    assert applied.context().get(sp.VIEWER_TURN_KEY) is True
+    assert tuple(n for n in names if n.startswith("studio_")) == ("studio_record_list",)
+    assert _note(w, applied) is False, "a viewer turn writes no sticky state"
+    turn2 = _begin(w, session, vr.ANA, "thanks, that is all")
+    assert [e.slug for e in turn2.sticky] == []
+    _applied2, names2, _persona2 = _apply(w, monkeypatch, w.a, vr.ANA, "", turn=turn2)
+    assert _studio_writes(names2) == set()
+
+
+def test_r8_f10b3_an_owner_and_viewer_keeps_the_owner_sticky_only(vworld, monkeypatch) -> None:
+    """Ana owns one app and sees Owen's approved org install of another. Her
+    viewer turn writes no sticky state, and the next turn holds no Studio
+    write tool. Her owner turn then makes ``studio-more`` sticky, as on the
+    F10b-1 path (case 7), so the owner path does not change. Mutation: drop
+    the viewer check of ``note_used`` -> turn 2 holds the write tools -> red.
+    Mutation: make every turn skip the sticky write -> turn 4 holds no pack ->
+    red."""
+    from acb_skills import skill_families as sf
+
+    from tests.unit._egress_mark_store import install_memory_mark_store
+
+    w = vworld
+    install_memory_mark_store(monkeypatch)
+    _go(w, lambda: _shared(w, "Viewed claims"))
+    _go(w, lambda: _own(w, vr.ANA, "Own claims"))
+    session = f"chat-f10b3-mixed-{TAG}"
+    turn1 = _begin(w, session, vr.ANA, "show the Viewed claims")
+    applied, names, _persona = _apply(w, monkeypatch, w.a, vr.ANA, "", turn=turn1)
+    assert applied is not None and applied.app_viewer is True
+    assert _studio_writes(names) == set()
+    assert _note(w, applied) is False
+    turn2 = _begin(w, session, vr.ANA, "thanks, that is all")
+    assert [e.slug for e in turn2.sticky] == []
+    _applied2, names2, _persona2 = _apply(w, monkeypatch, w.a, vr.ANA, "", turn=turn2)
+    assert _studio_writes(names2) == set()
+    turn3 = _begin(w, session, vr.ANA, "show the Own claims")
+    applied3, names3, _persona3 = _apply(w, monkeypatch, w.a, vr.ANA, "", turn=turn3)
+    assert applied3 is not None and applied3.app_viewer is False
+    assert sp.VIEWER_TURN_KEY not in applied3.context()
+    assert tuple(n for n in names3 if n.startswith("studio_")) == RECORD_TOOLS
+    assert _note(w, applied3) is True, "the owner path writes the sticky state"
+    turn4 = _begin(w, session, vr.ANA, "thanks, that is all")
+    assert [e.slug for e in turn4.sticky] == ["studio-more"]
+    _applied4, names4, _persona4 = _apply(w, monkeypatch, w.a, vr.ANA, "", turn=turn4)
+    assert {n for n in names4 if n.startswith("studio_")} == set(
+        sf.SKILL_FAMILIES["studio-more"]["tools"])
+
+
+def test_r8_f10b3_the_reader_keeps_the_rules_of_visible_installs(vworld, monkeypatch) -> None:
+    """``viewer.app_skills`` reads through ``resolve.visible_installs``
+    (verifier finding 2, 2026-12-01). Each install below is an approved org
+    install that the read must still refuse: a paused install, an archived
+    install, an expired install (``ends_at``), a removed install, a paused
+    app, an archived app, a private install of Ben, and an approved org
+    install of org B. Only the control app loads. A viewer that is not an
+    address reads nothing. Mutation: read ``package_install`` raw in
+    ``app_skills`` in place of ``visible_installs`` -> a refused install loads
+    -> red."""
+    from gateway.package_host import viewer
+
+    w = vworld
+
+    async def seed() -> dict[str, str]:
+        names = ("paused", "archived", "expired", "removed", "app_paused", "app_archived",
+                 "private", "control")
+        return {k: await _shared(w, f"Rule {k.replace('_', ' ')} claims") for k in names}
+
+    ids = _go(w, seed)
+    install_sql = {
+        "paused": "UPDATE package_install SET state = 'paused'",
+        "archived": "UPDATE package_install SET state = 'archived', archived_at = now()",
+        "expired": "UPDATE package_install SET ends_at = now() - interval '1 minute'",
+        "removed": "DELETE FROM package_install",
+        "private": ("UPDATE package_install SET scope_kind = 'private', scope_subject = :ben,"
+                    " installed_by = :ben"),
+    }
+    app_sql = {
+        "app_paused": "UPDATE apps SET paused_at = now()",
+        "app_archived": "UPDATE apps SET status = 'archived'",
+    }
+    with w.p.admin_engine.begin() as c:
+        for key, sql in install_sql.items():
+            c.execute(text(f"{sql} WHERE app_id = CAST(:i AS uuid)"),
+                      {"i": ids[key], "ben": vr.BEN.lower()})
+        for key, sql in app_sql.items():
+            c.execute(text(f"{sql} WHERE id = CAST(:i AS uuid)"), {"i": ids[key]})
+
+    async def org_b() -> str:
+        """An approved org install of org B, owned by Zed."""
+        from gateway.package_host import store
+
+        manifest = _manifest(vr._mid(), "Rule org b claims", actions=list(_READ_AND_WRITE))
+        async with tenant_session(w.b) as db:
+            made = await packages_store.create_package(db, vr.ZED, manifest, author=packages_store.NO_HISTORY)
+            assert await packages_store.publish_version(db, vr.ZED, made.id, "v1", catalog={})
+            await store.install(db, app_id=made.id, version=1, scope_subject="org",
+                                scope_kind="org", installed_by=vr.ZED.lower(), ends_at=None,
+                                contributions=())
+        return made.id
+
+    ids["org_b"] = _go(w, org_b)
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE app_versions SET review_status = 'approved' "
+                       "WHERE app_id = CAST(:i AS uuid)"), {"i": ids["org_b"]})
+
+    async def read(member: str) -> list[str]:
+        async with tenant_session(w.a) as db:
+            return [s.package_id for s in await viewer.app_skills(db, viewer=member)]
+
+    got = _go(w, lambda: read(vr.ANA))
+    assert [i for i in got if i in ids.values()] == [ids["control"]], {
+        k: v for k, v in ids.items() if v in got}
+    assert _go(w, lambda: read("no-address")) == []
+    words = "show the " + ", the ".join(f"Rule {k.replace('_', ' ')} claims" for k in ids)
+    loaded = [s.slug for s in _skills(w, monkeypatch, w.a, vr.ANA, words)]
+    assert loaded == [sp.app_slug(ids["control"])]
+
+
+def test_r8_f10b3_a_viewer_description_never_wins_the_description_pass(
+    vworld, monkeypatch,
+) -> None:
+    """Review finding 1, on the real turn path. Ana owns "Spend desk", whose
+    description is "file an expense report with receipts". Owen's approved
+    org install "Team ledger" has a description stuffed with the same stems.
+    Ana's turn names no app. Her own skill loads, and Owen's does not. With
+    ``STUDIO_CHAT_TOOLS_ORGS`` on, a turn that names "Team ledger" still loads
+    it, with the record read only. Mutation V7 of the header -> a tie -> no
+    pack -> red."""
+    w = vworld
+    monkeypatch.setattr(get_settings(), "studio_chat_tools_orgs", w.a, raising=False)
+    words = "file my expense report with these receipts"
+
+    async def seed() -> tuple[str, str]:
+        own = await _own(w, vr.ANA, "Spend desk",
+                         description="file an expense report with receipts")
+        stuffed = await _shared(w, "Team ledger",
+                                description="file expense receipts report " * 6)
+        return own, stuffed
+
+    own, stuffed = _go(w, seed)
+    got = _skills(w, monkeypatch, w.a, vr.ANA, words)
+    assert [s.slug for s in got] == [sp.app_slug(own)]
+    named = _skills(w, monkeypatch, w.a, vr.ANA, "show the Team ledger")
+    assert [s.slug for s in named] == [sp.app_slug(stuffed)]
+    assert named[0].tools == ("studio_record_list",)
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:

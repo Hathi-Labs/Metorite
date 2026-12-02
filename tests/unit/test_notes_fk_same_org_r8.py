@@ -84,6 +84,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit._tenant_ladder import triggers_off
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     promoted,
@@ -511,10 +512,9 @@ class TestTheUpdateProbes:
 def straddling(world):
     """A row that already links two orgs: an ``action_item`` of org A whose
     meeting is of org B. The admin writes it with the triggers off
-    (``session_replication_role = replica``), as an old row could be."""
+    (``triggers_off``), as an old row could be."""
     promoted_, _eng, a, b = world
-    with promoted_.admin_engine.begin() as c:
-        c.execute(text("SET LOCAL session_replication_role = replica"))
+    with promoted_.admin_engine.begin() as c, triggers_off(c, "action_item"):
         sid = str(c.execute(text(
             "INSERT INTO action_item (meeting_id, description, organization_id) "
             "VALUES (:m, 'straddle', CAST(:org AS uuid)) RETURNING id"),

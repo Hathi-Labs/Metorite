@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from acb_common.brand import branded
 
 _DELIM = "---"
 
@@ -140,7 +141,7 @@ _VSCODE_TOOL_MAP: dict[str, tuple[str, ...]] = {
 
 # What to tell the model, in its own prompt, about the gap between the tool
 # names its .agent.md advertises and the ones it actually has.
-_RUNTIME_NOTE = """
+_RUNTIME_NOTE = branded("""
 ---
 ## Runtime note (Metorite)
 
@@ -158,7 +159,7 @@ runtime. Your definition lists VS Code tool names; use these instead:
 
 There is no Problems panel, no `#codebase` index, no editor UI, and no VS Code
 extension host. Never ask the user to run a VS Code command or open a panel.
-"""
+""")
 
 
 def derive_tool_scope(tools: list[str]) -> list[str]:

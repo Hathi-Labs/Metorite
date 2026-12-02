@@ -377,7 +377,8 @@ def test_the_voucher_request_keeps_the_company_as_text_and_is_an_export(value):
     root = SafeET.fromstring(envelope.voucher(GOOD_GUID, company=value))
     assert [el.text for el in root.iter("TALLYREQUEST")] == ["Export"]
     assert root.find("BODY/DESC/STATICVARIABLES/SVCURRENTCOMPANY").text == value
-    assert root.find("HEADER/ID").text == GOOD_GUID
+    assert root.find("BODY/DESC/STATICVARIABLES/BridgeVchGuid").text == GOOD_GUID
+    assert root.find("BODY/DESC/TDL/TDLMESSAGE/SYSTEM").text == envelope._BY_GUID_FILTER
 
 
 @pytest.mark.parametrize(

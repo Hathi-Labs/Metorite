@@ -929,9 +929,10 @@ def test_each_studio_rule_is_in_one_block_only() -> None:
 
 # -- 8a. The studio-approvals pack (STU-J2b-3a), a dark pack of the studio owner
 
-#: The four approval tools, in the order of the module.
+#: The four approval tools, in the order of the module, and the install of
+#: PAR-9b (task 4816).
 APPROVAL_TOOLS = ("studio_request_approval", "studio_list_approvals", "studio_approve",
-                  "studio_reject")
+                  "studio_reject", "studio_install_package")
 
 
 def test_the_approval_tools_are_a_dark_pack_of_the_studio_owner(_flag) -> None:

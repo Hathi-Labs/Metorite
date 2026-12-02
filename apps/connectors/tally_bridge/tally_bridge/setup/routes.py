@@ -43,6 +43,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from tally_bridge import __version__, calllog
+from tally_bridge.brand import product_name
 from tally_bridge.reader import (
     TallyAnswerError,
     TallyDown,
@@ -61,6 +62,9 @@ MAX_NAME = 200
 #: TLY-2d: the page never sets the path of TallyPrime (see ``machine``).
 ADMIN_PATH = "Ask an administrator to set the path of TallyPrime (TALLY_EXE in the settings file)."
 
+
+#: The product word in ``setup.html``. :meth:`page` puts the brand in its place.
+_PAGE_PRODUCT = "Metorite"
 
 def _asset(name: str) -> str:
     return (
@@ -167,6 +171,11 @@ class _SetupApi:
         # The key goes into the asset links, so that each request carries it.
         # html.escape keeps it inside its attribute.
         body = _asset("setup.html").replace("__KEY__", html.escape(key, quote=True))
+        # AROH-3d (task 4272): the page is our own text. Its product word
+        # follows the brand, and the default leaves it as it is.
+        name = product_name()
+        if name != _PAGE_PRODUCT:
+            body = body.replace(_PAGE_PRODUCT, html.escape(name))
         return Response(body, media_type="text/html; charset=utf-8", headers=SECURITY_HEADERS)
 
     def asset(self, name: str, media: str):

@@ -842,6 +842,7 @@ async def test_a_second_build_in_the_thread_gets_busy(
     monkeypatch.setattr(s, "maf_coding_scope", "tools:*")
     monkeypatch.setattr(s, "sandbox_egress_enabled", True)
     monkeypatch.setattr(s, "sandbox_egress_door_upstream", "10.0.0.5:8080")
+    monkeypatch.setattr(s, "acb_env", "dev")  # SBX-15b1 D6: a local tools start is dev only
     broker = sb.SandboxBroker(docker=FakeDocker())  # type: ignore[arg-type]
     monkeypatch.setattr(ute, "_broker", lambda: broker)
 
@@ -1954,6 +1955,7 @@ def real_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coding_sandbox_i
     monkeypatch.setattr(sb, "_process_ids", real_ids)
     monkeypatch.setattr(s, "sandbox_image", coding_sandbox_image)
     monkeypatch.setattr(s, "maf_coding_scope", "tools:*")
+    monkeypatch.setattr(s, "acb_env", "dev")  # SBX-15b1 D6: a local tools start is dev only
     monkeypatch.setattr(s, "sandbox_egress_enabled", True)
     monkeypatch.setattr(s, "sandbox_egress_allow_hosts", STUB_HOST)
     monkeypatch.setattr(ute, "INSTALL_HOSTS", (STUB_HOST,))

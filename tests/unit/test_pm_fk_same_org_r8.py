@@ -99,6 +99,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit._tenant_ladder import triggers_off
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     promoted,
@@ -753,11 +754,10 @@ class TestTheChildRun:
 def straddling(world):
     """Two rows of org A that already name a row of org B: the shape the gap
     left before 491. No write can make them now, so the admin writes them with
-    the triggers off (``session_replication_role = replica``). A task whose
+    the triggers off (``triggers_off``). A task whose
     type is of org B, and a ref whose task is of org B."""
     promoted_, _eng, a, b = world
-    with promoted_.admin_engine.begin() as c:
-        c.execute(text("SET LOCAL session_replication_role = replica"))
+    with promoted_.admin_engine.begin() as c, triggers_off(c, "pm_tasks", "pm_task_refs"):
         tid = c.execute(text(
             "INSERT INTO pm_tasks (project_id, root_project_id, task_number, status_id, "
             "title, created_by, organization_id, type_id) VALUES (:p, :p, 9301, :s, "

@@ -2739,10 +2739,8 @@ async def test_every_manifest_tool_is_now_built() -> None:
     # WS-39 SP-1: the cycle routes. SP-5 (Metorite task 964) builds the tools.
     sp_5 = {"list_cycles", "cycle_detail", "create_cycle", "update_cycle", "delete_cycle",
             "plan_cycle", "start_cycle", "close_cycle"}
-    # WS-AGA AGA-7 and AGA-9: the member view of agents. AGA-11 builds the chat
-    # pack `agents-overview`. Its `agents_list` reads the overview route, and
-    # its `agent_recent_runs` reads the drill-down.
-    aga_11 = {"agents_list", "agent_recent_runs"}
+    # WS-AGA AGA-11 (task 2125) built `agents_list` and `agent_recent_runs`, so
+    # no agents tool is planned now.
     # WS-MCP SW-45: the free tasks of the member's own apps. The MCP `my_work`
     # reads the route. The chat `my_work` does not show the group yet.
     sw_45 = {"own_app_free"}
@@ -2754,9 +2752,10 @@ async def test_every_manifest_tool_is_now_built() -> None:
     t_6 = {"list_teams"}
     assert set(m.PLANNED) <= ({"my_areas"} | ea_12e | ea_6b | ea_6g | ea_13e
                               | mcp_g15 | ea_18a | ap_10 | mcp_g19a | mcp_g21 | sp_5
-                              | sw_23 | sw_18a | sw_32 | aga_11 | sw_45 | lbb_2
+                              | sw_23 | sw_18a | sw_32 | sw_45 | lbb_2
                               | t_6), m.PLANNED
     assert not {t for t in m.PLANNED if "reminder" in t}, m.PLANNED
+    assert not {"agents_list", "agent_recent_runs"} & set(m.PLANNED), m.PLANNED
     assert "change_agent_answer" in skill_projects.__all__
     assert not {"withdraw_agent_answer", "replace_agent_answer", "change_agent_answer"} & set(
         m.PLANNED)
@@ -4529,3 +4528,57 @@ async def test_withdraw_ask_with_no_id_takes_the_only_ask_or_lists_them(monkeypa
     calls = fake_gateway(monkeypatch, two)
     out = await skill_projects.withdraw_ask(LIVE)
     assert ASK_ID in out and OTHER in out and asked == [] and writes(calls) == []
+
+
+# ── STL-7: the card note names no assistant with seamless tools on ──────────
+
+
+SEAMLESS_ORG = "0a0a0a0a-0000-4000-8000-0000000000c7"
+
+
+def _seamless(monkeypatch, orgs: str, tenant: str | None = SEAMLESS_ORG) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "seamless_tools_orgs", orgs, raising=False)
+    monkeypatch.setattr("acb_common.db.current_tenant", lambda: tenant)
+
+
+async def test_card_note_plain_under_flag(monkeypatch) -> None:
+    """STL-7 (``one_assistant_context.md`` §11.5.5). With ``SEAMLESS_TOOLS_ORGS``
+    naming the bound tenant, the card leads with ``CARD_NOTE_PLAIN``, and no
+    card text names the Projects assistant. ``*`` counts too. Mutation:
+    ``_fields_block`` reads ``CARD_NOTE`` again, or ``card_note`` ignores the
+    flag -> red."""
+    assert W.CARD_NOTE_PLAIN == "This change is recorded as yours."
+    for orgs in (SEAMLESS_ORG, "*", f"other, {SEAMLESS_ORG.upper()}"):
+        _seamless(monkeypatch, orgs)
+        assert W.card_note() == W.CARD_NOTE_PLAIN, orgs
+    asked = approve(monkeypatch)
+    fake_gateway(monkeypatch, responder)
+    await skill_projects.comment(UUID, "x" * 5000)
+    context = asked[0]["context"]
+    assert context.split("\n")[0] == W.CARD_NOTE_PLAIN
+    assert "assistant" not in context.lower()
+    assert len(context) <= W.CARD_CONTEXT_LIMIT
+    # The fit check takes the length of the note of the bound org.
+    room = W.CARD_CONTEXT_LIMIT - len(W.CARD_NOTE_PLAIN) - 1
+    assert W._fits_on_card({"t": "y" * (room - len("t: «»"))})
+
+
+async def test_card_note_off_is_the_old_constant(monkeypatch) -> None:
+    """With the flag off, for another org, or with no bound tenant, the card
+    keeps the bytes of today: ``CARD_NOTE`` first. Mutation: return
+    ``CARD_NOTE_PLAIN`` always, or read an empty tenant as on -> red."""
+    assert W.CARD_NOTE == (
+        "This change is recorded as yours, made through the Projects assistant.")
+    for orgs, tenant in (("", SEAMLESS_ORG), ("1f8fad5b-0000", SEAMLESS_ORG), ("*", None),
+                         ("*", "")):
+        _seamless(monkeypatch, orgs, tenant)
+        assert W.card_note() == W.CARD_NOTE, (orgs, tenant)
+    asked = approve(monkeypatch)
+    fake_gateway(monkeypatch, responder)
+    await skill_projects.comment(UUID, "x" * 5000)
+    assert asked[0]["context"].split("\n")[0] == W.CARD_NOTE
+    room = W.CARD_CONTEXT_LIMIT - len(W.CARD_NOTE) - 1
+    assert W._fits_on_card({"t": "y" * (room - len("t: «»"))})
+    assert not W._fits_on_card({"t": "y" * (room - len("t: «»") + 1)})

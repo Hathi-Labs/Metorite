@@ -76,6 +76,7 @@ import re
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import branded, product_name
 from acb_common.paging import paged
 
 from acb_skills import chat_pin_tools as _pin
@@ -138,9 +139,9 @@ HISTORY_WORDS = {
     "since_join": "They read only the messages from now on, and no message from before.",
 }
 
-_HELD = ("Nothing changed. The chat changes who is in a chat only from your own main chat "
+_HELD = (branded("Nothing changed. The chat changes who is in a chat only from your own main chat "
          "of Metorite, before that chat reads any email. Use Share in the chat that you "
-         "want to change.")
+         "want to change."))
 _NO_ID = ("Send the id of a chat from your chat list. The chat does not change the chat "
           "that it runs in. Nothing changed.")
 _THIS_CHAT = ("This tool does not change the chat that it runs in. Use Share in this chat, "
@@ -638,7 +639,7 @@ def _share_card(subject: str, name: str, role: str, row: dict[str, Any],
     ``since_join`` limits that person, and ``full`` does not."""
     detail = (f"Add {subject} ({_name(name)}) to {_title(row, room)}. "
               f"Role: {ROLE_WORDS[role]}. {HISTORY_WORDS[_history(room)]} "
-              "Metorite deletes the summary of this chat that it keeps for you, because the "
+              f"{product_name()} deletes the summary of this chat that it keeps for you, because the "
               "chat is no longer yours alone.")
     if role == "viewer":
         detail += _send_note(room, None)

@@ -37,7 +37,14 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends
-from gateway.routes.projects.core import CLOSING_CATEGORIES, router
+from gateway.db import tenant_session as _tenant_session
+from gateway.routes.projects.core import (
+    CLOSING_CATEGORIES,
+    Visibility,
+    router,
+    run_visibility,
+    task_visibility_clause,
+)
 from gateway.routes.projects.personal import (
     MY_TASKS_FROM,
     _upsert_personal,
@@ -202,6 +209,12 @@ SELECT count(*) AS n,
   ) t
 """
 
+#: The line of :data:`_PM_RATIO_SQL` that a run's reach goes before (H-444
+#: gap 4). The import-time check below fails loud if the SQL moves.
+_PM_RATIO_TAIL = "\n      ) s\n"
+if _PM_RATIO_SQL.count(_PM_RATIO_TAIL) != 1:  # pragma: no cover - import-time guard
+    raise RuntimeError("_PM_RATIO_SQL: the reach anchor moved")
+
 
 def _pm_row(row: Any) -> SimpleNamespace:
     """A `pm_*` row, wearing the names the planner already reads.
@@ -238,7 +251,21 @@ _PM_PASSTHROUGH = (
 
 @dataclass(frozen=True)
 class _LensSource(TaskSource):
-    """`pm_tasks` + `pm_task_personal` — the one store, D53."""
+    """`pm_tasks` + `pm_task_personal` — the one store, D53.
+
+    ``run_vis`` (H-444 gap 4) is ``core.run_visibility`` of a dispatched run.
+    With it, each read of the source ANDs the run's task clause, so a run
+    plans and counts only the rows of its reach. :data:`LENS_SOURCE` has
+    none, and its reads do not change.
+    """
+
+    run_vis: Visibility | None = None
+
+    def _reach(self, alias: str) -> tuple[str, dict[str, Any]]:
+        if self.run_vis is None:
+            return "", {}
+        return (f" AND {task_visibility_clause(self.run_vis, alias)}",
+                self.run_vis.params)
 
     async def _rows(self, db, uid, where, params, keep) -> list[Any]:
         """Run one planner query and rule on the rows SQL could not rule on.
@@ -250,8 +277,10 @@ class _LensSource(TaskSource):
         # that would want it to. The binds — tenant and grant closure
         # included — come from the one assembler `MY_TASKS_FROM` names.
         binds = await my_tasks_binds(db, uid, archived=False, **params)
+        reach, reach_binds = self._reach("t")
         rows = (await db.execute(
-            text(_PM_SELECT + MY_TASKS_FROM + where), binds)).fetchall()
+            text(_PM_SELECT + MY_TASKS_FROM + where + reach),
+            {**binds, **reach_binds})).fetchall()
         out = [_pm_row(r) for r in rows]
         return [r for r in out if keep(r.disposition)]
 
@@ -324,13 +353,25 @@ class _LensSource(TaskSource):
         return row
 
     async def estimate_ratio(self, db, uid):
+        reach, reach_binds = self._reach("tk")
+        sql = _PM_RATIO_SQL if not reach else _PM_RATIO_SQL.replace(
+            _PM_RATIO_TAIL, reach + _PM_RATIO_TAIL)
         row = (await db.execute(
-            text(_PM_RATIO_SQL), {"who": uid.lower()})).first()
+            text(sql), {**reach_binds, "who": uid.lower()})).first()
         n = int(row.n or 0) if row else 0
         ratio = float(row.median_ratio) if row and row.median_ratio else 1.0
         return ratio, n
 
 LENS_SOURCE: TaskSource = _LensSource(name="pm_tasks")
+
+
+async def _source(user: Any) -> TaskSource:
+    """:data:`LENS_SOURCE`, narrowed for a dispatched run (H-444 gap 4)."""
+    if not getattr(user, "run_agent", None):
+        return LENS_SOURCE
+    async with _tenant_session() as db:
+        vis = await run_visibility(db, user)
+    return _LensSource(name="pm_tasks", run_vis=vis)
 
 
 # ── The routes ───────────────────────────────────────────────────
@@ -347,7 +388,7 @@ async def my_plan_day(
     req: PlanDayRequest, user: UserContext = Depends(get_current_user),
 ) -> DayPlan:
     """Rebuild my day, out of `pm_tasks` + `pm_task_personal`."""
-    return await plan_day_for(req, user, LENS_SOURCE)
+    return await plan_day_for(req, user, await _source(user))
 
 
 @router.post("/my/calendar/replan", response_model=DayPlan)
@@ -355,7 +396,7 @@ async def my_replan_day(
     req: PlanDayRequest, user: UserContext = Depends(get_current_user),
 ) -> DayPlan:
     """Fit what is left of my day, out of the one store."""
-    return await replan_day_for(req, user, LENS_SOURCE)
+    return await replan_day_for(req, user, await _source(user))
 
 
 @router.post("/my/calendar/rollover", response_model=DayPlan)
@@ -363,7 +404,7 @@ async def my_rollover_day(
     req: PlanDayRequest, user: UserContext = Depends(get_current_user),
 ) -> DayPlan:
     """Release yesterday's unfinished blocks back onto my list."""
-    return await rollover_day_for(req, user, LENS_SOURCE)
+    return await rollover_day_for(req, user, await _source(user))
 
 
 @router.get("/my/calendar/estimate-stats")
@@ -371,4 +412,4 @@ async def my_estimate_stats(
     user: UserContext = Depends(get_current_user),
 ) -> dict:
     """How long my work actually takes against what I planned."""
-    return await estimate_stats_for(user, LENS_SOURCE)
+    return await estimate_stats_for(user, await _source(user))

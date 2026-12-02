@@ -5,8 +5,8 @@
 - :meth:`SandboxBroker.acquire` refuses the ``tools`` target, even with
   ``tools:*`` in ``MAF_CODING_SCOPE``, and calls no ``docker``. The one way
   in is :meth:`SandboxBroker.acquire_tool` (SBX-4b1).
-- The ``docker-remote`` backend refuses it too (``REMOTE_TARGETS`` holds
-  ``code_task`` only, until SBX-15b).
+- The ``docker-remote`` backend runs it since SBX-15b1 (``REMOTE_TARGETS``
+  holds ``tools``), still through ``acquire_tool`` only.
 - Only the broker's own ``user-tool`` name maps to ``tools``.
 - A ``tools`` agent is never "covered", so the D85 seam never gives it the
   host shell back.
@@ -77,20 +77,22 @@ async def test_a_code_task_still_starts_with_tools_in_the_scope(
     await broker.stop()
 
 
-async def test_docker_remote_refuses_the_tools_target(
+async def test_docker_remote_admits_the_tools_target_through_acquire_tool_only(
     broker: sb.SandboxBroker, docker: FakeDocker, env: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert sb.TOOLS_TARGET not in sb.REMOTE_TARGETS
+    """SBX-15b1 (§12.10 D1): ``REMOTE_TARGETS`` holds ``tools`` now, so
+    ``_check_target`` admits it on the remote backend. ``acquire`` still
+    refuses it, because ``acquire_tool`` is the one way in."""
+    assert sb.TOOLS_TARGET in sb.REMOTE_TARGETS
     s = env["settings"]
     monkeypatch.setattr(s, "sandbox_backend", "docker-remote")
     monkeypatch.setattr(s, "sandbox_docker_host", "ssh://sandbox@10.20.30.40:2222")
     with bound_run(ORG, agent=sb.USER_TOOL_AGENT):
         binding = sb.read_run_binding()
-        with pytest.raises(sb.SandboxRefused):
+        with pytest.raises(sb.SandboxRefused, match="only through build_tool"):
             await broker.acquire()
-    with pytest.raises(sb.SandboxRefused, match="docker-remote"):
-        sb.SandboxBroker._check_target(binding, sb.BACKEND_REMOTE)
+    sb.SandboxBroker._check_target(binding, sb.BACKEND_REMOTE)
     assert docker.calls == []
 
 
@@ -130,6 +132,8 @@ def tools_on(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, 
     monkeypatch.setattr(s, "sandbox_egress_door_upstream", "10.0.0.5:8080")
     monkeypatch.setattr(s, "sandbox_max_per_org", 4)
     monkeypatch.setattr(s, "sandbox_max_total", 8)
+    # SBX-15b1 (§12.10 D6): a local tools start runs in dev only.
+    monkeypatch.setattr(s, "acb_env", "dev")
     return env
 
 
@@ -412,4 +416,66 @@ async def test_reap_drops_an_idle_tool_of_a_disabled_org(
     assert await broker.reap_once() == 2
     await broker.settle()
     assert locked.removed and leased.removed and not code.removed
+    await broker.stop()
+
+
+# ── SBX-15b1: the production guard of tools (§12.10 D6, F8) ────────────────
+
+
+async def test_tools_production_guard(
+    broker: sb.SandboxBroker, docker: FakeDocker, tools_on: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Done-when 5. Outside dev ``acquire_tool`` refuses the local backend and
+    a remote ``runc`` backend, and admits a remote ``runsc`` backend. ``_start``
+    checks the tools argv again. Dev keeps the local backend. Mutation: drop
+    ``_tools_production_guard`` from ``acquire_tool`` -> red (the local start
+    runs). Drop ``_check_tools_argv`` from ``_start`` -> red (the late check)."""
+    s = tools_on["settings"]
+    for acb_env in ("prod", "staging"):
+        monkeypatch.setattr(s, "acb_env", acb_env)
+        monkeypatch.setattr(s, "sandbox_backend", "docker")
+        with bound_run(ORG, thread=_thread()):
+            local = sb.read_tool_binding()
+            with pytest.raises(sb.SandboxRefused, match="only on the remote sandbox box"):
+                await broker.acquire_tool()
+        assert not local.tool_data.exists(), "the early guard refuses before the preflight"
+        monkeypatch.setattr(s, "sandbox_backend", "docker-remote")
+        monkeypatch.setattr(s, "sandbox_docker_host", "ssh://sandbox@10.20.30.40:2222")
+        monkeypatch.setattr(s, "sandbox_runtime", "runc")
+        with bound_run(ORG, thread=_thread()), pytest.raises(
+            sb.SandboxRefused, match="only on the remote sandbox box",
+        ):
+            await broker.acquire_tool()
+    assert docker.calls == [], "a refused tools start calls no docker"
+    # The early guard admits remote runsc. The guard reads only the settings.
+    monkeypatch.setattr(s, "sandbox_runtime", "runsc")
+    sb._tools_production_guard(s)
+    # The late check refuses an argv that is local, runc or mounted.
+    sb._check_tools_argv(s, ["run", "--runtime=runsc", "img"], remote=True)
+    # A command argument that only looks like a flag is not a mount.
+    sb._check_tools_argv(s, ["run", "--runtime=runsc", "img", "python", "-vv"], remote=True)
+    for argv, remote in (
+        (["run", "--runtime=runsc", "img"], False),
+        (["run", "img"], True),
+        (["run", "--runtime=runsc", "--mount", "type=bind,source=/x,target=/y"], True),
+        (["run", "--runtime=runsc", "--mount=type=bind,source=/x,target=/y"], True),
+        (["run", "--runtime=runsc", "-v", "/x:/y"], True),
+        (["run", "--runtime=runsc", "--volume=/x:/y"], True),
+    ):
+        with pytest.raises(sb.SandboxRefused, match="only on the remote sandbox box"):
+            sb._check_tools_argv(s, argv, remote=remote)
+    # `_start` runs the late check: a local tools handle in production refuses
+    # there even when the early guard was passed by.
+    monkeypatch.setattr(s, "acb_env", "dev")
+    monkeypatch.setattr(s, "sandbox_backend", "docker")
+    monkeypatch.setattr(s, "sandbox_runtime", "runc")
+    with bound_run(ORG, thread=_thread()):
+        handle = await broker.acquire_tool()
+    await broker.release_tool(handle)
+    monkeypatch.setattr(s, "acb_env", "prod")
+    with pytest.raises(sb.SandboxRefused, match="only on the remote sandbox box"):
+        await broker._start(handle)
+    assert len(docker.runs()) == 1, "the late check refused before docker run"
+    monkeypatch.setattr(s, "acb_env", "dev")
     await broker.stop()

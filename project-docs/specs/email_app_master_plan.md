@@ -1,6 +1,8 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-01, a background notes dispatch only drafts (task 4728, Q-GM-12, §12.3.13.7 item 1).** Built on branch `fix-4728-notes-draft-only`, not merged. No flag and no migration, because it stops a send to a real person. The owner decided on 2026-12-01: "a background run only makes a draft, for every mailbox." A member's click still sends.
+> **Dated 2026-12-01, a click in Notes sends once, and only to an attendee (task 4778, §12.3.13.7 item 1).** Built on branch `fix-4778-notes-rls` (PR 3344), not merged. No flag and no migration. The owner answered on 2026-12-01 (2e1a8c31): "Fix the two send risks before 3344 merges." A dispatch claims the item before the send, so two tabs, a retry or approve-all send one mail. A member's click sends only to an attendee of the meeting or to the owner. Any other address gets a draft.
+
+> **Dated 2026-12-01, a background notes dispatch only drafts (task 4728, Q-GM-12, §12.3.13.7 item 1).** Built on branch `fix-4728-notes-draft-only`, not merged. No flag and no migration, because it stops a send to a real person. The owner decided on 2026-12-01: "a background run only makes a draft, for every mailbox." A member's click still sends, within the rules of task 4778.
 
 > **Dated 2026-11-30, the WS-17 mail incident audit (task 2126, §12.3.13.8.2).** Built on branch `mailfence-mt-de8f397f`, not merged. Main holds most of the incident fix, in part behind switches. The new text fence passes 3 tests. Item 5 is built on branch `cardfit-mt-de8f397f`, not merged. The owner decided on 2026-11-30 that an egress card shows the whole call, or the call does not run.
 
@@ -15267,6 +15269,24 @@ card as after a manual save? This PR keeps it as after a manual save.
    EVERY mailbox. The rule reads no provider name. A mailbox that cannot make a draft records
    `dispatch_error`, and the item stays a draft. Nothing is sent. Fences:
    `tests/unit/test_notes_background_draft_only.py` and its `_r8` half.
+   **Narrowed by task 4778 (2026-12-01, owner answer 2e1a8c31).** A member's click sends only
+   when the recipient is an attendee of the meeting or the owner's own address. The model writes
+   `email_to` from the transcript, so any other literal address gets a mailbox draft, and the
+   member sends it. The send goes to the stored address that matched, and the match folds ASCII
+   case only. Each dispatch claims its item in the database before the send, so two tabs, a
+   retry or approve-all send one mail. A failure before the provider call, or a failed draft
+   call, releases the claim, and a retry works. When the send call raises, the mail can have
+   gone (HRD-20). So the item keeps its claim and tells the member to check the mailbox. The
+   same applies when the send happened and the result write failed. Metorite never sends that
+   item again. Reject closes such an item. Reject answers 409 while a send is in progress, and
+   it never closes a sent email. Fence: `tests/unit/test_notes_dispatch_once_r8.py`.
+   **Extended by task 4829 (2026-12-01).** A regenerate of the notes never sends an email twice.
+   When an email of the meeting acted, a new email item to the same or an unknown recipient is
+   HELD. An act with no provable address, or an address that changed since, holds each later email.
+   The click checks a regenerated item again, so an attendee edit after the insert cannot
+   send a second mail. The claim stores the
+   address of the act before the send. The member sees a held item with a note, and no path
+   sends it. The rule reads no text. Fence: `tests/unit/test_notes_regenerate_once_r8.py`. The rule is in `note_taker_app.md`.
 2. **G2, a missing settings row.** For a Gmail mailbox, a missing `email_assistant_settings` row
    means `auto_run` OFF. Outlook keeps the current read, so a live Outlook mailbox does not stop.
    Check at dispatch whether the rules step of the connect flow (EM-T6d) writes the row. If it does
@@ -17216,7 +17236,8 @@ The questions of EM-G11 (§12.3.13, 2026-10-14):
   each new member?
   ✅ **Answered by the owner, 2026-12-01 (task 4728): "Fix now: a background run only makes a
   draft, for every mailbox."** The default of `auto_dispatch_emails` stays ON, and it now makes a
-  draft only. A member's click still sends.
+  draft only. A member's click still sends, once, and only to an attendee or to the owner
+  (task 4778).
 - **Q-GM-13. The cap of 100 users and the reviewer seat.** After the app is published, each
   member who connects Gmail uses one of the 100. Keep Gmail open to each member, or set a list
   until Google verifies the app? If the reviewer needs a seat past the trial, approve a comp seat.

@@ -9821,9 +9821,17 @@ def _upstream_refusal(failed: router_mod.UpstreamFailed) -> HTTPException:
     answers 503 `unavailable` (:func:`_stream_unavailable`), whatever the
     vendor status was. A native handler raises an error that carries `status_code`, so
     a TypeSafe 429 stays a 429 and its 529 becomes a 502 (§6A.14 clause 12).
+
+    ⚠️ **One refusal says its rule (AROH-4b, task 4376).** A Vertex step that
+    the shared Google identity does not send answers 400 with the rule, such
+    as "media must be inline base64 data". The rule is OUR text and quotes
+    nothing from the request (:func:`vertex_identity.public_refusal`).
     """
     status = failed.status
     _log_refusal("router.provider_error", failed)
+    rule = vertex_identity.public_refusal(failed.__cause__)
+    if status == 400 and rule is not None:
+        return HTTPException(status_code=400, detail=rule)
     if isinstance(status, int) and 400 <= status < 600:
         return HTTPException(
             status_code=(502 if status >= 500 or status in (401, 402, 403) else status),
@@ -10491,7 +10499,7 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
         _release_call_hold(org_id, request_id)
         raise HTTPException(
             status_code=503,
-            detail=f"no provider credential configured for {provider!r}",
+            detail=vertex_identity.no_credential_detail(provider),
         )
 
     def _kwargs_for(step: ResolvedTier) -> dict[str, Any]:
@@ -10814,7 +10822,7 @@ def _nothing_to_try(
     """
     if primary.model in invocations:
         provider = primary.model.split("/", 1)[0]
-        detail = f"no provider credential configured for {provider!r}"
+        detail = vertex_identity.no_credential_detail(provider)
     else:
         detail = f"no capability declares how to serve {primary.model!r} for task {task!r}"
     return HTTPException(status_code=503, detail=detail)

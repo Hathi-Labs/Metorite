@@ -79,6 +79,14 @@ and no case of the matrix says them, so no case loads it. Each row whose
 loader offer held ``mail-tasks`` gained ``projects-waiting`` in ``offered``, in
 BOTH columns (19 rows). No other field of a row changed.
 
+AGA-11 (task 2125) added ``agents_list`` and ``agent_recent_runs`` to
+``projects-authority``, so the pack holds 14 tools. In two rows the room left
+after the sticky plan and reports packs no longer holds it, so the loader offer
+of those rows lost ``projects-authority``. The rows are
+``projects_plan_and_reports_sticky_the_follower_named|held=off`` and
+``projects_plan_and_reports_sticky_with_email|held=off``, in BOTH columns. No
+other field of a row changed.
+
 The sticky state of a chat from before the split has its own tests at the end.
 
 The test is pure: no database, no Redis and no model. Run this file as a
