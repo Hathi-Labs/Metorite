@@ -273,3 +273,19 @@ def test_a8_a_dropped_column_grant_and_an_unreachable_table_do_not_block(probe) 
         _run(p, "DROP TABLE IF EXISTS public.sec_anon_dropcol, public.sec_anon_noaccess")
         _run(p, f"DROP ROLE IF EXISTS {runner}")
         _run(p, f"DROP ROLE IF EXISTS {other}")
+
+
+def test_a9_a_procedure_is_revoked_and_the_fallback_survives_it(probe) -> None:
+    """PG16 ``ALL FUNCTIONS`` skips a procedure. The file uses ``ALL ROUTINES``,
+    and the per-object fallback names a ROUTINE, so a procedure neither keeps a
+    grant nor aborts the file."""
+    p = probe
+    _run(p, "DROP PROCEDURE IF EXISTS public.sec_anon_proc()")
+    try:
+        _run(p, "CREATE PROCEDURE public.sec_anon_proc() LANGUAGE sql AS 'SELECT 1'")
+        _run(p, "GRANT EXECUTE ON PROCEDURE public.sec_anon_proc() TO anon, authenticated")
+        _apply(p)
+        for role in ROLES:
+            assert "function sec_anon_proc" not in _grants_of_public(p, role)
+    finally:
+        _run(p, "DROP PROCEDURE IF EXISTS public.sec_anon_proc()")

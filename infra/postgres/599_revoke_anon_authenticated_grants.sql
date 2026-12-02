@@ -78,7 +78,7 @@ BEGIN
         BEGIN
             EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I', r);
             EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM %I', r);
-            EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM %I', r);
+            EXECUTE format('REVOKE ALL ON ALL ROUTINES IN SCHEMA public FROM %I', r);
         EXCEPTION WHEN insufficient_privilege THEN
             RAISE NOTICE 'SEC-ANON: bulk REVOKE refused for %, going object by object', r;
             FOR obj IN
@@ -88,7 +88,7 @@ BEGIN
                  WHERE c.relnamespace = 'public'::regnamespace
                    AND c.relkind IN ('r', 'v', 'm', 'p', 'f', 'S')
                 UNION ALL
-                SELECT 'FUNCTION', f.oid::regprocedure::text
+                SELECT 'ROUTINE', f.oid::regprocedure::text
                   FROM pg_catalog.pg_proc f
                  WHERE f.pronamespace = 'public'::regnamespace
             LOOP
@@ -171,7 +171,7 @@ BEGIN
          WHERE n.nspname = 'public' AND g.rolname IN ('anon', 'authenticated')
     ) s;
     IF fn_left IS NOT NULL THEN
-        RAISE WARNING 'SEC-ANON: grants remain on sequences or functions (made by another grantor): %',
+        RAISE WARNING 'SEC-ANON: grants remain on sequences or functions (another grantor, or an object this session may not change): %',
             fn_left;
     END IF;
 END
