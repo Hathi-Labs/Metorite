@@ -46,6 +46,7 @@ def relay(fake_redis, monkeypatch):  # noqa: F811
 
     monkeypatch.setattr(run_liveness, "ensure_heartbeat", lambda: None)
     monkeypatch.setattr(run_liveness, "run_control_verdict", _idle)
+    monkeypatch.setattr(stream_relay, "_STARTING_ORGS", {})
     return fake_redis
 
 
@@ -178,3 +179,97 @@ def test_a_redis_fault_on_the_holder_read_still_runs_the_local_check(relay, monk
         return alive
 
     assert asyncio.run(_go()) is True
+
+
+@pytest.mark.parametrize("first", [_ORG_A, _ORG_B])
+def test_two_starts_of_two_orgs_at_once_in_one_process_never_both_run(relay, first):
+    """The verifier's probe (review of 74cb94243b, F1). Two starts of two
+    orgs on one thread, at the same moment, in ONE process, with each Redis
+    call yielding to the loop. Exactly one raises ``SupersedeRefused``, only
+    one generator runs, the org map names the winner, and no reservation is
+    left. Both orders. Red when the check does not reserve the thread with
+    no await between its read and its write."""
+    relay.yield_io = True
+    second = _ORG_B if first == _ORG_A else _ORG_A
+    seen: list[str] = []
+
+    async def _go():
+        gates = {first: asyncio.Event(), second: asyncio.Event()}
+        results = await asyncio.gather(
+            _start(first, gates[first], seen, first[:4], _BOTH),
+            _start(second, gates[second], seen, second[:4], _BOTH),
+            return_exceptions=True,
+        )
+        await asyncio.sleep(0.05)
+        refused = [r for r in results if isinstance(r, stream_relay.SupersedeRefused)]
+        tasks = [r for r in results if isinstance(r, asyncio.Task)]
+        out = {
+            "refused": len(refused), "tasks": len(tasks),
+            "org": stream_relay._DETACHED_ORGS.get(_TID),
+            "live": sum(1 for t in tasks if not t.done()),
+            "starting": dict(stream_relay._STARTING_ORGS),
+        }
+        for gate in gates.values():
+            gate.set()
+        for task in tasks:
+            await asyncio.wait_for(task, timeout=5)
+        return out
+
+    out = asyncio.run(_go())
+    assert out["refused"] == 1 and out["tasks"] == 1, out
+    assert out["live"] == 1, out
+    assert len(seen) == 1, f"two generators ran: {seen}"
+    assert out["org"] == (_ORG_A if seen == [_ORG_A[:4]] else _ORG_B), out
+    assert out["starting"] == {}, "a start left its reservation"
+
+
+def test_a_start_that_fails_after_the_check_strands_no_reservation(relay, monkeypatch):
+    """A start that passed the check and then failed (here ``mark_active``
+    raises, as with Redis down) leaves no reservation. Org B then starts."""
+
+    async def _down(*_a: Any, **_k: Any) -> None:
+        raise ConnectionError("redis down")
+
+    async def _go():
+        with monkeypatch.context() as m:
+            m.setattr(stream_relay, "mark_active", _down)
+            with pytest.raises(ConnectionError):
+                await _start(_ORG_A, asyncio.Event(), [], "a", _BOTH)
+        left = dict(stream_relay._STARTING_ORGS)
+        gate = asyncio.Event()
+        task_b = await _start(_ORG_B, gate, [], "b", _BOTH)
+        gate.set()
+        await asyncio.wait_for(task_b, timeout=5)
+        return left
+
+    assert asyncio.run(_go()) == {}
+
+
+def test_a_holder_of_this_process_with_no_record_yet_lets_its_own_org_start(relay):
+    """F3. The holder names THIS process, and its record has no org yet (the
+    gap before ``record_instance_run``). A start of the org that holds the
+    local reservation passes. A start of another org refuses. A holder of
+    ANOTHER process with no record still refuses every org (fail closed)."""
+
+    async def _go(holder: str, caller: str) -> bool:
+        relay.store.clear()
+        await relay.set(stream_relay._active_key(_TID), "1")
+        await relay.set(run_liveness.run_owner_key(_TID), holder)
+        stream_relay._STARTING_ORGS[_TID] = (_ORG_A, {object()})
+        try:
+            await stream_relay.start_detached(
+                _TID, _gen(asyncio.Event(), [], "x"), actor=_BOTH,
+                organization_id=caller,
+            )
+        except stream_relay.SupersedeRefused:
+            return False
+        finally:
+            stream_relay._STARTING_ORGS.pop(_TID, None)
+        task = stream_relay._DETACHED_TASKS.get(_TID)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return True
+
+    assert asyncio.run(_go(run_liveness.INSTANCE_ID, _ORG_A)) is True
+    assert asyncio.run(_go(run_liveness.INSTANCE_ID, _ORG_B)) is False
+    assert asyncio.run(_go(_SIBLING, _ORG_A)) is False

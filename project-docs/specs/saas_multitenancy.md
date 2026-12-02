@@ -2344,11 +2344,18 @@ constructed without one **refuses to run** rather than defaulting.
 > and the local answer path (`resolve_user_input`) are not changed. `_PARKED_STREAMS`,
 > `_LOCAL_RUNS` and `_KEEPERS` stay keyed by the thread id.
 >
-> **Two risks that slice 2b-1 leaves open.**
+> **Risks and costs that slice 2b-1 leaves open.**
 >
-> - The holder check and the holder write of two processes are two steps. Two starts of two
->   orgs in the same few milliseconds can both pass. A start of the same process cannot,
->   because the local check and the local write have no await between them.
+> - In ONE process the race is closed. The design G check reserves the thread for its org
+>   in `_STARTING_ORGS`, with no await between its last read and that write. The `finally`
+>   of `start_detached` removes the reservation, so a start that fails strands nothing.
+> - Across processes, the check and the write are two steps, not one atomic step. The
+>   check reads the holder `cc:runowner`, and `mark_active` writes it later. So two starts
+>   of two orgs in two processes in the same few milliseconds can both pass.
+> - A holder of ANOTHER process with no org in its record refuses every org, the same org
+>   too. That shape lasts from `claim_run` to `record_instance_run`, or longer when both
+>   writes fail. It fails closed on purpose, because no record names the org. A holder of
+>   THIS process counts as the caller's org when the local task or start has that org.
 > - A relayed command from a process of the build before slice 2b-1 carries no org. The new
 >   owner refuses it, so a Stop or an answer across the release is not confirmed once.
 >
