@@ -1457,7 +1457,7 @@ class TestCalendarRolloverBindUnderForceRls:
 
     @staticmethod
     def _seed_rollover_user(admin_engine, *, org_id: str, user_id: str) -> str:
-        """Seed (as the RLS-bypassing admin) an auto_rollover ``user_settings`` row
+        """Seed (as the owner, binding the org) an auto_rollover ``user_settings`` row
         + one OVERDUE flexible block for ``user_id`` in ``org_id``, on the one
         task store: a directory row, a project, a lane, a task assigned to the
         member and the member's overlay row holding the block (S8 PR 1 moved
@@ -1468,6 +1468,7 @@ class TestCalendarRolloverBindUnderForceRls:
         project_id = str(uuid.uuid4())
         status_id = str(uuid.uuid4())
         with admin_engine.begin() as conn:
+            _bind_org(conn, org_id)
             conn.execute(text(
                 "INSERT INTO app_user (email, organization_id, status) "
                 "VALUES (:u, :o, 'active')"), {"u": user_id, "o": org_id})
@@ -1512,17 +1513,22 @@ class TestCalendarRolloverBindUnderForceRls:
             {"id": item_id, "u": user_id}).scalar_one()
 
     @staticmethod
-    def _cleanup(admin_engine, *, user_ids: list[str]) -> None:
-        with admin_engine.begin() as conn:
-            for u in user_ids:
-                conn.execute(text(
-                    "DELETE FROM calendar_rollover_log WHERE user_id = :u"), {"u": u})
-                conn.execute(text(
-                    "DELETE FROM pm_projects WHERE created_by = :u"), {"u": u})
-                conn.execute(text(
-                    "DELETE FROM user_settings WHERE user_id = :u"), {"u": u})
-                conn.execute(text(
-                    "DELETE FROM app_user WHERE email = :u"), {"u": u})
+    def _cleanup(admin_engine, *, user_ids: list[str],
+                 org_ids: tuple[str, ...]) -> None:
+        # One transaction per org: each delete is bound to the org that owns it.
+        for org_id in org_ids:
+            with admin_engine.begin() as conn:
+                _bind_org(conn, org_id)
+                for u in user_ids:
+                    conn.execute(text(
+                        "DELETE FROM calendar_rollover_log WHERE user_id = :u"),
+                        {"u": u})
+                    conn.execute(text(
+                        "DELETE FROM pm_projects WHERE created_by = :u"), {"u": u})
+                    conn.execute(text(
+                        "DELETE FROM user_settings WHERE user_id = :u"), {"u": u})
+                    conn.execute(text(
+                        "DELETE FROM app_user WHERE email = :u"), {"u": u})
 
     async def test_the_sweep_rolls_over_each_org_green(self, promoted):
         """GREEN + cross-tenant: two orgs, each an auto-rollover user with an
@@ -1542,21 +1548,21 @@ class TestCalendarRolloverBindUnderForceRls:
         async with tenant_engine_scope(self._app_dsn(promoted)):
             try:
                 await _run_rollover_sweep()
-                with promoted.admin_engine.connect() as a:
-                    cleared_a = self._block(a, ia, ua)
-                    cleared_b = self._block(a, ib, ub)
-                    log_a = a.execute(text(
-                        "SELECT count(*) FROM calendar_rollover_log WHERE user_id=:u"),
-                        {"u": ua}).scalar_one()
-                    log_b = a.execute(text(
-                        "SELECT count(*) FROM calendar_rollover_log WHERE user_id=:u"),
-                        {"u": ub}).scalar_one()
-                    org_of_a = a.execute(text(
-                        "SELECT organization_id FROM calendar_rollover_log "
-                        "WHERE user_id = :u LIMIT 1"), {"u": ua}).scalar_one()
-                    org_of_b = a.execute(text(
-                        "SELECT organization_id FROM calendar_rollover_log "
-                        "WHERE user_id = :u LIMIT 1"), {"u": ub}).scalar_one()
+                def _read(org_id, item, user):
+                    # Bound to the org that owns the row: no bypass is needed.
+                    with promoted.admin_engine.connect() as a, a.begin():
+                        _bind_org(a, org_id)
+                        return (
+                            self._block(a, item, user),
+                            a.execute(text(
+                                "SELECT count(*) FROM calendar_rollover_log "
+                                "WHERE user_id=:u"), {"u": user}).scalar_one(),
+                            a.execute(text(
+                                "SELECT organization_id FROM "
+                                "calendar_rollover_log WHERE user_id = :u "
+                                "LIMIT 1"), {"u": user}).scalar_one())
+                cleared_a, log_a, org_of_a = _read(promoted.org_a, ia, ua)
+                cleared_b, log_b, org_of_b = _read(promoted.org_b, ib, ub)
                 assert cleared_a is None, "org A's overdue block was not released"
                 assert cleared_b is None, "org B's overdue block was not released"
                 assert log_a == 1, "org A rollover was not logged"
@@ -1566,7 +1572,8 @@ class TestCalendarRolloverBindUnderForceRls:
                 assert str(org_of_b) == promoted.org_b, (
                     "org B's rollover_log row was stamped with the wrong tenant")
             finally:
-                self._cleanup(promoted.admin_engine, user_ids=[ua, ub])
+                self._cleanup(promoted.admin_engine, user_ids=[ua, ub],
+                              org_ids=(promoted.org_a, promoted.org_b))
 
     async def test_a_bound_rollover_cannot_touch_another_orgs_rows(self, promoted):
         """GREEN isolation: `_rollover_one_user` bound to org A releases org A's
@@ -1597,7 +1604,8 @@ class TestCalendarRolloverBindUnderForceRls:
                     "org B's block was released by an org-A-bound rollover — the "
                     "bind leaked across tenants")
             finally:
-                self._cleanup(promoted.admin_engine, user_ids=[ua, ub])
+                self._cleanup(promoted.admin_engine, user_ids=[ua, ub],
+                              org_ids=(promoted.org_a, promoted.org_b))
 
     async def test_the_unbound_rollover_reads_and_writes_nothing_red(self, promoted):
         """RED (the brick): the exact overdue-read and rollover-log INSERT the job
@@ -1635,7 +1643,8 @@ class TestCalendarRolloverBindUnderForceRls:
                 f"insert, got: {exc.value}")
         finally:
             eng.dispose()
-            self._cleanup(promoted.admin_engine, user_ids=[ua])
+            self._cleanup(promoted.admin_engine, user_ids=[ua],
+                          org_ids=(promoted.org_a, promoted.org_b))
 
     async def test_a_rollover_with_no_org_refuses(self, promoted):
         """A `_rollover_one_user` constructed with NO resolvable org RAISES
@@ -1799,8 +1808,9 @@ def _run_migration(admin_engine, prefix: str) -> None:
 
 def _seed_plain_app_user(admin_engine, *, org_id: str, email: str,
                          status: str = "active") -> None:
-    """An ``app_user`` row with no role, as the RLS-bypassing admin."""
+    """An ``app_user`` row with no role, as the owner bound to ``org_id``."""
     with admin_engine.begin() as conn:
+        _bind_org(conn, org_id)
         conn.execute(text(
             "INSERT INTO app_user (email, display_name, role, status, "
             "organization_id) VALUES (:e, :e, 'employee', :s, :org)"),
