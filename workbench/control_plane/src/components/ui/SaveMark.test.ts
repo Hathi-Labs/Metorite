@@ -123,7 +123,7 @@ describe("the target size and the type size", () => {
     }
   });
 
-  it.each(Object.keys(STATES))("%s keeps min-h-6 so the height does not jump", (name) => {
+  it.each(Object.keys(STATES))("%s is at least 24 px tall (min-h-6). Only the failed state may grow by a line", (name) => {
     const root = draw(STATES[name]).match(/^<span[^>]*class="([^"]*)"/)?.[1] ?? "";
     expect(root.split(/\s+/)).toContain("min-h-6");
   });
@@ -132,6 +132,20 @@ describe("the target size and the type size", () => {
     const html = draw(STATES.failed);
     expect(html).toContain("text-xs");
     expect(html).not.toMatch(/text-\[\d+px\]/);
+  });
+});
+
+describe("the mark draws no focus ring, and its buttons keep theirs", () => {
+  it.each(["savedUndo", "failed"])("%s", (name) => {
+    const html = draw(STATES[name]);
+    const root = (html.match(/^<span[^>]*class="([^"]*)"/)?.[1] ?? "").split(/\s+/);
+    expect(root).toContain("outline-none");
+    expect(root.some((c) => /(?:^|:)ring(?:-|$)/.test(c))).toBe(false);
+    for (const cls of html.matchAll(/<button[^>]*class="([^"]*)"/g)) {
+      const parts = cls[1].split(/\s+/);
+      expect(parts).toContain("cc-control");
+      expect(parts).not.toContain("outline-none");
+    }
   });
 });
 

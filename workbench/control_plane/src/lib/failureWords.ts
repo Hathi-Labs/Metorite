@@ -14,10 +14,12 @@
  * - A lost connection ("Failed to fetch", "NetworkError…", "Load failed",
  *   Node's "fetch failed") gives `CONNECTION_DROPPED`.
  * - An `AbortError` or a `TimeoutError` gives `REQUEST_STOPPED`.
- * - An engine error (`TypeError`, `SyntaxError`, `ReferenceError`,
- *   `RangeError`, `EvalError`, `URIError`) gives the fallback. Its message
- *   describes the code, such as `Unexpected token '<'` when a gateway
- *   answers in HTML.
+ * - An error that the platform made gives the fallback: an engine error
+ *   (`TypeError`, `SyntaxError`, `RangeError` …) or a browser `DOMException`
+ *   (`QuotaExceededError`, `DataCloneError` …). `isPlatformError` tells by
+ *   the shape: its constructor is native code. Its message describes the
+ *   code or the browser, such as `Unexpected token '<'` when a gateway
+ *   answers in HTML. An app error class such as `CrmError` keeps its words.
  * - A raw message gives the fallback: a status code, a stack, a JSON or HTML
  *   body, database text, a file path of the code, a URL with a key or a
  *   token, a JWT, or a bare email address.
@@ -65,20 +67,33 @@ const NETWORK = /^(?:failed to fetch|networkerror when attempting to fetch resou
 const STOPPED_NAMES = new Set(["AbortError", "TimeoutError"]);
 const STOPPED = /^(?:this operation was aborted|the operation was aborted\.?|the user aborted a request\.?|signal is aborted without reason|signal timed out\.?)$/i;
 
+/** The name of a DOMException for a lost connection. */
+const NETWORK_NAMES = new Set(["NetworkError"]);
+
+/** The source text of a constructor that the platform built in. */
+const NATIVE_CODE = /\{\s*\[native code\]\s*\}\s*$/;
+
 /**
- * The names of a JavaScript engine error. Its message describes the code,
- * not the act, so a member never reads it. A `TypeError` from a lost fetch
- * is the one exception, and `NETWORK` catches it first.
+ * Did the PLATFORM make this error, and not the app?
+ *
+ * The rule is the shape of the error, not a list of names. An engine error
+ * (`TypeError`, `SyntaxError`, `RangeError` …) and a browser `DOMException`
+ * (`QuotaExceededError`, `DataCloneError`, `SecurityError` …) each come from
+ * a constructor that the platform built in, so its source reads
+ * `[native code]`. Their messages describe the code or the browser, never the
+ * act. An app error class such as `CrmError` or `ZodError` is a class in our
+ * code or in a library, so its constructor is not native, and its words go
+ * on to the raw checks below. A plain `Error` is native too, but an app
+ * throws it with its own words, so it goes on to the raw checks as well.
  */
-const ENGINE_NAMES = new Set([
-  "TypeError",
-  "SyntaxError",
-  "ReferenceError",
-  "RangeError",
-  "EvalError",
-  "URIError",
-  "InternalError",
-]);
+function isPlatformError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  if (typeof DOMException !== "undefined" && error instanceof DOMException) return true;
+  if (!(error instanceof Error)) return false;
+  const ctor = (error as { constructor?: unknown }).constructor;
+  if (typeof ctor !== "function" || ctor === Error || (error as Error).name === "Error") return false;
+  return NATIVE_CODE.test(Function.prototype.toString.call(ctor));
+}
 
 /** Text that a member must never read. Each entry is one raw shape. */
 const RAW: readonly RegExp[] = [
@@ -86,9 +101,14 @@ const RAW: readonly RegExp[] = [
   /\[object\b/i,
   // A status code with its word: "HTTP 500", "status 404", "error 502", "code: 503".
   /\b(?:http|status|error|code)\s*:?\s*[1-5]\d\d\b/i,
-  // A message that starts with a status line: "500 Internal Server Error",
-  // "404: Not Found", "404". A count such as "500 records is the limit." stays.
-  /^[1-5]\d\d(?:\s*[:\-–]|\s+[A-Z]|\s*$)/,
+  // A message that starts with a status code and a colon or a dash, or is
+  // only a code: "404: Not Found", "404". A count stays: "400 Deals is the cap."
+  /^[1-5]\d\d(?:\s*[:\-–]|\s*$)/,
+  // A status code with its own phrase, anywhere: "500 Internal Server Error",
+  // "We got 401 Unauthorized." Case-sensitive, as the servers write it.
+  /\b[1-5]\d\d\s+(?:Internal Server Error|Not Found|Unauthorized|Forbidden|Bad Request|Bad Gateway|Service Unavailable|Gateway Time-?out|Too Many Requests|Conflict|Method Not Allowed|Unprocessable (?:Entity|Content)|Payment Required|Request Timeout|Not Implemented)\b/,
+  // A status line or a status class: "HTTP/1.1 502", "5xx", "a status of 500".
+  /\bHTTP\/\d(?:\.\d)?\s+[1-5]\d\d\b|\b[1-5]xx\b|\bstatus of [1-5]\d\d\b|^Failed to load resource\b/i,
   // A status code in brackets: "Not found (404)."
   /\(\s*[1-5]\d\d\s*\)/,
   // A status code that something "got" or "returned": "You got a 401 from
@@ -99,13 +119,18 @@ const RAW: readonly RegExp[] = [
   // A stack line, or a JavaScript error name in front of its message.
   /\n\s*at\s/,
   /^(?:[A-Z]\w*)?Error:/,
-  // The usual words of an engine error, when the name was lost on the way.
-  /is not valid JSON|unexpected token|unexpected end of (?:JSON )?input|cannot (?:read|set) propert(?:y|ies) of|is not defined\b|is not a function\b|is not iterable\b|is not an object\b|can't access property|invalid array length|maximum call stack|URI malformed|invalid time value/i,
+  // The engine's own phrasing, when the name was lost on the way. Each shape
+  // is anchored, so a sentence such as "The name is not defined for this
+  // stage." stays.
+  /^Unexpected (?:token|end|non-whitespace|character)\b|^Expected [\s\S]* in JSON at position \d+|"\s*(?:\.\.\.)?\s*is not valid JSON|^[\w.$]+ is not defined$|^[\w.$()[\]\s,]+ is not a function\.?$|^[\w.$]+ is not iterable|^\S+ is not an object \(evaluating|^Cannot (?:read|set) properties of (?:undefined|null)|^can't access property|^Invalid array length$|^Maximum call stack|^URI malformed$|^Invalid time value$/,
   // A JSON or HTML body.
   /^\s*[{[<]/,
   /^(?:undefined|null|NaN)$/,
   // Database text: "duplicate key value violates unique constraint …".
-  /violates [\w ]*constraint|relation "[^"]+" does not exist|\bSQLSTATE\b|duplicate key value|\b(?:psycopg|asyncpg|sqlalchemy)\b|\bSELECT\b[\s\S]*\bFROM\b/i,
+  /violates [\w ]*constraint|relation "[^"]+" does not exist|\bSQLSTATE\b|duplicate key value|\b(?:psycopg|asyncpg|sqlalchemy)\b/i,
+  // A SQL statement: upper-case SELECT … FROM with a table, then the end,
+  // a ";" or a clause. "Select a stage from the list." stays.
+  /\bSELECT\s+[\s\S]+?\s+FROM\s+["\w.]+(?:\s*;|\s*$|\s+(?:WHERE|JOIN|LIMIT|ORDER|GROUP)\b)/,
   // A file path of the code: "src/lib/api.ts", "node_modules/…", "C:\…".
   /\bnode_modules\b|(?:^|[\s("'])[A-Za-z]:\\|(?:[\w.-]+\/)+[\w.-]+\.(?:tsx?|jsx?|mjs|cjs|py|json|sql|go|rs)\b/,
   // A URL that carries a key, a token or a secret.
@@ -148,10 +173,10 @@ function nameOf(error: unknown): string | null {
 export function failureWords(error: unknown, fallback: string = FAILURE_FALLBACK): string {
   const text = messageOf(error)?.trim() ?? "";
   const name = nameOf(error);
-  if (NETWORK.test(text)) return CONNECTION_DROPPED;
+  if ((name && NETWORK_NAMES.has(name)) || NETWORK.test(text)) return CONNECTION_DROPPED;
   if ((name && STOPPED_NAMES.has(name)) || STOPPED.test(text)) return REQUEST_STOPPED;
   if (!text) return fallback;
-  if (name && ENGINE_NAMES.has(name)) return fallback;
+  if (isPlatformError(error)) return fallback;
   if (isRaw(text)) return fallback;
   return text;
 }

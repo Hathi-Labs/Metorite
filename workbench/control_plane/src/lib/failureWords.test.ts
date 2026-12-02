@@ -181,3 +181,99 @@ describe("the length counts characters", () => {
     expect(failureWords(new Error(message))).toBe(message);
   });
 });
+
+describe("an error that the platform made gives the fallback by its shape", () => {
+  // Each message here matches no raw text rule. Only the platform rule
+  // (`isPlatformError`) stops it, so removing that rule turns these red.
+  const ENGINE: [string, () => unknown][] = [
+    ["new URL of a bad address (TypeError)", () => new URL("x")],
+    ["BigInt of a word (SyntaxError)", () => BigInt("x")],
+    ["a bad language tag (RangeError)", () => new Intl.NumberFormat("zz-invalid-")],
+    ["a negative repeat (RangeError)", () => "abc".repeat(-1)],
+    ["a Symbol made into text (TypeError)", () => (Symbol() as unknown as string) + ""],
+  ];
+
+  it.each(ENGINE)("%s", (_name, fn) => {
+    const err = caught(fn) as Error;
+    expect(err).toBeInstanceOf(Error);
+    expect(failureWords(err.message)).toBe(err.message.trim());
+    expect(failureWords(err)).toBe(FAILURE_FALLBACK);
+  });
+
+  const DOM: [string, string][] = [
+    ["Failed to execute 'setItem' on 'Storage': Setting the value of 'x' exceeded the quota.", "QuotaExceededError"],
+    ["The request is not allowed by the user agent or the platform in the current context.", "NotAllowedError"],
+    ['Blocked a frame with origin "http://a" from accessing a cross-origin frame.', "SecurityError"],
+    ["() => 1 could not be cloned.", "DataCloneError"],
+  ];
+
+  it.each(DOM)("a DOMException: %s (%s)", (message, name) => {
+    expect(failureWords(message)).toBe(message);
+    expect(failureWords(new DOMException(message, name))).toBe(FAILURE_FALLBACK);
+  });
+
+  it("structuredClone of a function throws a DataCloneError, and it gives the fallback", () => {
+    const err = caught(() => structuredClone(() => 1));
+    expect(failureWords(err)).toBe(FAILURE_FALLBACK);
+  });
+
+  it("an app error class keeps its clean words", () => {
+    class CrmError extends Error {
+      status = 409;
+      constructor(message: string) {
+        super(message);
+        this.name = "CrmError";
+      }
+    }
+    class ZodError extends Error {
+      constructor(message: string) {
+        super(message);
+        this.name = "ZodError";
+      }
+    }
+    expect(failureWords(new CrmError("A stage with this name exists."))).toBe("A stage with this name exists.");
+    expect(failureWords(new ZodError("The name is too long."))).toBe("The name is too long.");
+    // A ZodError's usual message is a JSON list, and the body rule stops it.
+    expect(failureWords(new ZodError('[{"code":"too_big"}]'))).toBe(FAILURE_FALLBACK);
+  });
+});
+
+describe("the names of a stopped request and a lost connection, on their own", () => {
+  it("an AbortError with a clean message gives REQUEST_STOPPED by its name", () => {
+    expect(failureWords(new DOMException("The user left.", "AbortError"))).toBe(REQUEST_STOPPED);
+    expect(failureWords(new DOMException("It took too long.", "TimeoutError"))).toBe(REQUEST_STOPPED);
+  });
+
+  it("a NetworkError with a clean message gives CONNECTION_DROPPED by its name", () => {
+    expect(failureWords(new DOMException("The line went down.", "NetworkError"))).toBe(CONNECTION_DROPPED);
+  });
+});
+
+describe("more raw shapes", () => {
+  it.each([
+    "HTTP/1.1 502",
+    "The server sent a 5xx.",
+    "Failed to load resource: the server responded with a status of 500",
+    "We got 401 Unauthorized.",
+    "404 Not Found",
+    "Unexpected end of form",
+    "SELECT id FROM crm_stages WHERE org = 1",
+    "SELECT * FROM crm_stages;",
+  ])("%s gives the fallback", (message) => {
+    expect(failureWords(new Error(message))).toBe(FAILURE_FALLBACK);
+  });
+});
+
+describe("clean sentences that look a little like raw text stay", () => {
+  it.each([
+    "Select a stage from the list.",
+    "Move the deal from SELECT stage to the next.",
+    "400 Deals is the cap.",
+    "The name is not defined for this stage.",
+    "Your file is not valid JSON, remove the trailing comma.",
+    "Probability is not a function of the stage here.",
+    "The CSV has an unexpected token in row 4.",
+  ])("%s", (message) => {
+    expect(failureWords(new Error(message))).toBe(message);
+  });
+});
