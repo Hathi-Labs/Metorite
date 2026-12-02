@@ -1040,12 +1040,12 @@ Since I9b-1, a need that names `scopes` also fails closed when the connected row
 Before a flip, count five things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows. Count the connected rows of each provider whose `scopes` is empty. Count the versions whose `connections` name `scopes`, with the scope names of each.
 
 `STUDIO_CORE_NAMES_ORGS` lets the Studio action door name a relation to a CRM
-record, a task or a person (`ai_studio_rows/REL-R4a.md`, `REL-R4c.md`). For
-each listed org, a get or a list answers the title of each `crm.lead`,
-`crm.contact`, `crm.company` and `crm.deal` id in `names` (REL-R4a). It also
-names each id of a relation to a bare `task` or `person` that is no declared
-object of the app (REL-R4c-1). A `project` gets no key until REL-R4c-2. The
-door reads each title through the open reader of the owning app, as the
+record, a task, a person or a project (`ai_studio_rows/REL-R4a.md`,
+`REL-R4c.md`). For each listed org, a get or a list answers the title of each
+`crm.lead`, `crm.contact`, `crm.company` and `crm.deal` id in `names`
+(REL-R4a). It also names each id of a relation to a bare `task`, `person`
+or `project` that is no declared object of the app (REL-R4c-1, REL-R4c-2).
+The door reads each title through the open reader of the owning app, as the
 caller, after its own session closes.
 
 `*` lists every org, and the default is empty. Empty means the door answer

@@ -71,6 +71,21 @@ test here red.
 * M8. ``Source.reaches`` and the two open readers: drop the feature gate.
   ``test_r8_a_member_without_the_features_gets_the_same_null_and_reads_no_record``
   goes red.
+
+REL-R4c-2 (each run on 2026-12-02, each red here):
+
+* M9. ``open_projects``: read with the org filter only, in place of
+  ``project_clause``. 13 tests go red: the sealed and the personal project
+  get a name.
+* M10. ``_core_names``: read the projects with every right and no agent
+  scope. Eight tests go red.
+* M11. ``Source.reaches``: drop the agent scope for the project source only.
+  The agent with no ``projects:read`` goes red.
+* M12. ``PROJECTS_OPEN`` and ``_projects_opened``: drop the feature gate. The
+  member with no feature goes red.
+* M13. ``_core_names``: ask the sources with ``asyncio.gather``, or call it in
+  the session block. ``test_r8_the_door_holds_no_pool_connection_during_the_reads``
+  goes red.
 """
 
 from __future__ import annotations

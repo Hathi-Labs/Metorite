@@ -1,12 +1,12 @@
-"""WS-STU REL-R4a and REL-R4c-1: the closed list of core targets, and the core names of the door, with no database.
+"""WS-STU REL-R4a, REL-R4c-1 and REL-R4c-2: the closed list of core targets, and the core names of the door, with no database.
 
-Spec: ``project-docs/specs/ai_studio_rows/REL-R4a.md``, ``REL-R4c.md`` (row R4c-1)
-and ``ai_studio.md`` §3.1.
+Spec: ``project-docs/specs/ai_studio_rows/REL-R4a.md``, ``REL-R4c.md`` (rows R4c-1
+and R4c-2) and ``ai_studio.md`` §3.1.
 Code: ``studio_fields.CORE_RELATION_TARGETS``, ``CORE_TARGET_ALIASES`` and
 ``core_kind_of`` (the rule and A2), ``routes/studio/flags.core_names_allowed``
 (the flag), and ``invoke._relation_names`` and ``invoke._core_names`` (the door).
 The real database half is ``test_studio_core_names_r8.py`` (the CRM) and
-``test_studio_core_names_r4c_r8.py`` (a task and a person).
+``test_studio_core_names_r4c_r8.py`` (a task, a person and a project).
 
 **The mutations (R7).** Each was run on 2026-12-01, and each turned a test red.
 
@@ -51,6 +51,20 @@ REL-R4c-1 (each run on 2026-12-02, each red, with the R8 half too):
   gate. Two gate tests go red.
 * M29. ``_relation_ids``: call ``core_kind_of`` with no declared objects. Three tests go red.
 * M30. ``_relation_names``: take the ref kind from ``partition(".")``. The R8 half goes red.
+
+REL-R4c-2 (each run on 2026-12-02, each red, with the R8 half too):
+
+* M31. Put ``PROJECTS_OPEN`` into ``REGISTRY``. ``test_no_registry_source_opens_a_project`` goes red.
+* M32. ``_projects_opened``: drop the feature gate. ``test_the_project_reader_checks_the_feature_before_any_read``
+  goes red. With the feature of ``PROJECTS_OPEN`` dropped too, four tests go red (one R8).
+* M33. ``Source.reaches``: drop the agent scope for the project source only. Two tests go red (one R8).
+* M34. ``_core_names``: read the projects with every right and no agent scope. 12 tests go red (eight R8).
+* M35. ``open_projects``: read with the org filter only, in place of ``project_clause``. 15 tests go red (13 R8).
+* M36. ``CORE_NAME_SOURCES``: send a project ref to the ``tasks`` source. 28 tests go red (12 R8).
+* M37. ``_core_names``: ask the sources of a chunk with ``asyncio.gather``. Three tests go red (one R8).
+* M38. ``_run_executor``: call ``_core_names`` inside the session block. Two tests go red (one R8).
+* M39. ``_sources_of_kinds``: drop the check of a shared ref kind.
+  ``test_two_core_targets_never_share_a_ref_kind`` goes red.
 """
 
 from __future__ import annotations

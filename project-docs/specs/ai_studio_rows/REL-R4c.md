@@ -2,7 +2,7 @@
 
 Tier: HIGH for R4c-1 and R4c-2, STD with the UI gate for R4c-3
 
-Gate: AGENT-SAFE. After REL-R4a (PR 3392). The owner turns on `STUDIO_CORE_NAMES_ORGS`. **Status: R4c-1 built dark 2026-12-02 (task 4777). R4c-2 and R4c-3 open.** No migration
+Gate: AGENT-SAFE. After REL-R4a (PR 3392). The owner turns on `STUDIO_CORE_NAMES_ORGS`. **Status: R4c-1 (task 4777) and R4c-2 (task 4874) built dark 2026-12-02, and R4c-3 open.** No migration
 
 ## What
 
@@ -17,7 +17,7 @@ Gate: AGENT-SAFE. After REL-R4a (PR 3392). The owner turns on `STUDIO_CORE_NAMES
 3. After the door session closes, the door reads the titles as the caller. It uses `REGISTRY["tasks"].open_refs` and `REGISTRY["people"].open_refs`, beside the CRM read of REL-R4a. The caller is a viewer of an install too, never the author of the app.
 4. The chunks keep at most `CORE_NAMES_CHUNK` (100) refs of each kind. The task reader takes at most `search.MAX_OPEN` (150) ids, and the person reader has no cap. In each chunk the door calls one source after the other, so it holds at most one pool connection.
 5. The calls share `RELATION_NAMES_BUDGET_S`. A timeout stops the calls that are left. A refusal or a database error gives `null` to the ids of that one source in that one chunk. The page answers 200.
-6. A project gets no key until R4c-2.
+6. A project got no key until R4c-2. R4c-2 adds it (below).
 
 **The stored id.** A relation to `task` stores `{ "id": <pm_tasks.id> }`. A relation to `person` stores `{ "id": <people.id> }`, never an email or an `app_user.id`. A Studio `person` field is another thing: it stores a member email (§3.1).
 
@@ -35,7 +35,37 @@ Gate: AGENT-SAFE. After REL-R4a (PR 3392). The owner turns on `STUDIO_CORE_NAMES
 
 ### R4c-2 (task 4874, HIGH): the names of a project
 
-Projects gets `open_projects(user, ids)` in `routes/projects/search.py`, on `Visibility.project_clause`, with the cap `MAX_OPEN`. `retrieval/sources.py` gets `PROJECTS_OPEN`, held out of `REGISTRY`, with the key `tasks` and the feature `projects`. A project kind in `REGISTRY` would widen the knowledge graph and the company search (WS-61). `CORE_NAME_SOURCES` gets `project`.
+🔨 **BUILT, dark (2026-12-02, task 4874).**
+
+1. With the flag on, the door collects the ids of a relation to a bare `project`. The app must declare no object `project`. `_relation_ids` gives it the pair `core:project`. The ids count under `RELATION_NAMES_CAP` with the other ids of the page. With the flag off, the cells equal main.
+2. `CORE_NAME_SOURCES` gets `project`, with the door key `projects` and the ref kind `project`. `_core_source` gives the reader of each door key. `projects` is `sources.PROJECTS_OPEN`, and each other key is `REGISTRY[key]`.
+3. `_sources_of_kinds` builds the map of each ref kind to its door key. The import fails when two core targets share one ref kind, so no target overwrites another one.
+4. The door keeps the rules of R4c-1. It calls one source after the other in each chunk, with one shared budget. A chunk holds at most 100 refs of each kind, and each source has its own catch. A cancel and a `ProgrammingError` are not swallowed. A sandbox caller, a run with no viewer and the flag off read nothing.
+
+**The stored id.** A relation to `project` stores `{ "id": <pm_projects.id> }`. It is any node that the viewer sees: a space, a project, a subproject, a folder, or a personal node of the viewer.
+
+**The project reader.** `open_projects(user, ids)` in `routes/projects/search.py`, under the read by id of CI-R1b, beside `open_tasks`. It runs one statement in one session at the seam:
+
+    SELECT id, name FROM pm_projects
+     WHERE {vis.project_clause()} AND id = ANY(CAST(:ids AS uuid[]))
+
+It binds `vis.params` from `resolve_visibility(db, user)`. It drops each id that is no UUID before the SQL, and it reads at most `MAX_OPEN` (150) ids. It has no archived filter, so the rule equals `load_visible_project`. `visible_project_paths` already names projects by id through the same clause. `Visibility.project_clause` brings the tenant, the grants, the groups, the seal (D63), the personal space of each member and the narrowing of an outside agent.
+
+**The source.** `retrieval/sources.py` gets `PROJECTS_OPEN = Source("tasks", "projects", "Projects", _no_search, open=_projects_opened, kinds=("project",), searched=False)`. The key `tasks` is the search app that `projects:read` opens (`agent_oauth.SEARCH_TASKS_APP`). So an outside agent gets a project name only with `projects:read`. `_projects_opened` checks `feature:projects` itself, then calls `open_projects`. The title is the project name (`_title`).
+
+**Held out of `REGISTRY`.** The knowledge graph (`kb_entities/visibility.open_refs`) and company retrieval walk each source of `REGISTRY`. `kb_links` already holds `project` ends (migration 521). A `project` kind in `REGISTRY` would start to show those links in the graph and in the company search. That is a WS-61 change, out of scope here. Fence: `test_studio_core_names.py::test_no_registry_source_opens_a_project`.
+
+**No assignee arm.** The task rule has a second arm: a task with the reader among its assignees is visible to that reader (the D63 hand-over). A project has no such arm. Take a member who holds a task of a sealed tree as its assignee. That member reads the task title, but the name of its project is `null`. `visible_project_paths` gives that task an empty path for the same reason.
+
+**What the tests prove: the same `null`.** These give the same `null`: a hidden project, a project of another org, and a personal project of another member (also for `data:org:read`). A sealed tree, a missing id and an id that is no UUID give it too.
+
+**What the tests prove: the names.** The viewer's own personal project gives its name. A project with an `org` or a `group:` grant gives its name to a member who has the grant. A member who has not the grant gets `null`. A child project follows its parent. An archived project that the member can open keeps its name.
+
+**What the tests prove: the viewer.** An installed viewer gets names by the rights of the viewer, never of the author.
+
+**What the tests prove: agents and failures.** An outside agent without `projects:read` gets no project name. With `include_personal` off, it gets no personal project. The door holds no pool connection during the reads. An error or a timeout of the project reader gives `null` to its own ids only, and the page answers 200.
+
+**Known gap (no fix in this row).** `names` is one flat map keyed by id. A project id stored in a task field shows the project name. That is a wrong label, not a leak, because the caller can open the project.
 
 ### R4c-3 (task 4875, STD, UI gate): the picker of a task, a person and a project
 
@@ -43,7 +73,7 @@ The form gets a picker in place of the id box. It uses `GET /projects/search`, `
 
 **Non-goals.** No existence check of a core id on a write. No new visibility rule: each owning app keeps its own.
 
-**Files.** `apps/services/gateway/gateway/routes/studio/invoke.py` (R4c-1). `routes/projects/search.py` and `retrieval/sources.py` (R4c-2). The Studio form in `workbench/control_plane` (R4c-3).
+**Files.** `apps/services/gateway/gateway/routes/studio/invoke.py` (R4c-1 and R4c-2). `routes/projects/search.py` and `retrieval/sources.py` (R4c-2). The Studio form in `workbench/control_plane` (R4c-3).
 
 **Rung and demo.** One rung after REL-R4b. The demo: a Studio app with a relation to `task` shows the task title to a member who can open the task. A member who cannot open the task sees "Restricted".
 
@@ -63,7 +93,7 @@ R4c-1 and R4c-2:
 
 R4c-3: the picker stores the id of each target, and the owner approves the look.
 
-Verify R4c-1 against a real database, with 0 skipped in each `_r8` file:
+Verify R4c-1 and R4c-2 against a real database, with 0 skipped in each `_r8` file:
 
     export METORITE_SCRATCH_SLOT=16 && bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
     uv run pytest -rs tests/unit/test_studio_core_names.py tests/unit/test_studio_core_names_r8.py tests/unit/test_studio_core_names_r4c_r8.py tests/unit/test_studio_relation_names.py tests/unit/test_studio_relation_names_r8.py tests/unit/test_studio_action_door_r8.py tests/unit/test_flag_reload.py tests/unit/test_ci_unit_guard.py tests/unit/test_doc_names_resolve.py

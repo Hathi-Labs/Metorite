@@ -16,7 +16,7 @@ REL-R4 is split into three rows. Each row has its own file and its own index lin
 - **REL-R4b** (task 4776, STD, UI gate, [row](REL-R4b.md)): the render of a CRM name in a relation cell, the record title and the form. After REL-R2 (PR 3279), REL-R3 (PR 3321) and REL-R4a.
 - **REL-R4c** ([row](REL-R4c.md)): the names of a task, a project and a person, after REL-R4a. It is split into three rows in its own file.
   - **R4c-1** (task 4777, HIGH): the names of a task and a person. Built dark 2026-12-02.
-  - **R4c-2** (task 4874, HIGH): the names of a project, through a new open reader of Projects.
+  - **R4c-2** (task 4874, HIGH): the names of a project, through a new open reader of Projects. Built dark 2026-12-02.
   - **R4c-3** (task 4875, STD, UI gate): the picker of a task, a person and a project in the form.
 
 ## Done when

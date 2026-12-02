@@ -1666,6 +1666,8 @@ their own (§20.7, KR-6). The retrieval seam does not change when one does.
 
 REL-R4c-1 (`ai_studio_rows/REL-R4c.md`) adds two consumers in the same door, behind the same flag. A relation to a bare `task` reads `REGISTRY["tasks"].open_refs`, and a relation to a bare `person` reads `REGISTRY["people"].open_refs`. The door calls the sources one after the other, never two at once. It changes no source, and no source of `REGISTRY` opens a project.
 
+REL-R4c-2 adds the project reader `sources.PROJECTS_OPEN` for the same door. It holds the reader out of `REGISTRY`, so the graph and the company search show no `project` end. Fence: `test_studio_core_names.py::test_no_registry_source_opens_a_project`.
+
 **A source** is one record in `gateway/retrieval/sources.py`:
 
 | Field | Meaning |
