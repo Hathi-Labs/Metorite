@@ -26,6 +26,10 @@ export const UNTITLED = "(untitled)";
 /** The words of a CRM search that the CRM refused, for a 403 and a 404 alike. */
 export const CRM_SEARCH_REFUSED = "You cannot search the CRM.";
 
+/** True when two texts are the same id, with or without dashes and in any case. */
+const sameId = (a: string, b: string): boolean =>
+  a.replace(/-/g, "").toLowerCase() === b.replace(/-/g, "").toLowerCase();
+
 /** The list of the CRM that each core target searches. A company is an organization of the CRM. */
 export const CORE_ENTITY: Readonly<Record<CoreCrmTarget, EntitySlug>> = {
   "crm.lead": "leads",
@@ -69,7 +73,9 @@ export async function searchCore(
   for (const row of page.rows ?? []) {
     const hit = lookupValue(target.entity, row);
     if (!hit.id || skip.has(hit.id)) continue;
-    out.push({ id: hit.id, name: hit.name.trim() || UNTITLED });
+    const name = hit.name.trim();
+    // A name that only repeats the id of the record is no name: it reads "(untitled)" too.
+    out.push({ id: hit.id, name: name && sameId(name, hit.id) ? UNTITLED : name || UNTITLED });
   }
   return out;
 }

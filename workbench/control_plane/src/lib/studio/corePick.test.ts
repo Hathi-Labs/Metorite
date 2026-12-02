@@ -92,6 +92,15 @@ describe("the CRM search", () => {
     expect(JSON.stringify(hits.map((h) => h.name))).not.toContain(BLANK);
   });
 
+  it("reads (untitled) for a name that only repeats the id of the record", async () => {
+    // The same id with dashes, without dashes, and in capitals: none of them is a name.
+    for (const text of [BLANK, BLANK.replace(/-/g, ""), BLANK.toUpperCase()]) {
+      answer.body = { rows: [{ id: BLANK, name: text }], total: 1 };
+      const hits = await searchCore(corePickTarget("crm.company")!, "x");
+      expect(hits).toEqual([{ id: BLANK, name: UNTITLED }]);
+    }
+  });
+
   it("drops the records that the field holds, and a row with no id", async () => {
     answer.body = { rows: [{ id: HELD, name: "Held" }, { id: ACME, name: "Acme" }, { name: "No id" }], total: 3 };
     expect(await searchCore(corePickTarget("crm.company")!, "a", [HELD])).toEqual([{ id: ACME, name: "Acme" }]);

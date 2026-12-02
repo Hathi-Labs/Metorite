@@ -1614,7 +1614,7 @@ Each path was read on `82157e5fd`. A3 and C1 added their paths after that commit
 - `apps/services/gateway/gateway/retrieval/sources.py` — `REGISTRY["crm"].open_refs`, the one CRM read. REL-R4a does not edit it
 - `tests/unit/test_studio_core_names.py` and `tests/unit/test_studio_core_names_r8.py` — the fences
 
-**REL-R4b and REL-R4b-2, the CRM name and the CRM picker of a core relation (read on `739dcbd2b`)**
+**REL-R4b and REL-R4b-2, the CRM name and the CRM picker of a core relation (read on `511ffca14`)**
 
 - `workbench/control_plane/src/lib/studio/coreTargets.ts` — the closed lists of the core targets, and `crmTargetOf`. It has no import. `src/lib/studio/draftProblems.ts` re-exports the lists
 - `workbench/control_plane/src/lib/studio/blocks.ts` — `relationText`, the one rule of the words of a relation
