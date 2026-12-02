@@ -1199,6 +1199,7 @@ def _core_source(key: str) -> Any:
         return sources.PROJECTS_OPEN
     return sources.REGISTRY[key]
 
+
 #: REL-R4c-1. The mark of a core target in a pair of :func:`_relation_ids`. No
 #: object name holds a colon (``NAME_PATTERN``). So a declared object named
 #: ``task`` (pair target ``task``) and the core ``task`` (pair target
