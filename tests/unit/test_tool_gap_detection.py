@@ -498,13 +498,13 @@ def test_the_no_match_sentence_takes_a_uuid_only() -> None:
 
 
 def _live(**over: Any) -> Any:
-    from gateway.studio.packages_store import LiveToolFiles
+    from gateway.studio.packages_store import RunnableToolFiles
 
     values: dict[str, Any] = {"package_id": PKG, "status": "live", "paused": False,
                               "version": 1, "files": {"main.py": "x"},
                               "files_sha256": "a" * 64}
     values.update(over)
-    return LiveToolFiles(**values)
+    return RunnableToolFiles(**values)
 
 
 @pytest.mark.parametrize("case", ["stored", "no_files", "no_version", "paused", "archived",
@@ -775,7 +775,7 @@ async def test_a_fault_of_the_stored_tool_read_keeps_the_gap_row(monkeypatch) ->
         opened_at_read.append(world.opened)
         raise ConnectionError("the database is down at " + package_id)
 
-    monkeypatch.setattr(packages_store, "live_tool_files", broken)
+    monkeypatch.setattr(packages_store, "runnable_tool_files", broken)
     with fk.in_run():
         told = await tgp.gap_hook(fk.NEED, _tools(["run_tool"]))
     assert told == tgp.SAY_REUSE.format(ref=f"pkg:{PKG}")

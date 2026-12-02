@@ -470,7 +470,7 @@ BEA = f"bea.{TAG}@sbx5a.test"
 
 def test_the_run_reads_only_the_live_files_of_the_member(world) -> None:
     """SBX-5b4 (§12.6 decisions 14 and 15, done-when 24, R8). The SQL of
-    ``live_tool_files`` on a real database, as the app role. The owner
+    ``runnable_tool_files`` on a real database, as the app role. The owner
     reads the files, the hash, the version, the status and the pause of the
     live version. Another member of the org and a session of another org
     read no row. A pause and an archive show in the row. A draft with no
@@ -485,7 +485,7 @@ def test_the_run_reads_only_the_live_files_of_the_member(world) -> None:
 
     async def read(org: str, member: str, pid: str) -> Any:
         async with tenant_session(org) as db:
-            return await store.live_tool_files(db, member, pid)
+            return await store.runnable_tool_files(db, member, pid)
 
     async def go() -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -516,7 +516,7 @@ def test_the_run_reads_only_the_live_files_of_the_member(world) -> None:
 
     out = _go(world, go)
     own = out["own"]
-    assert own == store.LiveToolFiles(package_id=out["tool"], status="live", paused=False,
+    assert own == store.RunnableToolFiles(package_id=out["tool"], status="live", paused=False,
                                       version=1, files=FILES_ONE,
                                       files_sha256=_sha(FILES_ONE))
     assert out["upper"] == own, "the store reads the member in lower case"

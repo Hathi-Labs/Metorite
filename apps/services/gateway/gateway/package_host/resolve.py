@@ -540,6 +540,23 @@ def etag_matches(if_none_match: str | None, version: str) -> bool:
 
 # ── The SQL part ────────────────────────────────────────────────────────────
 
+#: The scope rule of an install that reaches the viewer, in any state (§5.2
+#: step 2): an org install, a group install of a group of the viewer, the
+#: viewer's own private install, or a private install shared with the viewer.
+#: It binds ``:viewer`` and ``:groups``. :data:`INSTALLS_SQL` ends with it,
+#: and the run read of a stored tool (``studio/packages_store``, SBX-6b) asks
+#: it for the state of an install that does not show. So one rule decides
+#: who an install reaches.
+INSTALL_REACH_SQL = (
+    "(package_install.scope_kind = 'org'"
+    " OR (package_install.scope_kind = 'group'"
+    " AND package_install.scope_subject = ANY(CAST(:groups AS text[])))"
+    " OR (package_install.scope_kind = 'private'"
+    " AND (package_install.scope_subject = :viewer"
+    " OR EXISTS (SELECT 1 FROM app_grants AS g"
+    f" WHERE {SHARE_ROW} AND lower(g.subject) = :viewer))))"
+)
+
 #: The installs that the viewer sees (§5.2 step 2). ``package_install`` has
 #: no alias, because :data:`SHARE_ROW` names it so. The resolve adds the
 #: viewer to the share rule, and keeps no copy of it.
@@ -560,13 +577,7 @@ INSTALLS_SQL = (
     " AND a.format = 'manifest' AND a.status <> 'archived' AND a.paused_at IS NULL"
     " AND (package_install.version IS NOT NULL"
     " OR package_install.scope_subject = :viewer)"
-    " AND (package_install.scope_kind = 'org'"
-    " OR (package_install.scope_kind = 'group'"
-    " AND package_install.scope_subject = ANY(CAST(:groups AS text[])))"
-    " OR (package_install.scope_kind = 'private'"
-    " AND (package_install.scope_subject = :viewer"
-    " OR EXISTS (SELECT 1 FROM app_grants AS g"
-    f" WHERE {SHARE_ROW} AND lower(g.subject) = :viewer))))"
+    " AND " + INSTALL_REACH_SQL
 )
 
 #: The bound org of the session, as the text of its uuid, or NULL (WS-STU I1a).
@@ -655,6 +666,28 @@ async def visible_installs(db: Any, *, viewer: str) -> list[InstallRow]:
     member = (viewer or "").strip().lower()
     groups = sorted(await my_groups(db, member)) if member else []
     return widest_per_app(await read_installs(db, member, groups))
+
+
+async def reaching_installs(db: Any, *, viewer: str) -> tuple[list[InstallRow], list[str]]:
+    """Each install that *viewer* sees, with no pick of one install for each
+    app, and the ``group:<slug>`` subjects of the viewer (SBX-6b).
+
+    The run read of a stored tool (``studio/packages_store.runnable_tool_files``)
+    needs both: the viewer's own private install (the repair pin) can hide
+    behind a wider install in :func:`widest_per_app`, and the groups bind
+    :data:`INSTALL_REACH_SQL` again for the state of an install that does not
+    show. The rule of who sees an install is :data:`INSTALLS_SQL` with the
+    groups of ``routes/crm/access.my_groups``, as :func:`visible_installs`
+    reads it. *db* is a session that the caller opened with
+    ``tenant_session(org)``. *viewer* is the member of the run binding, never
+    request input. A viewer that is not an address reads nothing."""
+    from gateway.routes.crm.access import my_groups
+
+    member = (viewer or "").strip().lower()
+    if "@" not in member:
+        return [], []
+    groups = sorted(await my_groups(db, member))
+    return await read_installs(db, member, groups), groups
 
 
 async def install_seen_by(db: Any, *, viewer: str, install_id: str) -> InstallRow | None:
