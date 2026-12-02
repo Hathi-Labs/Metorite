@@ -157,7 +157,7 @@ import { AgentsPhone } from "./AgentsPhone";
 import { AgentProgramStrip } from "./AgentProgramStrip";
 import { MachinesAside, MachinesPanel } from "./MachinesPanel";
 import { type AgentMachine, MACHINES_BUTTON, limitsOfSessions, machinesButtonText } from "../lib/agentMachines";
-import { FOLDS_INLINE, TIGHT_PAD, ToolbarMore } from "./AgentToolbarMore";
+import { FOLDS_INLINE, SWITCH_INLINE, TIGHT_PAD, ToolbarMore } from "./AgentToolbarMore";
 import { type MachinesRead, useAgentMachines } from "../lib/useAgentMachines";
 
 const MODES: readonly ModeOption<MapMode>[] = [
@@ -1169,7 +1169,7 @@ export function AgentLenses({
           <div role="toolbar" aria-label="Agent filters" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-2 @max-[46rem]:gap-x-1">
             <SelectButton
               label={PEOPLE_LABEL}
-              widthClass="w-36 @max-[46rem]:w-24 @max-[24rem]:w-20"
+              widthClass="w-36 @max-[46rem]:w-28 @max-[24rem]:w-28"
               value={choice}
               defaultValue=""
               onChange={(who) => {
@@ -1221,7 +1221,7 @@ export function AgentLenses({
                   </Button>
                 </div>
                 {/* AMR-20d: the machine level of SW-106, on by default and kept for each account. */}
-                <label className={`${FOLDS_INLINE} items-center gap-1.5 text-xs text-muted-foreground`} title={GROUP_BY_MACHINE_LABEL} data-agent-group-machine="">
+                <label className={`${SWITCH_INLINE} items-center gap-1.5 text-xs text-muted-foreground`} title={GROUP_BY_MACHINE_LABEL} data-agent-group-machine="">
                   <Switch checked={byMachine} onChange={pickByMachine} label={GROUP_BY_MACHINE_LABEL} />
                   <span className={LAYOUT_WORD}>{GROUP_BY_MACHINE_LABEL}</span>
                 </label>
@@ -1234,7 +1234,7 @@ export function AgentLenses({
               </>
             ) : null}
             {machinesButton}
-            <div className="min-w-16 max-w-64 flex-1 basis-16">
+            <div className="min-w-12 max-w-64 flex-1 basis-12">
               <Input
                 inputSize="sm"
                 icon="Search"

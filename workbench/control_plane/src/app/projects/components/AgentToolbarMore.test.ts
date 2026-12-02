@@ -18,6 +18,7 @@ import {
   MORE_HIDDEN_FROM,
   MORE_LABEL,
   MORE_TIP,
+  SWITCH_INLINE,
   TIGHT_PAD,
   moreMenuItems,
 } from "./AgentToolbarMore";
@@ -74,6 +75,12 @@ describe("the View options menu holds the three controls that leave the row (AMR
     onExpandAll: () => calls.push("expand"),
   });
 
+  it("holds only Group by machine between 56 and 80 rem, where the folds sit in the row", () => {
+    const items = moreMenuItems(acts(false), false);
+    expect(items.map((i) => i.kind)).toEqual(["item"]);
+    expect(items[0]).toMatchObject({ kind: "item", label: "Group by machine", checked: false });
+  });
+
   it("lists Collapse all, Expand all and Group by machine, in the order of the row", () => {
     const items = moreMenuItems(acts(false));
     const labels = items.flatMap((i) => (i.kind === "item" ? [i.label] : []));
@@ -106,20 +113,33 @@ describe("the View options menu holds the three controls that leave the row (AMR
 describe("the toolbar row of the Machines button (AMR-21b, rule 5)", () => {
   const bar = toolbar(lenses());
 
-  it("draws the View options button between the layout switch and the Machines button, hidden from 56 rem", () => {
+  it("draws the View options button between the layout switch and the Machines button, hidden from 80 rem", () => {
     expect(bar).toContain(`aria-label="${MORE_LABEL}"`);
     expect(bar).toContain(`title="${MORE_TIP}"`);
     expect(bar).toContain('aria-haspopup="menu"');
     expect(bar.indexOf("data-agent-layout-switch")).toBeLessThan(bar.indexOf("data-agent-toolbar-more"));
     expect(bar.indexOf("data-agent-toolbar-more")).toBeLessThan(bar.indexOf("data-agent-machines-button"));
-    expect(MORE_HIDDEN_FROM).toBe("@min-[56rem]:hidden");
+    expect(MORE_HIDDEN_FROM).toBe("@min-[80rem]:hidden");
     expect(bar).toContain(`flex shrink-0 ${MORE_HIDDEN_FROM}`);
   });
 
-  it("keeps the folds and the machine switch in the row from 56 rem, and draws nothing for them below", () => {
+  it("keeps the folds in the row from 56 rem and the labelled switch from 80 rem, and draws nothing for them below", () => {
     expect(FOLDS_INLINE).toBe("hidden @min-[56rem]:flex");
+    expect(SWITCH_INLINE).toBe("hidden @min-[80rem]:flex");
     expect(bar).toContain(`aria-label="Folds of the map" class="${FOLDS_INLINE} `);
-    expect(bar).toContain(`<label class="${FOLDS_INLINE} `);
+    expect(bar).toContain(`<label class="${SWITCH_INLINE} `);
+  });
+
+  it("shows the inline switch only where its label shows: both start at 80 rem", () => {
+    expect(SWITCH_INLINE).toContain("@min-[80rem]");
+    expect(LAYOUT_WORD).toContain("@max-[80rem]");
+    expect(bar).toContain(`<span class="${LAYOUT_WORD}">Group by machine</span>`);
+  });
+
+  it("gives each fold button an aria-label and a title, for the widths with the icon alone", () => {
+    for (const word of ["Collapse all", "Expand all"]) {
+      expect(bar).toMatch(new RegExp(`aria-label="${word}"[^>]*title="${word}"|title="${word}"[^>]*aria-label="${word}"`));
+    }
   });
 
   it("keeps the order of the row: the View options menu stands where the folds stand, before Find", () => {
@@ -150,10 +170,10 @@ describe("the toolbar row of the Machines button (AMR-21b, rule 5)", () => {
     expect(bar).toContain("@max-[46rem]:px-1.5");
   });
 
-  it("narrows People below 46 rem and gives Find the room that is left, not less than 4 rem", () => {
+  it("keeps People wide enough for Everyone whole below 46 rem and gives Find the room that is left, not less than 4 rem", () => {
     const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
-    expect(source).toContain('widthClass="w-36 @max-[46rem]:w-24 @max-[24rem]:w-20"');
-    expect(source).toContain('className="min-w-16 max-w-64 flex-1 basis-16"');
+    expect(source).toContain('widthClass="w-36 @max-[46rem]:w-28 @max-[24rem]:w-28"');
+    expect(source).toContain('className="min-w-12 max-w-64 flex-1 basis-12"');
   });
 
   it("draws no View options button under Active, where no fold applies, and none on the phone", () => {
