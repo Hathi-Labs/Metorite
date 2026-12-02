@@ -69,6 +69,7 @@ from skill_projects.guarded import (
 from skill_projects.inbox import (
     calendar,
     capture_intake,
+    check_known_bug,
     create_area,
     intake_queue,
     list_project_updates,
@@ -85,12 +86,15 @@ from skill_projects.inbox import (
     project_views,
     save_view,
     triage_intake,
+    triage_verdict,
     watchers,
 )
 from skill_projects.nav import open_in_app, show_view
 from skill_projects.question_answers import answer_agent_question
 from skill_projects.reads import (
     agent_questions,
+    agent_recent_runs,
+    agents_list,
     analytics_finished,
     analytics_load,
     analytics_outlook,
@@ -180,6 +184,8 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "find_tasks",
     # WS-SF SF-2: the tasks most like a report
     "find_similar_tasks",
+    # WS-SF SF-5b: the stored triage verdicts of the intake queue
+    "triage_verdict",
     "list_tasks",
     "my_work",
     "people_for",
@@ -195,6 +201,9 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "needs_attention",
     # Class A — WS-55 EA-18d, the agent questions that wait on the member (spec §12.8)
     "agent_questions",
+    # Class A — WS-AGA AGA-11, the member view of agents (agents_view.md §6)
+    "agents_list",
+    "agent_recent_runs",
     # Class A — the two reads S2b needed
     "my_task",
     "recurrence",
@@ -300,6 +309,8 @@ __all__ = [  # noqa: RUF022 — grouped by class, which is the reader's question
     "mark_notifications_read",
     "save_view",
     "triage_intake",
+    # Class B — WS-SF SF-5b: the verdict card of one intake item
+    "check_known_bug",
     # Class B — WS-66 RM-3 (D114), the member's reminders. One card each
     # until CF-6 gives them an act-at-once door with Undo.
     "set_reminder",

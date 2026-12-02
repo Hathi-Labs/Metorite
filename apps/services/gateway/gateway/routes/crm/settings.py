@@ -59,6 +59,13 @@ The same transaction also sets ``labels``, ``cutover_at`` and ``cutover_by``
 back to NULL (CRM-Z10g), so a new setup starts with the names of the CRM. It
 keeps ``access`` and ``access_groups``.
 
+**The Salesforce mirror (WS-MIR MIR-1b, ``crm_connectors.md`` §4.8).** The
+start over deletes the Salesforce copy too, and answers 409
+``salesforce_run_active`` while a run of the mirror holds its lock. It checks
+before the Zoho disconnect, and again in its transaction. The setup check does
+not count a Salesforce row, and the change to no mode keeps each Salesforce
+row and each ``salesforce:`` cursor.
+
 ``GET /crm/settings/counts`` reads the same counts for the hub, admin only.
 
 **The names of the core records (WS-53 CRM-Z10g, D133.1).**
@@ -92,7 +99,7 @@ from typing import Any, Literal
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common import get_logger
 from acb_common.brand import branded
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from gateway.connections import store
 from gateway.routes.crm import change_log
 from gateway.routes.crm.access import (
@@ -113,6 +120,7 @@ from gateway.routes.crm.core import (
     ENTITIES,
     _tenant_session,
     count_records,
+    count_salesforce_records,
     from_jsonb,
     reset_crm_from_admin,
     router,
@@ -189,6 +197,18 @@ _RESET_DELETES: tuple[str, ...] = (
     # CRM-Q28: the weekly digests count the records of the old setup.
     "crm_digests",
 )
+
+#: MIR-1b (``crm_connectors.md`` §4.8): the setup check and the setup change
+#: leave the Salesforce mirror alone. A Salesforce row is not a CRM record,
+#: and the change to no mode deletes no Salesforce row and no ``salesforce:``
+#: cursor, during a run of the mirror too. ``crm_field_defs`` keeps its own
+#: filter below (``source IN ('zoho', 'metorite')``).
+#: The literals match ``crm_sync.salesforce_mirror.EXT_SOURCE`` and
+#: ``KEY_PREFIX``. Fence: ``tests/unit/test_salesforce_mirror_r8.py``.
+_NOT_SALESFORCE: dict[str, str] = {
+    "crm_module_records": "ext_source IS DISTINCT FROM 'salesforce'",
+    "crm_sync_cursors": "module NOT LIKE 'salesforce:%'",
+}
 
 _HAS_RECORDS = {
     "code": "crm_has_records",
@@ -276,8 +296,10 @@ def _check_mode(stored: str | None, requested: str | None) -> bool:
 async def _check_reset_allowed(db: Any, org: str) -> None:
     """409 unless the org has 0 records and no connected Zoho (CRM-U5b)."""
     for table in _RECORD_TABLES:
+        keep = _NOT_SALESFORCE.get(table)
+        where = f" WHERE {keep}" if keep else ""
         found = (await db.execute(
-            text(f"SELECT 1 FROM {table} LIMIT 1"),
+            text(f"SELECT 1 FROM {table}{where} LIMIT 1"),
         )).first()
         if found is not None:
             raise HTTPException(status_code=409, detail=dict(_HAS_RECORDS))
@@ -287,6 +309,15 @@ async def _check_reset_allowed(db: Any, org: str) -> None:
             "code": "crm_connected",
             "message": "Disconnect Zoho first, then change the setup.",
         })
+
+
+async def _salesforce_run_active(db: Any, org: str, *, lock: bool = True) -> bool:
+    """Lock the run lock of the Salesforce mirror in *db*, and say whether a
+    live run holds it (MIR-1b). ``lock=False`` only reads. A lazy import: the
+    sync package imports the CRM routes."""
+    from gateway.crm_sync import salesforce_mirror
+
+    return await salesforce_mirror.run_active(db, org, lock=lock)
 
 
 async def _reset_setup(db: Any, org: str) -> None:
@@ -305,9 +336,11 @@ async def _reset_setup(db: Any, org: str) -> None:
     await holds.clear(db, org)  # CRM-Q16: the next import decides again
     try:
         for table in _RESET_DELETES:
+            keep = _NOT_SALESFORCE.get(table)
             await db.execute(text(
                 f"DELETE FROM {table} "
-                "WHERE organization_id = CAST(:o AS uuid)"), {"o": org})
+                "WHERE organization_id = CAST(:o AS uuid)"
+                + (f" AND {keep}" if keep else "")), {"o": org})
         # CRM-C4a (§20.7 item 13): the fields of the field studio go too
         # (`source = 'metorite'`), because a new setup starts with none.
         await db.execute(text(
@@ -608,12 +641,18 @@ def clean_labels(raw: dict[str, LabelIn | None]) -> dict[str, EntityLabel]:
 async def put_crm_labels(
     payload: LabelsIn | None = None,
     user: UserContext = Depends(get_current_user),
+    request: Request = None,  # type: ignore[assignment]  # FastAPI injects it
 ) -> LabelsOut:
-    """Rename the core records of a Native CRM. See the module doc."""
+    """Rename the core records of a Native CRM. See the module doc.
+
+    The Change history row says ``chat`` when the CRM assistant sent the
+    request, and ``ui`` in each other case (``change_log.via_of``).
+    """
     org = _organization(user)
     cleaned = clean_labels(payload.labels if payload is not None else {})
+    via = await change_log.via_of(request)
     async with _tenant_session() as db:
-        result = await save_labels_in(db, org, user, cleaned)
+        result = await save_labels_in(db, org, user, cleaned, via=via)
     return LabelsOut(labels=result)
 
 
@@ -631,7 +670,7 @@ def _labels_plain(labels: dict[str, EntityLabel]) -> dict[str, Any]:
 
 async def save_labels_in(
     db: Any, org: str, user: Any, cleaned: dict[str, EntityLabel],
-    *, undoes: str | None = None,
+    *, undoes: str | None = None, via: str = change_log.VIA_UI,
 ) -> dict[str, EntityLabel]:
     """The body of ``PUT /crm/settings/labels``, in the caller's transaction.
 
@@ -661,7 +700,7 @@ async def save_labels_in(
             ladder=change_log.COMPANY,
             before={"labels": _labels_plain(before)},
             after={"labels": _labels_plain(result)},
-        ), undoes=undoes)
+        ), via=via, undoes=undoes)
     return result
 
 
@@ -850,6 +889,16 @@ _CLEAR_SETUP_SQL = (
 #: names a stage (23503) and a deadlock (40P01). The transaction rolls back.
 _CHANGED_STATES = frozenset({"23503", "40P01"})
 
+#: MIR-1b (``crm_connectors.md`` §4.8): the start over deletes the
+#: Salesforce copy too, so it waits for no run of the mirror.
+_SALESFORCE_RUN = {
+    "code": "salesforce_run_active",
+    "message": (
+        "A Salesforce mirror run is in progress. Nothing was removed. "
+        "Try again when it ends."
+    ),
+}
+
 #: A write that lands during the start over (CRM-X0 review P2).
 _CHANGED = {
     "code": "crm_changed",
@@ -881,6 +930,8 @@ class ResetOut(BaseModel):
 class CountsOut(BaseModel):
     counts: dict[str, int]
     total: int
+    #: The Salesforce copy, apart from ``counts`` and ``total`` (MIR-1b).
+    salesforce_records: int = 0
 
 
 def _audit_reset(user: UserContext, org: str, then: str, removed: dict[str, int]) -> None:
@@ -908,7 +959,9 @@ async def get_crm_counts(user: UserContext = Depends(get_current_user)) -> Count
     org = _organization(user)
     async with _tenant_session() as db:
         counts = await count_records(db, org)
-    return CountsOut(counts=counts, total=sum(counts.values()))
+        salesforce = await count_salesforce_records(db, org)
+    return CountsOut(counts=counts, total=sum(counts.values()),
+                     salesforce_records=salesforce)
 
 
 @router.post(
@@ -934,6 +987,11 @@ async def reset_crm(
                 "message": "Zoho sync is not on for this organization. Nothing was removed.",
             })
         consent_url = consent_url_for(org, (user.email or "").strip().lower())
+    # MIR-1b: refuse before the Zoho disconnect, which no 409 can undo. The
+    # transaction below checks again under the lock.
+    async with _tenant_session() as db:
+        if await _salesforce_run_active(db, org, lock=False):
+            raise HTTPException(status_code=409, detail=dict(_SALESFORCE_RUN))
     # The sync stops: no token for a run, and a revoke at Zoho.
     await disconnect_zoho(org)
     mode = "native" if payload.then == "native" else None
@@ -962,6 +1020,10 @@ async def _start_over(*, mode: str | None, org: str, user: UserContext) -> dict[
         await db.execute(text(_CONNECT_LOCK_SQL), {"key": f"crm.connect:{org}:{PROVIDER}"})
         # Waits for a sync page in flight. A later page reads the new mode.
         await db.execute(text(_LOCK_SETTINGS_SQL), {"o": org})
+        # MIR-1b: the lock of the Salesforce mirror too. A page of a run waits
+        # for this transaction, then finds its lock gone and writes nothing.
+        if await _salesforce_run_active(db, org):
+            raise HTTPException(status_code=409, detail=dict(_SALESFORCE_RUN))
         current = _wire(await read_settings(db, org))
         removed = await reset_crm_from_admin(db, org)
         row = (await db.execute(text(_UPSERT_SQL), {

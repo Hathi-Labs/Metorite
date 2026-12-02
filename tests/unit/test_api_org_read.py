@@ -161,6 +161,29 @@ async def test_an_argument_outside_the_row_is_refused_and_nothing_goes(monkeypat
 # ── The budget share ─────────────────────────────────────────────────────────
 
 
+async def test_an_org_template_stays_out_of_the_org_read(monkeypatch) -> None:
+    """API-8a S3b (§2.14, OT4): ``org_read`` stays T1 only. An org template
+    with a served row and the discovery flag on is still "not found", and
+    the store of org templates is not read."""
+    from gateway.connections import api_org_templates as aot
+
+    rows, wire, _raw = _world(monkeypatch)
+    f.discovery_flag(monkeypatch)
+    templates = f.use_org_templates(monkeypatch, f.OrgTemplates())
+    body = {"label": "JSONPlaceholder", "summary": "Fake posts and users for a demo.",
+            "sign_in": {"kind": "none"},
+            "operations": [{"name": "list_posts", "path": "/posts", "title": "List the posts."}]}
+    templates.put(f.ORG_A, "jsonplaceholder", body)
+    template = aot.template_from_body("jsonplaceholder", 1, f.ORG_HOST_BARE, body)
+    cred = f.org_credential()
+    cred.provider_meta.update({"ops_hash": f.connect.ops_hash(template), "grant": "admin"})
+    rows.put(f.ORG_A, cred, provider="api:jsonplaceholder")
+    with pytest.raises(api_egress.Refused) as caught:
+        await api_org_read.org_read(object(), f.ORG_A, "jsonplaceholder", "list_posts", {})
+    assert caught.value.code == api_egress.NOT_FOUND
+    assert templates.reads == [] and wire.sent == []
+
+
 def test_the_share_is_a_quarter_of_the_daily_budget() -> None:
     assert api_org_read.ORG_READ_SHARE_DIVISOR == 4
     assert api_org_read.org_read_share(call.daily_budget(ZOHO_BOOKS)) == 125

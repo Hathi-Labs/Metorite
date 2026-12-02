@@ -6,6 +6,10 @@ from pathlib import Path
 
 ROOT = Path(SPECPATH).parent
 STATIC = (str(ROOT / "tally_bridge" / "setup" / "static"), "tally_bridge/setup/static")
+# AROH-3d (task 4272): build.ps1 -Brand writes the default brand of this build
+# into this file. tally_bridge.brand reads it when no setting names a brand.
+BRAND_DEFAULT = ROOT / "tally_bridge" / "brand_default.txt"
+DATAS = [STATIC] + ([(str(BRAND_DEFAULT), "tally_bridge")] if BRAND_DEFAULT.exists() else [])
 HIDDEN = [
     "uvicorn.logging",
     "uvicorn.loops.auto",
@@ -14,8 +18,8 @@ HIDDEN = [
     "uvicorn.lifespan.on",
 ]
 
-cli = Analysis(["cli_entry.py"], pathex=[str(ROOT)], datas=[STATIC], hiddenimports=HIDDEN)
-svc = Analysis(["service_entry.py"], pathex=[str(ROOT)], datas=[STATIC],
+cli = Analysis(["cli_entry.py"], pathex=[str(ROOT)], datas=DATAS, hiddenimports=HIDDEN)
+svc = Analysis(["service_entry.py"], pathex=[str(ROOT)], datas=DATAS,
                hiddenimports=HIDDEN + ["win32timezone"])
 
 cli_exe = EXE(PYZ(cli.pure), cli.scripts, [], exclude_binaries=True,

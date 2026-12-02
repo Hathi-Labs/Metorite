@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from acb_common.brand import branded
 from acb_common.paging import paged
 
 from acb_skills.crm_tools import (
@@ -114,7 +115,7 @@ _BLOCK_KEYS = ("rule", "revenue", "amount", "date", "status", "parent", "term", 
 
 
 def _line(row: dict[str, Any]) -> str:
-    by = row.get("set_by") or "Metorite"
+    by = row.get("set_by") or branded("Metorite")
     return f"- {row.get('meaning')} ({row.get('subject')}; set by {by})"
 
 

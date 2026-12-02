@@ -74,6 +74,8 @@ REACH = "reach"
 SOURCE_APPS: frozenset[str] = frozenset({
     "tasks", "email", "approvals", "crm", "calendar", "chat", "knowledge", "reminders",
     "questions",
+    # IDLE-6d (task 4498): the idle_work card, `machines:idle:<UTC date>`.
+    "machines",
     AUDIT, REACH})
 
 
