@@ -21,7 +21,7 @@ Gate: AGENT-SAFE. After REL-R4a (PR 3392). The owner turns on `STUDIO_CORE_NAMES
 
 **The stored id.** A relation to `task` stores `{ "id": <pm_tasks.id> }`. A relation to `person` stores `{ "id": <people.id> }`, never an email or an `app_user.id`. A Studio `person` field is another thing: it stores a member email (§3.1).
 
-**The task reader.** It checks `feature:projects` and the agent scope `projects:read`. It applies `task_visibility_clause` (D12, the groups, the assignee path) and leaves out a triage and an archived task. It gives no personal task of another member, also to `data:org:read`, and no task of a sealed tree (D63).
+**The task reader.** It checks `feature:projects` and the agent scope `projects:read`. It applies `task_visibility_clause` (D12, the groups, the assignee path) and leaves out a triage and an archived task. It gives no personal task of another member, also to `data:org:read`, and no task of a sealed tree (D63). One exception: a task with the reader among its assignees keeps its title, because the assignee path of the Projects rule shows that task to that member anyway (the D63 hand-over). This adds nothing to what Projects shows.
 
 **The person reader.** It checks `feature:people` only. No agent scope opens `people`, so an outside agent never gets a person name. It reads active people only. The name is `preferred_name` or `name` (`sources._title`). The door takes `Hit.title` only, so no email, pay or HR field reaches `names`.
 
@@ -53,7 +53,7 @@ R4c-1 and R4c-2:
 
 - A member who can open the task, the person or the project gets its title in `names`.
 - These give the same `null`: no feature, a hidden record, and a personal record of another member (also for `data:org:read`).
-- These give the same `null` too: a sealed tree, an archived or a triage task, and an inactive person.
+- These give the same `null` too: a sealed tree, an archived or a triage task, and an inactive person. A task of a sealed tree or of another member's personal tree gives `null` unless the reader is one of its assignees.
 - An id of another org, a missing id and an id that is no UUID give the same `null`.
 - An outside agent without `projects:read` gets no task or project name. No outside agent gets a person name.
 - An installed viewer gets names by the rights of the viewer.
