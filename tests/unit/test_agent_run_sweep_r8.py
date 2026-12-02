@@ -1140,6 +1140,7 @@ class TestLinkedEvents:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
+@_DB_GATE
 class TestTheLimitSkip:
     """A run whose machine reported a Claude limit reads paused. The sweep
     skips it, so it sends no ``agent_quiet`` bell, and the limit bell of
