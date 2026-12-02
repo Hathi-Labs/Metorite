@@ -202,6 +202,22 @@ async def load(owner_email: str, db: Any = None) -> NotesSettings:
         return NotesSettings()
 
 
+async def load_strict(owner_email: str, db: Any) -> NotesSettings:
+    """Settings for a user, for a path that acts on them (task 4778 B2).
+
+    The defaults come back ONLY when the member has no row. That is the
+    product choice for a member who never saved settings. Any read or
+    mapping error RAISES, and so does an empty owner. ``load`` turns an
+    error into the defaults, and the defaults turn every auto-dispatch kind
+    on. So ``auto_dispatch`` reads through this function, and a failed read
+    dispatches nothing. ``db`` is the bound session of the caller.
+    """
+    if not str(owner_email or "").strip():
+        raise ValueError("no owner to read the notes settings of")
+    row = (await db.execute(text(_SETTINGS_SQL), {"e": owner_email})).fetchone()
+    return _row_to_settings(row) if row is not None else NotesSettings()
+
+
 async def load_for_meeting(
     meeting_id: str, db: Any = None
 ) -> tuple[NotesSettings, str | None]:

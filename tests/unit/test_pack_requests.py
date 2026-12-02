@@ -319,10 +319,18 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "studio_list_approvals": ("list the pending approvals of studio apps",),
     "studio_approve": ("approve version 2 of the studio app for the org",),
     "studio_reject": ("reject version 2 of the studio app",),
+    # PAR-9b (task 4816): the install for the org or a group, in the same pack.
+    "studio_install_package": ("install the app for the organization",
+                               "install the app for the group ops"),
     # -- studio-views, the dark pack of the saved views of an app (STU-AF10b-3) --
     "studio_view_manage": ("save this view of my studio app",
                            "share the studio view with my team",
                            "delete the view of my studio app"),
+    # -- studio-code, the dark pack of the code files of a draft (WS-STU G16a) --
+    "studio_files": ("read the code of the custom screen",
+                     "show me the screen files of my studio app"),
+    "studio_file_save": ("fix the screen code of my studio app",
+                         "write a custom screen for the scanner"),
     # -- studio-workflows: the workflow writes (STB-6b) --
     "studio_workflow_publish": ("publish the workflow that chases invoices",
                                 "roll back the workflow to version 2"),
@@ -492,6 +500,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "agent_registry_office": ("show the agent roster", "what is the ai cost this week"),
     "agent_registry_runs": ("show the agent run history of the sales agent",),
     "agent_registry_set_avatar": ("change the avatar of the agent sales to exec-f",),
+    "agent_registry_set_skills": ("turn off the memory skill in the agent skill switches of sales",),
+    "agent_registry_rename": ("rename the sales agent in the agent registry",),
     # -- studio-repair: the repair of a skill (TOF-3a F12c) --
     "studio_skill_repair": ("fix my skill, it failed", "the skill was wrong, repair the skill"),
     "studio_skill_undo": ("undo my skill to the version before",),
@@ -554,6 +564,10 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "settings_set_org_appearance": ("set the default look of the company to light mode",),
     "settings_set_logo_style": ("show the logo in dark mode on a plate",),
     "settings_remove_logo": ("remove the logo of our company",),
+    # SW-31c (task 1531): the agent guidance of Settings, Agents.
+    "agent_guidance": ("show the agent guidance of the Website project",
+                       "what are the rules for agents in Marketing?"),
+    "set_agent_guidance": ("change the agent guidance of the company to: ship small PRs",),
     # P-1b (task 3922): a task from a mail, or from a reply that the member sent.
     "my_tasks_draft_from_mail": ("make a task from this email", "draft a task from my reply"),
     "my_tasks_capture_from_mail": ("turn this email into a task",

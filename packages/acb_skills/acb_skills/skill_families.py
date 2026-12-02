@@ -978,15 +978,17 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Settings",
         "summary": (
             "Read and change your look, time zone, starred apps and number system, "
-            "read your assistant profile, your access and the AI tiers, and change the "
-            "default look and the logo."
+            "read your assistant profile, your access and the AI tiers, change the "
+            "default look and the logo, and read or change the agent guidance."
         ),
         "description": (
             "A tool pack: the tools that read the member's settings and assistant "
             "profile, for the main assistant to load when a turn asks about a "
             "setting. A change to the member's own setting acts at once and says "
             "how to undo it. A change to an organization default or to the logo "
-            "shows one card first, and only an admin can make it. A run loads a "
+            "shows one card first, and only an admin can make it. The pack also "
+            "reads the agent guidance nearest first, and saves a new version of one "
+            "scope after one card. A run loads a "
             "pack only where tool packs are on, so until then this switch has no "
             "effect."
         ),
@@ -1000,6 +1002,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "settings_set_org_appearance",
             "settings_set_logo_style",
             "settings_remove_logo",
+            # SW-31c (task 1531): the agent guidance of Settings, Agents.
+            "agent_guidance",
+            "set_agent_guidance",
         ),
         "owner": "settings-keeper",
         "core": False,
@@ -1103,24 +1108,29 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # approval tools live in their own pack. It is NOT in tool_packs.FOLLOWS, so it is off
     # until the owner names it in the pack list of the box. It loads by its own words only, never by the
     # Studio surface, so a Studio turn that also loads the email pack keeps its room.
+    # PAR-9b (task 4816): the install for the org or a group joins this dark pack. In studio-more it
+    # would go live at the next release, and studio with studio-more is at its room limit.
     "studio-approvals": {
         "label": "AI Studio approvals",
         "summary": (
             "Ask for the approval of an app version for the organization, list the versions "
-            "that wait, and approve or reject one."
+            "that wait, approve or reject one, and install an app for the organization or a group."
         ),
         "description": (
-            "A tool pack: the approval tools of AI Studio, for the main assistant to load "
-            "when a turn names an approval for the organization. The owner of an app asks for "
-            "the approval of one version. A holder of studio:publish lists the versions that "
-            "wait, and approves or rejects one after one card. A run loads a pack only where "
-            "tool packs are on, so until then this switch has no effect."
+            "A tool pack: the approval and install tools of AI Studio, for the main assistant "
+            "to load when a turn names an approval or an install for the organization. The "
+            "owner of an app asks for the approval of one version. A holder of studio:publish "
+            "lists the versions that wait, and approves or rejects one after one card. The "
+            "owner installs the app for the organization or a group after one card with its "
+            "terms. A run loads a pack only where tool packs are on, so until then this switch "
+            "has no effect."
         ),
         "tools": (
             "studio_request_approval",
             "studio_list_approvals",
             "studio_approve",
             "studio_reject",
+            "studio_install_package",
         ),
         "owner": "studio-builder",
         "core": False,
@@ -1240,6 +1250,33 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         ),
         "tools": (
             "studio_view_manage",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # WS-STU G16a (ai_studio_rows/G16.md, task 4787): the two tools that read and
+    # change the code files of the draft of an app. A pack of the same owner, before
+    # studio-share. It has no surface, and it is NOT in tool_packs.FOLLOWS: it ships
+    # dark, and only the owner's pack list turns it on. The orchestrator also drops
+    # both tools for a member without the code right (J7). Fence:
+    # test_studio_code_tools.py.
+    "studio-code": {
+        "label": "AI Studio code files",
+        "summary": (
+            "Read and change the TS and TSX code files of the draft of a Studio app."
+        ),
+        "description": (
+            "A tool pack: the two tools that read and change the code files of the draft "
+            "of an app, for the main assistant to load when a turn asks to write or fix "
+            "a custom screen. Only a member with the code right gets them. A save in a "
+            "chat that read outside mail shows one card first. A run loads a pack only "
+            "where tool packs are on, so until then this switch has no effect."
+        ),
+        "tools": (
+            "studio_files",
+            "studio_file_save",
         ),
         "owner": "studio-builder",
         "core": False,
@@ -1567,7 +1604,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # Task 3970 (chat_parity.md wave P-6, PAR-10 part a): the Agent Registry
     # and its office view, the agent registry tools. Each calls the route of
     # the UI as the member, so the gate of each route decides. Six tools read.
-    # One gives an agent a character of the avatar library. The pack follows
+    # One gives an agent a character of the avatar library. PAR-10b-1 (task
+    # 4018) adds two writes: the skill switches and the display name. The pack follows
     # the example of "notes": owned by org-admin, which never runs as an
     # agent, and NOT in FOLLOWS. A run loads it where the owner lists it in the
     # pack list of the box, or where the list is "*" (tool_packs.packs_on).
@@ -1577,13 +1615,15 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "summary": (
             "Read the agents, their skill switches, an agent repository's config, the "
             "self-mutation queue, the office roster, the AI cost, the activity and the run "
-            "history, and give an agent an avatar."
+            "history, and give an agent an avatar, turn its skill families off or on, or set "
+            "its display name."
         ),
         "description": (
             "A tool pack: the Agent Registry and its office view, for the main assistant "
             "to load when a turn asks about the agents of the organization. Each tool "
-            "calls the routes as the member. No tool registers, changes or removes an "
-            "agent, or reviews a commit. A run loads a pack only where tool packs are on, "
+            "calls the routes as the member. The tools change only the skills, the display "
+            "name and the avatar of an agent. No tool registers, pulls or removes an agent, "
+            "or reviews a commit. A run loads a pack only where tool packs are on, "
             "so until then this switch has no effect."
         ),
         "tools": (
@@ -1594,6 +1634,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_registry_office",
             "agent_registry_runs",
             "agent_registry_set_avatar",
+            "agent_registry_set_skills",
+            "agent_registry_rename",
         ),
         "owner": "org-admin",
         "core": False,

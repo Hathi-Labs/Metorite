@@ -8,13 +8,17 @@ items, the notes settings (no row, so ``auto_dispatch_emails`` is the default
 True), the default mailbox and the signature, and writes ``action_item``. Only
 the mailbox and the model are fakes. No mail leaves.
 
-⚠️ **This suite connects as the catalog owner, not the app role.** The thing
-under test is the send rule and the row it writes, not tenancy. The background
-path reads through the unbound ``get_db()`` (H4 debt), and the email step of
-``_dispatch_email`` does too, on the click path as well. As the app role under
-FORCE RLS those reads see no rows, so the dispatch fails before the mailbox
-step. That is a separate finding of task 4728, and this suite does not hide it
-as a pass.
+⚠️ **The two background tests connect as the catalog owner, not the app
+role.** The thing under test is the send rule and the row it writes, not
+tenancy. Slice B2 of task 4778 binds the background path to the org of the
+meeting, behind ``NOTES_AUTO_DISPATCH_ORGS``. The fixture turns the flag on.
+``tests/unit/test_notes_auto_dispatch_flag_r8.py`` runs that path as the app
+role under FORCE RLS.
+
+The click test connects as the app role, so FORCE RLS binds. Since task 4778
+the email step of a click opens ``_dispatch_session(bound=True)``, in the
+tenant of the request. ``tests/unit/test_notes_dispatch_email_bound_r8.py``
+holds the tenancy fences of that step.
 
 Fences (R7):
 
@@ -84,7 +88,8 @@ class _NoDraftMailbox(_Mailbox):
     create_draft = BaseEmailProvider.create_draft  # type: ignore[assignment]
 
 
-def _seed(admin, org: str, owner: str, provider: str) -> dict[str, str]:
+def _seed(admin, org: str, owner: str, provider: str,
+          email_to: str = OUTSIDER) -> dict[str, str]:
     mid, aid = str(uuid.uuid4()), str(uuid.uuid4())
     with admin.begin() as c:
         c.execute(text(
@@ -100,7 +105,9 @@ def _seed(admin, org: str, owner: str, provider: str) -> dict[str, str]:
             "confidence, status, kind, payload) VALUES (CAST(:a AS uuid), "
             "CAST(:m AS uuid), CAST(:o AS uuid), 'Send them the price list', 0.95, "
             "'draft', 'email', CAST(:p AS jsonb))"),
-            {"a": aid, "m": mid, "o": org, "p": json.dumps({"email_to": OUTSIDER})})
+            {"a": aid, "m": mid, "o": org, "p": json.dumps({"email_to": email_to,
+                                          # Task 4829: a first-generate row.
+                                          "regen": False})})
         acc = str(c.execute(text(
             "INSERT INTO email_accounts (user_id, provider, email_address, "
             "credentials_encrypted, is_default, organization_id) VALUES "
@@ -127,8 +134,10 @@ def _drop(admin, owner: str, mid: str) -> None:
 
 @pytest.fixture
 def rig(monkeypatch):
-    """Fake only the mailbox and the model. Returns a setter for the box."""
+    """Fake only the mailbox and the model. Returns a setter for the box.
+    The flag of ``auto_dispatch`` is on for each org (task 4778 slice B2)."""
     import gateway.routes.email.core as email_core
+    from acb_common import get_settings
 
     state: dict[str, Any] = {"box": _Mailbox(), "accounts": []}
 
@@ -143,6 +152,7 @@ def rig(monkeypatch):
     monkeypatch.setattr(email_core, "provider_session", _session)
     monkeypatch.setattr(dispatch, "_draft_email", _draft)
     monkeypatch.setattr(dispatch, "record", lambda _ev: None, raising=False)
+    monkeypatch.setattr(get_settings(), "notes_auto_dispatch_orgs", "*")
     return state
 
 
@@ -152,6 +162,18 @@ async def _as_tenant(p) -> AsyncIterator[None]:
     try:
         # The owner URL: see the module docstring.
         url = p.admin_engine.url.render_as_string(hide_password=False)
+        async with tenant_engine_scope(url):
+            yield
+    finally:
+        release_tenant(token)
+
+
+@asynccontextmanager
+async def _as_app_role(p) -> AsyncIterator[None]:
+    """Bind org B and point the shared engine at the app role (task 4778)."""
+    token = bind_tenant(p.org_b)
+    try:
+        url = p.app_url.render_as_string(hide_password=False)
         async with tenant_engine_scope(url):
             yield
     finally:
@@ -205,10 +227,11 @@ async def test_the_members_click_still_sends(
 ):
     p = promoted
     owner = f"member-{uuid.uuid4().hex[:8]}@t4728.test"
-    ids = _seed(p.admin_engine, p.org_b, owner, "microsoft")
+    # Task 4778: a click sends only to an attendee, so the item names Dev.
+    ids = _seed(p.admin_engine, p.org_b, owner, "microsoft", email_to="Dev")
     user = UserContext(email=owner, role=UserRole.EMPLOYEE, organization_id=p.org_b)
     try:
-        async with _as_tenant(p):
+        async with _as_app_role(p):
             res = await dispatch.dispatch_action(ids["action"], user=user)
         assert res.dispatch_ref == "sent:msg-4728" and res.dispatch_error is None
         assert len(rig["box"].sent) == 1 and rig["box"].drafts == []

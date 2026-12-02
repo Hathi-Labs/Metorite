@@ -30,6 +30,7 @@ import StudioBlockState from "@/components/studio/StudioBlockState";
 import StudioCalendar from "@/components/studio/StudioCalendar";
 import StudioDetail from "@/components/studio/StudioDetail";
 import StudioFilterBar from "@/components/studio/StudioFilterBar";
+import StudioSavedViews, { studioStripKey } from "@/components/studio/StudioSavedViews";
 import StudioNewButton from "@/components/studio/StudioNewButton";
 import StudioForm from "@/components/studio/StudioForm";
 import StudioRecord from "@/components/studio/StudioRecord";
@@ -520,7 +521,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
         return (
           <div className={PANEL}>
             <StudioForm fields={model.fields} door={door} action={model.action} title={model.title} targets={targets}
-              submitLabel="Add record" savedMessage="Record added" />
+              declared={detail.objectNames} submitLabel="Add record" savedMessage="Record added" />
           </div>
         );
       case "tree":
@@ -585,7 +586,8 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
       {parts.lifetime && controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
       {adds.map((b) => {
         const o = detail.objects.find((x) => x.name === b.object);
-        return o ? <StudioNewButton key={b.object} button={b} object={o} door={door} targets={targets} /> : null;
+        return o ? <StudioNewButton key={b.object} button={b} object={o} door={door} targets={targets}
+          declared={detail.objectNames} /> : null;
       })}
       {isMobile ? ownerBar : null}
     </>
@@ -616,13 +618,20 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
           onFull: parts.toPanel ? (full) => go((s) => withFullPage(s, full)) : undefined,
           backLabel: built.page.title || "the page",
           body: (
-            <StudioRecord object={recordObject} objects={detail.objects} recordId={opened.id} door={door}
+            <StudioRecord object={recordObject} objects={detail.objects} declared={detail.objectNames} recordId={opened.id} door={door}
               actions={controls.actions} owner={controls.owner} tab={opened.tab}
               onTab={(t) => go((s) => withRecordTab(s, t))} recordBase={recordBase} onTitle={onTitle}
               onDeleted={() => go(closeRecord)} />
           ),
         } : null}
         filterBar={bar && parts.filterBar ? (
+          <>
+          {/* The saved views of the list's object (STU-AF-10b-2), over the shared ViewChips. */}
+          {target ? (
+            <StudioSavedViews key={studioStripKey(pkg, target.object, built.page.id, state.tab)} pkg={pkg} object={target.object} fields={bar.fields}
+              allLabel={`All ${pluralOf(detail.objects.find((o) => o.name === target.object)?.label || target.object)}`}
+              state={state} owner={controls.owner} update={update} />
+          ) : null}
           <StudioFilterBar fields={bar.fields} chips={chipsOf(bar.fields)} searchKey={searchKeyOf(bar.fields)}
             bar={bar.value} layouts={bar.layouts} layout={bar.layout} lanes={bar.lanes}
             group={state.group ?? null} active={activeCount(bar.fields, bar.value)}
@@ -632,6 +641,7 @@ export default function AppFrame({ pkg, detail, door, controls, onDeleted, above
             onLayout={(l) => update((s) => withLayout(s, l))}
             onGroup={(g) => update((s) => withGroup(s, g))}
             onClear={() => update(clearedBar)} />
+          </>
         ) : undefined} />
       </div>
       </div>

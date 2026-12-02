@@ -122,6 +122,17 @@ only. Do not use `hover:opacity-90`, `hover:brightness-90` or
 that keeps the page text colour takes `hover:bg-muted`, never `hover:bg-accent`.
 Fence: `src/lib/theme/contrast.test.ts`.
 
+**The accent as text takes its own value for each colour mode** (task 4897).
+`text-primary` reads `--primary-text`, not `--primary`. `accentText()`
+(`lib/theme/contrast.ts`) sets `--primary-text-on-dark` and
+`--primary-text-on-light` for a member's accent. The value is the accent itself
+when that reads at 4.5 : 1, and else the accent moved toward white (dark) or
+black (light). It reads on the page surface and on a 15% tint of the accent.
+Rings and borders keep `--primary`. Do not write `color: var(--primary)` for
+text in CSS. Do not fade accent text with `text-primary/70`: the alpha lowers
+the contrast again. Fence: `e2e/accent-text.spec.ts`, and `accentText` in
+`src/lib/theme/contrast.test.ts`.
+
 A count or a label on a filled accent takes the ink at full strength. Do not
 fade it with `opacity-*` or with an ink that has an alpha. Do not use
 `text-white` there. Fence: `src/lib/theme/contrast.test.ts`.
@@ -1037,6 +1048,13 @@ PR 2 holds it.
   an unsent draft stay. ADVISORY until PR 2.
 - **M17. The answer to the newest search wins.** A search box waits 200 ms after a
   key, and it drops an answer older than the last query. ADVISORY until PR 2.
+- **M18. Tab reaches each control of a popover.** An `AnchoredPanel` that does
+  no focus work of its own may set `containFocus`. Then focus moves in on open,
+  Tab wraps inside the panel, and focus goes back to the trigger on close. Only
+  the CRM Board options sets it today. Fence of the rules:
+  `src/lib/panelFocus.test.ts`. Fence of the list of callers:
+  `src/components/ui/AnchoredPanel.test.ts`. ADVISORY for the other callers: the
+  Projects Filters and View panels still skip their content (task 4909).
 
 **Toast times (M10).** A success toast closes after 5 s (`SUCCESS_TIMEOUT`).
 An error stays until the member closes it. Fence: `src/lib/toast.test.ts`.

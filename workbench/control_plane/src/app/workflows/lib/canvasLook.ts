@@ -30,6 +30,7 @@ export const TOKEN_FLOW_THROUGH = {
   "--tooltip-foreground": "inherit",
   "--primary": "inherit",
   "--primary-foreground": "inherit",
+  "--primary-text": "inherit",
   "--secondary": "inherit",
   "--secondary-foreground": "inherit",
   "--muted": "inherit",

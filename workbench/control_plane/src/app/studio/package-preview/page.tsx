@@ -218,6 +218,7 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
           {controls.owner ? (
             <section aria-label="Form" className={PANEL}>
               <StudioForm fields={formFields(fields, computed)} door={door} action={`object:${object.name}.create`} targets={targets}
+                declared={detail.data?.objectNames}
                 title={`New ${object.label ?? object.name}`} submitLabel="Add record" savedMessage="Record added" />
             </section>
           ) : null}
@@ -234,6 +235,7 @@ function Records({ pkg, objectName }: { pkg: string; objectName: string | null }
                 {editing && controls.owner ? (
                   <StudioForm key={String(record.id)} fields={formFields(fields, computed)} door={door}
                     action={`object:${object.name}.update`} initial={record} names={names} targets={targets} extraArgs={{ id: record.id }}
+                    declared={detail.data?.objectNames}
                     title="Edit record" submitLabel="Save changes" savedMessage="Changes saved"
                     onSaved={() => setEditing(false)} />
                 ) : (

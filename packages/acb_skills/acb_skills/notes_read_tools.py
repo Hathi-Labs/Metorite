@@ -130,6 +130,10 @@ _NO_RIGHT = ("You do not hold {right} in your organization, so nothing was read.
              "Ask an admin of your organization.")
 _RUN_FAILED = "The run failed. See the meeting page."
 _DISPATCH_FAILED = "The dispatch failed. See the meeting page."
+#: Task 4829: the route marks a held email item with ``held``.
+_DISPATCH_HELD = ("Held as a possible repeat of an email that went already. "
+                  "Look in the Sent folder of the mailbox. Notes refuses a "
+                  "send of this item, so a retry does nothing.")
 _BOT_FAILED = "The notetaker reported an error. See the meeting page."
 _WORKER_UNREACHED = "The notetaker worker did not answer."
 _NO_BOT_ROUTE = "no bot for this meeting"
@@ -557,7 +561,9 @@ async def notes_meeting_actions(meeting_id: str, offset: int = 0,
         hints = r.get("payload") if isinstance(r.get("payload"), dict) else {}
         row.update(_pick(hints, _ACTION_HINTS))
         # The error of a dispatch can hold the answer of a mail provider.
-        if not _empty(r.get("dispatch_error")):
+        if r.get("held") is True:
+            row["dispatch_error"] = _DISPATCH_HELD
+        elif not _empty(r.get("dispatch_error")):
             row["dispatch_error"] = _DISPATCH_FAILED
         out.append(row)
     if out:

@@ -49,6 +49,18 @@ only. `studio_list_actions` with `gaps` reads the tool gaps. The route gates it
 on `studio:publish`, and each need sits in the untrusted frame. Fence:
 `tests/unit/test_studio_package_tools.py`.
 
+**PAR-9b (task 4816, the install POST of P-9) is BUILT, 2026-12-01, dark,
+with no flag and no migration.** `studio_install_package` joins the dark pack
+`studio-approvals`. It pays the install row, so the AI Studio ceiling goes from
+1 to 0. §6.4 holds the row.
+
+The tool reads the install terms of the consent screen first. It always shows
+them on one card, in every chat. Then it sends the POST with the
+`consent_hash` and the `version` of that read. An org install of a version
+with no approval gets 202 pending. That case installs nothing, and the owner
+must install again after the approval. Fences:
+`tests/unit/test_studio_install_tool.py` and its R8 twin.
+
 **PAR-0 (task 3098, 2026-11-22): §6 holds the ladder of the epic, and §7 its
 decisions.** §6 sets the order of the work now.
 
@@ -58,6 +70,13 @@ Its owner is `settings-keeper`, a pack-only owner such as `studio-builder`. The
 pack is in no `FOLLOWS` entry, so it is on only where `TOOL_PACKS` names it.
 The tools are in `acb_skills/settings_tools.py`, and `profile_read` is in
 `acb_skills/profile_tools.py`.
+
+**SW-31c (task 1531) is BUILT, 2026-12-01, dark.** Two tools join the pack
+`settings`: `agent_guidance` and `set_agent_guidance`. They pay the guidance
+read and save, and the settings ceiling goes from 10 to 8. The save shows one
+card. A held chat drops it (`egress.HELD_OFF_PACK_WRITES`). The tool refuses
+text with hidden characters. Follow-up: the save sends no expected version.
+So the tool does not catch a save of another member just before its POST.
 
 A change to the member's own look, time zone, starred apps or number system
 acts at once. Its answer names the old value for the undo (D-CF-5). A change
@@ -309,6 +328,14 @@ These routes log no Change history row. Fence:
 Agent Registry and its office view, and gives an agent an avatar, with the pack
 `agent-registry`. The agents ceiling goes from 20 to 10. The 9 writes and the
 diff of a pending commit wait for task 4018. §6.2 holds the detail.
+
+**PAR-10b-1 (task 4018) is BUILT, 2026-12-01, dark, with no flag and no
+migration.** Two tools join the pack `agent-registry`.
+`agent_registry_set_skills` turns the skill families of one agent off or back
+on, and `agent_registry_rename` sets or clears its display name. Each always
+shows one card. They pay two rows, so the agents ceiling goes from 11 to 9.
+The other seven writes and the diff read wait for the owner (§7, items 17 to
+22) and task 4818. §6.4 holds the block "PAR-10b".
 
 **P-3, task 3954 (the CRM field map suggestions and the AI analysis) is BUILT,
 2026-11-25, in review, with no flag and no migration.** The CRM agent gets five
@@ -1333,7 +1360,8 @@ Three more rows stay debt, each for its reason:
   can show that row before the model runs.
 
 **PAR-10 part a (task 3970) is BUILT, 2026-11-26, dark.** The new pack
-`agent-registry` holds seven tools. They pay 9 reads of the Agent Registry
+`agent-registry` holds seven tools. PAR-10b-1 (task 4018) adds two writes, and
+§6.4 holds them. They pay 9 reads of the Agent Registry
 and its office view, and the avatar write (20 to 10). The pack is owned by `org-admin`, as the
 pack `notes` is. The tools are `agent_registry_list`, `agent_registry_skills`,
 `agent_registry_config`, `agent_registry_mutations`, `agent_registry_office`,
@@ -1405,8 +1433,12 @@ took it to 3. SBX-1b took
 studio to 4, AP-2a took shell to 9, and ACC-2 took admin to 12 (the next
 paragraph). PAR-12 took studio to 0.
 
-Task 3970 took agents to 10. The total of `DEBT_CEILING` is 101, the sum of its
-rows on 2026-12-01 after task 4727. The "Today" column above does not show all of these changes.
+J6b-2 took studio to 1, and PAR-9b took it back to 0.
+
+Task 3970 took agents to 10. MCAP-3 (task 4490) then raised agents from 10 to
+11, because it added the machine list read. PAR-10b-1 (task 4018) took agents
+from 11 to 9. The total of `DEBT_CEILING` is 99, the sum of its rows on
+2026-12-02 after task 4727, task 4018, task 4816 (PAR-9b) and task 1531 (SW-31c). The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
 3994, 3952, 3956, 3957, 3958 and 3959.
 
@@ -1422,7 +1454,8 @@ AP-2a raised shell from 7 to 9, and SBX-1b raised studio from 3 to 4. PAR-11c
 
 J6b-2 (task 1426) raised studio from 0 to 1. The Install button of the consent screen is a
 click of the member, and no kind of exemption fits it. The consent read is a `stream`
-exemption. Task 3115 pays the install row with a chat card that shows the same terms.
+exemption. PAR-9b (task 4816) paid the install row with `studio_install_package`.
+Its card shows the same terms, and the ceiling went from 1 to 0.
 
 ### 6.3 Rungs 0 to 3, slice by slice
 
@@ -1904,8 +1937,11 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
   needs the owner to add `chat-files` to `TOOL_PACKS` (§7, item 1).
 - **Rung 8, PAR-10 part a (task 3970).** It pays 9 reads and the avatar
   write of the Agent Registry with the dark pack `agent-registry`. Task 4018
-  takes the 9 writes and the diff read. The demo needs the owner to add `agent-registry` to
+  took the 9 writes and the diff read, and the block "PAR-10b" below splits
+  them. The demo needs the owner to add `agent-registry` to
   `TOOL_PACKS` (§7, item 1).
+- **Rung 8, PAR-9b (task 4816).** It pays the install row of AI Studio with
+  the dark pack `studio-approvals`. The block below holds it.
 - **Rung 6.** The two actions are a WhatsApp message and the meeting notes.
   WhatsApp goes first, because Notes has no live page (`APP_PAGE`).
 - **The P-4g slice (rung 6, task 4727).** The demo is task 3906. The owner
@@ -1945,6 +1981,128 @@ uv run ruff check tests/unit/test_my_tasks_p1c_tools.py tests/unit/test_calendar
   board sets the order (D118). So P-5b-1 was built before rung 6 closed. The
   owner accepted this on task 3114. The ladder keeps People on rung 7 for its
   demo (task 3907). A slice of P-5b does not wait for rung 6.
+
+**PAR-10b: the writes of the Agent Registry (task 4018), split 2026-12-01.**
+
+The audit of 2026-12-01 gave each of the ten rows of task 4018 one decision.
+AGENT-SAFE means that an agent may build it now. OWNER-GATE means that it waits
+for a decision of the owner in §7.
+
+| Row | Decision | Label | Task |
+|---|---|---|---|
+| `PUT /api/agent/{}/skills` | COVERED, `agent_registry_set_skills` | AGENT-SAFE | 4018 (PAR-10b-1) |
+| `PATCH /api/agent/{}` | COVERED, `agent_registry_rename`, with `display_name` only. OPERATOR ONLY: only the org of the platform operator passes the route | AGENT-SAFE | 4018 (PAR-10b-1) |
+| `POST /api/agent/register` | DEBT, P-6. It waits for §7 item 17 | OWNER-GATE | 4818 |
+| `POST /api/agent/{}/pull` | DEBT, P-6. It waits for §7 item 18 | OWNER-GATE | 4818 |
+| `DELETE /api/agent/{}` | DEBT, P-6. It waits for §7 item 19 | OWNER-GATE | 4818 |
+| `POST /api/agent/mutations/{}/{}` | DEBT, P-6. Approve and reject are one path. It waits for §7 item 20 | OWNER-GATE | 4818 |
+| `DELETE /api/agent/mutations/{}/delete` | DEBT, P-6. It waits for §7 item 21 | OWNER-GATE | 4818 |
+| `DELETE /api/agent/mutations/{}/dismiss` | DEBT, P-6. It waits for §7 item 21 | OWNER-GATE | 4818 |
+| `GET /api/agent/mutations/{}/diff` | DEBT, P-6. It waits for §7 item 22 | OWNER-GATE | 4818 |
+| `POST /api/agent/mutations/{}/remutate` | DEBT, P-6. It is safe, but it waits with the reject decision of §7 item 20 | AGENT-SAFE, deferred | 4818 |
+
+**PAR-10b-1 (task 4018, HIGH) is BUILT, 2026-12-01, dark.** The two tools are
+in `acb_skills/agent_registry_tools.py`, in the pack `agent-registry` of
+`org-admin`. The slice changed no route, and added no flag, pack or migration.
+
+- **The skills write.** `agent_registry_set_skills` sends
+  `PUT /agent/{name}/skills`. The route needs `admin:access:manage` and writes
+  the tenant table `agent_skill_setting`. The tool sends the body of the
+  Skills panel (`app/agents/page.tsx`). In it, each family that is off after
+  the choice has one row `{family, enabled: false, reason}`, in the order of
+  the catalog. A family that stays off keeps its
+  stored reason when the member gives no reason. A reason of the member goes
+  on each family that is off, as on the page. The card names each family that
+  loses another stored reason.
+- **The rights.** The tool reads `capabilities` of `GET /auth/me` before its
+  card. The skills write needs `admin:access:manage`, and the rename needs
+  `agents:manage`. A member without the right gets a refusal and no card.
+- **The rename.** `agent_registry_rename` sends `PATCH /agent/{name}` with
+  `{"display_name": ...}` only. It never sends a description, tags,
+  integrations or a status. A status away from `live` deletes the workspace of
+  the agent (`agent.patch_agent`). An empty name clears the display name.
+  Only the platform operator's organization can rename an agent. The route
+  checks `AGENT_REGISTRY_ORGS` (`_require_registry_operator`), and no route
+  reads that gate for the chat. So the card, the pack rules and the
+  instructions say it, and a member of another org gets a 403 after the card.
+- **Finding: the key of `agent_skill_setting` (a separate migration slice).**
+  The primary key is `(agent_name, instance, family)`, with no org. So org A
+  cannot turn off a family that org B holds for the same agent. The PUT then
+  fails with a 500, and nothing changes in either org. The Skills panel fails
+  the same way. So the tool answers "The Agent Registry could not save this
+  change. Ask the platform operator." A migration that keys the table by
+  tenant is its own slice (R6). `test_agent_registry_write_tools_r8.py` pins
+  this case, and the test fails when that migration lands.
+- **A lost answer.** A 503 of a busy database can come after the COMMIT, and a
+  timeout does not stop the route. So after no answer, or a 502, 503 or 504,
+  each write reads again. When the stored state matches the change, the tool
+  answers the success. Else it tells the model to read the state before it
+  asks again. It never says that nothing changed. A failed read of the aliases
+  gives "" for each agent, so an empty name never proves that a clear saved.
+  That read marks the chat, so with `HELD_CARD_WRITES_ORGS` on, a later write
+  in the same chat drops. This occurs only after a gateway fault, and it fails
+  closed.
+- **A 403 of the rename.** It names the operator gate, then the words of the
+  route. When the route names a missing right, the tool gives the plain
+  sentence for a missing right, then the words of the route.
+
+The acceptance criteria. Each has a test in
+`tests/unit/test_agent_registry_write_tools.py`, and A10 has its own R8 file.
+
+- **A1.** Each tool sends its route as the verified member, with the internal
+  bearer, `X-User-Email` and no org. The skills body equals the body of the
+  panel for the same choice.
+- **A2.** The skills tool shows ONE card on every call. The card shows the
+  families that go off, the families that come back on, the reason and the off
+  list after the save. Each part comes from `GET /agent/{name}/skills` in the
+  same call, so the card shows the row that the route writes.
+- **A3.** A deny, a timeout and a run with no person send nothing. After an
+  approve the tool reads again, and sends nothing when the stored state
+  changed.
+- **A4.** Before any card, the skills tool refuses an agent that is not in the
+  member's list, `core`, `apps` and an unknown family. It also refuses a
+  member without `feature:agents` or `admin:access:manage` (`GET /auth/me`,
+  fail closed). A 403 of the route comes back in plain words.
+- **A5.** The rename tool sends `{"display_name": ...}` only. A test proves
+  that no other key goes.
+- **A6.** The rename card shows the old name, and the new name or "clears the
+  name". It says that each member of the organization sees the change. The
+  tool reads again after the approve, and sends nothing when the name changed.
+- **A7.** Before any card, the rename tool refuses a hidden character, a
+  credential shape and a name of more than 64 characters.
+- **A8.** With `HELD_CARD_WRITES_ORGS` on, a held chat drops both writes
+  (D169, as the avatar write). With the switch off, a read of the pack does
+  not block them. A run with no person sends nothing. Production runs the
+  switch on. There, a write works only in a chat that has read no outside
+  text, and each read of this pack marks the chat. So the rules and the
+  docstrings tell the model to call a write at once, with the name that the
+  member gave. The write checks the name itself, and its checks mark nothing.
+  The member often says the display name. So a write that finds no agent of
+  that name matches the display names of the list, after strip and casefold.
+  Only one match passes, and the card names the name and the display name. No
+  refusal of a write names a tool. A refusal of a family lists the families
+  that a member can switch.
+  After a list read, a write in the same chat gets the held answer and no
+  card. A write marks nothing, so a second write in the same chat still
+  works. §7 item 23 asks the owner about the mark of a read. Neither write is on
+  `egress.HELD_CARD_WRITE_TOOLS`, because a skills write can turn an access
+  family back on, and D169 keeps a change of access off. The annotations are
+  `read_only=False` and `open_world=False`.
+- **A9.** `test_chat_parity.py` passes. The two rows move from DEBT to
+  COVERED, and `DEBT_CEILING["agents"]` goes from 11 to 9.
+- **A10.** `tests/unit/test_agent_registry_write_tools_r8.py` (R8) proves that
+  the skills write through the real route changes only the org of the member.
+  The row of org B stays the same. The file also pins the key finding above.
+
+**Done when** each criterion above holds, the commands below pass with no R8
+skip, and the owner approves the card previews and the merge (D-PAR-4).
+
+```bash
+timeout 900 uv run pytest tests/unit/test_agent_registry_read_tools.py tests/unit/test_agent_registry_write_tools.py tests/unit/test_chat_parity.py tests/unit/test_agent_skills_route.py tests/unit/test_agent_registry_operator_only.py tests/unit/test_mutation_queue_operator_only.py tests/unit/test_held_card_writes.py tests/unit/test_no_egress_tool_audit.py tests/unit/test_org_admin_tools.py tests/unit/test_tool_packs_registry.py tests/unit/test_tool_packs_off.py tests/unit/test_tool_packs_choice.py tests/unit/test_pack_requests.py tests/unit/test_pack_cues.py tests/unit/test_studio_split_matrix.py tests/unit/test_pack_outside_text_digest.py -q -p no:cacheprovider --timeout=120
+eval "$(bash scripts/dev_db.sh --export)"
+timeout 600 uv run pytest tests/unit/test_agent_registry_write_tools_r8.py tests/unit/test_agent_skills_per_org_r8.py -q -rs -p no:cacheprovider
+PYTHONPATH=. timeout 300 uv run pytest evals/trajectories -q -p no:cacheprovider
+```
 
 **PAR-11 part b: who is in a chat (task 4013, rung 8, HIGH).**
 
@@ -2189,6 +2347,56 @@ timeout 580 uv run pytest -q -rs -p no:cacheprovider -p no:randomly tests/unit/t
 | OD5 A | An EXEMPT row of an existing kind counts as paid | `POST /api/chat/memories` is a `chat` exemption |
 | OD6 A | Build now. The board order wins | The rung note above |
 | OD7 A | "Send my brief now" shows one card each time | P-5b-5 |
+
+**PAR-9b: the install for the org or a group (task 4816, rung 8, HIGH).**
+
+- **Gate.** AGENT-SAFE build, dark. The owner approves the card preview and
+  the merge (D145, D-PAR-4). The owner turns the pack on with a `TOOL_PACKS`
+  line that names `studio-approvals` (§7, item 1).
+- **State.** BUILT, 2026-12-01, dark. No flag and no migration.
+- **Scope.** One tool, `studio_install_package(package_id, scope)`, in the
+  pack `studio-approvals`. The tool is not in `studio-more`. That pack
+  follows `studio`, so the write goes live at the next release, and
+  `studio` with `studio-more` is at its room limit of 23 tools.
+- **The card.** The tool reads `GET /studio/packages/{id}` first, for the
+  name of the app. Then it reads `GET /studio/packages/{id}/install/consent`.
+  Both reads must name the same package and the same live version, or no card
+  shows. The card shows the name of the app, the package id, the scope and
+  the version move. It also shows what the live version adds, and each
+  section of the terms.
+  Each section has its label from `installConsent.ts`. The card also shows
+  the whole hash.
+- **More card rules.** A section of rules and shapes shows a count for each
+  part, as the screen shows it. A name with a character that no person sees
+  gets no card. The card always shows, in every chat. Only Approve installs.
+- **The POST.** It sends `scope`, `version` and `consent_hash`, all from that
+  read. The route takes `org` and `group:<slug>` only. The tool checks that
+  grammar before the read, so it sends nothing for a personal scope.
+- **The answers.** A 202 means pending: nothing installs, and the owner must
+  install again after the approval, because the approve does not install. A
+  409 `consent_changed` gives the `widens` lines and no second card. A 409
+  `version_changed` gives no second card. A scope that holds the live
+  version shows no card.
+
+| Item | Acceptance | Test |
+|---|---|---|
+| a | `DEBT_CEILING["studio"]` is 0, and `COVERED` names a tool for the POST row whose source sends it | `test_chat_parity.py::test_par9b_the_install_post_is_covered_by_its_chat_tool` |
+| b | The card rows come only from the two reads of this call. The POST carries the hash and the version of the consent read. The audit hash, and the scope and the version of the install row, equal the card's. The name row equals the name of the package in the database | `test_studio_install_tool_r8.py::test_r8_a_group_install_carries_the_hash_and_the_version_of_the_card` |
+| c | A version published while the card is open gives 409, writes nothing, and shows no second card | `test_studio_install_tool_r8.py::test_r8_a_version_published_while_the_card_is_open_writes_nothing` |
+| d | An org scope with an unapproved version gives 202 pending and no install row | `test_studio_install_tool_r8.py::test_r8_an_org_install_with_no_approval_is_pending_and_installs_nothing` |
+| e | No `studio:publish`, a scope that is not org or a group, an unknown group, another owner and org B each get the route's refusal, no card, and no write | `test_studio_install_tool_r8.py::test_r8_a_refused_install_shows_no_card_and_writes_nothing` |
+| f | Terms that do not fit, or that hold hidden characters, get no card | `test_studio_install_tool.py`, section 6 |
+| g | Each key of `studio_consent.consent()` has a card label, and a new key fails a test | `test_studio_install_tool.py::test_each_key_of_the_consent_has_a_label_of_the_install_screen` |
+
+`installConsent.ts` `PENDING_LINE` says that the app installs after a
+reviewer approves it. That is not true, because no approve handler installs.
+The tool does not copy that line.
+
+```bash
+timeout 1500 uv run pytest tests/unit/test_chat_parity.py tests/unit/test_tool_packs_registry.py tests/unit/test_studio_package_approval_tools.py tests/unit/test_studio_package_tools.py tests/unit/test_held_card_writes.py tests/unit/test_studio_split_matrix.py tests/unit/test_tool_packs_off.py tests/unit/test_studio_install_tool.py -q -p no:cacheprovider --timeout=120
+uv run pytest tests/unit/test_studio_install_tool_r8.py tests/unit/test_studio_package_install_r8.py -q -rs
+timeout 2400 uv run python scripts/affected_tests.py --run
+```
 
 ### 6.5 The standing sweep (PAR-7, task 3116, LOW)
 
@@ -2449,7 +2657,9 @@ he approves the merge.
     three chat list tools of PAR-11 part a and the eight room tools of PAR-11
     part b.
     Add `agent-registry` before the demo of rung 8 (task 3908). It holds the
-    seven tools of PAR-10 part a.
+    seven tools of PAR-10 part a and the two writes of PAR-10b-1.
+    Add `studio-approvals` before the demo of rung 8 (task 3908). It holds the
+    four approval tools of J2b-3a and the install tool of PAR-9b (task 4816).
 2. **The previews.** Approve the preview of each new card: the invite, the
    Knowledge writes, and the Admin, Settings and Integrations writes. Approve
    the card of the send of my brief (P-5b-5) too. Approve
@@ -2539,3 +2749,28 @@ he approves the merge.
       Email app stays the only place for that.
     - (5) A load of older mail from the chat reads at most 3 pages (300 mails)
       for each card.
+17. **PAR-10b: register an agent from the chat (task 4818).** May the chat
+    register an agent from a GitHub repository? A register clones code into
+    the shared gateway, for each org, with the token of the org. If yes, the
+    chat sends an `owner/repo` slug only. It never sends a path on the server,
+    and never a link that holds a login.
+18. **PAR-10b: pull new code into an agent (task 4818).** May the chat pull new
+    code into a running agent? If yes, one card names one agent, and the card
+    cannot show the diff that comes in.
+19. **PAR-10b: remove an agent (task 4818).** May the chat remove a registered
+    agent for the whole deployment after one card?
+20. **PAR-10b: review a commit (task 4818).** Does the approve of a mutation
+    stay in the UI only? Then it is debt for good, or it gets a new kind of
+    `EXEMPT_KINDS`. May the chat reject a commit? Approve and reject share one
+    path. The remutate waits for this decision too.
+21. **PAR-10b: delete a pending commit and dismiss audit rows (task 4818).**
+    May the chat delete a pending commit? May it dismiss, and so delete, rows
+    of the audit?
+22. **PAR-10b: the diff read (task 4818).** Is the read of a diff UI-only for
+    good, under a new kind of `EXEMPT_KINDS`? Or does it stay debt? No pattern
+    can prove that a code diff holds no secret.
+23. **PAR-10b: the mark of a registry read (task 4018).** Must a read of the
+    operator's own Agent Registry mark the chat? Today each read of the pack
+    `agent-registry` marks it. With `HELD_CARD_WRITES_ORGS` on, the skills
+    write and the rename then drop for the rest of the chat. The owner
+    decides. The slice does not change the mark.

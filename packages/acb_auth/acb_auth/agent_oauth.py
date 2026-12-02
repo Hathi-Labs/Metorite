@@ -80,6 +80,7 @@ from typing import NamedTuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from acb_common import app_manifests, get_settings
+from acb_common import brand as _brand
 
 # ── Scopes (spec §8) ────────────────────────────────────────────────────────
 
@@ -1072,19 +1073,36 @@ def playbook_allowed(organization_id: object) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def _branded_setting(name: str, host: str, path: str) -> str:
+    """The setting *name*, or ``https://<host><path>`` while it holds its default.
+
+    AROH-3e (task 4808). The defaults name the Metorite hosts. When the setting
+    still holds its default and the brand has *host*, the value comes from the
+    brand. A value that the operator sets always wins. With the default brand,
+    the result is the default itself. The issuer, the resource and the token
+    check all read through here, so the two sides of a check agree.
+    """
+    settings = get_settings()
+    value = str(getattr(settings, name))
+    field = getattr(type(settings), "model_fields", {}).get(name)
+    if field is None or value != field.default or not host:
+        return value
+    return f"https://{host}{path}"
+
+
 def issuer() -> str:
     """The issuer, ``https://mcp.metorite.com`` by default. No trailing slash."""
-    return get_settings().agent_issuer.rstrip("/")
+    return _branded_setting("agent_issuer", _brand.current_brand().mcp_host, "").rstrip("/")
 
 
 def resource() -> str:
     """The canonical resource, ``https://mcp.metorite.com/mcp`` by default."""
-    return get_settings().agent_resource
+    return _branded_setting("agent_resource", _brand.current_brand().mcp_host, "/mcp")
 
 
 def authorize_url() -> str:
     """The consent page that EA-4 builds on the control plane."""
-    return get_settings().agent_authorize_url
+    return _branded_setting("agent_authorize_url", _brand.current_brand().app_host, "/connect/authorize")
 
 
 def token_endpoint() -> str:

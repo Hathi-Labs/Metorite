@@ -196,6 +196,12 @@ provides-extras = ["graphiti"]
 name = "acb-playbook"
 version = "0.0.1"
 source = { editable = "packages/acb_playbook" }
+dependencies = [
+    { name = "acb-common" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "acb-common", editable = "packages/acb_common" }]
 
 [[package]]
 name = "acb-skills"

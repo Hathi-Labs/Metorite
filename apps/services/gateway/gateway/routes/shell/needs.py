@@ -212,19 +212,25 @@ KIND_ORDER = {
     # The source gives one row for each vendor at most, so it cannot fill the
     # cut. Only the admins of the operator org ever get it.
     "provider_alert": 2,
-    "overdue": 3, "approval": 4, "due_today": 5, "notification": 6,
-    "needs_reply": 7,
+    "overdue": 3, "approval": 4,
+    # WS-STU I8b-1b (ai_studio.md §8.2): a member asks an admin to connect a
+    # provider. It sits beside the approvals, the other admin queue.
+    "connection_ask": 5,
+    "due_today": 6, "notification": 7,
+    "needs_reply": 8,
     # WS-66 RM-2b (calendar_events_reminders.md §5.6): a reminder that Metorite
     # stopped checking is the last of the needs kinds.
-    "reminder_unconfirmed": 8}
+    "reminder_unconfirmed": 9}
 #: The kinds that take only the room the member's own rows leave inside the
-#: limit. An admin's approvals must never push out their own work.
-YIELDING_KINDS = frozenset({"approval"})
+#: limit. An admin's approvals and connection asks must never push out their
+#: own work.
+YIELDING_KINDS = frozenset({"approval", "connection_ask"})
 #: Within a kind: True is newest first, False is oldest first.
 NEWEST_FIRST = {"overdue": False, "approval": False, "due_today": False,
                 "notification": True, "needs_reply": False,
                 "reminder_due": False, "reminder_check": False,
-                "reminder_unconfirmed": False, "provider_alert": True}
+                "reminder_unconfirmed": False, "provider_alert": True,
+                "connection_ask": False}
 
 Item = dict[str, Any]
 Act = dict[str, Any]
@@ -1312,6 +1318,83 @@ async def _studio_approvals(user: UserContext) -> Found:
     return Found(shown, len(shown), capped=cut or skills_cut or len(out) > PER_APP)
 
 
+# ── Integrations: a member asks an admin to connect (WS-STU I8b-1b) ────────
+#
+# ai_studio.md §8.2. A member who may not connect an org connection asks an
+# admin (I8b-1a). This source shows the open asks to each holder of
+# `integrations:manage`, the right that an org connect needs. It gives ONE row
+# for each provider, with the count of the askers (dispatcher decision), so
+# ten askers make one row. The row names no member: §8.2 rule 8 forbids
+# member text, and the count is enough to act. It has no act. It opens the
+# connect flow of the owning app (`setup_href_for`), so the admin connects
+# there, and that connect clears every ask of the provider.
+#
+# The source writes no SQL. `attention.open_asks` is the one reader of the
+# table, and it opens its own `tenant_session(org)`. The org comes from the
+# session (R5). Two flags gate it inside (SourceAbsent): `STUDIO_ORGS` and
+# `STUDIO_CONNECTION_GATE_ORGS`, the two flags of the ask routes. With either
+# off, the source reads `absent` and sends no SQL. It gives no feed signal,
+# so no My Day card holds it. Its Reach class is `none`.
+# Fence: `TestTheConnectionAskSource` in `tests/unit/test_shell_needs.py`, and
+# `TestTheConnectionAskSource` in `tests/unit/test_shell_needs_r8.py` (R8).
+
+CONNECTION_ASK_KINDS = frozenset({"connection_ask"})
+#: The one right that an org connect needs (``integrations_connections.may_connect``).
+CONNECT_RIGHT = "integrations:manage"
+
+
+def ask_label(provider: str) -> str:
+    """The name of a provider in a row: the label of the connector list, or
+    the name of an MCP server. Never a word that a member wrote: the names
+    come from the registry, which the ask route checks (§8.2, refusal 2)."""
+    from acb_common.connector_list import connector
+    from gateway.connections import mcp as mcp_registry
+
+    if provider.startswith(mcp_registry.PREFIX):
+        return f"the MCP server {provider[len(mcp_registry.PREFIX):]}"
+    row = connector(provider)
+    return str((row or {}).get("label") or provider)
+
+
+def ask_detail(askers: int) -> str:
+    """The detail of a row: a count of the askers, and no name."""
+    if askers == 1:
+        return "1 member asked for this connection."
+    return f"{askers} members asked for this connection."
+
+
+async def _connection_asks(user: UserContext) -> Found:
+    from acb_common import studio_flags as gate_flags
+    from gateway.connections import attention
+    from gateway.routes.integrations_connections import setup_href_for
+    from gateway.routes.studio import flags as studio_flags
+
+    org = str(getattr(user, "organization_id", None) or "")
+    if not studio_flags.studio_allowed(org):
+        raise SourceAbsent("STUDIO_ORGS does not hold the org")
+    if not gate_flags.connection_gate_on(org):
+        raise SourceAbsent("STUDIO_CONNECTION_GATE_ORGS does not hold the org")
+    asks = await attention.open_asks(org)
+    askers: dict[str, set[str]] = {}
+    oldest: dict[str, datetime] = {}
+    for one in asks:
+        askers.setdefault(one.provider, set()).add(one.member_email)
+        at = _instant(one.asked_at)
+        if at is not None and (one.provider not in oldest or at < oldest[one.provider]):
+            oldest[one.provider] = at
+    items = [
+        _item(id=f"integrations:ask:{provider}", app="integrations", kind="connection_ask",
+              title=f"Connect {ask_label(provider)}", detail=ask_detail(len(members)),
+              href=setup_href_for(provider), at=oldest.get(provider))
+        for provider, members in askers.items()
+    ]
+    shown = _sort(items)[:PER_APP]
+    # The read stops at OPEN_ASKS_LIMIT, the newest first. A full read can
+    # leave out an older ask, so the counts are a floor.
+    return Found(shown, len(shown),
+                 capped=len(items) > PER_APP or len(asks) >= attention.OPEN_ASKS_LIMIT)
+
+
 # Approvals runs LAST of the needs providers (the module note). Three of them
 # also carry a Handled read (MD-2c). Projects has none: a closed task is
 # My Tasks' row, and a read notification closed nothing.
@@ -1320,6 +1403,11 @@ register(Provider("tasks", ("projects",), _tasks, frozenset({"overdue", "due_tod
 register(Provider("projects", ("projects",), _projects, frozenset({"notification"})))
 register(Provider("email", ("email",), _email, frozenset({"needs_reply"}),
                   handled=_email_handled))
+# WS-STU I8b-1b: the connection asks register right after email, before
+# studio, so approvals stays last. The gate is `feature:integrations` and the
+# right `integrations:manage` (`permission`). The two flags live inside.
+register(Provider("integrations", ("integrations",), _connection_asks, CONNECTION_ASK_KINDS,
+                  permission=CONNECT_RIGHT))
 # WS-STU J2b-4a: Studio registers before the reminders, so approvals stays last and the reminders stay beside it. The
 # right `studio:publish` gates it (`permission`), and the flags live inside.
 register(Provider("studio", ("studio",), _studio_approvals, frozenset({"approval"}),

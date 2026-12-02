@@ -86,7 +86,7 @@ describe("Map | List on the desktop (AMR-21)", () => {
     expect(all).toMatch(/<label[^>]*title="Group by machine"[^>]*data-agent-group-machine=""/);
     // The pager draws only when a question waits, so the source holds its tip.
     const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
-    expect(source).toContain('<Button variant="ghost" size="sm" title={NEEDS_YOU_TIP} onClick={() => goQuestion(0)}>');
+    expect(source).toContain('<Button variant="ghost" size="sm" className={TIGHT_PAD} title={NEEDS_YOU_TIP} onClick={() => goQuestion(0)}>');
   });
 
   it("draws the canvas under Map, and no outline", () => {
@@ -357,8 +357,9 @@ describe("the List scrolls a jump and a Find into view (AMR-21)", () => {
     const list = source.slice(source.indexOf(") : listOn && shape ? ("), source.indexOf("<AgentGraphLens"));
     expect(list).toContain("focus={focus}");
     const outlineSource = readFileSync(new URL("./AgentsOutline.tsx", import.meta.url), "utf-8");
-    expect(outlineSource).toContain("scrollTarget(rows, focus, find, scrolled.read())");
-    expect(outlineSource).toContain('scrollIntoView({ block: "center" })');
+    expect(outlineSource).toContain("scrollTarget(");
+    expect(outlineSource).toContain("scrolled.read(),");
+    expect(outlineSource).toContain('{ block: "center" }');
     // A row click only selects: it sets no focus, so it scrolls nothing.
     const open = source.slice(source.indexOf("const openSession = useCallback"), source.indexOf("const openSession = useCallback") + 200);
     expect(open).not.toContain("setFocus");

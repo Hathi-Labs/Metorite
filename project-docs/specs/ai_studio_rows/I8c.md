@@ -2,7 +2,7 @@
 
 Tier: STD
 
-Gate: **BUILT, dark, frontend only (task 3216), behind the I8a gate `STUDIO_CONNECTION_GATE_ORGS`. Not merged yet.** AGENT-SAFE. After I8a
+Gate: **MERGED (2026-11-14), PR 2313, `a3647c8ac`. Dark, frontend only (task 3216), behind the I8a gate `STUDIO_CONNECTION_GATE_ORGS`. The owner preview and the flag flip are left.** AGENT-SAFE. After I8a
 
 ## What
 

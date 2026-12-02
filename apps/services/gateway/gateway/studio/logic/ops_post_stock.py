@@ -3,8 +3,8 @@
 It is the only writer of ``stock_ledger``, ``stock_balance`` and
 ``item_valuation`` of the ``operations`` listing. It takes one posting::
 
-    {kind, source?, lines: [{item, location, qty, rate?, to_location?,
-                             direction?, batch?, serial?}], reverses?}
+    {kind, source?, key?, lines: [{item, location, qty, rate?, to_location?,
+                                   direction?, batch?, serial?}], reverses?}
 
 and proposes the ledger entries, the changed balance rows and the changed item
 totals, in one batch. :mod:`gateway.studio.logic.stock_math` holds the
@@ -35,14 +35,27 @@ entries by the hot ``posting_id`` and posts the negative of each, with
 reversal of the same posting finds it and refuses with ``bad_input``. A
 posting of reversals does not reverse.
 
+**The key (OPM-1e-1).** A posting may take a ``key``, a UUID. It becomes the
+``posting_id``, in its lower-case form, so each spelling of one UUID gives one
+id. The FIRST read, before the reference checks, reads the ledger by that
+``posting_id``. No entry: the module posts as without a key. Entries found:
+the module compares the signature of the input with that of the stored
+entries (:func:`_signature`, :func:`_stored_signature`). Equal: a replay, with
+no write. Other: ``bad_input``. A reversal takes no key (``bad_input``).
+
+**The reply.** Each run that passes returns a ``ModuleResult`` with the reply
+``{posting_id, replayed}``: ids and a flag, never a value.
+
 The door takes the org lock before the run (``lock="org"``), so the reads and
-the batch see one state. The rule ``group_sum_min`` of the ledger refuses
+the batch see one state. So two posts with one key at once give one posting:
+the second reads the entries of the first. The rule ``group_sum_min`` of the ledger refuses
 negative stock (422). The flag ``OPS_APPS_ORGS`` opens the module.
 """
 
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -61,6 +74,7 @@ from gateway.studio.logic import (
     UNKNOWN_LOCATION,
     LogicModule,
     ModuleRefused,
+    ModuleResult,
     ProposedWrite,
     Reader,
 )
@@ -79,6 +93,10 @@ OWN = "own"
 REV = ":rev"
 #: The page of one read, and the values of one ``in`` filter.
 _PAGE = 100
+#: The two keys of the reply (OPM-1e-1).
+POSTING_ID, REPLAYED = "posting_id", "replayed"
+#: The entry kind that a posting adds by itself, and a signature leaves out.
+ROUNDING = "rounding"
 
 
 class Money(BaseModel):
@@ -104,7 +122,9 @@ class PostLine(BaseModel):
 
 
 class PostInput(BaseModel):
-    """One posting. ``reverses`` is the posting id that a reversal undoes."""
+    """One posting. ``reverses`` is the posting id that a reversal undoes.
+    ``key`` (OPM-1e-1) is the posting id that the client chose, so a resend
+    posts once. A reversal takes no key."""
 
     model_config = ConfigDict(extra="forbid")
     kind: Literal["opening", "receipt", "production_receipt", "issue", "consumption",
@@ -112,12 +132,15 @@ class PostInput(BaseModel):
     source: str | None = Field(default=None, max_length=200)
     lines: list[PostLine] = Field(default_factory=list, max_length=MAX_WRITES_PER_BATCH)
     reverses: uuid.UUID | None = None
+    key: uuid.UUID | None = None
 
     @model_validator(mode="after")
     def _fits(self) -> PostInput:
         if self.kind == "reversal":
             if self.reverses is None or self.lines:
                 raise ValueError("A reversal takes reverses and no lines.")
+            if self.key is not None:
+                raise ValueError("A reversal takes no key.")
             return self
         if self.reverses is not None or not self.lines:
             raise ValueError("A posting takes at least one line and no reverses.")
@@ -250,11 +273,76 @@ async def _check_refs(reader: Reader, lines: list[sm.Line]) -> None:
             raise ModuleRefused(LOCATION_KIND)
 
 
-async def _old_entries(reader: Reader, posting_id: str) -> list[sm.OldEntry]:
+async def _posting_rows(reader: Reader, posting_id: str) -> list[dict[str, Any]]:
+    """The ledger entries of *posting_id*, by the hot ``posting_id``. A posting
+    of a page or more of entries refuses with ``posting_too_large``."""
     rows = await reader(LEDGER, filter=[{"field": "posting_id", "op": "eq", "value": posting_id}],
                         limit=_PAGE)
     if len(rows) >= _PAGE:
         raise ModuleRefused(POSTING_TOO_LARGE)
+    return rows
+
+
+#: One entry of a signature: the entry kind, the item, the location, the
+#: signed qty, the rate in paise of an inward entry (else None), the batch.
+Sig = tuple[str, str | None, str | None, Decimal, int | None, str | None]
+
+
+def _norm(q: Decimal) -> Decimal:
+    return Decimal(str(q)).normalize()
+
+
+def _inward(kind: str, direction: str | None) -> bool:
+    return kind in sm.IN_KINDS or (kind == "adjustment" and direction == "in")
+
+
+def _signature(inp: PostInput) -> Counter[Sig]:
+    """The entries that the lines of *inp* give, as a multiset (OPM-1e-1). It
+    follows the rules of ``stock_math.post`` with no state and no computed
+    rate: a transfer gives two entries, and only an inward entry has a rate."""
+    out: Counter[Sig] = Counter()
+    for x in inp.lines:
+        item, place = _id(x.item), _id(x.location)
+        batch = None if x.batch is None else _id(x.batch)
+        if inp.kind == "transfer":
+            out[("transfer_out", item, place, _norm(-x.qty), None, batch)] += 1
+            out[("transfer_in", item, _id(x.to_location),  # type: ignore[arg-type]
+                 _norm(x.qty), None, batch)] += 1
+        elif _inward(inp.kind, x.direction):
+            out[(inp.kind, item, place, _norm(x.qty),
+                 None if x.rate is None else x.rate.minor, batch)] += 1
+        else:
+            out[(inp.kind, item, place, _norm(-x.qty), None, batch)] += 1
+    return out
+
+
+def _stored_signature(rows: list[dict[str, Any]]) -> Counter[Sig]:
+    """The signature of the stored entries of one posting. A ``rounding``
+    entry comes from the state, not from a line, so it is left out."""
+    out: Counter[Sig] = Counter()
+    for row in rows:
+        d = row["data"]
+        kind = str(d.get("kind") or "")
+        if kind == ROUNDING:
+            continue
+        qty = _norm(_qty(d.get("qty")))
+        inward = kind in sm.IN_KINDS or (kind == "adjustment" and qty > 0)
+        batch = d.get("batch")
+        out[(kind, _key(d.get("item_key")), _key(d.get("location_key")), qty,
+             _minor(d.get("rate")) if inward else None,
+             _key(batch.get("id")) if isinstance(batch, dict) else None)] += 1
+    return out
+
+
+def _same_posting(inp: PostInput, rows: list[dict[str, Any]]) -> bool:
+    """True when the stored *rows* are the posting of *inp*: the same
+    multiset of entries, and the same ``source`` (an empty one is none)."""
+    sources = {row["data"].get("source") or None for row in rows}
+    return sources == {inp.source or None} and _signature(inp) == _stored_signature(rows)
+
+
+async def _old_entries(reader: Reader, posting_id: str) -> list[sm.OldEntry]:
+    rows = await _posting_rows(reader, posting_id)
     old = []
     for row in sorted(rows, key=lambda r: str(r["data"].get("entry_no") or "")):
         d = row["data"]
@@ -307,8 +395,9 @@ def _now() -> str:
     return datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds") + "Z"
 
 
-async def run(inp: PostInput, reader: Reader) -> list[ProposedWrite]:
-    """Propose the writes of the posting *inp*. See the module text."""
+async def run(inp: PostInput, reader: Reader) -> ModuleResult:
+    """Propose the writes of the posting *inp*, with the reply
+    ``{posting_id, replayed}``. See the module text."""
     if inp.kind == "reversal":
         target = _id(inp.reverses)  # type: ignore[arg-type]
         posting_id = target + REV
@@ -322,7 +411,17 @@ async def run(inp: PostInput, reader: Reader) -> list[ProposedWrite]:
         state = await _state(reader, (e.item for e in old))
         result = sm.reverse(old, state.totals, state.balances)
     else:
-        posting_id = str(uuid.uuid4())
+        if inp.key is None:
+            posting_id = str(uuid.uuid4())
+        else:
+            # OPM-1e-1: the first read. A key that names a posting replays it,
+            # or refuses when the posting differs.
+            posting_id = _id(inp.key)
+            stored = await _posting_rows(reader, posting_id)
+            if stored:
+                if not _same_posting(inp, stored):
+                    raise ModuleRefused(BAD_INPUT)
+                return ModuleResult([], {POSTING_ID: posting_id, REPLAYED: True})
         lines = [sm.Line(item=_id(x.item), location=_id(x.location), qty=x.qty,
                          rate=None if x.rate is None else x.rate.minor,
                          to_location=None if x.to_location is None else _id(x.to_location),
@@ -339,7 +438,8 @@ async def run(inp: PostInput, reader: Reader) -> list[ProposedWrite]:
         # Repair round 1: the rule of the ledger sees the qty only. A value
         # that no stock carries refuses in v1 (§8.2).
         raise ModuleRefused(REVERSAL_BLOCKED)
-    return _writes(result, state, posting_id=posting_id, source=inp.source, now=_now())
+    writes = _writes(result, state, posting_id=posting_id, source=inp.source, now=_now())
+    return ModuleResult(writes, {POSTING_ID: posting_id, REPLAYED: False})
 
 
 MODULE = LogicModule(
@@ -352,4 +452,5 @@ MODULE = LogicModule(
     title="Post stock",
     lock=LOCK_ORG,
     flag=FLAG,
+    reply_keys=frozenset({POSTING_ID, REPLAYED}),
 )

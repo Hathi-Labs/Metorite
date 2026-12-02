@@ -1,7 +1,8 @@
 """The one store of the files that a record of a Studio app holds (WS-STU D13b).
 
 Spec: ``project-docs/specs/ai_studio.md`` §14 D13b. Migration: the file that
-adds ``studio_record_files`` (442 at build, 523 at merge). The serve route is
+adds ``studio_record_files`` (442 at build, 523 at merge), and the file that
+adds ``app_version`` (595 at merge, D13c-3). The serve route is
 ``routes/studio/files.py``. ``tests/unit/test_studio_record_files_r8.py`` runs
 this SQL on a real Postgres.
 
@@ -22,6 +23,15 @@ runs no row rule. The route runs the door order first, and calls
 ``routes/studio/invoke.py::_render_store``). It puts the file and sets the
 ``file`` field of the record in ONE SAVEPOINT, so a refused write leaves no
 file row.
+
+**The version of a file (D13c-3, slice 4771b).** A row holds ``app_version``:
+the live version of the app that the render read. The render passes the
+version that session B checked under the ``apps`` row lock. The serve route
+gives a viewer a file only when this number is the live version, so a file of
+an older version stays closed after a later publish, also when it committed
+after that publish. NULL means that no version is known, and the route closes
+such a file to each viewer. Each caller of :func:`put_file` names the version,
+or None. An upload (FO-10, FO-67) must decide what it writes.
 
 **The sweep of a render (D13c-3).** :func:`drop_replaced` has one caller, the
 same ``_render_store``. In the same SAVEPOINT, after the write of the field,
@@ -63,7 +73,7 @@ _KEY = re.compile(r"[a-z][a-z0-9_]{0,47}", re.ASCII)
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
 _READ_SQL = (
-    "SELECT id::text, name, mime, size_bytes, content, created_at "
+    "SELECT id::text, name, mime, size_bytes, content, created_at, app_version "
     "FROM studio_record_files "
     f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
     "AND object_id = CAST(:oid AS uuid) AND record_id = CAST(:rid AS uuid) "
@@ -85,9 +95,9 @@ _HELD_SQL = (
 _INSERT_SQL = (
     "INSERT INTO studio_record_files "
     "(package_id, object_id, record_id, field_key, name, mime, size_bytes, content, "
-    "created_by) "
+    "created_by, app_version) "
     "VALUES (CAST(:pid AS uuid), CAST(:oid AS uuid), CAST(:rid AS uuid), :key, :name, "
-    ":mime, :size, :content, :me) "
+    ":mime, :size, :content, :me, :version) "
     "RETURNING id::text"
 )
 
@@ -108,7 +118,8 @@ class FileStoreError(ValueError):
 
 @dataclass(frozen=True)
 class RecordFile:
-    """One file of a record, with its bytes."""
+    """One file of a record, with its bytes. *app_version* is the live app
+    version that the render read, or None (D13c-3)."""
 
     id: str
     name: str
@@ -116,6 +127,7 @@ class RecordFile:
     size_bytes: int
     content: bytes
     created_at: datetime
+    app_version: int | None = None
 
 
 def _id(raw: Any, what: str) -> str:
@@ -144,7 +156,8 @@ async def read_file(db: Any, *, package_id: str, object_id: str, record_id: str,
     if row is None:
         return None
     return RecordFile(id=str(row[0]), name=str(row[1]), mime=str(row[2]),
-                      size_bytes=int(row[3]), content=bytes(row[4]), created_at=row[5])
+                      size_bytes=int(row[3]), content=bytes(row[4]), created_at=row[5],
+                      app_version=None if row[6] is None else int(row[6]))
 
 
 async def held_files(db: Any, *, package_id: str, object_id: str, record_id: str,
@@ -167,8 +180,12 @@ async def held_files(db: Any, *, package_id: str, object_id: str, record_id: str
 
 async def put_file(db: Any, member: str, *, package_id: str, object_id: str,
                    record_id: str, field_key: str, name: str, mime: str,
-                   content: bytes) -> str:
+                   content: bytes, app_version: int | None) -> str:
     """Write one file and answer its id. D13c is the first caller.
+
+    *app_version* is the live app version that the caller read, or None. A
+    viewer reads the file only at that version, and never when it is None
+    (D13c-3). The argument has no default, so each caller decides.
 
     The record must exist in the bound org: the composite foreign key refuses
     any other. The caps repeat the CHECKs, so a refusal here is a sentence and
@@ -185,10 +202,14 @@ async def put_file(db: Any, member: str, *, package_id: str, object_id: str,
         raise FileStoreError(f"A file holds at most {MAX_FILE_BYTES} bytes.")
     if not isinstance(name, str) or not 1 <= len(name) <= MAX_NAME:
         raise FileStoreError(f"The name of a file holds 1 to {MAX_NAME} characters.")
+    if app_version is not None and (
+            isinstance(app_version, bool) or not isinstance(app_version, int) or app_version < 1):
+        raise FileStoreError("The app version of a file is a number of 1 or more.")
     row = (await db.execute(text(_INSERT_SQL), {
         "pid": _id(package_id, "package_id"), "oid": _id(object_id, "object_id"),
         "rid": _id(record_id, "record_id"), "key": _key(field_key), "name": name,
-        "mime": mime, "size": len(data), "content": data, "me": who})).first()
+        "mime": mime, "size": len(data), "content": data, "me": who,
+        "version": app_version})).first()
     return str(row[0])
 
 

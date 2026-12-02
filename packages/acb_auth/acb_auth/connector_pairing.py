@@ -16,8 +16,9 @@ mints the link credential.
 ``connector_pairing`` and ``connector_link_credential``. Both tables are
 RLS-EXEMPT, because the program starts and polls before any tenant exists,
 and the door finds a credential before it knows the tenant. So :func:`start`,
-:func:`poll`, :func:`lookup_link_credential`, :func:`revoke_link_credential`
-and :func:`sweep` open the one UNBOUND session of ``agent_tokens``. The
+:func:`poll`, :func:`lookup_link_credential`, :func:`touch_link_credential`,
+:func:`revoke_link_credential` and :func:`sweep` open the one UNBOUND session
+of ``agent_tokens``. The
 approval runs in the caller's ``tenant_session(org)``, and the functions that
 take a ``db`` use that session.
 
@@ -448,6 +449,19 @@ SELECT id, organization_id, connection_id
    AND COALESCE(last_used_at, created_at) > now() - make_interval(days => CAST(:idle_days AS integer))
 """
 
+#: The idle clock of a credential (LNK-3 audit D10). The door calls it at
+#: most once an hour, and the WHERE holds the same hour, so a second process
+#: that calls it in the same hour changes no row.
+_TOUCH_SQL = """
+UPDATE connector_link_credential
+   SET last_used_at = now()
+ WHERE id = CAST(:id AS uuid)
+   AND revoked_at IS NULL
+   AND (last_used_at IS NULL
+        OR last_used_at < now() - make_interval(secs => CAST(:every_s AS double precision)))
+RETURNING id
+"""
+
 #: The registry row of a credential, read AFTER the bind, by its id AND the
 #: org of the credential row. It names no blob column. This module is the
 #: one reader of the registry outside ``connections/store.py``, and it reads
@@ -456,6 +470,20 @@ _LINK_ROW_SQL = """
 SELECT provider, status, provider_meta ->> 'transport' AS transport
   FROM integration_connections
  WHERE id = CAST(:connection_id AS uuid) AND organization_id = CAST(:org AS uuid)
+"""
+
+#: The live credential of one connection of one org, for the row write of
+#: LNK-3b (D9): the time of the claim that minted it. The same idle rule as
+#: :data:`_LOOKUP_SQL`. It runs in the caller's ``tenant_session(org)``.
+_LIVE_CREDENTIAL_SQL = """
+SELECT created_at
+  FROM connector_link_credential
+ WHERE organization_id = CAST(:org AS uuid)
+   AND connection_id = CAST(:connection_id AS uuid)
+   AND revoked_at IS NULL
+   AND COALESCE(last_used_at, created_at) > now() - make_interval(days => CAST(:idle_days AS integer))
+ ORDER BY created_at DESC
+ LIMIT 1
 """
 
 _GATE_SQL = """
@@ -721,6 +749,21 @@ async def lookup_link_credential(raw: object) -> LinkCredential | None:
         status=str(conn.status))
 
 
+async def touch_link_credential(credential_id: str, *, every_s: int = 3600) -> bool:
+    """Write ``last_used_at`` of one live credential, unless the column is
+    younger than *every_s*. ``True`` when a row changed (LNK-3 audit D10).
+
+    The 90-day idle end of :func:`lookup_link_credential` reads this column.
+    The door passes the id of the credential row that its lookup found.
+    """
+
+    async def _work(session: Any) -> Any:
+        return (await _exec(session, _TOUCH_SQL,
+                            {"id": str(credential_id), "every_s": int(every_s)})).one_or_none()
+
+    return (await agent_tokens._run(_work)) is not None
+
+
 async def revoke_link_credential(raw: object, *, reason: str) -> bool:
     """End one live credential by its raw value. ``True`` when a row changed.
     An unknown or badly shaped value changes nothing (RFC 7009)."""
@@ -750,6 +793,21 @@ async def revoke_connection_credentials(db: Any, org: str, connection_id: str, *
         _log.info("connector_link.revoked", connection=str(connection_id), reason=why,
                   count=len(rows))
     return len(rows)
+
+
+async def live_credential_at(db: Any, org: str, connection_id: str) -> datetime | None:
+    """The claim time of the live credential of one connection of *org*, in
+    the caller's session *db*, or ``None`` when no live credential exists.
+
+    LNK-3b reads it before the row write of D9 (§3.8.6). A connection whose
+    credential the program revoked, an admin replaced or the idle clock ended
+    has none. A health key older than the claim belongs to a credential before
+    it, so the caller compares the two.
+    """
+    row = (await _exec(db, _LIVE_CREDENTIAL_SQL, {
+        "org": str(org), "connection_id": str(connection_id),
+        "idle_days": IDLE_DAYS})).one_or_none()
+    return None if row is None else row.created_at
 
 
 # ── The approve form (the gateway, in the admin's tenant session) ───────────
@@ -875,6 +933,7 @@ __all__ = [
     "gate",
     "link_connector_allowed",
     "link_connector_any",
+    "live_credential_at",
     "lock_org",
     "lookup_link_credential",
     "normalise_domain",
@@ -887,6 +946,7 @@ __all__ = [
     "source_of",
     "start",
     "sweep",
+    "touch_link_credential",
     "user_code_hashes",
     "well_formed_credential",
 ]

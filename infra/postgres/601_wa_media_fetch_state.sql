@@ -1,5 +1,5 @@
 -- ============================================================================
--- 596_wa_media_fetch_state.sql — the fetch state of the media of an org
+-- 601_wa_media_fetch_state.sql — the fetch state of the media of an org
 -- number, on `wa_media` (WS-WB WB-1d-1, Metorite task 4636)
 -- ============================================================================
 -- Spec: project-docs/specs/whatsapp_bots.md §14.3 (WB-1d-1) · R1 · R5 · R6 ·

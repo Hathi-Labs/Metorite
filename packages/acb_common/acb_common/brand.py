@@ -51,6 +51,10 @@ class Brand:
     #: The host where members sign in, or "" while the brand has no domain.
     #: A screen names the host only when it is set.
     app_host: str
+    #: The host of the MCP server, or "" while the brand has no server. An
+    #: agent connects to ``https://<mcp_host>/mcp``. Read it through
+    #: :func:`mcp_url`.
+    mcp_host: str
 
 
 #: The master table. Keep the copies in the two ``brand.ts`` files equal.
@@ -63,6 +67,7 @@ BRANDS: dict[BrandKey, Brand] = {
         console_name="Metorite Operator Console",
         mail_from_name="Metorite",
         app_host="app.metorite.com",
+        mcp_host="mcp.metorite.com",
     ),
     "aroh": Brand(
         key="aroh",
@@ -71,7 +76,8 @@ BRANDS: dict[BrandKey, Brand] = {
         description="Aroh, the AI company operating system.",
         console_name="Aroh Operator Console",
         mail_from_name="Aroh",
-        app_host="",
+        app_host="app.aroh.si",
+        mcp_host="mcp.aroh.si",
     ),
 }
 
@@ -99,6 +105,20 @@ def current_brand() -> Brand:
 def product_name() -> str:
     """The product name of this process: "Metorite" by default."""
     return current_brand().product_name
+
+
+def mcp_url(b: Brand | None = None) -> str:
+    """The MCP address of brand *b* (default: this process), or "" with no host.
+
+    AROH-3e (task 4808). Metorite gives ``https://mcp.metorite.com/mcp``.
+    """
+    host = (b or current_brand()).mcp_host
+    return f"https://{host}/mcp" if host else ""
+
+
+def mcp_server_name(b: Brand | None = None) -> str:
+    """The server name in the MCP config of a client: the brand key."""
+    return (b or current_brand()).key
 
 
 #: The word that :func:`branded` replaces. A ``[Metorite`` platform tag is a
