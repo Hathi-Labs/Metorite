@@ -219,8 +219,10 @@ fi
 # makes an aroh-org-admins address an active admin only while that address has
 # no member row, or still has the invited admin row of an earlier boot. A
 # member who was removed, suspended or given another role stays so.
-# To stop the step: gcloud compute instances remove-metadata <vm> --keys=... Each member write goes through the
-# gateway's own routes, as that owner, on 127.0.0.1. The one hand-written SQL
+# To stop the step, clear AROH_ORG_* in the conf AND remove the keys
+# aroh-org-name, aroh-org-domain and aroh-org-admins (README.md §12).
+# Each member write goes through the gateway's own routes, as that owner, on
+# 127.0.0.1. The one hand-written SQL
 # is the domain, which no route sets: a guarded UPDATE of one row. No mail is
 # sent: MEMBER_INVITE_EMAIL_ENABLED=false, and the routes send none.
 org_name_v="$(org_name)"

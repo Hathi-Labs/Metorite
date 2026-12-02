@@ -288,10 +288,15 @@ error from the metadata server, stops the boot. It never seeds.
   organizations, and each active owner or admin.
 
 **Step 8c does the first setup only.** It renames the org while it still has
-the ladder's name, sets the domain while it is still `fracktal.in` or blank, and
-makes an admin only of an address with no member row. A person's later change in
-the app stays. To stop the step, remove its keys:
-`gcloud compute instances remove-metadata aroh-prod-1 --zone=asia-south1-a --project=aroh-prod --keys=aroh-org-name,aroh-org-domain,aroh-org-admins`.
+the ladder's name, and sets the domain while it is still `fracktal.in` or blank.
+It makes an admin only of an address with no member row, or with the invited
+admin row that an earlier boot made and did not activate. A person's later change
+in the app stays. To stop the step, do both of these, or `configure` and
+`redeploy` write the keys again:
+
+1. Clear the three `AROH_ORG_*` lines in `gcp.prod.conf`.
+2. Remove the keys from the VM:
+   `gcloud compute instances remove-metadata aroh-prod-1 --zone=asia-south1-a --project=aroh-prod --keys=aroh-org-name,aroh-org-domain,aroh-org-admins`.
 
 **Not done by these steps:** operator Google sign-in, and customer go-live.
 Each one waits on a decision of the owner.
