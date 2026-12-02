@@ -581,7 +581,9 @@ _LOCK, _DRAFT, _PATHS = "SELECT id::text, slug,", "SELECT draft_files, draft_fil
 def test_publish_writes_the_version_the_pointer_and_the_audit_in_order() -> None:
     doc = _manifest()
     # The newest draft revision (G17) holds the draft, so the version names it.
-    latest = (4, json.dumps(doc), studio_manifest.manifest_hash(doc))
+    # G17b: the revision holds no files ({} and its hash), as the draft.
+    latest = (4, json.dumps(doc), studio_manifest.manifest_hash(doc), "{}",
+              store.EMPTY_FILES_SHA)
     db = _FakeDb(_pkg_row(doc), _NO_DRAFT, latest, _ver_row(doc, 1))
     ver = _run(store.publish_version(db, "Ana@X.test", str(uuid.uuid4()), "First.", catalog={}))
     assert ver is not None and ver.version == 1
