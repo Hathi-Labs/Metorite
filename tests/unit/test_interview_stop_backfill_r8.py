@@ -46,6 +46,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 
 from acb_common import assistant_profile as ap
@@ -115,8 +117,8 @@ def world(promoted):
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_OWNER_ROLE}')"
             f" THEN CREATE ROLE {_OWNER_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_OWNER_ROLE} WITH LOGIN PASSWORD '{_OWNER_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_OWNER_ROLE} WITH LOGIN PASSWORD '{_OWNER_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{db}" TO {_OWNER_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_OWNER_ROLE}"))
         c.execute(text(f"GRANT SELECT ON organization TO {_OWNER_ROLE}"))
@@ -276,7 +278,8 @@ def _waits(world) -> bool:
     with world.admin_engine.begin() as c:
         return c.execute(text(
             "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
-            " AND state = 'active' AND query LIKE :q AND pid <> pg_backend_pid()"),
+            " AND state = 'active' AND query LIKE :q AND pid <> pg_backend_pid()"
+            " AND datname = current_database()"),
             {"q": "%_assistant_profile_interview_stopped%"}).scalar_one() > 0
 
 

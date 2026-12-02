@@ -2,12 +2,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { parseAgentMachines } from "../lib/agentMachines";
+import { limitWords, limitsOfSessions, parseAgentMachines, resetClock } from "../lib/agentMachines";
 import { buildLensModel } from "../lib/agentLenses";
 import { BEN, fleet, mapOf, session } from "../lib/agentLensesFixtures";
 import type { MachinesRead } from "../lib/useAgentMachines";
 import { machineSelection, selectionNodeId, selectionNodeIds } from "./AgentDetails";
 import { AgentLenses, type AgentLensesProps } from "./AgentLenses";
+import { afterRead } from "../lib/useAgentMachines";
 import { MachinesAside, MachinesBody } from "./MachinesPanel";
 
 const NOW = Date.parse("2026-11-30T12:00:00Z");
@@ -183,5 +184,153 @@ describe("one line for each figure (MCAP-3)", () => {
     expect(line("disk", "Disk busy")).toContain('aria-label="Disk busy"');
     expect(line("disk", "Disk busy")).toContain('aria-valuenow="95"');
     expect(out).not.toContain("text-[11px] text-muted-foreground\"><span>CPU</span>");
+  });
+});
+
+/* ── LIMIT-1c (task 4704, §3.12.20) ─────────────────────────────────────── */
+
+const RESETS = "2026-11-30T15:30:00+00:00";
+const limit = (kind: string, over: Record<string, unknown> = {}) => ({
+  kind,
+  since: "2026-11-30T11:00:00+00:00",
+  resets_at: null,
+  account_masked: "a***@example.com",
+  lanes: ["lane-1"],
+  ...over,
+});
+/** The markup of one row of the panel. */
+const rowOf = (out: string, id: string) => {
+  const part = out.slice(out.indexOf(`data-machine-row="${id}"`));
+  return part.slice(0, part.indexOf("</li>"));
+};
+const words = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+
+describe("the Claude limit badge of a machine row (LIMIT-1c)", () => {
+  const rows = [
+    row("sub", { host_label: "VJ PC", limits: [limit("subscription", { resets_at: RESETS })] }),
+    row("credits", { host_label: "gcp-box", limits: [limit("api_credits", { account_masked: "o***@example.com" })] }),
+    row("open", { host_label: "open-box", limits: [limit("subscription", { account_masked: null })] }),
+    row("empty", { host_label: "empty-box", limits: [] }),
+    row("nulled", { host_label: "null-box", limits: null }),
+    row("absent", { host_label: "old-box" }),
+  ];
+  const out = body(ready(rows));
+
+  it("says the limit, the reset time on the viewer's clock and the masked account, in the destructive tone", () => {
+    const one = rowOf(out, "sub");
+    expect(words(one)).toContain(`Claude limit reached, resets ${resetClock(RESETS, NOW)}`);
+    expect(words(one)).toContain("a***@example.com");
+    expect(one).toContain('data-machine-limit="subscription"');
+    expect(one).toContain("bg-destructive/10 text-destructive");
+  });
+  it("says 'API credits out' for an empty credit balance", () => {
+    const one = rowOf(out, "credits");
+    expect(words(one)).toContain("API credits out");
+    expect(words(one)).toContain("o***@example.com");
+    expect(one).not.toContain("Claude limit reached");
+  });
+  it("says 'Claude limit reached' alone with no reset time, and no account line with no account", () => {
+    const one = rowOf(out, "open");
+    expect(words(one)).toContain("Claude limit reached");
+    expect(one).not.toContain("resets");
+    expect(one).not.toContain("data-machine-limit-account");
+  });
+  it("draws no badge with an empty list, a null or no field", () => {
+    for (const id of ["empty", "nulled", "absent"]) {
+      expect(rowOf(out, id), id).not.toContain("data-machine-limit");
+    }
+    expect(body(ready(FIVE))).not.toContain("data-machine-limit");
+  });
+  it("keeps the badge of an offline machine outside the dim of the row", () => {
+    const one = rowOf(body(ready([row("off", { offline: true, limits: [limit("api_credits")] })])), "off");
+    const badge = one.slice(one.indexOf("data-machine-limits"), one.indexOf("data-machine-bar"));
+    expect(badge).toContain('data-machine-limit="api_credits"');
+    // The block of the badge comes after the dimmed head, and holds no dim of its own.
+    expect(badge.slice(0, badge.indexOf("API credits out"))).not.toContain("opacity");
+    expect(one.slice(0, one.indexOf("data-machine-limits"))).toContain("opacity-60");
+  });
+  it("draws the box's text as text", () => {
+    const evil = body(ready([row("e", { limits: [limit("subscription", { account_masked: "<img src=x>" })] })]));
+    expect(evil).toContain("&lt;img src=x&gt;");
+    expect(evil).not.toContain("<img src=x>");
+  });
+});
+
+describe("the limit fields as untrusted data (LIMIT-1c)", () => {
+  const limitsOf = (value: unknown) => parseAgentMachines({ machines: [row("a", { limits: value })] })!.machines[0].limits;
+
+  it("keeps the two known kinds, one of each, credits first", () => {
+    const got = limitsOf([limit("subscription"), limit("api_credits"), limit("subscription", { account_masked: "z***@x" }), limit("other"), 7, null]);
+    expect(got?.map((l) => `${l.kind}:${l.account_masked}`)).toEqual(["api_credits:a***@example.com", "subscription:a***@example.com"]);
+  });
+  it("reads a bad value as unknown", () => {
+    expect(limitsOf("nope")).toBeNull();
+    expect(limitsOf({})).toBeNull();
+    expect(parseAgentMachines({ machines: [row("a")] })!.machines[0].limits).toBeUndefined();
+    const [one] = limitsOf([limit("subscription", { resets_at: "soon", account_masked: 3, lanes: ["a", 4, ""], since: 1 })])!;
+    expect(one).toEqual({ kind: "subscription", since: null, resets_at: null, account_masked: null, lanes: ["a"] });
+  });
+  it("writes the reset time in the zone of the viewer, with the day for another day", () => {
+    expect(resetClock("2026-11-30T04:00:00Z", NOW, "Asia/Kolkata")).toBe("09:30");
+    expect(resetClock("2026-11-30T04:00:00Z", Date.parse("2026-11-30T03:00:00Z"), "UTC")).toBe("04:00");
+    expect(resetClock("2026-12-03T04:00:00Z", NOW, "Asia/Kolkata")).toBe("3 Dec 09:30");
+    expect(resetClock(null, NOW)).toBeNull();
+    expect(limitWords({ kind: "subscription", resets_at: "2026-11-30T04:00:00Z" }, NOW, "Asia/Kolkata")).toBe("Claude limit reached, resets 09:30");
+    expect(limitWords({ kind: "api_credits", resets_at: RESETS }, NOW)).toBe("API credits out");
+  });
+});
+
+describe("the limits of a machine node (LIMIT-1c)", () => {
+  const records = (rows: unknown[]) => parseAgentMachines({ machines: rows })!.machines;
+  const on = [{ person: "Ana@x.test", host: " vj pc " }];
+
+  it("takes the limits of the record of the same member and label only", () => {
+    const got = limitsOfSessions(
+      records([
+        row("mine", { host_label: "VJ PC", limits: [limit("subscription", { lanes: ["no-such-lane"] })] }),
+        row("ben", { host_label: "VJ PC", member_email: "ben@x.test", limits: [limit("api_credits")] }),
+        row("other", { host_label: "elsewhere", limits: [limit("api_credits")] }),
+        row("bare", { limits: [limit("api_credits")] }),
+      ]),
+      on,
+    );
+    expect(got.map((l) => l.kind)).toEqual(["subscription"]);
+  });
+  it("gives one badge for each kind, with both accounts and the later reset", () => {
+    const [one, ...rest] = limitsOfSessions(
+      records([
+        row("a", { host_label: "VJ PC", limits: [limit("subscription", { resets_at: RESETS, account_masked: "b***@x" })] }),
+        row("b", { host_label: "vj pc", limits: [limit("subscription", { resets_at: "2026-11-30T13:00:00Z", account_masked: "a***@x" })] }),
+      ]),
+      on,
+    );
+    expect(rest).toEqual([]);
+    expect(one.account_masked).toBe("a***@x, b***@x");
+    expect(one.resets_at).toBe(RESETS);
+  });
+  it("gives no reset time when one record of the kind has none, and nothing with no limit", () => {
+    const both = records([
+      row("a", { host_label: "VJ PC", limits: [limit("subscription", { resets_at: RESETS })] }),
+      row("b", { host_label: "VJ PC", limits: [limit("subscription")] }),
+    ]);
+    expect(limitsOfSessions(both, on)[0].resets_at).toBeNull();
+    expect(limitsOfSessions(records([row("a", { host_label: "VJ PC" })]), on)).toEqual([]);
+  });
+});
+
+describe("a repeated read (LIMIT-1c)", () => {
+  const good = ready([row("a", { limits: [limit("api_credits")] })]);
+
+  it("keeps the rows after a failed read, and drops their limits", () => {
+    const kept = afterRead(good, { kind: "error" });
+    expect(kept.kind).toBe("ready");
+    expect(body(kept)).toContain('data-machine-row="a"');
+    expect(body(kept)).not.toContain("data-machine-limit");
+  });
+  it("takes each other answer as it is", () => {
+    const next = ready([row("a")]);
+    expect(afterRead(good, next)).toBe(next);
+    expect(afterRead(good, { kind: "off" })).toEqual({ kind: "off" });
+    expect(afterRead({ kind: "loading" }, { kind: "error" })).toEqual({ kind: "error" });
   });
 });

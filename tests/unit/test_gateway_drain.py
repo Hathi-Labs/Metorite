@@ -75,6 +75,15 @@ def _org_send_drain_s() -> float:
     return DRAIN_TIMEOUT_S + DRAIN_GRACE_S
 
 
+def _handover_stop_s() -> float:
+    """WS-WB WB-5b. The longest wait of the lifespan for the hand-over
+    consumer to stop, from the real constant. It runs before the org send
+    drain, so the restart gap counts it too."""
+    from gateway.routes.whatsapp.org_handover import CONSUMER_STOP_S
+
+    return CONSUMER_STOP_S
+
+
 def _unit() -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for ln in UNIT.read_text(encoding="utf-8").splitlines():
@@ -147,8 +156,10 @@ class TestTheRestartGapFitsTheHolds:
     def test_the_drain_plus_the_start_fits_the_workbench_retry(self) -> None:
         # The workbench calls the gateway on localhost, so Caddy's hold does not
         # cover it. Its own retry does, and it is the shorter of the two. The
-        # org send drain (WB-1c) runs in the lifespan, so its worst case counts.
-        gap = _drain_bound_s() + CLEAN_LIFESPAN_S + _org_send_drain_s() + WORST_START_S
+        # org send drain (WB-1c) and the stop of the hand-over consumer (WB-5b)
+        # run in the lifespan, so their worst cases count.
+        gap = (_drain_bound_s() + CLEAN_LIFESPAN_S + _org_send_drain_s()
+               + _handover_stop_s() + WORST_START_S)
         assert gap < _retry_deadline_s(), (
             f"a restart can be down {gap}s, and the workbench retries only "
             f"{_retry_deadline_s()}s, so members see 'Metorite is updating'"
@@ -173,7 +184,8 @@ class TestTheRestartGapFitsTheHolds:
         # lifespan shutdown, systemd would SIGKILL a gateway that is closing
         # cleanly, and lose the audit flush at the end of the lifespan.
         (timeout,) = _unit()["TimeoutStopSec"]
-        assert int(timeout) >= _drain_bound_s() + _org_send_drain_s() + 20
+        assert int(timeout) >= (_drain_bound_s() + _org_send_drain_s()
+                                + _handover_stop_s() + 20)
 
     def test_the_park_fits_inside_the_bound(self) -> None:
         """RESUME-5. The bound starts before the park call, so the park time
