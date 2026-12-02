@@ -551,14 +551,20 @@ tries the next one.
 **What the operator console shows** (AROH-4c, task 4812, built). While the
 setting is off, the console and the Console API send the same bytes as before.
 
-- `GET /catalog/models` adds `machine_identity_vendors`. The console counts
-  each vendor in it as armed. So a Vertex step on `/tiers` is not "no key
-  installed", and the declare form does not warn.
+- `GET /catalog/models` and `GET /providers/credentials` add
+  `machine_identity_vendors`. The console counts each vendor in it as armed.
+  So a Vertex step on `/tiers` and on the Home rail is not "no key
+  installed". The declare form does not warn, and Providers names the
+  identity.
 - The offer list on `/models` adds the Vertex feed rows that
   `vertex_identity.serves` passes. That is chat on `vertex_ai/gemini-*` only.
-- `GET /providers/health` adds a `vertex_ai` row. When the token step fails, it counts
-  as a 401 refusal (`vertex_identity.TOKEN_FAILED_STATUS`). The row then reads
-  `refusing`, and the console banner names Vertex. A served call clears it.
+  litellm files most GA models under `vertex_ai-language-models`, so the
+  read maps each such row to its `vertex_ai/` id.
+- `GET /providers/health` adds a `vertex_ai` row. When Google refuses the
+  identity, the token step counts as a 401 refusal. The row then reads
+  `refusing`, and the banner names the identity and the service account. Any
+  other token fault, for example a deadline, counts as a 503.
+- After a failed token step, the walk skips the other Vertex steps.
 - Fences: `test_customer_console_vendor_feed.py`,
   `test_customer_console_provider_health.py`, `test_provider_balance.py`,
   `test_router_vertex_identity.py` and `src/lib/machineIdentity.test.ts`.
