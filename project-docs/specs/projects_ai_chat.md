@@ -46,7 +46,9 @@ branch. §21.19 (a member of one org cannot control a live run of another
 org, task 4831) merged as da5a6cf012 (PR 3379). §21.19 "The read door"
 (a member of one org cannot replay the stream of a run of another org, task
 4838) merged as f778c59a36 (PR 3388). §21.19 item 8 (the inner checks of
-task 4922, slice 2b-1 of task 4348) was built 2026-12-02, on a branch.** §10 says which
+task 4922, slice 2b-1 of task 4348) merged as 8571304d9d (PR 3497). §21.19
+item 9 (the org keyword and the holder first, task 5003, slice 2b-2a of task
+4348) was built 2026-12-03, on a branch.** §10 says which
 slice each part belongs to. §4.4 lists what the chat reuses, file by file.
 
 The design was verified against the tree on 2026-09-22. Every "already
@@ -5140,10 +5142,13 @@ live run, or the run record of the live run names the caller's org.
 1. `run_liveness.run_control_verdict(thread_id, organization_id)` reads the
    org of a live run from its run record (`cc:instance-runs:{owner}`).
    `start_detached` writes the `"org"` of that record from the session.
-   Since task 4922, `cc:runowner` lives as long as `cc:active`. A record
-   can still be missing, for example after a write that failed. Then the run is the caller's only when the caller's own
-   live-run index (`cc:<org>:liveruns`) lists the thread. The answer is
-   `idle`, `own`, `foreign` or `unknown`. It adds no store.
+   Since task 4922, `cc:runowner` lives as long as `cc:active`. Since task
+   5003, the holder decides first: a record that names an org answers
+   before any other read. A record can still be missing, for example after
+   a write that failed. Then the run is the caller's only in two cases. The
+   holder is this process and its local run has the caller's org, or the
+   caller's own live-run index (`cc:<org>:liveruns`) lists the thread. The
+   answer is `idle`, `own`, `foreign` or `unknown`. It adds no store.
 2. `gateway/rooms.py` `refuse_run_of_another_org` is the ONE guard. It acts
    only for a room with `unknown_session` and no `resolve_failed`. A saved
    room keeps the room check of §21.11.
@@ -5169,19 +5174,17 @@ live run, or the run record of the live run names the caller's org.
    `cancel_run` does
    not refuse `unknown`. The guard refuses `unknown` first for a thread
    with no row. The database names the members of a saved room. So when
-   Redis is down, a Stop there still cancels the local task. A call that gives
-   no org runs no check, as before. This holds only for the default
-   `_ORG_UNCHECKED`, and since task 4348 that call writes no Stop mark. An
-   explicit `None` runs the check, and a live run then reads `foreign`. Item 7
-   holds the full rule.
+   Redis is down, a Stop there still cancels the local task. Since task
+   5003, the org is a required keyword with no default, so each call runs
+   the check. `None` runs the check, and a live run then reads `foreign`.
+   Item 7 holds the full rule.
 6. The org always comes from `UserContext.organization_id` (R5).
 7. The Stop mark uses the same org (task 4348 slice 2a,
    `saas_multitenancy.md` MT-1e). `cancel_run` writes the mark as
-   `cc:<org>:steer-stopped:<thread>`. One argument has two jobs. Every value
-   except the default `_ORG_UNCHECKED` runs the check of item 5, and `None`
-   runs it too. The mark and the terminal give-back take the org only
-   when it is a string. The default and `None` write no mark, and `steer`
-   logs `steer.no_org`. A `foreign` run gets no mark, no cancel and no
+   `cc:<org>:steer-stopped:<thread>`. One argument has two jobs. Each value
+   runs the check of item 5, and `None` runs it too. The mark and the
+   terminal give-back take the org only when it is a string. `None` writes
+   no mark, and `steer` logs `steer.no_org`. A `foreign` run gets no mark, no cancel and no
    terminal event. Each gateway caller gives the session's org. The callers
    are the cancel route, the edit (`settle_active_run`) and a bare "stop"
    (`_apply_turn_decision`, ABORT). Fence:
@@ -5200,6 +5203,16 @@ live run, or the run record of the live run names the caller's org.
      hold this code. A revert of them must change this line too.
    - Fences: `tests/unit/test_run_org_guard.py`,
      `tests/unit/test_run_org_guard_design_g.py`.
+9. The org keyword and the holder first (task 5003, slice 2b-2a of task
+   4348, `saas_multitenancy.md` MT-1e). No key moves in this slice.
+   - Each run-key function of `stream_relay` and `run_liveness` takes the
+     org as a required keyword, and each production call names it. A call
+     with no org logs `stream_relay.no_org`.
+   - A Redis fault on the holder read of design G refuses the start
+     (`RunHolderFault`). A failed holder write refuses the start too.
+   - Fences: `tests/unit/test_run_org_guard.py`,
+     `tests/unit/test_run_org_guard_design_g.py`,
+     `tests/unit/test_run_control_tenant.py`.
 
 **Fence (R7).** The R8 fence is `tests/unit/test_run_control_tenant_r8.py`.
 It runs the real room check as the app role. The hermetic fence is

@@ -39,13 +39,15 @@ A bare test file name is under `tests/unit/`, and a bare spec name is under
    - Each store function takes `organization_id` as a required keyword. The caller reads it from the server side: the session, the run's argument, the bound tenant of the run, or the process record of the sweep. Never from a request field.
    - With no org, a function touches no key, logs `steer.no_org`, and never raises. A terminal event with no org keeps the unread notes for `end_of_run`.
    - The discard callback of `_forget_durable` gets the org by value. It runs later on the owner's loop, where no tenant need be bound. Fences: `test_steer_tenant.py`, `test_tenant_keys_real_redis.py` (a private real Redis).
-5c. **A detached run has an org, and its local task keeps it** (task 4922, MT-1e slice 2b-1). The run keys do not move in this slice.
+5c. **A detached run has an org, and its local task keeps it** (task 4922, MT-1e slice 2b-1. Task 5003, slice 2b-2a). The run keys do not move until slice 2b-2b. Then the class `a` keys go under `cc:<org>:`, and `cc:runowner` stays a raw process key.
+   - Each run-key function of `stream_relay` and `run_liveness` takes `organization_id` as a required keyword, with no default. Each production call names it, from the server side. A call with no org logs `stream_relay.no_org`. In slice 2b-2b it touches no run key.
    - The FIRST statement of `stream_relay.start_detached` refuses a start with no org (`RunOrgMissing`, a `SupersedeRefused`). Do not put a read or a write above it.
    - `_DETACHED_ORGS` holds the org of each task of `_DETACHED_TASKS`. Set them together, and remove them together through `_forget_task`.
    - `cancel_run` and `_apply_control_local` refuse a run of another org, even when `run_control_verdict` reads `idle`. Each control applier registers with its run's org. Each `dispatch_control` and `publish_control` gives the caller's org.
    - Design G (decided, task 4348, answer 70025e60): one live run per thread id across the deployment. A start of another org refuses while the run lives, and in one process the check reserves the thread (`_STARTING_ORGS`). `cc:runowner` stays a raw process key. The design G code is in five commits named "DESIGN G ONLY": e592d6a0be, 74cb94243b, 9098493a55, 1339b717b6 and 8f13929089. A revert of them must change this line too. That revert also conflicts on two text hunks of the docs commit 0fabe326b3. They are the `_STARTING_ORGS` comment in `stream_relay.py`, and the design G bullets of the MT-1e risks list. Resolve each conflict to the side from before design G.
-   - `_keep_run_alive` refreshes `cc:active` and `cc:runowner` together. Do not refresh one without the other.
-   - Fences: `test_run_org_guard.py`, `test_run_org_guard_design_g.py`, `test_redis_key_sites.py`.
+   - `_keep_run_alive` refreshes `cc:active` at each call, and `cc:runowner` at most once a minute for a thread (`HOLDER_PUSH_EVERY_SECONDS`). Do not drop either refresh.
+   - The holder read of design G fails closed: a Redis fault refuses the start (`RunHolderFault`). A failed holder SET in `run_liveness.claim_run` refuses the start too. `run_control_verdict` reads the holder first.
+   - Fences: `test_run_org_guard.py`, `test_run_org_guard_design_g.py`, `test_run_control_tenant.py`, `test_redis_key_sites.py`.
 6. All agents must go through MAF. No raw Copilot SDK path for business execution.
 7. mutation_runner.py runs inside the Docker sandbox and uses the Copilot SDK directly (by design).
 8. workflow_tools.py gives published workflows to every agent as a trio: `list_workflows`, `run_workflow` and `get_workflow_run` (spec `workflows_app.md` F13). The gated `_tool_injection` pipeline injects it.
