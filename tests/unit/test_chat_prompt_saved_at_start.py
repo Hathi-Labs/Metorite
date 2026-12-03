@@ -106,7 +106,7 @@ def world(monkeypatch):
     async def _noop(*_a, **_k):
         return None
 
-    async def _route(thread_id, actor, text_):
+    async def _route(thread_id, actor, text_, *, organization_id):
         return TurnDecision(getattr(Route, w.route), "test")
 
     async def _apply(decision, req, agent_name, actor, room, *, organization_id):

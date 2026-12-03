@@ -44,6 +44,10 @@ _ALICE = "alice@step.test"
 # The pure rule
 # ---------------------------------------------------------------------------
 
+#: Task 4348 slice 2b-2a: the org that each run-key call of this file names.
+_KEY_ORG = "0b2a0b2a-0000-4000-8000-00000000b2a1"
+
+
 def test_a_tool_start_names_its_tool_in_words():
     events = [
         {"type": "TOOL_CALL_ARGS", "toolCallId": "c1", "delta": "{}"},
@@ -250,7 +254,7 @@ def test_the_read_is_one_tail_read(fake_redis):
     _push(fake_redis, tid, *[{"type": "TEXT_MESSAGE_CONTENT", "delta": "x"}] * 500)
     _push(fake_redis, tid, {"type": "TOOL_CALL_START", "toolCallName": "draft_email"})
 
-    assert asyncio.run(stream_relay.latest_step(tid)) == "Draft email"
+    assert asyncio.run(stream_relay.latest_step(tid, organization_id=_KEY_ORG)) == "Draft email"
     assert fake_redis.xrev_calls == [
         (stream_relay._stream_key(tid), stream_relay.LAST_STEP_SCAN),
     ]
@@ -259,7 +263,7 @@ def test_the_read_is_one_tail_read(fake_redis):
 
 def test_a_redis_error_gives_no_step(fake_redis):
     fake_redis.fail_xrev = True
-    assert asyncio.run(stream_relay.latest_step("t-x")) is None
+    assert asyncio.run(stream_relay.latest_step("t-x", organization_id=_KEY_ORG)) is None
 
 
 # ---------------------------------------------------------------------------
@@ -275,7 +279,7 @@ def _user(email: str, org: str | None):
 
 def _start(tid: str, org: str, actor: str) -> None:
     async def _go() -> None:
-        await stream_relay.mark_active(tid, reset=True, actor=actor)
+        await stream_relay.mark_active(tid, reset=True, actor=actor, organization_id=_KEY_ORG)
         await stream_relay.register_live_run(
             tid, organization_id=org, actor=actor, token=f"tok-{tid}",
         )

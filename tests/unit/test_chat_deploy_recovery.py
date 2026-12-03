@@ -293,9 +293,9 @@ def test_the_executor_prologue_keeps_the_run_facts(fake_redis, monkeypatch):
             run_id="run-p1", thread_id=tid,
         ):
             if '"RUN_STARTED"' in line and "actor" not in seen:
-                seen["actor"] = await stream_relay.get_run_actor(tid)
-                seen["source"] = await stream_relay.get_run_source(tid)
-                seen["floor"] = await stream_relay.get_run_floor(tid)
+                seen["actor"] = await stream_relay.get_run_actor(tid, organization_id=_ORG)
+                seen["source"] = await stream_relay.get_run_source(tid, organization_id=_ORG)
+                seen["floor"] = await stream_relay.get_run_floor(tid, organization_id=_ORG)
             yield line
 
     async def _go():
@@ -322,12 +322,13 @@ def test_a_fresh_run_still_drops_the_previous_runs_facts(fake_redis):
     async def _go():
         await stream_relay.mark_active(
             tid, reset=True, actor=_ALICE, source="schedule", floor=[_ALICE],
+            organization_id=_ORG,
         )
-        await stream_relay.mark_active(tid, reset=True)
+        await stream_relay.mark_active(tid, reset=True, organization_id=_ORG)
         return (
-            await stream_relay.get_run_actor(tid),
-            await stream_relay.get_run_source(tid),
-            await stream_relay.get_run_floor(tid),
+            await stream_relay.get_run_actor(tid, organization_id=_ORG),
+            await stream_relay.get_run_source(tid, organization_id=_ORG),
+            await stream_relay.get_run_floor(tid, organization_id=_ORG),
         )
 
     assert _run(_go()) == (None, "", None)
@@ -369,13 +370,13 @@ def _seed_events(r: _FakeRedis, tid: str, events: list[dict]) -> None:
 
 def test_a_run_whose_owner_has_no_heartbeat_is_dead(liveness):
     _seed_run(liveness, "t-dead", _DEAD)
-    assert _run(run_liveness.run_liveness("t-dead")) == "dead"
+    assert _run(run_liveness.run_liveness("t-dead", organization_id=_ORG)) == "dead"
 
 
 def test_a_run_whose_owner_beats_is_live(liveness):
     _seed_run(liveness, "t-live", _LIVE_SIBLING)
     liveness.store[f"cc:instance:{_LIVE_SIBLING}"] = "1"
-    assert _run(run_liveness.run_liveness("t-live")) == "live"
+    assert _run(run_liveness.run_liveness("t-live", organization_id=_ORG)) == "live"
 
 
 def test_an_unheard_steer_alone_never_makes_a_live_run_dead(liveness, no_persist):
@@ -389,7 +390,7 @@ def test_an_unheard_steer_alone_never_makes_a_live_run_dead(liveness, no_persist
     liveness.store[f"cc:instance:{_LIVE_SIBLING}"] = "1"
 
     async def _go():
-        decision = await agent_routes._route_incoming_turn(tid, _ALICE, "also X")
+        decision = await agent_routes._route_incoming_turn(tid, _ALICE, "also X", organization_id=_ORG)
         return await agent_routes._apply_turn_decision(
             decision, _req(tid, "also X"), "projects-assistant", _ALICE, None,
             organization_id=_ORG,
@@ -404,10 +405,10 @@ def test_an_unheard_steer_alone_never_makes_a_live_run_dead(liveness, no_persist
 
 def test_this_process_answers_from_its_own_runs(liveness):
     async def _go():
-        await stream_relay.mark_active("t-mine", reset=True, actor=_ALICE)
-        live = await run_liveness.run_liveness("t-mine")
+        await stream_relay.mark_active("t-mine", reset=True, actor=_ALICE, organization_id=_ORG)
+        live = await run_liveness.run_liveness("t-mine", organization_id=_ORG)
         run_liveness._LOCAL_RUNS.discard("t-mine")  # a flag this process leaked
-        leaked = await run_liveness.run_liveness("t-mine")
+        leaked = await run_liveness.run_liveness("t-mine", organization_id=_ORG)
         return live, leaked
 
     assert _run(_go()) == ("live", "dead")
@@ -418,11 +419,11 @@ def test_this_process_answers_from_its_own_runs(liveness):
 def test_a_run_from_an_older_build_reads_live(liveness):
     """No recorded owner: nothing proves it dead, so the old behaviour holds."""
     _seed_run(liveness, "t-legacy", None)
-    assert _run(run_liveness.run_liveness("t-legacy")) == "live"
+    assert _run(run_liveness.run_liveness("t-legacy", organization_id=_ORG)) == "live"
 
 
 def test_no_active_flag_is_idle(liveness):
-    assert _run(run_liveness.run_liveness("t-none")) == "idle"
+    assert _run(run_liveness.run_liveness("t-none", organization_id=_ORG)) == "idle"
 
 
 def test_an_unreadable_redis_reads_live(liveness, monkeypatch):
@@ -431,7 +432,7 @@ def test_an_unreadable_redis_reads_live(liveness, monkeypatch):
         raise RuntimeError("redis down")
 
     monkeypatch.setattr(stream_relay, "_get_client", _boom)
-    assert _run(run_liveness.run_liveness("t-any")) == "live"
+    assert _run(run_liveness.run_liveness("t-any", organization_id=_ORG)) == "live"
 
 
 def test_a_clean_stop_deletes_the_heartbeat_key(liveness):
@@ -515,7 +516,7 @@ def test_the_saved_reply_keeps_the_partial_answer_and_the_marker(liveness):
         {"type": "TEXT_MESSAGE_CONTENT", "delta": "Here is the first half"},
     ])
     _run(run_liveness.sweep_dead_instances())
-    events = _run(stream_relay.replay_events("t-cut", drain=True))
+    events = _run(stream_relay.replay_events("t-cut", drain=True, organization_id=_ORG))
     folded = fold_run_events(events)
     assert folded is not None
     assert folded["content"] == "Here is the first half"
@@ -587,7 +588,7 @@ def test_a_message_to_a_dead_run_engages_and_replays_the_lost_steers(
     _store_steer(liveness, tid, "Continue. I think you stopped midway.")
 
     async def _go():
-        decision = await agent_routes._route_incoming_turn(tid, _ALICE, "Continue")
+        decision = await agent_routes._route_incoming_turn(tid, _ALICE, "Continue", organization_id=_ORG)
         req = _req(tid, "Continue")
         out = await agent_routes._apply_turn_decision(
             decision, req, "projects-assistant", _ALICE, None,
@@ -629,7 +630,7 @@ def test_a_steer_no_process_hears_falls_back_to_a_fresh_run(
     monkeypatch.setattr(stream_relay, "publish_control", _publish_as_owner_dies)
 
     async def _go():
-        decision = await agent_routes._route_incoming_turn(tid, _ALICE, "Continue")
+        decision = await agent_routes._route_incoming_turn(tid, _ALICE, "Continue", organization_id=_ORG)
         req = _req(tid, "Continue")
         out = await agent_routes._apply_turn_decision(
             decision, req, "projects-assistant", _ALICE, None,
@@ -652,11 +653,11 @@ def test_a_steer_a_live_run_heard_still_answers_202(liveness, no_persist):
     tid = "t-alive"
 
     async def _go():
-        await stream_relay.mark_active(tid, reset=True, actor=_ALICE)
+        await stream_relay.mark_active(tid, reset=True, actor=_ALICE, organization_id=_ORG)
         stream_relay.register_control_command(
             tid, "steer", lambda _c: True, organization_id=_ORG,
         )
-        decision = await agent_routes._route_incoming_turn(tid, _ALICE, "also X")
+        decision = await agent_routes._route_incoming_turn(tid, _ALICE, "also X", organization_id=_ORG)
         return await agent_routes._apply_turn_decision(
             decision, _req(tid, "also X"), "projects-assistant", _ALICE, None,
             organization_id=_ORG,
@@ -674,7 +675,7 @@ def test_a_bare_stop_to_a_dead_run_starts_nothing(liveness, no_persist):
     from orchestrator.steer import Route
 
     _seed_run(liveness, "t-stop", _DEAD, record=_record("t-stop"))
-    d = _run(agent_routes._route_incoming_turn("t-stop", _ALICE, "stop"))
+    d = _run(agent_routes._route_incoming_turn("t-stop", _ALICE, "stop", organization_id=_ORG))
     assert d.route is Route.DROP
     assert "cc:active:t-stop" not in liveness.store
 
@@ -989,7 +990,7 @@ def test_a_message_during_the_sweeps_fold_waits_and_starts_no_second_run(
         async def _hook(records):
             # The new message lands in the middle of the fold.
             task = asyncio.get_running_loop().create_task(
-                agent_routes._route_incoming_turn(tid, _ALICE, "Continue"),
+                agent_routes._route_incoming_turn(tid, _ALICE, "Continue", organization_id=_ORG),
             )
             await asyncio.sleep(0.3)
             order.append("fold-still-running" if not task.done() else "engaged-early")
@@ -1019,12 +1020,12 @@ def test_two_requests_on_a_dead_run_recover_it_once(liveness, no_persist):
 
     async def _go():
         loop = asyncio.get_running_loop()
-        first = loop.create_task(agent_routes._route_incoming_turn(tid, _ALICE, "one"))
-        second = loop.create_task(agent_routes._route_incoming_turn(tid, _ALICE, "two"))
+        first = loop.create_task(agent_routes._route_incoming_turn(tid, _ALICE, "one", organization_id=_ORG))
+        second = loop.create_task(agent_routes._route_incoming_turn(tid, _ALICE, "two", organization_id=_ORG))
         done, _ = await asyncio.wait({first, second}, return_when=asyncio.FIRST_COMPLETED)
         winner = done.pop()
         # The winner's new run starts, and that releases the claim.
-        await stream_relay.mark_active(tid, reset=True, actor=_ALICE)
+        await stream_relay.mark_active(tid, reset=True, actor=_ALICE, organization_id=_ORG)
         loser = second if winner is first else first
         return winner.result(), await loser
 
@@ -1068,12 +1069,12 @@ async def _noop_forget(_tid):
 def test_the_recovery_claim_is_taken_once(liveness):
     """P2. SET NX: the second party gets no token until the first lets go."""
     async def _go():
-        first = await run_liveness.claim_recovery("t-claim")
-        second = await run_liveness.claim_recovery("t-claim")
-        await run_liveness.release_recovery("t-claim", "not-the-token")
-        still = await run_liveness.recovery_in_progress("t-claim")
-        await run_liveness.release_recovery("t-claim", first)
-        third = await run_liveness.claim_recovery("t-claim")
+        first = await run_liveness.claim_recovery("t-claim", organization_id=_ORG)
+        second = await run_liveness.claim_recovery("t-claim", organization_id=_ORG)
+        await run_liveness.release_recovery("t-claim", "not-the-token", organization_id=_ORG)
+        still = await run_liveness.recovery_in_progress("t-claim", organization_id=_ORG)
+        await run_liveness.release_recovery("t-claim", first, organization_id=_ORG)
+        third = await run_liveness.claim_recovery("t-claim", organization_id=_ORG)
         return first, second, still, third
 
     first, second, still, third = _run(_go())

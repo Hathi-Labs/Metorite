@@ -209,7 +209,7 @@ def bot(granted, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(bot_run, "_RUN_LOCK_USERS", {})
     monkeypatch.setattr(bot_run, "_THREAD_LOCKS", {})
 
-    async def _not_active(_thread_id: str) -> bool:
+    async def _not_active(_thread_id: str, *, organization_id) -> bool:
         return False
 
     monkeypatch.setattr(relay, "is_active", _not_active)

@@ -158,27 +158,80 @@ def test_the_same_org_still_supersedes_its_own_run(relay):
     assert asyncio.run(_go()) == (True, False)
 
 
-def test_a_redis_fault_on_the_holder_read_still_runs_the_local_check(relay, monkeypatch):
-    """The holder read fails open on a Redis fault. The local read does
-    not: a local run of org A still refuses org B."""
+def test_a_redis_fault_on_the_holder_read_refuses_the_start(relay, monkeypatch):
+    """Slice 2b-2a, acceptance row 3 (2b-1 pointer 5). The holder read is
+    the one guard across processes after the cutover, so it fails CLOSED,
+    as ``run_control_verdict`` does with ``unknown``. A fault refuses the
+    start with ``RunHolderFault`` (a ``SupersedeRefused``): it writes no
+    key, sets no task, and never runs the generator. A local run of org A
+    lives on. Red when the read fails open."""
+    seen: list[str] = []
+
+    async def _boom(*_a: Any, **_k: Any):
+        raise ConnectionError("redis down")
 
     async def _go():
         gate = asyncio.Event()
         task_a = await _start(_ORG_A, gate, [], "a", _BOTH)
         await asyncio.sleep(0.05)
-
-        async def _boom(*_a: Any, **_k: Any):
-            raise ConnectionError("redis down")
-
-        monkeypatch.setattr(run_liveness, "_dead_run_snapshot", _boom)
-        with pytest.raises(stream_relay.SupersedeRefused):
-            await _start(_ORG_B, asyncio.Event(), [], "b", _BOTH)
-        alive = not task_a.done()
+        before = dict(relay.store)
+        with monkeypatch.context() as m:
+            m.setattr(run_liveness, "_dead_run_snapshot", _boom)
+            for org in (_ORG_B, _ORG_A):
+                with pytest.raises(stream_relay.RunHolderFault) as caught:
+                    await _start(org, asyncio.Event(), seen, org[:4], _BOTH)
+                assert isinstance(caught.value, stream_relay.SupersedeRefused)
+        out = (
+            dict(relay.store) == before,
+            stream_relay._DETACHED_TASKS.get(_TID) is task_a,
+            stream_relay._DETACHED_ORGS.get(_TID),
+            dict(stream_relay._STARTING_ORGS),
+            not task_a.done(),
+        )
         gate.set()
         await asyncio.wait_for(task_a, timeout=5)
-        return alive
+        return out
 
-    assert asyncio.run(_go()) is True
+    same_store, same_task, org, reserved, alive = asyncio.run(_go())
+    assert seen == [], "a refused start ran its generator"
+    assert same_store, "a refused start wrote a key"
+    assert same_task and org == _ORG_A, "a refused start set a task"
+    assert reserved == {}, "a refused start kept a reservation"
+    assert alive, "a refused start touched the run of org A"
+
+
+def test_a_failed_holder_write_fails_the_start(relay, monkeypatch):
+    """Slice 2b-2a, acceptance row 5 (the 2b-2 audit §3c item 3). A run
+    with no holder is invisible to the design G check of another process.
+    So a failed holder SET in ``run_liveness.claim_run`` refuses the start
+    with ``RunHolderFault``. The generator never runs, no task is set, and
+    the flags that ``mark_active`` wrote go again. Red when ``claim_run``
+    swallows the fault."""
+    seen: list[str] = []
+    holder = run_liveness.run_owner_key(_TID)
+    real_set = relay.set
+
+    async def _set(key, *a: Any, **k: Any):
+        if key == holder:
+            raise ConnectionError("redis down")
+        return await real_set(key, *a, **k)
+
+    monkeypatch.setattr(relay, "set", _set)
+
+    async def _go():
+        with pytest.raises(stream_relay.RunHolderFault) as caught:
+            await _start(_ORG_A, asyncio.Event(), seen, "a", _BOTH)
+        assert isinstance(caught.value, stream_relay.SupersedeRefused)
+        await asyncio.sleep(0.05)
+
+    asyncio.run(_go())
+    assert seen == [], "the generator ran with no holder"
+    assert _TID not in stream_relay._DETACHED_TASKS
+    assert _TID not in stream_relay._DETACHED_ORGS
+    assert stream_relay._STARTING_ORGS == {}
+    assert _TID not in run_liveness._LOCAL_RUNS
+    assert holder not in relay.store
+    assert stream_relay._active_key(_TID) not in relay.store, "the thread reads busy"
 
 
 @pytest.mark.parametrize("first", [_ORG_A, _ORG_B])
@@ -284,7 +337,7 @@ def test_a_continuation_reads_the_task_again_after_the_design_g_check(relay, mon
     exclusive case does not read the task again after the check."""
     other_holder: list[asyncio.Task] = []
 
-    async def _idle_flag(_tid: str) -> bool:
+    async def _idle_flag(_tid: str, *, organization_id) -> bool:
         return False
 
     real_snapshot = run_liveness._dead_run_snapshot
