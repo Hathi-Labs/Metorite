@@ -1898,7 +1898,7 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - Microsoft sends the reply to the organizer only when the organizer asked for one. The answer covers one date of a series.
 - The answer is stored only after Microsoft takes it. A call with no known result stores nothing, and Metorite never sends it again. The words then say to check Outlook.
 - A grant with no `Calendars.ReadWrite` asks for a new connection. `CALENDAR_SYNC_WRITE` is not needed.
-- Each failure after the reply left counts as not known, also a refusal of the network guard.
+- Each failure with no reply from Microsoft counts as not known, also a refusal of the network guard before the send.
 - A double press in one worker sends one reply. Two gateway workers can each send one.
 - The route waits 8 seconds for the read that follows. A read that was already in flight can show the old answer until the next read.
 - Outlook usually removes a declined meeting, so the next sync takes it off the grid. No live account has proved this yet.
