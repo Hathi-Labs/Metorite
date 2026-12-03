@@ -523,9 +523,10 @@ async def send_step(org: str, payload: dict[str, Any], claim: queue.Claim) -> No
 
 #: The Live jobs of one release record that come due together (decision D).
 MAX_LIVE_JOBS = 100
-#: The wait between two such batches (SF-8d). 100 comments each 15 minutes
-#: stay under GitHub's hourly limit on new content.
-LIVE_BATCH_GAP = timedelta(minutes=15)
+#: The wait between two such batches (SF-8d). One Live job writes twice (the
+#: comment and the close), so 100 jobs each 30 minutes make 400 writes in an
+#: hour for one record. GitHub's limit on new content is near 500.
+LIVE_BATCH_GAP = timedelta(minutes=30)
 
 #: The issue links of the tasks: the ``pm_github_issues`` join (SF-7), never
 #: ``pm_intake.source``. ``enabled`` is the repo opt-in AND the issues switch.
