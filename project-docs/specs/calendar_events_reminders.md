@@ -4,7 +4,7 @@
 
 <!-- ste-tier: strict -->
 
-- **Status:** **Events (§3, §4, §8) are DECIDED, 2026-10-29 (D138).** **§8.4, invites from a connected inbox (CE-16 to CE-19, tasks 3771 to 3775, docs task 3776): CE-17 (the match) and CE-16a (the parser and the writer, no mail caller) are BUILT, 2026-12-03, dark behind `CALENDAR_INVITES_ORGS`. CE-16b to CE-16d, CE-18 and CE-19 are not built. The owner answers Q11 to Q13.** **Reminders
+- **Status:** **Events (§3, §4, §8) are DECIDED, 2026-10-29 (D138).** **§8.4, invites from a connected inbox (CE-16 to CE-19, tasks 3771 to 3775, docs task 3776): CE-17 and CE-16a are BUILT, 2026-12-03, dark behind `CALENDAR_INVITES_ORGS`. CE-17 is the match. CE-16a is the parser and the writer, with no mail caller. CE-16b to CE-16d, CE-18 and CE-19 are not built. The owner answers Q11 to Q13.** **Reminders
   (§5) are DECIDED, 2026-10-25 (D114).** **PN-1 (the web push platform) is
   BUILT, 2026-10-25, dark behind `WEB_PUSH_ENABLED`** (migration 306,
   `gateway/push/`, `public/sw.js`). **RM-1 (the reminder store and API) is
@@ -1894,7 +1894,7 @@ that that is an event that is not confirmed yet.
 - The owner, the address and the shared mark come from the mailbox row. Mail in `SENT`, `DRAFTS`, `TRASH`, `JUNK` or `SPAM` makes no invite.
 - A higher `SEQUENCE` wins. In one `SEQUENCE`, a newer `DTSTAMP` wins. A cancel of a whole series takes each date.
 - An entry belongs to the address that sent it. Only that sender changes or cancels it. Another sender with the same UID makes a second entry, so it never blocks the first. A change that a delegate sends makes a second entry too.
-- A stranger is a sender or an organizer that is not a member of the org, not a contact that a person added, and not an address that the member wrote to. The entry goes to the list `new`, and the `entries` key leaves it out.
+- A known address is a member of the org, a contact that a person added, or an address that the member wrote to. When the sender or the organizer is not known, the entry goes to the list `new`. The `entries` key leaves it out.
 - A synced copy hides, links or cancels an invite only when both name the same organizer. So a stranger's copy with a known UID shows beside the invite, and it changes nothing.
 - No `GET /tasks/calendar/entries/{id}` route exists. `PATCH` and `DELETE` answer 404 for an invite.
 
