@@ -127,6 +127,7 @@ export function emptyNeedsLine(partial: boolean): string {
 export const KIND_LABELS: Readonly<Record<NeedsKind, string>> = {
   overdue: "Overdue",
   approval: "Waiting for your approval",
+  connection_ask: "Asked to connect",
   due_today: "Due today",
   notification: "From your projects",
   needs_reply: "Waiting for your reply",
@@ -251,6 +252,7 @@ export const APP_NAMES: Readonly<Record<NeedsApp, string>> = {
   projects: "Projects",
   email: "Email",
   calendar: "Calendar",
+  integrations: "Integrations",
 };
 
 const APP_HREFS: Readonly<Record<NeedsApp, string>> = {
@@ -259,6 +261,7 @@ const APP_HREFS: Readonly<Record<NeedsApp, string>> = {
   projects: "/projects",
   email: "/email",
   calendar: "/calendar",
+  integrations: "/integrations",
 };
 
 /** A row's icon: its app's own icon from the manifest, never a second list. */
@@ -285,6 +288,7 @@ const MISSING: Readonly<Record<FailedSource, string>> = {
   reminders: "reminders",
   calendar: "time blocks",
   providers: "AI vendor alerts",
+  integrations: "connection asks",
 };
 
 /** True when the key is a source this card knows how to word. */

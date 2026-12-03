@@ -2011,8 +2011,12 @@ fi
 # ~6 GB free and the kernel killed nothing. The box has 8 GB and no swap. The
 # running servers use under 1.5 GB, so 3072 MB leaves room for them. The two
 # builds never run at once, because the deploy lock serialises them.
+# 2026-12-02 (task 4951): the control-plane build outgrew 3072 MB again. Round 1
+# of the 13:30 release died with the same "Ineffective mark-compacts" and
+# SIGABRT, and round 2 only passed by luck at the same cap. 4096 MB still leaves
+# 4 GB of the 8 GB box for the running servers (under 1.5 GB) and the kernel.
 # Fence: test_deploy_next_build_swap.py::test_the_build_heap_cap_fits_the_app.
-NEXT_BUILD_HEAP_MB="${NEXT_BUILD_HEAP_MB:-3072}"
+NEXT_BUILD_HEAP_MB="${NEXT_BUILD_HEAP_MB:-4096}"
 # Remove a build-tree directory without ever aborting the deploy.
 #
 # 🔴 **A HOUSEKEEPING `rm` KILLED TWO PRODUCTION DEPLOYS ON 2026-09-20.**

@@ -662,6 +662,11 @@ export type CrmModeBody = {
    * create a pipeline. Each other CRM leaves it out.
    */
   pipeline_create?: boolean;
+  /**
+   * CRM-FORMS-UI (task 4934): true when `CRM_FORMS_ORGS` lets this Native org
+   * use the Forms section. Task 4933 sends it. Each other CRM leaves it out.
+   */
+  forms?: boolean;
 };
 
 /**

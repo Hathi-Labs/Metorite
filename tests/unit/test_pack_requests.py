@@ -322,6 +322,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # PAR-9b (task 4816): the install for the org or a group, in the same pack.
     "studio_install_package": ("install the app for the organization",
                                "install the app for the group ops"),
+    # STU-I8b-2 (task 3298): the ask of an admin to connect, in the same pack.
+    "studio_connection_ask": ("ask an admin to connect gmail for my studio app",
+                              "withdraw my ask for the gmail connection"),
     # -- studio-views, the dark pack of the saved views of an app (STU-AF10b-3) --
     "studio_view_manage": ("save this view of my studio app",
                            "share the studio view with my team",
@@ -502,6 +505,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "agent_registry_set_avatar": ("change the avatar of the agent sales to exec-f",),
     "agent_registry_set_skills": ("turn off the memory skill in the agent skill switches of sales",),
     "agent_registry_rename": ("rename the sales agent in the agent registry",),
+    "agent_registry_register": ("register acme/sales-agent in the agent registry",),
+    "agent_registry_pull": ("pull the new code of the sales agent in the agent registry",),
+    "agent_registry_remove": ("remove the sales agent from the agent registry",),
     # -- studio-repair: the repair of a skill (TOF-3a F12c) --
     "studio_skill_repair": ("fix my skill, it failed", "the skill was wrong, repair the skill"),
     "studio_skill_undo": ("undo my skill to the version before",),
@@ -564,6 +570,10 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "settings_set_org_appearance": ("set the default look of the company to light mode",),
     "settings_set_logo_style": ("show the logo in dark mode on a plate",),
     "settings_remove_logo": ("remove the logo of our company",),
+    # SW-31c (task 1531): the agent guidance of Settings, Agents.
+    "agent_guidance": ("show the agent guidance of the Website project",
+                       "what are the rules for agents in Marketing?"),
+    "set_agent_guidance": ("change the agent guidance of the company to: ship small PRs",),
     # P-1b (task 3922): a task from a mail, or from a reply that the member sent.
     "my_tasks_draft_from_mail": ("make a task from this email", "draft a task from my reply"),
     "my_tasks_capture_from_mail": ("turn this email into a task",

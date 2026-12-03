@@ -1118,13 +1118,25 @@ archive gives an Undo toast in Email, Projects, Knowledge and CRM alike.
 
 ### The shared parts
 
-| Part | What it does |
-|---|---|
-| `useAction` | Runs the four beats for a write: the 300 ms pending, Confirm, Undo through `lib/undo.ts`, the rollback with its motion, Retry, and the kept input |
-| `SaveMark` | "Saving…", then "Saved ✓", next to a field (M7). A failure shows in its place, with Retry |
-| `<Kbd>` | Shows a key in a tip, a menu row and the command bar |
-| `lib/undo.ts` | The one undo stack. No app builds a second one |
-| `SyncFailureToast` | The one failure toast for background writes, mounted once by the shell |
+| Part | What it does | Fence |
+|---|---|---|
+| `useAction` (`src/lib/useAction.ts`, built CRM-U17b-1) | Runs the four beats for one write: the 300 ms pending held 400 ms (M2), one submit at a time (M3), Saved, Undo through `useUndo().record`, the rollback of the optimistic value, Try again, and the kept input. It holds no stack. Each undo entry must be idempotent. `Button loading` still shows at once | `src/lib/useAction.test.ts` |
+| `SaveMark` (`src/components/ui/SaveMark.tsx`, built CRM-U17b-1) | "Saving…" after 300 ms, then "Saved ✓" with Undo for a reversible write, then a fade (§4b Confirm). A failure shows its reason in its place, with Try again. One `role="status"` region, one width and a 24 px floor in every state. The failed state grows with its reason, up to four lines. The `title` and the live region keep the full words. A screen never fixes the row height of a SaveMark. A click on Undo or Try again keeps the focus on the mark, and the mark draws no ring | `src/components/ui/SaveMark.test.ts` |
+| `failureWords` (`src/lib/failureWords.ts`, built CRM-U17b-1) | Turns a failure into words (§10). Never a status code, "Gateway error", `String(err)`, a stack, database text, a file path or a token. An error that the platform made, such as a `TypeError` or a `DOMException`, gives the fallback | `src/lib/failureWords.test.ts` |
+| `<Kbd>` | Shows a key in a tip, a menu row and the command bar | |
+| `lib/undo.ts` | The one undo stack. No app builds a second one | `src/lib/undo.test.ts` |
+| `SyncFailureToast` | The one failure toast for background writes, mounted once by the shell | |
+
+**One label for a failed act: "Try again".** Each failure sentence ends with
+these words (§10), and about 30 files use them as the label. `SaveMark`
+uses them too. A new surface does not write "Retry". This rule is ADVISORY
+for a surface that does not use `SaveMark`.
+
+**No screen uses `useAction` or `SaveMark` yet.** CRM-U17b-2a is the first
+(`crm_platform.md` §20.21). M2, M3 and M7 stay ADVISORY for a screen that
+does not use them. Ctrl+Z reaches the stack only when the focus is not in a
+form control, because `isTypingTarget` counts each input and select. The
+Undo button of the SaveMark works from any focus.
 
 An app adds no second toast, undo engine, confirm or command palette (D87 to
 D89).

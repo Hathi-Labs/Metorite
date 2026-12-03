@@ -403,6 +403,17 @@ class FlagRegistry(BaseSettings):
 
     brief_orgs: str = ""
 
+    # ── Calendar: invites from a connected inbox (WS-CAL CE-16, CE-17) ──────
+    #
+    # CALENDAR_INVITES_ORGS: a comma list of organization ids, or `*`. Empty:
+    # off, the default. Off, no mailed invite is read or shown, and no UID match
+    # runs between a mailed invite and a synced event. On, one event with one
+    # UID shows once, and the synced copy wins. The one reader is
+    # `gateway.calendar_sync.flags.invites_allowed`. A SIGHUP reload applies a
+    # change (`gateway/flag_reload.py`). A flip on a box is gate
+    # `enforcement-flip`. Fence: tests/unit/test_calendar_uid_match_r8.py.
+    calendar_invites_orgs: str = ""
+
     # ── Celebrations (WS-63 PZ-43, personalization.md §16.6) ────────────────
     #
     # CELEBRATIONS_ORGS: a comma list of organization ids, or `*`. Empty: off,
@@ -1419,6 +1430,19 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_my_work_plan_order_r8.py.
     my_work_plan_order_orgs: str = ""
 
+    # ── Notes: the background dispatch of action items (task 4778 slice B2) ──
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, `notes.dispatch.auto_dispatch` returns at once with
+    # `flag: off`. It reads no action item and no settings, and it makes no
+    # task, no document and no mailbox call. On, the confident drafts of a
+    # meeting dispatch after notes generation, in the org of the meeting,
+    # under RLS. An email item becomes a mailbox draft only. The one reader is
+    # `gateway.routes.notes.dispatch.auto_dispatch_allowed`. A SIGHUP reload
+    # applies a change. A flip is OWNER-GATE (`enforcement-flip`), after the
+    # owner preview. Fence: tests/unit/test_notes_auto_dispatch_flag_r8.py.
+    notes_auto_dispatch_orgs: str = ""
+
     # `ops_apps_orgs` (WS-OPS OPM-1, task 2825, 2026-12-01) lists the
     # organization ids that get the listings of the Operations apps
     # (`operations_apps.md` §11 and §13), in the grammar of `studio_orgs`.
@@ -1977,6 +2001,21 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     user_tool_inline_orgs: str = ""
 
+    # ── The share switch of the user tools (SBX-6b, agent_sandbox.md §12.7) ──
+    #
+    # An ALLOW list: the organization ids whose members may run a stored tool
+    # of another member, or `*` for each one. Empty, the default, opens no
+    # org, and then only the owner runs a tool. While
+    # SELF_SERVE_SIGNUP_ENABLED is true, a `*` entry reads as off, and only
+    # an explicit org entry opens an org. On, a member runs the version that
+    # their own private install (the repair pin) or the widest install that
+    # reaches them gives, when that version is approved. The one reader is
+    # `gateway.studio.packages_store.tool_share_open`. A SIGHUP reload
+    # applies a change (`docs/flag_reload.md`). 🔴 A flip is OWNER-ONLY,
+    # gate SBX-G7. Fences: tests/unit/test_user_tool_review_r8.py and
+    # tests/unit/test_flag_reload.py.
+    user_tool_share_orgs: str = ""
+
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -2122,6 +2161,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     today_rule_orgs
     tool_search_orgs
     triage_verdict_orgs
+    user_tool_share_orgs
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs
     whatsapp_bots_orgs

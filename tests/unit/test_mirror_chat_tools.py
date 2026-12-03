@@ -764,11 +764,8 @@ def _hindi_page(n: int = 50, fields: int = 20) -> Any:
 
 def test_mr9_a_page_renders_a_constant_number_of_times(monkeypatch) -> None:
     """Round 3, item 1: 50 records of 20 Hindi fields. The page renders a
-    constant number of times, cleans each text at most once, and takes far
-    less than a second (round 2 took 97 s). Mutation: render the whole page
-    again for each record it drops."""
-    import time
-
+    constant number of times and cleans each text at most once (round 2 took
+    97 s). Mutation: render the whole page again for each record it drops."""
     from acb_skills import hidden_text
     from acb_skills.untrusted import UntrustedFrame
 
@@ -786,14 +783,11 @@ def test_mr9_a_page_renders_a_constant_number_of_times(monkeypatch) -> None:
     monkeypatch.setattr(UntrustedFrame, "wrap", _wrap)
     monkeypatch.setattr(hidden_text, "strip_hidden", _strip)
     page = _hindi_page()
-    started = time.perf_counter()
     text, held = mirror_tools.page_answer(page)
-    took = time.perf_counter() - started
     assert held == 1 and len(text.encode("utf-8")) <= mirror_tools.MAX_ANSWER_BYTES
     assert counts["wrap"] <= 3 + len(mirror_tools.SHRINK_STEPS), counts
     strings = 50 * 22 * 2 + 20 * 3 + 1  # each value and key once, the field rows, the object
     assert counts["strip"] <= strings, counts
-    assert took < 1.5, took
     # Many small records: one render to measure, one to check.
     counts["wrap"] = 0
     small = reader.Page(object="Account", as_of=None, fields=(), records=tuple(

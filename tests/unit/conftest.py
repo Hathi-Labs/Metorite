@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.unit import _stop_flags
+
 
 @pytest.fixture
 def no_copilot_cli_download(monkeypatch):
@@ -67,3 +69,10 @@ def no_granted_live_apps(monkeypatch):
     from orchestrator import app_tools
 
     monkeypatch.setattr(app_tools, "_granted_live_apps", lambda agent_name: [])
+
+
+@pytest.fixture(autouse=True)
+def _clear_the_job_stop_flags():
+    """No test inherits a stopped job from the test before it (task 4982)."""
+    _stop_flags.reset()
+    yield

@@ -134,7 +134,7 @@ How it copies:
 1. The first copy of the day reads the ledgers. Then it reads the vouchers of
    this financial year and the last one, one month in each request.
 2. Each later copy reads the ledgers again. Then it reads only the vouchers
-   with an `AlterID` above the highest one in the copy (recording R13).
+   with an `AlterID` above the highest one in the copy (recording R13b).
 3. A voucher that someone deletes in TallyPrime moves no `AlterID`. The copy
    keeps it until the next first copy of the day. This is a known gap.
 4. This slice copies the ledgers and the vouchers, because only those tools
@@ -149,8 +149,15 @@ How it copies:
   and the number go in only as the values of two TDL variables, so they never
   become part of the formula. Two vouchers with one number answer a request
   for the GUID. Recording R12 proves the request on a real TallyPrime.
-- `ledger_statement` answers `opening` and `closing` as null. Recording R06
-  shows where Tally puts them, and then the tool reads them.
+- `ledger_statement` reads the ledger with its balance on `to_date`, then
+  the vouchers of the range that touch it. The closing is Tally's balance,
+  and the opening is the closing less the movement of the range. A range
+  with no entries answers the note "No entries in this range." A name that
+  matches no ledger answers one plain sentence. R06c and R06d prove the
+  requests (`RERECORD.md`).
+- `find_ledgers` reads the ledger list with the period of this financial
+  year, and keeps it for 5 minutes. An empty `CLOSINGBALANCE` answers
+  `closing` as null, never as zero.
 - `trial_balance` reads from 1 April of the financial year that holds
   `as_of`.
 - `profit_and_loss` takes 366 days or less.
@@ -354,7 +361,7 @@ when the recorded one lands.
 | # | Request | Why |
 |---|---|---|
 | R01 | `curl -s -i http://127.0.0.1:9000/` (a GET with no body) | `is_up` reads "up" from any 200 answer. Record the exact body, so that the bridge can tell TallyPrime from another program on port 9000 |
-| R02 to R13 | The files that `record-requests` writes (below) | Each tool builds on one of them. `reader/recording.py` says why for each. In R11, put the GUID of one voucher from the R09 answer in place of the zeros. In R12, put the type and the number of that voucher in place of the placeholders. R13 must return the January vouchers with an `ALTERID` in each |
+| R02 to R13 | The files that `record-requests` writes (below) | Each tool builds on one of them. `reader/recording.py` says why for each. In R11, put the GUID of one voucher from the R09 answer in place of the zeros. In R12, put the type and the number of that voucher in place of the placeholders. R13b must return the vouchers of the month with an `ALTERID` in each. `RERECORD.md` lists the requests that wait for the next recording |
 
 Write the requests with the real names. Then send each one, and keep the
 answer and its headers:
@@ -365,5 +372,5 @@ cd rec
 for %f in (R*.xml) do curl -s -D %~nf.headers.txt -X POST http://127.0.0.1:9000 --data-binary @%f -o %~nf.answer.xml
 ```
 
-For each answer, note the encoding in the headers. For R06, note if the
+For each answer, note the encoding in the headers. For R06c, note if the
 amounts of the Dr ledger are negative. That proves the sign rule of brief §5.5.

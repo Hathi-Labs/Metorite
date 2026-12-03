@@ -1340,16 +1340,34 @@ def _not_before_reopen_sql(q: str) -> str:
     )
 
 
-_OPEN_ELICITATIONS_SQL = (
-    "SELECT DISTINCT ON (a.run_id) a.*"
-    "  FROM pm_agent_run_activities a"
-    " WHERE a.run_id = ANY(CAST(:ids AS uuid[]))"
+#: SW-122. The test of "the activity ``a`` is an open elicitation". ONE text:
+#: :data:`_OPEN_ELICITATIONS_SQL` and :func:`open_question_sql` both read it.
+_OPEN_ELICITATION_TEST = (
     "   AND a.type = 'elicitation'"
     "   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities p"
     "                    WHERE p.run_id = a.run_id AND p.in_reply_to = a.id)"
     + _not_before_reopen_sql("a")
+)
+
+_OPEN_ELICITATIONS_SQL = (
+    "SELECT DISTINCT ON (a.run_id) a.*"
+    "  FROM pm_agent_run_activities a"
+    " WHERE a.run_id = ANY(CAST(:ids AS uuid[]))"
+    + _OPEN_ELICITATION_TEST
     + " ORDER BY a.run_id, a.seq DESC"
 )
+
+
+def open_question_sql(run_id: str) -> str:
+    """SW-122. True when the run whose id is the SQL expression *run_id* has an
+    open elicitation, as :data:`_OPEN_ELICITATIONS_SQL` finds it. For me keeps
+    a run only when that read finds its question, so :func:`waits_on_sql` needs
+    the same test in SQL."""
+    return (
+        "EXISTS (SELECT 1 FROM pm_agent_run_activities a"
+        f" WHERE a.run_id = {run_id}" + _OPEN_ELICITATION_TEST + ")"
+    )
+
 
 _LATEST_EPHEMERAL_SQL = """
 SELECT DISTINCT ON (a.run_id) a.*
@@ -2964,6 +2982,16 @@ def _agent_connection(user: UserContext) -> str | None:
     return str(agent.connection_id) if agent is not None else None
 
 
+async def _own_run(db: Any, args: dict[str, Any], session: str | None) -> Any | None:
+    """The caller's own open run (:data:`_OPEN_RUN_SQL`), or None. SW-7: an
+    agent session adopts an own run that has no session key."""
+    own = (await db.execute(text(_OPEN_RUN_SQL), args)).fetchone()
+    if own is not None and session is not None and own.session_key is None:
+        await db.execute(text(_ADOPT_SQL), {"rid": str(own.id), "sk": session})
+        own = (await db.execute(text(_OPEN_RUN_SQL), args)).fetchone()
+    return own
+
+
 async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
                      connection: str | None, session: str | None) -> Any | None:
     """The ONE gate of EA-14a, before any run opens on *task_id*.
@@ -2982,7 +3010,11 @@ async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
     * Another run whose lease ended (and, for a question, three leases), or
       whose connection is revoked or expired (SW-13c): the run moves to
       ``abandoned``, and None comes back.
-    * Any other open run: 409 ``task_held``.
+    * Any other open run: 409 ``task_held``. Task 4994: first the gate reads
+      the own run again. A start of this caller can commit between the first
+      read and the read of the holder, because each statement sees new
+      commits. Then the holder is the caller's own run, and the gate returns
+      it.
 
     There is no task row lock. The arbiter is the partial unique index
     ``pm_agent_runs_one_open_per_task``: two callers that both read "free"
@@ -2993,10 +3025,7 @@ async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
     order of ``open_run_for_claim`` (run, then task row).
     """
     args = _open_run_args(task_id, me, via, connection, session)
-    own = (await db.execute(text(_OPEN_RUN_SQL), args)).fetchone()
-    if own is not None and session is not None and own.session_key is None:
-        await db.execute(text(_ADOPT_SQL), {"rid": str(own.id), "sk": session})
-        own = (await db.execute(text(_OPEN_RUN_SQL), args)).fetchone()
+    own = await _own_run(db, args, session)
     if own is not None:
         return own
     for _ in range(3):
@@ -3006,6 +3035,9 @@ async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
         if holder is None:
             return None
         if not _free(holder):
+            own = await _own_run(db, args, session)  # task 4994
+            if own is not None:
+                return own
             raise _task_held(holder, me=me, via=via, connection=connection,
                              session=session)
         if await _take_over(db, holder, me=me, via=via):
@@ -4687,6 +4719,7 @@ async def list_my_agent_runs(
     cursor: str | None = None,
     order: str = Query("newest", pattern="^(newest|oldest)$"),
     with_task: bool = False,
+    waiting_on: str | None = Query(None, max_length=320),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """The caller member's runs across the tasks they can see, newest first.
@@ -4695,7 +4728,21 @@ async def list_my_agent_runs(
     session calls this with ``needs_agent=true`` first. ``order=oldest`` lists
     the oldest run first (the "Waiting for you" list). ``with_task=true`` adds
     ``task: {number, title, project_name}`` to each row, from one more query.
+
+    SW-122. ``waiting_on`` names a person. Then the rows are the runs that For
+    me of that person lists (:func:`waits_on_sql`), from each member, and not
+    only the caller's runs. The task visibility of the CALLER still bounds
+    them, so the read never widens visibility (R5). The caller can open each
+    such run through its task already. The address is folded to lower case.
+    The other filters still apply. With ``AGENT_QUESTIONS_ORGS`` off for the
+    org, For me answers 404, and so does ``waiting_on``. With no
+    ``waiting_on``, the read is as it was.
     """
+    won = None if waiting_on is None else waiting_on.strip().lower()
+    if won is not None and not agent_questions_allowed(
+        getattr(user, "organization_id", None),
+    ):
+        raise HTTPException(status_code=404, detail="Not Found")
     if status is not None and status not in RUN_STATUSES:
         raise HTTPException(
             status_code=422, detail=f"Unknown status '{status}'. One of: {list(RUN_STATUSES)}.",
@@ -4714,6 +4761,11 @@ async def list_my_agent_runs(
             f" AND {task_visibility_clause(vis)})",
         ]
         params: dict[str, Any] = {**vis.params, "me": _member(user)}
+        if won is not None:
+            # SW-122. For me of the named person replaces "the caller's own
+            # runs". The visibility clause above stays.
+            clauses[0] = waits_on_sql("r", me="won")
+            params["won"] = won
         if status == "stale":
             # `stale` is never stored (§12.1). It is the derived state.
             clauses.append(f"({AGENT_RUN_STATE_SQL}) = 'stale'")
@@ -5280,6 +5332,30 @@ def question_reason_sql(run: str, *, me: str = "me") -> str:
         f"(CASE WHEN NOT {answerable_question_sql(f'{run}.id')}"
         f" AND lower({run}.member_email) = :{me} THEN 'my_agent'"
         f" ELSE {answer_reason_sql(run, me=me)} END)"
+    )
+
+
+def waits_on_sql(run: str, *, me: str = "me") -> str:
+    """SW-122 (``agent_coordination.md`` §5.13.6). ONE text of "For me of the
+    person lists the run alias *run*". It binds ``:me``, or the name in *me*,
+    to the address of that person in lower case.
+
+    The run is a task run in ``awaiting``. It has an open question
+    (:func:`open_question_sql`). The list shows that question to the person
+    (:func:`listed_question_sql`), and the person has a reason
+    (:func:`question_reason_sql`). The role test is not here: For me is the
+    "mine" list, and a role does not put a question in it.
+
+    ``agent_questions.questions_sql`` reads it for For me, and
+    ``list_my_agent_runs`` reads it for ``waiting_on``. So the two reads cannot
+    drift. Neither read checks task visibility here. Each caller adds its own
+    ``task_visibility_clause``. Fence: ``tests/unit/test_waiting_on_r8.py``.
+    """
+    return (
+        f"({run}.task_id IS NOT NULL AND {run}.status = 'awaiting'"
+        f" AND {open_question_sql(f'{run}.id')}"
+        f" AND {listed_question_sql(run, me=me)}"
+        f" AND {question_reason_sql(run, me=me)} IS NOT NULL)"
     )
 
 

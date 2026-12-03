@@ -191,7 +191,8 @@ def test_the_two_writes_join_the_pack_and_say_what_they_do() -> None:
     """A8 (annotations) and the pack. Mutation: say a write only reads, or that
     it leaves Metorite, or drop it from the pack -> red."""
     names = tuple(fn.__name__ for fn in ar.AGENT_REGISTRY_TOOLS)
-    assert names[-2:] == WRITES
+    at = names.index(WRITES[0])
+    assert names[at:at + len(WRITES)] == WRITES
     assert tuple(sf.SKILL_FAMILIES["agent-registry"]["tools"]) == names
     for name in WRITES:
         hints = get_annotations(name)
@@ -219,7 +220,8 @@ def test_the_two_rows_are_covered_by_the_two_tools() -> None:
     assert cp.COVERED["PATCH /api/agent/{}"] == "agent_registry_rename"
     for row in ("PUT /api/agent/{}/skills", "PATCH /api/agent/{}"):
         assert row not in cp.DEBT and row not in cp.EXEMPT
-    assert cp.DEBT_CEILING["agents"] == 9
+    # PAR-10b-2a (task 4834) took the ceiling on from 9 to 6.
+    assert cp.DEBT_CEILING["agents"] == 6
     assert 4018 in cp.WAVES["P-6"][2]
 
 
@@ -727,7 +729,8 @@ async def test_the_same_name_shows_no_card(gw: WriteGateway, card: Card) -> None
 
 @pytest.mark.parametrize("name", [
     "Sales​Bot", "Sales‮Bot", "Sales\nBot", "Sales\tBot",
-    OPENAI_KEY, f"bot {GH_TOKEN}", "password=hunter2abc", "api_key: zzzzzzzz",
+    OPENAI_KEY, pytest.param(f"bot {GH_TOKEN}", id="bot-with-github-token"),
+    "password=hunter2abc", "api_key: zzzzzzzz",
     "a" * (ar.MAX_DISPLAY_NAME_CHARS + 1), "Sales «Bot»", "»", "«",
 ])
 async def test_a_bad_name_shows_no_card_and_sends_nothing(gw: WriteGateway, card: Card,
@@ -770,7 +773,7 @@ def test_with_the_switch_off_no_write_passes_as_a_held_card_write(monkeypatch) -
     """``HELD_CARD_WRITES_ORGS`` is the kill switch. Off, no tool passes, and
     the rule before D169 binds: an ``open_world=False`` write stays."""
     _switch(monkeypatch, "")
-    for fn in ar.AGENT_REGISTRY_TOOLS[-2:]:
+    for fn in [f for f in ar.AGENT_REGISTRY_TOOLS if f.__name__ in WRITES]:
         assert egress.is_held_card_write(fn) is False
         assert egress.is_held_chat_off(fn, owner="org-admin") is False
 
@@ -1152,6 +1155,6 @@ def test_the_pack_rules_name_the_two_writes_and_nothing_more() -> None:
     for name in WRITES:
         assert name in rules
     assert "have no tool yet" not in rules
-    assert re.search(r"register, pull or remove an agent, or to review a commit", rules)
+    assert re.search(r"To review a commit, tell the member to use the", rules)
     text = sf.SKILL_FAMILIES["agent-registry"]["description"]
-    assert "No tool registers, pulls or removes an agent" in text
+    assert "No tool reviews a commit" in text

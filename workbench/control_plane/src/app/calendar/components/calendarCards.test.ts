@@ -62,3 +62,19 @@ describe("the due days of the rail", () => {
     expect(block).not.toContain("Math.ceil");
   });
 });
+
+describe("the grid and the app top bar", () => {
+  it("keeps the sticky header inside the grid's own stacking context", () => {
+    // The header is z-10, and so is the top bar that holds the settings panel.
+    expect(grid).toContain('<div className="isolate min-w-fit">');
+    expect(grid).toContain('<div className="sticky top-0 z-10 bg-background">');
+  });
+
+  it("keeps the context menus outside that stacking context", () => {
+    // Inside it, their z-80 would lose to the rail cards and the top bar.
+    const closed = grid.indexOf("{/* block context menu");
+    const root = grid.indexOf('<div className="isolate min-w-fit">');
+    expect(grid.slice(closed - 40, closed)).toMatch(/<\/div>\s*<\/div>\s*$/);
+    expect(grid.indexOf("<ContextMenu", root)).toBeGreaterThan(closed);
+  });
+});

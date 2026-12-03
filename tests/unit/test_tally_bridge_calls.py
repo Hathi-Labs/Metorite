@@ -105,7 +105,8 @@ def test_the_61st_call_in_a_minute_is_refused_and_never_reaches_tally(caplog_cal
     result = call(server, "find_ledgers", {"query": "a"})
     assert result.isError is True
     assert result.content[0].text.startswith("The bridge takes 60 calls a minute. Try again in ")
-    assert reader.posts == 60
+    # find_ledgers keeps the ledger list for a time (TLR-6): one read only.
+    assert reader.posts == 1
     assert lines(caplog_calls)[-1]["result"] == "rate_limited"
 
 
