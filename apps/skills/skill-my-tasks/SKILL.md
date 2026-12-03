@@ -25,7 +25,7 @@ The fence is `tests/unit/test_skill_task_lens.py`.
 | `my_tasks_delegate(item_id, …)` | `PUT …/assignees` and the overlay, or `organize` when a project is named |
 | `my_tasks_subtasks` / `my_tasks_add_subtasks` | `GET /projects/tasks?parent_task_id=`, `POST /projects/tasks` |
 | `my_tasks_archive(item_id, restore)` | `POST /projects/tasks/{id}/archive` or `/unarchive` |
-| `my_tasks_schedule` / `my_tasks_unschedule` | `PATCH /projects/tasks/{id}/personal` |
+| `my_tasks_schedule(item_id, start, end, minutes)` / `my_tasks_unschedule` | `PATCH /projects/tasks/{id}/personal`. `start="now"` is the next quarter hour |
 | `my_tasks_list_schedule(from, to)` | `GET /projects/my/calendar` |
 | `my_tasks_list_events(from, to)` | `GET /projects/my/calendar`, the `entries` key only. The `calendar-day` pack holds it (CE-15) |
 | `my_tasks_accounts()` / `my_tasks_sync()` | No call. They answer that no tool is connected |
