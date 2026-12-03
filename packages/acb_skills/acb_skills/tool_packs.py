@@ -692,6 +692,13 @@ _CALENDAR_DAY_WORDS = (
     # bare "block the next" would load the pack in a mail turn.
     "block the next hour", "block the next half hour", "block the next 30 minutes",
     "block the next 2 hours", "block the next two hours", "my calendar", "day planner",
+    # CAL-6c (task 1680): three requests of the scripted eval loaded no pack:
+    # a block of some hours, "move my 3pm block" and the buffer between
+    # meetings. Phrases again: a bare "block", "hours" or "buffer" would load
+    # the pack in a mail turn. Fence: test_calendar_chat_eval.py.
+    *(f"block {hours} hours" for hours in (2, 3, 4, "two", "three", "four")),
+    *(f"my {hour}{half} block" for hour in range(1, 13) for half in ("am", "pm")),
+    "buffer between meetings",
     "one thing for today", "roll over my tasks", "rollover",
     # CAL-2 (task 1676): the calendar settings. Each is a phrase, as a bare
     # "settings" or "hours" would load the pack in a mail or a CRM turn.
