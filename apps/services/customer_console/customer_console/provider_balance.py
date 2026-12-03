@@ -813,17 +813,37 @@ def probe_all(engine: Any, *, client: httpx.Client | None = None) -> int:
     return len(results)
 
 
+#: The reason of a ``key`` verdict for a vendor that signs with the machine's
+#: identity. It has no key to reject: the token step failed, or Google refused
+#: the identity (``vertex_identity.TOKEN_FAILED_STATUS``).
+_SIGNED_KEY_REASON = (
+    "The platform's Google identity got no token, or Google refused it, on "
+    "recent calls. Check the service account of the machine and its role."
+)
+
+
 def health_report(
     conn: Any,
     *,
     now: datetime | None = None,
     env: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """One row per LIVE PLATFORM credential, judged by :func:`assess`."""
-    from customer_console import store
+    """One row per LIVE PLATFORM credential, judged by :func:`assess`.
+
+    ⚠️ **And one row per vendor that signs with the machine's identity**
+    (AROH-4c, task 4812). Vertex holds no key row, and the platform pays for
+    its calls, so its outage must show here too. It exposes no balance, so it
+    reads as a vendor with no probe, and its refusals and served calls decide
+    it. While the setting is off the set is empty, and the report is the same
+    as before.
+    """
+    from customer_console import store, vertex_identity
 
     now = now or datetime.now(UTC)
     names = store.provider_platform_names(conn)
+    signed = vertex_identity.machine_identity_vendors()
+    if signed:
+        names = sorted(set(names) | signed)
     health = store.provider_health_rows(conn)
     low_usd = low_line_usd(env)
     window = _refusing_window(env)
@@ -837,6 +857,11 @@ def health_report(
     for name in names:
         h = health.get(name, {})
         seen = refusals.get(name, {})
+        # A vendor with no key has no probe. "Not checked yet" would wait for
+        # a probe that never comes, so it reads as a vendor with no balance.
+        probe_status = h.get("probe_status")
+        if probe_status is None and name in signed:
+            probe_status = "not_exposed"
         verdict = assess(
             HealthInput(
                 provider=name,
@@ -844,7 +869,7 @@ def health_report(
                 currency=h.get("currency"),
                 available=h.get("available"),
                 balance_checked_at=h.get("balance_checked_at"),
-                probe_status=h.get("probe_status"),
+                probe_status=probe_status,
                 probe_http=h.get("probe_http"),
                 low_threshold=h.get("low_threshold"),
                 last_refusal_by_status=seen.get("by_status", {}),
@@ -861,7 +886,11 @@ def health_report(
             {
                 "provider": name,
                 "status": verdict.status,
-                "reason": verdict.reason,
+                "reason": (
+                    _SIGNED_KEY_REASON
+                    if name in signed and verdict.cause == "key"
+                    else verdict.reason
+                ),
                 # Why, so the console's headline names the real cause:
                 # payment, key, rate_limit, balance, probe or invisible.
                 "cause": verdict.cause,
@@ -881,6 +910,10 @@ def health_report(
                 "last_refusal_at": _iso(seen.get("last_at")),
                 "refusals_24h": seen.get("refusals", 0),
                 "server_errors_24h": seen.get("server_errors", 0),
+                # AROH-4c (review P2-c): the console words a failure of this
+                # row as the identity's, not a key's. Only on such a row, so
+                # the off state keeps its bytes.
+                **({"machine_identity": True} if name in signed else {}),
             }
         )
     return out

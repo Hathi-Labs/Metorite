@@ -184,7 +184,7 @@ def _go(world: Any, fn: Any) -> Any:
 
 async def _create(org: str, member: str = ANA, mid: str = MID) -> store.Package:
     async with tenant_session(org) as db:
-        return await store.create_package(db, member, _manifest(mid))
+        return await store.create_package(db, member, _manifest(mid), author=store.NO_HISTORY)
 
 
 def _count(world: Any, where: str = "format = 'manifest'") -> int:
@@ -341,7 +341,7 @@ def test_r8_a_package_at_the_store_limit_passes_the_check(world) -> None:
 
     async def go() -> store.Package:
         async with tenant_session(a) as db:
-            return await store.create_package(db, ANA, at)
+            return await store.create_package(db, ANA, at, author=store.NO_HISTORY)
 
     pkg = _go(world, go)
     assert pkg.manifest == at
@@ -425,7 +425,7 @@ def test_r8_update_manifest_replaces_the_manifest_and_keeps_the_slug(world) -> N
     async def go() -> tuple[store.Package, store.Package | None]:
         made = await _create(a)
         async with tenant_session(a) as db:
-            return made, await store.update_manifest(db, ANA, made.id, new)
+            return made, await store.update_manifest(db, ANA, made.id, new, author=store.NO_HISTORY)
 
     made, updated = _go(world, go)
     assert updated is not None and updated.manifest == new
@@ -444,7 +444,7 @@ def test_r8_update_manifest_refuses_a_new_manifest_id(world) -> None:
         made = await _create(a)
         async with tenant_session(a) as db:
             with pytest.raises(store.PackageStoreError) as exc:
-                await store.update_manifest(db, ANA, made.id, _manifest(mid="other-id"))
+                await store.update_manifest(db, ANA, made.id, _manifest(mid="other-id"), author=store.NO_HISTORY)
             return made, str(exc.value), await store.get_package(db, ANA, made.id)
 
     made, message, after = _go(world, go)
@@ -464,9 +464,9 @@ def test_r8_an_invalid_manifest_writes_nothing(world) -> None:
         out: dict[str, Any] = {"made": made}
         async with tenant_session(a) as db:
             with pytest.raises(store.PackageStoreError) as created:
-                await store.create_package(db, ANA, bad)
+                await store.create_package(db, ANA, bad, author=store.NO_HISTORY)
             with pytest.raises(store.PackageStoreError) as updated:
-                await store.update_manifest(db, ANA, made.id, bad)
+                await store.update_manifest(db, ANA, made.id, bad, author=store.NO_HISTORY)
             # A failed statement would end the transaction, and this read
             # would raise.
             out["after"] = await store.get_package(db, ANA, made.id)
@@ -498,7 +498,7 @@ def test_r8_a_manifest_that_jsonb_refuses_or_grows_writes_nothing(world) -> None
         async with tenant_session(a) as db:
             for doc in (grown, nul):
                 with pytest.raises(store.PackageStoreError):
-                    await store.create_package(db, ANA, doc)
+                    await store.create_package(db, ANA, doc, author=store.NO_HISTORY)
             return await store.list_packages(db, ANA)
 
     assert _go(world, go) == []
@@ -518,7 +518,7 @@ def test_r8_org_b_reads_and_writes_nothing_of_org_a(world) -> None:
             out["get"] = await store.get_package(db, ANA, made.id)
             out["list"] = await store.list_packages(db, ANA)
             out["update"] = await store.update_manifest(
-                db, ANA, made.id, _manifest(name="Taken over"))
+                db, ANA, made.id, _manifest(name="Taken over"), author=store.NO_HISTORY)
             out["raw"] = (await db.execute(text(
                 "SELECT count(*) FROM apps WHERE id = CAST(:i AS uuid)"),
                 {"i": made.id})).scalar_one()
@@ -561,7 +561,7 @@ def test_r8_a_member_reads_and_writes_only_their_own_packages(world) -> None:
                 "ben_gets_anas": await store.get_package(db, BEN, anas.id),
                 "ben_lists": await store.list_packages(db, BEN),
                 "ben_updates_anas": await store.update_manifest(
-                    db, BEN, anas.id, _manifest(name="Mine now")),
+                    db, BEN, anas.id, _manifest(name="Mine now"), author=store.NO_HISTORY),
             }
 
     out = _go(world, go)

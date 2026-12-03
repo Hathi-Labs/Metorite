@@ -55,3 +55,11 @@ def write_allowed(org: str | None, member: str | None = None) -> bool:
     return (read_allowed(org, member)
             and _named(get_settings().calendar_sync_write, org)
             and (member is None or _member_ok(member)))
+
+
+def invites_allowed(org: str | None) -> bool:
+    """True when ``CALENDAR_INVITES_ORGS`` names the org (CE-16, CE-17).
+
+    Off, no mailed invite is read or shown, and no UID match runs. It does not
+    depend on the sync flags: an invite needs no synced calendar."""
+    return _named(get_settings().calendar_invites_orgs, org)

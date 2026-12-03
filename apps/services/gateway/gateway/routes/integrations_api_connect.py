@@ -10,6 +10,7 @@ pure helpers are in ``gateway/connections/api/connect.py``.
     POST  /integrations/api/salesforce/connect    (API-11)
     GET   /integrations/api/salesforce            (API-11)
     POST  /integrations/api/org/connect           (API-8a S3b)
+    POST  /integrations/api/org/draft             (API-8a S4a and S4b)
 
 ⚠️ **Dark by org.** The first dependency of the router answers 404 while
 ``API_CONNECTIONS_ORGS`` does not hold the org of the session
@@ -92,6 +93,22 @@ then the provider lock, and counts the cap of 25 under the org lock. :func:`disc
 drops the sealed key, in one transaction under the same lock. Fences:
 ``tests/unit/test_api_org_templates.py``,
 ``tests/unit/test_api_org_templates_r8.py`` (R8).
+
+**The document draft (API-8a S4a, §2.14).** ``POST .../org/draft`` takes
+``{document_url}`` and needs the same two flags and the same permission. It
+checks the address with no lookup, spends one call of the limiter and one of
+the daily cap (``api-discover``, 30 for each org), then
+``connections/api_discovery.py`` fetches the document ONCE, and a child
+process with hard limits parses it and converts it. In this document mode, it writes no row and calls no model.
+Fences: ``tests/unit/test_api_discovery_draft.py``,
+``tests/unit/test_api_discovery_r8.py`` (R8).
+
+**The AI draft (API-8a S4b, §2.14).** The same route takes ``{name}`` in
+place of ``{document_url}``, never both. With the Router off it answers 503
+``ai_unavailable`` and spends nothing. Else it spends the same two limits,
+makes ONE metered model call (``api_discovery_ai.draft_from_name``), and runs
+the answer through the checks of a document op. No fetch runs. Fence:
+``tests/unit/test_api_discovery_ai.py``.
 """
 
 from __future__ import annotations
@@ -100,7 +117,7 @@ import asyncio
 import hashlib
 import json
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 import httpx
@@ -111,7 +128,14 @@ from acb_common.connector_result_card import result_card
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from gateway import outbound_guard
-from gateway.connections import api_egress, api_org_templates, mcp_tools, store
+from gateway.connections import (
+    api_discovery,
+    api_discovery_ai,
+    api_egress,
+    api_org_templates,
+    mcp_tools,
+    store,
+)
 from gateway.connections.api import connect, salesforce
 from gateway.connections.api.zoho_books import ZOHO_BOOKS
 from gateway.crm_sources.base import (
@@ -1081,6 +1105,105 @@ async def connect_org_template(
         operations=[op.name for op in template.operations])
 
 
+# ── The document draft (API-8a S4a, §2.14 "Discovery (S4)") ─────────────────
+
+ORG_DRAFT_ROUTE = "/api/org/draft"
+
+
+def _discover_http(exc: api_discovery.Refused) -> HTTPException:
+    """The HTTP answer of a refusal of the draft. Only the code, a status
+    number or a closed ``kind``."""
+    return HTTPException(status_code=exc.status, detail=exc.detail())
+
+
+async def _discover_spend(org: str, member: str) -> None:
+    """The two limits of a draft, before the fetch: one call of the limiter
+    in :data:`api_discovery.DISCOVER_NAMESPACE`, then one call of the daily
+    cap of the org. Over a limit is 429 with ``Retry-After``. A cache that
+    does not answer is 503, and nothing goes out."""
+    try:
+        await mcp_tools._spend(org, member, namespace=api_discovery.DISCOVER_NAMESPACE)
+    except mcp_tools.LiveLimited as exc:
+        raise HTTPException(status_code=429, detail={"code": "rate_limit"},
+                            headers={"Retry-After": str(exc.retry_after)}) from None
+    except mcp_tools.ListFailed:
+        raise HTTPException(status_code=503, detail={"code": "limiter_unavailable"}) from None
+    try:
+        await api_egress.spend_day(
+            org, _redis, datetime.now(UTC), namespace=api_discovery.DISCOVER_NAMESPACE,
+            counter=api_discovery.DISCOVER_DAILY_COUNTER, cap=api_discovery.DISCOVER_DAILY_CAP,
+            code=api_discovery.DISCOVER_DAILY_CODE)
+    except api_egress.Refused as exc:
+        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after is not None else None
+        raise HTTPException(status_code=exc.status, detail={"code": exc.code},
+                            headers=headers) from None
+
+
+@router.post(ORG_DRAFT_ROUTE,
+             dependencies=[Depends(require_api_discovery),
+                           require_permission(MANAGE_PERMISSION)])
+async def draft_org_template(
+    request: Request, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """A draft of an org template from an OpenAPI document (§2.14, S4a), or
+    from the name of an API (S4b, :func:`_draft_from_name`).
+
+    The order: the body and the address (400 ``bad_document_url``, no
+    lookup), the two limits, the ONE fetch, the parse and the converter in a
+    child process with hard limits (``api_discovery.draft_in_child``), then ``replaces_existing`` in the tenant session. The
+    route writes no row and, in this document mode, calls no model. No answer and no log line holds
+    the path or the query of the address, a text of the document or the
+    body. The answer is the contract of S5 (``api_discovery.Draft.answer``).
+    """
+    org = _organization(user)
+    member = _member(user)
+    try:
+        mode, value = api_discovery.read_draft_body(await request.body())
+    except api_discovery.Refused as exc:
+        raise _discover_http(exc) from None
+    if mode == api_discovery.MODE_NAME:
+        return await _draft_from_name(org, member, value)
+    await _discover_spend(org, member)
+    try:
+        body = await api_discovery.fetch_document(value)
+        draft = await api_discovery.draft_in_child(body, value)
+    except api_discovery.Refused as exc:
+        _log.warning("api.discover_refused", mode="document", code=exc.code)
+        raise _discover_http(exc) from None
+    async with tenant_session(org) as db:
+        replaces = await api_org_templates.holds(db, org, draft.template_id)
+    _log.info("api.discover_draft", mode="document", host=draft.host, seen=draft.seen,
+              kept=draft.kept, dropped=draft.dropped_count, truncated=draft.truncated)
+    return draft.answer(replaces_existing=replaces)
+
+
+async def _draft_from_name(org: str, member: str, name: str) -> dict[str, Any]:
+    """The AI draft of the route (§2.14 "The AI draft (S4b)").
+
+    The order: the Router check (503 ``ai_unavailable``, no call and no
+    limit spent), the two limits, the ONE model call, the checks of the
+    answer, then ``replaces_existing`` in the tenant session. No fetch runs,
+    and nothing fetches ``suggested_document_url``. No session is open
+    during the call. No log line holds the name or the answer of the model.
+    """
+    from acb_llm import routed
+
+    if not routed.routing_is_on():
+        raise _discover_http(api_discovery.Refused(503, "ai_unavailable"))
+    await _discover_spend(org, member)
+    try:
+        draft, suggested = await api_discovery_ai.draft_from_name(member, name)
+    except api_discovery.Refused as exc:
+        _log.warning("api.discover_refused", mode="name", code=exc.code)
+        raise _discover_http(exc) from None
+    async with tenant_session(org) as db:
+        replaces = await api_org_templates.holds(db, org, draft.template_id)
+    _log.info("api.discover_draft", mode="name", host=draft.host, seen=draft.seen,
+              kept=draft.kept, dropped=draft.dropped_count, truncated=draft.truncated)
+    return draft.answer(replaces_existing=replaces, guessed=True,
+                        suggested_document_url=suggested)
+
+
 async def disconnect_org_template(org: str, provider: str) -> store.Connection | None:
     """Delete the template row and drop the sealed key of an org template.
 
@@ -1107,6 +1230,7 @@ __all__ = [
     "disconnect_books",
     "disconnect_org_template",
     "disconnect_salesforce",
+    "draft_org_template",
     "require_api_connections",
     "require_api_discovery",
     "router",

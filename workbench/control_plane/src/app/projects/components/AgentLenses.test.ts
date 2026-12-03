@@ -72,12 +72,12 @@ describe("the toolbar (AMR-5)", () => {
     expect(words(out)).toEqual(["Everyone", "Active", "All", "Map", "List", "Collapse all", "Expand all", "Group by machine"]);
     expect(words(toolbar(lenses({ initialMode: "all" })))).toEqual(words(out));
     // In a narrow column the words of the switch hide, and stay its names.
-    expect(out).toContain('<span class="@max-[40rem]:sr-only">Active</span>');
+    expect(out).toContain('<span class="@max-[46rem]:sr-only">Active</span>');
     expect(out).toContain('aria-label="Agents shown"');
     expect(out).toContain('aria-label="Find a session, task or subagent"');
     expect(out).toContain("People");
-    // The People button, the two sides of the switch, Map and List, the two folds, the machine switch, and the find box.
-    expect(out.split("<button").length - 1).toBe(8);
+    // The People button, the two sides of the switch, Map and List, the two folds, the machine switch, the View options menu button (AMR-21b), and the find box.
+    expect(out.split("<button").length - 1).toBe(9);
     expect(out.split("<input").length - 1).toBe(1);
   });
   it("starts on Active", () => {
@@ -95,7 +95,7 @@ describe("the toolbar (AMR-5)", () => {
     expect(lenses()).not.toContain("data-agent-question-pager");
     const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
     expect(source).toContain("{stops.length > 0 ? (");
-    expect(source).toContain("<span className={MODE_WORD}>{NEEDS_YOU}</span> {stops.length}");
+    expect(source).toContain("<span className={LAYOUT_WORD}>{NEEDS_YOU}</span> {stops.length}");
     for (const way of ["goQuestion(-1)", "goQuestion(1)"]) expect(source).toContain(way);
   });
   it("opens the legend from one button, and keeps it shut at the start", () => {

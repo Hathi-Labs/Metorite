@@ -30,17 +30,20 @@ import * as AppButton from "@/components/ui/Button";
 import { FRAME_CSP, buildSrcDoc } from "@/lib/theme/sandbox-frame";
 import { THEME } from "@/lib/theme/themes";
 
-import { buildFrameBundle, buildFrameCss, kitClosure } from "./frameBuild";
+import { buildFrameBundle, buildFrameCss, buildScreenRuntime, kitClosure } from "./frameBuild";
 import {
   COLOUR_LITERAL,
   FRAME_COLOUR_ALIASES,
   KIT_BLOCKS_ENTRY,
+  KIT_ICON_NAMES,
+  KIT_ICON_SHIM,
   KIT_LINK_SHIM,
   frameAliasCss,
   frameMarkup,
   refusedIn,
   refusedSpecifier,
 } from "./frameRuntime";
+import { openThroughParent } from "./kitLink";
 
 const ROOT = path.resolve(__dirname, "../../..");
 const SRC = path.join(ROOT, "src");
@@ -272,6 +275,122 @@ describe("the frame stylesheet (L4 pin 3)", () => {
     expect(html).not.toMatch(/<\/script>"\)/);
     expect(html).toContain("<\\/style>");
     expect(html).toContain('addEventListener("load"');
+  });
+});
+
+// L1a S1 (task 4785). Mutation: put the old text form back
+// (`<script>…${js.replace(/<\/(script)/gi, …)}…</script>`), and this case fails on `<!--`.
+describe("S1: the code of a screen crosses as JSON text", () => {
+  const HOSTILE = [
+    'const a = "<!--<script>";',
+    "const b = `</script><!--<script>`;",
+    "const c = /<!--<script>/u;",
+    "/* <!--<script> </script> */",
+    "// <!--<script>",
+  ].join("\n");
+
+  it("leaves no `<` in the script element, so the parser never leaves script data", () => {
+    const html = frameMarkup([HOSTILE, "window.__second = 1;"], "a{}");
+    const open = html.indexOf("<script>");
+    const close = html.indexOf("</script>", open);
+    expect(open).toBeGreaterThan(0);
+    expect(close).toBe(html.lastIndexOf("</script>"));
+    const body = html.slice(open + "<script>".length, close);
+    expect(body).not.toContain("<");
+    expect(body).toContain("new Function(s[i])");
+  });
+
+  it("runs each script in order, with the text the member wrote", () => {
+    const html = frameMarkup([HOSTILE + "\nwindow.__first = [a, b, String(c)];", "window.__second = window.__first.length;"], "a{}");
+    const body = html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>"));
+    const box: Record<string, unknown> = {};
+    let onLoad: (() => void) | null = null;
+    const removed: unknown[] = [];
+    const el = { parentNode: { removeChild: (x: unknown) => removed.push(x) } };
+    box.document = { currentScript: el };
+    box.window = { addEventListener: (_: string, fn: () => void) => { onLoad = fn; } };
+    box.Function = function (src: string) { return () => vm.runInNewContext(src, { window: box.window, String }); };
+    vm.runInNewContext(body, box);
+    expect(onLoad).not.toBeNull();
+    // L1a fix round, P1-1: the script left the DOM before the load, so screen code reads no script of the frame.
+    // Mutation: drop the removeChild from frameMarkup, and this line fails.
+    expect(removed).toEqual([el]);
+    (onLoad as unknown as () => void)();
+    const w = box.window as Record<string, unknown>;
+    expect(w.__first).toEqual(["<!--<script>", "</script><!--<script>", "/<!--<script>/u"]);
+    expect(w.__second).toBe(3);
+  });
+});
+
+/**
+ * Files of the closure whose icon names no kit block draws. `statusAccent.ts`
+ * holds the glyphs of a task status and a pull request for `TaskMeta`, and the
+ * kit reads only its hues.
+ */
+const ICON_TABLES_NOT_DRAWN = new Set(["src/lib/statusAccent.ts"]);
+
+/** The icon names that the files of the kit closure draw by themselves. */
+function kitIconLiterals(files: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  for (const f of files) {
+    if (ICON_TABLES_NOT_DRAWN.has(f)) continue;
+    const text = readFileSync(path.join(ROOT, f), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
+    for (const m of text.matchAll(/<Icon\b[^>]*?\bname="([A-Za-z0-9]+)"/g)) out.add(m[1]);
+    for (const m of text.matchAll(/<Icon\b[^>]*?\bname=\{([^}]*)\}/g)) {
+      for (const q of m[1].matchAll(/"([A-Z][A-Za-z0-9]+)"/g)) out.add(q[1]);
+    }
+    for (const m of text.matchAll(/\bicon:\s*"([A-Z][A-Za-z0-9]+)"/g)) out.add(m[1]);
+  }
+  return out;
+}
+
+describe("the runtime asset of a screen (L1a D3)", () => {
+  it("holds React 19.2.4, the kit and both shims, and no copy of lucide-react, under 400 KB with brotli", async () => {
+    const { js, css, version, inputs } = await buildScreenRuntime(ROOT);
+    expect(inputs).toContain(KIT_ICON_SHIM);
+    expect(inputs).toContain(KIT_LINK_SHIM);
+    expect(inputs).toContain("src/lib/studio/screenRuntime.ts");
+    expect(inputs.some((p) => p.includes("lucide-react"))).toBe(false);
+    expect(inputs).not.toContain("src/lib/icons.tsx");
+    expect(inputs.some((p) => p.includes("preact"))).toBe(false);
+    const { brotliCompressSync, constants } = await import("node:zlib");
+    const br = brotliCompressSync(Buffer.from(js), { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }).length;
+    expect(br).toBeLessThan(400_000);
+    expect(css).toContain(frameAliasCss());
+    expect(version).toMatch(/^[0-9a-f]{16}$/);
+    const box: Record<string, unknown> = {};
+    box.globalThis = box;
+    box.window = box;
+    vm.runInNewContext(js, box);
+    const rt = box.__ccScreen as { react: string; modules: Record<string, unknown>; mount: unknown };
+    expect(rt.react).toBe(PKG.dependencies.react);
+    expect(Object.keys(rt.modules).sort()).toEqual(["@cc/ui/blocks", "react", "react-dom/client", "react/jsx-runtime"]);
+    expect(typeof rt.mount).toBe("function");
+  }, 120_000);
+
+  it("names each icon that the kit draws by itself, so the parent sends its SVG", async () => {
+    const literal = kitIconLiterals(await kitClosure(ROOT));
+    expect([...literal].sort()).toEqual([...KIT_ICON_NAMES].sort());
+  }, 60_000);
+});
+
+// L1a D5. Mutation: drop the preventDefault of `openThroughParent` -> the first case fails.
+describe("a kit link never moves the frame", () => {
+  it("stops the click and asks the parent, unless a listener stopped it first", () => {
+    const opened: string[] = [];
+    const g = globalThis as unknown as { window?: unknown };
+    const before = g.window;
+    g.window = { cc: { nav: { open: async (h: string) => { opened.push(h); } } } };
+    try {
+      let stopped = false;
+      openThroughParent({ defaultPrevented: false, preventDefault: () => { stopped = true; } }, "/crm");
+      expect(stopped).toBe(true);
+      expect(opened).toEqual(["/crm"]);
+      openThroughParent({ defaultPrevented: true, preventDefault: () => { throw new Error("not again"); } }, "/x");
+      expect(opened).toEqual(["/crm"]);
+    } finally {
+      g.window = before;
+    }
   });
 });
 

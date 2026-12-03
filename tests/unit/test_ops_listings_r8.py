@@ -51,6 +51,7 @@ from acb_common import studio_templates as reg
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_common.studio_access import Viewer
 from fastapi import HTTPException
+from gateway.routes.crm import products as crm_products
 from gateway.routes.studio import invoke, packages
 from gateway.studio import logic, objects_store
 from gateway.studio.objects_store import Write
@@ -174,6 +175,28 @@ def world(promoted, monkeypatch):  # noqa: F811
                     "DELETE FROM apps WHERE id = ANY(CAST(:ids AS uuid[]))"):
             c.execute(text(sql), {"ids": ids})
         c.execute(text("DELETE FROM app_user WHERE email = ANY(:o)"), {"o": [ANA, ZED]})
+        # OPM-1f: the catalog anchor of each org, with its products (the cascade).
+        c.execute(text("DELETE FROM apps WHERE owner_email = 'system:crm' "
+                       "AND organization_id = ANY(CAST(:orgs AS uuid[]))"),
+                  {"orgs": [p.org_a, p.org_b]})
+
+
+async def _add_product(org: str, email: str) -> str:
+    """One catalog product of *org*, through the one write path of a product."""
+    token = bind_tenant(org)
+    try:
+        async with tenant_session(org) as db:
+            record = await crm_products.add_product(db, Viewer(email), {
+                "sku": f"SKU-{uuid.uuid4().hex[:12]}", "name": "Part"})
+    finally:
+        release_tenant(token)
+    return record.id
+
+
+def _product(w: Any, org: str | None = None, email: str = ANA) -> str:
+    """OPM-1f. The id of a new real product of *org* (org A by default). The store
+    refuses a stock item whose product id names no product of the catalog."""
+    return str(_run(w, lambda: _add_product(org or w.a, email)))
 
 
 def _apps(w: Any) -> list[tuple[Any, ...]]:
@@ -326,7 +349,7 @@ def test_r8_one_product_has_one_stock_item(world, monkeypatch) -> None:
     in another case. Two products give two items."""
     w = world
     pid = _install(w, monkeypatch)
-    prod_a, prod_b = str(uuid.uuid4()), str(uuid.uuid4())
+    prod_a, prod_b = _product(w), _product(w)
     status, got = _new_item(w, pid, "Bolt", prod_a)
     assert status == 200, got
     for again in (prod_a, prod_a.upper()):
@@ -335,6 +358,37 @@ def test_r8_one_product_has_one_stock_item(world, monkeypatch) -> None:
     status, got = _new_item(w, pid, "Nut", prod_b)
     assert status == 200, got
     assert _count(w, pid, "item_stock") == 2
+
+
+def test_r8_the_item_form_refuses_a_product_id_that_the_catalog_does_not_list(
+        world, monkeypatch) -> None:
+    """OPM-1f. The form create and the form update of a stock item refuse an id
+    that names no product of the catalog of the org: 422 `field_invalid` on
+    `product`. A product of another org gets the same answer."""
+    w = world
+    pid = _install(w, monkeypatch)
+    ghost, theirs = str(uuid.uuid4()), _product(w, w.b, ZED)
+    want = "Field `product` names no `crm.product` record that you can read."
+    for bad in (ghost, theirs):
+        status, got = _new_item(w, pid, "Bolt", bad)
+        assert status == 422 and got["code"] == "field_invalid", got
+        assert got["fieldErrors"] == [{"field": "product", "message": want}], got
+        assert bad not in json.dumps(got)
+    assert _count(w, pid, "item_stock") == 0
+    mine = _product(w)
+    status, got = _new_item(w, pid, "Bolt", mine)
+    assert status == 200, got
+    rid = str(got["record"]["id"])
+
+    def update(product: str) -> tuple[int, Any]:
+        return _run(w, lambda: _door(w.a, pid, "item_stock_update", {
+            "id": rid, "data": {"product": {"id": product}}}))
+
+    status, got = update(ghost)
+    assert status == 422 and got["code"] == "field_invalid", got
+    assert got["fieldErrors"] == [{"field": "product", "message": want}], got
+    status, got = update(_product(w))
+    assert status == 200, got
 
 
 # ── e. The party claims ───────────────────────────────────────────────────

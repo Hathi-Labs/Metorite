@@ -9,7 +9,9 @@ the step that runs. ``customer_console.prompt_cache`` is the Router's copy of th
 R7 fences named here:
   * ``parity``: the copy and ``acb_llm.apply_prompt_caching`` give the same messages and tools on a
     table of requests, for every vendor. A change to one without the other turns this red.
-  * ``off-is-identity``: with the flag off, the same dict comes back and the sentinel stays.
+  * ``off-is-identity``: with the switch set to an off value, the same dict comes back and the
+    sentinel stays.
+  * ``on-by-default``: with the key unset or blank, an Anthropic step is marked (task 4961).
   * ``marks``: an Anthropic step gets the mark on the stable system block and the last tool, and the
     memory block after the break has none.
   * ``strips``: any other step loses the sentinel and gets no mark.
@@ -19,7 +21,8 @@ R7 fences named here:
 
 Mutation 1: drop the mark on the last tool. ``marks`` and ``parity`` turn red.
 Mutation 2: mark a non-Anthropic step. ``strips`` and ``parity`` turn red.
-Mutation 3: ignore the flag. ``off-is-identity`` turns red.
+Mutation 3: ignore the switch. ``off-is-identity`` turns red.
+Mutation 3b: make an unset key mean off again. ``on-by-default`` turns red.
 Mutation 4: remove the call from ``_kwargs_for``. ``wired-once-per-step`` turns red.
 The door test for a mixed chain is ``test_customer_console_router.py::TestPromptCachePerStep`` (R8).
 """
@@ -119,14 +122,25 @@ def test_parity_with_the_gateway_rule(model, mset, tset):
     assert got.get("tools") == want_tools
 
 
-def test_off_is_identity(monkeypatch):
-    monkeypatch.delenv("CUSTOMER_CONSOLE_PROMPT_CACHE", raising=False)
+@pytest.mark.parametrize("off", ["0", "false", "no", "off", "OFF", " False "])
+def test_off_is_identity(monkeypatch, off):
+    monkeypatch.setenv("CUSTOMER_CONSOLE_PROMPT_CACHE", off)
     body = _body(MESSAGE_SETS["sentinel"], [TOOL_A])
     assert prompt_cache_for_step(body, CLAUDE) is body
     assert CACHE_BREAK in body["messages"][0]["content"]
-    for off in ("0", "false", "no", "", "off"):
-        monkeypatch.setenv("CUSTOMER_CONSOLE_PROMPT_CACHE", off)
-        assert prompt_cache_for_step(body, CLAUDE) is body
+
+
+@pytest.mark.parametrize("value", [None, "", "  ", "1", "true", "yes", "on"])
+def test_on_by_default(monkeypatch, value):
+    """Task 4961: the owner, 2026-12-02, "It should be on by default for everything". A box with
+    no line, a blank line or an on value marks an Anthropic step. Only an off value stops it."""
+    if value is None:
+        monkeypatch.delenv("CUSTOMER_CONSOLE_PROMPT_CACHE", raising=False)
+    else:
+        monkeypatch.setenv("CUSTOMER_CONSOLE_PROMPT_CACHE", value)
+    out = prompt_cache_for_step(_body(MESSAGE_SETS["sentinel"], [TOOL_A]), CLAUDE)
+    assert out["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert out["tools"][-1]["function"]["cache_control"] == {"type": "ephemeral"}
 
 
 def test_an_anthropic_step_is_marked_on_the_stable_block_and_the_last_tool():

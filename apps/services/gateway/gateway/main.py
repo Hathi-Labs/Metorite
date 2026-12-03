@@ -274,6 +274,20 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.chat_tools_warm_skipped", error=str(exc)[:200])
 
+    # STL-2b (task 4906): measure the cost of each tool pack once, on a thread,
+    # so the first seamless turn reads kept rows and never builds an owner on
+    # the event loop. The thread reads SEAMLESS_TOOLS_ORGS on each round, so
+    # the start reads no flag and a SIGHUP flip is followed within a minute.
+    try:
+        import threading as _threading
+
+        from acb_skills import tool_packs as _tool_packs
+
+        _threading.Thread(target=_tool_packs.warm_pack_costs_when_on,
+                          name="pack-costs-warm", daemon=True).start()
+    except Exception as exc:
+        _log.warning("gateway.pack_costs_warm_skipped", error=str(exc)[:200])
+
     # Load the built-in integration credentials.
     #
     # Lifespan startup: there is no request, no session and no bound tenant.
@@ -382,6 +396,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await start_wa_handover_consumer()
     except Exception as exc:
         _log.warning("gateway.wa_handover_consumer_skipped", error=str(exc))
+
+    # WS-WB WB-1d-1: the media fetch of the org numbers (whatsapp_bots.md
+    # §14.3). Every 30 s it binds each org of WHATSAPP_BOTS_ORGS in turn. With
+    # the flag empty, a pass reads nothing and calls no driver.
+    try:
+        from gateway.routes.whatsapp.org_media import (
+            start_fetch as start_wa_media_fetch,
+        )
+        await start_wa_media_fetch()
+    except Exception as exc:
+        _log.warning("gateway.wa_media_fetch_skipped", error=str(exc))
 
     # Workflow scheduling subsystem — the orphan-run reconcile sweep and the
     # cron schedule scanner. Both carry a default-ON launch-defang kill-switch
@@ -812,6 +837,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             stop_consumer as stop_wa_handover_consumer,
         )
         await stop_wa_handover_consumer()
+    except Exception:
+        pass
+
+    # WS-WB WB-1d-1: stop the media fetch of the org numbers. Bounded to
+    # `FETCH_STOP_S` (0.2 s), and the restart gap counts it
+    # (test_gateway_drain.py). A row that the stop cut stays open, and the
+    # next start fetches it again.
+    try:
+        from gateway.routes.whatsapp.org_media import (
+            stop_fetch as stop_wa_media_fetch,
+        )
+        await stop_wa_media_fetch()
     except Exception:
         pass
 

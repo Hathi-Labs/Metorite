@@ -1607,6 +1607,16 @@ _BY_SKU = {"name": "by_sku", "kind": "group_sum_min", "field": "qty",
 _BY_BIN = {"name": "by_bin", "kind": "group_sum_min", "field": "qty", "group_by": ["bin"], "min": 0}
 
 
+def _analyze_records(p: Any) -> None:
+    """Refresh the statistics of `studio_records` before a bulk insert into
+    `studio_record_hot`. Each hot row checks its foreign key to its record. When
+    autovacuum read the table while it was small, that check takes a plan that
+    scans the rows, and the seed grows with the square of the row count.
+    Measured for task 1637: 184 s of setup, and 12 s with this call."""
+    with p.admin_engine.begin() as c:
+        c.execute(text("ANALYZE studio_records"))
+
+
 @pytest.fixture(scope="module")
 def big(promoted):  # noqa: F811
     """A ledger of 50,000 rows and a plain object, in a package of org B."""
@@ -1619,6 +1629,8 @@ def big(promoted):  # noqa: F811
         plain = await _ledger(p.org_b, pkgs["big"], [], name="plain")
         async with tenant_session(p.org_b) as db:
             await db.execute(text(_BIG_RECORDS_SQL), {"oid": obj.id, "a": ANA, "big": BIG})
+        _analyze_records(p)
+        async with tenant_session(p.org_b) as db:
             await db.execute(text(_BIG_HOT_SQL), {"oid": obj.id, "big": BIG})
         return SimpleNamespace(obj=obj, plain=plain)
 

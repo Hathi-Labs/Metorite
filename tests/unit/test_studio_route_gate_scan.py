@@ -81,7 +81,9 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
     `list_approvals` (the list of an approver, 403 for each other caller), and
     `approve_approval` and `reject_approval`, which pass the answer to the
     store as `can_publish`. The ask of the owner (`request_approval`) reads no
-    right. Since A5c-2,
+    right. SBX-6c adds one reader: `read_approval`, the approver's read of
+    one pending version (403 for each other caller, and the answer goes to
+    the store as `can_publish`). Since A5c-2,
     `user.has_permission(ADMIN_RIGHT)` in `_delete_mode`: the admin
     path of a delete, which reads `admin:members:manage` (the seam of
     `routes/admin/members.py`) and no other right. No route gains a
@@ -185,6 +187,7 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
                              ("packages.py", "install_consent", "Load"),
                              ("packages.py", "install_package", "Load"),
                              ("packages.py", "list_approvals", "Load"),
+                             ("packages.py", "read_approval", "Load"),
                              ("packages.py", "reject_approval", "Load"),
                              ("packages.py", "set_install_run_as", "Load"),
                              ("packages.py", "uninstall_package", "Load")], names
@@ -196,6 +199,8 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
                              ("packages.py", "install_package",
                               "user.has_permission(SHARE_RIGHT)"),
                              ("packages.py", "list_approvals",
+                              "user.has_permission(SHARE_RIGHT)"),
+                             ("packages.py", "read_approval",
                               "user.has_permission(SHARE_RIGHT)"),
                              ("packages.py", "reject_approval",
                               "user.has_permission(SHARE_RIGHT)"),
@@ -390,3 +395,55 @@ def test_a_file_route_that_passes_a_constant_fails_the_scan() -> None:
             f"{name}: studio_held is not the feature answer"], name
     other = src.replace("studio_held=held)", "studio_held=pid)", 1)
     assert len(file_route_order_gaps(other)) == 1
+
+
+# ── G16a: the read of the gate asks the feature before the session ─────────
+
+
+def mine_route_order_gaps(src: str) -> list[str]:
+    """WS-STU G16a (task 4787). ``get_my_code_right`` of ``code_settings.py``
+    must ask ``_studio_held`` BEFORE it opens its ``_tenant_session``, and pass
+    the answer to ``code_refusal`` as ``studio_held``. Each gap is a line."""
+    import ast
+
+    tops = {t.name: t for t in ast.parse(src).body
+            if isinstance(t, ast.AsyncFunctionDef | ast.FunctionDef)}
+    fn = tops.get("get_my_code_right")
+    if fn is None:
+        return ["get_my_code_right: missing"]
+    gaps: list[str] = []
+    asked = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
+             and getattr(n.func, "id", None) == "_studio_held"]
+    opened = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.AsyncWith)
+              and any(getattr(i.context_expr.func, "id", None) == "_tenant_session"
+                      for i in n.items if isinstance(i.context_expr, ast.Call))]
+    held = _held_names(fn)
+    passed = [n for n in ast.walk(fn) if isinstance(n, ast.Call)
+              and getattr(n.func, "attr", None) == "code_refusal"
+              and any(k.arg == "studio_held" and isinstance(k.value, ast.Name)
+                      and k.value.id in held for k in n.keywords)]
+    if not asked or not opened or min(asked) >= min(opened):
+        gaps.append("get_my_code_right: the session opens before the feature answer")
+    if not passed:
+        gaps.append("get_my_code_right: no studio_held to the gate")
+    return gaps
+
+
+def test_the_mine_route_asks_the_feature_before_the_session() -> None:
+    assert mine_route_order_gaps(_studio_sources()["code_settings.py"]) == []
+
+
+def test_a_mine_route_that_asks_inside_its_session_fails_the_scan() -> None:
+    """Non-vacuity: move the ask into the session, or drop ``studio_held``."""
+    src = _studio_sources()["code_settings.py"].replace("\r\n", "\n")
+    ask = "    held = await _studio_held(user)\n    async with _tenant_session() as db:\n"
+    assert src.count(ask) == 1
+    moved = src.replace(ask, "    async with _tenant_session() as db:\n"
+                             "        held = await _studio_held(user)\n")
+    assert mine_route_order_gaps(moved) == [
+        "get_my_code_right: the session opens before the feature answer"]
+    dropped = src.replace("user.email, studio_held=held)", "user.email, held)")
+    assert dropped != src
+    assert mine_route_order_gaps(dropped) == ["get_my_code_right: no studio_held to the gate"]
+    constant = src.replace("user.email, studio_held=held)", "user.email, studio_held=True)")
+    assert mine_route_order_gaps(constant) == ["get_my_code_right: no studio_held to the gate"]

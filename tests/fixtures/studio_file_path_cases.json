@@ -1,0 +1,263 @@
+{
+ "about": "Cases for the path rules of a draft file. check_file_paths (Python) and checkFilePaths (TypeScript) must give the same sentence for each case. message null means the paths pass.",
+ "cases": [
+  {
+   "name": "a plain file",
+   "paths": [
+    "screens/App.tsx"
+   ],
+   "message": null
+  },
+  {
+   "name": "a ts file at the root",
+   "paths": [
+    "util.ts"
+   ],
+   "message": null
+  },
+  {
+   "name": "many good files",
+   "paths": [
+    "screens/App.tsx",
+    "screens/Scan.tsx",
+    "lib/util.ts",
+    "a/b/c/d/e/f/g/h.ts"
+   ],
+   "message": null
+  },
+  {
+   "name": "an empty map",
+   "paths": [],
+   "message": null
+  },
+  {
+   "name": "an empty path",
+   "paths": [
+    ""
+   ],
+   "message": "Each path must be text that is not empty."
+  },
+  {
+   "name": "a path over 200 characters",
+   "paths": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.ts"
+   ],
+   "message": "A path is longer than 200 characters."
+  },
+  {
+   "name": "a path of exactly 200 characters",
+   "paths": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.ts"
+   ],
+   "message": null
+  },
+  {
+   "name": "a leading slash",
+   "paths": [
+    "/screens/App.tsx"
+   ],
+   "message": "A path is relative. Remove the first /."
+  },
+  {
+   "name": "a backslash",
+   "paths": [
+    "screens\\App.tsx"
+   ],
+   "message": "A path holds a \\, a : or a control character. Use / only."
+  },
+  {
+   "name": "a colon",
+   "paths": [
+    "c:App.tsx"
+   ],
+   "message": "A path holds a \\, a : or a control character. Use / only."
+  },
+  {
+   "name": "a control character",
+   "paths": [
+    "screens/A\u0001pp.tsx"
+   ],
+   "message": "A path holds a \\, a : or a control character. Use / only."
+  },
+  {
+   "name": "a delete character",
+   "paths": [
+    "screens/A\u007fpp.tsx"
+   ],
+   "message": "A path holds a \\, a : or a control character. Use / only."
+  },
+  {
+   "name": "nine parts",
+   "paths": [
+    "a/b/c/d/e/f/g/h/i.ts"
+   ],
+   "message": "A path has more than 8 folders and files."
+  },
+  {
+   "name": "eight parts",
+   "paths": [
+    "a/b/c/d/e/f/g/h.ts"
+   ],
+   "message": null
+  },
+  {
+   "name": "an empty part",
+   "paths": [
+    "screens//App.tsx"
+   ],
+   "message": "A path holds an empty, a . or a .. part."
+  },
+  {
+   "name": "a dot part",
+   "paths": [
+    "./App.tsx"
+   ],
+   "message": "A path holds an empty, a . or a .. part."
+  },
+  {
+   "name": "a dot dot part",
+   "paths": [
+    "../App.tsx"
+   ],
+   "message": "A path holds an empty, a . or a .. part."
+  },
+  {
+   "name": "a space in a part",
+   "paths": [
+    "my screens/App.tsx"
+   ],
+   "message": "Each part of a path uses only A to Z, a to z, 0 to 9, ., _ and -."
+  },
+  {
+   "name": "a non ASCII letter",
+   "paths": [
+    "screens/\u00dcn\u00ef.tsx"
+   ],
+   "message": "Each part of a path uses only A to Z, a to z, 0 to 9, ., _ and -."
+  },
+  {
+   "name": "a part that starts with a dash",
+   "paths": [
+    "-x/App.tsx"
+   ],
+   "message": "A part of a path starts with - or ends with a . or a space."
+  },
+  {
+   "name": "a file name that starts with a dash",
+   "paths": [
+    "screens/-App.tsx"
+   ],
+   "message": "A part of a path starts with - or ends with a . or a space."
+  },
+  {
+   "name": "a folder that ends with a dot",
+   "paths": [
+    "screens./App.tsx"
+   ],
+   "message": "A part of a path starts with - or ends with a . or a space."
+  },
+  {
+   "name": "a reserved name con",
+   "paths": [
+    "con/App.tsx"
+   ],
+   "message": "A part of a path is a reserved Windows name, such as CON or COM1. Rename it."
+  },
+  {
+   "name": "a reserved name nul with an extension",
+   "paths": [
+    "screens/nul.ts"
+   ],
+   "message": "A part of a path is a reserved Windows name, such as CON or COM1. Rename it."
+  },
+  {
+   "name": "a reserved name com1 in upper case",
+   "paths": [
+    "COM1.tsx"
+   ],
+   "message": "A part of a path is a reserved Windows name, such as CON or COM1. Rename it."
+  },
+  {
+   "name": "a reserved name lpt9",
+   "paths": [
+    "lpt9/a.ts"
+   ],
+   "message": "A part of a path is a reserved Windows name, such as CON or COM1. Rename it."
+  },
+  {
+   "name": "a name that only starts like a reserved name",
+   "paths": [
+    "console.ts"
+   ],
+   "message": null
+  },
+  {
+   "name": "a js file",
+   "paths": [
+    "screens/App.js"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "no extension",
+   "paths": [
+    "screens/App"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "an extension and no name",
+   "paths": [
+    "screens/.ts"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "a tsx extension and no name",
+   "paths": [
+    ".tsx"
+   ],
+   "message": "Each file is a .ts or a .tsx file with a name."
+  },
+  {
+   "name": "two paths that differ in case",
+   "paths": [
+    "screens/App.tsx",
+    "Screens/app.tsx"
+   ],
+   "message": "Two paths differ only in case. Rename one of them."
+  },
+  {
+   "name": "a file and a folder of one name",
+   "paths": [
+    "a.ts/b.ts",
+    "a.ts"
+   ],
+   "message": "A file and a folder have the same name. Rename one of them."
+  },
+  {
+   "name": "a file and a folder with the extension folded",
+   "paths": [
+    "lib.ts/x.ts",
+    "LIB.ts"
+   ],
+   "message": "A file and a folder have the same name. Rename one of them."
+  },
+  {
+   "name": "two folders that differ in case",
+   "paths": [
+    "Lib/a.ts",
+    "lib/b.ts"
+   ],
+   "message": "Two folders differ only in case. Rename one of them."
+  },
+  {
+   "name": "two folders in one case",
+   "paths": [
+    "lib/a.ts",
+    "lib/b.ts"
+   ],
+   "message": null
+  }
+ ]
+}

@@ -462,6 +462,10 @@ _CHAT_LOCK_SQL = """SELECT id, account_id, wa_chat_id, kind, conversation_state,
 #: reads as a deleted task (the note of ``github_issues._TASK_SQL``).
 _TASK_SQL = """SELECT id, project_id, status_id, archived_at, merged_into_task_id
   FROM pm_tasks WHERE id = CAST(:t AS uuid) FOR KEY SHARE"""
+#: The same read with no lock. Under MVCC it never waits for a ``FOR UPDATE``
+#: of another session, so the visibility check of an act runs before any
+#: lock of the task row.
+_TASK_PLAIN_SQL = """SELECT id, merged_into_task_id FROM pm_tasks WHERE id = CAST(:t AS uuid)"""
 _CATEGORY_SQL = "SELECT category FROM pm_task_statuses WHERE id = CAST(:s AS uuid)"
 _PROJECT_STATE_SQL = "SELECT archived_at, sealed_at FROM pm_projects WHERE id = CAST(:p AS uuid)"
 
@@ -516,6 +520,22 @@ class Reply:
 async def _task_row(db: Any, task_id: Any, *, nowait: bool = False) -> Any:
     sql = _TASK_SQL + (" NOWAIT" if nowait else "")
     return (await db.execute(text(sql), {"t": str(task_id)})).fetchone()
+
+
+async def hop_target(db: Any, task_id: Any) -> str | None:
+    """The id of the task that :func:`task_view` reads for *task_id*, found
+    with plain reads and no lock: the task itself, or the target of one hop
+    of a merge. None when no task is there, or when the target is itself a
+    merged stub."""
+    if task_id is None:
+        return None
+    row = (await db.execute(text(_TASK_PLAIN_SQL), {"t": str(task_id)})).fetchone()
+    if row is not None and row.merged_into_task_id is not None:
+        row = (await db.execute(text(_TASK_PLAIN_SQL),
+                                {"t": str(row.merged_into_task_id)})).fetchone()
+        if row is not None and row.merged_into_task_id is not None:
+            row = None
+    return None if row is None else str(row.id)
 
 
 async def task_view(db: Any, task_id: Any, *, nowait: bool = False) -> TaskView:
@@ -869,10 +889,13 @@ async def stop_consumer(timeout: float = CONSUMER_STOP_S) -> bool:
 #    or no ``handover_task_id``: 404. This is the first lock, as in the
 #    consumer. An act never takes the capture lock ``wa_cap`` or the outbound
 #    lock ``wa_out``, and it never reads or writes ``wa_event``.
-# 4. :func:`task_view` with ``nowait``: the one hop of a merge, and the rules
-#    of a live task. No task after the hop: 404.
+# 4. :func:`hop_target`, plain reads with no lock: the one hop of a merge. No
+#    task after the hop: 404.
 # 5. ``core.load_visible_task`` on the task after the hop: 404 for a caller
-#    who cannot open it.
+#    who cannot open it. This runs BEFORE the lock of the task row, so a held
+#    task never turns this 404 into a 409.
+# 5a. :func:`task_view` with ``nowait``: the lock of the task row and the rules
+#    of a live task. A task that moved since step 4 gets step 5 again.
 # 6. The act reads the state as the consumer reads it. A ``pending`` or
 #    ``open`` thread whose task is not live is lost, and it reads as NULL.
 #    A ``state_version`` that is not ``COALESCE(state_version, 0)``: 409
@@ -976,23 +999,37 @@ def _not_found() -> HTTPException:
     return HTTPException(status_code=404, detail=THREAD_NOT_FOUND)
 
 
+async def _must_open(db: Any, vis: Any, task_id: str) -> None:
+    """404, the same as no thread, for a caller who cannot open the task."""
+    from gateway.routes.projects.core import load_visible_task
+
+    try:
+        await load_visible_task(db, vis, task_id)
+    except HTTPException as err:
+        raise _not_found() from err
+
+
 async def apply_act(db: Any, user: UserContext, vis: Any, act: Act, chat_id: str,
                     sent_version: int) -> ActOut:
     """One act in the caller's ONE transaction of the bound org. Steps 3 to 7
     of the order above. Raises 404 or 409, and then writes nothing."""
-    from gateway.routes.projects.core import actor, load_visible_task, record_activity
+    from gateway.routes.projects.core import actor, record_activity
 
     chat = (await db.execute(text(_ACT_CHAT_SQL), {"chat": chat_id})).fetchone()
     if chat is None or chat.handover_task_id is None:
         raise _not_found()
+    # The visibility check comes BEFORE the lock of the task row. A plain read
+    # never waits, so a member who cannot open the task gets the same 404 at
+    # all times, and a held task never shows that it exists.
+    seen = await hop_target(db, chat.handover_task_id)
+    if seen is None:
+        raise _not_found()
+    await _must_open(db, vis, seen)
     view = await task_view(db, chat.handover_task_id, nowait=True)
     if view.task_id is None:
         raise _not_found()
-    try:
-        await load_visible_task(db, vis, view.task_id)
-    except HTTPException as err:
-        # The same 404 as no thread, so the answer never says a task exists.
-        raise _not_found() from err
+    if view.task_id != seen:  # a merge or a delete moved the task in between
+        await _must_open(db, vis, view.task_id)
     state = held_state(chat.conversation_state, view.live)
     code = act_refusal(act, state, int(chat.version), sent_version)
     if code is not None:
