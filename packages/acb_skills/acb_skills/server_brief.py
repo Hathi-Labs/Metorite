@@ -177,7 +177,10 @@ def model_summary(model: object) -> tuple[str, str]:
     said: list[str] = []
     measures = _words(model, "admin", "measures", "label", "key")
     if measures:
-        said.append(_cut(f"Measures: {', '.join(measures)}.", MODEL_MEASURE_CHARS))
+        # Folded BEFORE the cut, as one character can grow to several. The "…"
+        # of the cut folds to three, so the cut keeps two characters for it.
+        names = unicodedata.normalize("NFKC", f"Measures: {', '.join(measures)}.")
+        said.append(_cut(names, MODEL_MEASURE_CHARS - 2))
     rules = _words(model, "admin", "instructions", "text")
     if rules:
         said.append(f"Rules: {' '.join(rules)}")

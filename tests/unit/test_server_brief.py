@@ -5,6 +5,7 @@ caps and the headers. A change to them moves this test in the same PR (R7).
 """
 from __future__ import annotations
 
+import pytest
 from acb_skills import server_brief as sb
 
 
@@ -206,6 +207,16 @@ def test_a_long_measure_list_leaves_room_for_the_rules() -> None:
     assert sb.MODEL_MEASURE_CHARS == 90
     assert accepted.endswith("Rules: Revenue is billed, not draft.")
     assert len(accepted) <= sb.MODEL_ADMIN_CHARS
+
+
+@pytest.mark.parametrize("grows", ["m", "\u00bd", "\u337f"])
+def test_the_measure_part_holds_its_cap_after_the_fold(grows: str) -> None:
+    """NFKC turns one character into several. The cap is a cap of the folded text."""
+    body = _model(measures=[{"label": grows * 80}],
+                  instructions=[{"text": "Revenue is billed, not draft."}])
+    accepted, _notes = sb.model_summary(body)
+    assert accepted.index(" Rules: ") <= sb.MODEL_MEASURE_CHARS
+    assert accepted.endswith("not draft.")
 
 
 def test_one_version_gives_the_same_bytes() -> None:
