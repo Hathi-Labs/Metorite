@@ -69,7 +69,11 @@ export function capableModelsFor(
  * ⚠️ **This warns. It never blocks.** Declaring a model before installing its
  * key is a legitimate order of work, and a form that refused it would send
  * somebody back to the API. */
-export function vendorWarning(model: string, accounts: ProviderAccount[]): string | null {
+export function vendorWarning(
+  model: string,
+  accounts: ProviderAccount[],
+  machineIdentityVendors: string[] = [],
+): string | null {
   const id = model.trim();
   if (!id) return null;
   if (!id.includes("/")) {
@@ -81,6 +85,8 @@ export function vendorWarning(model: string, accounts: ProviderAccount[]): strin
   }
   const vendor = providerOf(id);
   if (armedProviders(accounts).includes(vendor)) return null;
+  // AROH-4c: the platform's identity signs this vendor, so it needs no key.
+  if (machineIdentityVendors.includes(vendor)) return null;
   const known = KNOWN_PROVIDERS.includes(vendor);
   return known
     ? `No live key for ${vendorLabel(vendor)}. Declaring this is fine — a ` +

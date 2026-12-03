@@ -44,6 +44,13 @@ from sqlalchemy import text
 
 from tests.unit import _api_call_fakes as f
 from tests.unit._tenant_ladder import tenant_engine_scope
+
+# Task 4900: off Linux, or with no Landlock, the real draft child fails
+# closed. This autouse fixture skips each route test here with a stated
+# reason at the start of the child, as in the hermetic twin.
+from tests.unit.test_api_discovery_draft import (  # noqa: F401
+    _skip_where_the_child_cannot_confine,
+)
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,

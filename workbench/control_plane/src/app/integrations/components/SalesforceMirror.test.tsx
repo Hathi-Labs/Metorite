@@ -8,6 +8,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Connection } from "../lib/connections";
 import {
+  INCLUDE_MESSAGES,
+  NO_DISCOVERED,
+  OLD_RUN_NO_DISCOVERED,
   OBJECTS_MAX,
   SYNC_MESSAGES,
   TEXT_MAX,
@@ -18,6 +21,13 @@ import {
   deleteMirror,
   deleteOutcome,
   getMirrorState,
+  includeBody,
+  includeChanged,
+  includeFlow,
+  includeOutcome,
+  initialPicked,
+  saveInclude,
+  saveLocked,
   parseMirrorState,
   startMirrorSync,
   syncFlow,
@@ -182,7 +192,7 @@ describe("S2: the table, the skips, the run and the budget", () => {
       skipped: [{ name: evil, code: { x: 1 } }],
       run: { ...RAW.run, written: -4, failed: "lots", code: "x".repeat(400) },
     });
-    expect(state.objects).toEqual([{ name: evil, count: 0, done: false, skipped: null }]);
+    expect(state.objects).toEqual([{ name: evil, count: 0, done: false, skipped: null, included: true }]);
     expect(state.skipped).toEqual([{ name: evil, code: "unknown" }]);
     expect(state.run?.written).toBe(0);
     expect(state.run?.failed).toBe(0);
@@ -333,5 +343,176 @@ describe("Sync and Delete are off while a run is active", () => {
   it("opens both at rest", () => {
     expect(actionsLocked(STATE, false)).toBe(false);
     expect(actionsLocked(null, false)).toBe(true);
+  });
+});
+
+// MIR-2c: the objects to include (crm_connectors.md §7.8, S2c1 to S2c3).
+const WITH_LIST = parseMirrorState({ ...RAW, discovered: ["Account", "Contact", "Quote"], include: [] });
+const include = (picked: string[], over: Partial<MirrorPanelProps> = {}) =>
+  panel({ state: WITH_LIST, include: { picked, onToggle: noop, onSave: noop }, ...over });
+
+describe("S2c1: the list of discovered objects", () => {
+  it("parses include, discovered and included, as untrusted text", () => {
+    const s = parseMirrorState({ ...RAW, discovered: ["A", 5, "B"], include: "x", objects: [{ name: "A", included: false }] });
+    expect(s.discovered).toEqual(["A", "B"]);
+    expect(s.include).toEqual([]);
+    expect(s.objects[0].included).toBe(false);
+    expect(parseMirrorState(RAW).discovered).toBeNull();
+  });
+
+  it("an empty include checks every object", () => {
+    expect(initialPicked(WITH_LIST)).toEqual(["Account", "Contact", "Quote"]);
+    const html = include(initialPicked(WITH_LIST));
+    expect((html.match(/type="checkbox"/g) ?? []).length).toBe(3);
+    expect((html.match(/checked=""/g) ?? []).length).toBe(3);
+  });
+
+  it("a list checks only its names", () => {
+    const s = parseMirrorState({ ...RAW, discovered: ["Account", "Contact"], include: ["Contact", "Gone"] });
+    expect(initialPicked(s)).toEqual(["Contact"]);
+  });
+
+  it("with no discovered list, shows one plain line and no list", () => {
+    const html = include([], { state: STATE });
+    expect(html).toContain(OLD_RUN_NO_DISCOVERED);
+    expect(html).not.toContain("data-mirror-include-object");
+    expect(html).not.toContain("data-mirror-include-save");
+  });
+
+  it("with no discovered list and no run, shows the first-sync line", () => {
+    const html = include([], { state: parseMirrorState({ ...RAW, run: null }) });
+    expect(html).toContain(NO_DISCOVERED);
+    expect(html).not.toContain(OLD_RUN_NO_DISCOVERED);
+  });
+
+  it.each(["running", "stopped", "failed"])("a first run that is %s before discovery keeps the first-sync line", (status) => {
+    const html = include([], { state: parseMirrorState({ ...RAW, run: { ...RAW.run, status } }) });
+    expect(html).toContain(NO_DISCOVERED);
+    expect(html).not.toContain(OLD_RUN_NO_DISCOVERED);
+  });
+
+  it("draws no list when the panel has no include prop", () => {
+    expect(panel({ state: WITH_LIST })).not.toContain("data-mirror-include=");
+  });
+});
+
+describe("S2c2: Save sends the PUT, and checking every box sends []", () => {
+  it("every box checked sends an empty list", () => {
+    expect(includeBody(["Quote", "Account", "Contact"], WITH_LIST)).toEqual({ objects: [] });
+  });
+
+  it("a part sends its names in order", () => {
+    expect(includeBody(["Quote", "Account"], WITH_LIST)).toEqual({ objects: ["Account", "Quote"] });
+  });
+
+  it("sends the PUT through the relay, with only the objects key", async () => {
+    stubFetch(200, { include: ["Account"] });
+    expect(await saveInclude(["Account"])).toBe("saved");
+    expect(calls[0].url).toBe("/api/integrations/api/salesforce/mirror/include");
+    expect(calls[0].init?.method).toBe("PUT");
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ objects: ["Account"] });
+  });
+
+  it("reads the state again after Save, then gives the sentence", async () => {
+    const order: string[] = [];
+    const said = await includeFlow({
+      save: async () => {
+        order.push("save");
+        return "saved";
+      },
+      reread: async () => {
+        order.push("reread");
+      },
+    });
+    expect(order).toEqual(["save", "reread"]);
+    expect(said).toEqual(INCLUDE_MESSAGES.saved);
+  });
+
+  it("Save is off at rest, with no box, and while a request runs", () => {
+    const all = initialPicked(WITH_LIST);
+    expect(includeChanged(all, WITH_LIST)).toBe(false);
+    expect(saveLocked(all, WITH_LIST, false)).toBe(true);
+    expect(saveLocked(["Account"], WITH_LIST, false)).toBe(false);
+    expect(saveLocked(["Account"], WITH_LIST, true)).toBe(true);
+    expect(saveLocked([], WITH_LIST, false)).toBe(true);
+  });
+
+  it("the button is disabled at rest and open on a partial pick", () => {
+    const view = (picked: string[], busy: MirrorPanelProps["busy"] = null) =>
+      MirrorPanel({ state: WITH_LIST, busy, message: null, onSync: noop, onAskDelete: noop, include: { picked, onToggle: noop, onSave: noop } });
+    expect(button(view(["Account", "Contact", "Quote"]), "data-mirror-include-save").disabled).toBe(true);
+    expect(button(view(["Account"]), "data-mirror-include-save").disabled).toBe(false);
+    expect(button(view(["Account"], "include"), "data-mirror-include-save").loading).toBe(true);
+    expect(button(view(["Account"], "include"), "data-mirror-include-save").disabled).toBe(true);
+  });
+
+  it("a press of Save calls onSave", () => {
+    const onSave = vi.fn();
+    const view = MirrorPanel({ state: WITH_LIST, busy: null, message: null, onSync: noop, onAskDelete: noop, include: { picked: ["Account"], onToggle: noop, onSave } });
+    button(view, "data-mirror-include-save").onClick();
+    expect(onSave).toHaveBeenCalledOnce();
+  });
+});
+
+describe("S2c3: each refusal shows one plain message", () => {
+  it.each([
+    [422, { detail: "bad_body" }, "bad_body"],
+    [422, { detail: "unknown_object" }, "unknown_object"],
+    [422, { detail: "bad_name" }, "invalid"],
+    [409, { detail: "run_first" }, "run_first"],
+    [404, { detail: "not_available" }, "not_available"],
+    [500, { detail: "failed" }, "failed"],
+  ] as const)("%s %j reads as %s", (status, body, outcome) => {
+    expect(includeOutcome(status, body)).toBe(outcome);
+  });
+
+  it("no message has a raw code, a semicolon or a long sentence", () => {
+    for (const m of Object.values(INCLUDE_MESSAGES)) {
+      expect(m.text).not.toMatch(/bad_body|unknown_object|run_first|_/);
+      expect(m.text).not.toContain(";");
+      expect(m.text.split(/[.!?]\s/).every((x) => x.split(/\s+/).length <= 20)).toBe(true);
+    }
+    expect(new Set(["bad_body", "unknown_object", "run_first"].map((o) => INCLUDE_MESSAGES[o as "saved"].text)).size).toBe(3);
+  });
+
+  it("shows the message in the status region", () => {
+    const html = include(["Account"], { message: INCLUDE_MESSAGES.run_first });
+    expect(html).toContain('data-mirror-message="warning"');
+    expect(html).toContain(INCLUDE_MESSAGES.run_first.text);
+  });
+});
+
+describe("MIR-2d: labels and the help sentence", () => {
+  const withLabels = parseMirrorState({
+    ...RAW, discovered: ["Account", "Product2"], include: [], labels: { Account: "Account", Product2: "Product", X: "y", Bad: 5 },
+  });
+
+  it("parses labels defensively", () => {
+    expect(withLabels.labels).toEqual({ Account: "Account", Product2: "Product", X: "y" });
+    expect(parseMirrorState({ ...RAW, labels: "x" }).labels).toEqual({});
+    expect(parseMirrorState({ ...RAW, labels: { A: "z".repeat(400) } }).labels.A.length).toBe(TEXT_MAX + 1);
+  });
+
+  it("shows the label, then the API name, only when they differ", () => {
+    const html = include(["Account", "Product2"], { state: withLabels });
+    expect(html).toContain('aria-label="Include Product"');
+    expect(html).toContain("Product2</span>");
+    expect(html).toContain('aria-label="Include Account"');
+    expect(html).not.toContain('aria-label="Include Product2"');
+  });
+
+  it("finds no inherited label for a name such as constructor", () => {
+    const s = parseMirrorState({ ...RAW, discovered: ["constructor"], include: [], labels: {} });
+    expect(include(["constructor"], { state: s })).toContain('aria-label="Include constructor"');
+  });
+
+  it("shows the name alone for an older run with no labels", () => {
+    expect(include(["Account"])).toContain('aria-label="Include Account"');
+  });
+
+  it("states the help sentence and the new run_first line", () => {
+    expect(include(["Account"])).toContain(
+      "When all objects have a check, a sync also reads each new object that Salesforce adds later.");
+    expect(INCLUDE_MESSAGES.run_first.text).toBe("The list needs a newer sync. Press Sync, then choose again.");
   });
 });

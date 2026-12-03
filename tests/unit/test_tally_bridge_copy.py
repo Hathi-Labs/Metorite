@@ -55,13 +55,15 @@ def _vch(guid: str, on: date, vtype: str, number: str, alter: int, amount: str =
 
 class Books:
     """A SYNTHETIC TallyPrime: ledgers from the fixture, and vouchers that the
-    test adds. It answers BridgeVouchersSince by its three variables, as the
-    TDL filter does."""
+    test adds. It answers BridgeVouchersSince by the period of the request
+    (SVFROMDATE, SVTODATE) and the AlterID of its fixed formula, as Tally does.
+    ``held`` is the voucher count that its CMPINFO reports."""
 
     def __init__(self) -> None:
         self.up = True
         self.vouchers: dict[str, tuple[date, int, str]] = {}
         self.sent: list = []
+        self.held: int | None = None
 
     def put(self, guid: str, on: date, vtype: str, number: str, alter: int, amount="100.00"):
         self.vouchers[guid] = (on, alter, _vch(guid, on, vtype, number, alter, amount))
@@ -75,21 +77,32 @@ class Books:
         if not self.up:
             raise TallyDown
         name = req.findtext("HEADER/ID")
-        if name == "BridgeLedgers":
+        if name == "BridgeLedgersToDate":
             return parse_answer((SYNTHETIC / "SYNTHETIC_ledgers.xml").read_bytes())
         assert name == "BridgeVouchersSince", name
         sv = req.find("BODY/DESC/STATICVARIABLES")
-        after = int(sv.findtext("BridgeAfterAlter"))
-        lo = datetime.strptime(sv.findtext("BridgeFromDate"), "%Y%m%d").date()
-        hi = datetime.strptime(sv.findtext("BridgeToDate"), "%Y%m%d").date()
+        formula = req.find(".//SYSTEM[@NAME='BridgeVouchersSinceFilter']").text
+        after = int(formula.removeprefix("$AlterID > "))
+        lo = datetime.strptime(sv.findtext("SVFROMDATE"), "%Y%m%d").date()
+        hi = datetime.strptime(sv.findtext("SVTODATE"), "%Y%m%d").date()
         body = "".join(x for on, alt, x in self.vouchers.values() if alt > after and lo <= on <= hi)
+        info = (
+            f"<DESC><CMPINFO><VOUCHER>{self.held}</VOUCHER></CMPINFO></DESC>"
+            if self.held is not None
+            else ""
+        )
         return parse_answer(
-            f"<ENVELOPE><BODY><DATA><COLLECTION>{body}</COLLECTION></DATA></BODY></ENVELOPE>".encode()
+            f"<ENVELOPE><BODY>{info}<DATA><COLLECTION>{body}</COLLECTION></DATA></BODY>"
+            "</ENVELOPE>".encode()
         )
 
 
 def _since_requests(books: Books) -> list:
     return [r for r in books.sent if r.findtext("HEADER/ID") == "BridgeVouchersSince"]
+
+
+def _formula(req) -> str:
+    return req.find(".//SYSTEM[@NAME='BridgeVouchersSinceFilter']").text
 
 
 @pytest.fixture
@@ -104,19 +117,21 @@ def _sync(books, store, **kw):
 # --- The request -------------------------------------------------------------------
 
 
-def test_the_since_request_carries_only_typed_variables():
+def test_the_since_request_sets_the_period_and_a_checked_alter_id():
     raw = envelope.vouchers_since(41, date(2026, 1, 1), date(2026, 1, 31), company=CO)
     req = SafeET.fromstring(raw)
     sv = req.find("BODY/DESC/STATICVARIABLES")
-    assert sv.findtext("BridgeAfterAlter") == "41"
-    assert sv.findtext("BridgeFromDate") == "20260101"
-    assert sv.findtext("BridgeToDate") == "20260131"
-    # The formula is fixed text. It names the variables and no value.
-    formula = req.find(".//SYSTEM[@NAME='BridgeVchSince']").text
-    assert "41" not in formula and "2026" not in formula
+    # R13 (TDL Date variables in the filter) came back empty on a real Tally.
+    # The period now comes from SVFROMDATE and SVTODATE.
+    assert sv.findtext("SVFROMDATE") == "20260101"
+    assert sv.findtext("SVTODATE") == "20260131"
+    assert req.find(".//VARIABLE") is None
+    # The formula is fixed text with one checked whole number in it.
+    formula = req.find(".//SYSTEM[@NAME='BridgeVouchersSinceFilter']").text
+    assert formula == "$AlterID > 41"
 
 
-@pytest.mark.parametrize("bad", [-1, "5", 1.5, None])
+@pytest.mark.parametrize("bad", [-1, "5", 1.5, None, True, "1 OR 1"])
 def test_the_since_request_refuses_a_bad_alter_id(bad):
     with pytest.raises(ValueError):
         envelope.vouchers_since(bad, date(2026, 1, 1), date(2026, 1, 31), company=CO)
@@ -158,10 +173,7 @@ def test_the_first_copy_then_only_the_changes(store):
     snap = _sync(books, store)
     assert set(snap.vouchers) == {G1, G2} and snap.max_alter_id == 12
     assert len(_since_requests(books)) == 20
-    assert {
-        r.find("BODY/DESC/STATICVARIABLES").findtext("BridgeAfterAlter")
-        for r in _since_requests(books)
-    } == {"0"}
+    assert {_formula(r) for r in _since_requests(books)} == {"$AlterID > 0"}
     assert len(snap.ledgers) > 0
 
     # An edit in TallyPrime raises the AlterID. The next copy asks once, for
@@ -171,7 +183,7 @@ def test_the_first_copy_then_only_the_changes(store):
     again = _sync(books, store)
     asked = _since_requests(books)
     assert len(asked) == 1
-    assert asked[0].find("BODY/DESC/STATICVARIABLES").findtext("BridgeAfterAlter") == "12"
+    assert _formula(asked[0]) == "$AlterID > 12"
     assert again.max_alter_id == 13
     assert str(again.vouchers[G1].amount.value) == "250.00"
     assert store.load(CO).max_alter_id == 13
@@ -394,3 +406,62 @@ def test_delete_all_also_removes_a_left_over_temp_file(store, tmp_path):
     (tmp_path / "copy" / ("c" * 32 + ".tmp")).write_bytes(b"x")
     store.delete_all()
     assert list((tmp_path / "copy").iterdir()) == []
+
+
+# --- TLR-4: an empty answer from a book that holds vouchers --------------------------
+
+
+def test_a_first_copy_that_reads_nothing_from_a_full_book_warns(store, caplog):
+    books = Books()
+    books.held = 342  # CMPINFO counts vouchers, as recorded R13 did.
+    with caplog.at_level("WARNING", logger="tally_bridge.localcopy.sync"):
+        snap = _sync(books, store)
+    # A company of an old financial year has vouchers, all before the
+    # window, so the copy is saved. The warning names the count.
+    assert snap.vouchers == {}
+    assert "342" in caplog.text
+
+
+def test_the_cmpinfo_count_is_never_a_copied_voucher(store):
+    books = Books()
+    books.held = 342
+    books.put(G1, TODAY, "Sales", "1", 5)
+    snap = _sync(books, store)
+    assert list(snap.vouchers) == [G1]
+
+
+def test_a_first_copy_of_an_empty_book_is_saved(store):
+    books = Books()
+    books.held = 0
+    snap = _sync(books, store)
+    assert snap.vouchers == {}
+
+
+def test_a_later_copy_with_no_changes_is_fine(store):
+    books = Books()
+    books.put(G1, TODAY, "Sales", "1", 5)
+    books.held = 342
+    _sync(books, store)
+    snap = _sync(books, store)
+    assert list(snap.vouchers) == [G1]
+
+
+def test_a_closing_that_tally_did_not_give_stays_not_given_in_the_copy():
+    from tally_bridge.localcopy.store import from_json, to_json
+    from tally_bridge.reader.records import Ledger
+    from tally_bridge.reader.values import parse_amount
+
+    zero = parse_amount("")
+    snap = Snapshot(
+        company=CO,
+        copied_at=datetime(2026, 11, 22, tzinfo=UTC),
+        max_alter_id=0,
+        ledgers=[
+            Ledger("A", "G", zero, zero, closing_given=False),
+            Ledger("B", "G", zero, parse_amount("-5.00")),
+        ],
+        vouchers={},
+    )
+    back = from_json(to_json(snap)).ledgers
+    assert [(x.name, x.closing_given) for x in back] == [("A", False), ("B", True)]
+    assert back[1].closing.text == "5.00" and back[1].closing.side == "Dr"

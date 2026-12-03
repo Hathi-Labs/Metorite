@@ -74,7 +74,7 @@ describe("PagesTab", () => {
   it("shows only under the flag", () => {
     expect(page).toContain('const APP_FRAME = process.env.NEXT_PUBLIC_STUDIO_APP_FRAME === "1";');
     expect(page).toContain('...(APP_FRAME ? [{ id: "pages", label: "Pages", icon: "Layers" }] : [])');
-    expect(page).toContain("buildOutline(manifest, { frame: APP_FRAME })");
+    expect(page).toContain("buildOutline(manifest, { frame: APP_FRAME,");
     expect(page).toContain('{APP_FRAME && tab === "pages" ? <PagesTab');
     expect(page).toContain("manifest={manifest} onChange={editor.edit} locked={locked}");
     expect(tab).not.toContain("process.env");

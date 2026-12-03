@@ -126,7 +126,9 @@ from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_skills import skill_packs as sp
 from acb_skills import tool_packs as tp
+from acb_auth import UserContext
 from fastapi import HTTPException
+from fastapi import Request as _HttpRequest
 from gateway.studio import objects_store, packages_store
 from sqlalchemy import text
 
@@ -204,7 +206,7 @@ async def _make(org: str, member: str, name: str, *, publish: bool = True,
     False. Its object is defined, so the door can list it."""
     mid = f"{name.lower().replace(' ', '-')}-{TAG}"
     async with tenant_session(org) as db:
-        made = await packages_store.create_package(db, member, _manifest(mid, name, **skill))
+        made = await packages_store.create_package(db, member, _manifest(mid, name, **skill), author=packages_store.NO_HISTORY)
         if publish:
             assert await packages_store.publish_version(db, member, made.id, "v1", catalog={})
         await objects_store.define_object(db, member, package_id=made.id, name="claim",
@@ -393,7 +395,7 @@ def test_r8_a_paused_an_archived_and_an_unpublished_package_give_no_pack(
             changed = copy.deepcopy(pkg.manifest)
             changed["name"] = "Renamed claims"
             changed["skill"]["instructions"] = "The draft text must never load."
-            await packages_store.update_manifest(db, ANA, ids["live"], changed)
+            await packages_store.update_manifest(db, ANA, ids["live"], changed, author=packages_store.NO_HISTORY)
         return ids
 
     ids = _go(world, seed)
@@ -572,7 +574,7 @@ async def _shared(w: Any, name: str, *, scope: str = "org", review: str = "appro
     manifest = _manifest(vr._mid(), name, **{"actions": list(actions or _READ_AND_WRITE),
                                               **skill})
     async with tenant_session(w.a) as db:
-        made = await packages_store.create_package(db, vr.OWEN, manifest)
+        made = await packages_store.create_package(db, vr.OWEN, manifest, author=packages_store.NO_HISTORY)
         assert await packages_store.publish_version(db, vr.OWEN, made.id, "v1", catalog={})
         await objects_store.define_object(db, vr.OWEN, package_id=made.id, name="claim",
                                           fields=_FIELDS)
@@ -775,7 +777,7 @@ async def _own(w: Any, member: str, name: str, **skill: Any) -> str:
     takes an id of the viewer world, so its teardown removes it."""
     manifest = _manifest(vr._mid(), name, **{"actions": list(_READ_AND_WRITE), **skill})
     async with tenant_session(w.a) as db:
-        made = await packages_store.create_package(db, member, manifest)
+        made = await packages_store.create_package(db, member, manifest, author=packages_store.NO_HISTORY)
         assert await packages_store.publish_version(db, member, made.id, "v1", catalog={})
         await objects_store.define_object(db, member, package_id=made.id, name="claim",
                                           fields=_FIELDS)
@@ -911,7 +913,7 @@ def test_r8_f10b3_the_reader_keeps_the_rules_of_visible_installs(vworld, monkeyp
 
         manifest = _manifest(vr._mid(), "Rule org b claims", actions=list(_READ_AND_WRITE))
         async with tenant_session(w.b) as db:
-            made = await packages_store.create_package(db, vr.ZED, manifest)
+            made = await packages_store.create_package(db, vr.ZED, manifest, author=packages_store.NO_HISTORY)
             assert await packages_store.publish_version(db, vr.ZED, made.id, "v1", catalog={})
             await store.install(db, app_id=made.id, version=1, scope_subject="org",
                                 scope_kind="org", installed_by=vr.ZED.lower(), ends_at=None,
@@ -963,6 +965,272 @@ def test_r8_f10b3_a_viewer_description_never_wins_the_description_pass(
     named = _skills(w, monkeypatch, w.a, vr.ANA, "show the Team ledger")
     assert [s.slug for s in named] == [sp.app_slug(stuffed)]
     assert named[0].tools == ("studio_record_list",)
+
+
+# ── F10b-2b: a named action of an app in chat ───────────────────────────────
+#
+# The fence of F10b-2b (F10.md, Done when). On the ``world`` of F10b-1, with
+# ``APP_REQUESTS_ORGS`` on, and the chat tools wired to the real Studio router
+# and the real request route, as section ap of ``test_studio_action_door_r8.py``.
+#
+# n1. The owner's turn that names the shipped template ``field_visits`` loads
+#     its pack with ``studio_record_create`` and ``studio_record_update``, and
+#     no ``action_unserved``. The real read (``list_app_skills``) gives the
+#     declared actions, and the persona names ``close_visit`` with its tool.
+# n2. A chat call of ``close_visit`` with no data opens a card whose stored
+#     data holds ``status=done``. Nothing writes before the approval. After
+#     it, a resend with only the request_id writes ``status=done`` once.
+# n3. A named action whose ``uses`` is ``object:visit.delete`` opens a card of
+#     class C on each ask, and nothing writes before the approval.
+# n4. A viewer turn holds no named action: the bare id drops out, and the run
+#     holds the list tool only. The owner's turn on the same app maps it.
+#
+# **The mutations of F10b-2b (R7).** Each result below was run on 2026-12-02.
+#
+# * N1. ``packages_store._APP_SKILLS_SQL``: read no declared actions (give
+#   ``'[]'::jsonb`` in place of the last column). n1 and n4 go red (2 failed):
+#   the skill is refused with ``action_unserved``, and the owner turn of n4
+#   holds no update tool.
+# * N2. ``skill_packs._app_action``: drop the bare-id map. n1 and n4 go red,
+#   and 8 hermetic cases of ``test_skill_packs.py`` (section F10b-2b).
+# * N3. ``studio_tools._declared_actions``: keep a set-action. 8 cases of
+#   ``test_studio_record_writes.py`` go red, among them
+#   ``test_a_plain_call_never_runs_a_set_action``.
+
+#: The fields of the object ``visit`` of n2 and n3.
+_VISIT_FIELDS: list[dict[str, Any]] = [
+    {"key": "site", "type": "text"},
+    {"key": "status", "type": "select", "options": ["planned", "done"]},
+    {"key": "notes", "type": "text"},
+]
+_VISIT_DATA = {"site": "Plant 4, Hosur", "status": "planned", "notes": "Bring the kit"}
+
+
+def _visits_manifest(mid: str) -> dict[str, Any]:
+    return {
+        "studio": 1, "id": mid, "name": "Site visits", "purpose": "Track site visits.",
+        "objects": [{"name": "visit", "fields": copy.deepcopy(_VISIT_FIELDS)}],
+        "actions": [
+            {"id": "close_visit", "uses": "object:visit.update", "set": {"status": "done"}},
+            {"id": "find", "uses": "object:visit.list"},
+            {"id": "change", "uses": "object:visit.update"},
+            {"id": "drop", "uses": "object:visit.delete"},
+        ],
+        "skill": {"description": "Use for site visits.", "instructions": "Close on the card.",
+                  "actions": ["find", "close_visit", "drop"]},
+    }
+
+
+@pytest.fixture
+def nworld(world, monkeypatch):
+    """The world of F10b-1 with ``APP_REQUESTS_ORGS`` on, a live package of Ana
+    with one ``visit`` record, and the chat tools wired to the real Studio
+    router and the real request route."""
+    import httpx
+    from acb_auth import get_current_user
+    from acb_common.studio_access import Viewer
+    from acb_skills import studio_tools as st
+    from fastapi import FastAPI
+    from gateway.routes import agent_requests
+    from gateway.routes.studio import router as studio_router
+
+    w = world
+    monkeypatch.setattr(get_settings(), "app_requests_orgs", "*", raising=False)
+    # The resend by the request_id alone reads the request route.
+    monkeypatch.setattr(get_settings(), "agent_access_enabled", True, raising=False)
+    mid = f"site-visits-{TAG}-{uuid.uuid4().hex[:6]}"
+
+    async def setup() -> None:
+        async with tenant_session(w.a) as db:
+            made = await packages_store.create_package(
+                db, ANA, _visits_manifest(mid), author=packages_store.NO_HISTORY)
+            assert await packages_store.publish_version(db, ANA, made.id, "v1", catalog={})
+            obj = await objects_store.define_object(db, ANA, package_id=made.id, name="visit",
+                                                    fields=_VISIT_FIELDS)
+            assert obj is not None
+            rec = await objects_store.create_record(db, ANA, obj.id, dict(_VISIT_DATA),
+                                                    package_id=made.id, viewer=Viewer(ANA))
+            assert rec is not None
+        w.vpkg, w.vobj, w.vrec = made.id, obj.id, rec.id
+
+    _go(w, setup)
+    app = FastAPI()
+    app.include_router(studio_router)
+    app.include_router(agent_requests.router)
+
+    # The names of the annotations are module names: FastAPI reads them.
+    async def as_member(request: _HttpRequest) -> UserContext:
+        return _user(w.a, request.headers.get("X-User-Email", ""))
+
+    app.dependency_overrides[get_current_user] = as_member
+    real = httpx.AsyncClient
+    monkeypatch.setattr(st.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.ASGITransport(app=app), **kw))
+    monkeypatch.setattr(st, "_current_user_email", lambda: ANA)
+    w.st = st
+    yield w
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM pm_agent_runs WHERE app = 'studio' "
+                       "AND member_email = :a"), {"a": ANA})
+
+
+def _visit_row(w: Any) -> dict[str, Any] | None:
+    import json
+
+    with w.p.admin_engine.connect() as c:
+        row = c.execute(text("SELECT data FROM studio_records WHERE id = CAST(:r AS uuid)"),
+                        {"r": w.vrec}).first()
+    if row is None:
+        return None
+    return row[0] if isinstance(row[0], dict) else json.loads(row[0])
+
+
+async def _open(w: Any) -> list[dict[str, Any]]:
+    from gateway import app_requests
+
+    async with tenant_session(w.a) as db:
+        return (await app_requests.list_open(db, org=w.a, member=ANA)).rows
+
+
+async def _approve(w: Any, rid: str) -> None:
+    from gateway import app_requests
+
+    async with tenant_session(w.a) as db:
+        await app_requests.decide(db, org=w.a, member=ANA, request_id=rid,
+                                  decision="approve", idempotency_key=uuid.uuid4().hex)
+
+
+def _bound(w: Any, fn: Any) -> Any:
+    """Run ``fn()`` as a chat runs a tool, with the org of the run bound."""
+    async def go() -> Any:
+        with _tenant(w.a):
+            return await fn()
+    return _go(w, go)
+
+
+def test_r8_f10b2b_field_visits_loads_with_the_create_and_the_update_tool(
+        world, monkeypatch) -> None:
+    """Case n1. The shipped template ``field_visits`` names
+    ``object:visit.create`` and the set-action ``close_visit``. Ana's turn
+    loads its pack through the real read and the real apply, with no
+    ``action_unserved``. Mutations N1 and N2 of the section -> no pack -> red."""
+    import json
+    from pathlib import Path
+
+    from acb_common import studio_templates
+
+    path = Path(studio_templates.__file__).parent / "field_visits.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["id"] = f"field-visits-{TAG}-{uuid.uuid4().hex[:6]}"
+
+    async def make() -> str:
+        async with tenant_session(world.a) as db:
+            made = await packages_store.create_package(
+                db, ANA, manifest, author=packages_store.NO_HISTORY)
+            assert await packages_store.publish_version(db, ANA, made.id, "v1", catalog={})
+        return made.id
+
+    pid = _go(world, make)
+    rows = _go(world, lambda: _rows_of(world.a, ANA))
+    (row,) = [r for r in rows if r.package_id == pid]
+    assert ["close_visit", "object:visit.update", True] in row.actions
+    assert ["find", "object:visit.list", False] in row.actions
+    applied, names, persona = _apply(world, monkeypatch, world.a, ANA, "plan my Field visits")
+    assert applied is not None
+    assert [s.slug for s in applied.skills] == [sp.app_slug(pid)]
+    assert applied.skills[0].tools == ("studio_record_create", "studio_record_update")
+    assert {"studio_record_create", "studio_record_update"} <= set(names)
+    assert ("close_visit is studio_record_update with action close_visit on the object "
+            "visit") in persona
+
+
+async def _rows_of(org: str, member: str) -> list[Any]:
+    async with tenant_session(org) as db:
+        return await packages_store.list_app_skills(db, member)
+
+
+def test_r8_f10b2b_a_chat_call_of_close_visit_opens_a_card_that_holds_status_done(
+        nworld) -> None:
+    """Case n2. The owner's chat call of ``close_visit`` opens a card whose
+    stored data holds ``status=done``, and writes nothing. After the approval,
+    the resend with only the request_id writes ``status=done`` once."""
+    w = nworld
+    st = w.st
+
+    async def go() -> dict[str, Any]:
+        got: dict[str, Any] = {}
+        got["asked"] = await st.studio_record_update(w.vpkg, "visit", w.vrec,
+                                                     action="close_visit")
+        got["open"] = await _open(w)
+        got["before"] = _visit_row(w)
+        rid = got["asked"].get("request_id")
+        got["early"] = await st.studio_record_update(request_id=rid)
+        await _approve(w, rid)
+        got["ran"] = await st.studio_record_update(request_id=rid)
+        got["after"] = _visit_row(w)
+        return got
+
+    got = _bound(w, go)
+    asked = got["asked"]
+    assert (asked["saved"], asked["state"]) == (False, "awaiting"), asked
+    (row,) = [r for r in got["open"] if r["request_id"] == asked["request_id"]]
+    assert row["class"] == "B" and row["subject"] == w.vpkg
+    assert row["call"]["path"].endswith("/actions/close_visit")
+    assert row["call"]["body"] == {"id": w.vrec, "data": {"status": "done"}}
+    assert got["before"] == _VISIT_DATA, "an ask writes nothing"
+    assert got["early"]["saved"] is False and got["early"]["code"] == "request_awaiting"
+    ran = got["ran"]
+    assert (ran["ok"], ran["saved"]) == (True, True), ran
+    assert got["after"] == {**_VISIT_DATA, "status": "done"}
+
+
+def test_r8_f10b2b_a_named_delete_opens_a_card_of_class_c_on_each_ask(nworld) -> None:
+    """Case n3. ``drop`` uses ``object:visit.delete``. Its ask opens a card of
+    class C, and a repeat of the ask gives the same card. The record stays
+    until the approval. A set key in the data of ``close_visit`` gets the
+    plain sentence of ``set_conflict`` and opens no card."""
+    w = nworld
+    st = w.st
+
+    async def go() -> dict[str, Any]:
+        got: dict[str, Any] = {}
+        got["named"] = await st.studio_record_delete(w.vpkg, "visit", w.vrec, action="drop")
+        got["again"] = await st.studio_record_delete(w.vpkg, "visit", w.vrec, action="drop")
+        got["clash"] = await st.studio_record_update(
+            w.vpkg, "visit", w.vrec, {"status": "planned"}, action="close_visit")
+        got["open"] = await _open(w)
+        got["row"] = _visit_row(w)
+        return got
+
+    got = _bound(w, go)
+    named = got["named"]
+    assert (named["saved"], named["state"]) == (False, "awaiting"), named
+    (row,) = [r for r in got["open"] if r["request_id"] == named["request_id"]]
+    assert row["class"] == "C" and row["call"]["path"].endswith("/actions/drop")
+    again = got["again"]
+    assert (again["saved"], again["request_id"]) == (False, named["request_id"]), again
+    assert got["row"] == _VISIT_DATA, "nothing writes before the approval"
+    clash = got["clash"]
+    assert (clash["saved"], clash["code"]) == (False, "set_conflict"), clash
+    assert len(got["open"]) == 1, "the refused ask opens no card"
+
+
+def test_r8_f10b2b_a_viewer_turn_holds_no_named_action(vworld, monkeypatch) -> None:
+    """Case n4. Owen's app names ``object:claim.list`` and the bare id
+    ``change`` (a plain update). Ana's viewer turn holds the list tool only,
+    and the persona names no action. Owen's own turn maps ``change`` to the
+    update tool, so the drop is not vacuous."""
+    w = vworld
+    pid = _go(w, lambda: _shared(w, "Named claims", actions=["object:claim.list", "change"]))
+    applied, names, persona = _apply(w, monkeypatch, w.a, vr.ANA, "show the Named claims")
+    assert applied is not None and [s.slug for s in applied.skills] == [sp.app_slug(pid)]
+    assert applied.skills[0].tools == ("studio_record_list",)
+    assert tuple(n for n in names if n.startswith("studio_")) == ("studio_record_list",)
+    assert "Actions of this app" not in persona
+    owner, _names, owner_persona = _apply(w, monkeypatch, w.a, vr.OWEN, "show the Named claims")
+    assert owner is not None
+    assert owner.skills[0].tools == ("studio_record_list", "studio_record_update")
+    assert "change is studio_record_update with action change" in owner_persona
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:

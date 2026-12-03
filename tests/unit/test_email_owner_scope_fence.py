@@ -233,6 +233,15 @@ OWNER_SCOPE_EXEMPT: dict[str, str] = {
 #: and why its read is scoped. A key that ends in ``/`` is a package. Paths
 #: are relative to the repository root.
 OUTSIDE_EMAIL_READERS: dict[str, str] = {
+    "apps/services/gateway/gateway/calendar_sync/invites.py": (
+        "The mail invite writer (CE-16a), behind CALENDAR_INVITES_ORGS. It "
+        "asks only whether the sender of one invite is known to the OWNER of "
+        "the mailbox that carried it: a contact that a person added, or an "
+        "address in sent mail. Each read names the organization and "
+        "user_id = that owner, skips shared mailboxes, and returns one "
+        "boolean. The owner comes from the email_accounts row, never from "
+        "the mail. Fence: test_calendar_mail_invites.py."
+    ),
     "apps/services/gateway/gateway/kb_entities/graph.py": (
         "The WS-KG graph sweep (KG-5) runs as the graph.sweep job inside "
         "tenant_session(org) with FORCE RLS, behind GRAPH_SWEEP_ORGS. It reads "

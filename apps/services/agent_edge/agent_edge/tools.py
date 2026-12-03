@@ -3503,7 +3503,9 @@ _RUN_SCHEMA = _object({
     # false, because it holds nothing. Read this, never state, for the lease.
     "holder_free": {"type": ["boolean", "null"]},
 })
-#: SW-43. The answer of the member that may still change. It is OPTIONAL: the
+#: SW-43. The live answer: of the member, or SW-120 of the person the question
+#: named in ``for``. ``changeable`` is true only for the member's own answer
+#: that may still change. It is OPTIONAL: the
 #: key is there only while ``agent_answer_change_enabled`` is on, so it is not
 #: in ``required`` and not in ``RUN_KEYS``.
 _RUN_SCHEMA["properties"]["answer"] = {"anyOf": [_object({
@@ -11850,6 +11852,19 @@ TEXT_ATTACHMENTS_NOT_ON_TYPE = (
 #: AP-16 (``waiting_on_me.md`` §4.5, D239). The input of ``ask_on_task``
 #: that names the person that a question is for.
 ASK_FOR_INPUT = "for"
+#: SW-126 (``agent_coordination.md`` §5.13, FM 6). Who gets the notification
+#: of a question, in the words of ``agent_runs.question_audience`` and
+#: ``agent_runs._comment``. It names the flag, because the audience depends on
+#: it. Fence: ``tests/unit/test_question_bell_audience_r8.py``.
+ASK_AUDIENCE_TEXT = (
+    "With the AGENT_QUESTIONS_ORGS flag on for the organization, the"
+    " notification goes to each person in For me: the member, the"
+    " creator, the assignees and the person in for. The person in for also"
+    " sees the question under For me. An owner, admin or manager may answer"
+    " too, and gets the notification only when named in for. With the flag"
+    " off, For me is off. The notification then goes to the member, the"
+    " assignees and the watchers of the task and of its projects."
+)
 #: AP-16. The fixed text of the 422 ``agent_oauth.RUN_ASK_FOR_REFUSED``. The
 #: gateway wrote no question, so the call released a run that it started.
 TEXT_ASK_FOR_REFUSED = (
@@ -12115,9 +12130,9 @@ ASK_ON_TASK = Tool(
         " When the member answers in another place, such as your chat, call"
         " record_outside_decision at once. When the decision belongs to another"
         " person, such as the owner for a merge approval, a flip or money, or a"
-        " reviewer for a review, set for to that person's email. That person"
-        " then sees the question under For me, gets the notification and may"
-        " answer. The answer still comes to your session.[[ASK_IMAGES]]"
+        " reviewer for a review, set for to that person's email. "
+        + ASK_AUDIENCE_TEXT
+        + " The answer still comes to your session.[[ASK_IMAGES]]"
         + prompts.LANE_ASK_RULE + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_WRITE,
@@ -12603,6 +12618,13 @@ GET_AGENT_RUN = Tool(
 
 # ── list_agent_runs ─────────────────────────────────────────────────────────
 
+#: SW-122. The 404 of ``list_agent_runs`` with ``waiting_on``. The gateway
+#: answers 404 when For me is off for the organization.
+TEXT_WAITS_OFF = (
+    "The list of waits is off for this organization. For me is not turned on"
+    " here, so waiting_on cannot be read."
+)
+
 _LIST_RUNS_INPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -12616,6 +12638,11 @@ _LIST_RUNS_INPUT: dict[str, Any] = {
         "mine_only": {"type": "boolean",
                       "description": "True for only the runs of your own session."
                       " With no session, it returns no run."},
+        # SW-122. A member address, in the shape of :data:`_EMAIL_RE`.
+        "waiting_on": {"type": "string", "maxLength": MAX_ADDRESS_CHARS,
+                       "pattern": f"^{_EMAIL_RE.pattern}$",
+                       "description": "The email of a person. Only the runs that"
+                       " wait on that person, by the rule of For me."},
     },
     "additionalProperties": False,
 }
@@ -12635,6 +12662,11 @@ async def _list_agent_runs(ctx: Context, args: dict[str, Any]) -> dict[str, Any]
         query.append(("task_id", str(args["task_id"])))
     if "cursor" in args:
         query.append(("cursor", str(args["cursor"])))
+    if "waiting_on" in args:
+        query.append(("waiting_on", str(args["waiting_on"])))
+    # SW-122. With waiting_on, a 404 means that For me is off for the
+    # organization (AGENT_QUESTIONS_ORGS). No task is missing.
+    not_found = TEXT_WAITS_OFF if "waiting_on" in args else TEXT_TASK_NOT_FOUND
     mine_only = args.get("mine_only") is True
     if mine_only and ctx.session is None:
         # MCP-G4. No session owns no run, so there is nothing to read.
@@ -12644,7 +12676,7 @@ async def _list_agent_runs(ctx: Context, args: dict[str, Any]) -> dict[str, Any]
     # MCP-G4. The gateway pages before the edge filters. So with mine_only the
     # edge reads on, up to the page ceiling of my_work, until one run is kept.
     for _ in range(MY_WORK_RUNS_PAGES if mine_only else 1):
-        body = await _get(ctx, MY_RUNS_ROUTE, TEXT_TASK_NOT_FOUND, query=query)
+        body = await _get(ctx, MY_RUNS_ROUTE, not_found, query=query)
         following = body.get("next_cursor") if isinstance(body, dict) else None
         rows = _rows_of(body)
         if mine_only:
@@ -12685,6 +12717,12 @@ LIST_AGENT_RUNS = Tool(
         " work and call finish_agent_run with a summary of what you did. Post no"
         " activity before the finish. Filter by status or task. With mine_only"
         " true, it lists only the runs of your own session."
+        " With waiting_on set to the email of a person, it lists the runs that"
+        " wait on that person, from each member, by the rule of For me: the"
+        " open question names the person in for, or the person created the"
+        " task, is an assignee, or is the member of the run. It lists only the runs of the"
+        " tasks that you can see. open_question.for names the person that the"
+        " agent asked. To report a wait, read this list, never a thought line."
         " Send nextCursor back as cursor to read the next page." + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.PROJECTS_READ,
@@ -12692,7 +12730,7 @@ LIST_AGENT_RUNS = Tool(
     output_schema=_LIST_RUNS_OUTPUT,
     route=MY_RUNS_ROUTE,
     params={"status": "status", "needs_agent": "needs_agent", "task_id": "task_id",
-            "cursor": "cursor"},
+            "cursor": "cursor", "waiting_on": "waiting_on"},
     not_found=TEXT_TASK_NOT_FOUND,
     run=_list_agent_runs,
     routes=(MY_RUNS_ROUTE,),

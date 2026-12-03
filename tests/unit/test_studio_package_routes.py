@@ -126,7 +126,8 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
     w = SimpleNamespace(
         packages={}, versions=[], objects={}, org=None, log=[], sessions=0, audits=[],
         sync_calls=[], sync_error=None, catalog_fail=False, catalog_ids=["x"],
-        publish_catalogs=[], version_reads=[], expected=[], held=[], held_asks=[],
+        publish_catalogs=[], version_reads=[], expected=[], authors=[], held=[],
+        held_asks=[],
         clock=datetime(2026, 11, 3, tzinfo=UTC))
 
     def tick() -> datetime:
@@ -159,7 +160,10 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
             live_version=r["live_version"], created_at=r["created"], updated_at=r["updated"],
             manifest_id=r["manifest"]["id"]) for r in rows]
 
-    async def create_package(db, member, manifest):
+    async def create_package(db, member, manifest, *, author):
+        # G17: the author is the session member, or Mira on a chat stamp. Never a body field.
+        assert author in (store.member_author(member), store.MIRA_AUTHOR)
+        w.authors.append(("create", author))
         store.check_manifest(manifest)
         pid = str(uuid.uuid4())
         now = tick()
@@ -169,7 +173,10 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
             "live_version": None, "created": now, "updated": now}
         return _package(w.packages[pid])
 
-    async def update_manifest(db, member, pid, manifest, *, expected_hash=None):
+    async def update_manifest(db, member, pid, manifest, *, author, expected_hash=None):
+        # G17: the author is the session member, or Mira on a chat stamp. Never a body field.
+        assert author in (store.member_author(member), store.MIRA_AUTHOR)
+        w.authors.append(("save", author))
         row = db.mine(member, pid)
         store.check_manifest(manifest)
         if row is None:
@@ -193,6 +200,8 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
             return None
         note = store._notes(notes)
         store._expect(row["manifest"], expected_hash)
+        if row.get("files") and files_expected_hash is None:  # G8b review, P2
+            raise store.DraftFilesUnnamed(store.DRAFT_FILES_UNNAMED_TEXT)
         encoded = store._check_publishable(row["manifest"], catalog)
         number = 1 + max((v["version"] for v in w.versions if v["app"] == pid), default=0)
         entry = {"app": pid, "version": number, "manifest": copy.deepcopy(row["manifest"]),
@@ -584,6 +593,26 @@ def test_a_draft_save_replaces_the_manifest_and_writes_no_object(world):
     assert world.sync_calls == [] and world.objects == {} and world.versions == []
     # A draft save writes no audit row.
     assert len(world.audits) == 1
+
+
+@pytest.mark.parametrize(("stamp", "mira"), [
+    (None, False), ("chat:studio", True), (" Chat:Studio ", True), ("chat studio!", False),
+    ("web", False), ("x" * 80, False)])
+def test_the_author_of_a_draft_write_follows_the_bound_stamp(world, stamp, mira):
+    """G17 review P1. ``capture_actor_via`` binds ``X-Actor-Via``. A ``chat:``
+    stamp makes Mira the author of the create and the save. No stamp, or a
+    malformed one, keeps the session member. The member argument is the
+    session member in each case. Mutation: drop the dependency on a route,
+    or read the raw header -> red."""
+    c = _client(world)
+    headers = {} if stamp is None else {"X-Actor-Via": stamp}
+    r = c.post("/studio/packages", json=_manifest(), headers=headers)
+    assert r.status_code == 201, r.text
+    pid = str(r.json()["package"]["id"])
+    assert c.put(f"/studio/packages/{pid}/draft", json=_manifest(name="Two"),
+                 headers=headers).status_code == 200
+    want = store.MIRA_AUTHOR if mira else store.member_author(ANA)
+    assert world.authors == [("create", want), ("save", want)]
 
 
 def test_a_draft_with_a_new_manifest_id_is_422(world):
@@ -978,7 +1007,7 @@ def _handlers(tree: ast.Module) -> list[ast.AsyncFunctionDef]:
     return out
 
 
-def test_there_are_twenty_six_handlers():
+def test_there_are_twenty_seven_handlers():
     """A5 holds six, A5c-1 adds the delete preview and the delete, WS-PKG PKG-8b
     adds the org and group install, and G5 adds one version read. STU-K1a adds the
     template list and the one-step create from a template. WS-PKG PKG-10d adds Keep
@@ -987,7 +1016,8 @@ def test_there_are_twenty_six_handlers():
     reject of the approval for the org. WS-STU J2b-2 adds the share with people.
     WS-STU B6a adds the member of a run with no viewer. WS-STU J2b-5 adds the
     per-person unshare. WS-STU J6b-1 adds the consent read of an install. WS-STU
-    G8a adds the read and the save of the draft files."""
+    G8a adds the read and the save of the draft files. SBX-6c adds the
+    approver's read of one pending version."""
     names = sorted(h.name for h in _handlers(_tree()))
     assert names == ["approve_approval", "create_from_template", "create_package",
                      "delete_package", "delete_preview", "get_draft_files", "get_package",
@@ -995,7 +1025,8 @@ def test_there_are_twenty_six_handlers():
                      "install_consent", "install_package", "keep_package",
                      "list_app_templates",
                      "list_approvals", "list_packages", "list_versions",
-                     "package_lifetime", "publish", "reject_approval", "request_approval",
+                     "package_lifetime", "publish", "read_approval", "reject_approval",
+                     "request_approval",
                      "restore_package", "save_draft", "save_draft_files", "set_install_run_as",
                      "share_package", "uninstall_package", "unshare_package"]
 
@@ -1182,6 +1213,22 @@ def test_a_publish_with_a_stale_based_on_is_409_draft_changed_and_writes_nothing
     assert r.json()["detail"] == {"code": packages.DRAFT_CHANGED,
                                   "message": store.DRAFT_CHANGED_TEXT}
     assert world.versions == [] and world.sync_calls == [] and world.audits[1:] == []
+
+
+def test_a_publish_of_draft_files_with_no_hash_is_409_with_its_reason(world):
+    """G16a, task 4887. The 409 ``draft_changed`` of a draft with files and no
+    ``files_based_on`` names the reason ``files_unnamed``, so a chat tool can
+    tell it from a race. Mutation: drop the ``isinstance`` branch of
+    ``_store_errors`` -> no reason -> red."""
+    c = _client(world)
+    pid = _create(c)
+    world.packages[pid]["files"] = True
+    r = c.post(f"/studio/packages/{pid}/versions", json={})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == {"code": packages.DRAFT_CHANGED,
+                                  "reason": packages.FILES_UNNAMED,
+                                  "message": store.DRAFT_FILES_UNNAMED_TEXT}
+    assert world.versions == [] and world.sync_calls == []
 
 
 def test_a_draft_save_with_a_stale_based_on_is_409_and_keeps_the_draft(world):

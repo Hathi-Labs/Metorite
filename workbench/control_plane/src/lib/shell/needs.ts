@@ -23,10 +23,11 @@ import { PROJECTS_CACHE, notificationsApi } from "@/app/projects/lib/api";
 import { type CompletionStore, type DoneRow, markDoneFromHome } from "@/app/tasks/lib/completeFromHome";
 import { cacheKey } from "@/lib/dataCache";
 
-export type NeedsApp = "tasks" | "approvals" | "projects" | "email" | "calendar";
+export type NeedsApp = "tasks" | "approvals" | "projects" | "email" | "calendar" | "integrations";
 export type NeedsKind =
   | "overdue"
   | "approval"
+  | "connection_ask"
   | "due_today"
   | "notification"
   | "needs_reply"
@@ -50,6 +51,8 @@ export const NEEDS_SOURCE_APP = {
   projects: "projects",
   email: "email",
   reminders: "calendar",
+  // WS-STU I8b-2: the open asks of members, for a holder of `integrations:manage`.
+  integrations: "integrations",
 } as const satisfies Record<string, NeedsApp>;
 
 export type NeedsSource = keyof typeof NEEDS_SOURCE_APP;
@@ -124,6 +127,8 @@ export const NEEDS_APP_HREF: Readonly<Record<NeedsApp, string>> = {
   // (fired, checked back, or unconfirmed). One still ahead today needs
   // nothing yet, so it is not a needs row and has no count.
   calendar: "/calendar",
+  // The row of an ask opens the connect flow of the owning app, and its count sits on Integrations.
+  integrations: "/integrations",
 };
 
 /**
@@ -221,6 +226,10 @@ export const KIND_ORDER: readonly NeedsKind[] = [
   "provider_alert",
   "overdue",
   "approval",
+  // WS-STU I8b-2 (`needs.py` `KIND_ORDER`): a member asked an admin to connect a provider.
+  // It sits beside the approvals, the other admin queue. The bell drops an unknown kind, so this
+  // line must ship before STUDIO_CONNECTION_GATE_ORGS goes on for a real org.
+  "connection_ask",
   "due_today",
   "notification",
   "needs_reply",

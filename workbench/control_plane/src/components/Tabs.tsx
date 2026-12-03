@@ -58,6 +58,11 @@ export interface TabDef {
    * before. The attribute is a literal because fence F1 refuses an expression.
    */
   guideAnchor?: boolean;
+  /**
+   * The tab shows but does not open (underline button tabs only). It carries
+   * `aria-disabled`, and a click does nothing. Pair it with a visible hint.
+   */
+  disabled?: boolean;
 }
 
 export interface TabsProps {
@@ -192,7 +197,8 @@ export default function Tabs({
               aria-selected={active}
               aria-controls={panelId}
               tabIndex={panelId ? (active ? 0 : -1) : undefined}
-              onClick={() => onTabChange(t.id)}
+              aria-disabled={t.disabled ? true : undefined}
+              onClick={() => (t.disabled ? undefined : onTabChange(t.id))}
               title={t.note}
               className={cls}
             >

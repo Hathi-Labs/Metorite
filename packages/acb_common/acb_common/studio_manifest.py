@@ -301,6 +301,23 @@ def parse_uses(uses: object) -> UsesRef | None:
     return UsesRef(source="manifest", app=m.group("app"), op=m.group("appop"))
 
 
+def action_class(uses: object, catalog: Mapping[str, str]) -> str | None:
+    """The class letter of one ``uses`` value, or None when it has no class.
+
+    THE one rule (STU-J2b-3c). An ``object:<o>.<op>`` value takes its class
+    from :data:`OBJECT_OP_CLASSES`. Each other value takes the class of its
+    row in *catalog*, a map of action id to class letter. A value outside the
+    A2 grammar, a value that the catalog does not hold, and a class that is
+    not of :data:`CLASSES` give None. Pure. The gateway (``_named_row``) and
+    the approve card of the chat call it. ``_check_view_source`` keeps its own
+    shape, and ``test_studio_manifest.py`` holds the two equal."""
+    ref = parse_uses(uses)
+    if ref is None:
+        return None
+    cls = OBJECT_OP_CLASSES.get(str(ref.op)) if ref.source == "object" else catalog.get(str(uses))
+    return cls if cls in CLASSES else None
+
+
 # --- the schema ------------------------------------------------------------
 
 
