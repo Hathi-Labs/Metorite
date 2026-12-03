@@ -1044,16 +1044,23 @@ phase-4 policies it currently writes unowned rows or fails.
 
 ---
 
-## H5 · Convert the Redis key sites (MT-1e remainder) · 🟢 AGENT-SAFE
+## H5 · Convert the Redis key sites (MT-1e remainder) · 🟢 AGENT-SAFE · ◐ SLICE 1 MERGED, SLICE 2a BUILT, 107 RAW SITES LEFT
 
-`acb_common/tenant_redis.py` is built and cannot express an unprefixed key. **~58 key sites
-across 10 clients** still bypass it. The module docstring holds the migration path.
+`acb_common/tenant_redis.py` is built and cannot express an unprefixed key. Main held
+**131 raw sites** on 2026-11-29 (the old figure here, "~58", was wrong). Task 570 slice 1
+moved 12, and it merged as 8d79884d2 (PR 3075). Task 4348 slice 2a moves the 12 sites of
+`orchestrator/steer.py` (built, not merged), so **107 raw sites** are left. The ratchet is
+`tests/unit/test_redis_key_sites.py`, and its `BASELINE_SITES` only goes down. The next
+slice is 2b: `stream_relay.py` and `run_liveness.py` together, because both read
+`cc:active`. `saas_multitenancy.md` §MT-1e holds each slice, its deploy effect and its
+verify commands. The module docstring holds the migration path.
 **Do not write a dual-read shim** — every key is cache, presence or a bounded stream, so
 conversion is a cache-cold event, not a data migration.
 
 ⚠️ **Three things the ratchets structurally cannot catch. Handle each by hand:**
-1. **`routes/chat.py:707`** — `SCAN match="cc:active:*"` **enumerates every tenant's
-   sessions** once a second exists. Highest severity in the inventory. Fix first.
+1. ~~**`routes/chat.py:707`** — `SCAN match="cc:active:*"` **enumerates every tenant's
+   sessions** once a second exists.~~ Fixed: `/chat/active-sessions` reads the per-org
+   `liveruns` hash. Fence: `tests/unit/test_active_sessions_tenant.py`.
 2. **`ingestion/consumer.py:95`** — `_GROUP = "cc-ingest"` is **one consumer group shared by
    all tenants**. §1.9 requires one per tenant.
 3. **Untenanted non-`cc:` namespaces**, invisible to the `cc:` ratchet:

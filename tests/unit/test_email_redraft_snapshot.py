@@ -1317,7 +1317,7 @@ def door(monkeypatch, world):  # noqa: F811 - the stream world of test_steer_fol
     redis = _install_log_redis(monkeypatch)
     world.at_dispatch = []
 
-    async def _dispatch(_tid: str, _cmd: Any) -> bool:
+    async def _dispatch(_tid: str, _cmd: Any, **_k) -> bool:
         world.at_dispatch.append(sorted(k for k in redis.keys if ":card_draft:" in k))
         world.calls.append("dispatch")
         return True

@@ -210,7 +210,7 @@ export function useSyncHealth(enabled: boolean): SyncHealthState {
  * under the key. A failure, such as the 403 or 404 of a member, gives `null`,
  * and the CRM draws as before.
  */
-function useModeRead(enabled: boolean): { body: CrmModeBody | null; loading: boolean } {
+export function useModeRead(enabled: boolean): { body: CrmModeBody | null; loading: boolean } {
   const res = useCachedResource<CrmModeBody | null>(
     enabled ? "crm:mode" : null,
     () => api.getCrmMode().catch(() => null),

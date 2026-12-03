@@ -375,7 +375,9 @@ def _followup_refused(thread_id: str, reason: str) -> Response:
     )
 
 
-async def _steer_followup_gate(thread_id: str) -> Response | None:
+async def _steer_followup_gate(
+    thread_id: str, organization_id: str | None,
+) -> Response | None:
     """``None`` when a steer follow-up may start its run, else its 202.
 
     Owner, 2026-10-12: a message sent during a run always steers it, and it
@@ -388,6 +390,9 @@ async def _steer_followup_gate(thread_id: str) -> Response | None:
     * No steer stored: ``nothing_pending``. The run read every one.
     * A store or probe that fails: ``probe_failed``. The steer stays stored,
       and the next message replays it through ENGAGE.
+
+    *organization_id* is the session's org (``user.organization_id``). The
+    steer store is keyed by it (task 4348). With none, nothing is pending.
     """
     if not thread_id:
         return _followup_refused(thread_id, "no_thread")
@@ -401,10 +406,10 @@ async def _steer_followup_gate(thread_id: str) -> Response | None:
         # every tab and every member (review of #920, round 2).
         from orchestrator.steer import discard_pending, was_stopped  # noqa: PLC0415
 
-        if await was_stopped(thread_id):
-            await discard_pending(thread_id)
+        if await was_stopped(thread_id, organization_id=organization_id):
+            await discard_pending(thread_id, organization_id=organization_id)
             return _followup_refused(thread_id, "stopped")
-        if not await has_pending_steers(thread_id):
+        if not await has_pending_steers(thread_id, organization_id=organization_id):
             return _followup_refused(thread_id, "nothing_pending")
     except Exception:  # noqa: BLE001
         _log.warning("agent.steer_followup_probe_failed", thread_id=thread_id[:12])
@@ -516,6 +521,20 @@ _TAKEN_STEERS: "ContextVar[list[dict[str, Any]] | None]" = ContextVar(
 #: the same reason as :data:`_TAKEN_STEERS`.
 _STEER_TYPED: ContextVar[bool] = ContextVar("agent_steer_typed", default=False)
 
+#: Task 4348 slice 2b-1: the answer of a run start whose session has no org.
+#: ``stream_relay.start_detached`` raises ``RunOrgMissing`` before any state
+#: changes. The stream door sends the event, and a continuation sends 403
+#: with the detail. Neither falls back to the direct stream.
+_NO_ORG_RUN_MESSAGE = (
+    "This session has no organization, so the assistant cannot run here."
+)
+_NO_ORG_RUN_DETAIL: dict[str, str] = {
+    "error": "run_org_missing", "message": _NO_ORG_RUN_MESSAGE,
+}
+_NO_ORG_RUN_EVENT: dict[str, str] = {
+    "type": "RUN_ERROR", "code": "run_org_missing", "message": _NO_ORG_RUN_MESSAGE,
+}
+
 
 async def _apply_turn_decision(
     decision: "TurnDecision",
@@ -523,6 +542,8 @@ async def _apply_turn_decision(
     agent_name: str,
     actor: str,
     room: Any,
+    *,
+    organization_id: str | None,
 ) -> Response | None:
     """Carry out a routing decision. ``None`` means "start the run".
 
@@ -544,6 +565,10 @@ async def _apply_turn_decision(
     )
 
     thread_id = req.thread_id or ""
+    # The steer store and the Stop mark are keyed by the org (task 4348).
+    # *organization_id* is the session's (``user.organization_id``), never a
+    # request field. With none, ``steer`` stores and reads nothing.
+    _org = organization_id
 
     if decision.route is Route.ENGAGE:
         if thread_id:
@@ -553,10 +578,10 @@ async def _apply_turn_decision(
             # The member stopped the last run: its steers are not replayed.
             # Their words stay in the transcript, so the history carries
             # them. This run starts clean (review of #920, round 2).
-            if await was_stopped(thread_id):
-                await discard_pending(thread_id)
-                await clear_stopped(thread_id)
-            pending = await take_pending_steers(thread_id)
+            if await was_stopped(thread_id, organization_id=_org):
+                await discard_pending(thread_id, organization_id=_org)
+                await clear_stopped(thread_id, organization_id=_org)
+            pending = await take_pending_steers(thread_id, organization_id=_org)
             _taken = _TAKEN_STEERS.get()
             if _taken is not None:
                 _taken.extend(pending)
@@ -597,7 +622,11 @@ async def _apply_turn_decision(
         # cross-worker; this only routes to it.
         from orchestrator.stream_relay import cancel_run
 
-        stopped = await cancel_run(thread_id)
+        # The session's org keys the Stop mark (task 4348). It is also the
+        # caller's org of the run check of ``cancel_run`` (task 4831), so a
+        # bare stop on a run of another org is refused, as the cancel route
+        # refuses it.
+        stopped = await cancel_run(thread_id, organization_id=_org)
         _log.info(
             "agent.turn_aborted_run",
             thread_id=thread_id[:12], actor=actor[:20], confirmed=stopped,
@@ -647,7 +676,8 @@ async def _apply_turn_decision(
     # The author is the session's member (`actor`), never a body field. The
     # flag says the member typed `text` (PZ-31, `_STEER_TYPED`).
     signal = await send_steer(
-        thread_id, actor, text, run_id=req.run_id, typed=_STEER_TYPED.get() is True,
+        thread_id, actor, text, organization_id=_org, run_id=req.run_id,
+        typed=_STEER_TYPED.get() is True,
     )
 
     # ── A steer that NO process heard (incident 2026-10-09) ──────────────────
@@ -674,10 +704,12 @@ async def _apply_turn_decision(
 
             rec = await recover_dead_run(thread_id, why="steer_undelivered", hold=True)
             if rec is not None:
-                await discard_signal(thread_id, str(signal.get("id") or ""))
+                await discard_signal(
+                    thread_id, str(signal.get("id") or ""), organization_id=_org,
+                )
                 return await _apply_turn_decision(
                     _Decision(_Route.ENGAGE, "dead_run_recovered"),
-                    req, agent_name, actor, room,
+                    req, agent_name, actor, room, organization_id=_org,
                 )
 
     # The room sees WHO redirected the run and when. Deliberately on
@@ -692,7 +724,7 @@ async def _apply_turn_decision(
             "text": text[:500],
             "appliedAt": "tool_boundary",
             "delivered": bool(signal.get("delivered")),
-        }, organization_id=current_tenant())
+        }, organization_id=_org)
 
     _log.info(
         "agent.turn_steered",
@@ -3505,7 +3537,7 @@ async def run_agent_stream_endpoint(
         _decision = _FuDecision(_FuRoute.ENGAGE, "resume_call")
     elif _followup:
         _room_event = None
-        _gate = await _steer_followup_gate(req.thread_id or "")
+        _gate = await _steer_followup_gate(req.thread_id or "", _room_org)
         if _gate is not None:
             return _gate
         req.payload["message"] = ""
@@ -3600,6 +3632,7 @@ async def run_agent_stream_endpoint(
     try:
         _steered = await _apply_turn_decision(
             _decision, req, agent_name, actor_email, room,
+            organization_id=_room_org,
         )
     except Exception:
         await _release_send_claim()
@@ -3610,7 +3643,9 @@ async def run_agent_stream_endpoint(
         if _taken_steers and req.thread_id:
             from orchestrator.steer import give_back  # noqa: PLC0415
 
-            await give_back(req.thread_id, list(_taken_steers))
+            await give_back(
+                req.thread_id, list(_taken_steers), organization_id=_room_org,
+            )
             _taken_steers.clear()
     if _steered is not None:
         # WS-51 S4: a steer is stored for the live run (#797), and the
@@ -3738,7 +3773,7 @@ async def run_agent_stream_endpoint(
     # uvicorn cancels the subscriber but the agent keeps running.  A
     # reconnecting client replays from its cursor via GET .../reconnect.
     from orchestrator.stream_relay import (  # noqa: PLC0415
-        SupersedeRefused, run_detached,
+        RunOrgMissing, SupersedeRefused, run_detached,
     )
 
     from gateway.chat_fold import \
@@ -4076,6 +4111,17 @@ async def run_agent_stream_endpoint(
                 _resume_launch.phase = "refused"
                 await _give_back_taken()
                 raise _SameReplyGone() from None
+            except RunOrgMissing:
+                # Task 4348 slice 2b-1: the session has no org, so no run
+                # starts. Before the SupersedeRefused branch, because it is
+                # a subclass. Nothing began.
+                _resume_launch.phase = "refused"
+                await _release_cap_slot()
+                await _give_back_taken()
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=_NO_ORG_RUN_DETAIL,
+                ) from None
             except SupersedeRefused:
                 _resume_launch.phase = "refused"
                 await _release_cap_slot()
@@ -4140,6 +4186,21 @@ async def run_agent_stream_endpoint(
             ):
                 timing.see(evt)
                 yield f"data: {json.dumps(evt)}\n\n"
+        except RunOrgMissing:
+            # Task 4348 slice 2b-1: the session has no org. `start_detached`
+            # refused before any state changed, and the generator never ran.
+            # A refusal, never the direct stream below: that would run the
+            # agent with no tenant.
+            _log.warning(
+                "agent.stream_run_org_missing",
+                agent=agent_name, thread_id=thread_id[:12],
+            )
+            await _release_cap_slot()
+            await _give_back_taken()
+            await _release_send_claim()  # HRD-17a: no run started
+            timing.outcome = "refused"
+            yield "data: " + json.dumps(_NO_ORG_RUN_EVENT) + "\n\n"
+            return
         except SupersedeRefused:
             # The inner §5.2 invariant fired: between routing this turn and
             # starting it, somebody else's run took the thread. Do NOT fall
@@ -4986,7 +5047,12 @@ async def respond_user_input(
     if not delivered:
         from orchestrator.stream_relay import dispatch_control  # noqa: PLC0415
 
-        delivered = await dispatch_control(req.thread_id, _command)
+        # Task 4348 slice 2b-1: the session's org, so the answer reaches
+        # only a run of that org.
+        delivered = await dispatch_control(
+            req.thread_id, _command,
+            organization_id=getattr(user, "organization_id", None),
+        )
     _org_id = getattr(user, "organization_id", None)
     if delivered:
         # HRD-16: a run took this answer. A repeat of it acts on nothing.
@@ -5616,6 +5682,9 @@ async def cancel_agent_run(
         thread_id=thread_id[:12],
         actor=actor[:20],
     )
+    # The Stop mark is keyed by the session's org (task 4348), never a
+    # request field. The same org is the caller's org of the run check of
+    # ``cancel_run`` (task 4831).
     cancelled = await cancel_run(thread_id, organization_id=org)
     return {"ok": True, "cancelled": cancelled, "threadId": thread_id}
 

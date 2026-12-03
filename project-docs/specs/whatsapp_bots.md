@@ -1,6 +1,6 @@
 # WhatsApp bots: an organization runs its own WhatsApp numbers and builds bots on them (WS-WB)
 
-**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650), with five slices built dark behind `WHATSAPP_BOTS_ORGS` and one behind its own flag. WB-1a (task 2652, migration 562) adds the org number record, `wa_event` and the org branch of the webhook. WB-1b (task 4634, migration 566) adds the account events, the resolver by account id, the verified org connect and the contact with no phone. WB-1c (task 4635, no migration) adds the one send function of an org number. WB-5a (task 2656, migration 587) adds the hand-over setting, the state columns of `wa_chats` and the intake source `whatsapp` (§14.3). Part 1 of WB-5b (task 2656, migration 590) adds the consumer and the one fixed reply. WB-45 (task 4559, no migration) is built dark behind `WHATSAPP_FORWARD_GUARD_ORGS`: a forwarded message runs as the words of another person. Part 2 of WB-5b (task 2656, no migration), the three staff acts, reached `main` (`6c6c4f2d87`), dark. Its fence is `test_wa_handover_acts_r8.py` (§14.3). WB-1d is split: WB-1d-1, the org number media fetch, is the next slice (task 4636, §14.3). No other slice is built.** Verified against code on 2026-12-02 at `origin/main` `70841e3007` for the earlier slices. Nobody checked WB-5b part 2 on `main` yet.
+**Status: ACTIVE, 2026-11-30 (WB-0, task 2651, epic task 2650), with six slices built dark behind `WHATSAPP_BOTS_ORGS` and one behind its own flag. WB-1a (task 2652, migration 562) adds the org number record, `wa_event` and the org branch of the webhook. WB-1b (task 4634, migration 566) adds the account events, the resolver by account id, the verified org connect and the contact with no phone. WB-1c (task 4635, no migration) adds the one send function of an org number. WB-5a (task 2656, migration 587) adds the hand-over setting, the state columns of `wa_chats` and the intake source `whatsapp` (§14.3). Part 1 of WB-5b (task 2656, migration 590) adds the consumer and the one fixed reply. WB-45 (task 4559, no migration) is built dark behind `WHATSAPP_FORWARD_GUARD_ORGS`: a forwarded message runs as the words of another person. Part 2 of WB-5b (task 2656, no migration), the three staff acts, reached `main` (`6c6c4f2d87`), dark. Its fence is `test_wa_handover_acts_r8.py` (§14.3). WB-1d is split, and WB-1d-1 (task 4636, migration 601), the org number media fetch, is built dark on fakes (§14.3). No other slice is built.** Verified against code on 2026-12-02 at `origin/main` `70841e3007` for the earlier slices. Nobody checked WB-5b part 2 on `main` yet.
 
 **What it is.** The product layer of WhatsApp in Metorite (D205.3, D205.8). An organization connects its numbers, and a bot answers on them. People take over at any step.
 
@@ -141,7 +141,7 @@ The driver is `BaseWhatsAppProvider`. WB-1 widens it, and it adds no second clas
 | Verify the signature of a webhook | `verify_signature` in `webhook.py` | none |
 | Parse a batch into events | `parse_webhook` | WB-1: the account events (§9.7) |
 | Send text, template, interactive | `send_text`, `send_template`, `send_interactive` | none |
-| Fetch media | `download_media` | WB-1: fetch within the 5-minute life of the URL |
+| Fetch media | `download_media` | WB-1d-1: the two steps `resolve_media` and `fetch_media_url`, with a host allow-list, no redirect and a cap. The URL is used inside its 5-minute life |
 | Mark as read | `mark_read` | none |
 | Capabilities of a number | none | WB-1c: the class attribute `capabilities`. The Cloud API driver names `templates` and `interactive`. No column holds `groups` or `coexistence` yet, so no driver names them |
 | Number health | `quality_rating` column only | WB-3: quality, send limit, name status, token state |
@@ -563,7 +563,7 @@ Rung 3 needs two more things. The owner puts the demo org on `WORKFLOW_UNATTENDE
 | WB-1a | 2 | ✅ Built dark: `wa_event`, the org number record, the org branch of the webhook and the other readers | WB-0, Q-WB-1 (answered) | AGENT-SAFE. The flag flip is an owner act | 2652 |
 | WB-1b | 2 | ✅ Built dark. Account events: the resolver by account id, the verified org connect under a global advisory lock, the state order by event time, `wa_contacts.crm_contact_id`, `provider_user_id` and a nullable `phone_number` | WB-1a | AGENT-SAFE. OWNER-GATE: the test number connect | 4634 |
 | WB-1c | 2 | ✅ Built dark. The send function: the closed window, the dead number, the template state, the early status and the driver capabilities. WB-5 needs it for its fixed reply | WB-1a | AGENT-SAFE | 4635 |
-| WB-1d-1 | 2 | Media: the org number media fetch on fakes, dark. A sweep, a size cap of fixed constants, a host allow-list and a store adapter (§14.3) | WB-1a | AGENT-SAFE, dark | 4636 |
+| WB-1d-1 | 2 | ✅ Built dark (migration 601). Media: the org number media fetch on fakes. A sweep, a size cap of fixed constants, a host allow-list and a store adapter (§14.3) | WB-1a | AGENT-SAFE, dark | 4636 |
 | WB-1d-2 | 2 | Media, the rest: the move to the Files seam (blocked on task 701), the plan cap (PLN-14) and the voice transcript (blocked on a named principal and credit payer) | WB-1d-1 | Blocked | 4892 |
 | WB-5a | 2 | ✅ Built dark, on `main` (`c348fd1fd5`, migration 587). The hand-over setting: the migration, `GET` and `PUT /whatsapp/org/handover`, and `whatsapp` in `SERVER_INTAKE_SOURCES` | WB-1a | AGENT-SAFE | 2656 |
 | WB-5b | 2 | Part 1 (the consumer, migration 590) is built dark. Part 2 (the acts, no migration) reached `main` dark (`6c6c4f2d87`). The hand-over: the consumer sweep, one task in a named project, the fixed reply, the caps, and take, hand back and resolve through dark routes | WB-5a, WB-1c | AGENT-SAFE build. OWNER-GATE: the flag on production (Q-WB-5) | 2656 |
@@ -792,7 +792,7 @@ Fences (R7):
 
 **WB-1d. Media.** Task 4636. The owner narrowed it on 2026-12-02 (§16). WB-1d-1 is the fetch. WB-1d-2 holds the Files seam, the plan cap and the transcript, and it is not dispatchable.
 
-**WB-1d-1. The org number media fetch.** Dark behind `WHATSAPP_BOTS_ORGS`. Done when:
+**WB-1d-1. The org number media fetch.** Built dark behind `WHATSAPP_BOTS_ORGS` (task 4636, migration 601). The module is `routes/whatsapp/org_media.py`, and `main.py` runs it every 30 seconds. Done when:
 
 - A sweep reads `wa_media` rows of org numbers with `storage_path` NULL and no end state. It runs per org, and only for orgs in `WHATSAPP_BOTS_ORGS`. With the flag off, the fake driver gets zero calls.
 - One call resolves the media id, and one call gets the URL. No row and no log line holds the URL. A fake clock proves that the sweep never uses a URL older than the deadline.
@@ -812,7 +812,11 @@ Fences (R7):
 
 **Files.** `apps/services/whatsapp_ingestion/whatsapp_ingestion/providers/base.py`, `providers/cloud_api.py` and `providers/webhook.py`, `apps/services/whatsapp_ingestion/whatsapp_ingestion/persist.py`, `apps/services/gateway/gateway/routes/whatsapp/org_events.py`, `org_handover.py`, `org_send.py` and `core.py`, `apps/services/gateway/gateway/main.py` (sweep start and stop), `packages/acb_common/acb_common/object_store.py` and `infra/postgres/102_whatsapp.sql`.
 
-**Migration.** The end states and the try count need new nullable columns on `wa_media`. They are `fetch_state` TEXT with a CHECK, `fetch_error`, `fetch_tries` with the constant default 0, and `fetched_at`. A partial index serves the sweep. The change is expand only (R6). The builder books the migration number at build time.
+**Migration.** The end states and the try count need new columns on `wa_media`. They are `fetch_state` TEXT with a CHECK, `fetch_error`, `fetch_tries` (NOT NULL with the constant default 0), and `fetched_at`. A partial index on `created_at` serves the sweep. The change is expand only (R6). The build booked number 601.
+
+**The constants of the build.** `org_media.URL_DEADLINE_S` is 240 seconds, one minute inside the 5-minute life of a URL. `org_media.MEDIA_ID_LIFE` is 30 days. `cloud_api.MEDIA_HOSTS` holds `lookaside.fbsbx.com` only. `org_media.SIZE_CAPS` and `MIME_TYPES` copy the media limits of Meta [R]. Each of the four is a [GAP] in §17 until a person reads Meta's documentation again.
+
+The flag stays off until then. The webhook sha256 passes in hex or in base64, because nobody read which form Meta sends.
 
 **Fences.**
 
@@ -1067,9 +1071,9 @@ The rules of an act:
 
 **Known gaps of the acts.** The review of part 2 found three points. None blocks the build. Each must close, or the owner must accept it, before the flag goes on in production.
 
-- The act reads the task with NOWAIT before it checks that the member can open the task. A member who cannot open the task gets 409 `busy`, and not 404, while another session holds that task `FOR UPDATE`. So that member can learn that the chat has a hand-over task. The member must know the chat id of the own org. A follow-up task moves the visibility check before the lock.
+- Closed (task 4844): the act checks that the member can open the task BEFORE it locks the task row. `hop_target` follows the one hop of a merge with plain reads, and `load_visible_task` runs on that target. Then `task_view` locks the row `FOR KEY SHARE NOWAIT`. A task that moved in between gets the visibility check again. A member who cannot open the task gets the same 404 while another session holds the task, and while it is free. A member who can open a held task still gets 409 `busy`.
 - An act can race the send of the consumer. The consumer commits its claim and sends after the commit (up to 160 seconds). A take or a resolve in that time still lets the one reply go out. This is accepted: each hand-over still gets one reply.
-- The `organization_id` predicate of the chat read and the `state_version` guard in the update are second guards behind RLS and the row lock. No test isolates them.
+- The `organization_id` predicate of the chat read and the `state_version` guard in the update are second guards behind RLS and the row lock. The suite role cannot isolate them. So two tests run the SQL of the act on the admin connection. That connection bypasses RLS and takes no lock. One shows that the chat read returns no row for the other org. One shows that the UPDATE changes no row for a wrong version. Each test fails when its guard is removed.
 
 **Not in WB-5.** The router and O7, a second queue, the console UI and the assignment, and the away text. Also the pause on a staff echo, the media fetch, consent, stop words and a new flag.
 
@@ -1079,7 +1083,7 @@ Fences (R7):
   Part 1 holds the consumer cases of this list, built. Part 2 puts the cases of the acts in `tests/unit/test_wa_handover_acts_r8.py`, built (below). The suite also holds the cancel during the send, the poison row and a pool of one connection. It holds a send on another account while the consumer waits on the outbound lock.
   The repair of part 1 adds these cases, each on two real connections with a forced overlap and no sleep. Two ledger rows of one new chat give one task and one reply (the chat lock). Two chats under a daily cap of 1 give one task (the capture lock). A stale row list after the task closed gives no second task. A late finish never overwrites `failed` with `reply_unsure`. A fault in the final session of a send never stops the pass and never sends again. A direct call on a dark org writes nothing, and the stale UPDATE neither. An outbound message never opens a hand-over. No log line of an error path holds a text, a phone, a `wamid`, a token or a name.
 - `tests/unit/test_wa_handover.py` holds the pure cases. These are the fence escape with three backticks in the text, the text cap, the no-phone predicate, and a log line with no text.
-- `tests/unit/test_wa_handover_acts_r8.py` (part 2), as a role that is not a superuser and has no BYPASSRLS. It skips nothing. It holds the table of the acts for each state, the stale version, a NULL version, a bad body and a second click. It holds two acts at once on one chat on two real connections, where one wins and one gets 409. It holds the flag off, the router gate, a hidden task, the assignee, org B, and each 404. It holds the merge hop, the hop that reads the visibility of the target, and a lost thread. It holds an act while another session holds `wa_cap` and `wa_out`, a task that another session holds, and a task delete during an act. It holds an act that waits for a running consumer pass, a late message after a resolve, and a newer message after a hand back. The audit event is a real row in `audit_event`.
+- `tests/unit/test_wa_handover_acts_r8.py` (part 2), as a role that is not a superuser and has no BYPASSRLS. It skips nothing. It holds the table of the acts for each state, the stale version, a NULL version, a bad body and a second click. It holds two acts at once on one chat on two real connections, where one wins and one gets 409. It holds the flag off, the router gate, a hidden task, the assignee, org B, and each 404. It holds the merge hop, the hop that reads the visibility of the target, and a lost thread. It holds an act while another session holds `wa_cap` and `wa_out`, a task that another session holds, and a task delete during an act. It holds a hidden task that is held or free (the same 404, also behind a merge hop), and the two second guards. It holds an act that waits for a running consumer pass, a late message after a resolve, and a newer message after a hand back. The audit event is a real row in `audit_event`.
 - `tests/unit/test_wa_handover.py` also holds the pure cases of the acts. The code of an act names no send, no ledger writer and no lock of the number, and it calls `task_view` with `nowait`.
 - The AST check of `test_wa_send_function.py` holds the shutdown order. `main.py` awaits the stop of the consumer before `drain_pending_writes`. The stop has a bound (`org_handover.CONSUMER_STOP_S`), and `test_gateway_drain.py` adds it to the restart gap.
 - `tests/unit/test_wa_send_function.py`: the AST fence refuses a call of `send_from_org_number` that sits lexically inside a session block (§14.3 WB-1c). It also refuses a caller function with a parameter named `db`, `session`, `conn`, `connection` or `tx`.
@@ -1266,9 +1270,9 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 | A Tech Provider onboards 10 customers a week until verification, then 200 | [R] 2026-11-10 | https://developers.facebook.com/documentation/business-messaging/whatsapp/ (research 1 of task 2650, page not recorded) |
 | Coexistence: no groups, 20 messages a second, a drop after about 14 days with no phone activity | [V] and [R] 2026-11-30 | https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users |
 | A webhook is signed with HMAC-SHA256 and repeats for up to 7 days | [R] 2026-11-10 | https://developers.facebook.com/documentation/business-messaging/whatsapp/ (research 1 of task 2650, page not recorded) |
-| Media URLs live 5 minutes | [GAP] 2026-12-02. An earlier [R] mark held it, and no one read it again | none |
-| The CDN host of a media URL | [GAP] 2026-12-02. The host allow-list is a fixed constant. The build must confirm it from Meta's documentation before the owner flips the flag | none |
-| How long Meta keeps a media id after receipt | [GAP] 2026-12-02. A row older than that ends `failed` (`fetch_state`) | none |
+| Media URLs live 5 minutes | [GAP] 2026-12-02. An earlier [R] mark held it, and no one read it again. WB-1d-1 uses a URL for 240 seconds at most (`org_media.URL_DEADLINE_S`) | none |
+| The CDN host of a media URL | [GAP] 2026-12-02. The host allow-list is a fixed constant, `cloud_api.MEDIA_HOSTS`, with `lookaside.fbsbx.com` only. A person must confirm it from Meta's documentation before the owner flips the flag | none |
+| How long Meta keeps a media id after receipt | [GAP] 2026-12-02. WB-1d-1 uses 30 days (`org_media.MEDIA_ID_LIFE`). A row older than that ends `failed` with `media_id_expired` | none |
 | Users arrive as business-scoped user ids, and a phone number may be missing | [R] 2026-11-10 | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages/group |
 | `message_template_status_update`: `entry.id` is the account id, `entry.time` is a Unix time. The value holds `event`, `message_template_id`, `message_template_name`, `message_template_language` and `reason` | [V] 2026-11-30, page updated 2026-05-21 | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/message_template_status_update |
 | `phone_number_quality_update`: `entry.id`, `entry.time`, and a value with `display_phone_number`, `event`, `current_limit` and `max_daily_conversations_per_business`. The events named are `ONBOARDING` and `THROUGHPUT_UPGRADE`. The page names no quality rating | [V] 2026-11-30, page updated 2026-05-21 | https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/phone_number_quality_update |
@@ -1287,6 +1291,7 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 
 ## Changelog
 
+- 2026-12-02: WB-1d-1 is built dark (task 4636, migration 601). §14.3 names the module and the constants, and §17 names the value of each [GAP].
 - 2026-12-01: WB-45 is built dark (task 4559). §14.3 holds its done-when after the audit, and §14.4 names its fences.
 - 2026-11-30: written (WB-0, task 2651).
 - 2026-11-30: the spec audit returned NO-GO with 19 findings, and this text repairs them.
@@ -1309,3 +1314,4 @@ The app declares no palette, no bell, no rail and no key listener of its own (D8
 - 2026-12-01: part 1 of WB-5b, the consumer, is built dark (migration 590). The stop of the consumer has a bound of 0.5 seconds, and it runs before the drain of the send writes. The restart gap counts it.
 - 2026-12-02: the audit of WB-1d returned NO-GO. The owner narrowed it on task 2650. WB-1d splits into WB-1d-1, the media fetch on fakes (dark), and WB-1d-2. §14.3 holds the done-when, §16 the answer and §17 three [GAP] marks. WB-5a and WB-5b part 1 are marked merged.
 - 2026-12-01: part 2 of WB-5b, the three acts, is built dark with no migration. §14.3 names the routes, the order of the checks and the lost thread. It also names the 409 `busy`, and the act never waits for the task row.
+- 2026-12-02: the act checks visibility before it locks the task row (task 4844). The first known gap of the acts is closed, and the two second guards have tests.

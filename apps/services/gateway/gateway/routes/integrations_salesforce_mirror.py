@@ -1,23 +1,28 @@
-"""The three routes of the Salesforce mirror (WS-MIR MIR-1b, ``crm_connectors.md`` §4.8).
+"""The routes of the Salesforce mirror (WS-MIR MIR-1b and MIR-2b, ``crm_connectors.md`` §4.8).
 
-    POST   /integrations/api/salesforce/mirror/sync   start a run in the background
-    GET    /integrations/api/salesforce/mirror        the state of the mirror
-    DELETE /integrations/api/salesforce/mirror        delete the copy of the org
+    POST   /integrations/api/salesforce/mirror/sync     start a run in the background
+    GET    /integrations/api/salesforce/mirror          the state of the mirror
+    DELETE /integrations/api/salesforce/mirror          delete the copy of the org
+    PUT    /integrations/api/salesforce/mirror/include  choose the objects (MIR-2b)
 
 **Dark.** Each route answers 404 unless ``API_CONNECTIONS_ORGS`` and
 ``SALESFORCE_MIRROR_ORGS`` both hold the org of the session. The two flags run
 before the feature gate, so a dark route is a 404 for every caller.
 
 **Who.** Each route needs ``integrations:manage``. The tenant is
-``UserContext.organization_id``, never request input (R5, R11). No route takes
-a body.
+``UserContext.organization_id``, never request input (R5, R11). Only the
+include route takes a body, and it reads the body by hand AFTER the flags, so
+a dark route is a 404 also for a bad body.
 
 **What each answers.** The start answers 202, 409 ``no_connection`` when the
 org has no connected Salesforce connection, 409 ``run_active`` while a run of
 the org holds the lock, and 429 ``too_many_runs`` when this gateway process
 runs :data:`salesforce_mirror.MAX_RUNS` runs already. The delete answers 409
 ``run_active`` while a run holds the lock, and it names what went from each
-table. The start and the delete each write one audit line.
+table. The include route answers 422 ``bad_body``, ``bad_name``,
+``too_many`` or ``unknown_object``, and 409 ``run_first`` when no run found
+the objects yet. No 422 names a value. It makes no Salesforce call. The
+start, the delete and the include route each write one audit line.
 
 The route names no door of the mirror. ``gateway/crm_sync/salesforce_mirror.py``
 holds the runner, the claim and the delete.
@@ -25,10 +30,11 @@ holds the runner, the claim and the delete.
 
 from __future__ import annotations
 
+import json
 from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user, require_feature_router, require_permission
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from gateway.crm_sync import salesforce_mirror
 from gateway.routes.integrations_api_connect import (
     MANAGE_PERMISSION,
@@ -38,6 +44,9 @@ from gateway.routes.integrations_api_connect import (
 
 SYNC_ROUTE = "/api/salesforce/mirror/sync"
 STATE_ROUTE = "/api/salesforce/mirror"
+INCLUDE_ROUTE = "/api/salesforce/mirror/include"
+#: The largest body of the include route: 500 names of 80 characters fit.
+MAX_INCLUDE_BODY = 64 * 1024
 
 
 async def require_salesforce_mirror(
@@ -105,6 +114,38 @@ async def delete_mirror(user: UserContext = Depends(get_current_user)) -> dict[s
         raise HTTPException(status_code=409, detail="run_active") from None
     _audit(user, org, "integration.salesforce_mirror.deleted", removed=removed)
     return {"removed": removed}
+
+
+async def _include_body(request: Request) -> Any:
+    """The ``objects`` value of the body, read AFTER the flags. A body that is
+    no JSON object with the one key ``objects`` is ``bad_body``."""
+    raw = await request.body()
+    try:
+        data = json.loads(raw) if 0 < len(raw) <= MAX_INCLUDE_BODY else None
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        data = None
+    if not isinstance(data, dict) or set(data) != {"objects"}:
+        raise HTTPException(status_code=422, detail="bad_body")
+    return data["objects"]
+
+
+@router.put(INCLUDE_ROUTE, dependencies=[require_permission(MANAGE_PERMISSION)])
+async def set_include(
+    request: Request, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Choose the objects that each run reads. An empty list means every
+    object. Each name must be in the discovered list of the last run."""
+    org = _organization(user)
+    names = await _include_body(request)
+    try:
+        result = await salesforce_mirror.set_include(org, names)
+    except salesforce_mirror.BadInclude as exc:
+        raise HTTPException(status_code=422, detail=exc.code) from None
+    except salesforce_mirror.RunFirst:
+        raise HTTPException(status_code=409, detail="run_first") from None
+    _audit(user, org, "integration.salesforce_mirror.include",
+           objects=len(result["include"]), restored=len(result["restored"]))
+    return result
 
 
 __all__ = ["require_salesforce_mirror", "router"]

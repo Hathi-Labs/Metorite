@@ -150,7 +150,10 @@ describe("no caption beside a customer's logo", () => {
 
 describe("the theme provider and BrandMark agree on the class", () => {
   it("next-themes writes the mode as a class on the root", () => {
-    expect(read("components/Providers.tsx")).toMatch(/<ThemeProvider\s[^>]*attribute="class"/);
+    // AROH-8 (task 4947): Providers renders RefreshThemeProvider, which passes
+    // every prop on to next-themes' ThemeProvider (ForcedLight.tsx).
+    expect(read("components/Providers.tsx")).toMatch(/<(?:Refresh)?ThemeProvider\s[^>]*attribute="class"/);
+    expect(read("components/onboarding/ForcedLight.tsx")).toMatch(/<ThemeProvider\s+\{\.\.\.props\}/);
   });
   it("globals.css defines the light mode under that class", () => {
     expect(read("app/globals.css")).toMatch(/^\.light\s*\{/m);

@@ -566,6 +566,22 @@ launch() {
   printf '%s %s\n' "$pid" "$winpid" > "$STATE_DIR/$name.pid"
 }
 
+# build_screen_runtime <web dir>: STU-L1a (task 4785). The stack starts
+# `next dev` direct, so the `predev` step of package.json never runs. When the
+# web app gets NEXT_PUBLIC_STUDIO_CODE_SCREENS=1, this builds the custom screen
+# runtime once first, in about 30 s. A failure only warns: the preview page then
+# says that the runtime is missing. Fence: tests/unit/test_dev_up.py.
+build_screen_runtime() {
+  local dir="$1" out
+  local -a envs
+  out="$(web_env)" || return 0
+  grep -qx 'NEXT_PUBLIC_STUDIO_CODE_SCREENS=1' <<< "$out" || return 0
+  mapfile -t envs <<< "$out"
+  say "  building the custom screen runtime (NEXT_PUBLIC_STUDIO_CODE_SCREENS is on, about 30 s)"
+  ( cd "$dir" && env -i "${envs[@]}" npm run build:screen ) > "$STATE_DIR/screen.log" 2>&1 \
+    || { tail -20 "$STATE_DIR/screen.log" >&2; say "  ! the screen runtime did not build. Log: $STATE_DIR/screen.log"; }
+}
+
 # ours_pid <pid>: true when the cwd of <pid> is inside this worktree ($REPO).
 # LANE-LIFE-2 (task 4630): a pid file can be stale, and the pid can now name a
 # process of another worktree. A port can have a listener of another tree too.
@@ -895,6 +911,7 @@ cmd_up() {
       ( cd "$web_dir" && npm ci --no-audit --no-fund --loglevel=error ) > "$STATE_DIR/npm.log" 2>&1 \
         || { tail -20 "$STATE_DIR/npm.log" >&2; fail "npm ci failed. Log: $STATE_DIR/npm.log"; }
     fi
+    build_screen_runtime "$web_dir"
     say "  starting the web app"
     launch web "$web_dir" web_env node node_modules/next/dist/bin/next dev -H 127.0.0.1 -p "$WEB_PORT"
     wait_http "http://127.0.0.1:$WEB_PORT/api/health" 240 \

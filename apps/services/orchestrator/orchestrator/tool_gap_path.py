@@ -337,18 +337,19 @@ def sentence(decision: Decision, candidates: Sequence[str], rows: Sequence[str],
 
 async def runnable_tool(db: Any, member: str, app_id: str | None) -> bool:
     """True when *app_id* is a stored tool that ``run_tool`` can run for
-    *member*: a package of the member, not paused, not archived, whose live
-    version has files (SBX-5b4, §12.6 decisions 15 and 17). It reads in the
-    caller's session, so RLS binds the read. ``run_tool`` checks each rule
-    again, and the hash too, on its call. No text of the package leaves it
-    (§12.1 decision 8)."""
+    *member*: the version that ``packages_store.runnable_tool_files`` gives
+    the member, with no refusal, not paused, not archived, and with files
+    (SBX-5b4, §12.6 decisions 15 and 17, SBX-6b §12.7 decision 5). It reads in
+    the caller's session, so RLS binds the read. ``run_tool`` checks each
+    rule again, and the hash too, on its call. No text of the package leaves
+    it (§12.1 decision 8)."""
     from gateway.studio import packages_store
 
     if not app_id:
         return False
-    live = await packages_store.live_tool_files(db, member, app_id)
-    return bool(live is not None and live.status != "archived" and not live.paused
-                and live.version is not None and live.files is not None)
+    live = await packages_store.runnable_tool_files(db, member, app_id)
+    return bool(live is not None and live.refusal is None and live.status != "archived"
+                and not live.paused and live.version is not None and live.files is not None)
 
 
 def _first_party_in(live: Sequence[Any], name: str) -> bool:

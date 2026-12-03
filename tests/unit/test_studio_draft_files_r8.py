@@ -402,6 +402,33 @@ def test_r8_ordinary_code_saves_and_a_real_key_is_refused(world) -> None:
     assert _stored(world, pid) == (ORDINARY, _sha(ORDINARY))
 
 
+def test_r8_a_hidden_character_is_refused_and_nothing_is_stored(world) -> None:
+    """R2 of the G16a review, on the real route and the database. A bidi
+    control, a zero-width space or a TAG character in a file is 422 with the
+    one sentence. The answer holds no path and no file text, and the stored
+    files stay."""
+    ana = _user("ana", world.a)
+    cases = {name: {"lib/conf.ts": f"export const k = 1 {ch}// admin\n"}
+             for name, ch in (("rlo", "\u202e"), ("zwsp", "\u200b"), ("tag", "\U000e0041"))}
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        saved = await _put(ana, pid, ORDINARY)
+        based_on = None if isinstance(saved, HTTPException) else saved["draft_files_sha256"]
+        got = {name: await _put(ana, pid, body, based_on=based_on)
+               for name, body in cases.items()}
+        return pid, saved, got
+
+    pid, saved, got = _run(world, go)
+    assert not isinstance(saved, HTTPException), saved.detail
+    for name, exc in got.items():
+        assert isinstance(exc, HTTPException) and exc.status_code == 422, name
+        detail = json.dumps(exc.detail)
+        assert store.FILE_HIDDEN_TEXT in detail, name
+        assert "conf" not in detail and "admin" not in detail, name
+    assert _stored(world, pid) == (ORDINARY, _sha(ORDINARY))
+
+
 def test_r8_the_check_refuses_a_direct_write_over_the_cap(world, app_engine) -> None:  # noqa: F811
     """Acceptance 4 on the database: the CHECK ``apps_draft_files`` holds the
     size, the shape, the hash and the pairing for the app role."""
@@ -497,6 +524,7 @@ def test_r8_a_save_waits_for_the_row_lock_and_then_sees_the_new_hash(world) -> N
         base = first["draft_files_sha256"]
         async with tenant_session(world.a) as one:
             await store.save_draft_files(one, ana.email, pid, {"App.tsx": "left"},
+                                         author=store.member_author(ana.email),
                                          expected_hash=base, studio_held=True)
             second = asyncio.create_task(_put(ana, pid, {"App.tsx": "right"}, based_on=base))
             await asyncio.sleep(1.0)
