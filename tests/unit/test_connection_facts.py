@@ -6,7 +6,8 @@ is in ``test_org_facts_r8.py``.
 Mutations, each red here: drop ``member_may_use`` (the member with no grant),
 drop ``scope_open``, drop the ``untrusted_origin`` test, copy each key of the
 body into a row (the figure case), drop the flag test, drop the savepoint
-guard, drop the row filter of the tool.
+guard, drop the row cap, drop the ``isprintable`` replace, drop the row filter
+of the tool.
 """
 
 from __future__ import annotations
@@ -48,9 +49,16 @@ def on(monkeypatch):
 
 
 class _DB:
+    #: The count of open savepoints.
+    depth = 0
+
     @contextlib.asynccontextmanager
     async def begin_nested(self):
-        yield self
+        self.depth += 1
+        try:
+            yield self
+        finally:
+            self.depth -= 1
 
 
 def _server(name: str = "tally", **over: Any) -> SimpleNamespace:
@@ -144,6 +152,46 @@ async def test_a_fault_of_one_model_keeps_the_others(on, world, monkeypatch) -> 
     monkeypatch.setattr(sm, "read_approved", _read)
     rows = await facts.connection_facts(_DB(), _user("bad", "tally"))
     assert rows and all(r.subject.startswith("connection:tally:") for r in rows)
+
+
+async def test_each_model_read_is_inside_its_own_savepoint(on, world, monkeypatch) -> None:
+    """A failed statement with no savepoint ends the session, and then the
+    providers after this one fail too."""
+    world.servers = [_server("bad"), _server("tally")]
+    depths: list[int] = []
+    good = sm.read_approved
+
+    async def _read(db: Any, cid: str) -> Any:
+        depths.append(db.depth)
+        return await good(db, cid)
+
+    monkeypatch.setattr(sm, "read_approved", _read)
+    db = _DB()
+    await facts.connection_facts(db, _user("bad", "tally"))
+    assert (depths, db.depth) == ([1, 1], 0)
+
+
+async def test_one_read_holds_at_most_the_row_cap(on, world, monkeypatch) -> None:
+    body = {"code": {"entities": [{"key": f"E{n}", "label": "x"}
+                                  for n in range(facts.MAX_ROWS - 1)]}}
+
+    async def _read(db: Any, cid: str) -> Any:
+        world.reads.append(cid)
+        return SimpleNamespace(body=body, approved_at=NOW, untrusted_origin=False)
+
+    monkeypatch.setattr(sm, "read_approved", _read)
+    world.servers = [_server("a"), _server("b"), _server("c")]
+    rows = await facts.connection_facts(_DB(), _user("a", "b", "c"))
+    assert len(rows) == facts.MAX_ROWS
+    assert world.reads == ["cid-a", "cid-b"], "no read after the cap"
+
+
+def test_no_control_or_format_character_gets_into_a_row() -> None:
+    """A label of a third-party server can hold a direction override."""
+    body = {"code": {"entities": [{"key": "Sales", "label": "a\u202eb\u200bc\x00d\x1be"}]}}
+    (row,) = facts.model_facts("tally", body, NOW)
+    assert row.value == "a b c d e"
+    assert all(c.isprintable() for c in row.meaning)
 
 
 async def test_a_registry_fault_gives_nothing(on, monkeypatch) -> None:

@@ -3,7 +3,8 @@
 **Status: ACTIVE for the parts the owner accepted (2026-11-18, owner in chat,
 D226). The rest stays PROPOSED. SEM-7 (task 3737) and the library half of SEM-8 (task 3738) are built, dark.
 SEM-12 (task 3742) and its repair SEM-12b (task 3834) are BUILT, dark: migration 464, `connections/semantic_model.py`, and
-`shape_only` in `crm_sync/catalogue.py`, behind `CONNECTION_MODEL_ORGS`. SEM-1b is built in part, dark (task 3736).**
+`shape_only` in `crm_sync/catalogue.py`, behind `CONNECTION_MODEL_ORGS`. SEM-1b is built in part, dark (task 3736).
+SEM-15a (task 3745) is BUILT, dark: the connections provider of the org facts (§10.11). The chat reads none of its rows.**
 
 **SEM-1b status (2026-11-19, task 3736).** The route side is BUILT dark behind
 `SEMANTIC_MODEL_ORGS`. `GET /crm/aggregate` on a module takes `query`, and the
