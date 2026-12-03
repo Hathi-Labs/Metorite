@@ -1231,6 +1231,20 @@ AGENT-SAFE. STANDARD tier.
   `test` gets pr-check's two services, the two variables and the guard. The
   push batch then finds an R8 break within one run, not at the release.
 
+**Measured 2026-12-03 (task 1637).** The CRM and template slices are on main
+(PRs #1828, #1831, #1838, #1852, #1933). The wall time is not under 15 minutes
+yet. In release run 47043025303 the six R8 shards took 23 to 44 minutes, and
+the unit shards took 9 to 23 minutes.
+
+Two 50,000-row seeds took 371 s and 188 s there. The cause is old statistics:
+when autovacuum read `studio_records` while it was small, the foreign key
+check of each hot row takes a slow plan. A forced case of the rollup seed took
+184 s, and 12 s with an `ANALYZE` between the two inserts. Both fixtures now
+run it. This rule is advisory (R7): no test fails when a new seed omits it.
+
+**Left.** `r8-suite` runs each shard in one process. pytest-xdist there is the
+large lever, and it edits `deploy.yml` (HIGH: deploy path).
+
 **Files:** `tests/unit/_tenant_ladder.py`, `tests/unit/_customer_console_ladder.py`,
 `tests/unit/test_crm_field_studio_r8.py`, `.test_durations`.
 **Verify:** the same R8 files pass on a real database (R8), before and after,
