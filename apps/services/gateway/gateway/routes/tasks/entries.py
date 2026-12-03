@@ -527,13 +527,17 @@ _NOT_SHADOWED_INVITE = (
 
 #: Google and Outlook may both hold one meeting. One copy shows: a live copy
 #: before a cancelled one, then a fixed order. Two rows of ONE account are the
-#: provider's own two events, so both stay.
+#: provider's own two events, so both stay. The two copies must also start
+#: together. A stranger who knows a UID can put an event with it in one
+#: account, and one account may not hold a move yet. In each case both show.
 _NOT_SECOND_COPY = (
     "NOT (e.kind = 'external' AND e.owner_email = :me AND e.ical_uid IS NOT NULL "
     "AND EXISTS (SELECT 1 FROM calendar_entries t "
     "WHERE t.organization_id = e.organization_id AND t.owner_email = :me "
     f"AND t.kind = 'external' AND {_same_event('t', 'e')} "
     "AND t.connection_id <> e.connection_id "
+    "AND t.starts_at IS NOT DISTINCT FROM e.starts_at "
+    "AND t.start_date IS NOT DISTINCT FROM e.start_date "
     "AND (t.status = 'cancelled', t.source, t.connection_id) "
     "< (e.status = 'cancelled', e.source, e.connection_id)))"
 )

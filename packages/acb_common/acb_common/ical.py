@@ -14,7 +14,10 @@ Everything here is pure: no database, no network, no clock.
 * **Exchange and Outlook.** Graph gives each occurrence of a series its own
   ``iCalUId``: a GlobalObjectId in hex whose characters 32 to 39 hold the date
   of the instance. The UID of the mail holds zeros there. So this module writes
-  zeros there, and one hex case, for that prefix only.
+  zeros there, and one hex case, for that prefix only. For a meeting that
+  another system organized (Google, Zoom), Exchange wraps the foreign UID in
+  such an id, behind the marker ``vCal-Uid`` (MS-OXCICAL, UID conversion).
+  This module takes the foreign UID out again.
 * **RECURRENCE-ID.** The ORIGINAL start of one instance, never the moved
   start. A timed instance is ``YYYYMMDDTHHMMSSZ`` in UTC. An all-day instance
   is ``YYYYMMDD``, with no zone conversion. A single event has none. A value
@@ -39,6 +42,10 @@ UID_MAX = 1024
 #: The first 32 hex characters of an Outlook GlobalObjectId.
 _GLOBAL_OBJECT_ID = "040000008200E00074C5B7101A82E008"
 _HEX = re.compile(r"[0-9A-F]+\Z")
+#: ``vCal-Uid`` and the version ``01000000``, in hex. It starts at character 80:
+#: after the prefix, the date, the creation time, 8 zero bytes and the size.
+_FOREIGN = "7643616C2D55696401000000"
+_FOREIGN_AT = 80
 
 #: Windows zone names that an Outlook invite uses in ``TZID``.
 WINDOWS_ZONES: dict[str, str] = {
@@ -94,14 +101,35 @@ def norm_uid(raw: object) -> str | None:
     if not isinstance(raw, str):
         return None
     # Unfold (RFC 5545 §3.1): a line break and one space or tab join the line.
-    value = storable(re.sub(r"\r?\n[ \t]", "", raw).strip())
-    if not value or len(value.encode("utf-8")) > UID_MAX:
+    value = re.sub(r"\r?\n[ \t]", "", raw).strip()
+    # A wrapped UID is hex, at two characters a byte. Nothing longer can fit.
+    if len(value) > 4 * UID_MAX:
         return None
     upper = value.upper()
-    if (len(upper) >= 40 and upper.startswith(_GLOBAL_OBJECT_ID)
-            and _HEX.match(upper)):
-        return upper[:32] + "00000000" + upper[40:]
+    exchange = (len(upper) >= 40 and upper.startswith(_GLOBAL_OBJECT_ID)
+                and _HEX.match(upper) is not None)
+    if exchange:
+        foreign = _foreign_uid(upper)
+        if foreign is None:
+            value = upper[:32] + "00000000" + upper[40:]
+        else:
+            value = foreign.strip()
+    value = storable(value)
+    if not value or len(value.encode("utf-8")) > UID_MAX:
+        return None
     return value
+
+
+def _foreign_uid(goid: str) -> str | None:
+    """The UID that Exchange wrapped in the GlobalObjectId *goid*, else
+    ``None``. A payload that does not decode stays an Exchange id."""
+    if goid[_FOREIGN_AT:_FOREIGN_AT + len(_FOREIGN)] != _FOREIGN:
+        return None
+    try:
+        data = bytes.fromhex(goid[_FOREIGN_AT + len(_FOREIGN):])
+        return data.split(b"\x00", 1)[0].decode("utf-8") or None
+    except ValueError:  # an odd length, or bytes that are not UTF-8
+        return None
 
 
 def recurrence_id_timed(original_start: datetime | None) -> str | None:

@@ -1885,7 +1885,13 @@ that that is an event that is not confirmed yet.
 - An invite for a whole series hides when the member has any synced copy with its UID.
 - A cancelled synced copy hides the invite too. A disconnect brings the invite back.
 - A delete at the provider marks the matched invite `cancelled`, when no other synced copy is left. A series invite ends when no copy with its UID is left. A disconnect and the prune of a full read cancel nothing.
-- When Google and Outlook both hold one meeting, one copy shows. A live copy wins over a cancelled one. After that the order is fixed, and it does not follow the newest read.
+- When Google and Outlook both hold one meeting, one copy shows, when the two start together. A live copy wins over a cancelled one. After that the order is fixed. When the starts differ, both show.
+- On Outlook, Exchange wraps the UID of a Google or Zoom meeting in its own id. `acb_common.ical` takes it out. No live Graph reply has proved that form yet, so check one before the Outlook flip.
+
+**Open for CE-16, before any flip of `CALENDAR_INVITES_ORGS` (Opus review of CE-17).**
+
+- A stranger who knows the UID of a real meeting can put an event with it in one account. That event then hides the mailed invite, and its delete can cancel the invite. CE-16 must compare the organizer, or keep a stranger's copy out of the match, with rule 8.
+- `GET /tasks/calendar/entries/{id}` does not filter the kind `invite` when the flag is off. CE-16 must close it before it writes the first invite row.
 
 **The demo of this rung (task 3775).** A member gets a Zoom invite by mail. It shows on the calendar, light, within 2 minutes, with **Join**. The member accepts it in Gmail. At the next sync it draws solid, and it shows once. The demo needs CE-10 live, so the owner gates of §8.3 come first.
 

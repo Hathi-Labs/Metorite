@@ -91,6 +91,22 @@ def test_the_occurrence_uid_of_exchange_is_the_series_uid() -> None:
     assert ical.norm_uid(other.lower()) == other.lower()
 
 
+def _wrapped(uid: str) -> str:
+    """The Graph ``iCalUId`` of a meeting that another system organized."""
+    data = b"vCal-Uid\x01\x00\x00\x00" + uid.encode() + b"\x00"
+    return (_GOID + "00000000" + "0" * 32
+            + len(data).to_bytes(4, "little").hex() + data.hex())
+
+
+def test_exchange_gives_back_the_uid_of_a_foreign_meeting() -> None:
+    for uid in ("AbC-1@zoom.us", "x" * 600 + "@google.com"):
+        assert ical.norm_uid(_wrapped(uid)) == uid
+        assert ical.norm_uid(_wrapped(uid).upper()) == uid
+    assert ical.norm_uid(_wrapped("u" * (ical.UID_MAX + 1))) is None
+    broken = _GOID + "0" * 40 + "05000000" + "7643616C2D55696401000000" + "FFFE00"
+    assert ical.norm_uid(broken) == broken.upper()
+
+
 def test_one_instance_has_one_key_from_each_source() -> None:
     from_google = google.map_event({
         "id": "g1_20261120", "iCalUID": UID, "recurringEventId": "g1",
@@ -355,6 +371,11 @@ async def test_r8_two_synced_copies_show_once(world) -> None:
           status="cancelled")
     assert _titles(await _read(world, ANA)) == ["From Google"]
     assert len(await _read(world, ANA, invites=False)) == 2
+    # A copy at another time hides nothing: both show.
+    _copy(world, ANA, g, uid="moved", ext="g-2", title="A")
+    _copy(world, ANA, o, uid="moved", source="outlook", ext="o-2", title="B",
+          start=DAY + timedelta(hours=2))
+    assert _titles(await _read(world, ANA)) == ["A", "B", "From Google"]
 
 
 @pytest.mark.asyncio
