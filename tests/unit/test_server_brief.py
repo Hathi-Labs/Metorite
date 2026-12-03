@@ -191,7 +191,8 @@ def test_no_model_and_an_empty_or_odd_model_keep_the_bytes_of_csy_1() -> None:
 
 
 def test_each_part_is_cut_at_its_own_cap() -> None:
-    body = _model(measures=[{"label": "m" * 40} for _ in range(50)])
+    body = _model(measures=[{"label": "m" * 40} for _ in range(50)],
+                  instructions=[{"text": "r" * 300}])
     body["code"]["entities"] = [{"label": "e" * 80} for _ in range(900)]
     accepted, notes = sb.model_summary(body)
     assert len(accepted) == sb.MODEL_ADMIN_CHARS and accepted.endswith("…")
