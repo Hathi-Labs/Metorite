@@ -968,10 +968,39 @@ def test_the_edge_names_the_mcp_host_of_this_stack():
     assert "EnvironmentFile=/opt/acb/app/apps/services/agent_edge/.env" in unit
 
 
+_AGENT_ACCESS = re.compile(r"agent_access_enabled", flags=re.I)
+_FENCE = re.compile(r"^```.*?^```", flags=re.S | re.M)
+
+
+def _agent_access_hits(text: str, suffix: str) -> list[str]:
+    """Each line that could set the flag. A comment line names it only.
+
+    In markdown, only a fenced code block counts: the prose names the flag to
+    say that it is off. Every other file counts each line that is not a
+    comment, in any case and any form (``Environment=``, ``export``, a JSON
+    key).
+    """
+    if suffix == ".md":
+        text = "\n".join(_FENCE.findall(text))
+    return [ln.strip() for ln in text.splitlines()
+            if _AGENT_ACCESS.search(ln) and not ln.lstrip().startswith(("#", ";"))]
+
+
+def test_the_dark_fence_catches_each_form():
+    for line in ("Environment=AGENT_ACCESS_ENABLED=true", 'Environment="agent_access_enabled=1"',
+                 "AGENT_ACCESS_ENABLED=true", "export Agent_Access_Enabled=yes"):
+        assert _agent_access_hits(line + "\n", ".conf"), line
+    assert _agent_access_hits("text\n```bash\nAGENT_ACCESS_ENABLED=true\n```\n", ".md")
+    assert not _agent_access_hits("The edge sets no `AGENT_ACCESS_ENABLED`.\n", ".md")
+    assert not _agent_access_hits("# sets no AGENT_ACCESS_ENABLED\n", ".sh")
+
+
 def test_no_deploy_gcp_file_turns_agent_access_on():
-    for p in sorted(GCP.rglob("*")):
-        if p.is_file() and p.suffix != ".md":
-            assert not re.search(r"^\s*AGENT_ACCESS_ENABLED=", _read(p), flags=re.M), p.name
+    files = [p for p in sorted(GCP.rglob("*")) if p.is_file()]
+    files.append(HOSTINGER / "acb-agent-edge.service")
+    files += sorted(p for p in (HOSTINGER / "acb-agent-edge.service.d").rglob("*") if p.is_file())
+    hits = {str(p.relative_to(ROOT)): h for p in files if (h := _agent_access_hits(_read(p), p.suffix))}
+    assert not hits, f"a file turns agent access on, and the edge must stay dark: {hits}"
 
 
 def test_caddy_serves_the_mcp_host_to_the_edge():
@@ -1000,24 +1029,59 @@ def test_bootstrap_installs_the_edge_and_its_sandbox():
     assert "DynamicUser=yes" in _read(HOSTINGER / "acb-agent-edge.service")
 
 
-def test_deploy_restarts_the_edge_after_the_gateway_and_waits():
+def test_deploy_checks_the_edge_before_anything_changes():
     deploy = _read(GCP / "deploy.sh")
-    gw = deploy.index("wait_ready acb-gateway http://127.0.0.1:8080/health")
+    sync = deploy.index('/home/acb/.local/bin/uv sync -q"')
+    migrations = deploy.index('as_acb env APP_DIR="$APP" bash "$GCP_DIR/db_init.sh"')
+    checks = [
+        'edge_py="$(readlink -f "$APP/.venv/bin/python")"',
+        'edge_deny="$(systemctl show -p IPAddressDeny --value acb-agent-edge.service)"',
+        '[[ "$edge_deny" == *169.254.169.254/32* && "$edge_deny" == *fd20:ce::254/128* ]]',
+        "systemd-run --wait --pipe --quiet -p DynamicUser=yes -p IPAddressDeny=169.254.169.254/32",
+    ]
+    for c in checks:
+        assert sync < deploy.index(c) < migrations, c
+    # The probe must get NO answer. An answer, or an unknown exit, stops the deploy.
+    probe = deploy[deploy.index('case "$probe_rc" in'):migrations]
+    assert "7|28) note" in probe
+    assert re.search(r"^\s*0\) fail ", probe, flags=re.M) and re.search(r"^\s*\*\) fail ", probe, flags=re.M)
+    assert "-H 'Metadata-Flavor: Google' http://169.254.169.254/" in deploy
+
+
+def test_deploy_restarts_the_dark_edge_last_and_goes_on():
+    deploy = _read(GCP / "deploy.sh")
+    console = deploy.index("wait_ready acb-operator-console http://127.0.0.1:3002/ 90")
     restart = deploy.index("systemctl restart acb-agent-edge.service")
-    wait = deploy.index("wait_up acb-agent-edge http://127.0.0.1:8091/.well-known/oauth-authorization-server")
-    workbench = deploy.index("systemctl restart acb-workbench.service")
-    assert gw < restart < wait < workbench
-    # The checks come before the restart.
-    assert deploy.index('edge_py="$(readlink -f "$APP/.venv/bin/python")"') < restart
-    assert deploy.index("systemctl show -p IPAddressDeny --value acb-agent-edge.service") < restart
-    # wait_up counts a 404 as up: the dark edge answers 404 on every route.
-    wait_up = deploy[deploy.index("wait_up() {"):deploy.index("# ── 1.")]
-    assert "[234][0-9][0-9]" in wait_up
+    seed = deploy.index("# ── 8. The demo seed")
+    assert deploy.index("wait_ready acb-gateway http://127.0.0.1:8080/health") < console < restart < seed
+    assert deploy.count("systemctl restart acb-agent-edge.service") == 1
+    block = deploy[restart:seed]
+    assert "edge_url=http://127.0.0.1:8091/.well-known/oauth-authorization-server" in deploy
+    # A 404 counts as up: the dark edge answers 404 on every route.
+    assert '[[ "$edge_code" =~ ^[234][0-9][0-9]$ ]]' in block
+    # While the edge is dark, its failure does not stop the deploy.
+    assert "fail " not in block and "wait_up " not in block and "wait_ready " not in block
+    assert "journalctl -u acb-agent-edge" in block
+    assert "printf 'AROH-EDGE state=%s http=%s\\n' \"$edge_state\"" in block
+    # The comment says what must change when agent access turns on.
+    head = deploy[deploy.index("# The MCP edge (AROH-7b"):restart]
+    assert "must stop" in head and "right after the" in head
 
 
 def test_deploy_prints_the_edge_evidence():
     deploy = _read(GCP / "deploy.sh")
-    assert "printf 'AROH-EDGE state=%s http=%s\\n'" in deploy
+    assert deploy.count("AROH-EDGE state=%s") == 1
     assert 'MCP_URL="https://mcp.${APP_URL#https://app.}"' in deploy
     loop = next(ln for ln in deploy.splitlines() if ln.startswith('for u in "$APP_URL/"'))
     assert '"$MCP_URL/.well-known/oauth-authorization-server"' in loop
+
+
+
+def test_the_gateway_and_the_edge_name_the_same_hosts():
+    """The gateway checks the issuer and the resource that the edge names. A
+    gateway with no value takes the brand host (agent_oauth._branded_setting),
+    and on a test stack it then refuses each consent with invalid_target."""
+    edge = _names(_read(EDGE_ENV), commented=False)
+    app = _names(_read(ENV / "app.env.template"), commented=False)
+    for name in ("AGENT_ISSUER", "AGENT_RESOURCE", "AGENT_AUTHORIZE_URL"):
+        assert name in app and app[name] == edge[name], name

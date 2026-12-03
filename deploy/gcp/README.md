@@ -42,7 +42,7 @@ meeting bot, Reach and the workflow scheduler are OFF.
 | `env/*.template` | The VM | The env files, with placeholders and no value of a secret |
 
 The VM installs the Hostinger unit files as they are. A GCP drop-in
-(`60-aroh-*.conf`) changes four things only:
+(`60-aroh-*.conf`) changes these things only:
 
 - `acb.service` starts Redis only, because the database is Cloud SQL.
 - `acb-workbench` and `acb-operator-console` start the root-owned Node 20.20.2.
@@ -216,13 +216,27 @@ files do not do it.
   `DB_MAX_OVERFLOW=0`, the CA path, the public URLs of this stack and `BRAND`.
   It holds no bearer, no signing key and no provider key. The edge reuses the
   secret `db-app-password`, so it needs no new secret.
-- **The deploy.** `deploy.sh` restarts the edge right after the gateway. It
-  waits for an HTTP answer on
+- **The checks.** Step 4b of `deploy.sh` runs before the migrations and the
+  restarts. It stops the deploy when the venv Python is under `/home` (the
+  sandbox hides `/home`), or when the unit does not deny both metadata
+  addresses. A probe then runs `curl` as a `DynamicUser` with the deny. An
+  answer from the metadata server stops the deploy.
+- **The restart.** Step 7 restarts the edge last, after the operator console.
+  It waits up to 60 seconds for an HTTP answer on
   `http://127.0.0.1:8091/.well-known/oauth-authorization-server`, and a 404
-  counts. No answer stops the deploy. Before the restart, it stops when the
-  venv Python is under `/home` (the sandbox hides `/home`), or when the drop-in
-  above is not loaded.
-- **The evidence.** The serial port shows `AROH-EDGE state=active http=404`.
+  counts. While the edge is dark, a failure does not stop the deploy. The
+  step prints `AROH-EDGE state=failed` and the journal, and the deploy goes on.
+  When agent access turns on, the edge must restart right after the gateway
+  again, and its failure must stop the deploy again.
+- **The spec checks.** On this box, four deploy checks stand in for the
+  pre-enable checks 1 and 3 of `external_agent_access.md` §15.3. They are the
+  `/home` Python check, the metadata deny, its probe and the wait on
+  `/.well-known`. So the box enables the unit dark.
+- **The gateway.** `app.env.template` sets the same `AGENT_ISSUER`,
+  `AGENT_RESOURCE` and `AGENT_AUTHORIZE_URL` as the edge. Without them, the
+  gateway takes the brand host `mcp.aroh.si`, and on a test stack it then
+  refuses each consent.
+- **The evidence.** Step 7 prints `AROH-EDGE state=active http=404`.
   `AROH-DEPLOYED` also gives the code of
   `https://mcp.<base>/.well-known/oauth-authorization-server` through Caddy.
   A 404 there proves the certificate and the route.

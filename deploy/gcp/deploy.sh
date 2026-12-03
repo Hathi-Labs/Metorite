@@ -13,13 +13,14 @@
 #   4. the Python env (uv sync), as acb,
 #   5. the databases (db_init.sh), as acb,
 #   6. the two Next.js builds, as acb, when the commit changed,
-#   7. the services, in order, each waited for. The MCP edge comes right
-#      after the gateway, and it runs dark (AROH-7b, task 4927),
+#   7. the services, in order, each waited for. The MCP edge comes last,
+#      and it runs dark (AROH-7b, task 4927): its failure does not stop
+#      the deploy. Its checks run at step 4, before anything changes,
 #   8. the demo seed, once: two made-up organizations, as dev_up.sh seeds,
 #      and nothing at all when the metadata says aroh-seed=none (production),
 #   9. the evidence: the SHA and each public URL with its HTTP code
-#      (AROH-DEPLOYED), the edge (AROH-EDGE), then the database read
-#      (AROH-PROBE).
+#      (AROH-DEPLOYED), then the database read (AROH-PROBE). Step 7 prints
+#      the edge line (AROH-EDGE).
 #
 # Fence: tests/unit/test_gcp_deploy.py.
 # ════════════════════════════════════════════════════════════════════════════
@@ -106,6 +107,36 @@ note "Redis answers on 127.0.0.1:6379"
 say "4. uv sync"
 as_acb bash -c "cd '$APP' && /home/acb/.local/bin/uv sync -q"
 
+# ── 4b. The checks of the MCP edge ──────────────────────────────────────────
+# AROH-7b (task 4927). They run before the migrations and the restarts, so a
+# failed check stops the deploy before anything changes. On this box they
+# stand in for the pre-enable checks 1 and 3 of external_agent_access.md
+# §15.3. The edge runs as a DynamicUser with ProtectHome=yes:
+# - the venv must use a Python outside /home. A Python that uv put under
+#   /home/acb cannot start under that sandbox.
+# - the unit must deny the metadata server, on IPv4 and IPv6
+#   (units/acb-agent-edge.service.d/60-aroh-no-metadata.conf).
+# - a probe proves the effect: a DynamicUser with that deny gets no answer
+#   from the metadata server. curl exits 7 (no connect) or 28 (timeout).
+#   An answer (0), or any other exit, stops the deploy.
+say "4b. The checks of the MCP edge"
+edge_py="$(readlink -f "$APP/.venv/bin/python")"
+case "$edge_py" in
+  /home/*|"") fail "the venv Python is '${edge_py:-none}'. acb-agent-edge has ProtectHome=yes and cannot run it." ;;
+esac
+edge_deny="$(systemctl show -p IPAddressDeny --value acb-agent-edge.service)"
+[[ "$edge_deny" == *169.254.169.254/32* && "$edge_deny" == *fd20:ce::254/128* ]] \
+  || fail "acb-agent-edge does not deny the metadata server (IPAddressDeny='$edge_deny'). Run bootstrap.sh."
+probe_rc=0
+systemd-run --wait --pipe --quiet -p DynamicUser=yes -p IPAddressDeny=169.254.169.254/32 \
+  "$(command -v curl)" -m 3 -s -o /dev/null -H 'Metadata-Flavor: Google' http://169.254.169.254/ \
+  </dev/null || probe_rc=$?
+case "$probe_rc" in
+  7|28) note "the venv Python is $edge_py. A DynamicUser with the deny gets no answer from 169.254.169.254 (curl exit $probe_rc). OK." ;;
+  0) fail "a DynamicUser with IPAddressDeny still reaches the metadata server. The deny does not work on this VM." ;;
+  *) fail "the metadata probe of the edge gave exit $probe_rc, not 7 or 28. Stopping, to be safe." ;;
+esac
+
 # ── 5. The databases ────────────────────────────────────────────────────────
 say "5. The databases"
 as_acb env APP_DIR="$APP" bash "$GCP_DIR/db_init.sh"
@@ -137,24 +168,6 @@ systemctl restart acb-customer-console.service
 wait_ready acb-customer-console http://127.0.0.1:8090/health 90
 systemctl restart acb-gateway.service
 wait_ready acb-gateway http://127.0.0.1:8080/health 120
-# The MCP edge (AROH-7b, task 4927). It restarts right after the gateway, as
-# in scripts/vps_apply.sh, because the gateway checks the stamp that the edge
-# signs. Its env file sets no AGENT_ACCESS_ENABLED, so it is DARK: every
-# route answers 404, and wait_up counts a 404 as up. The edge runs as a
-# DynamicUser with ProtectHome=yes, so two checks come first:
-# - the venv must use a Python outside /home. A Python that uv put under
-#   /home/acb cannot start under that sandbox.
-# - the GCP drop-in must close the metadata server to it
-#   (units/acb-agent-edge.service.d/60-aroh-no-metadata.conf).
-edge_py="$(readlink -f "$APP/.venv/bin/python")"
-case "$edge_py" in
-  /home/*|"") fail "the venv Python is '${edge_py:-none}'. acb-agent-edge has ProtectHome=yes and cannot run it." ;;
-esac
-edge_deny="$(systemctl show -p IPAddressDeny --value acb-agent-edge.service)"
-[[ "$edge_deny" == *169.254.169.254/32* ]] || fail "acb-agent-edge does not deny the metadata server. Run bootstrap.sh."
-systemctl restart acb-agent-edge.service
-wait_up acb-agent-edge http://127.0.0.1:8091/.well-known/oauth-authorization-server 60
-systemctl is-active --quiet acb-agent-edge.service || fail "acb-agent-edge answered, but it is not active"
 systemctl restart acb-workbench.service
 wait_up acb-workbench http://127.0.0.1:3001/ 90
 if [ "$(cat "$AROH_RUN/acb-workbench.code")" = 503 ]; then
@@ -164,6 +177,34 @@ if [ "$(cat "$AROH_RUN/acb-workbench.code")" = 503 ]; then
 fi
 systemctl restart acb-operator-console.service
 wait_ready acb-operator-console http://127.0.0.1:3002/ 90
+
+# The MCP edge (AROH-7b, task 4927). Its env file sets no
+# AGENT_ACCESS_ENABLED, so it is DARK: every route answers 404, and a 404
+# counts as up. It restarts LAST, after the two surfaces that people use.
+# While it is dark, an edge that does not come up does NOT stop the deploy:
+# the step prints AROH-EDGE state=failed and the journal, and the later
+# steps (the seed, the first org and the probes) still run.
+# ⚠️ The day agent access turns on, this must change. The gateway checks
+# the stamp that the edge signs, so the edge must restart right after the
+# gateway again (as scripts/vps_apply.sh does), and its failure must stop
+# the deploy again.
+edge_url=http://127.0.0.1:8091/.well-known/oauth-authorization-server
+edge_state=failed
+edge_code=none
+systemctl restart acb-agent-edge.service || true
+for _ in $(seq 1 60); do
+  edge_code="$(curl -s -o /dev/null -w '%{http_code}' -m 5 "$edge_url" 2>/dev/null || true)"
+  [[ "$edge_code" =~ ^[234][0-9][0-9]$ ]] && break
+  sleep 1
+done
+if [[ "$edge_code" =~ ^[234][0-9][0-9]$ ]] && systemctl is-active --quiet acb-agent-edge.service; then
+  edge_state=active
+  note "acb-agent-edge answers $edge_code on $edge_url"
+else
+  journalctl -u acb-agent-edge --no-pager -n 40 >&2 || true
+  note "acb-agent-edge did not come up (http=${edge_code:-none}). The edge is dark, so the deploy goes on."
+fi
+printf 'AROH-EDGE state=%s http=%s\n' "$edge_state" "${edge_code:-none}"
 
 # ── 8. The demo seed, once ──────────────────────────────────────────────────
 # scripts/demo_seed/seed_demo.py refuses a database that is not on 127.0.0.1,
@@ -236,10 +277,6 @@ for u in "$APP_URL/" "$OPERATOR_URL/" "$API_URL/health" "$MCP_URL/.well-known/oa
 done
 gw_version="$(curl -fsS -m 5 http://127.0.0.1:8080/version 2>/dev/null | tr -d '\n' | cut -c1-200 || true)"
 printf '\nAROH-DEPLOYED sha=%s%s\n' "$sha" "$codes"
-# AROH-EDGE: the edge on loopback. http=404 is the dark edge. The owner act
-# that turns agent access on makes it 200.
-printf 'AROH-EDGE state=%s http=%s\n' "$(systemctl is-active acb-agent-edge.service || true)" \
-  "$(cat "$AROH_RUN/acb-agent-edge.code" 2>/dev/null || echo none)"
 
 # AROH-PROBE: the database as the deploy left it, read as acb over the private
 # address. ssl is this session's own TLS state (pg_stat_ssl). organization has
