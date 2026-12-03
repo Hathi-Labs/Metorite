@@ -216,8 +216,8 @@ def parse_event(ev: Mapping[str, Any]) -> Optional[RemoteEvent]:
     instance = master is not None or ev.get("type") in ("occurrence", "exception")
     # CE-17. ``originalStart`` is the start before any move, always UTC. Graph
     # sends it for an occurrence and an exception only.
-    original_start: Optional[datetime] = None
-    original_start_date: Optional[date] = None
+    original_start: datetime | None = None
+    original_start_date: date | None = None
     first = _parse_updated(ev.get("originalStart")) if instance else None
     if first is not None:
         if start_date is not None:

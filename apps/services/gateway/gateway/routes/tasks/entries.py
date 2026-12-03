@@ -520,7 +520,8 @@ def _invite_of(invite: str, synced: str) -> str:
 #: hides it too, because the provider holds the live state.
 _NOT_SHADOWED_INVITE = (
     "NOT (e.kind = 'invite' AND e.owner_email = :me AND e.ical_uid IS NOT NULL "
-    "AND EXISTS (SELECT 1 FROM calendar_entries s WHERE s.owner_email = :me "
+    "AND EXISTS (SELECT 1 FROM calendar_entries s "
+    "WHERE s.organization_id = e.organization_id AND s.owner_email = :me "
     f"AND s.connection_id IS NOT NULL AND {_invite_of('e', 's')}))"
 )
 
@@ -529,7 +530,8 @@ _NOT_SHADOWED_INVITE = (
 #: provider's own two events, so both stay.
 _NOT_SECOND_COPY = (
     "NOT (e.kind = 'external' AND e.owner_email = :me AND e.ical_uid IS NOT NULL "
-    "AND EXISTS (SELECT 1 FROM calendar_entries t WHERE t.owner_email = :me "
+    "AND EXISTS (SELECT 1 FROM calendar_entries t "
+    "WHERE t.organization_id = e.organization_id AND t.owner_email = :me "
     f"AND t.kind = 'external' AND {_same_event('t', 'e')} "
     "AND t.connection_id <> e.connection_id "
     "AND (t.status = 'cancelled', t.source, t.connection_id) "
@@ -541,7 +543,7 @@ _NOT_SECOND_COPY = (
 _LINKED_MAIL = (
     "(SELECT i.mail_message_id FROM calendar_entries i "
     "WHERE e.owner_email = :me AND e.connection_id IS NOT NULL "
-    "AND i.owner_email = :me AND i.kind = 'invite' AND i.mail_message_id IS NOT NULL "
+    "AND i.organization_id = e.organization_id AND i.owner_email = :me AND i.kind = 'invite' AND i.mail_message_id IS NOT NULL "
     f"AND {_invite_of('i', 'e')} "
     "ORDER BY (i.recurrence_id IS NULL), i.created_at, i.id LIMIT 1)"
 )

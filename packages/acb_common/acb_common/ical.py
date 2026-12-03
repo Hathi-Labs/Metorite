@@ -9,7 +9,7 @@ ingestion both write them.
 Everything here is pure: no database, no network, no clock.
 
 * **UID.** Unfolded and trimmed. The case is kept. A stranger writes it, so a
-  UID longer than :data:`UID_MAX` becomes ``None``. It is never cut, because
+  UID longer than :data:`UID_MAX` bytes becomes ``None``. It is never cut, because
   two cut values can collide.
 * **Exchange and Outlook.** Graph gives each occurrence of a series its own
   ``iCalUId``: a GlobalObjectId in hex whose characters 32 to 39 hold the date
@@ -31,7 +31,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from acb_common.pg_text import storable
 
-#: The most characters of a UID. The match index holds it.
+#: The most BYTES of a UID in UTF-8. The match index holds it, and a btree row
+#: takes about 2700 bytes. A count of characters would let 1000 of them through
+#: at 3 bytes each, and one such UID would fail a whole sync batch.
 UID_MAX = 1024
 
 #: The first 32 hex characters of an Outlook GlobalObjectId.
@@ -92,14 +94,14 @@ def norm_uid(raw: object) -> str | None:
     if not isinstance(raw, str):
         return None
     # Unfold (RFC 5545 §3.1): a line break and one space or tab join the line.
-    value = re.sub(r"\r?\n[ \t]", "", raw).strip()
-    if not value or len(value) > UID_MAX:
+    value = storable(re.sub(r"\r?\n[ \t]", "", raw).strip())
+    if not value or len(value.encode("utf-8")) > UID_MAX:
         return None
     upper = value.upper()
     if (len(upper) >= 40 and upper.startswith(_GLOBAL_OBJECT_ID)
             and _HEX.match(upper)):
         return upper[:32] + "00000000" + upper[40:]
-    return storable(value)
+    return value
 
 
 def recurrence_id_timed(original_start: datetime | None) -> str | None:

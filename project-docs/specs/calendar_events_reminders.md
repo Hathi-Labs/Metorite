@@ -1884,7 +1884,7 @@ that that is an event that is not confirmed yet.
 - A single event matches a single event. An instance matches only its instance. An instance whose original start is unknown matches nothing.
 - An invite for a whole series hides when the member has any synced copy with its UID.
 - A cancelled synced copy hides the invite too. A disconnect brings the invite back.
-- A delete at the provider marks the matched invite `cancelled`, when no other synced copy is left. A disconnect and the prune of a full read do not.
+- A delete at the provider marks the matched invite `cancelled`, when no other synced copy is left. A series invite ends when no copy with its UID is left. A disconnect and the prune of a full read cancel nothing.
 - When Google and Outlook both hold one meeting, one copy shows. A live copy wins over a cancelled one. After that the order is fixed, and it does not follow the newest read.
 
 **The demo of this rung (task 3775).** A member gets a Zoom invite by mail. It shows on the calendar, light, within 2 minutes, with **Join**. The member accepts it in Gmail. At the next sync it draws solid, and it shows once. The demo needs CE-10 live, so the owner gates of §8.3 come first.

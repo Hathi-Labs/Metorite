@@ -83,19 +83,23 @@ _DELETE_SQL = (
 
 #: CE-17, behind ``CALENDAR_INVITES_ORGS``. The provider deleted an event, so
 #: the mailed invite of the same event must not come back as a live one. It
-#: runs only when no other synced copy of the event is left. A disconnect and
-#: the prune of a full read run no such statement.
+#: runs only when no other synced copy of the event is left, and after the whole
+#: read, so a series that is written again keeps its invite. A disconnect and
+#: the prune of a full read run no such statement. Two arms: a series invite
+#: ends when no copy with its UID is left. Any other invite ends with the last
+#: copy of its own instance. ``:one`` is False when the deleted copy was an
+#: instance with no known original start, which names no one invite.
+_SERIES_INVITE = "i.recurrence IS NOT NULL AND i.recurrence_id IS NULL"
 _CANCEL_INVITE_SQL = (
     "UPDATE calendar_entries i SET status = 'cancelled', updated_at = now() "
     "WHERE i.organization_id = CAST(:org AS uuid) AND i.owner_email = :owner "
-    "AND i.kind = 'invite' AND i.ical_uid = :uid "
-    "AND i.recurrence_id IS NOT DISTINCT FROM CAST(:rid AS text) "
-    "AND (i.recurrence IS NULL OR i.recurrence_id IS NOT NULL) "
-    "AND i.status <> 'cancelled' "
+    "AND i.kind = 'invite' AND i.ical_uid = :uid AND i.status <> 'cancelled' "
+    f"AND (({_SERIES_INVITE}) OR (CAST(:one AS boolean) "
+    "AND i.recurrence_id IS NOT DISTINCT FROM CAST(:rid AS text))) "
     "AND NOT EXISTS (SELECT 1 FROM calendar_entries s "
     "WHERE s.organization_id = i.organization_id AND s.owner_email = i.owner_email "
     "AND s.ical_uid = i.ical_uid AND s.connection_id IS NOT NULL "
-    "AND s.recurrence_id IS NOT DISTINCT FROM i.recurrence_id)")
+    f"AND (({_SERIES_INVITE}) OR s.recurrence_id IS NOT DISTINCT FROM i.recurrence_id))")
 
 _PRUNE_SQL = (
     "DELETE FROM calendar_entries WHERE organization_id = CAST(:org AS uuid) "
@@ -136,18 +140,13 @@ async def apply_changes(
         own_masters = {r.external_id for r in rows}
     added = updated = removed = skipped = 0
     seen: list[str] = []
-    match = invites_allowed(org)
+    deleted: list[Any] = []
     for ev in result.changes:
         if ev.deleted:
             gone = (await db.execute(text(_DELETE_SQL), {
                 "org": org, "conn": conn.id, "external_id": ev.external_id})).fetchall()
             removed += len(gone)
-            for old in gone if match else ():
-                # An instance with no original start names no one invite.
-                if old.ical_uid and (old.recurrence_id or not old.external_series_id):
-                    await db.execute(text(_CANCEL_INVITE_SQL), {
-                        "org": org, "owner": old.owner_email, "uid": old.ical_uid,
-                        "rid": old.recurrence_id})
+            deleted.extend(gone)
             continue
         if ev.external_series_id and ev.external_series_id in own_masters:
             skipped += 1
@@ -177,4 +176,10 @@ async def apply_changes(
     if result.full:
         removed += (await db.execute(text(_PRUNE_SQL), {
             "org": org, "conn": conn.id, "seen": seen})).rowcount or 0
+    for old in deleted if invites_allowed(org) else ():
+        if old.ical_uid:
+            await db.execute(text(_CANCEL_INVITE_SQL), {
+                "org": org, "owner": old.owner_email, "uid": old.ical_uid,
+                "rid": old.recurrence_id,
+                "one": bool(old.recurrence_id) or not old.external_series_id})
     return WriteStats(added, updated, removed, skipped)

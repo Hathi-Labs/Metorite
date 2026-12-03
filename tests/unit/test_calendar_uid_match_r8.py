@@ -78,6 +78,10 @@ def test_a_uid_is_unfolded_and_trimmed_and_keeps_its_case() -> None:
     for bad in (None, 7, "", "   ", "a" * (ical.UID_MAX + 1)):
         assert ical.norm_uid(bad) is None
     assert ical.norm_uid("a\x00b") == "a�b"
+    # The cap is in bytes: the match index holds the UID.
+    assert ical.norm_uid("\u754c" * 1000) is None
+    assert ical.norm_uid("\u754c" * 341) == "\u754c" * 341
+    assert ical.norm_uid("\x00" * 400) is None  # 3 bytes each once replaced
 
 
 def test_the_occurrence_uid_of_exchange_is_the_series_uid() -> None:
@@ -398,8 +402,10 @@ async def test_r8_a_bad_uid_never_fails_the_batch(world) -> None:
     cid = await _connect(world, ANA)
     out = await _write(world, cid,
                        _event(external_id="big", ical_uid=ical.norm_uid("u" * 5000)),
-                       _event(external_id="nul", ical_uid=ical.norm_uid("a\x00b")))
-    assert out.added == 2
+                       _event(external_id="nul", ical_uid=ical.norm_uid("a\x00b")),
+                       _event(external_id="wide", ical_uid=ical.norm_uid("\u754c" * 1000)),
+                       _event(external_id="most", ical_uid=ical.norm_uid("\U0001f600" * 256)))
+    assert out.added == 4
 
 
 @pytest.mark.asyncio
@@ -434,3 +440,25 @@ async def test_r8_the_prune_of_a_full_read_cancels_nothing(world, monkeypatch) -
     await _write(world, cid, _event())
     assert (await _write(world, cid, full=True)).removed == 1
     assert _status(world, invite)[0] == "confirmed"
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_series_invite_ends_with_the_last_copy_of_its_uid(world, monkeypatch) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "calendar_invites_orgs", "*", raising=False)
+    cid = await _connect(world, ANA)
+    series = _insert(world, ANA, rule="FREQ=DAILY", mail=MAIL)
+    first = _event(external_id="a", external_series_id="g", recurrence_id="20261120T090000Z")
+    second = _event(external_id="b", external_series_id="g", recurrence_id="20261121T090000Z")
+    await _write(world, cid, first, second)
+    await _write(world, cid, RemoteEvent(external_id="a", deleted=True))
+    assert _status(world, series)[0] == "confirmed"
+    # The series is written again in ONE read: the invite stays.
+    third = _event(external_id="c", external_series_id="g2", recurrence_id="20261121T100000Z")
+    await _write(world, cid, RemoteEvent(external_id="b", deleted=True), third)
+    assert _status(world, series)[0] == "confirmed"
+    await _write(world, cid, RemoteEvent(external_id="c", deleted=True))
+    assert _status(world, series)[0] == "cancelled"
+    assert [r["status"] for r in await _read(world, ANA)] == ["cancelled"]
