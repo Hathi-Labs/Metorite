@@ -1914,10 +1914,10 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 **What CE-16b builds (2026-12-03).** Gmail mail reaches the writer.
 
 - The sync marks a new mail row that holds a `text/calendar` part, an `application/ics` part or an `.ics` file (migration 605, `email_messages.invite_tries`). A part inside an attached mail does not count.
-- After the sync, `email_ingestion.mail_invites` reads the part and calls the writer through the post-sync registry. A cycle reads 20 mails at most, oldest first, with 2 requests for each.
+- After the sync, `email_ingestion.mail_invites` reads the part and calls the writer through the post-sync registry. A cycle reads 20 mails at most, with 2 requests for each. It takes the fewest failed reads first, then the oldest mail. "Load older" marks its mails too.
 - The mark goes only in the transaction that wrote the entry. So a failed write is read again, also after the provider cursor moved. A rate limit counts no try. After 100 failed reads a mail waits.
 - A part over 256 KiB, a part that is no invite and a mail that is gone clear the mark.
-- An import takes only future events. The mail path makes no new row for one meeting that is over, with one day of margin for an all-day date. A series stays. A change or a cancel of a stored row still applies.
+- An import takes only future events. The mail path makes no new row for a request of one meeting that is over, with one day of margin for an all-day date. A series stays. An old cancel with no stored row keeps a row that no screen draws, so an older request cannot bring the meeting back. A change or a cancel of a stored row still applies.
 - A mail in spam, junk, trash or drafts waits. When it leaves that folder, the next cycle reads it.
 - With the flag off for the org, no mail is marked and no request goes out. Mail that arrives while it is off is never read. A shared mailbox costs no read.
 

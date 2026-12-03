@@ -102,6 +102,10 @@ _UPDATE_SQL = (
     "mail_account_id = CAST(:account AS uuid), updated_at = now() "
     "WHERE organization_id = CAST(:org AS uuid) AND id = :id")
 
+_OLD_CANCEL_SQL = (
+    "UPDATE calendar_entries SET cancelled_at = now() - interval '25 hours' "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = :id")
+
 #: GREATEST: a series cancel never lowers the number of an instance, so an old
 #: mail of that instance cannot bring it back.
 _CANCEL_SQL = (
@@ -144,8 +148,9 @@ async def apply_invite(
     """Write *invite*, which came in one mail of one mailbox. The answer is a
     word for the log: ``off``, ``skipped``, ``unchanged``,
     ``added``, ``updated`` or ``cancelled``. The caller commits.
-    ``new_only_ahead`` makes no NEW row for a meeting that is over. A change or
-    a cancel of a stored row still applies."""
+    ``new_only_ahead`` makes no NEW row for a request of a meeting that is
+    over. A change or a cancel of a stored row still applies, and an old cancel
+    keeps its memory as a row that no screen draws."""
     if not invites_allowed(org):
         return "off"
     if (folder or "").strip().upper() in SKIPPED_FOLDERS:
@@ -200,11 +205,16 @@ async def _write(
             return "cancelled"
         if invite.starts_at is None and invite.start_date is None:
             return "cancelled" if hit else "skipped"  # no time, so no row to make
-    if new_only_ahead and _is_over(invite):
-        return "cancelled" if cancel and hit else "skipped"
+    over = new_only_ahead and _is_over(invite)
+    if over and not cancel:
+        return "skipped"
     made = await _insert(db, org, box, account_id, invite, sender, message_id)
     if made is None:
         return None
+    if over:
+        # A series cancel can look like one old date. So the row stays as the
+        # memory that stops an older request, and its strike is already over.
+        await db.execute(text(_OLD_CANCEL_SQL), {"org": org, "id": made.id})
     return "cancelled" if cancel else "added"
 
 
@@ -245,9 +255,11 @@ def _is_over(invite: Invite) -> bool:
         return (invite.ends_at or invite.starts_at) <= now
     if invite.start_date is None:
         return False
-    # ``end_date`` is the day after. One more day covers each time zone.
-    last = invite.end_date or invite.start_date + timedelta(days=1)
-    return last + timedelta(days=1) <= now.date()
+    # ``end_date`` is the day after. One more day covers each time zone. The
+    # math moves today back, because a date of a stranger can be the last one.
+    if invite.end_date is not None:
+        return invite.end_date <= now.date() - timedelta(days=1)
+    return invite.start_date <= now.date() - timedelta(days=2)
 
 
 async def apply_mail_invite(

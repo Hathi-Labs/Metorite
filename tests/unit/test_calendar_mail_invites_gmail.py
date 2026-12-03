@@ -33,8 +33,9 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 import httpx
+from acb_common.db import bind_tenant, release_tenant
 from acb_common.invite import SIZE_MAX
-from email_ingestion import post_sync
+from email_ingestion import mail_invites, post_sync
 from email_ingestion import scheduler as sched
 from email_ingestion.providers.base import ProviderRateLimited, SyncResult
 from email_ingestion.providers.gmail import (
@@ -301,6 +302,7 @@ async def test_r8_a_mail_in_spam_waits_and_a_gone_or_empty_mail_is_cleared(gmail
     }
     await _cycle(gmail, "spam", "bad")
     assert _marks(gmail) == {"spam": 0, "bad": None} and _entries(gmail) == []
+    assert gmail.gmail.requests == ["bad"]
     gmail.gmail.replies["spam"]["labelIds"] = ["INBOX"]
     await _cycle(gmail, "spam")  # the member moved it out of spam
     assert _marks(gmail)["spam"] is None and len(_entries(gmail)) == 1
@@ -315,11 +317,77 @@ async def test_r8_an_old_mail_makes_no_row_for_a_meeting_that_is_over(gmail) -> 
         "new": message("new", inline(invite(uid="new@x.test"))),
     }
     await _cycle(gmail, "old", "gone", "new")
-    assert len(_entries(gmail)) == 1
+    shown = _rows(gmail, "SELECT ical_uid FROM calendar_entries WHERE owner_email = :e "
+                         "AND status = 'confirmed'", e=ANA)
+    assert [r.ical_uid for r in shown] == ["new@x.test"]
+    # The old cancel keeps a memory whose strike is over, and no old request wins.
+    (memory,) = _rows(gmail, "SELECT ical_uid FROM calendar_entries WHERE owner_email = :e "
+                             "AND cancelled_at < now() - interval '24 hours'", e=ANA)
+    assert memory.ical_uid == "off@x.test"
+    gmail.gmail.replies["late"] = message("late", inline(invite(
+        uid="off@x.test", extra="RRULE:FREQ=WEEKLY")))
     gmail.gmail.replies["off"] = message(
         "off", inline(invite(days=-30, uid="new@x.test", seq=2, method="CANCEL")))
-    await _cycle(gmail, "off")  # a cancel still strikes a stored row
-    assert [r.status for r in _entries(gmail)] == ["cancelled"]
+    await _cycle(gmail, "late", "off")  # a cancel still strikes a stored row
+    assert [r.status for r in _entries(gmail)] == ["cancelled", "cancelled"]
+
+
+@_DB_GATE
+@pytest.mark.asyncio
+async def test_r8_a_date_at_the_end_of_time_is_written(gmail) -> None:
+    gmail.gmail.replies = {"far": message("far", inline(ics(
+        start="DTSTART;VALUE=DATE:99991230", end="")))}
+    await _cycle(gmail, "far")
+    assert len(_entries(gmail)) == 1 and _marks(gmail) == {"far": None}
+
+
+@_DB_GATE
+@pytest.mark.asyncio
+async def test_r8_a_step_that_breaks_never_fails_the_sync(gmail, monkeypatch) -> None:
+    gmail.gmail.replies = {"m1": message("m1", inline(invite()))}
+
+    async def broken(*_a: Any) -> None:
+        raise RuntimeError("the step breaks")
+
+    monkeypatch.setattr(mail_invites, "run_pending_invites", broken)
+    assert "error" not in await _cycle(gmail, "m1")
+    assert _marks(gmail) == {"m1": 0}
+
+
+@_DB_GATE
+@pytest.mark.asyncio
+async def test_r8_the_first_import_and_load_older_mark_their_mail(gmail) -> None:
+    from acb_common.db import tenant_session
+    from gateway.routes.email.core import _upsert_message
+
+    gmail.gmail.replies = {"i1": message("i1", inline(invite())),
+                           "o1": message("o1", inline(invite(uid="older@x.test")))}
+    imported = gmail.gmail._parse_gmail_message(gmail.gmail.replies["i1"])
+
+    async def batches(**_kw: Any):
+        yield [imported]
+
+    gmail.gmail.import_batches = batches  # type: ignore[method-assign]
+
+    async def seed() -> str:
+        return "150"
+
+    gmail.gmail.seed_history_id = seed  # type: ignore[method-assign]
+    with gmail.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE email_accounts SET initial_sync_done = false, "
+                       "last_history_id = NULL WHERE id = CAST(:i AS uuid)"),
+                  {"i": gmail.boxes["ana"]})
+    assert "error" not in await _cycle(gmail)
+    assert _marks(gmail) == {"i1": None} and len(_entries(gmail)) == 1
+    token = bind_tenant(gmail.org)
+    try:
+        async with tenant_engine_scope(_dsn(gmail.p)), tenant_session(gmail.org) as db:
+            await _upsert_message(
+                db, gmail.boxes["ana"],
+                gmail.gmail._parse_gmail_message(gmail.gmail.replies["o1"]))
+    finally:
+        release_tenant(token)
+    assert _marks(gmail)["o1"] == 0
 
 
 @_DB_GATE
