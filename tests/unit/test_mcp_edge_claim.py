@@ -1483,6 +1483,41 @@ class TestTheClaimRaceWithRuns(TestTheClaimRace):
             assert len(_runs(live, task)) == 1, n
             assert _consistent(live, task), n
 
+    async def test_a_member_start_between_the_gate_reads_is_the_own_run(
+            self, live, monkeypatch):
+        """Task 4994. The member's start commits after the claim read "no own
+        run" and before it reads the holder. The holder is then the run of
+        the claim's own connection, so the claim takes it.
+
+        Mutation O-M4994: ``_gate_task`` raises ``task_held`` with no second
+        read of the own run. The claim then answers 409."""
+        from gateway.routes.projects import agent_runs
+
+        task = _task(live, live.team, live.s.todo, "start between the gate reads")
+        real = agent_runs._own_run
+        between: list[httpx.Response] = []
+
+        async def start_after_the_first_read(db, args, session):
+            own = await real(db, args, session)
+            if args["cid"] is not None and not between:
+                assert own is None
+                between.append(await asyncio.create_task(_gateway_unscoped(
+                    live, "POST", f"/projects/tasks/{task}/agent-runs",
+                    body={"connection_id": live.c["write"], "body": "Fix it.",
+                          "idempotency_key": _race_key("between", 0)},
+                    signed=None)))
+            return own
+
+        monkeypatch.setattr(agent_runs, "_own_run", start_after_the_first_read)
+        [claim] = await _together(
+            live, ("POST", f"/projects/tasks/{task}/claim", {}, "write", None))
+        [start] = between
+        assert start.status_code == 201, start.text
+        assert claim.status_code == 200, claim.text
+        [run] = _runs(live, task)
+        assert claim.json()["agent_run_id"] == str(run.id)
+        assert start.json()["run"]["id"] == str(run.id)
+
     async def test_a_claim_and_an_archive_request_never_deadlock(self, live):
         for n in range(RACE_RUNS):
             task = _task(live, live.team, live.s.doing, f"claim vs archive {n}")
