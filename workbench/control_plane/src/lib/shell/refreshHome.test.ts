@@ -90,3 +90,15 @@ describe("topGroups keeps the full count of a cut group", () => {
     expect(topGroups([g("a", 2)], 5).groups[0].total).toBeUndefined();
   });
 });
+
+describe("the empty state of each tile", () => {
+  it("says what the card is for and gives one next act", () => {
+    const tiles = summaryTiles({ needs: 0, overdue: 0, today: 0, approvals: 0, hasNeeds: true, hasToday: true, seesApprovals: true });
+    expect(tiles.length).toBeGreaterThanOrEqual(3);
+    for (const t of tiles) {
+      expect(t.empty.line.length).toBeGreaterThan(10);
+      expect(t.empty.act.label).not.toBe("");
+      expect(t.empty.act.href).toMatch(/^\//);
+    }
+  });
+});

@@ -38,6 +38,10 @@ const read = (path: string) => readFileSync(path, "utf8");
 /** The refresh frame block of the brand layer, head and body. */
 const REFRESH_BLOCK_RE = /html\[data-brand="aroh"\]\.light \.rf-frame \{[^}]*\}/g;
 
+/** The two refresh shell blocks of the layer (AROH-8 stage 8b): light and dark. */
+const SHELL_HEADS = ['html[data-refresh][data-brand="aroh"].light', 'html[data-refresh][data-brand="aroh"]:not(.light)'];
+const SHELL_BLOCK_RE = /html\[data-refresh\]\[data-brand="aroh"\](?:\.light|:not\(\.light\)) \{[^}]*\}/g;
+
 /** The text between the markers, and the text with that span taken out. */
 function split(css: string): { layer: string; rest: string } {
   const a = css.indexOf(START);
@@ -153,7 +157,7 @@ describe("the brand layer holds the brand colours", () => {
   it("sets only the accent tokens, outside the refresh frame block", () => {
     // AROH-8 (task 4947): the refresh frame block may set surface tokens too,
     // and only inside `.rf-frame`. The test below fences it.
-    const accentLayer = CP.layer.replace(REFRESH_BLOCK_RE, "");
+    const accentLayer = CP.layer.replace(REFRESH_BLOCK_RE, "").replace(SHELL_BLOCK_RE, "");
     const cpTokens = new Set([...accentLayer.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
     expect([...cpTokens].sort()).toEqual(
       [
@@ -187,6 +191,47 @@ describe("the refresh frame block (AROH-8, task 4947)", () => {
       expect(contrast(rf["--rf-ink"], bg)!).toBeGreaterThanOrEqual(7);
       expect(contrast(rf["--rf-ink-2"], bg)!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
       expect(contrast(light["--primary"], bg)!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+    }
+  });
+});
+
+describe("the refresh shell blocks (AROH-8 stage 8b, task 4947)", () => {
+  const PALETTE = [
+    "--rf-canvas", "--rf-card", "--rf-card-line", "--rf-card-shadow", "--rf-ink", "--rf-ink-2", "--rf-ink-3",
+    "--rf-leaf", "--rf-amber", "--rf-sidebar", "--rf-sidebar-active", "--rf-sidebar-active-ink",
+  ];
+  const REMAP = [
+    "--background", "--background-grouped", "--card", "--popover", "--border", "--foreground", "--card-foreground",
+    "--muted-foreground", "--card-shadow", "--sidebar-background", "--sidebar-foreground", "--sidebar-accent",
+    "--sidebar-accent-foreground", "--sidebar-border",
+  ];
+
+  it("has one light and one dark block, scoped to the flag mark", () => {
+    expect(CP.layer.match(SHELL_BLOCK_RE)?.length).toBe(2);
+  });
+
+  it("sets the palette and remaps the shared surfaces, and never an accent token", () => {
+    for (const head of SHELL_HEADS) {
+      const b = block(CP.layer, head);
+      expect(Object.keys(b).sort()).toEqual([...PALETTE, ...REMAP].sort());
+      // The remap reads the palette, so no second colour is spelled twice.
+      for (const t of ["--background", "--card", "--border", "--foreground", "--sidebar-background"]) {
+        expect(b[t]).toMatch(/^var\(--rf-/);
+      }
+      for (const t of ["--primary", "--ring", "--primary-foreground", "--sidebar-primary"]) expect(b[t]).toBeUndefined();
+    }
+  });
+
+  it("is never pure white as the canvas, and the text passes AA on the canvas, the card and the sidebar", () => {
+    for (const head of SHELL_HEADS) {
+      const b = block(CP.layer, head);
+      expect(b["--rf-canvas"].toLowerCase()).not.toBe("#ffffff");
+      for (const bg of [b["--rf-canvas"], b["--rf-card"], b["--rf-sidebar"]]) {
+        expect(contrast(b["--rf-ink"], bg)!).toBeGreaterThanOrEqual(7);
+        expect(contrast(b["--rf-ink-2"], bg)!).toBeGreaterThanOrEqual(7);
+        expect(contrast(b["--rf-ink-3"], bg)!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
+      }
+      expect(contrast(b["--rf-sidebar-active-ink"], b["--rf-sidebar-active"])!).toBeGreaterThanOrEqual(AA_NORMAL_TEXT);
     }
   });
 });

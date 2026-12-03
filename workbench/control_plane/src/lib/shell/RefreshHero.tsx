@@ -6,7 +6,7 @@
  * flag off, the page keeps its `PageHeader` and summary line.
  *
  * One rounded band holds the greeting and the date on the card surface, and
- * the brand picture on the right (`onboardingPicture`). The picture is
+ * a calm brand picture on the right that fades into the card (`homePictures`). The picture is
  * decoration, so `alt` is empty, and the text never sits on it. Under the
  * band, three tiles each give one number and one act (`summaryTiles`).
  *
@@ -21,7 +21,7 @@ import Icon from "@/components/Icon";
 import PageHeader from "@/components/PageHeader";
 import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { onboardingPicture } from "@/components/onboarding/OnboardingFrame";
+import { homePictures } from "@/components/onboarding/OnboardingFrame";
 import { brand } from "@/lib/brand";
 
 import type { SummaryTile } from "./refreshHome";
@@ -39,6 +39,7 @@ export default function RefreshHero({
   summary: ReactNode;
   tiles: readonly SummaryTile[];
 }) {
+  const pictures = homePictures(brand().key);
   return (
     <div className="rf-home-head">
       <div className="rf-hero" data-testid="my-day-hero">
@@ -54,13 +55,20 @@ export default function RefreshHero({
           {summary}
         </div>
         <div className="rf-hero-picture" aria-hidden="true">
-          <Image src={onboardingPicture(brand().key)} alt="" fill sizes="(min-width: 768px) 40vw, 100vw" className="object-cover object-[50%_80%]" />
+          {pictures.light === pictures.dark ? (
+            <Image src={pictures.light} alt="" fill sizes="(min-width: 768px) 40vw, 100vw" className="object-cover object-[50%_80%]" />
+          ) : (
+            <>
+              <Image src={pictures.light} alt="" fill sizes="(min-width: 768px) 40vw, 100vw" className="rf-pic-light object-cover object-[50%_70%]" />
+              <Image src={pictures.dark} alt="" fill sizes="(min-width: 768px) 40vw, 100vw" className="rf-pic-dark object-cover object-[50%_70%]" />
+            </>
+          )}
         </div>
       </div>
       {tiles.length > 0 ? (
         <ul className="rf-tiles" data-testid="my-day-tiles">
           {tiles.map((t) => (
-            <li key={t.id} className="rf-tile-card" data-tile={t.id}>
+            <li key={t.id} className="rf-tile-card" data-tile={t.id} data-empty={t.count === 0 ? "" : undefined}>
               <span className="rf-tile-icon" aria-hidden="true">
                 <Icon name={t.icon} size={20} />
               </span>
@@ -70,8 +78,9 @@ export default function RefreshHero({
               ) : (
                 <span className="rf-tile-count tabular-nums">{t.count}</span>
               )}
-              <Button href={t.act.href} variant="text" size="none" className="rf-tile-act">
-                {t.act.label}
+              {t.count === 0 ? <span className="rf-tile-note">{t.empty.line}</span> : null}
+              <Button href={(t.count === 0 ? t.empty.act : t.act).href} variant="text" size="none" className="rf-tile-act">
+                {(t.count === 0 ? t.empty.act : t.act).label}
                 <Icon name="ArrowRight" size={14} />
               </Button>
             </li>

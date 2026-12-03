@@ -33,3 +33,13 @@ describe("RefreshHero", () => {
     expect(html).toContain('data-testid="my-day-hero"');
   });
 });
+
+describe("RefreshHero empty tiles", () => {
+  it("shows what the card is for and one next act at zero", () => {
+    const tiles = summaryTiles({ needs: 0, overdue: 0, today: 0, approvals: 0, hasNeeds: true, hasToday: true, seesApprovals: false });
+    const html = renderToStaticMarkup(<RefreshHero title="Hello" date="Friday" summary={null} tiles={tiles} />);
+    expect(html.match(/rf-tile-note/g)).toHaveLength(3);
+    expect(html).toContain('href="/tasks"');
+    expect(html).toContain("Plan your day");
+  });
+});

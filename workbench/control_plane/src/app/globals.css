@@ -605,23 +605,97 @@ html[data-look="glass"][data-brand="aroh"].light {
 }
 /* The design refresh frame (AROH-8, task 4947), Aroh light. The frame is
    always light (`components/onboarding/ForcedLight.tsx`), so only the light
-   block exists. The page is Dew Surface. Dew Surface, Evergreen Ink, Moss Ink
-   and Hairline come from aroh-web `brand/palette/tokens.json`. Evergreen Ink
-   is the text, never the mark. The shared tokens
+   block exists. The page is the warm sage canvas, the field surface is the
+   warm card, and the text is Evergreen. Every value comes from aroh-web
+   `brand/palette/tokens.json`: canvas = sage-100 toward amber-50, card =
+   warm off-white, ink = evergreen-950, second ink = sage-700, line =
+   sage-200. Evergreen is the text, never the mark. The shared tokens
    are set too, so a field or a card inside the frame takes the same paper.
    The accent tokens stay the brand block's, and a member's accent still wins. */
 html[data-brand="aroh"].light .rf-frame {
-  --rf-paper: #f9fef9;
-  --rf-surface: #f9fef9;
-  --rf-ink: #0b2519;
-  --rf-ink-2: #42554a;
-  --rf-line: #d6e5d5;
-  --background: var(--rf-surface);
+  --rf-paper: #eef0e3;
+  --rf-surface: #fbfbf6;
+  --rf-ink: #0a2116;
+  --rf-ink-2: #426848;
+  --rf-line: #d0e5d2;
+  --background: var(--rf-paper);
   --card: var(--rf-surface);
   --foreground: var(--rf-ink);
   --card-foreground: var(--rf-ink);
   --muted-foreground: var(--rf-ink-2);
   --border: var(--rf-line);
+}
+/* The design refresh shell (AROH-8 stage 8b, task 4947), warm earth. The
+   layout sets `data-refresh` on <html> only when NEXT_PUBLIC_DESIGN_REFRESH=1,
+   so with the flag off these two blocks match nothing. Sunlit and unhurried:
+   a warm sage parchment canvas, off-white cards, evergreen ink, one calm
+   sage sidebar. Depth comes from tone, never from glow. Light is the default.
+   The values are aroh-web `brand/palette/tokens.json`:
+     canvas   sage-100 toward amber-50    card     warm off-white
+     line     sage-200                     ink      evergreen-950
+     ink-2    evergreen-900 (body)         ink-3    sage-700 (second text)
+     leaf     leaf-500 (done, progress)    amber    amber-400 (warmth)
+     sidebar  sage-100                     active   evergreen-700, white ink
+   Dark is a calm evergreen: evergreen-950 canvas, evergreen-900 cards, sage
+   text. The accent tokens stay the brand block's above, so a member's or an
+   organization's accent still wins. The `--rf-*` names are the palette. The
+   shared tokens below them take the palette, so every card, border and text
+   class of the app follows. Fence: lib/brandLayer.test.ts. */
+html[data-refresh][data-brand="aroh"].light {
+  --rf-canvas: #eef0e3;
+  --rf-card: #fbfbf6;
+  --rf-card-line: #d0e5d2;
+  --rf-ink: #0a2116;
+  --rf-ink-2: #1d3427;
+  --rf-ink-3: #426848;
+  --rf-leaf: #19b036;
+  --rf-amber: #dba24e;
+  --rf-sidebar: #e3f4e5;
+  --rf-sidebar-active: #1f6e4b;
+  --rf-sidebar-active-ink: #ffffff;
+  --rf-card-shadow: 0 1px 2px color-mix(in srgb, var(--rf-ink) 6%, transparent), 0 10px 28px -14px color-mix(in srgb, var(--rf-ink) 22%, transparent);
+  --background: var(--rf-canvas);
+  --background-grouped: var(--rf-canvas);
+  --card: var(--rf-card);
+  --popover: var(--rf-card);
+  --border: var(--rf-card-line);
+  --foreground: var(--rf-ink-2);
+  --card-foreground: var(--rf-ink-2);
+  --muted-foreground: var(--rf-ink-3);
+  --card-shadow: var(--rf-card-shadow);
+  --sidebar-background: var(--rf-sidebar);
+  --sidebar-foreground: var(--rf-ink);
+  --sidebar-accent: color-mix(in srgb, var(--rf-ink) 8%, transparent);
+  --sidebar-accent-foreground: var(--rf-ink);
+  --sidebar-border: var(--rf-card-line);
+}
+html[data-refresh][data-brand="aroh"]:not(.light) {
+  --rf-canvas: #0a2116;
+  --rf-card: #1d3427;
+  --rf-card-line: #215039;
+  --rf-ink: #e3ffee;
+  --rf-ink-2: #e3f4e5;
+  --rf-ink-3: #b4d2b7;
+  --rf-leaf: #19b036;
+  --rf-amber: #dba24e;
+  --rf-sidebar: #131f15;
+  --rf-sidebar-active: #1f6e4b;
+  --rf-sidebar-active-ink: #ffffff;
+  --rf-card-shadow: 0 0 0 0.5px color-mix(in srgb, var(--rf-ink) 10%, transparent);
+  --background: var(--rf-canvas);
+  --background-grouped: var(--rf-canvas);
+  --card: var(--rf-card);
+  --popover: var(--rf-card);
+  --border: var(--rf-card-line);
+  --foreground: var(--rf-ink-2);
+  --card-foreground: var(--rf-ink-2);
+  --muted-foreground: var(--rf-ink-3);
+  --card-shadow: var(--rf-card-shadow);
+  --sidebar-background: var(--rf-sidebar);
+  --sidebar-foreground: var(--rf-ink);
+  --sidebar-accent: color-mix(in srgb, var(--rf-ink) 10%, transparent);
+  --sidebar-accent-foreground: var(--rf-ink);
+  --sidebar-border: var(--rf-card-line);
 }
 /* BRAND-LAYER-END */
 
@@ -3463,26 +3537,60 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
 }
 
 /* ── DESIGN REFRESH, stage 8b: the shell and My Day (AROH-8, task 4947) ──
-   `MyDayPage.tsx` sets `data-design-refresh` on its page root and `rf-home`
-   on its column, and `Sidebar.tsx` sets `data-design-refresh` on its aside.
-   Both only when NEXT_PUBLIC_DESIGN_REFRESH=1. With the flag off no element
-   carries the mark, so these rules match nothing.
+   `layout.tsx` sets `data-refresh` on <html>, `MyDayPage.tsx` sets
+   `data-design-refresh` on its page root and `rf-home` on its column, and
+   `Sidebar.tsx` sets `data-design-refresh` on its aside. All of them only
+   when NEXT_PUBLIC_DESIGN_REFRESH=1. With the flag off no element carries
+   a mark, so these rules match nothing.
 
-   The complaint (Ishaan, 2026-12-02): cramped, text too small and too
-   light, no pictures. So the body is 16 px, the second ink is darker
-   (about 7:1 on the card in light mode), and the head has the brand picture
-   and three tiles. Every colour is a token, so a member's accent and shade
-   still recolour it. */
-div[data-design-refresh] {
+   The feel (Ishaan, 2026-12-03): earth-like, warm, a little green and
+   welcoming. Sunlit, airy and unhurried. No neon, no glow and no rainbow.
+   Depth comes from tone. The first look was "too bright, almost blinding",
+   so the canvas is a warm parchment and the cards are the only light.
+
+   The `--rf-*` tokens are the palette. Here they default to the shared
+   tokens, so Metorite renders as it does now. The Aroh values are in the
+   brand layer above, with the remap of the shared tokens. A member's accent
+   and shade still recolour the accent. */
+html[data-refresh] {
+  --rf-canvas: var(--background);
+  --rf-card: var(--card);
+  --rf-card-line: var(--border);
+  --rf-card-shadow: var(--card-shadow);
   --rf-ink: var(--foreground);
-  --rf-ink-2: color-mix(in oklab, var(--foreground) 74%, var(--card));
+  --rf-ink-2: var(--foreground);
+  --rf-ink-3: color-mix(in oklab, var(--foreground) 74%, var(--card));
+  --rf-leaf: var(--success);
+  --rf-amber: var(--primary);
+  --rf-sidebar: var(--sidebar-background);
+  --rf-sidebar-active: var(--sidebar-accent);
+  --rf-sidebar-active-ink: var(--sidebar-accent-foreground);
 }
-aside[data-design-refresh] {
-  --rf-ink-2: color-mix(in oklab, var(--sidebar-foreground) 74%, var(--sidebar));
-}
-div[data-design-refresh] .text-muted-foreground,
+div[data-design-refresh]:not(.rf-frame) .text-muted-foreground,
 aside[data-design-refresh] .text-muted-foreground {
-  color: var(--rf-ink-2);
+  color: var(--rf-ink-3);
+}
+
+/* The Ask bar is plain under the refresh: no spectrum, no bloom, no turning
+   ring. The field keeps a quiet hairline, and focus lifts it to the accent.
+   The working state still shows in the run itself, not in a glow. */
+html[data-refresh] .glass\:glass-working-glow {
+  display: none;
+}
+html[data-refresh][data-look="glass"] .glass\:glass-spectrum-edge::before {
+  padding: 1px;
+  background: var(--rf-card-line);
+  opacity: 1;
+}
+html[data-refresh][data-look="glass"] [data-glow-focus="true"] + .glass\:glass-spectrum-edge::before,
+html[data-refresh][data-look="glass"] [data-glow="live"] + .glass\:glass-spectrum-edge::before,
+html[data-refresh][data-look="glass"] [data-glow="waiting"] + .glass\:glass-spectrum-edge::before {
+  background: var(--primary);
+}
+
+/* The page headings take the heading ink, a step darker than the body. */
+.rf-home h2 {
+  color: var(--rf-ink);
 }
 
 /* The type of the column: 16 px body, 14 px meta. */
@@ -3498,38 +3606,57 @@ aside[data-design-refresh] .text-muted-foreground {
   font-size: 0.8125rem;
 }
 
-/* The head: a rounded band, the text on the card and the picture beside it.
-   On a phone the picture is a short strip above the text. */
+/* The head: one calm band. The text sits on the card, and the brand picture
+   sits beside it and fades into the card, so it has no hard edge. The text
+   is never on the picture, so it keeps its contrast. On a phone the picture
+   is a short strip above the text. */
 .rf-hero {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius) * 2);
-  background: var(--card);
+  border: 1px solid var(--rf-card-line);
+  border-radius: calc(var(--radius) * 2.5);
+  background: var(--rf-card);
+  box-shadow: var(--rf-card-shadow);
 }
 .rf-hero-text {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  padding: 1.5rem 1.5rem 1.375rem;
+  padding: 1.5rem 1.5rem 1.5rem;
 }
 .rf-hero-picture {
   position: relative;
   order: -1;
-  min-height: 6.5rem;
+  min-height: 7rem;
+}
+.rf-hero-picture::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to bottom, transparent 35%, var(--rf-card));
+}
+/* One picture for each mode: the light one in light mode, the night one in
+   dark mode. Aroh has both. Metorite has one, which the page draws once. */
+html.light .rf-pic-dark,
+html:not(.light) .rf-pic-light {
+  display: none;
 }
 @media (min-width: 768px) {
   .rf-hero {
-    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-    min-height: 11rem;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+    min-height: 12rem;
   }
   .rf-hero-text {
-    padding: 2rem 2.25rem;
+    padding: 2.25rem 2.5rem;
   }
   .rf-hero-picture {
     order: 0;
     min-height: 0;
+  }
+  .rf-hero-picture::after {
+    background: linear-gradient(to right, var(--rf-card), transparent 60%);
   }
 }
 .rf-hero-head {
@@ -3542,35 +3669,49 @@ aside[data-design-refresh] .text-muted-foreground {
   line-height: 1.15;
   color: var(--rf-ink);
 }
+/* The date has one warm detail: a small amber sun before it. */
 .rf-hero-head p {
-  margin-top: 0.375rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
   font-size: 1rem;
-  color: var(--rf-ink-2);
+  color: var(--rf-ink-3);
+}
+.rf-hero-head p::before {
+  content: "";
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: var(--rf-amber);
 }
 .rf-hero-summary {
-  margin-top: 0.75rem;
+  margin-top: 0.875rem;
   font-size: 1rem;
-  line-height: 1.5;
-  color: var(--rf-ink);
+  line-height: 1.55;
+  color: var(--rf-ink-2);
 }
 
-/* The three tiles: an icon, one number, one act. */
+/* The cards of "what needs me today": an icon, one number, one act. An
+   empty card says what it is for and gives one next act. */
 .rf-tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
-  gap: 0.75rem;
-  margin-top: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 1rem;
+  margin-top: 1.5rem;
 }
 .rf-tile-card {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  grid-template-areas: "icon label" "count count" "act act";
+  grid-template-areas: "icon label" "count count" "note note" "act act";
   align-items: center;
-  gap: 0.625rem 0.75rem;
-  padding: 1.125rem 1.25rem;
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius) * 1.75);
-  background: var(--card);
+  gap: 0.75rem 0.875rem;
+  padding: 1.5rem;
+  border: 1px solid var(--rf-card-line);
+  border-radius: calc(var(--radius) * 2);
+  background: var(--rf-card);
+  box-shadow: var(--rf-card-shadow);
 }
 .rf-tile-icon {
   grid-area: icon;
@@ -3581,6 +3722,11 @@ aside[data-design-refresh] .text-muted-foreground {
   border-radius: calc(var(--radius) * 1.25);
   background: color-mix(in srgb, var(--primary) 10%, transparent);
   color: var(--primary);
+}
+/* "Today" is the warm card: its icon sits on an amber tint. */
+.rf-tile-card[data-tile="today"] .rf-tile-icon {
+  background: color-mix(in srgb, var(--rf-amber) 24%, transparent);
+  color: var(--rf-ink);
 }
 .rf-tile-label {
   grid-area: label;
@@ -3594,6 +3740,12 @@ aside[data-design-refresh] .text-muted-foreground {
   font-weight: 700;
   line-height: 1.1;
   color: var(--rf-ink);
+}
+.rf-tile-note {
+  grid-area: note;
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  color: var(--rf-ink-3);
 }
 .rf-tile-act {
   grid-area: act;
@@ -3620,6 +3772,10 @@ aside[data-design-refresh] .text-muted-foreground {
   .rf-tiles {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 0.5rem;
+    margin-top: 1rem;
+  }
+  .rf-tile-note {
+    display: none;
   }
   .rf-tile-card {
     position: relative;
@@ -3627,6 +3783,7 @@ aside[data-design-refresh] .text-muted-foreground {
     grid-template-areas: "icon" "count" "label";
     gap: 0.25rem;
     padding: 0.75rem;
+    border-radius: calc(var(--radius) * 1.5);
   }
   .rf-tile-icon {
     width: 2rem;
@@ -3666,7 +3823,15 @@ div[data-design-refresh] #my-day-capture-hint {
 /* The list: taller rows, and a group label that reads. */
 .rf-home [data-feed-row] {
   gap: 0.875rem;
-  padding: 0.875rem 1rem;
+  padding: 1rem 1.25rem;
+}
+/* The app icon of a row is one calm tone, not one colour for each app. */
+.rf-home [data-feed-icon] {
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--primary);
+}
+.rf-home [data-feed-group] + [data-feed-group] {
+  margin-top: 0.5rem;
 }
 .rf-home [data-feed-group] > div:first-child {
   font-size: 0.9375rem;
@@ -3706,12 +3871,13 @@ div[data-design-refresh] #my-day-capture-hint {
   width: 3rem;
   height: 3rem;
   border-radius: 9999px;
-  background: color-mix(in srgb, var(--primary) 10%, transparent);
-  color: var(--primary);
+  background: color-mix(in srgb, var(--rf-leaf) 16%, transparent);
+  color: color-mix(in srgb, var(--rf-leaf) 55%, var(--rf-ink));
 }
 
-/* The sidebar: 15 px labels, rows about 40 px, more room between sections,
-   and section labels that read. Every entry stays. */
+/* The sidebar: a calm sage tone, bold 16 px labels in the ink, rows about
+   44 px, more room between sections, and icons on one line. The open row is
+   filled (Evergreen in Aroh) with its own ink. Every entry stays. */
 aside[data-design-refresh][data-collapsed="false"] [data-nav-section] {
   padding-top: 0.625rem;
   padding-bottom: 0.625rem;
@@ -3719,12 +3885,33 @@ aside[data-design-refresh][data-collapsed="false"] [data-nav-section] {
 aside[data-design-refresh] [data-nav-heading] {
   padding-block: 0.375rem;
   font-size: 0.75rem;
+  font-weight: 600;
   letter-spacing: 0.06em;
-  color: var(--rf-ink-2);
+  color: var(--rf-ink-3);
 }
 aside[data-design-refresh][data-collapsed="false"] nav a:not([data-rail-row]) {
-  padding-block: 0.5625rem;
+  padding-block: 0.625rem;
 }
 aside[data-design-refresh][data-collapsed="false"] nav .text-\[13px\] {
-  font-size: 0.9375rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+aside[data-design-refresh] nav a {
+  color: var(--sidebar-foreground);
+}
+aside[data-design-refresh] nav a svg {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+}
+aside[data-design-refresh] .glass\:bg-sidebar-accent {
+  background-color: var(--rf-sidebar-active);
+  color: var(--rf-sidebar-active-ink);
+}
+aside[data-design-refresh] .glass\:bg-sidebar-accent svg {
+  color: inherit;
+}
+aside[data-design-refresh] .glass\:bg-sidebar-accent [class*="bg-primary"] {
+  background-color: color-mix(in srgb, var(--rf-sidebar-active-ink) 24%, transparent);
+  color: var(--rf-sidebar-active-ink);
 }

@@ -77,7 +77,10 @@ export default function TodayCard({
           <span className="rf-empty-icon" aria-hidden="true">
             <Icon name="CalendarCheck" size={22} />
           </span>
-          <p className="text-sm text-muted-foreground">Your calendar is clear today.</p>
+          <p className="text-sm text-muted-foreground">Meetings and focus time show here. Your calendar is clear today.</p>
+          <Button href="/calendar" variant="secondary" size="sm">
+            Plan your day
+          </Button>
         </div>
       ) : (
       <p className="px-2 py-4 text-sm text-muted-foreground">Nothing on your calendar today.</p>

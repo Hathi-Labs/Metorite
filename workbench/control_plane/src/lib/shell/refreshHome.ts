@@ -80,6 +80,8 @@ export interface SummaryTile {
   /** `null` while the read is out: the tile then shows a skeleton. */
   count: number | null;
   act: { label: string; href: string };
+  /** At zero: what the card is for, and the one next act. */
+  empty: { line: string; act: { label: string; href: string } };
 }
 
 /** The anchor of the refreshed list, the target of "Review". */
@@ -102,7 +104,14 @@ export function summaryTiles(input: {
 }): SummaryTile[] {
   const review = { label: "Review", href: `#${LIST_ANCHOR}` };
   const tiles: SummaryTile[] = [];
-  if (input.hasNeeds) tiles.push({ id: "needs", icon: "Bell", label: "Needs you", count: input.needs, act: review });
+  if (input.hasNeeds) tiles.push({
+      id: "needs",
+      icon: "Bell",
+      label: "Needs you",
+      count: input.needs,
+      act: review,
+      empty: { line: "Work that waits on you shows here. Nothing waits now.", act: { label: "Open Tasks", href: "/tasks" } },
+    });
   if (input.hasToday) {
     tiles.push({
       id: "today",
@@ -110,6 +119,7 @@ export function summaryTiles(input: {
       label: "Today",
       count: input.today,
       act: { label: "Open Calendar", href: "/calendar" },
+      empty: { line: "Your meetings and focus time show here. Today is open.", act: { label: "Plan your day", href: "/calendar" } },
     });
   }
   if (input.hasNeeds && input.seesApprovals) {
@@ -119,9 +129,17 @@ export function summaryTiles(input: {
       label: "Approvals",
       count: input.approvals,
       act: { label: "Open Approvals", href: "/approvals" },
+      empty: { line: "Requests for your sign-off show here. None wait now.", act: { label: "Open Approvals", href: "/approvals" } },
     });
   } else if (input.hasNeeds) {
-    tiles.push({ id: "overdue", icon: "AlarmClock", label: "Overdue", count: input.overdue, act: review });
+    tiles.push({
+      id: "overdue",
+      icon: "AlarmClock",
+      label: "Overdue",
+      count: input.overdue,
+      act: review,
+      empty: { line: "Late work shows here. Nothing is late.", act: { label: "Open Tasks", href: "/tasks" } },
+    });
   }
   return tiles;
 }
