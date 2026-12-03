@@ -317,6 +317,28 @@ export function confirmCopy(tool: McpTool) {
   };
 }
 
+/** The text that the member opened: the id of the tool and the hash it showed then. */
+export interface Seen {
+  id: string;
+  hash: string;
+}
+
+/**
+ * True when the text of the open tool changed after the member opened it: a
+ * refresh or a read again swapped it. Approve is then withdrawn until the
+ * member asks for the new text, so no press approves a text that nobody read.
+ */
+export const changedUnder = (seen: Seen | null, row: Pick<McpTool, "id" | "textHash"> | null): boolean =>
+  seen !== null && row !== null && seen.id === row.id && seen.hash !== row.textHash;
+
+/** `/studio/mcp-tools?tool=<id>`: the pick of one tool, as `/studio/approvals` keeps its pick. */
+export const toolHref = (id: string): string => `/studio/mcp-tools?tool=${encodeURIComponent(id)}`;
+
+export const CHANGED_UNDER =
+  "The text of this tool changed after you opened it. Read the new text from the top before you approve.";
+export const SHOW_NEW = "Read the new text";
+export const WAIT_TO_APPROVE = "The page reads the tools. Approve is off until it is done.";
+
 /** What the page does with a failed approve. */
 export type ApproveOutcome =
   | { kind: "reread"; message: string }

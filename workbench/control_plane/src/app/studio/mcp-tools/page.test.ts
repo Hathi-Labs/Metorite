@@ -28,6 +28,23 @@ describe("/studio/mcp-tools page", () => {
     expect(list).not.toMatch(/setAsking|Approve</);
     expect(src.match(/setAsking\(row\)/g)).toHaveLength(1);
   });
+  it("a row is a link that wraps, never a Button that cannot", () => {
+    const list = src.slice(src.indexOf("{g.tools.map("), src.indexOf("<div ref={detailRef}"));
+    expect(list).toMatch(/<Link[\s\S]*href=\{toolHref\(t\.id\)\}/);
+    expect(list).not.toMatch(/<Button|whitespace-nowrap/);
+  });
+  it("binds Approve to the text that the member opened", () => {
+    expect(src).toMatch(/if \(row && seen\?\.id !== row\.id\) setSeen\(\{ id: row\.id, hash: row\.textHash \}\);/);
+    expect(src).toMatch(/changed=\{changed\}/);
+    expect(src).toMatch(/waiting=\{reading \|\| busy \|\| refreshing !== null\}/);
+    // A read again never moves the text that was opened: only a new pick and the member do.
+    expect(src.match(/setSeen\(/g)).toHaveLength(2);
+    expect(src).toMatch(/key=\{`\$\{row\.id\}:\$\{row\.textHash\}`\}/);
+  });
+  it("keeps Approve off until the read after a refresh ends", () => {
+    const fn = src.slice(src.indexOf("async function refresh("), src.indexOf("async function confirm("));
+    expect(fn.indexOf("await read();")).toBeLessThan(fn.indexOf("setRefreshing(null);"));
+  });
   it("the confirm dialog holds the names and no long text", () => {
     const dialog = src.slice(src.indexOf("<ConfirmDialog"), src.indexOf("</ConfirmDialog>"));
     expect(dialog).toMatch(/copy\.server/);

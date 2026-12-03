@@ -10,16 +10,20 @@
  * and the `STUDIO_ORGS` switch of the gateway. It is a sub-page of Studio,
  * with no nav entry of its own.
  *
- * A list and a detail, as on `/studio/approvals`. A row picks a tool. The
- * detail (`ToolDetail.tsx`) shows the whole text, and Approve sits below it.
- * No row of the list holds Approve, because a row shows only the start.
+ * A list and a detail, as on `/studio/approvals`. A row is a link, and the
+ * pick lives in the address (`?tool=`). The detail (`ToolDetail.tsx`) shows
+ * the whole text, and Approve sits below it. No row of the list holds
+ * Approve, because a row shows only the start. A text that changes under the
+ * member withdraws Approve until the member asks for the new text.
  *
  * ⚠️ The description of a tool is untrusted text from another party. It never
  * goes through HTML or markdown. Approve sends the hash that the member READ,
  * and never a hash that the browser made.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
 import { AppTopBar } from "@/components/AppTopBar";
@@ -30,7 +34,6 @@ import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { hasCapability } from "@/lib/access";
-import { scrollsToDetail } from "@/lib/studio/approvalsModel";
 import { approveTool, listMcpTools, refreshServer } from "@/lib/studio/mcpToolsApi";
 import {
   NO_MANAGE,
@@ -39,17 +42,17 @@ import {
   afterReread,
   approveOutcome,
   canApprove,
+  changedUnder,
   clip,
   confirmCopy,
   groupByServer,
   stateWords,
+  toolHref,
   type McpTool,
+  type Seen,
 } from "@/lib/studio/mcpToolsModel";
 
 import { ToolDetail } from "./ToolDetail";
-
-/** The `lg` breakpoint, where the detail sits beside the list. */
-const WIDE = "(min-width: 64rem)";
 
 type Load =
   | { kind: "loading" }
@@ -57,7 +60,7 @@ type Load =
   | { kind: "error"; detail: string }
   | { kind: "ready"; tools: McpTool[]; stale: boolean };
 
-export default function McpToolsPage() {
+function McpTools() {
   const { access } = useAccess();
   const manage = hasCapability(access, "integrations:manage");
   const [load, setLoad] = useState<Load>({ kind: "loading" });
@@ -67,20 +70,18 @@ export default function McpToolsPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [offerRefresh, setOfferRefresh] = useState<string | null>(null);
-  const [picked, setPicked] = useState<string | null>(null);
-  // Below lg the detail sits under the list. A pick brings it into view once.
+  // True while a read of the list runs. Approve is off then.
+  const [reading, setReading] = useState(false);
+  const picked = useSearchParams().get("tool");
+  // The text that the member opened. A read again never moves it.
+  const [seen, setSeen] = useState<Seen | null>(null);
   const detailRef = useRef<HTMLDivElement | null>(null);
-  const scrolledTo = useRef<string | null>(null);
-  useEffect(() => {
-    const wide = typeof window !== "undefined" && window.matchMedia(WIDE).matches;
-    if (!scrollsToDetail(picked, scrolledTo.current, wide)) return;
-    scrolledTo.current = picked;
-    detailRef.current?.scrollIntoView({ block: "start" });
-  }, [picked]);
 
   // True when the list was read again.
   const read = useCallback(async (): Promise<boolean> => {
+    setReading(true);
     const r = await listMcpTools();
+    setReading(false);
     if (r.ok) setLoad({ kind: "ready", tools: r.data.tools, stale: r.data.stale });
     else if (r.status === 403 || r.status === 404) setLoad({ kind: "refused", detail: r.detail });
     else setLoad({ kind: "error", detail: r.detail });
@@ -104,10 +105,10 @@ export default function McpToolsPage() {
     setRefusal(null);
     setOfferRefresh(null);
     const r = await refreshServer(server);
-    setRefreshing(null);
     if (r.ok) setNotice(`${clip(server, 60)}: ${r.data.tools} tools read.`);
     else setRefusal(r.detail);
     await read();
+    setRefreshing(null);
   }
 
   async function confirm() {
@@ -135,8 +136,19 @@ export default function McpToolsPage() {
 
   const copy = asking ? confirmCopy(asking) : null;
   const groups = load.kind === "ready" ? groupByServer(load.tools) : [];
-  // The detail follows the list: a read again shows the new text and its new hash.
   const row = load.kind === "ready" ? (load.tools.find((t) => t.id === picked) ?? null) : null;
+  // A new pick opens the text as it is now. A read again keeps what the member opened.
+  if (row && seen?.id !== row.id) setSeen({ id: row.id, hash: row.textHash });
+  const changed = changedUnder(seen, row);
+  // A pick shows its detail from the top, at each width, so no member starts at Approve.
+  const rowId = row?.id ?? null;
+  useEffect(() => {
+    if (rowId) detailRef.current?.scrollIntoView({ block: "start" });
+  }, [rowId]);
+  // The change shows at the top of the detail, so the member starts from there.
+  useEffect(() => {
+    if (changed) detailRef.current?.scrollIntoView({ block: "start" });
+  }, [changed]);
 
   return (
     <div className="flex h-full flex-col">
@@ -168,7 +180,7 @@ export default function McpToolsPage() {
         ) : null}
         {groups.length > 0 ? (
           <div className="grid grid-cols-1 lg:grid-cols-3">
-            <div className="flex flex-col border-b border-border lg:border-b-0 lg:border-r">
+            <div className="flex min-w-0 flex-col border-b border-border lg:border-b-0 lg:border-r">
               {groups.map((g) => (
                 <section key={g.server} aria-label={`Server ${clip(g.server, 60)}`} className="flex flex-col gap-2 p-3 sm:p-4">
                   <PageHeader
@@ -184,31 +196,34 @@ export default function McpToolsPage() {
                   <ul aria-label={`Tools of ${clip(g.server, 60)}`} className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card">
                     {g.tools.map((t) => (
                       <li key={t.id}>
-                        <Button
-                          variant="ghost"
-                          size="sm"
+                        <Link
+                          href={toolHref(t.id)}
+                          scroll={false}
                           aria-current={picked === t.id ? "true" : undefined}
-                          className={`h-auto w-full flex-col items-start gap-1 whitespace-normal px-3 py-2 text-left sm:px-4 ${picked === t.id ? "bg-secondary" : ""}`}
-                          onClick={() => setPicked(t.id)}
+                          className={`cc-control flex min-w-0 flex-col gap-1 px-3 py-2 hover:bg-secondary sm:px-4 ${picked === t.id ? "bg-secondary" : ""}`}
                         >
-                          <span className="flex flex-wrap items-center gap-2">
-                            <span className="break-all text-sm font-medium text-foreground">{clip(t.tool, 64)}</span>
+                          <span className="flex min-w-0 flex-wrap items-center gap-2">
+                            <span className="min-w-0 break-all text-sm font-medium text-foreground">{clip(t.tool, 64)}</span>
                             <Badge tone={t.changed ? "warning" : "success"} size="xs">{stateWords(t)}</Badge>
                           </span>
-                          <span dir="ltr" className="line-clamp-2 break-words text-xs font-normal text-muted-foreground [overflow-wrap:anywhere]">{t.preview || "No description."}</span>
-                        </Button>
+                          <span dir="ltr" className="line-clamp-2 min-w-0 break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{t.preview || "No description."}</span>
+                        </Link>
                       </li>
                     ))}
                   </ul>
                 </section>
               ))}
             </div>
-            <div ref={detailRef} className="scroll-mt-2 lg:col-span-2">
+            <div ref={detailRef} className="min-w-0 scroll-mt-2 lg:col-span-2">
               {row ? (
                 <ToolDetail
-                  key={row.id}
+                  // A new text is a new element, so no focus stays on a button that now approves other text.
+                  key={`${row.id}:${row.textHash}`}
                   tool={row}
                   mayApprove={canApprove(row, access.capabilities)}
+                  changed={changed}
+                  waiting={reading || busy || refreshing !== null}
+                  onShowNew={() => { setSeen({ id: row.id, hash: row.textHash }); detailRef.current?.scrollIntoView({ block: "start" }); }}
                   onApprove={() => { setRefusal(null); setNotice(null); setOfferRefresh(null); setAsking(row); }}
                 />
               ) : (
@@ -237,5 +252,13 @@ export default function McpToolsPage() {
         </ConfirmDialog>
       ) : null}
     </div>
+  );
+}
+
+export default function McpToolsPage() {
+  return (
+    <Suspense fallback={null}>
+      <McpTools />
+    </Suspense>
   );
 }

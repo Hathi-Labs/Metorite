@@ -17,16 +17,30 @@
 import { PageHeader } from "@/components/PageHeader";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
-import { clip, descriptionNotes, hintWords, shownDescription, stateWords, type McpTool } from "@/lib/studio/mcpToolsModel";
+import {
+  CHANGED_UNDER, SHOW_NEW, WAIT_TO_APPROVE, clip, descriptionNotes, hintWords, shownDescription, stateWords, type McpTool,
+} from "@/lib/studio/mcpToolsModel";
 
-export function ToolDetail({ tool, mayApprove, onApprove }: {
+export function ToolDetail({ tool, mayApprove, changed, waiting, onApprove, onShowNew }: {
   tool: McpTool;
   mayApprove: boolean;
+  /** The text changed after the member opened it. Approve is then gone. */
+  changed: boolean;
+  /** A refresh, an approve or a read runs. Approve is then off. */
+  waiting: boolean;
   onApprove: () => void;
+  /** The member asks to read the new text. */
+  onShowNew: () => void;
 }) {
   return (
     <section aria-label="The tool to read" className="flex flex-col gap-3 p-3 sm:p-4">
       <PageHeader wrapTitle title={tool.tool} subtitle={`Server ${clip(tool.server, 60)}`} />
+      {changed ? (
+        <div className="flex flex-col items-start gap-2">
+          <p role="alert" className="break-words text-xs text-destructive">{CHANGED_UNDER}</p>
+          <Button variant="secondary" size="sm" icon="ArrowDown" onClick={onShowNew}>{SHOW_NEW}</Button>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone={tool.changed ? "warning" : "success"} size="xs">{stateWords(tool)}</Badge>
         <Badge tone="neutral" size="xs">{`Class ${tool.klass}`}</Badge>
@@ -41,9 +55,10 @@ export function ToolDetail({ tool, mayApprove, onApprove }: {
           {shownDescription(tool)}
         </pre>
       </div>
-      {mayApprove ? (
-        <div>
-          <Button variant="primary" size="sm" icon="Check" onClick={onApprove}>Approve</Button>
+      {mayApprove && !changed ? (
+        <div className="flex flex-col items-start gap-1">
+          <Button variant="primary" size="sm" icon="Check" disabled={waiting} onClick={onApprove}>Approve</Button>
+          {waiting ? <p className="text-xs text-muted-foreground">{WAIT_TO_APPROVE}</p> : null}
         </div>
       ) : null}
     </section>

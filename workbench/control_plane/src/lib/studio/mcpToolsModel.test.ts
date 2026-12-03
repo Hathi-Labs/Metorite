@@ -25,8 +25,10 @@ import {
   approvePath,
   canApprove,
   clip,
+  changedUnder,
   confirmCopy,
   descriptionNotes,
+  toolHref,
   markEmptyRuns,
   shownDescription,
   NO_DESCRIPTION,
@@ -207,6 +209,19 @@ describe("who sees Approve", () => {
     expect(canApprove({ ...t, whole: false }, ["integrations:manage"])).toBe(false);
     const long = mcpTools([row({ description: "\u{1F600}".repeat(MAX_DESCRIPTION_CHARS + 1) })])[0];
     expect(canApprove(long, ["integrations:manage"])).toBe(false);
+  });
+});
+
+describe("the text that the member opened", () => {
+  it("is changed when the same tool shows another hash", () => {
+    expect(changedUnder({ id: "a", hash: "1" }, { id: "a", textHash: "2" })).toBe(true);
+    expect(changedUnder({ id: "a", hash: "1" }, { id: "a", textHash: "1" })).toBe(false);
+    expect(changedUnder({ id: "b", hash: "1" }, { id: "a", textHash: "2" })).toBe(false);
+    expect(changedUnder(null, { id: "a", textHash: "2" })).toBe(false);
+    expect(changedUnder({ id: "a", hash: "1" }, null)).toBe(false);
+  });
+  it("the pick lives in the address", () => {
+    expect(toolHref("mcp:docs.search")).toBe("/studio/mcp-tools?tool=mcp%3Adocs.search");
   });
 });
 
