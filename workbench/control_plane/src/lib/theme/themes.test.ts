@@ -122,6 +122,13 @@ describe("the hatch stripe of an external event", () => {
   });
 });
 
+describe("the light fill of an event I have not accepted", () => {
+  it("is declared in both modes of the manifest and the stylesheet", () => {
+    expect(declarationsIn(GLOBALS, ":root")["--external-pending"]).toBe(THEME.colors.dark.externalPending);
+    expect(declarationsIn(GLOBALS, ".light")["--external-pending"]).toBe(THEME.colors.light.externalPending);
+  });
+});
+
 describe("globals.css is the source, and the manifest mirrors it", () => {
   it("mirrors every dark colour token in :root", () => {
     const root = declarationsIn(GLOBALS, ":root");

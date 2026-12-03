@@ -178,6 +178,11 @@ NO_CARD_TEXTS: dict[tuple[str, str], str] = {
      "The card cannot show this change whole"): (
         f"Content: a name or an address too long for the card. {_ORG_ADMIN_WRITE}"
         "a change of who is in a chat."),
+    ("packages/acb_skills/acb_skills/agent_registry_tools.py",
+     "that the card cannot show whole, so nothing was registered"): (
+        f"_BAD_CONFIG of agent_registry_register. Content: a config.json field "
+        f"too long for the card. {_ORG_ADMIN_WRITE}"
+        "a register of an agent in the Agent Registry."),
     ("packages/acb_skills/acb_skills/chat_workspace_tools.py",
      "The card cannot show the whole act"): (
         f"Content: a path too long for the card. {_ORG_ADMIN_WRITE}"

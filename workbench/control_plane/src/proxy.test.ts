@@ -123,11 +123,13 @@ describe("proxy — the admin-consent return (EM-T3c)", () => {
       "/favicon-reply.png",
       "/favicon-needs.svg",
       "/favicon-reply.svg",
+      "/onboarding/aroh.webp",
+      "/onboarding/metorite.webp",
     ]) {
       const res = await proxy(request(path));
       expect(passed(res), path).toBe(true);
     }
-    for (const path of ["/icon.svg/x", "/icon-1024.png", "/public/icon-192.png"]) {
+    for (const path of ["/icon.svg/x", "/icon-1024.png", "/public/icon-192.png", "/onboarding/", "/onboarding/x.webp"]) {
       expect(passed(await proxy(request(path))), path).toBe(false);
     }
   });

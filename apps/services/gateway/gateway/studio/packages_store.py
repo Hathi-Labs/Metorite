@@ -239,6 +239,15 @@ them to the approver (decision 5). Only :func:`get_draft_files`,
 :func:`save_draft_files`, :func:`publish_version` and :func:`rollback` name
 the gate.
 
+**The approval at each scope (SBX-6c, ``agent_sandbox.md`` §12.7 decisions
+7 and 11).** :func:`lock_for_install` also reads the review state of the
+live version, and whether it holds files (:class:`InstallTarget`). A package
+whose live version holds files is a code package, and
+:attr:`InstallTarget.approval_required` is the one rule of its group install
+and its share with people. :func:`tool_version_for_review` is the read of
+the approver: the files, the scopes, the packages and the last 5 runs of one
+``pending`` version, for a holder of ``studio:publish`` only.
+
 **Not here.** No UI. Install is WS-PKG. The routes are
 ``routes/studio/packages.py`` (A5, A5c-1 and A5c-2), which runs no SQL of
 its own. The chat tool of a delete is ``acb_skills.studio_tools``
@@ -247,6 +256,7 @@ its own. The chat tool of a delete is ``acb_skills.studio_tools``
 
 from __future__ import annotations
 
+import dataclasses
 import difflib
 import hashlib
 import json
@@ -405,9 +415,11 @@ _DRAFT_FILES_SQL = (
     "AND owner_email = :m AND id = CAST(:id AS uuid)"
 )
 
-#: G8a. The row lock of a file save, with the stored hash only.
+#: G8a. The row lock of a file save, with the stored hash. G17b: it also
+#: reads the manifest and the files, because the save writes a draft
+#: revision that holds the full draft.
 _DRAFT_FILES_LOCK_SQL = (
-    "SELECT draft_files_sha256 FROM apps "
+    "SELECT draft_files_sha256, manifest, draft_files FROM apps "
     f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
     "AND owner_email = :m AND id = CAST(:id AS uuid) FOR UPDATE"
 )
@@ -469,6 +481,18 @@ _FILE_PATHS = ("CASE WHEN v.files IS NULL THEN NULL "
 #: target. The caller holds the package row lock. No row reads as no files.
 _VERSION_FILE_PATHS_SQL = (
     f"SELECT {_FILE_PATHS} "
+    "FROM app_versions v JOIN apps a ON a.id = v.app_id "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND a.owner_email = :m AND a.id = CAST(:id AS uuid) "
+    "AND v.version = :v"
+)
+
+#: G17b. The files of version ``:v`` of a package of the member and their
+#: hash, or NULL for no files. An authored rollback reads its target, so the
+#: draft revision of the rollback holds the files that it restores. The
+#: caller holds the package row lock. No row reads as no files.
+_ROLLBACK_TARGET_FILES_SQL = (
+    "SELECT v.files, v.files_sha256 "
     "FROM app_versions v JOIN apps a ON a.id = v.app_id "
     f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
     "AND a.format = 'manifest' AND a.owner_email = :m AND a.id = CAST(:id AS uuid) "
@@ -1028,8 +1052,9 @@ async def create_package(db: Any, member: str, manifest: dict[str, Any], *,
     holds no ``:``, so a member slug never starts with the prefix.
 
     *author* is required (G17). An :class:`Author` writes revision 1 of the
-    draft in the same transaction. :data:`NO_HISTORY` writes no revision, and
-    only an exempt caller passes it (:func:`persist_tool`).
+    draft in the same transaction. It holds the empty map of files (G17b).
+    :data:`NO_HISTORY` writes no revision, and only an exempt caller passes
+    it (:func:`persist_tool`).
     """
     m = _member(member)
     if m.startswith(SYSTEM_OWNER_PREFIX):
@@ -1047,7 +1072,7 @@ async def create_package(db: Any, member: str, manifest: dict[str, Any], *,
             package = _package(row)
             if who is not None:
                 await _insert_revision(db, m, package.id, manifest, encoded, who,
-                                       CREATED_TEXT, before=None)
+                                       CREATED_TEXT, files=_NO_FILES, before=None)
             return package
     # The text names no slug, so it tells nothing of a package of another org.
     raise PackageStoreError("No free name is left for this package. Try again.")
@@ -1341,7 +1366,8 @@ async def update_manifest(db: Any, member: str, package_id: str,
     (:func:`_record_save`). So two saves at once get two numbers in the order
     of their commits. A save that changes nothing appends no revision.
     *message* is the text of the revision, and "" gives :data:`SAVED_TEXT`.
-    :data:`NO_HISTORY` writes no revision.
+    :data:`NO_HISTORY` writes no revision. The revision holds the draft files
+    as they are (G17b), so it holds the full draft.
     """
     m = _member(member)
     pid = _package_id(package_id)
@@ -1365,8 +1391,9 @@ async def update_manifest(db: Any, member: str, package_id: str,
     if row is None:
         return None
     if who is not None:
+        files = await _draft_files_now(db, m, pid)
         await _record_save(db, m, pid, current.manifest, manifest, encoded, who,
-                           note or SAVED_TEXT)
+                           note or SAVED_TEXT, stored_files=files, files=files)
     return _package(row)
 
 
@@ -1714,27 +1741,36 @@ async def get_draft_files(db: Any, member: str, package_id: str, *,
 
 
 async def save_draft_files(db: Any, member: str, package_id: str, files: object, *,
+                           author: Author | _NoHistory,
                            expected_hash: str | None,
                            studio_held: bool | None) -> DraftFiles | None:
     """Replace the draft files of the package *package_id* of *member* (G8a).
 
     The order is fixed. The row lock first (``FOR UPDATE``), with the stored
-    hash. *expected_hash* must be that hash, and None stands for a draft
-    with no files, or :class:`DraftChanged` raises. So of two saves of one
-    hash, one writes. Then the code-right gate, in this session, before any
-    write: a refusal raises :class:`CodeRefused`. Then the path rules
-    (:func:`check_file_paths`), the limits (``check_source_size`` of the
-    ``browser`` kind on the jsonb text, :class:`FilesLimitExceeded`),
-    :func:`check_files`, and the key shapes (:func:`holds_key_shape`) on each
-    file body. Then the write. An empty map clears both columns. Answers None, and writes
-    nothing, when the member owns no such package. The store computes the
-    hash and never takes it from a caller.
+    hash, the manifest and the files. *expected_hash* must be that hash, and
+    None stands for a draft with no files, or :class:`DraftChanged` raises.
+    So of two saves of one hash, one writes. Then the code-right gate, in this
+    session, before any write: a refusal raises :class:`CodeRefused`. Then
+    the path rules (:func:`check_file_paths`), the limits
+    (``check_source_size`` of the ``browser`` kind on the jsonb text,
+    :class:`FilesLimitExceeded`), :func:`check_files`, and the key shapes
+    (:func:`holds_key_shape`) on each file body. Then the write. An empty map
+    clears both columns. Answers None, and writes nothing, when the member
+    owns no such package. The store computes the hash and never takes it
+    from a caller.
 
     G8b decision 4: an empty map writes no code, so it clears the draft with
     no call of the gate. A member who lost the right can still clear the draft
-    and publish a block change. Each map that is not empty calls the gate."""
+    and publish a block change. Each map that is not empty calls the gate.
+
+    *author* is required (G17b). With an :class:`Author`, the save appends a
+    draft revision that holds the manifest and the new files, under the same
+    row lock (:func:`_record_save`). A clear writes one too. A save that
+    changes nothing appends no revision. :data:`NO_HISTORY` writes no
+    revision."""
     m = _member(member)
     pid = _package_id(package_id)
+    who = _author(author)
     row = (await db.execute(text(_DRAFT_FILES_LOCK_SQL), {"m": m, "id": pid})).first()
     if row is None:
         return None
@@ -1755,6 +1791,13 @@ async def save_draft_files(db: Any, member: str, package_id: str, files: object,
     written = (await db.execute(text(_DRAFT_FILES_UPDATE_SQL), params)).first()
     if written is None:  # pragma: no cover - the locked row is gone
         return None
+    if who is not None:
+        manifest = _json_doc(row[1])
+        after = _Files(dict(files), encoded, sha) if files else _NO_FILES
+        await _record_save(db, m, pid, manifest, manifest,
+                           json.dumps(manifest, ensure_ascii=False), who,
+                           FILES_SAVED_TEXT if files else FILES_CLEARED_TEXT,
+                           stored_files=_draft_snap(row[2], stored), files=after)
     return DraftFiles(files=dict(files), sha256=params["sha"], refusal=None)
 
 
@@ -1852,7 +1895,9 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
     With *name_revision* (the default, G17), the version names the draft
     revision whose manifest it publishes, in ``draft_revision``. When the
     newest revision does not hold the draft, the publish first writes a
-    ``system`` revision of the draft (:func:`_revision_holding`). The row
+    ``system`` revision of the draft (:func:`_revision_holding`). The draft is
+    the pair of the manifest and the draft files (G17b), so a save that
+    changed only the files gets a new revision too. The row
     lock covers the read and both writes, so no save lands between them.
     Only :func:`persist_tool` passes False, because a stored tool keeps no
     draft (D187).
@@ -1866,9 +1911,11 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
     if current is None:
         return None
     _expect(current.manifest, expected_hash)
+    draft_files: _Files | None = None
     if files is None:
         draft = (await db.execute(text(_DRAFT_FILES_SQL), {"m": m, "id": pid})).first()
         draft_sha = None if draft is None or draft[1] is None else str(draft[1])
+        draft_files = _draft_snap(None if draft is None else draft[0], draft_sha)
         if files_expected_hash is not None and files_expected_hash != draft_sha:
             raise DraftChanged(DRAFT_CHANGED_TEXT)
         if draft_sha is not None and files_expected_hash is None:
@@ -1886,8 +1933,12 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
             if live is not None and is_tool_version(live[0]):
                 raise ToolPublishRefused(TOOL_PUBLISH_REFUSED_TEXT)
     encoded = _check_publishable(current.manifest, known)
-    revision = (await _revision_holding(db, m, pid, current.manifest, encoded)
-                if name_revision else None)
+    revision: int | None = None
+    if name_revision:
+        if draft_files is None:
+            draft_files = await _draft_files_now(db, m, pid)
+        revision = await _revision_holding(db, m, pid, current.manifest, encoded,
+                                           files=draft_files)
     version = await _append_version(db, m, pid, encoded, note, files=stored,
                                     revision=revision)
     await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": version.version})
@@ -1926,7 +1977,9 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
     appends a draft revision of the copy (:data:`ROLLBACK_TEXT`), so the
     draft that it overwrites stays in the history. The new version names
     that revision. :data:`NO_HISTORY` writes no revision, and the version
-    names none.
+    names none. G17b: the revision holds the files that the rollback
+    restores (``_ROLLBACK_TARGET_FILES_SQL``, read before the revision). A target
+    tool version keeps the draft files, and the revision holds those.
 
     **The draft files (G8b).** The draft files follow the target, in SQL
     (``_DRAFT_FILES_ROLLBACK_SQL``), never from a caller. A target with TS
@@ -1962,10 +2015,20 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
     # The gate runs before the revision, so a refusal writes nothing (G8b, G17).
     revision: int | None = None
     if who is not None:
+        now_files = await _draft_files_now(db, m, pid)
+        if is_tool_version(paths):
+            back_files = now_files  # G8b decision 3: a tool keeps the draft files
+        else:
+            got = (await db.execute(text(_ROLLBACK_TARGET_FILES_SQL), {
+                "m": m, "id": pid, "v": version})).first()
+            back_files = (_NO_FILES if got is None
+                          else _draft_snap(got[0], None if got[1] is None else str(got[1])))
         saved = await _record_save(db, m, pid, current.manifest, old.manifest, encoded, who,
-                                   ROLLBACK_TEXT.format(version=version))
+                                   ROLLBACK_TEXT.format(version=version),
+                                   stored_files=now_files, files=back_files)
         revision = (saved.seq if saved is not None
-                    else await _revision_holding(db, m, pid, old.manifest, encoded))
+                    else await _revision_holding(db, m, pid, old.manifest, encoded,
+                                                 files=back_files))
     new = await _append_version(db, m, pid, encoded, f"Rollback to version {version}.",
                                 copy_from=version, revision=revision)
     await db.execute(text(_ROLLBACK_POINT_SQL), {
@@ -2237,9 +2300,10 @@ NO_PUBLISH_RIGHT = "Only a holder of studio:publish can approve or reject a vers
 #: The refusal of an approval by the publisher or the owner (PKG-Q10).
 SELF_APPROVAL = ("The member who published this version, or the owner of the package, "
                  "cannot approve it. Another holder of studio:publish approves.")
-#: G8b decision 5. The refusal of an approve of a version with TS files, until
-#: a reader shows its files to the approver (SBX-6c). The route answers 409
-#: ``review_conflict`` with it.
+#: G8b decision 5. The refusal of an approve of a version with TS files. The
+#: route answers 409 ``review_conflict`` with it. SBX-6c built the reader
+#: (:func:`tool_version_for_review`), and it shows each file of a version. It
+#: did not lift this refusal: a later slice does that, with L1b.
 SCREEN_REVIEW_WAITS = branded(
     "This version holds code files, and Metorite cannot show them to an "
     "approver yet. Nothing was written. Approve a version with no code files.")
@@ -2445,6 +2509,113 @@ async def list_pending_versions(db: Any, *, can_publish: bool,
     return [_pending(r) for r in rows[:limit]], len(rows) > limit
 
 
+# --- the approver's read of a pending version (SBX-6c) -----------------------
+
+#: ONE ``pending`` version of a package of the bound org, with its files and
+#: the ``runtime.packages`` of its manifest (SBX-6c, ``agent_sandbox.md``
+#: §12.7 decision 11). Like :data:`_PENDING_SQL`, it does not filter on the
+#: member, because the approver is not the owner. RLS and the bound org scope
+#: it. A version in another state, and a version of an archived package, give
+#: no row. A read only: no lock.
+_REVIEW_VERSION_SQL = (
+    "SELECT a.id::text, a.name, a.owner_email, v.version, v.published_by, v.published_at, "
+    "v.files, v.files_sha256, v.manifest #> '{runtime,packages}' "
+    "FROM app_versions v JOIN apps a ON a.id = v.app_id "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND a.status <> 'archived' AND a.id = CAST(:id AS uuid) "
+    "AND v.version = :v AND v.review_status = 'pending'"
+)
+
+
+@dataclass(frozen=True)
+class VersionForReview:
+    """What the approver of one ``pending`` version reads (§12.7 decision 11).
+
+    ``files`` is the map of the version, or an empty map when it holds none.
+    A tool version holds the five files of ``PACKAGE_FILES``. G8.md decision
+    5 widens the read to the files of any version. ``read_scopes`` and
+    ``write_scopes`` are the lists of ``tool.json``, or None when the version
+    is not a tool version or its ``tool.json`` does not read as those lists.
+    ``packages`` is ``runtime.packages`` of the manifest, name to version.
+    ``runs`` holds at most 5 rows of ``user_tool_runs`` of the package,
+    newest first."""
+
+    package_id: str
+    name: str
+    owner_email: str
+    version: int
+    published_by: str
+    published_at: datetime
+    files: dict[str, str]
+    files_sha256: str | None
+    read_scopes: tuple[str, ...] | None
+    write_scopes: tuple[str, ...] | None
+    packages: dict[str, str]
+    runs: tuple[Any, ...]
+
+
+def _scope_list(value: object) -> tuple[str, ...] | None:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        return None
+    return tuple(value)
+
+
+def _tool_scopes(files: Mapping[str, Any]) -> tuple[tuple[str, ...] | None,
+                                                    tuple[str, ...] | None]:
+    """The read and the write scopes of ``tool.json``, each None when the
+    file is missing or does not hold a list of text there. The approver
+    still reads the raw file in ``files``."""
+    if not is_tool_version(files):
+        return None, None
+    try:
+        doc = json.loads(files[TOOL_MARKER])
+    except (TypeError, ValueError):
+        return None, None
+    if not isinstance(doc, dict):
+        return None, None
+    return _scope_list(doc.get("read_scopes")), _scope_list(doc.get("write_scopes"))
+
+
+def _package_pins(value: Any) -> dict[str, str]:
+    doc = _loaded(value)
+    if not isinstance(doc, dict):
+        return {}
+    return {str(k): str(v) for k, v in doc.items()}
+
+
+async def tool_version_for_review(db: Any, package_id: str, version: int,
+                                  can_publish: bool) -> VersionForReview | None:
+    """The files, the scopes, the packages and the last runs of ONE
+    ``pending`` version of the bound org, for its approver (SBX-6c,
+    ``agent_sandbox.md`` §12.7 decision 11).
+
+    *can_publish* is the check of ``studio:publish`` that the caller made.
+    Anything but ``True`` raises :class:`ApprovalRefused` before any
+    statement. Answers None for a version in another state, a version or a
+    package that does not exist, an archived package and a package of
+    another org, so a holder
+    learns nothing of a private package. The owner and the publisher may
+    read it too: it is a read, and PKG-Q10 binds the approve. The read takes
+    no lock and writes nothing."""
+    from gateway.studio import user_tool_runs
+
+    _right(can_publish)
+    pid = _package_id(package_id)
+    v = _version_number(version)
+    row = (await db.execute(text(_REVIEW_VERSION_SQL), {"id": pid, "v": v})).first()
+    if row is None:
+        return None
+    files = _loaded(row[6])
+    files = dict(files) if isinstance(files, dict) else {}
+    reads, writes = _tool_scopes(files)
+    runs = await user_tool_runs.last_runs(db, pid)
+    return VersionForReview(
+        package_id=str(row[0]), name=str(row[1]), owner_email=str(row[2]), version=int(row[3]),
+        published_by=str(row[4]), published_at=row[5], files=files,
+        files_sha256=None if row[7] is None else str(row[7]), read_scopes=reads,
+        write_scopes=writes, packages=_package_pins(row[8]), runs=tuple(runs))
+
+
 # --- the save history of a draft (WS-STU G17) --------------------------------
 #
 # Each save of a draft is a row of ``studio_draft_revisions`` (migration 596
@@ -2458,6 +2629,12 @@ async def list_pending_versions(db: Any, *, can_publish: bool,
 # ``UNIQUE (app_id, seq)`` is the backstop. A new package row
 # (``create_package``) is not visible to any other session, so it needs no
 # lock.
+#
+# G17b (migration 600 at merge, 598 at build): each revision holds the FULL draft, the
+# manifest and the draft files (``files``, ``files_sha256``). A revision
+# holds a draft when the pair (``manifest_hash``, ``files_sha256``) is the
+# same. ``save_draft_files`` writes a revision too. A NULL in ``files`` is a
+# revision from before G17b, and it never holds a draft.
 #
 # ⚠️ No draft loses a state. When the stored draft is not the newest revision
 # (a draft from before G17, or a write with NO_HISTORY), the next save, publish
@@ -2491,6 +2668,48 @@ REVERT_SAME = "The draft already holds that revision. Nothing was written."
 #: The diff text of a diff that is too large to store.
 DIFF_TOO_LARGE = ("The diff is larger than 256 KiB, so it is not stored. Compare the two "
                   "revisions.")
+#: The message of a file save (G17b).
+FILES_SAVED_TEXT = "Saved the draft files."
+#: The message of a file save that clears the files (G17b).
+FILES_CLEARED_TEXT = "Cleared the draft files."
+#: The SHA-256 of the canonical JSON of no files, ``{}`` (G17b). A revision of
+#: a draft with no files holds ``{}`` and this hash. NULL in a revision means
+#: a revision from before G17b.
+EMPTY_FILES_SHA = hashlib.sha256(b"{}").hexdigest()
+
+
+@dataclass(frozen=True)
+class _Files:
+    """The draft files of one snapshot (G17b): the map, its JSON text for a
+    revision row, and the hash of :func:`files_text`. No files is
+    :data:`_NO_FILES`, never None."""
+
+    doc: dict[str, str]
+    encoded: str
+    sha: str
+
+
+_NO_FILES = _Files({}, "{}", EMPTY_FILES_SHA)
+
+
+def _draft_snap(value: Any, sha: str | None) -> _Files:
+    """The stored draft files and their stored hash as :class:`_Files`. A NULL
+    hash is a draft with no files."""
+    if sha is None:
+        return _NO_FILES
+    doc = _files_doc(value)
+    if not doc:
+        return _NO_FILES
+    return _Files(doc, json.dumps(doc, ensure_ascii=False), str(sha))
+
+
+async def _draft_files_now(db: Any, m: str, pid: str) -> _Files:
+    """The draft files of the package as they are now. The caller holds the
+    package row lock. No row reads as no files."""
+    row = (await db.execute(text(_DRAFT_FILES_SQL), {"m": m, "id": pid})).first()
+    if row is None:
+        return _NO_FILES
+    return _draft_snap(row[0], None if row[1] is None else str(row[1]))
 
 
 @dataclass(frozen=True)
@@ -2568,8 +2787,12 @@ def _revision_number(seq: object) -> int:
 
 @dataclass(frozen=True)
 class DraftRevision:
-    """One save of a draft. ``manifest`` and ``diff`` are None in the answer
-    of :func:`list_revisions`, which carries the metadata only."""
+    """One save of a draft. ``manifest``, ``diff`` and ``files`` are None in
+    the answer of :func:`list_revisions`, which carries the metadata only.
+
+    G17b: ``files`` is the map of the draft files at this revision, and
+    ``files_sha256`` its hash. ``{}`` is a draft with no files. A
+    ``files_sha256`` of None is a revision from before G17b."""
 
     package_id: str
     seq: int
@@ -2582,39 +2805,50 @@ class DraftRevision:
     on_behalf_of: str
     restores: int | None
     created_at: datetime
+    files: dict[str, str] | None = None
+    files_sha256: str | None = None
 
 
 def _revision(row: Any) -> DraftRevision:
+    """A revision row. The two G17b columns come last. A fake or an old
+    caller can give the 11 columns of G17, and then both read None."""
     manifest = _jsonb(row[2])
+    files = _jsonb(row[11]) if len(row) > 11 else None
+    sha = row[12] if len(row) > 12 else None
     return DraftRevision(
         package_id=str(row[0]), seq=int(row[1]),
         manifest=None if manifest is None else dict(manifest),
         manifest_hash=str(row[3]), diff=None if row[4] is None else str(row[4]),
         message=str(row[5] or ""), author_kind=str(row[6]), author=str(row[7]),
         on_behalf_of=str(row[8]), restores=None if row[9] is None else int(row[9]),
-        created_at=row[10])
+        created_at=row[10],
+        files=None if files is None else {str(k): str(v) for k, v in dict(files).items()},
+        files_sha256=None if sha is None else str(sha))
 
 
 _REVISION_RETURNING = (
     "app_id::text, seq, NULL, manifest_hash, NULL, message, author_kind, author, "
-    "on_behalf_of, restores, created_at")
+    "on_behalf_of, restores, created_at, NULL, files_sha256")
 
 #: One statement takes the next number. The caller holds the package row lock.
-#: The org comes from the column DEFAULT, the bound tenant.
+#: The org comes from the column DEFAULT, the bound tenant. ``:files`` and
+#: ``:files_sha`` are the full draft files of the revision (G17b), never NULL.
 _REVISION_INSERT_SQL = (
     "INSERT INTO studio_draft_revisions (app_id, seq, manifest, manifest_hash, diff, "
-    "message, author_kind, author, on_behalf_of, restores) "
+    "message, author_kind, author, on_behalf_of, restores, files, files_sha256) "
     "SELECT CAST(:id AS uuid), COALESCE(MAX(seq), 0) + 1, CAST(:manifest AS jsonb), "
-    ":hash, :diff, :message, :kind, :author, :m, CAST(:restores AS integer) "
+    ":hash, :diff, :message, :kind, :author, :m, CAST(:restores AS integer), "
+    "CAST(:files AS jsonb), :files_sha "
     f"FROM studio_draft_revisions WHERE organization_id = {_BOUND_ORG} "
     "AND app_id = CAST(:id AS uuid) "
     f"RETURNING {_REVISION_RETURNING}"
 )
 
 #: The newest revision of a package, for the store only. The caller holds the
-#: package row lock, so the member filter ran on that row.
+#: package row lock, so the member filter ran on that row. G17b: it reads the
+#: files too, for the pair and the diff.
 _REVISION_LATEST_SQL = (
-    "SELECT seq, manifest, manifest_hash FROM studio_draft_revisions "
+    "SELECT seq, manifest, manifest_hash, files, files_sha256 FROM studio_draft_revisions "
     f"WHERE organization_id = {_BOUND_ORG} AND app_id = CAST(:id AS uuid) "
     "ORDER BY seq DESC LIMIT 1"
 )
@@ -2627,29 +2861,50 @@ _REVISION_SCOPE = (
 )
 
 #: One page of revisions, newest first: at most ``:limit``, each older than
-#: the cursor ``:before``. No manifest and no diff.
+#: the cursor ``:before``. No manifest, no diff and no files.
 _REVISION_LIST_SQL = (
     "SELECT r.app_id::text, r.seq, NULL, r.manifest_hash, NULL, r.message, "
-    "r.author_kind, r.author, r.on_behalf_of, r.restores, r.created_at "
+    "r.author_kind, r.author, r.on_behalf_of, r.restores, r.created_at, NULL, "
+    "r.files_sha256 "
     f"{_REVISION_SCOPE}"
     "AND r.seq < CAST(:before AS bigint) ORDER BY r.seq DESC LIMIT :limit"
 )
 
 _REVISION_GET_SQL = (
     "SELECT r.app_id::text, r.seq, r.manifest, r.manifest_hash, r.diff, r.message, "
-    "r.author_kind, r.author, r.on_behalf_of, r.restores, r.created_at "
+    "r.author_kind, r.author, r.on_behalf_of, r.restores, r.created_at, r.files, "
+    "r.files_sha256 "
     f"{_REVISION_SCOPE}"
     "AND r.seq = :s"
 )
 
 
+def _file_diff(path: str, before: str | None, after: str | None, seq: int) -> str:
+    """The unified diff of one file of the draft (G17b). An added file comes
+    from ``/dev/null``, and a removed file goes to it. A change of the line
+    ends only, which the line diff cannot show, gives a short note."""
+    old = f"revision {seq}/{path}" if before is not None else "/dev/null"
+    new = f"revision {seq + 1}/{path}" if after is not None else "/dev/null"
+    out = "\n".join(difflib.unified_diff(
+        [] if before is None else before.splitlines(),
+        [] if after is None else after.splitlines(),
+        fromfile=old, tofile=new, lineterm=""))
+    return out or f"--- {old}\n+++ {new}\n@@ The line ends changed. @@"
+
+
 def revision_diff(before: dict[str, Any] | None, after: dict[str, Any],
-                  before_seq: int | None) -> str:
+                  before_seq: int | None, *,
+                  before_files: Mapping[str, str] | None = None,
+                  after_files: Mapping[str, str] | None = None) -> str:
     """The unified diff of *before* to *after*, as text. "" when *before* is
     None (revision 1). Each side is the JSON of the manifest with sorted keys
-    and an indent of 2, so a diff names lines that a person can read. A diff
-    over :data:`MAX_DIFF_BYTES` gives :data:`DIFF_TOO_LARGE`: the two
-    revisions still hold their whole manifests."""
+    and an indent of 2, so a diff names lines that a person can read.
+
+    G17b: then one unified diff for each draft file that changed, in the
+    order of the paths. *before_files* of None (a revision from before G17b)
+    reads as no files. The whole text has the one cap: a diff over
+    :data:`MAX_DIFF_BYTES` gives :data:`DIFF_TOO_LARGE`. The two revisions
+    still hold their whole manifests and files."""
     if before is None:
         return ""
 
@@ -2657,9 +2912,24 @@ def revision_diff(before: dict[str, Any] | None, after: dict[str, Any],
         return json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False).splitlines()
 
     seq = before_seq or 0
-    out = "\n".join(difflib.unified_diff(
+    parts: list[str] = []
+    head = "\n".join(difflib.unified_diff(
         lines(before), lines(after), fromfile=f"revision {seq}",
         tofile=f"revision {seq + 1}", lineterm=""))
+    if head:
+        parts.append(head)
+    size = len(head.encode("utf-8", "surrogatepass"))
+    old_files, new_files = dict(before_files or {}), dict(after_files or {})
+    for path in sorted(old_files.keys() | new_files.keys()):
+        a, b = old_files.get(path), new_files.get(path)
+        if a == b:
+            continue
+        part = _file_diff(path, a, b, seq)
+        size += len(part.encode("utf-8", "surrogatepass")) + 1
+        if size > MAX_DIFF_BYTES:
+            return DIFF_TOO_LARGE
+        parts.append(part)
+    out = "\n".join(parts)
     if len(out.encode("utf-8", "surrogatepass")) > MAX_DIFF_BYTES:
         return DIFF_TOO_LARGE
     return out
@@ -2670,67 +2940,94 @@ class _Latest:
     seq: int
     manifest: dict[str, Any]
     manifest_hash: str
+    #: The draft files of the revision, or None for a revision from before G17b.
+    files: _Files | None
+
+
+def _holds(latest: _Latest | None, manifest: dict[str, Any], files: _Files) -> bool:
+    """True when *latest* holds the draft: the pair (``manifest_hash``,
+    ``files_sha256``) is the same (G17b). A revision from before G17b holds
+    no known files, so it never holds a draft."""
+    return (latest is not None and latest.files is not None
+            and latest.manifest_hash == manifest_hash(manifest)
+            and latest.files.sha == files.sha)
 
 
 async def _latest_revision(db: Any, pid: str) -> _Latest | None:
     row = (await db.execute(text(_REVISION_LATEST_SQL), {"id": pid})).first()
     if row is None:
         return None
-    return _Latest(seq=int(row[0]), manifest=dict(_jsonb(row[1])), manifest_hash=str(row[2]))
+    files: _Files | None = None
+    if row[4] is not None:
+        doc = _files_doc(row[3])
+        files = _Files(doc, json.dumps(doc, ensure_ascii=False), str(row[4]))
+    return _Latest(seq=int(row[0]), manifest=dict(_jsonb(row[1])), manifest_hash=str(row[2]),
+                   files=files)
 
 
 async def _insert_revision(db: Any, m: str, pid: str, manifest: dict[str, Any], encoded: str,
-                           who: Author, message: str, *, before: _Latest | None,
+                           who: Author, message: str, *, files: _Files,
+                           before: _Latest | None,
                            restores: int | None = None) -> DraftRevision:
-    """Append one revision. *before* is the newest revision, or None."""
-    diff = revision_diff(None if before is None else before.manifest, manifest,
-                         None if before is None else before.seq)
+    """Append one revision. *before* is the newest revision, or None. *files*
+    are the full draft files of the revision (G17b)."""
+    diff = revision_diff(
+        None if before is None else before.manifest, manifest,
+        None if before is None else before.seq,
+        before_files=None if before is None or before.files is None else before.files.doc,
+        after_files=files.doc)
     row = (await db.execute(text(_REVISION_INSERT_SQL), {
         "id": pid, "manifest": encoded, "hash": manifest_hash(manifest), "diff": diff,
         "message": message, "kind": who.kind, "author": who.name, "m": m,
-        "restores": restores})).first()
+        "restores": restores, "files": files.encoded, "files_sha": files.sha})).first()
     if row is None:  # pragma: no cover - the INSERT .. SELECT always answers a row
         raise PackageStoreError("The revision was not written.")
     found = _revision(row)
-    return DraftRevision(**{**found.__dict__, "manifest": dict(manifest), "diff": diff})
+    return DraftRevision(**{**found.__dict__, "manifest": dict(manifest), "diff": diff,
+                            "files": dict(files.doc), "files_sha256": files.sha})
 
 
-async def _keep_stored(db: Any, m: str, pid: str, stored: dict[str, Any]) -> _Latest:
-    """The newest revision, when it holds *stored*. Else the store first keeps
-    *stored* as a revision of the author ``system``, and answers that one."""
+async def _keep_stored(db: Any, m: str, pid: str, stored: dict[str, Any],
+                       stored_files: _Files) -> _Latest:
+    """The newest revision, when it holds the stored draft: *stored* and
+    *stored_files*. Else the store first keeps the stored draft as a revision
+    of the author ``system``, and answers that one."""
     latest = await _latest_revision(db, pid)
-    if latest is not None and latest.manifest_hash == manifest_hash(stored):
+    if latest is not None and _holds(latest, stored, stored_files):
         return latest
     kept = json.dumps(stored, ensure_ascii=False)
     found = await _insert_revision(db, m, pid, stored, kept, _SYSTEM, OUTSIDE_TEXT,
-                                   before=latest)
-    return _Latest(seq=found.seq, manifest=dict(stored), manifest_hash=found.manifest_hash)
+                                   files=stored_files, before=latest)
+    return _Latest(seq=found.seq, manifest=dict(stored), manifest_hash=found.manifest_hash,
+                   files=stored_files)
 
 
 async def _record_save(db: Any, m: str, pid: str, stored: dict[str, Any],
                        manifest: dict[str, Any], encoded: str, who: Author, message: str, *,
+                       stored_files: _Files, files: _Files,
                        restores: int | None = None) -> DraftRevision | None:
     """Append the revision of a save. The caller holds the package row lock and
-    read *stored*, the draft before the save. Answers None when the save
-    changed nothing."""
-    latest = await _keep_stored(db, m, pid, stored)
-    if manifest_hash(manifest) == latest.manifest_hash:
+    read the draft before the save: *stored* and *stored_files*. *manifest*
+    and *files* are the draft after the save (G17b). Answers None when the
+    save changed neither."""
+    latest = await _keep_stored(db, m, pid, stored, stored_files)
+    if _holds(latest, manifest, files):
         return None
-    return await _insert_revision(db, m, pid, manifest, encoded, who, message, before=latest,
-                                  restores=restores)
+    return await _insert_revision(db, m, pid, manifest, encoded, who, message, files=files,
+                                  before=latest, restores=restores)
 
 
 async def _revision_holding(db: Any, m: str, pid: str, draft: dict[str, Any],
-                            encoded: str) -> int:
-    """The number of the newest revision when it holds *draft*. Else the store
-    writes a ``system`` revision of *draft* first, and answers its number.
-    The caller holds the package row lock. *encoded* is the JSON text of
-    *draft*."""
+                            encoded: str, *, files: _Files) -> int:
+    """The number of the newest revision when it holds the draft: *draft* and
+    *files* (G17b). Else the store writes a ``system`` revision of the draft
+    first, and answers its number. The caller holds the package row lock.
+    *encoded* is the JSON text of *draft*."""
     latest = await _latest_revision(db, pid)
-    if latest is not None and latest.manifest_hash == manifest_hash(draft):
+    if latest is not None and _holds(latest, draft, files):
         return latest.seq
     found = await _insert_revision(db, m, pid, draft, encoded, _SYSTEM, OUTSIDE_TEXT,
-                                   before=latest)
+                                   files=files, before=latest)
     return found.seq
 
 
@@ -2761,20 +3058,34 @@ async def get_revision(db: Any, member: str, package_id: str, seq: int) -> Draft
 
 async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
                              author: Author, expected_hash: str | None = None,
-                             message: str = "") -> tuple[Package, DraftRevision] | None:
-    """Set the draft to the manifest of revision *seq*, as a NEW revision.
+                             message: str = "",
+                             studio_held: bool | None = None,
+                             ) -> tuple[Package, DraftRevision] | None:
+    """Set the draft to the manifest and the files of revision *seq*, as a NEW
+    revision.
 
     No revision is lost: the revert appends one that copies *seq*, and
     ``restores`` names *seq*. Under the package row lock it reads the stored
-    draft and the revision, runs :func:`check_manifest` on the copy, and
-    writes the draft through the statement of :func:`update_manifest`. So the
-    name and the description follow the copy. A revert always writes a
-    revision, so *author* is an :class:`Author` and never :data:`NO_HISTORY`.
+    draft, its files and the revision, runs :func:`check_manifest` on the
+    copy, and writes the draft through the statement of
+    :func:`update_manifest`. So the name and the description follow the
+    copy. A revert always writes a revision, so *author* is an
+    :class:`Author` and never :data:`NO_HISTORY`.
+
+    **The files (G17b).** The draft files follow the revision. When the
+    restored map is not empty, the call asks the code-right gate in this
+    session first (*studio_held* as for :func:`publish_version`), and a
+    refusal raises :class:`CodeRefused`. Then :func:`check_draft_files` runs
+    on the map, so a refusal of a path, a limit or a key shape raises. Each
+    refusal writes nothing. An empty map clears the draft files with no
+    gate. A revision from before G17b (``files_sha256`` None) holds no known
+    files, so the revert keeps the current draft files as they are.
 
     Answers None for a missing package or a missing revision. Raises
     :class:`PackageStoreError` (:data:`REVERT_SAME`) when the draft holds that
-    manifest now, and :class:`DraftChanged` for a stale *expected_hash*. Each
-    refusal writes nothing.
+    manifest and those files now, and :class:`DraftChanged` for a stale
+    *expected_hash*. Each refusal writes nothing. No route calls this
+    function today.
     """
     m = _member(member)
     pid = _package_id(package_id)
@@ -2795,15 +3106,30 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
     encoded = check_manifest(old.manifest, held=held_targets(old.manifest))
     if current.manifest.get("id") != old.manifest.get("id"):  # pragma: no cover - the id is fixed
         raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
-    if manifest_hash(old.manifest) == manifest_hash(current.manifest):
+    now_files = await _draft_files_now(db, m, pid)
+    back = (now_files if old.files_sha256 is None
+            else _draft_snap(old.files, old.files_sha256))
+    if (manifest_hash(old.manifest) == manifest_hash(current.manifest)
+            and back.sha == now_files.sha):
         raise PackageStoreError(REVERT_SAME)
+    if back.doc:
+        refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
+        if refusal is not None:
+            raise CodeRefused(refusal)
+        files_encoded, files_sha = check_draft_files(back.doc)
+        back = _Files(back.doc, files_encoded, files_sha)
     row = (await db.execute(text(_UPDATE_SQL), {
         "m": m, "id": pid, "manifest": encoded, "name": old.manifest["name"],
         "desc": old.manifest["purpose"]})).first()
     if row is None:  # pragma: no cover - the row is locked
         return None
+    if back.sha != now_files.sha:
+        await db.execute(text(_DRAFT_FILES_UPDATE_SQL), {
+            "m": m, "id": pid, "files": back.encoded if back.doc else None,
+            "sha": back.sha if back.doc else None})
     revision = await _record_save(db, m, pid, current.manifest, old.manifest, encoded, who,
-                                  note or REVERT_TEXT.format(seq=seq), restores=seq)
+                                  note or REVERT_TEXT.format(seq=seq), stored_files=now_files,
+                                  files=back, restores=seq)
     if revision is None:  # pragma: no cover - REVERT_SAME refused an equal draft
         raise PackageStoreError(REVERT_SAME)
     return _package(row), revision
@@ -2821,6 +3147,18 @@ _INSTALL_LOCK_SQL = (
     "FOR KEY SHARE"
 )
 
+#: SBX-6c. The review state and the file paths of ONE version, read in a
+#: SECOND statement after :data:`_INSTALL_LOCK_SQL`. Under READ COMMITTED
+#: each statement takes a new snapshot, so this read sees the version row
+#: that a publish committed while the lock waited. A join in the lock
+#: statement would check the new ``apps`` row against the OLD version row,
+#: find no version, and pass the gate (review of SBX-6c, the race).
+_LIVE_STATE_SQL = (
+    f"SELECT v.review_status, {_FILE_PATHS} FROM app_versions v "
+    f"WHERE v.organization_id = {_BOUND_ORG} AND v.app_id = CAST(:id AS uuid) "
+    "AND v.version = :v"
+)
+
 
 @dataclass(frozen=True)
 class InstallTarget:
@@ -2830,11 +3168,34 @@ class InstallTarget:
     group install runs. None means that the package has no published version.
     ``paused`` is True when the kill switch of J3a holds the package. The org
     install of J2b-1 refuses a paused package.
+
+    SBX-6c (``agent_sandbox.md`` §12.7 decision 7): ``live_review`` is the
+    ``review_status`` of the live version, and ``live_holds_code`` is True
+    when the live version holds ``files``. Such a package is a code package.
+    ``live_screen`` is True when those files are the TS files of a screen
+    (:func:`holds_screen_files`). ``live_missing`` is True when the package
+    names a live version and no version row answers. :attr:`approval_required`
+    is the one rule of the group install and the share with people.
     """
 
     package_id: str
     live_version: int | None
     paused: bool = False
+    live_review: str | None = None
+    live_holds_code: bool = False
+    live_screen: bool = False
+    live_missing: bool = False
+
+    @property
+    def approval_required(self) -> bool:
+        """True for a code package whose live version is not ``approved``
+        (§12.7 decision 7), and for a live version that no row answers. That
+        fails closed. The group install and the share with people then
+        answer 409 ``approval_required`` and write nothing. A declarative
+        package is never refused here."""
+        if self.live_version is not None and self.live_missing:
+            return True
+        return self.live_holds_code and self.live_review != "approved"
 
 
 async def lock_for_install(db: Any, member: str, package_id: str) -> InstallTarget | None:
@@ -2847,6 +3208,11 @@ async def lock_for_install(db: Any, member: str, package_id: str) -> InstallTarg
     publish does. Else the FK check of the install INSERT waits for the row
     while the route holds the org lock, and the publish waits for that lock.
 
+    SBX-6c: a second statement (:data:`_LIVE_STATE_SQL`) then reads the
+    state of the version that the locked row names. The lock holds that row
+    until the caller's transaction ends, so no publish moves it after the
+    read.
+
     The lock ends with the caller's transaction. Answers None for a package
     of another member or org, an App Workshop app and an archived package.
     The read writes nothing.
@@ -2855,8 +3221,17 @@ async def lock_for_install(db: Any, member: str, package_id: str) -> InstallTarg
     row = (await db.execute(text(_INSTALL_LOCK_SQL), {"m": _member(member), "id": pid})).first()
     if row is None:
         return None
-    return InstallTarget(package_id=pid, live_version=None if row[0] is None else int(row[0]),
-                         paused=bool(row[1]))
+    live = None if row[0] is None else int(row[0])
+    target = InstallTarget(package_id=pid, live_version=live, paused=bool(row[1]))
+    if live is None:
+        return target
+    state = (await db.execute(text(_LIVE_STATE_SQL), {"id": pid, "v": live})).first()
+    if state is None:
+        return dataclasses.replace(target, live_missing=True)
+    paths = state[1]
+    return dataclasses.replace(
+        target, live_review=None if state[0] is None else str(state[0]),
+        live_holds_code=paths is not None, live_screen=holds_screen_files(paths))
 
 
 # --- the kill switch of a package (J3a) --------------------------------------

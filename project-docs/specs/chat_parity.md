@@ -337,6 +337,16 @@ shows one card. They pay two rows, so the agents ceiling goes from 11 to 9.
 The other seven writes and the diff read wait for the owner (§7, items 17 to
 22) and task 4818. §6.4 holds the block "PAR-10b".
 
+**PAR-10b-2a (task 4834) is BUILT, 2026-12-01, dark, with no flag and no
+migration.** The owner decided §7 items 17 to 22 (answer e9ef8df1 on task
+4818). Three tools join the pack `agent-registry`.
+
+`agent_registry_register` registers an agent from an `owner/repo` slug. `agent_registry_pull` pulls the
+new code of one agent, and `agent_registry_remove` removes one agent. Each
+always shows one card. They pay three rows, so the agents ceiling goes from 9
+to 6. Task 4835 builds the reject, the delete and the dismiss. §6.4 holds the
+block "PAR-10b-2a".
+
 **P-3, task 3954 (the CRM field map suggestions and the AI analysis) is BUILT,
 2026-11-25, in review, with no flag and no migration.** The CRM agent gets five
 tools. `crm_mapping_suggestions`, `crm_preview_suggestion` and
@@ -1438,7 +1448,9 @@ J6b-2 took studio to 1, and PAR-9b took it back to 0.
 Task 3970 took agents to 10. MCAP-3 (task 4490) then raised agents from 10 to
 11, because it added the machine list read. PAR-10b-1 (task 4018) took agents
 from 11 to 9. The total of `DEBT_CEILING` is 99, the sum of its rows on
-2026-12-02 after task 4727, task 4018, task 4816 (PAR-9b) and task 1531 (SW-31c). The "Today" column above does not show all of these changes.
+2026-12-02 at the merge of PAR-10b-2a (task 4834), after task 4727, task 4018,
+task 4816 (PAR-9b) and task 1531 (SW-31c). The code of main summed to 102 then.
+PAR-10b-2a took agents from 9 to 6, so its rows take 3 off. The "Today" column above does not show all of these changes.
 The crm row is different: it shows the changes of tasks 3951, 3954, 3953, 3955,
 3994, 3952, 3956, 3957, 3958 and 3959.
 
@@ -1992,9 +2004,9 @@ for a decision of the owner in §7.
 |---|---|---|---|
 | `PUT /api/agent/{}/skills` | COVERED, `agent_registry_set_skills` | AGENT-SAFE | 4018 (PAR-10b-1) |
 | `PATCH /api/agent/{}` | COVERED, `agent_registry_rename`, with `display_name` only. OPERATOR ONLY: only the org of the platform operator passes the route | AGENT-SAFE | 4018 (PAR-10b-1) |
-| `POST /api/agent/register` | DEBT, P-6. It waits for §7 item 17 | OWNER-GATE | 4818 |
-| `POST /api/agent/{}/pull` | DEBT, P-6. It waits for §7 item 18 | OWNER-GATE | 4818 |
-| `DELETE /api/agent/{}` | DEBT, P-6. It waits for §7 item 19 | OWNER-GATE | 4818 |
+| `POST /api/agent/register` | COVERED, `agent_registry_register`. BUILT, dark. §7 item 17 is decided | AGENT-SAFE | 4834 (PAR-10b-2a) |
+| `POST /api/agent/{}/pull` | COVERED, `agent_registry_pull`. BUILT, dark. §7 item 18 is decided | AGENT-SAFE | 4834 (PAR-10b-2a) |
+| `DELETE /api/agent/{}` | COVERED, `agent_registry_remove`. BUILT, dark. §7 item 19 is decided | AGENT-SAFE | 4834 (PAR-10b-2a) |
 | `POST /api/agent/mutations/{}/{}` | DEBT, P-6. Approve and reject are one path. It waits for §7 item 20 | OWNER-GATE | 4818 |
 | `DELETE /api/agent/mutations/{}/delete` | DEBT, P-6. It waits for §7 item 21 | OWNER-GATE | 4818 |
 | `DELETE /api/agent/mutations/{}/dismiss` | DEBT, P-6. It waits for §7 item 21 | OWNER-GATE | 4818 |
@@ -2101,6 +2113,113 @@ skip, and the owner approves the card previews and the merge (D-PAR-4).
 timeout 900 uv run pytest tests/unit/test_agent_registry_read_tools.py tests/unit/test_agent_registry_write_tools.py tests/unit/test_chat_parity.py tests/unit/test_agent_skills_route.py tests/unit/test_agent_registry_operator_only.py tests/unit/test_mutation_queue_operator_only.py tests/unit/test_held_card_writes.py tests/unit/test_no_egress_tool_audit.py tests/unit/test_org_admin_tools.py tests/unit/test_tool_packs_registry.py tests/unit/test_tool_packs_off.py tests/unit/test_tool_packs_choice.py tests/unit/test_pack_requests.py tests/unit/test_pack_cues.py tests/unit/test_studio_split_matrix.py tests/unit/test_pack_outside_text_digest.py -q -p no:cacheprovider --timeout=120
 eval "$(bash scripts/dev_db.sh --export)"
 timeout 600 uv run pytest tests/unit/test_agent_registry_write_tools_r8.py tests/unit/test_agent_skills_per_org_r8.py -q -rs -p no:cacheprovider
+PYTHONPATH=. timeout 300 uv run pytest evals/trajectories -q -p no:cacheprovider
+```
+
+**PAR-10b-2a (task 4834, HIGH) is BUILT, 2026-12-01, dark.** The owner decided
+§7 items 17 to 19 (answer e9ef8df1 on task 4818). The three tools are in
+`acb_skills/agent_registry_tools.py`, in the pack `agent-registry` of
+`org-admin`. The slice changed no route, and added no flag, pack or migration.
+
+- **The register.** `agent_registry_register` takes an `owner/repo` slug only.
+  `register_slug` refuses a link, a login, a path, "..", a space, a character
+  that is not ASCII and a slug of more than 140 characters. The tool builds
+  `https://github.com/<owner>/<repo>` itself, and never sends `local_path`.
+  It reads `GET /agent/config` as the Add Agent form does. Then it sends
+  `POST /agent` with the five fields of the form, each one explicit.
+  The name comes from config.json as in the form (`slugFromRepo`). The route
+  fills an empty field from config.json, so a field that the card cannot show
+  whole gets no card.
+- **The pull.** `agent_registry_pull` names one agent of the member's own
+  list. The words of the member match the name and each display name at the
+  same time, after a strip and a casefold (`_one_agent`). The skills write
+  and the rename use the same rule. Two agents refuse with no card. The card shows the agent, its repository and `behind_by` of
+  `GET /agent`. It says that the new code is not shown, and that a model can
+  resolve a conflict. The pull-all of the page has no tool.
+- **The remove.** `agent_registry_remove` names one agent of the member's own
+  list that a person registered, found as the pull finds it. The card shows the agent, its display name
+  and its repository. It says that the remove is for every organization, with
+  no undo. The annotation says `destructive=True`.
+- **The rights.** Each tool reads `capabilities` of `GET /auth/me` before its
+  card, and needs `agents:manage`. The read fails closed. Each card says
+  "Only the platform operator's organization can ...". A 403 of a route says
+  it too. A 5xx says "Ask the platform operator." and never "try again".
+- **Held chats (decision of this slice).** The three tools act for every
+  organization, so text that a held chat read must not steer them. None is on
+  `egress.HELD_CARD_WRITE_TOOLS`, and none has the `card_write` mark. They
+  follow the avatar write. The register and the pull say `open_world=True`, so
+  a held chat drops them. The guard of a pack call also holds them after a
+  read that marked the chat, such as `agent_registry_list`. The remove is a
+  write of `org-admin` (`egress.HELD_WRITE_OWNERS`), so a held chat drops it
+  where `HELD_CARD_WRITES_ORGS` is on. No tool refuses a held chat by itself.
+  Round 1 of task 4018 showed that such a refusal blocks the flow of a list
+  and then a write while the switch is off.
+- **The effect on production.** Production runs `HELD_CARD_WRITES_ORGS=*`. A
+  read of the pack, such as `agent_registry_list`, marks the chat. After it,
+  the three writes send nothing in that turn, and a later turn drops them. So
+  the pack rules and each docstring tell the model what to do. It calls the
+  write with the slug or the name that the member gave, and reads nothing
+  first. Each write
+  checks the name or the slug itself. Its reads inside (`/auth/me`, the config
+  read and the list) mark nothing. No text that the three return names a
+  tool, because the model then calls that read. A name that is not found asks
+  the member for the name as the Agents page shows it.
+- **A lost answer.** After no answer, a 502, a 503 or a 504, the change can
+  have landed. The tool reads the list again, which marks nothing. It answers
+  the success only when that read gave a 200 with a list that shows the
+  change. A failed read, an empty list and a missing `behind_by` prove
+  nothing. Else it says "The Agent Registry
+  did not confirm the change. Read the agent list to see whether it saved,
+  before you ask again." It never says "Nothing was done" or "try again" there.
+- **No R8 test.** The three routes write `agents.json`, the clone directory
+  and the table `dynamic_agents`. That table has no `organization_id`,
+  because the registry is one for the whole deployment. The slice adds no
+  SQL, so no tenant row can leak through it.
+
+The acceptance criteria. Each has a test in
+`tests/unit/test_agent_registry_lifecycle_tools.py`.
+
+- **L1.** The slug check refuses `a/b@evil`, `a/b/../c`, `https://x`,
+  `user:tok@github.com/a/b`, a path, a space and a look-alike character. Each
+  gets no request and no card.
+- **L2.** The register body holds exactly `name`, `description`, `repo_url`,
+  `tags`, `integrations` and `optional_integrations`. The tool builds
+  `repo_url`, and the body never holds `local_path`.
+- **L3.** Each card shows exactly what the tool sends. The test reads the
+  register card back, field by field, and it equals the body of the `POST`.
+- **L4.** Each tool reads again after the approve. It sends nothing when the
+  config changed, when the agent is gone, or when its name, its repository or
+  `behind_by` changed.
+- **L5.** A deny, a timeout, a run with no person and a run with no card
+  channel send nothing.
+- **L6.** A member without `agents:manage` gets no card, and a failed read of
+  the rights fails closed. A 403 names the operator. A 500 says "Ask the
+  platform operator." and never "try again". After no answer, a 502, a 503 or
+  a 504, the tool reads the list again. It answers the success when a 200
+  list shows the change. A failed read, an empty list or a missing `behind_by`
+  gives "not confirmed". No text that the three return names a tool.
+- **L7.** With `HELD_CARD_WRITES_ORGS` on, a held chat drops all three. With
+  the switch on, as on production, a list read and then a write in the same
+  turn sends nothing. With the switch on or off, a direct write in a clear
+  chat shows its card and writes. No read inside a write marks the chat.
+  With the switch off, the remove shows its card and writes after a list read,
+  and the register and the pull are held.
+- **L7a.** The pull and the remove find one agent by its name or its display
+  name, after a strip and a casefold. Two agents that match get no card, also
+  a slug `sales` and the display name "Sales" of `sales-v2`.
+- **L8.** The source sends one `POST` for the register, with its keys pinned.
+  It sends one `POST` for the pull and one `DELETE` for the remove, each with
+  no body. Each card comes before its send.
+- **L9.** `test_chat_parity.py` passes. The three rows move from DEBT to
+  COVERED, and `DEBT_CEILING["agents"]` goes from 9 to 6.
+
+**Done when** each criterion above holds, the commands below pass with no R8
+skip, and the owner approves the card previews and the merge (D-PAR-4).
+
+```bash
+timeout 1800 uv run pytest tests/unit/test_agent_registry_read_tools.py tests/unit/test_agent_registry_write_tools.py tests/unit/test_agent_registry_lifecycle_tools.py tests/unit/test_chat_parity.py tests/unit/test_agent_registry_operator_only.py tests/unit/test_held_card_writes.py tests/unit/test_no_egress_tool_audit.py tests/unit/test_tool_packs_registry.py tests/unit/test_tool_packs_off.py tests/unit/test_tool_packs_choice.py tests/unit/test_pack_requests.py tests/unit/test_pack_cues.py tests/unit/test_resume_stored_call.py tests/unit/test_late_approve_grant.py tests/unit/test_pack_guards.py tests/unit/test_studio_split_matrix.py -q -p no:cacheprovider --timeout=120
+eval "$(bash scripts/dev_db.sh --export)"
+timeout 600 uv run pytest tests/unit/test_agent_registry_write_tools_r8.py -q -rs -p no:cacheprovider
 PYTHONPATH=. timeout 300 uv run pytest evals/trajectories -q -p no:cacheprovider
 ```
 
@@ -2657,7 +2776,8 @@ he approves the merge.
     three chat list tools of PAR-11 part a and the eight room tools of PAR-11
     part b.
     Add `agent-registry` before the demo of rung 8 (task 3908). It holds the
-    seven tools of PAR-10 part a and the two writes of PAR-10b-1.
+    seven tools of PAR-10 part a, the two writes of PAR-10b-1 and the three
+    writes of PAR-10b-2a.
     Add `studio-approvals` before the demo of rung 8 (task 3908). It holds the
     four approval tools of J2b-3a and the install tool of PAR-9b (task 4816).
 2. **The previews.** Approve the preview of each new card: the invite, the
@@ -2754,21 +2874,37 @@ he approves the merge.
     the shared gateway, for each org, with the token of the org. If yes, the
     chat sends an `owner/repo` slug only. It never sends a path on the server,
     and never a link that holds a login.
+    **DECIDED, 2026-12-01 (owner, answer e9ef8df1 on task 4818): yes, behind
+    one card.** Task 4834 (PAR-10b-2a) builds it.
 18. **PAR-10b: pull new code into an agent (task 4818).** May the chat pull new
     code into a running agent? If yes, one card names one agent, and the card
     cannot show the diff that comes in.
+    **DECIDED, 2026-12-01 (owner, answer e9ef8df1 on task 4818): yes, behind
+    one card.** Task 4834 (PAR-10b-2a) builds it.
 19. **PAR-10b: remove an agent (task 4818).** May the chat remove a registered
     agent for the whole deployment after one card?
+    **DECIDED, 2026-12-01 (owner, answer e9ef8df1 on task 4818): yes, behind
+    one card.** Task 4834 (PAR-10b-2a) builds it.
 20. **PAR-10b: review a commit (task 4818).** Does the approve of a mutation
     stay in the UI only? Then it is debt for good, or it gets a new kind of
     `EXEMPT_KINDS`. May the chat reject a commit? Approve and reject share one
     path. The remutate waits for this decision too.
+    **DECIDED, 2026-12-01 (owner, answer e9ef8df1 on task 4818).** The approve
+    stays in the UI only. The chat may reject a commit with the remutate,
+    behind one card. Task 4835 (PAR-10b-2b) builds the reject and the
+    remutate.
 21. **PAR-10b: delete a pending commit and dismiss audit rows (task 4818).**
     May the chat delete a pending commit? May it dismiss, and so delete, rows
     of the audit?
+    **DECIDED, 2026-12-01 (owner, answer e9ef8df1 on task 4818): yes.** The
+    chat may delete a pending commit and dismiss its audit rows, behind one
+    card. Task 4835 (PAR-10b-2b) builds it.
 22. **PAR-10b: the diff read (task 4818).** Is the read of a diff UI-only for
     good, under a new kind of `EXEMPT_KINDS`? Or does it stay debt? No pattern
     can prove that a code diff holds no secret.
+    **DECIDED, 2026-12-01 (owner, answer e9ef8df1 on task 4818).** The diff
+    read becomes a new exempt kind, "operator UI only". Task 4835
+    (PAR-10b-2b) adds the kind and the row.
 23. **PAR-10b: the mark of a registry read (task 4018).** Must a read of the
     operator's own Agent Registry mark the chat? Today each read of the pack
     `agent-registry` marks it. With `HELD_CARD_WRITES_ORGS` on, the skills
