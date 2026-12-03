@@ -1901,7 +1901,8 @@ that that is an event that is not confirmed yet.
 
 **Open before any flip of `CALENDAR_INVITES_ORGS`.**
 
-- A cancel with no time and no row of its own date leaves no memory. So an old mail can bring that date back.
+- A cancel with no time and no row of its own date leaves no memory. So an old mail can bring that date back. A replay of an old cancel of that kind can also strike a date that a newer request restored.
+- A cancel from a second sender makes its own cancelled entry. CE-16d decides how the screen draws it.
 - A mail service that is not known, and that mails for a host, goes to `new` and matches no synced copy.
 - A synced copy that a read stored before CE-16a has no organizer, so its invite shows beside it. A full read of the connection repairs it.
 - A sender can forge a From line. Metorite reads no `Authentication-Results` yet.
