@@ -22,6 +22,8 @@ from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from acb_common.brand import current_brand
+from acb_common.ical import norm_uid, recurrence_id_date, recurrence_id_timed
+from acb_common.invite import address
 from gateway.calendar_sync.provider import RemoteEvent, OutEvent, clean_title
 
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
@@ -103,6 +105,16 @@ def _parse_dt(value: Mapping[str, Any] | None) -> Optional[datetime]:
     return parsed.astimezone(timezone.utc)
 
 
+#: ``organizer`` and ``none`` ask the member for no answer.
+_RSVP = {"notResponded": "needs_action", "accepted": "accepted",
+         "tentativelyAccepted": "tentative", "declined": "declined"}
+
+
+def _my_rsvp(ev: Mapping[str, Any]) -> str | None:
+    answer = ev.get("responseStatus")
+    return _RSVP.get(str(answer.get("response"))) if isinstance(answer, Mapping) else None
+
+
 def _status_and_busy(ev: Mapping[str, Any]) -> tuple[str, bool]:
     if ev.get("isCancelled") is True:
         status = "cancelled"
@@ -175,6 +187,12 @@ def _parse_updated(value: Any) -> Optional[datetime]:
         return None
 
 
+def _organizer(ev: Mapping[str, Any]) -> str | None:
+    holder = ev.get("organizer")
+    mail = holder.get("emailAddress") if isinstance(holder, Mapping) else None
+    return address(mail.get("address")) if isinstance(mail, Mapping) else None
+
+
 def parse_event(ev: Mapping[str, Any]) -> Optional[RemoteEvent]:
     """Map one Graph event to column values, or None when it is unusable.
 
@@ -211,6 +229,24 @@ def parse_event(ev: Mapping[str, Any]) -> Optional[RemoteEvent]:
     location = loc.get("displayName") if isinstance(loc, Mapping) else None
     preview = ev.get("bodyPreview")
     master = ev.get("seriesMasterId")
+    master = master if isinstance(master, str) and master else None
+    instance = master is not None or ev.get("type") in ("occurrence", "exception")
+    # CE-17. ``originalStart`` is the start before any move, always UTC. Graph
+    # sends it for an occurrence and an exception only.
+    original_start: datetime | None = None
+    original_start_date: date | None = None
+    first = _parse_updated(ev.get("originalStart")) if instance else None
+    if first is not None:
+        if start_date is not None:
+            original_start_date = _all_day_date(first, _zone(ev.get("originalStartTimeZone")))
+        else:
+            original_start = first
+    recurrence_id = (recurrence_id_date(original_start_date)
+                     or recurrence_id_timed(original_start))
+    # An instance with no series and no original start could pass for a single
+    # event, so it takes part in no match.
+    ical_uid = (None if instance and master is None and recurrence_id is None
+                else norm_uid(ev.get("iCalUId")))
     return RemoteEvent(
         updated=_parse_updated(ev.get("lastModifiedDateTime")),
         external_id=ext_id,
@@ -225,9 +261,13 @@ def parse_event(ev: Mapping[str, Any]) -> Optional[RemoteEvent]:
         location=location.strip() or None if isinstance(location, str) else None,
         notes=preview.strip() or None if isinstance(preview, str) else None,
         conference_url=_conference_url(ev),
-        external_series_id=master if isinstance(master, str) and master else None,
-        original_start=None,
-        original_start_date=None,
+        external_series_id=master,
+        original_start=original_start,
+        original_start_date=original_start_date,
+        ical_uid=ical_uid,
+        recurrence_id=recurrence_id,
+        organizer_email=_organizer(ev),
+        my_rsvp=_my_rsvp(ev),
         etag=ev.get("@odata.etag") if isinstance(ev.get("@odata.etag"), str) else None,
         url=ev.get("webLink") if isinstance(ev.get("webLink"), str) else None,
     )
