@@ -222,3 +222,40 @@ def test_nothing_is_logged_at_any_level(caplog: pytest.LogCaptureFixture) -> Non
 def test_the_logo_travels_as_base64_in_the_source() -> None:
     src = json.loads(record_source(_record(logo=_png())))
     assert base64.b64decode(src["logo"]) == _png()
+
+
+# ── D13c-2: the table of the lines at its caps (owner choice Q3, default A) ──
+#
+# If one of these two tests fails, stop and report. Do not raise a timeout or
+# a cap (``ai_studio_rows/D13c-2.md``, Fences).
+
+
+def test_500_rows_of_12_short_columns_render_in_time_and_in_60_pages() -> None:
+    from gateway.pdf_render import MAX_DOCUMENT_PAGES, RENDER_TIMEOUT_S
+
+    columns = [f"Col {i:02d}" for i in range(12)]
+    rows = [[f"r{n:03d}c{i:02d}xyz"[:12] for i in range(12)] for n in range(500)]
+    assert all(len(cell) <= 12 for row in rows for cell in row)
+    start = time.monotonic()
+    pdf = _pdf(columns=columns, rows=rows)
+    assert time.monotonic() - start < RENDER_TIMEOUT_S
+    pages = _pages(pdf)
+    assert len(pages) <= MAX_DOCUMENT_PAGES
+    # A cell of 12 characters wraps in its column, so the test reads the row mark only.
+    assert "r499c" in pages[-1]
+
+
+def test_a_wide_table_under_the_source_cap_past_60_pages_is_413() -> None:
+    """Each cell of 40 characters wraps to about six lines in a column of
+    12, so 500 such rows run past 60 pages while the source stays under
+    ``MAX_RENDER_SOURCE_BYTES``. The renderer stops at the page cap."""
+    from gateway.studio.record_document import MAX_RENDER_SOURCE_BYTES, render_source
+
+    columns = [f"Col {i:02d}" for i in range(12)]
+    rows = [[f"{n:03d}{i:02d}" + "word " * 7 for i in range(12)] for n in range(500)]
+    layout = {"title": "Wide", "fields": [], "columns": columns, "rows": rows}
+    source = render_source(layout, None)
+    assert len(source.encode("utf-8")) < MAX_RENDER_SOURCE_BYTES
+    with pytest.raises(PdfRenderError) as err:
+        document_to_pdf(source)
+    assert err.value.status == 413
