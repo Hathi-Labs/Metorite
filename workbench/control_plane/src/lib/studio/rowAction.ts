@@ -42,7 +42,7 @@ function constants(raw: unknown, args: Readonly<Record<string, string>>): Record
   for (const [name, v] of entries) {
     const ok = typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v))
       || (typeof v === "string" && v.length <= MAX_FIXED_CHARS);
-    if (!bodyName(name) || name in args || !ok) return null;
+    if (!bodyName(name) || Object.hasOwn(args, name) || !ok) return null;
     out[name] = v as Fixed;
   }
   return out;
