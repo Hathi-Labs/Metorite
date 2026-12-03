@@ -25,7 +25,7 @@ def main(argv: list[str] | None = None) -> int:
         recorded = json.loads(s.BASELINE.read_text(encoding="utf-8"))
         now = asdict(s.score(sets, {}))
         now["wrong"] = list(now["wrong"])
-        if recorded["no_pick"] != now:
+        if recorded["no_pick"] != now or recorded["gold_sha256"] != s.digest():
             found.append("baseline.json does not match the gold set")
     if found:
         print("\n".join(found))

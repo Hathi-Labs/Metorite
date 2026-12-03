@@ -6,6 +6,7 @@ or no pick for each set. A set whose truth is ``None`` has no right pick.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -20,13 +21,45 @@ MIN_PRECISION = 0.98
 MIN_COVERAGE = 0.25
 
 CATEGORIES = ("full_name_one", "name_variant", "first_name_one", "company_breaks_tie",
-              "domain_breaks_tie", "tie", "shared_box", "no_name", "new_person")
+              "domain_breaks_tie", "tie", "shared_box", "role_record", "first_name_stub",
+              "no_name", "new_person")
 #: A set of these categories has no right pick.
-NO_PICK = ("tie", "shared_box", "no_name", "new_person")
+NO_PICK = ("tie", "shared_box", "role_record", "first_name_stub", "no_name", "new_person")
+
+#: The keys of a candidate. Another key is a fault.
+CANDIDATE_KEYS = frozenset({"id", "kind", "name", "company", "company_domain"})
+#: The most candidates of one set: five records on one key link nothing
+#: (``graph.SHARED_KEY_MIN``).
+MAX_CANDIDATES = 4
+_EXAMPLE = ".example.com"
 
 
 def load(path: Path = GOLD) -> list[dict[str, Any]]:
     return json.loads(path.read_text(encoding="utf-8"))["sets"]
+
+
+def digest(path: Path = GOLD) -> str:
+    """The hash of the gold set. The baseline records it, so a changed label
+    is a change of both files."""
+    return hashlib.sha256(path.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
+
+
+def _candidate_problems(sid: str, kind: Any, c: dict[str, Any]) -> list[str]:
+    found: list[str] = []
+    if set(c) != CANDIDATE_KEYS:
+        found.append(f"{sid}: a candidate has other keys")
+    # The graph: a phone key gives CRM contacts only. ``people.phone`` is private.
+    allowed = ("contact",) if kind == "phone" else ("person", "contact")
+    if c.get("kind") not in allowed:
+        found.append(f"{sid}: the graph cannot give this candidate kind")
+    if c.get("kind") == "person" and (c.get("company") or c.get("company_domain")):
+        found.append(f"{sid}: a person has no company")
+    host = c.get("company_domain")
+    if host is not None and not str(host).endswith(_EXAMPLE):
+        found.append(f"{sid}: a company domain must be a reserved example domain")
+    if "@" in str(c.get("name")) or not str(c.get("name") or "").strip():
+        found.append(f"{sid}: a candidate needs a name, with no address")
+    return found
 
 
 def problems(sets: list[dict[str, Any]]) -> list[str]:
@@ -34,26 +67,31 @@ def problems(sets: list[dict[str, Any]]) -> list[str]:
     found: list[str] = []
     seen: set[str] = set()
     for s in sets:
-        sid = str(s.get("id"))
-        ids = [c.get("id") for c in s.get("candidates") or []]
+        sid, kind = str(s.get("id")), s.get("kind")
+        candidates = s.get("candidates") or []
+        ids = [c.get("id") for c in candidates]
         if sid in seen:
             found.append(f"{sid}: the set id repeats")
         seen.add(sid)
         if s.get("category") not in CATEGORIES:
             found.append(f"{sid}: unknown category")
-        if s.get("kind") not in ("address", "phone"):
+        if kind not in ("address", "phone"):
             found.append(f"{sid}: unknown kind")
-        if len(ids) < 2 or len(set(ids)) != len(ids):
-            found.append(f"{sid}: a set needs two or more candidates with their own ids")
+        if not 2 <= len(ids) <= MAX_CANDIDATES or len(set(ids)) != len(ids):
+            found.append(f"{sid}: a set needs 2 to {MAX_CANDIDATES} candidates with their own ids")
+        for c in candidates:
+            found.extend(_candidate_problems(sid, kind, c))
         if s.get("truth") is not None and s["truth"] not in ids:
             found.append(f"{sid}: the truth is not a candidate")
         if (s.get("truth") is None) != (s.get("category") in NO_PICK):
             found.append(f"{sid}: the truth does not fit the category")
-        ident = str(s.get("identifier"))
-        if s.get("kind") == "address" and not ident.endswith(".example.com"):
+        ident, shown = str(s.get("identifier")), str(s.get("display_name"))
+        if kind == "address" and not (ident.count("@") == 1 and ident.endswith(_EXAMPLE)):
             found.append(f"{sid}: an address must use a reserved example domain")
-        if s.get("kind") == "phone" and not ident.startswith("+999"):
+        if kind == "phone" and not (ident.startswith("+999") and ident[1:].isdigit()):
             found.append(f"{sid}: a phone number must use the unassigned code +999")
+        if "@" in shown and shown != ident:
+            found.append(f"{sid}: a display name holds another address")
     for category in CATEGORIES:
         if not any(s.get("category") == category for s in sets):
             found.append(f"{category}: no set")
