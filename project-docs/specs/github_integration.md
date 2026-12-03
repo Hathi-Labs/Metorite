@@ -23,13 +23,15 @@ The owner decided G-1 to G-9 on 2026-10-18 (§3). No owner question is open (§2
 
 **Not in scope:**
 
-- **A write to GitHub.** The App asks for read permissions only (§13.2). It posts no comment, no check and no status. A later slice that needs a write names its permission and its reason first.
+- **A write to GitHub.** The App asks for read permissions, and one write: Issues (§13.2, SF-6). GH-0 to GH-8 post no comment, no check and no status. SF-8 posts the issue comment. A later slice that needs a write names its permission and its reason first.
 - **More than one installation for each organization.** One org maps to one installation in v1. The unique index of `integration_connections` already allows one `github` row for each org (§9.3). The owner confirmed this rule on 2026-10-18 (G-6).
 - **User-to-server tokens for a session.** WS-56 (`external_agent_dispatch.md` D-DX-2) proposes them. This App is the App that WS-56 would use, and its manifest already names a callback URL. This spec uses a user token only once, to check an installation (§7.3), and keeps none.
 - **GitLab and Bitbucket.** `task_references.md` reads only GitHub, and so does this spec.
 - **Issues.** The webhook reads pull requests and checks. An issue reference keeps the lazy read of TR-1.
 - **A status move other than to Done.** No move to in review on open, and never a move to cancelled. The agent routine moves to in review itself (EA3-39 item 5).
 - **A change to `link_from_text`.** The lazy text links of TR-5 stay as they are (G-3).
+
+**D237 (2026-11-29) opens two of these, for issues only.** `software_factory.md` §4 adds the Issues permission, the `issues` event and one status comment for each step (SF-6 to SF-8). It also adds Dependabot alerts, read only (SF-22). The rules of this section still hold for pull requests and checks.
 
 ## 3. The owner decisions (2026-10-18)
 
@@ -301,6 +303,7 @@ The route calls it only after the HMAC passes, and never returns the org id to G
 | `check_suite` | `completed` | Schedule a checks read for `head_sha` |
 | `check_run` | `created`, `completed` | Schedule a checks read for `head_sha` |
 | `status` | every state | Schedule a checks read for `sha` |
+| `issues` | `opened`, `edited`, `reopened`, `closed`, `labeled`, `unlabeled` | `github_issues.apply_issue`, for a repo that the org turned on. The rules are in `software_factory.md` §4.2 (SF-7, task 4314) |
 | any other | | 202, ignored |
 
 A checks event finds its references by `(organization_id, provider, head_sha)`. A head that no reference holds does nothing.
@@ -425,6 +428,7 @@ On `pull_request` `opened`, `reopened`, `edited`, `synchronize` and `ready_for_r
 - **How many.** At most 50 references for each org in a tick, the oldest first.
 - **How.** The pull request read and the checks read of `github_sync`, outside any database session, then one write session.
 - **A merge it finds.** A reference that moves to `merged` in the poll runs §12, as the webhook does. So a missed `closed` delivery still closes an agent's task.
+- **The issues pass (SF-7).** After the references, `github_issues.reconcile_org` reads the changed issues of each repo that the org turned on (`software_factory.md` §4.2). With no such repo it calls GitHub never.
 - **The budget.** 50 references need at most about 150 requests for each org in a tick, which is 900 an hour. That is well under 5,000 an hour (§4.2 fact 13). A `403` or `429` with a rate-limit header stops the org's tick and logs `github.reconcile.rate_limited`.
 - **The lazy read stays.** `GET /refs?refresh=true` keeps its 15-minute read for issues and for `token` rows. For an `app` row, it reads the checks too.
 - **The lazy read of an `app` row uses the one write path** (fix round 1, item 1). Before the fix, the lazy read wrote `merged` or `closed` with its own UPDATE and ran no §12. The poll reads only `open` and `draft` rows, so the row was never read again. A `closed` delivery lost in a restart then left the agent's task open, with no log line. Now an `app` org's lazy read of a pull request goes through `github_sync.read_pull_request` and `apply_pull_request` (§8.6), and the events go out after the commit. A refused read marks the row (§12.3 step 4). Its issues keep the TR-1 read.
@@ -516,13 +520,15 @@ An open agent run on the task stays open. The agent finishes it. Nothing moves a
 | Checks | read | `check_suite` and `check_run` events and `GET …/check-runs` |
 | Commit statuses | read | `status` events and `GET …/status` |
 | Members (organization) | read | `GET /user/memberships/orgs/{org}` for the admin check of §7.3 step 7. Only a user token uses it |
+| Issues | write | SF-8 posts one status comment for each step and closes the issue on Live. Added by SF-6 (task 4313), D237 |
+| Dependabot alerts (`vulnerability_alerts`) | read | The factory reads the open security alerts of a repository. Added by SF-6 (task 4313), D237 |
 | Contents | none | Not needed (G-9). `GET …/pulls/{n}` works with Pull requests (read) (§4.2 fact 12) |
 
-No permission is `write`. GitHub lists `GET /user/memberships/orgs/{org}` under Members (read), for user tokens only (<https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps>). The App subscribes to `pull_request`, `check_suite`, `check_run` and `status`. The two installation events need no subscription.
+One permission is `write`: Issues, for the SF-8 write-back (D237). Every other permission is read. GitHub lists `GET /user/memberships/orgs/{org}` under Members (read), for user tokens only (<https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps>). The App subscribes to `pull_request`, `check_suite`, `check_run`, `status` and `issues`. The `issues` event is added by SF-6 (task 4313), D237. The two installation events need no subscription.
 
 ### 13.3 R5, item by item
 
-- **(a)** No new table. The new columns sit on `pm_task_refs`, which is under FORCE RLS.
+- **(a)** No new table. The new columns sit on `pm_task_refs`, which is under FORCE RLS. SF-7 (`software_factory.md` §4.2) later adds `pm_github_repos` and `pm_github_issues`, both under FORCE RLS. A repo row exists only for a repo that an admin set up.
 - **(b)** No new connection site. The webhook uses `tenant_session(org)` after the bind. The definer function runs on the same seam.
 - **(c)** Every new Redis key goes through the tenant wrapper: the pending connect, the delivery key and the reconcile guard.
 - **(d)** The session idiom of the seam, as `routes/whatsapp/transport/webhook.py` uses it after its own lookup.

@@ -142,7 +142,9 @@ _DETAIL_COLS = """m.*,
                        (SELECT count(*) FROM transcript_segment ts
                         WHERE ts.meeting_id = m.id) AS segment_count,
                        EXISTS (SELECT 1 FROM meeting_note mn
-                               WHERE mn.meeting_id = m.id) AS has_notes"""
+                               WHERE mn.meeting_id = m.id) AS has_notes,
+                       (m.copilot_brief IS NOT NULL
+                        AND length(trim(m.copilot_brief)) > 0) AS has_brief"""
 
 
 async def _load_meeting(db, meeting_id: str, user: UserContext):
@@ -205,6 +207,7 @@ async def get_meeting(
             m.summary_json if isinstance(getattr(m, "summary_json", None), dict) else None
         ),
         scratch_notes=m.scratch_notes,
+        copilot_brief=getattr(m, "copilot_brief", None),
         attendees=attendees,
         speaker_names=speaker_names,
         recordings=[row_to_recording(r) for r in recs],

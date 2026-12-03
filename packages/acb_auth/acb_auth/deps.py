@@ -85,10 +85,23 @@ from collections.abc import Collection
 from typing import Annotated
 
 from acb_common import app_manifests, bind_run_context, db_busy, get_logger, tenant_redis
+from acb_common.brand import branded
 from acb_common.db import bind_tenant, clear_tenant
+from acb_common.settings import (
+    RUN_AGENT_HEADER,
+    RUN_TASK_HEADER,
+    run_agent_name,
+    run_task_id,
+)
 from fastapi import Depends, Header, HTTPException, Request
 
-from acb_auth import agent_oauth, agent_signing, agent_tokens, app_requests
+from acb_auth import (
+    agent_oauth,
+    agent_signing,
+    agent_tokens,
+    app_requests,
+    sandbox_capabilities,
+)
 from acb_auth.access import (
     SERVICE_ACCESS,
     IdentityUnavailable,
@@ -99,7 +112,7 @@ from acb_auth.access import (
     role_read_failed,
 )
 from acb_auth.permissions import NO_ACCESS
-from acb_auth.roles import AgentScope, UserContext, UserRole, _coerce_role
+from acb_auth.roles import AgentScope, SandboxScope, UserContext, UserRole, _coerce_role
 
 _log = get_logger("acb_auth.deps")
 
@@ -435,7 +448,7 @@ def _one_header(request: Request, name: str) -> str | None:
 #: write refusals of EA-6a, "method" and "nonce", come before the signature.
 _UNSIGNED_REFUSALS = frozenset({
     "disabled", "no_key", "headers", "connection_header", "body", "query",
-    "signature", "method", "nonce", "session", "approval",
+    "signature", "method", "nonce", "session", "approval", "batch",
 })
 
 
@@ -448,10 +461,10 @@ def _refuse_agent(reason: str, **ids: str) -> UserContext:
 
 def _verify_signed_request(
     request: Request, keys: dict[str, str], body: bytes | None, nonce: str | None,
-) -> tuple[str, str, str, str | None, str | None] | str:
+) -> tuple[str, str, str, str | None, str | None, str | None] | str:
     """Step 2 of branch 0: ``(organization, connection, actor stamp,
-    session key, approval)`` of a well-signed, fresh request, or the reason
-    to refuse it.
+    session key, approval, batch key)`` of a well-signed, fresh request, or
+    the reason to refuse it.
 
     SW-7 (spec §12.5): ``X-Agent-Session`` is optional. Once and in its
     shape, it is a line of the signed string. Twice, or in another
@@ -462,6 +475,13 @@ def _verify_signed_request(
     may carry it. Once and in the shape of a request id, it is the line
     after the session line. Twice, in another shape, or on a GET, it is a
     refusal. The request id comes ONLY from this signed header.
+
+    MCP-G28a (D209): ``X-Agent-Batch`` is optional too, and only a write
+    may carry it. Once and in its shape, it is the last line of the signed
+    string, after the approval line. Twice, in another shape, or on a GET,
+    it is a refusal. The batch key comes ONLY from this signed header. It
+    only lowers the CALL count of a bulk call. Each write still counts one
+    row (:func:`_claim_write`).
 
     A GET passes ``b""`` and no *nonce*. A write (EA-6a) passes the body that
     ``_signed_body`` read and the nonce it checked, and both are signed.
@@ -492,6 +512,12 @@ def _verify_signed_request(
         nonce is None or not agent_signing.approval_is_well_formed(approval)
     )):
         return "approval"
+    batches = request.headers.getlist(agent_signing.HEADER_BATCH)
+    batch = batches[0] if batches else None
+    if len(batches) > 1 or (batch is not None and (
+        nonce is None or not agent_signing.batch_key_is_well_formed(batch)
+    )):
+        return "batch"
     # A GET has no nonce and a write has one. Anything else never signs.
     if (request.method.upper() == "GET") != (nonce is None):
         return "nonce"
@@ -523,12 +549,13 @@ def _verify_signed_request(
         nonce=nonce,
         session=session,
         approval=approval,
+        batch=batch,
     )
     if not agent_signing.verify(signature, canonical, keys):
         return "signature"
     if not agent_signing.timestamp_is_fresh(timestamp):
         return "timestamp"
-    return organization_id, connection_id, actor_via, session, approval
+    return organization_id, connection_id, actor_via, session, approval, batch
 
 
 async def _read_connection(
@@ -556,10 +583,12 @@ async def _read_connection(
 
 
 #: The detail of the 503 of a Redis outage on a write (EA3-28).
-WRITES_UNAVAILABLE_DETAIL = "Metorite could not check this change. Try again."
+WRITES_UNAVAILABLE_DETAIL = branded("Metorite could not check this change. Try again.")
 
-#: The detail of the 429 of the cap (EA3-30).
-WRITE_CAP_DETAIL = "Too many changes from this connection. Wait a few minutes."
+#: The details of the two 429 answers of the cap (EA3-30, MCP-G28a). The
+#: edge reads them from ``agent_oauth`` to name the counter that refused.
+WRITE_CAP_DETAIL = agent_oauth.WRITE_CAP_DETAIL
+WRITE_ROW_CAP_DETAIL = agent_oauth.WRITE_ROW_CAP_DETAIL
 
 
 def _writes_disabled() -> HTTPException:
@@ -573,8 +602,47 @@ def _writes_disabled() -> HTTPException:
     return HTTPException(status_code=403, detail=agent_oauth.WRITES_DISABLED_CODE)
 
 
+async def _count_write(client: tenant_redis.TenantRedis, counter: tenant_redis.TenantKey,
+                       cap: int, window: int) -> int | None:
+    """One ``INCR`` of one counter of the cap (EA3-30, MCP-G28a). The
+    seconds left in the window when the count is over *cap*, else ``None``.
+
+    The counter's life starts at its first count of the window. A counter
+    whose expire was lost gets one again, so it never pins a connection for
+    good. The caller binds the organization of the ROW first.
+    """
+    count = int(await client.incr(counter))
+    if count == 1:
+        await client.expire(counter, window)
+    if count <= cap:
+        return None
+    left = int(await client.ttl(counter))
+    if left < 0:
+        await client.expire(counter, window)
+        left = window
+    return max(left, 1)
+
+
+async def _drop_unpaid_batch(client: tenant_redis.TenantRedis, organization_id: str,
+                             connection_id: str, batch_key: tenant_redis.TenantKey) -> None:
+    """MCP-G28a fix round 1. Best effort: delete a batch key that may hold a
+    row whose call was not charged, because the store failed between the
+    ``INCR`` of the key and the charge. Then the next row of the key pays
+    the call again. The organization of the ROW is bound again, because the
+    failure ended the scope of :func:`_claim_write`. A second failure leaves
+    the key, logs, and the caller still answers the 503.
+    """
+    try:
+        with tenant_redis.organization_scope(organization_id):
+            await client.delete(batch_key)
+    except Exception as exc:
+        _log.warning("auth.agent_write_batch_kept", error=type(exc).__name__,
+                     connection_id=connection_id)
+
+
 async def _claim_write(
     connection: agent_tokens.LiveConnection, nonce: str, scope: str,
+    batch: str | None = None,
 ) -> str | None:
     """Steps 5b to 5d of branch 0, for a write (EA-6a, EA3-28 to EA3-30).
 
@@ -582,22 +650,41 @@ async def _claim_write(
     scope is ``projects:write`` for a pair of ``MCP_WRITE_ROUTES``, and the
     write scope of the pair's app for a door pair (MCP-P1a, AD-4). Then, in
     the tenant Redis wrapper bound to the ROW's
-    organization: 5c ``SET NX EX`` of the nonce, and 5d ``INCR`` of the
-    connection's counter. Returns ``"replay"`` when the key already holds
+    organization: 5c ``SET NX EX`` of the nonce, and 5d the two counters of
+    the connection. Returns ``"replay"`` when the key already holds
     the nonce. Each string is a refusal (401). Returns ``None`` when the
     write may go on.
 
+    MCP-G28a (D209): 5d has two counters, both per connection and both with
+    the window of ``agent_oauth.write_window_s``.
+
+    * The CALL counter (``write_cap``) counts 1 for a write with no *batch*.
+      A write with the signed batch key *batch* counts its row in the batch
+      key first. Only the first row of the key, and then each
+      ``WRITE_ROWS_PER_CALL`` rows more, count a call. So a bulk call of 50
+      rows is 1 call, and a key used again never escapes the counter. When
+      the call counter refuses, the batch key goes, so the next row of that
+      key counts a call again and gets no free pass.
+    * Fix round 1: a failure of the store between the ``INCR`` of the batch
+      key and the charge of a call that the row was due also drops the key
+      (:func:`_drop_unpaid_batch`), before the 503. So the next row of that
+      key pays the call again, and a lost ``EXPIRE`` or a lost call ``INCR``
+      gives no free rows.
+    * The ROW counter (``write_row_cap``) counts 1 for each write that the
+      call counter let through, with or without a batch key.
+
     Raises the 503 of a Redis outage or of a client that cannot be built
-    (``Retry-After: 2``), never a 401 or a 500, and
-    the 429 of the cap with the seconds left in the window. The counter's
-    life starts at the first write of the window. A counter whose expire
-    was lost gets one again, so it never pins a connection for good.
+    (``Retry-After: 2``), never a 401 or a 500, and the 429 of the counter
+    that refused, with its own detail and the seconds left in its window.
     """
     if scope not in connection.scopes:
         return "write_scope"
     organization_id = connection.organization_id
     connection_id = connection.connection_id
     over: int | None = None
+    detail = WRITE_CAP_DETAIL
+    # The batch key while it holds a row whose call is not charged yet.
+    unpaid: tenant_redis.TenantKey | None = None
     try:
         # Inside the `try` (fix round 1): a client that cannot be built, such
         # as one with a malformed `redis_url`, is the 503, never a 500.
@@ -609,23 +696,41 @@ async def _claim_write(
             )
             if not fresh:
                 return "replay"
-            # MCP-G20: the live cap and window, read at each write
-            # (`AGENT_WRITE_CAP`, `AGENT_WRITE_WINDOW_S`). Each signed write
-            # counts once, so each item of `update_tasks` counts once too.
-            cap, window = agent_oauth.write_cap(), agent_oauth.write_window_s()
-            counter = tenant_redis.key(agent_oauth.WRITE_CAP_NAMESPACE, connection_id)
-            count = int(await client.incr(counter))
-            if count == 1:
-                await client.expire(counter, window)
-            if count > cap:
-                left = int(await client.ttl(counter))
-                if left < 0:
-                    await client.expire(counter, window)
-                    left = window
-                over = max(left, 1)
+            # MCP-G20: the live caps and window, read at each write
+            # (`AGENT_WRITE_CAP`, `AGENT_WRITE_ROW_CAP`, `AGENT_WRITE_WINDOW_S`).
+            window = agent_oauth.write_window_s()
+            charge_call = True
+            if batch is not None:
+                batch_key = tenant_redis.key(
+                    agent_oauth.WRITE_BATCH_NAMESPACE, connection_id, batch)
+                # Fix round 1: from here until the charge, the key may hold a
+                # row that has not paid its call. The `except` drops it.
+                unpaid = batch_key
+                rows_of_call = int(await client.incr(batch_key))
+                if rows_of_call == 1:
+                    await client.expire(batch_key, window)
+                charge_call = (rows_of_call - 1) % agent_oauth.WRITE_ROWS_PER_CALL == 0
+                if not charge_call:
+                    unpaid = None
+            if charge_call:
+                over = await _count_write(
+                    client, tenant_redis.key(agent_oauth.WRITE_CAP_NAMESPACE, connection_id),
+                    agent_oauth.write_cap(), window)
+                if over is not None and unpaid is not None:
+                    await client.delete(unpaid)
+                unpaid = None
+            if over is None:
+                over = await _count_write(
+                    client, tenant_redis.key(agent_oauth.WRITE_ROW_CAP_NAMESPACE, connection_id),
+                    agent_oauth.write_row_cap(), window)
+                if over is not None:
+                    detail = WRITE_ROW_CAP_DETAIL
     except Exception as exc:
         # Every failure of the store fails closed as the 503: an outage
         # (`tenant_redis.OUTAGE_ERRORS`), and a client that cannot be built.
+        # Fix round 1: a batch row that did not pay its call drops its key.
+        if unpaid is not None:
+            await _drop_unpaid_batch(client, organization_id, connection_id, unpaid)
         _log.warning("auth.agent_write_redis_unavailable", error=type(exc).__name__,
                      connection_id=connection_id)
         raise HTTPException(
@@ -633,16 +738,17 @@ async def _claim_write(
             headers={"Retry-After": "2"},
         ) from exc
     if over is not None:
-        _log.warning("auth.agent_write_cap", connection_id=connection_id)
+        _log.warning("auth.agent_write_cap", connection_id=connection_id,
+                     counter="rows" if detail == WRITE_ROW_CAP_DETAIL else "calls")
         raise HTTPException(
-            status_code=429, detail=WRITE_CAP_DETAIL,
+            status_code=429, detail=detail,
             headers={"Retry-After": str(over)},
         )
     return None
 
 
 #: The detail of the 503 of a Redis outage on a door read (MCP-P1a, AD-13).
-DOOR_UNAVAILABLE_DETAIL = "Metorite could not check this read. Try again."
+DOOR_UNAVAILABLE_DETAIL = branded("Metorite could not check this read. Try again.")
 
 #: The detail of the 429 of the door read cap (AD-13).
 DOOR_READ_CAP_DETAIL = "Too many reads from this connection. Wait a few minutes."
@@ -722,10 +828,19 @@ async def _claim_door_read(connection: agent_tokens.LiveConnection) -> int | Non
     return over
 
 
+def _box_only(code: str) -> HTTPException:
+    """SW-77a. The coded 403 of a box pair from a caller that is not a box
+    with the runner scope (``box_only``), or of another pair from a runner
+    connection (``box_runner_only``). Never a 401, so the client keeps its
+    token."""
+    _log.info("auth.agent_refused", reason=code)
+    return HTTPException(status_code=403, detail=code)
+
+
 async def _claim_call(
     connection: agent_tokens.LiveConnection, door: app_manifests.DoorOp | None,
     nonce: str | None, via: str, pair: tuple[str, str | None],
-    *, approval: tuple[str, str | None] | None = None,
+    *, approval: tuple[str, str | None] | None = None, batch: str | None = None,
 ) -> str | None:
     """Steps 5a to 5e of branch 0: :func:`_door_gate` for a door pair, else
     :func:`_claim_write` for a write of ``MCP_WRITE_ROUTES``. A read of
@@ -739,11 +854,36 @@ async def _claim_call(
     MCP-P1b-2 (AD-6): only a door write that waits for the member may carry
     an *approval*, and only one whose digest :func:`_approval_of` could
     form. Any other approval is ``"approval"``, with its audit row for a door
-    pair, so no approval reaches a route that does not spend it."""
+    pair, so no approval reaches a route that does not spend it.
+
+    MCP-G28a (D209): only a write of ``MCP_WRITE_ROUTES`` passes the signed
+    batch key on. A door write never takes one, so it always counts 1 call
+    and 1 row, the stricter count.
+
+    SW-77a (Q18), branch 0 of the box pairs. A pair of
+    ``agent_oauth.BOX_WRITE_ROUTES`` needs a connection of credential ``box``
+    whose row holds the box scope of the pair, else the coded 403
+    :func:`_box_only`. Then the nonce and the cap of :func:`_claim_write`,
+    with that scope in place of ``projects:write``. A connection whose row
+    holds a box scope reaches no other pair: the coded 403
+    ``box_runner_only``. The credential and the scopes come from the
+    connection row, never from the request."""
     if approval is not None and (door is None or door.asks == "never"
                                  or approval[1] is None):
         _audit_door(connection, door, via, "approval", approval[0])
         return "approval"
+    template = pair[1]
+    box_scope = (agent_oauth.BOX_WRITE_ROUTES.get((pair[0], template))
+                 if template is not None else None)
+    if box_scope is not None:
+        if (connection.credential != agent_oauth.BOX_CREDENTIAL
+                or box_scope not in connection.scopes):
+            raise _box_only(agent_oauth.BOX_ONLY_CODE)
+        if nonce is None or batch is not None:
+            return "method"
+        return await _claim_write(connection, nonce, box_scope)
+    if agent_oauth.box_scopes_in(connection.scopes):
+        raise _box_only(agent_oauth.BOX_RUNNER_ONLY_CODE)
     if door is not None:
         return await _door_gate(connection, door, nonce, via, approval)
     if nonce is not None:
@@ -752,7 +892,7 @@ async def _claim_call(
             scope = agent_oauth.request_write_scope(connection.scopes)
         if scope is None:
             return "write_scope"
-        return await _claim_write(connection, nonce, scope)
+        return await _claim_write(connection, nonce, scope, batch)
     return None
 
 
@@ -1032,7 +1172,7 @@ async def _agent_user(request: Request) -> UserContext:
     signed = _verify_signed_request(request, keys, body, nonce)
     if isinstance(signed, str):
         return _refuse_agent(signed)
-    organization_id, connection_id, actor_via, session, approval_id = signed
+    organization_id, connection_id, actor_via, session, approval_id, batch = signed
 
     # 3. The matched route template is in MCP_ROUTES, or it is a door pair.
     if pair not in agent_oauth.MCP_ROUTES and door is None:
@@ -1094,9 +1234,11 @@ async def _agent_user(request: Request) -> UserContext:
     # caps and, last, the spend of an approval (MCP-P1b-2), in `_door_gate`.
     # 5b to 5d, a write of MCP_WRITE_ROUTES: its write scope (EA3-29), a
     # fresh nonce (EA3-28) and room under the cap (EA3-30). They run before
-    # the resolve, so a refused call binds no tenant.
+    # the resolve, so a refused call binds no tenant. MCP-G28a: the signed
+    # batch key of a bulk call counts the call once, and each write still
+    # counts its row.
     refused = await _claim_call(connection, door, nonce, expected_via, pair,
-                                 approval=approval)
+                                 approval=approval, batch=batch)
     if refused is not None:
         return _refuse_agent(refused, **ids)
 
@@ -1142,6 +1284,387 @@ async def _agent_user(request: Request) -> UserContext:
     )
 
 
+# ---------------------------------------------------------------------------
+# The sandbox sibling of branch 0 (SBX-2, agent_sandbox.md §12.2)
+# ---------------------------------------------------------------------------
+
+#: The body of each 401 of the sandbox door. It is the text of the default
+#: deny, so the 401 cases are alike and a stranger learns nothing.
+SANDBOX_UNAUTHENTICATED_DETAIL = "Authentication required"
+
+#: Refusals that anybody on the network can cause with no live capability.
+#: They log at info. A refusal after a live row logs at warning.
+_SANDBOX_UNSIGNED_REFUSALS = frozenset({"disabled", "headers", "credential", "capability"})
+
+
+def _refuse_sandbox(
+    status: int, code: str, capability: sandbox_capabilities.Capability | None,
+    method: str, template: str | None,
+) -> HTTPException:
+    """Log one refusal of the sandbox door and give its exception (decision
+    8). A 401 has the text of the default deny. Every other refusal has its
+    fixed code. The line holds ids only: no token, hash or header value."""
+    sandbox_capabilities.log_door_call(
+        status=status, code=code, method=method, template=template,
+        org=capability.organization_id if capability is not None else "",
+        run_id=capability.run_id if capability is not None else "",
+        phase=capability.phase if capability is not None else "",
+        warn=code not in _SANDBOX_UNSIGNED_REFUSALS,
+    )
+    detail = SANDBOX_UNAUTHENTICATED_DETAIL if status == 401 else code
+    return HTTPException(status_code=status, detail=detail)
+
+
+async def _read_capability(
+    raw: str, method: str, template: str | None,
+) -> sandbox_capabilities.Capability | None:
+    """Step 3 of the sandbox door: the live row of the header value.
+
+    ``None`` for no live row and for any other failed read, which is a
+    refusal. A database outage (``db_busy.is_db_outage``) raises the ONE 503
+    of :func:`_identity_unavailable` instead. The log names the class of the
+    error only, because a database error can print its bound values, and
+    one of them is the hash.
+    """
+    try:
+        return await sandbox_capabilities.lookup(raw)
+    except Exception as exc:
+        if db_busy.is_db_outage(exc):
+            db_busy.mark()
+            sandbox_capabilities.log_door_call(
+                status=503, code="unavailable", method=method, template=template, warn=True)
+            raise _identity_unavailable() from None
+        _log.warning("sandbox.capability_read_failed", error=type(exc).__name__)
+        return None
+
+
+async def _claim_sandbox_call(
+    capability: sandbox_capabilities.Capability, method: str, template: str | None,
+) -> int:
+    """Step 9 of the sandbox door: count one call of the capability, in the
+    tenant Redis wrapper bound to the ROW's organization. The count after
+    this call (``call_n``).
+
+    The key is the token hash under ``sandbox_door_calls``. Its life is the
+    time to ``expires_at`` from the database clock, plus 60 seconds, set in
+    the MULTI block of the INCR, so no counter lives without an end. Every
+    failure of the store raises the 503 (fail closed), never a 401 or a 500.
+    Call 601 and later raise the 429 with ``Retry-After``.
+    """
+    org, run_id, phase = capability.organization_id, capability.run_id, capability.phase
+    try:
+        client = tenant_redis.get_tenant_redis()
+        with tenant_redis.organization_scope(capability.organization_id):
+            counter = tenant_redis.key(
+                sandbox_capabilities.CALLS_NAMESPACE, capability.token_sha256)
+            pipe = client.pipeline(transaction=True)
+            pipe.incr(counter)
+            pipe.expire(counter, capability.seconds_left + sandbox_capabilities.CALLS_GRACE_S)
+            replies = await pipe.execute()
+            count = int(replies[0])
+    except Exception as exc:
+        _log.warning("sandbox.door_redis_unavailable", error=type(exc).__name__)
+        sandbox_capabilities.log_door_call(
+            status=503, code="unavailable", method=method, template=template, warn=True,
+            org=org, run_id=run_id, phase=phase)
+        raise HTTPException(
+            status_code=503, detail=DOOR_UNAVAILABLE_DETAIL,
+            headers={"Retry-After": "2"},
+        ) from None
+    if count > sandbox_capabilities.CALL_CAP:
+        sandbox_capabilities.log_door_call(
+            status=429, code=sandbox_capabilities.CALL_CAP_CODE, method=method,
+            template=template, call_n=count, warn=True, org=org, run_id=run_id, phase=phase)
+        raise HTTPException(
+            status_code=429, detail=sandbox_capabilities.CALL_CAP_CODE,
+            headers={"Retry-After": str(max(capability.seconds_left, 1))},
+        )
+    return count
+
+
+def _sandbox_gate(
+    capability: sandbox_capabilities.Capability, method: str, template: str | None,
+    query: bytes | str, *, ticketed: bool = False,
+) -> None:
+    """Steps 5 to 8 of the sandbox door, after a live row. Each refusal
+    raises its fixed code (decision 8). It sees the method, the matched
+    template and the raw query, never the request.
+
+    SBX-3a (§12.5 decision 4). Step 5 admits two more cases. The batch pair
+    (``app_manifests.SANDBOX_BATCH_PAIR``) skips steps 6 to 8, because the
+    batch handler checks each of its rows. A request with a live ticket
+    (*ticketed*) passes step 5. Its step 6 is ``SANDBOX_WRITE_ROUTES``, and
+    its step 7 is the write scope of the pair's app.
+    """
+    # 5. Reads only, the batch pair, or one approved write.
+    if not ticketed and (method, template) == app_manifests.SANDBOX_BATCH_PAIR:
+        return
+    if method != "GET" and not ticketed:
+        raise _refuse_sandbox(403, sandbox_capabilities.READ_ONLY, capability, method,
+                              template)
+    # 6. The pair is on the allowlist of the manifests.
+    if ticketed:
+        needed = app_manifests.sandbox_write_scope((method, template))
+        held = capability.write_scopes
+    else:
+        needed = app_manifests.sandbox_scope((method, template))
+        held = capability.read_scopes
+    if needed is None:
+        if app_manifests.sandbox_excluded((method, template)):
+            raise _refuse_sandbox(403, sandbox_capabilities.ROUTE_EXCLUDED, capability,
+                                  method, template)
+        raise _refuse_sandbox(404, sandbox_capabilities.ROUTE_UNKNOWN, capability, method,
+                              template)
+    # 7. The read scope, or for a ticket the write scope, of the pair's app.
+    if not agent_oauth.scope_holds(held, needed):
+        raise _refuse_sandbox(403, sandbox_capabilities.SCOPE, capability, method, template)
+    # 8. The query, with no repeated key, and the page cap.
+    pairs = agent_signing.query_pairs(query)
+    if pairs is None:
+        raise _refuse_sandbox(422, sandbox_capabilities.BAD_QUERY, capability, method,
+                              template)
+    if not sandbox_capabilities.page_within_cap(pairs):
+        raise _refuse_sandbox(422, sandbox_capabilities.PAGE_CAP_CODE, capability, method,
+                              template)
+
+
+async def _take_sandbox_ticket(
+    capability: sandbox_capabilities.Capability, ticket: str, method: str,
+    template: str | None, path: object, query: bytes | str, body: bytes | None,
+) -> str:
+    """Step 4b of the sandbox door (SBX-3a, §12.5 decision 4): take the
+    ticket once, and give its stamp.
+
+    ``GETDEL`` in the tenant Redis wrapper bound to the ROW's organization.
+    A miss, a second use, a ticket of another capability and a ticket of
+    another wire (method, path, query or body hash) raise 403
+    ``sandbox_ticket``. A fault of the store raises the 503, as the call cap
+    does. No tenant is bound yet, so a refusal leaves none. The line holds
+    no ticket, no hash and no body.
+    """
+    org, run_id, phase = capability.organization_id, capability.run_id, capability.phase
+    try:
+        stamp = await sandbox_capabilities.take_ticket(
+            capability, ticket, method=method, path=path, query=query, body=body)
+    except Exception as exc:
+        _log.warning("sandbox.door_redis_unavailable", error=type(exc).__name__)
+        sandbox_capabilities.log_door_call(
+            status=503, code="unavailable", method=method, template=template, warn=True,
+            org=org, run_id=run_id, phase=phase)
+        raise HTTPException(
+            status_code=503, detail=DOOR_UNAVAILABLE_DETAIL,
+            headers={"Retry-After": "2"},
+        ) from None
+    if stamp is None:
+        raise _refuse_sandbox(403, sandbox_capabilities.TICKET, capability, method, template)
+    return stamp
+
+
+def _is_sandbox_request(request: Request) -> bool:
+    """True when the sandbox sibling owns this request (§12.2 decision 3).
+
+    Any header whose name starts with ``X-Sandbox-``, in any case. Every
+    name of a repeated header counts, so a second header cannot hide the
+    first.
+    """
+    for name in request.headers:  # noqa: SIM110 - the scan reads this loop shape
+        if name.lower().startswith("x-sandbox-"):
+            return True
+    return False
+
+
+async def _sandbox_user(request: Request) -> UserContext:
+    """The sandbox sibling of branch 0 (SBX-2, ``agent_sandbox.md`` §12.2).
+
+    It decides each request that triggers it, and it NEVER falls through to
+    branch 0, 1a, 1b or 2. The member and the organization come ONLY from
+    the row of ``sandbox_capabilities``. Each refusal RAISES its
+    ``HTTPException``: it never returns the anonymous context, so a request
+    with a capability never reaches a template of the ``public`` list of
+    :func:`require_authenticated`.
+
+    The steps, in order. No step before step 10 binds a tenant, so a refused
+    request leaves no tenant bound.
+
+    1. ``SANDBOX_DOOR_ORGS`` is not empty, else 401 with no database read and
+       no Redis call.
+    2. One ``X-Sandbox-Capability`` in its shape, at most one
+       ``X-Sandbox-Ticket`` in its shape (SBX-3a), no other ``X-Sandbox-``
+       header, and no second credential: no ``Authorization``,
+       ``X-User-Email``, ``X-User-Role``, ``X-Actor-Via`` or ``X-Agent-``
+       header. A GET carries no ticket. Else 401.
+    3. A live row (:func:`_read_capability`). Else 401, or the 503 of an
+       outage.
+    4. The flag names the row's organization, or holds ``*``. Else 401.
+    4b. SBX-3a: with a ticket, the body through :func:`_signed_body` (the one
+       body reader), and the ticket taken once
+       (:func:`_take_sandbox_ticket`). Else 403 ``sandbox_ticket``.
+    5. The method is GET, or the pair is the batch pair, or a ticket was
+       taken. Else 403 ``sandbox_read_only``. The batch pair skips steps 6
+       to 8.
+    6. The pair is in ``SANDBOX_ROUTES``, or with a ticket in
+       ``SANDBOX_WRITE_ROUTES``. A class X row of ``SANDBOX_APPS`` gets 403
+       ``sandbox_route_excluded``, and any other pair 404
+       ``sandbox_route_unknown``.
+    7. The row's read scopes, or with a ticket its write scopes, hold the
+       scope of the pair's app. Else 403 ``sandbox_scope``.
+    8. The query parses with no repeated key, else 422 ``sandbox_bad_query``.
+       Each page key holds 100 or less, else 422 ``sandbox_page_cap``.
+    9. The call cap (:func:`_claim_sandbox_call`): 429 past 600, 503 when
+       Redis is down.
+    10. The member of the ROW resolves. The resolved organization must equal
+        the row's, and the access must be active. Else ``clear_tenant()`` and
+        401, or the 503 of an outage.
+    11. The member's ``UserContext`` with ``sandbox`` set. ``agent`` stays
+        ``None``. No ``_bind_session_member``: no row of ``SANDBOX_ROUTES``
+        calls a model. The stamp of the scope comes only from the ticket.
+    """
+    method = request.method.upper()
+    template = _matched_template(request)
+
+    # 1. The flag, before any read.
+    orgs = sandbox_capabilities.door_orgs()
+    if not orgs:
+        raise _refuse_sandbox(401, "disabled", None, method, template)
+
+    # 2. One capability and at most one ticket, in their shapes, and no
+    # second credential.
+    marks = 0
+    for name in request.headers:
+        if name.lower().startswith("x-sandbox-"):
+            marks += 1
+        if name.lower().startswith(agent_signing.AGENT_HEADER_PREFIX):
+            raise _refuse_sandbox(401, "credential", None, method, template)
+    raw = _one_header(request, "x-sandbox-capability")
+    ticket = _one_header(request, "x-sandbox-ticket")
+    wanted = 1 if ticket is None else 2
+    if marks != wanted or raw is None or not sandbox_capabilities.well_formed(raw):
+        raise _refuse_sandbox(401, "headers", None, method, template)
+    # A ticket is for one write. A GET with one reads no body and is refused.
+    if ticket is not None and (method == "GET"
+                               or not sandbox_capabilities.ticket_well_formed(ticket)):
+        raise _refuse_sandbox(401, "headers", None, method, template)
+    if (
+        "authorization" in request.headers
+        or "x-user-email" in request.headers
+        or "x-user-role" in request.headers
+        or "x-actor-via" in request.headers
+    ):
+        raise _refuse_sandbox(401, "credential", None, method, template)
+
+    # 3. The live row, by the hash of the header value. No tenant is bound.
+    capability = await _read_capability(raw, method, template)
+    if capability is None:
+        raise _refuse_sandbox(401, "capability", None, method, template)
+
+    # 4. The flag names the ROW's organization.
+    if "*" not in orgs and capability.organization_id not in orgs:
+        raise _refuse_sandbox(401, "org", capability, method, template)
+
+    # 4b. SBX-3a: one approved write. The ticket binds the body hash, and the
+    # body comes from the one body reader.
+    stamp = ""
+    if ticket is not None:
+        body = await _signed_body(request)
+        stamp = await _take_sandbox_ticket(
+            capability, ticket, method, template, request.scope.get("path"),
+            request.scope.get("query_string") or b"", body)
+
+    # 5 to 8. Reads only, the allowlist, the scope, the query.
+    _sandbox_gate(capability, method, template, request.scope.get("query_string") or b"",
+                  ticketed=ticket is not None)
+
+    # 9. The call cap, in the ROW's organization. Fails closed.
+    call_n = await _claim_sandbox_call(capability, method, template)
+
+    # 10. The member of the ROW, never of a header. Resolved as a request.
+    try:
+        resolved = await _with_resolved_access(
+            UserContext(email=capability.member_email, role=UserRole.EMPLOYEE)
+        )
+    except HTTPException:
+        # The 503 of an identity read that timed out. No tenant stays bound.
+        clear_tenant()
+        raise
+    if (
+        resolved.organization_id != capability.organization_id
+        or not resolved.access.is_active
+    ):
+        # `_with_resolved_access` may have bound the member's tenant. A refused
+        # request keeps none.
+        clear_tenant()
+        if identity_read_failed() or role_read_failed():
+            # The database refused a read: an outage, not "no seat".
+            db_busy.mark()
+            sandbox_capabilities.log_door_call(
+                status=503, code="unavailable", method=method, template=template,
+                org=capability.organization_id, run_id=capability.run_id,
+                phase=capability.phase, warn=True)
+            raise _identity_unavailable()
+        raise _refuse_sandbox(401, "seat", capability, method, template)
+
+    # 11. Admitted. The middleware caps the answer and writes the log line.
+    sandbox_capabilities.admit(capability, method, template, call_n)
+    return dataclasses.replace(
+        resolved,
+        sandbox=SandboxScope(
+            run_id=capability.run_id,
+            thread_id=capability.thread_id,
+            phase=capability.phase,
+            app_id=capability.app_id,
+            version=capability.version,
+            read_scopes=capability.read_scopes,
+            write_scopes=capability.write_scopes,
+            stamp=stamp,
+        ),
+    )
+
+
+def _with_run_agent(
+    user: UserContext, values: list[str] | None,
+    task_values: list[str] | None = None,
+) -> UserContext:
+    """*user* with ``run_agent`` set from ``X-Run-Agent`` (H-444 gap 5, D-PM-9).
+
+    Only branch 1a calls this, after the internal bearer checked. Only the
+    sink of a dispatched run binds the header (``acb_common.settings``
+    ``run_agent_scope``). *values* are each value of the header. The header
+    must come exactly once, and its value must match ``RUN_AGENT_PATTERN``
+    exactly, with no change of case. Any other input leaves *user* unchanged.
+    The header names the agent that acts and grants nothing.
+
+    Branch 1a reads *values* and *task_values* from the request with
+    ``request.headers.getlist``. Neither is a ``Header`` parameter of
+    ``get_current_user``: FastAPI analyses each such parameter again in every
+    route's dependency tree, and that made each build of an app slower (task
+    4842). The branch-0 scan of ``test_tenant_request_binding.py`` allows
+    these reads, by the named constants, only in a branch that the internal
+    bearer opened.
+
+    H-444 gap 4: *task_values* are each value of ``X-Run-Task``. With a valid
+    agent, the header sets ``run_task`` by the same checks: exactly once, and
+    a valid UUID (``run_task_id``). Without a valid agent it sets nothing. A
+    run with no valid task keeps ``run_task`` unset, and the Projects reads
+    of the run then show nothing.
+    """
+    agent = run_agent_name(values[0]) if values and len(values) == 1 else ""
+    if values and not agent:
+        # Only the bearer holder reaches this, so a WARNING is no flood risk.
+        _log.warning("auth.run_agent_refused", count=len(values),
+                     value=str(values[0])[:80])
+    if not agent:
+        return user
+    task = (
+        run_task_id(task_values[0]) if task_values and len(task_values) == 1
+        else ""
+    )
+    if not task:
+        _log.warning("auth.run_task_refused", agent=agent,
+                     count=len(task_values or []),
+                     value=str((task_values or [""])[0])[:80])
+    return dataclasses.replace(user, run_agent=agent, run_task=task or None)
+
+
 async def get_current_user(
     x_user_email: Annotated[str | None, Header(alias="X-User-Email")] = None,
     x_user_role: Annotated[str | None, Header(alias="X-User-Role")] = None,
@@ -1151,6 +1674,10 @@ async def get_current_user(
     """Resolve identity from SSO-injected headers or an internal Bearer token.
 
     Priority:
+    00. A sandbox call (SBX-2, :func:`_sandbox_user`): any ``X-Sandbox-``
+       header → the capability row's member, with ``UserContext.sandbox``
+       set, or an ``HTTPException``. It runs before branch 0 and never falls
+       through. It is the one branch that raises.
     0. A signed request of an outside agent (WS-55 EA-3a, :func:`_agent_user`)
        → that connection's member, with ``UserContext.agent`` set, or the
        anonymous context. Branch 0 never falls through to 1 or 2.
@@ -1168,10 +1695,15 @@ async def get_current_user(
     branch 0 then does not run. Branch 0 reads the method, the path, the
     query and its own four headers. It reads no host header.
 
-    Never raises — missing/wrong headers resolve to the lowest-privilege role
-    and an empty permission set. Enforcement is done by require_role() /
+    Never raises outside the sandbox sibling — missing/wrong headers resolve
+    to the lowest-privilege role and an empty permission set. Enforcement is done by require_role() /
     require_permission().
     """
+    # 00. A sandbox call (SBX-2, agent_sandbox.md §12.2). It runs FIRST and
+    # decides each request that triggers it. Each refusal raises.
+    if request is not None and _is_sandbox_request(request):
+        return await _sandbox_user(request)
+
     # 0. A signed outside-agent request (spec §10.1). Decided here, always.
     if request is not None and _is_agent_request(request):
         return await _agent_user(request)
@@ -1207,12 +1739,25 @@ async def get_current_user(
                 )
             email = None
         _bind_session_member(email or x_user_email)
-        return await _with_resolved_access(
+        # H-444 gap 5: the agent of a dispatched run, from `X-Run-Agent`. Only
+        # this branch reads it, because only here did the bearer check. Gap 4
+        # adds the run's task, from `X-Run-Task`, by the same rule. Each is a
+        # read of the request, not a parameter (task 4842). ⚠️ A WebSocket
+        # dependency gets `request=None`, so it would see no run header. A run
+        # would lose its narrowing here, and branch 1b would not refuse it. So
+        # no WebSocket route may depend on this function. The app-wide gate is
+        # the one exemption, because it refuses every WebSocket. Fence:
+        # test_websocket_routes_skip_get_current_user.
+        run_agents = (request.headers.getlist(RUN_AGENT_HEADER)
+                      if request is not None else None)
+        run_tasks = (request.headers.getlist(RUN_TASK_HEADER)
+                     if request is not None else None)
+        return _with_run_agent(await _with_resolved_access(
             UserContext(
                 email=email or x_user_email,  # still trust Next.js but flag domain mismatch
                 role=_coerce_role(x_user_role),
             )
-        )
+        ), run_agents, run_tasks)
 
     # 1b. Bearer-matched call WITHOUT user headers → internal service call.
     #     Used by cron jobs, CI pipelines, and legacy LangGraph batch mode
@@ -1220,7 +1765,19 @@ async def get_current_user(
     #
     #     Granted everything: whoever holds the internal token can already
     #     assert any X-User-Email, so a narrower set would be theatre.
+    #
+    #     H-444 gap 4: NOT for a call of a dispatched run. Such a call carries
+    #     `X-Run-Agent` (or `X-Run-Task`) and names no member. As the service
+    #     principal it would hold every grant, and the run gate would not see
+    #     it. So it resolves to nobody, and `require_authenticated` answers 401.
+    #     The run headers are reads of the request, not parameters (task 4842).
     if bearer_ok:
+        run_headers = ([*request.headers.getlist(RUN_AGENT_HEADER),
+                        *request.headers.getlist(RUN_TASK_HEADER)]
+                       if request is not None else [])
+        if run_headers:
+            _log.warning("auth.run_without_member_refused", count=len(run_headers))
+            return UserContext(email=None, role=UserRole.EMPLOYEE)
         return UserContext(
             email="system:internal",
             role=UserRole.AGENT,
@@ -1478,7 +2035,10 @@ def _effective_template(request: Request, route: object) -> str | None:
     return None
 
 
-def require_authenticated(public: Collection[str] = ()) -> Depends:
+def require_authenticated(
+    public: Collection[str] = (),
+    run_allowed: Collection[tuple[str, str]] = (),
+) -> Depends:
     """App-wide default-deny: 401 unless the caller proved who they are.
 
     BO-2 residual #1. ``get_current_user`` never rejects — it *labels*, which
@@ -1499,14 +2059,30 @@ def require_authenticated(public: Collection[str] = ()) -> Depends:
     Each one authenticates itself by another means (provider signature, HMAC
     state, shared secret) or is a liveness probe. Gating them would not
     restrict access, it would break ingestion and sign-in.
+
+    H-444 gap 4 (``project_management_app.md`` §6.4). ``run_allowed`` is the
+    ONE gate of a dispatched run (``UserContext.run_agent``, set by branch 1a
+    only). Each pair is ``(METHOD, route template)``. A run reaches only a
+    route on that list. Every other route answers 404, with no detail, and
+    never falls back to the member's reach. The default is empty, so an app
+    that names no list serves a run nothing. The template is the full one of
+    :func:`_route_template`, so a path parameter cannot spell an allowed route.
     """
     public_paths = frozenset(public)
+    run_routes = frozenset((m.upper(), t) for m, t in run_allowed)
 
     async def _check(
         request: Request,
         user: Annotated[UserContext, Depends(get_current_user)],
     ) -> UserContext:
-        if _route_template(request) in public_paths:
+        template = _route_template(request)
+        if user.run_agent:
+            if (request.method.upper(), template) not in run_routes:
+                _log.warning("auth.run_route_refused", agent=user.run_agent,
+                             method=request.method, route=template)
+                raise HTTPException(status_code=404, detail="Not Found")
+            return user
+        if template in public_paths:
             return user
         if not user.email:
             raise HTTPException(status_code=401, detail="Authentication required")

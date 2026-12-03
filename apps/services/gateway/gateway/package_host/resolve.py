@@ -98,7 +98,7 @@ from typing import Any, NamedTuple
 from acb_common.app_manifests.shell_manifest import SystemContribution, load_contributes
 from acb_common.db import current_tenant
 from acb_common.studio_flags import connection_gate_on
-from acb_common.studio_manifest import connection_item
+from acb_common.studio_manifest import connection_item, connection_scopes
 from sqlalchemy import text
 
 from gateway.package_host.sharing import SHARE_ROW
@@ -229,12 +229,16 @@ def connection_names(manifest: Any) -> tuple[str, ...] | None:
 
 
 class Met(NamedTuple):
-    """The connections that a viewer may use (WS-STU I9a): ``org`` holds each
-    provider with a ``connected`` org row, and ``member`` each provider with a
-    ``connected`` row of the viewer. The two never mix."""
+    """The connections that a viewer may use (WS-STU I9a, I9b-1): ``org`` holds
+    each provider with a ``connected`` org row, and ``member`` each provider
+    with a ``connected`` row of the viewer. The two never mix.
 
-    org: frozenset[str] = frozenset()
-    member: frozenset[str] = frozenset()
+    A value is a set of names (no scope known: each row holds none), or a map
+    from a provider to the scope set of EACH of its rows
+    (``connections/store.met_providers``)."""
+
+    org: Mapping[str, Any] | frozenset[str] = frozenset()
+    member: Mapping[str, Any] | frozenset[str] = frozenset()
 
 
 def org_install_approved(scope_kind: str | None, review_status: str | None) -> bool:
@@ -253,30 +257,73 @@ def owns(install: InstallRow, viewer: str | None) -> bool:
                 and install.owner_email == viewer.strip().lower())
 
 
-def first_unmet_connection(manifest: Any, met: Met, org_approved: bool = False,
-                           ) -> tuple[str | None, str | None] | None:
-    """The first connection need of *manifest* that is not met, as
-    ``(provider, as)``, or None when each is met (WS-STU I9a).
+#: The three reasons that a connection need is unmet (WS-STU I9b-1).
+REASON_MISSING = "missing"
+REASON_RECONNECT = "reconnect"
+REASON_ORG_APPROVAL = "org_approval"
 
-    THE one rule of a connection need. A ``member`` need is met only by a
-    member row of the viewer (``met.member``), never by an org row. An ``org``
-    need is met only by an org row (``met.org``) AND when *org_approved*
+
+def _rows_of(group: Mapping[str, Any] | frozenset[str], name: str) -> tuple[frozenset[str], ...]:
+    """The scope set of each row of *name* in *group*: none when it holds no
+    row. A plain set of names gives one row with no scope."""
+    if isinstance(group, Mapping):
+        return tuple(group.get(name, ()))
+    return (frozenset(),) if name in group else ()
+
+
+def need_reason(name: str, whose: str, scopes: tuple[str, ...] | None, met: Met,
+                org_approved: bool = False) -> str | None:
+    """Why one connection need is unmet, or None when it is met (WS-STU I9b-1).
+
+    ``org_approval``: an ``org`` need of an install that is no approved ORG
+    install (private, group, draft, preview). It comes FIRST and for every such
+    need, whatever the rows hold, so a caller who is no admin learns nothing of
+    the org account (not that a row exists, not its scopes). Then ``missing``:
+    no connected row of the right account. ``reconnect``: a row exists, and NO
+    single row holds every scope of the need (a subset test, case-sensitive,
+    exact strings). A need with no scopes is met by any row, a need WITH scopes
+    is never met by a row whose scopes are empty, and a ``scopes`` of a wrong
+    shape (None) is never met. Pure."""
+    if whose != "member" and not org_approved:
+        return REASON_ORG_APPROVAL
+    rows = _rows_of(met.member if whose == "member" else met.org, name)
+    if not rows:
+        return REASON_MISSING
+    if scopes is None or (scopes and not any(set(scopes) <= row for row in rows)):
+        return REASON_RECONNECT
+    return None
+
+
+def first_unmet_need(manifest: Any, met: Met, org_approved: bool = False,
+                     ) -> tuple[str | None, str | None, str] | None:
+    """The first connection need of *manifest* that is not met, as
+    ``(provider, as, reason)``, or None when each is met (WS-STU I9b-1).
+
+    THE one rule of a connection need, :func:`need_reason` for each item. A
+    ``member`` need is met only by a member row of the viewer, never by an org
+    row. An ``org`` need is met only by an org row AND when *org_approved*
     (:func:`org_install_approved`). A ``connections`` value of a wrong shape
-    gives ``(None, None)``: it fails closed with no name. Pure."""
+    gives ``(None, None, "missing")``: it fails closed with no name. Pure."""
     items = manifest.get("connections", []) if isinstance(manifest, Mapping) else []
     if not isinstance(items, list):
-        return None, None
+        return None, None, REASON_MISSING
     for raw in items:
         item = connection_item(raw)
         if item is None:
-            return None, None
+            return None, None, REASON_MISSING
         name, whose = item
-        if whose == "member":
-            if name not in met.member:
-                return name, whose
-        elif not (org_approved and name in met.org):
-            return name, whose
+        reason = need_reason(name, whose, connection_scopes(raw), met, org_approved)
+        if reason is not None:
+            return name, whose, reason
     return None
+
+
+def first_unmet_connection(manifest: Any, met: Met, org_approved: bool = False,
+                           ) -> tuple[str | None, str | None] | None:
+    """:func:`first_unmet_need` without the reason: ``(provider, as)``, or None
+    (WS-STU I9a). Kept for the callers that need no reason."""
+    found = first_unmet_need(manifest, met, org_approved)
+    return None if found is None else (found[0], found[1])
 
 
 def connections_met(manifest: Any, met: Met, org_approved: bool = False) -> bool:
@@ -493,6 +540,23 @@ def etag_matches(if_none_match: str | None, version: str) -> bool:
 
 # ── The SQL part ────────────────────────────────────────────────────────────
 
+#: The scope rule of an install that reaches the viewer, in any state (§5.2
+#: step 2): an org install, a group install of a group of the viewer, the
+#: viewer's own private install, or a private install shared with the viewer.
+#: It binds ``:viewer`` and ``:groups``. :data:`INSTALLS_SQL` ends with it,
+#: and the run read of a stored tool (``studio/packages_store``, SBX-6b) asks
+#: it for the state of an install that does not show. So one rule decides
+#: who an install reaches.
+INSTALL_REACH_SQL = (
+    "(package_install.scope_kind = 'org'"
+    " OR (package_install.scope_kind = 'group'"
+    " AND package_install.scope_subject = ANY(CAST(:groups AS text[])))"
+    " OR (package_install.scope_kind = 'private'"
+    " AND (package_install.scope_subject = :viewer"
+    " OR EXISTS (SELECT 1 FROM app_grants AS g"
+    f" WHERE {SHARE_ROW} AND lower(g.subject) = :viewer))))"
+)
+
 #: The installs that the viewer sees (§5.2 step 2). ``package_install`` has
 #: no alias, because :data:`SHARE_ROW` names it so. The resolve adds the
 #: viewer to the share rule, and keeps no copy of it.
@@ -513,13 +577,7 @@ INSTALLS_SQL = (
     " AND a.format = 'manifest' AND a.status <> 'archived' AND a.paused_at IS NULL"
     " AND (package_install.version IS NOT NULL"
     " OR package_install.scope_subject = :viewer)"
-    " AND (package_install.scope_kind = 'org'"
-    " OR (package_install.scope_kind = 'group'"
-    " AND package_install.scope_subject = ANY(CAST(:groups AS text[])))"
-    " OR (package_install.scope_kind = 'private'"
-    " AND (package_install.scope_subject = :viewer"
-    " OR EXISTS (SELECT 1 FROM app_grants AS g"
-    f" WHERE {SHARE_ROW} AND lower(g.subject) = :viewer))))"
+    " AND " + INSTALL_REACH_SQL
 )
 
 #: The bound org of the session, as the text of its uuid, or NULL (WS-STU I1a).
@@ -552,6 +610,39 @@ async def read_installs(db: Any, viewer: str, groups: Sequence[str]) -> list[Ins
             for r in rows]
 
 
+#: WS-STU D13c. The live version of one Studio package of the bound org: its
+#: number, the time of its publish and its manifest. Each table names the
+#: bound org. It reads no owner, because a viewer of an install asks it too.
+LIVE_SQL = (
+    "SELECT v.version, v.published_at, v.manifest FROM apps AS a"
+    " JOIN app_versions AS v ON v.organization_id = a.organization_id"
+    " AND v.app_id = a.id AND v.version = a.live_version"
+    f" WHERE a.organization_id = {_BOUND_ORG} AND a.id = CAST(:app AS uuid)"
+    " AND a.format = 'manifest'"
+)
+
+
+@dataclass(frozen=True)
+class LiveVersion:
+    """The live version of a package (WS-STU D13c): the number, the time of
+    its publish, and its manifest as stored (any JSON value)."""
+
+    version: int
+    published_at: datetime
+    manifest: Any
+
+
+async def live_version(db: Any, *, app_id: str) -> LiveVersion | None:
+    """The live version of the Studio package *app_id* of the bound org, or
+    None (no such package, or none published). The render of D13c builds a
+    PDF from this version only, and the serve route gives such a file to a
+    viewer only at this version (``routes/studio/files.py``)."""
+    row = (await db.execute(text(LIVE_SQL), {"app": app_id})).first()
+    if row is None or row[0] is None or row[1] is None:
+        return None
+    return LiveVersion(version=int(row[0]), published_at=row[1], manifest=row[2])
+
+
 async def read_claims(db: Any, install_ids: Sequence[str]) -> list[ClaimRow]:
     """The claims of *install_ids*, in the bound org."""
     if not install_ids:
@@ -575,6 +666,28 @@ async def visible_installs(db: Any, *, viewer: str) -> list[InstallRow]:
     member = (viewer or "").strip().lower()
     groups = sorted(await my_groups(db, member)) if member else []
     return widest_per_app(await read_installs(db, member, groups))
+
+
+async def reaching_installs(db: Any, *, viewer: str) -> tuple[list[InstallRow], list[str]]:
+    """Each install that *viewer* sees, with no pick of one install for each
+    app, and the ``group:<slug>`` subjects of the viewer (SBX-6b).
+
+    The run read of a stored tool (``studio/packages_store.runnable_tool_files``)
+    needs both: the viewer's own private install (the repair pin) can hide
+    behind a wider install in :func:`widest_per_app`, and the groups bind
+    :data:`INSTALL_REACH_SQL` again for the state of an install that does not
+    show. The rule of who sees an install is :data:`INSTALLS_SQL` with the
+    groups of ``routes/crm/access.my_groups``, as :func:`visible_installs`
+    reads it. *db* is a session that the caller opened with
+    ``tenant_session(org)``. *viewer* is the member of the run binding, never
+    request input. A viewer that is not an address reads nothing."""
+    from gateway.routes.crm.access import my_groups
+
+    member = (viewer or "").strip().lower()
+    if "@" not in member:
+        return [], []
+    groups = sorted(await my_groups(db, member))
+    return await read_installs(db, member, groups), groups
 
 
 async def install_seen_by(db: Any, *, viewer: str, install_id: str) -> InstallRow | None:

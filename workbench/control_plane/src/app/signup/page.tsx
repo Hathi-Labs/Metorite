@@ -5,6 +5,9 @@ import { currentIdentity } from "@/lib/gateway";
 
 import { signInErrorMessage } from "../signin/errorCopy";
 import SignUpForm from "./SignUpForm";
+import { productName } from "@/lib/brand";
+import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
+import { DESIGN_REFRESH } from "@/lib/designRefresh";
 
 /**
  * The self-serve signup page — the FORM over CP-2a's provision API (CP-2c
@@ -35,6 +38,12 @@ export const dynamic = "force-dynamic";
  * second phrasing of one refusal is how two surfaces come to disagree.
  */
 function SignupOff() {
+  // AROH-8 (task 4947): the design refresh, stage 8a. Off, the card below.
+  if (DESIGN_REFRESH) {
+    return (
+      <OnboardingFrame full heading="Signup is off here" lead="Ask your admin to invite you, then sign in." />
+    );
+  }
   return (
     <div className="flex min-h-screen items-center justify-center bg-background p-10">
       <div className="w-full max-w-md rounded-lg border border-border bg-card p-8 text-center">
@@ -45,7 +54,7 @@ function SignupOff() {
           {signInErrorMessage("SignupDisabled")}
         </p>
         <p className="mt-4 text-sm text-muted-foreground">
-          If your company already uses Metorite, ask your organization&apos;s
+          If your company already uses {productName()}, ask your organization&apos;s
           admin to invite your email address. Then sign in as usual.
         </p>
       </div>

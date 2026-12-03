@@ -17,6 +17,8 @@
  */
 
 import type { Theme } from "./types";
+// A relative path: a browser spec imports this file, and it has no "@/" alias.
+import { productName } from "../brand";
 
 const GEIST = "var(--font-geist-sans)";
 const GEIST_MONO = "var(--font-geist-mono)";
@@ -86,7 +88,7 @@ const MONO_FALLBACK = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
 const rapidtool: Theme = {
   id: "rapidtool",
   name: "RapidTool",
-  description: "The Metorite original — deep blue-gray surfaces, professional blue, soft glass.",
+  description: `The ${productName()} original — deep blue-gray surfaces, professional blue, soft glass.`,
   typography: {
     app: `${GEIST}, ${SYSTEM_FALLBACK}`,
     mono: `${GEIST_MONO}, ${MONO_FALLBACK}`,
@@ -164,6 +166,7 @@ const rapidtool: Theme = {
       violet: "hsl(268 80% 70%)",
       violetForeground: "hsl(220 13% 8%)",
       hatchStripe: "hsl(215 20% 65% / 0.3)",
+      externalPending: "hsl(220 13% 11.5%)",
       // Categorical ramp — vivid, matching RapidTool's saturated register.
       "cat-1": "hsl(215 85% 61%)",
       "cat-2": "hsl(27 85% 47%)",
@@ -220,6 +223,7 @@ const rapidtool: Theme = {
       violet: "hsl(268 70% 50%)",
       violetForeground: "hsl(210 40% 98%)",
       hatchStripe: "hsl(215 16% 47% / 0.24)",
+      externalPending: "hsl(210 40% 98.5%)",
       "cat-1": "hsl(215 85% 47%)",
       "cat-2": "hsl(27 85% 36%)",
       "cat-3": "hsl(142 85% 26%)",

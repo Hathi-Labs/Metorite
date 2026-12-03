@@ -3,6 +3,7 @@
 import Badge from "@/components/ui/Badge";
 import { ProviderKind, Source } from "../lib/types";
 import { sourceBadge } from "../lib/utils";
+import { productName } from "@/lib/brand";
 
 // A small badge showing whether an item is LOCAL (we own it) or SYNCED
 // (mirrors a connected PM tool). Central to the dual-source model (§5.1).
@@ -29,7 +30,7 @@ export function SourceBadge({
       tone={local ? "neutral" : "primary"}
       size={size}
       icon={local ? "HardDrive" : "Cloud"}
-      title={local ? "Local — stored in Metorite" : `Synced — ${label}`}
+      title={local ? `Local — stored in ${productName()}` : `Synced — ${label}`}
     >
       {label}
     </Badge>

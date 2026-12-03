@@ -11,7 +11,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from acb_auth import UserContext, get_current_user
+from acb_common import member_actions
 from fastapi import BackgroundTasks, Depends, HTTPException
+from gateway.routes.email import act_features
 from gateway.routes.email.core import (
     _tenant_session,
     provider_session,
@@ -352,19 +354,23 @@ async def send_email(
             # message carries it. The drafter no longer bakes it into the body.
             # WS-17 SG-2 (D-EM-66): the resolver gives it, with the kind of
             # this mail. A body that holds the form a draft path wrote keeps
-            # that form, so the mail carries one signature.
+            # that form, so the mail carries one signature. SG-5a: a rendered
+            # form counts only above the quote, in ``for_body`` and in the
+            # dedupe and the swap of ``build_signed_bodies``.
             from gateway.routes.email.signature import (
                 build_signed_bodies,
-                resolve_signature_for_send,
+                signature_forms,
             )
-            signature = await resolve_signature_for_send(
-                db, req.account_id, "reply" if req.reply_to_message_id else "new",
-                body_text)
             # Task 3605: a Markdown body holds no quoted thread, so the
             # signature goes at the end of both parts.
+            quoted_thread = not req.body_markdown
+            forms = await signature_forms(db, req.account_id)
+            signature = forms.for_body(
+                "reply" if req.reply_to_message_id else "new", body_text,
+                quoted_thread=quoted_thread)
             send_text, send_html = build_signed_bodies(
                 signature, body_text, body_html,
-                quoted_thread=not req.body_markdown)
+                quoted_thread=quoted_thread, above_quote=forms.rendered)
 
             # ``_reply_target`` resolved the conversation id of the message
             # being replied to, so the provider threads the reply. Gmail needs
@@ -421,6 +427,19 @@ async def send_email(
         # the SMTP path can tell. A caller reports a person as sent only when
         # the server did not refuse that person.
         refused = sorted(getattr(sess.provider, "last_refused", None) or ())
+        # WS-PZ MM-1: one row in the act record, with the recipients and no text.
+        # A refused recipient is no target. Dark behind MEMBER_ACTIONS_ORGS,
+        # and it never fails the send.
+        await member_actions.record_act(
+            db, org=member_actions.org_of(user), member=user.email or "",
+            app="email", act="reply" if req.reply_to_message_id else "send",
+            via="app", item_kind="email", item_id=str(msg_id or "sent"),
+            mailbox_id=req.account_id,
+            features={"is_reply": bool(req.reply_to_message_id),
+                      "new_thread": not req.reply_to_message_id,
+                      **act_features.of_address(req.to[0] if req.to else None)},
+            targets=member_actions.sent_to(
+                [*req.to, *(req.cc or []), *(req.bcc or [])], refused))
         return {"id": msg_id, "ok": True, **({"refused": refused} if refused else {})}
 
 

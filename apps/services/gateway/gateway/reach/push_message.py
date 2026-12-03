@@ -42,10 +42,12 @@ from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
+from acb_common.brand import branded
+
 from gateway.push.sender import PushMessage, Urgency
 
 #: The title when the member hides the details on the lock screen.
-HIDDEN_TITLE = "Metorite: a reminder"
+HIDDEN_TITLE = branded("Metorite: a reminder")
 
 #: The longest reminder title in a push title. A long title would fill the
 #: lock screen, and the device cuts it anyway.
@@ -129,7 +131,7 @@ def build(kind: str, reminder: Mapping[str, Any], org_name: str,
         raise KeyError(kind)
     urgency, ttl = _KINDS[kind]
     rid = str(reminder["id"])
-    org = (org_name or "").strip() or "Metorite"
+    org = (org_name or "").strip() or branded("Metorite")
     if hide_details:
         title = HIDDEN_TITLE
     else:
@@ -158,7 +160,7 @@ def build_due(*, due_today: int, overdue: int, first_title: str, org_name: str,
     more``. A tap opens My Day. With the details hidden, the body is the org
     name and no task title is in the payload."""
     if hide_details:
-        body = (org_name or "").strip() or "Metorite"
+        body = (org_name or "").strip() or branded("Metorite")
     else:
         body = " ".join(str(first_title or "").split()) or "A task"
         if len(body) > TITLE_CLIP:

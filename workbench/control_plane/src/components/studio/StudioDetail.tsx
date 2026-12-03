@@ -12,13 +12,13 @@
 import { ValueElement } from "@/components/CardFieldValue";
 import { MarkdownBody } from "@/components/MarkdownMessage";
 import { accentForHue } from "@/lib/statusAccent";
-import { FLAG_HUE, displayValue, labelOf, quantityReading, safeHref } from "@/lib/studio/blocks";
+import { type RelationNames, FLAG_HUE, displayValue, labelOf, quantityReading, safeHref } from "@/lib/studio/blocks";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { fileLabel } from "@/lib/studio/recordPageModel";
 
-function Value({ field, value }: { field: FieldSpec; value: unknown }) {
+export function Value({ field, value, names }: { field: FieldSpec; value: unknown; names?: RelationNames }) {
   // A file holds an attachment id. The sheet says that a file is there, and never shows the id (STU-AF5).
-  const text = field.type === "file" ? fileLabel(value) : displayValue(field, value);
+  const text = field.type === "file" ? fileLabel(value) : displayValue(field, value, names);
   if (text === "") return <span className="text-muted-foreground">—</span>;
   const items = Array.isArray(value) ? value : [value];
   switch (field.type) {
@@ -79,6 +79,7 @@ function Value({ field, value }: { field: FieldSpec; value: unknown }) {
         </span>
       );
     case "barcode":
+    case "coded":
       return <span className="break-all font-mono">{text}</span>;
     default:
       return <span className="break-words">{text}</span>;
@@ -89,9 +90,11 @@ export interface StudioDetailProps {
   fields: readonly FieldSpec[];
   record: Record<string, unknown>;
   title?: string;
+  /** The names of the linked records of the read (REL-R2). */
+  names?: RelationNames;
 }
 
-export function StudioDetail({ fields, record, title }: StudioDetailProps) {
+export function StudioDetail({ fields, record, title, names }: StudioDetailProps) {
   return (
     <section aria-label={title ?? "Record"} className="space-y-2">
       {title && <h2 className="text-sm font-semibold text-foreground">{title}</h2>}
@@ -100,7 +103,7 @@ export function StudioDetail({ fields, record, title }: StudioDetailProps) {
           <div key={f.key} data-field={f.key} data-type={f.type}
             className="grid grid-cols-subgrid gap-y-0.5 sm:col-span-2">
             <dt className="font-medium text-muted-foreground">{labelOf(f)}</dt>
-            <dd className="min-w-0 text-foreground"><Value field={f} value={record[f.key]} /></dd>
+            <dd className="min-w-0 text-foreground"><Value field={f} value={record[f.key]} names={names} /></dd>
           </div>
         ))}
       </dl>

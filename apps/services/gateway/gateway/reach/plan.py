@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from acb_common.brand import product_name
+
 from gateway.reach import exceptions
 from gateway.reach.classes import NOT_ON_WHATSAPP, REACHING, reach_class, reach_kind
 from gateway.routes.shell import feed_rank
@@ -114,7 +116,8 @@ def _reply_fresh(card: dict[str, Any], now: datetime) -> bool:
 
 def interrupt_candidates(cards: list[dict[str, Any]], logged: set[Pair],
                          now: datetime, *, rules: bool = False,
-                         muted: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
+                         muted: frozenset[str] = frozenset(),
+                         lowered: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
     """The cards that may interrupt now, in the feed's order.
 
     A card qualifies when its class is ``interrupt`` or ``urgent``, its pair
@@ -131,6 +134,12 @@ def interrupt_candidates(cards: list[dict[str, Any]], logged: set[Pair],
     With *rules* on, each card that a rule lets in comes back as a copy with
     the rule id under ``exceptions.RULE_KEY`` (BR-5 slice 2b-1), so the log
     row of the alert names its rule. An explicit request carries none.
+
+    *lowered* holds the kinds that the member's learner lowered (LOOP-5,
+    ``proactive_loop.md`` §7.3 L4). It binds both branches. With *rules* off,
+    the class test reads the lowered class. With *rules* on, a card that a
+    rule lets in still waits for the brief when the step takes it out of
+    ``interrupt`` and ``urgent``. An empty set plans as before.
     """
     out = []
     for card in cards:
@@ -138,9 +147,12 @@ def interrupt_candidates(cards: list[dict[str, Any]], logged: set[Pair],
             admitted, rule_id = exceptions.admit(card, now, muted=muted)
             if not admitted:
                 continue
+            if (lowered and reach_class(card) in REACHING
+                    and reach_class(card, lowered) not in REACHING):
+                continue
             if rule_id is not None:
                 card = {**card, exceptions.RULE_KEY: rule_id}
-        elif reach_class(card) not in REACHING:
+        elif reach_class(card, lowered) not in REACHING:
             continue
         if pair(card) in logged:
             continue
@@ -342,7 +354,7 @@ def thread_record(cards: list[dict[str, Any]], body: str) -> str:
         return body
     names = " and ".join(_SOURCE_WORDS.get(s, "an app") for s in sources)
     quoted = "\n".join(f"> {row}" for row in body.splitlines())
-    return f"Reach message. The text below came from {names}, not from Metorite:\n{quoted}"
+    return f"Reach message. The text below came from {names}, not from {product_name()}:\n{quoted}"
 
 
 def _date_words(day: date) -> str:
@@ -353,6 +365,13 @@ def brief_items(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The open cards of Now and Needs you, in the feed's order."""
     top = [c for c in cards if c.get("group") in BRIEF_GROUPS and is_open(c)]
     return feed_rank.order(top, len(top)) if top else []
+
+
+def first_card(cards: list[dict[str, Any]]) -> dict[str, Any]:
+    """The card of *cards* that the feed's order shows first. *cards* must
+    not be empty. ⚠️ ``feed_rank.order`` also cuts (``PER_APP`` for each
+    app), so a caller never counts its answer."""
+    return feed_rank.order(cards, len(cards))[0]
 
 
 @dataclass(frozen=True)

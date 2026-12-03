@@ -3,12 +3,12 @@
  * the default must still hang the panel from the anchor's LEFT edge, as every
  * caller before S6g expects.
  */
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readFileSync, readdirSync } from "node:fs";
+import { resolve, sep } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { panelBox, panelStyle } from "./AnchoredPanel";
+import { panelBox, panelFit, panelStyle } from "./AnchoredPanel";
 
 const rect = { left: 100, right: 180, top: 40, bottom: 70, width: 80 };
 const viewport = { width: 1440, height: 900 };
@@ -113,8 +113,115 @@ describe("panelBox / panelStyle", () => {
     });
   });
 
+  // Task 4735 (SF-7a repair 1). At 390 px the repository picker ran off the
+  // screen: a long name was cut at the window edge, and the hint of each row
+  // was past it. The panel set a min width and no max width.
+  describe("inside the window, left and right (task 4735)", () => {
+    const phone = 390;
+
+    it("leaves a panel that fits alone, so a short dropdown does not change", () => {
+      expect(panelFit({ left: 30, right: 200, width: 170 }, phone)).toBeNull();
+      // A panel that touches an edge is still inside the window.
+      expect(panelFit({ left: 0, right: 390, width: 390 }, phone)).toBeNull();
+      const box = panelBox(rect, viewport, 256);
+      expect(panelStyle(box, "start", 256, null)).toEqual(panelStyle(box, "start", 256));
+      expect(panelStyle(box, "start", 256)).not.toHaveProperty("maxWidth");
+    });
+
+    it("pins a panel that runs off the right edge to that edge, 8px clear", () => {
+      const fit = panelFit({ left: 30, right: 620, width: 590 }, phone);
+      expect(fit).toEqual({ pin: "right", maxWidth: 390 - 16 });
+      const anchor = { left: 30, right: 360, top: 40, bottom: 70, width: 330 };
+      const style = panelStyle(panelBox(anchor, { width: phone, height: 844 }, 256), "start", 256, fit);
+      expect(style.right).toBe(8);
+      expect(style).not.toHaveProperty("left");
+      expect(style.maxWidth).toBe(374);
+      expect(style.minWidth).toBe(330);
+    });
+
+    it("pins a panel that runs off the left edge to that edge", () => {
+      const fit = panelFit({ left: -120, right: 200, width: 320 }, phone);
+      expect(fit).toEqual({ pin: "left", maxWidth: 320 });
+      const style = panelStyle(panelBox(rect, { width: phone, height: 844 }, 256), "end", 256, fit);
+      expect(style.left).toBe(8);
+      expect(style).not.toHaveProperty("right");
+    });
+
+    it("keeps a narrow panel's own width, so a caller's max width still holds", () => {
+      // A 288px menu near the right edge moves left, and it does not grow.
+      expect(panelFit({ left: 200, right: 488, width: 288 }, phone)).toEqual({
+        pin: "right",
+        maxWidth: 288,
+      });
+    });
+
+    it("never lets the trigger's width push the panel past the window", () => {
+      // A trigger wider than the window's room: the min width gives way.
+      const wide = { left: 20, right: 520, top: 40, bottom: 70, width: 500 };
+      const box = panelBox(wide, { width: phone, height: 844 }, 256);
+      const fit = panelFit({ left: 20, right: 520, width: 500 }, phone);
+      const style = panelStyle(box, "start", 256, fit);
+      expect(style.minWidth).toBe(374);
+      expect(style.maxWidth).toBe(374);
+    });
+
+    it("the component measures the panel before paint, and re-checks a stale fit", () => {
+      const src = readFileSync(resolve(__dirname, "AnchoredPanel.tsx"), "utf-8");
+      expect(src).toMatch(/useLayoutEffect\(\(\) => \{\s*\/\/ Task 4735/);
+      expect(src).toMatch(/panelFit\(node\.getBoundingClientRect\(\), window\.innerWidth\)/);
+    });
+  });
+
   it("the component's own default is start", () => {
     const src = readFileSync(resolve(__dirname, "AnchoredPanel.tsx"), "utf-8");
     expect(src).toMatch(/align = "start",/);
+  });
+});
+
+// Task 4909. The CRM's Board options panel portals to the end of <body>, so
+// Tab went from its button to "Export" and never reached a toggle. The rules
+// live in `lib/panelFocus.ts` (and its test). These pin the wiring, and that
+// the behaviour stays opt-in: most callers move the focus themselves.
+describe("containFocus (task 4909)", () => {
+  const src = readFileSync(resolve(__dirname, "AnchoredPanel.tsx"), "utf-8");
+
+  it("is off by default", () => {
+    expect(src).toMatch(/containFocus = false,/);
+  });
+
+  it("notes the opener on open and gives the focus back on close", () => {
+    expect(src).toMatch(/if \(!containFocus \|\| !open\) return;\s*const active = document\.activeElement;/);
+    expect(src).toMatch(/const back = closeFocus\(opener\.current, lost\);/);
+    expect(src).toMatch(/back\?\.focus\(\{ preventScroll: true \}\);/);
+  });
+
+  it("keeps the opener that it notes, and adds no tabIndex outside the prop", () => {
+    expect(src).toMatch(/opener\.current = active instanceof HTMLElement && active !== document\.body \? active : null;/);
+    // One tabIndex in the file, and it sits inside the `containFocus` spread.
+    expect(src.match(/tabIndex/g)?.length).toBe(1);
+  });
+
+  it("moves the focus in once the panel draws", () => {
+    expect(src).toMatch(/openFocus\(node, document\.activeElement\)\?\.focus\(/);
+  });
+
+  it("wraps Tab inside the panel, after the caller's own key handler", () => {
+    expect(src).toMatch(/panelProps\?\.onKeyDown\?\.\(event\);/);
+    expect(src).toMatch(/if \(trapTab\(event, event\.currentTarget, document\.activeElement\)\) event\.preventDefault\(\);/);
+    expect(src).toMatch(/\{\.\.\.\(containFocus \? \{ tabIndex: -1, onKeyDown \} : \{\}\)\}/);
+  });
+
+  it("the CRM's Board options panel holds the focus", () => {
+    const bar = readFileSync(resolve(__dirname, "../../app/crm/components/CrmViewBar.tsx"), "utf-8");
+    expect(bar).toMatch(/maxHeight=\{360\}[\s\S]{0,200}?\bcontainFocus\b[\s\S]{0,80}?"aria-label": "Board options"/);
+  });
+
+  it("only the callers that were checked by keyboard set it", () => {
+    const root = resolve(__dirname, "../..");
+    const users = (readdirSync(root, { recursive: true }) as string[])
+      .filter((f) => /\.tsx$/.test(f) && !f.includes("components/ui/AnchoredPanel"))
+      .filter((f) => /\bcontainFocus\b/.test(readFileSync(resolve(root, f), "utf-8")))
+      .map((f) => f.split(sep).join("/"));
+    expect(users).toEqual(["app/crm/components/CrmViewBar.tsx"]);
   });
 });

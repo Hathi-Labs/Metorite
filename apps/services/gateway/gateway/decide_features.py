@@ -294,6 +294,10 @@ FEATURE_TABLE: tuple[Feature, ...] = (
     Feature("projects.enrich", "projects", "mixed", on=True),
     Feature("projects.delegate_pick", "projects", "choice", on=True),
     Feature("projects.propose_picks", "projects", "choice", on=True),
+    # WS-SF SF-3 (`software_factory.md` §3.3): the triage verdict of an intake
+    # item (`gateway/align/verdict.py`). It has no old path, so `on` is legal.
+    # No caller yet, so it is dark. It reads `projects_decide_orgs`.
+    Feature("projects.triage_verdict", "projects", "choice", on=True),
     # WS-SEM SEM-13b (`semantic_model.md` §10.7): step 3 of the profiler of a
     # connection. It has no old path, so `on` is legal. It starts `off`, and a
     # mode other than `off` is an owner flip.

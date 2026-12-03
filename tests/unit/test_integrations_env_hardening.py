@@ -208,7 +208,7 @@ class FakeStore:
 
 
 class FakeCustomTable:
-    """Stands in for `custom_api_definitions` behind `integrations._db_query`."""
+    """Stands in for `custom_api_definitions` behind `integrations._custom_api_sql`."""
 
     def __init__(self, keys: tuple[str, ...] = (), *, fail: bool = False) -> None:
         self.rows: list[dict[str, Any]] = []
@@ -274,7 +274,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> FakeStore:
 @pytest.fixture()
 def custom(monkeypatch: pytest.MonkeyPatch) -> FakeCustomTable:
     table = FakeCustomTable()
-    monkeypatch.setattr(integrations, "_db_query", table)
+    monkeypatch.setattr(integrations, "_custom_api_sql", table)
     return table
 
 
@@ -392,7 +392,8 @@ def _key_store(monkeypatch: pytest.MonkeyPatch, stored: dict[str, Any]):
     ks = ProviderKeyStore()
     migrated: list[str] = []
 
-    async def _get(provider: str, organization_id: str | None = None) -> str:
+    async def _get(provider: str, organization_id: str | None = None, **_: Any) -> str:
+        # `**_` takes `keep_miss`, which `provider_key` passes (task 4382).
         return rows.get(provider, ("", ""))[0]
 
     async def _get_by_type(
@@ -496,7 +497,6 @@ class TestLayerARefusesControlCharacters:
     ):
         # IN-0: the callback is retired. It answers the error page before it
         # exchanges the code, so no token request goes out.
-        monkeypatch.setattr(oauth_routes, "_verify_state", lambda *_: True)
         _no_httpx(monkeypatch, oauth_routes)
         before = _snapshot(env_file)
         page = await oauth_routes.oauth_callback(service="zoho-crm", code="c", state="s", error="")
@@ -638,17 +638,19 @@ class TestTheKeyStoreStartup:
         pytest.param("sk-x\u2028OPENAI_API_KEY=evil", id="U+2028"),
         pytest.param(OVER_CAP, id="over-cap"),
     ])
-    async def test_a_bad_llm_key_is_skipped(self, value, monkeypatch):
-        import litellm
-
-        for attr in ("api_key", "anthropic_api_key"):
-            monkeypatch.setattr(litellm, attr, getattr(litellm, attr, None), raising=False)
+    async def test_a_bad_llm_key_is_skipped(self, value, monkeypatch, byok_on):
+        # Task 625 (D58.2): no loader copies a stored key into the env. A
+        # direct call takes it per call from `provider_key`, which refuses a
+        # value that fails layer A, and writes the env in neither case. It
+        # reads a stored row only while BYOK is on, so this test turns it on.
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         ks, _ = _key_store(monkeypatch, {"openai": value, "anthropic": "sk-ant-good"})
-        await ks.configure_litellm()
+        assert await ks.provider_key("openai", organization_id=None) == ""
+        # A good key still answers.
+        assert await ks.provider_key("anthropic", organization_id=None) == "sk-ant-good"
         assert "OPENAI_API_KEY" not in os.environ
-        # The loader owns the provider names, so a good key still loads.
-        assert os.environ["ANTHROPIC_API_KEY"] == "sk-ant-good"
+        assert "ANTHROPIC_API_KEY" not in os.environ
 
 
 # ── Layer A: the file form that `source` and systemd read alike ─────────────
@@ -831,6 +833,8 @@ class TestLayerBRefusesPlatformKeys:
         "TOOL_PACKS", "TOOL_PACKS_ORGS", "ORCHESTRATOR_FLOOR_TRIM",
         # WS-67 TS-2a: the orgs of find_tools. Owner-only (work_plan.md §6 D4).
         "TOOL_SEARCH_ORGS",
+        # STL-1: the orgs of seamless tools. Owner-only (work_plan.md §6 D4).
+        "SEAMLESS_TOOLS_ORGS",
         # WS-FIND FIND-2: the orgs of the hit shape. Owner-only (work_plan.md §6 D4).
         "FIND_ORGS",
         # WS-FIND HRD-21: the orgs of the past chats. Owner-only (find_engine.md §8).
@@ -932,7 +936,7 @@ class TestLayerCTheBuiltInAllowlist:
     async def test_a_failed_custom_read_refuses_rather_than_guesses(
         self, env_file, store, monkeypatch,
     ):
-        monkeypatch.setattr(integrations, "_db_query", FakeCustomTable(fail=True))
+        monkeypatch.setattr(integrations, "_custom_api_sql", FakeCustomTable(fail=True))
         before = _snapshot(env_file)
         await _expect(422, _configure(("NOTION_API_TOKEN", "secret1")))
         _assert_untouched(env_file, before)
@@ -1279,7 +1283,6 @@ class TestEveryCallerStillWorks:
     async def test_oauth_callback_saves_the_zoho_tokens(self, env_file, monkeypatch):
         # IN-0 retires the callback. It answers the retired page and writes
         # no token, even for a good exchange.
-        monkeypatch.setattr(oauth_routes, "_verify_state", lambda *_: True)
         _fake_httpx(monkeypatch, oauth_routes, {
             "access_token": "1000.access", "refresh_token": "1000.refresh", "expires_in": 3600,
         })
@@ -1307,9 +1310,7 @@ def models_env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 async def _set_key(provider: str, api_key: str) -> dict[str, str]:
     req = settings_routes.ProviderKeyRequest(provider=provider, api_key=api_key)
-    out = await settings_routes.set_provider_key(req, _user=USER)
-    await asyncio.sleep(0)  # let the scheduled store write run
-    return out
+    return await settings_routes.set_provider_key(req, _user=USER)
 
 
 async def _set_model(model: str) -> dict[str, str]:
@@ -1326,11 +1327,18 @@ MODELS_BAD_VALUES = [
     pytest.param(OVER_CAP, id="over-cap"),
 ]
 
-#: Pinned: what the Models routes own of the deny list.
-MODELS_OWNED_PINNED = frozenset({
-    "COPILOT_CHAT_MODEL", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
-    "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY", "GITHUB_TOKEN", "GROQ_API_KEY",
-    "MISTRAL_API_KEY", "TOGETHER_API_KEY", "DEEPGRAM_API_KEY", "ASSEMBLYAI_API_KEY",
+#: Pinned: what the Models routes may write to the env file, of the deny list.
+#: Task 625 (D58.2): no provider key. The box has one env file, and every
+#: process loads it at the next start, so a key there reaches every org.
+MODELS_OWNED_PINNED = frozenset({"COPILOT_CHAT_MODEL"})
+
+#: Pinned: the provider keys that a BYOK save checks and then writes to the
+#: caller's key store only. `GITHUB_TOKEN` is not here: the store cannot send
+#: it per call, so the save refuses it.
+KEY_SAVE_PINNED = frozenset({
+    "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY",
+    "OPENROUTER_API_KEY", "GROQ_API_KEY", "MISTRAL_API_KEY", "TOGETHER_API_KEY",
+    "DEEPGRAM_API_KEY", "ASSEMBLYAI_API_KEY",
 })
 
 
@@ -1363,21 +1371,55 @@ class TestTheModelsRoutesUseTheSameGuard:
         assert models_env_file.read_bytes() == ENV_BEFORE + b"COPILOT_CHAT_MODEL=claude-sonnet-4-5\n"
 
     @pytest.mark.parametrize("provider", sorted(
-        p for p, v in settings_routes._PROVIDER_ENV_MAP.items() if v and v != "VLLM_BASE_URL"
+        p for p, v in settings_routes._PROVIDER_ENV_MAP.items() if v in KEY_SAVE_PINNED
     ))
     async def test_every_provider_key_still_saves(self, provider, models_env_file, store, byok_on):
         env_var = settings_routes._PROVIDER_ENV_MAP[provider]
         out = await _set_key(provider, "sk-proj-AbC123_xyz")
         assert out["env_var"] == env_var
-        assert models_env_file.read_bytes() == ENV_BEFORE + f"{env_var}=sk-proj-AbC123_xyz\n".encode()
-        assert os.environ[env_var] == "sk-proj-AbC123_xyz"
+        # Task 625 (D58.2): the save goes to the caller's store only. Never to
+        # the process env that litellm reads for every caller, and never to
+        # the env file that every process loads at the next start.
+        assert models_env_file.read_bytes() == ENV_BEFORE
+        assert os.environ.get(env_var) != "sk-proj-AbC123_xyz"
+        assert store.puts == [(provider, "sk-proj-AbC123_xyz")]
+
+    async def test_the_key_route_refuses_github(self, models_env_file, store, byok_on):
+        # The store cannot send a GitHub token per call, so a save there would
+        # answer 200 and change nothing. It is the operator's GITHUB_TOKEN.
+        before = _snapshot(models_env_file)
+        await _expect(403, _set_key("github", "ghp_AbC123xyz"))
+        _assert_untouched(models_env_file, before)
+        assert store.puts == []
+
+    async def test_a_failed_store_write_answers_503(self, models_env_file, byok_on, monkeypatch):
+        import acb_llm.key_store as key_store_module
+
+        failing = FakeStore(fail=True)
+        monkeypatch.setattr(key_store_module, "get_key_store", lambda: failing)
+        before = _snapshot(models_env_file)
+        await _expect(503, _set_key("openai", "sk-proj-AbC123_xyz"))
+        _assert_untouched(models_env_file, before)
 
     def test_the_models_routes_own_exactly_their_pinned_set(self):
         # Growing this set lets a route write a platform key, so it is pinned.
         assert settings_routes._MODELS_PAGE_ENV_KEYS == MODELS_OWNED_PINNED
+        assert settings_routes._KEY_SAVE_ENV_VARS == KEY_SAVE_PINNED
         assert "VLLM_BASE_URL" not in settings_routes._MODELS_PAGE_ENV_KEYS
-        urls = [k for k in MODELS_OWNED_PINNED if k.endswith(("_URL", "_BASE", "_HOST"))]
+        assert "VLLM_BASE_URL" not in settings_routes._KEY_SAVE_ENV_VARS
+        urls = [
+            k for k in MODELS_OWNED_PINNED | KEY_SAVE_PINNED
+            if k.endswith(("_URL", "_BASE", "_HOST"))
+        ]
         assert urls == []
+
+    @pytest.mark.parametrize("env_var", sorted(KEY_SAVE_PINNED))
+    def test_write_env_key_refuses_every_provider_key(self, env_var, models_env_file):
+        # Task 625 (D58.2): the env file never holds an organization's key.
+        with pytest.raises(env_guard.EnvWriteRefused) as caught:
+            settings_routes._write_env_key(env_var, "sk-1")
+        assert caught.value.platform is True
+        assert models_env_file.read_bytes() == ENV_BEFORE
 
     def test_owned_is_an_exact_name_exemption(self):
         owned = settings_routes._MODELS_PAGE_ENV_KEYS
@@ -1392,7 +1434,7 @@ class TestTheModelsRoutesUseTheSameGuard:
     @pytest.mark.parametrize("value", MODELS_BAD_VALUES)
     def test_write_env_key_itself_refuses(self, value, models_env_file):
         with pytest.raises(env_guard.EnvWriteRefused) as caught:
-            settings_routes._write_env_key("OPENAI_API_KEY", value)
+            settings_routes._write_env_key("COPILOT_CHAT_MODEL", value)
         assert caught.value.platform is False
         assert models_env_file.read_bytes() == ENV_BEFORE
 
@@ -1407,16 +1449,14 @@ class TestTheModelsRoutesUseTheSameGuard:
     def test_write_env_key_never_splits_an_old_line(self, separator, models_env_file):
         old = f"OLD=a{separator}DATABASE_URL=evil\nOTHER=1\n".encode()
         models_env_file.write_bytes(old)
-        settings_routes._write_env_key("OPENAI_API_KEY", "sk-1")
-        assert models_env_file.read_bytes() == old + b"OPENAI_API_KEY=sk-1\n"
+        settings_routes._write_env_key("COPILOT_CHAT_MODEL", "gpt-4o")
+        assert models_env_file.read_bytes() == old + b"COPILOT_CHAT_MODEL=gpt-4o\n"
 
     def test_write_env_key_still_replaces_and_appends(self, models_env_file):
-        models_env_file.write_bytes(b"A=1\nCOPILOT_CHAT_MODEL=gpt-4o\n\n# note")
+        models_env_file.write_bytes(b"A=1\n\n# note")
+        settings_routes._write_env_key("COPILOT_CHAT_MODEL", "gpt-4o")
         settings_routes._write_env_key("COPILOT_CHAT_MODEL", "o3-mini")
-        settings_routes._write_env_key("OPENAI_API_KEY", "sk-1")
-        assert models_env_file.read_bytes() == (
-            b"A=1\nCOPILOT_CHAT_MODEL=o3-mini\n\n# note\nOPENAI_API_KEY=sk-1\n"
-        )
+        assert models_env_file.read_bytes() == b"A=1\n\n# note\nCOPILOT_CHAT_MODEL=o3-mini\n"
 
 
 # ── Round 2: a custom service id may not be a built-in one ──────────────────

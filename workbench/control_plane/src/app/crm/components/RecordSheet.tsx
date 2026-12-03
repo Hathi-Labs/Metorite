@@ -24,7 +24,7 @@
 
 import Button from "@/components/ui/Button";
 import { useCachedResource } from "@/lib/useCachedResource";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as api from "../lib/api";
 import { importedLine, isLocked, zohoLink } from "../lib/connect";
 import { summaryFacts, type FieldDef } from "../lib/fields";
@@ -33,10 +33,12 @@ import { navLabel, navStep, neighbour, RECORD_PAGE_ATTR } from "../lib/recordNav
 import { nextOpenActivities } from "../lib/timeline";
 import type { FieldLayout } from "../lib/fieldLayout";
 import { useCrmStore, type CrmRefusal } from "../lib/store";
-import { recordTabsFor, shownRecordTab, type RecordTab } from "../lib/urlState";
+import { recordTabsFor, shownRecordTab, type CrmView, type RecordTab } from "../lib/urlState";
 import { useCrmModeValue } from "../lib/modeContext";
 import { useFieldDefs, useFieldLayout } from "../lib/useCrmMode";
 import { ENTITY_NOUN, sourceSingular, type SourceLabels } from "../lib/views";
+import { callAskNumber, offerFor, type PendingCall } from "../lib/callOffer";
+import CallOffer, { CallTap } from "./CallOffer";
 import FieldsPanel from "./FieldsPanel";
 import { RecordCard, RecordFacts, RecordLoadFailed, RecordTabBar } from "./RecordShell";
 import StatusPill from "./StatusPill";
@@ -78,6 +80,8 @@ type RecordActions = {
   /** A related row opens that record. */
   onOpenRelated?: (entity: EntitySlug, id: string) => void;
   onRetryRelated?: () => void;
+  /** "View all" of a related list (CRM-UI-4): show that CRM list. */
+  onViewAll?: (view: CrmView) => void;
   /** The `log-call` job (CRM-X2): not 0 sets the Timeline composer to Call. */
   callRequest?: number;
 };
@@ -311,6 +315,7 @@ export function RecordPage({
   related = NO_RELATED,
   onOpenRelated,
   onRetryRelated,
+  onViewAll,
   callRequest = 0,
 }: {
   entity: EntitySlug;
@@ -345,6 +350,12 @@ export function RecordPage({
   const facts = summaryFacts(entity, record, companyName);
   const upcoming = shown === "overview" ? nextOpenActivities(timeline, now) : [];
 
+  // A tap on a phone number (CRM-X10a). The offer is a button: the member taps
+  // it to open the Call composer. State of this page only, with no store.
+  const [pendingCall, setPendingCall] = useState<PendingCall | null>(null);
+  const [offerAsk, setOfferAsk] = useState(0);
+  const offer = offerFor(pendingCall, String(record.id));
+
   const panel = {
     entity,
     record,
@@ -359,6 +370,7 @@ export function RecordPage({
     related,
     onOpenRelated,
     onRetryRelated,
+    onViewAll,
     fieldDefs,
     layout,
     refusal,
@@ -367,9 +379,10 @@ export function RecordPage({
     onAttach,
   };
 
+  // The mark of the record page (`RECORD_PAGE_ATTR`): `navStep` reads it to
+  // tell the sheet's own dialog from a dialog over it.
   return (
-    // The mark of the record page (`RECORD_PAGE_ATTR`): `navStep` reads it to
-    // tell the sheet's own dialog from a dialog over it.
+    <CallTap.Provider value={(phone) => setPendingCall({ id: String(record.id), phone })}>
     <div className="flex min-h-0 flex-1 flex-col" {...{ [RECORD_PAGE_ATTR]: "" }}>
       {/* The summary header (CRM-X4 item 1). It wraps in a narrow card. */}
       <div className="@container flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-4 py-3">
@@ -389,6 +402,18 @@ export function RecordPage({
         {imported && <span className="text-[11px] text-muted-foreground">{imported}</span>}
       </div>
 
+      {offer && (
+        <CallOffer
+          phone={offer.phone}
+          onDismiss={() => setPendingCall(null)}
+          onLog={() => {
+            setPendingCall(null);
+            setOfferAsk((n) => n + 1);
+            onTab("timeline");
+          }}
+        />
+      )}
+
       <RecordTabBar tabs={recordTabsFor(entity)} active={shown} onTab={onTab} />
 
       <div className="pb-askbar min-h-0 flex-1 overflow-y-auto">
@@ -400,7 +425,7 @@ export function RecordPage({
             saving={saving}
             parentMirrored={mirrored}
             now={now}
-            callRequest={callRequest}
+            callRequest={callAskNumber(callRequest, offerAsk)}
           />
         ) : shown === "related" ? (
           <FieldsPanel part="related" {...panel} />
@@ -436,5 +461,6 @@ export function RecordPage({
         )}
       </div>
     </div>
+    </CallTap.Provider>
   );
 }

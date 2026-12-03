@@ -471,7 +471,7 @@ class TestTheDayRuleOfATask:
     Its UTC date meets the member's local date, in India and in New York."""
 
     @pytest.mark.parametrize(("email", "zone", "key"), [
-        (IST, KOLKATA, "ist"), (NYC, NEW_YORK, "ny")])
+        (IST, KOLKATA, "ist"), (NYC, NEW_YORK, "ny")], ids=["ist", "ny"])
     async def test_a_task_of_my_today_shows_and_one_of_tomorrow_does_not(
         self, promoted, seeded, monkeypatch, email, zone, key,  # noqa: F811
     ):

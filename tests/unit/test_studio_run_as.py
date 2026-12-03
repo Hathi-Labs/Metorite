@@ -409,14 +409,17 @@ def run(monkeypatch: pytest.MonkeyPatch) -> _Run:
         r.calls.append(f"seen:{viewer}:{install_id}")
         return r.row
 
+    # REL-R1 fix round 1: a run with no viewer asks for no names read.
     async def object_list(db: Any, package: Any, ref: Any, raw: bytes, out: Any,
-                          viewer: Viewer) -> None:
+                          viewer: Viewer, *, names: bool = True) -> None:
+        assert names is False
         r.calls.append(f"list:{package.id}:{package.version}:{raw.decode()}")
         r.viewers.append(viewer)
         r.marks.append(no_person_present())
 
     async def object_get(db: Any, package: Any, ref: Any, raw: bytes, out: Any,
-                         viewer: Viewer) -> None:
+                         viewer: Viewer, *, names: bool = True) -> None:
+        assert names is False
         r.calls.append(f"get:{raw.decode()}")
         r.viewers.append(viewer)
 
@@ -488,7 +491,8 @@ def test_each_read_takes_the_viewer_of_the_member_of_the_install(run: _Run,
     ("", INSTALL, "find", invoke.RUN_AS_NO_ORG),
     ("  ", INSTALL, "find", invoke.RUN_AS_NO_ORG),
     (ORG, "not-a-uuid", "find", invoke.RUN_AS_NOT_FOUND),
-    (ORG, INSTALL, "Bad Action!", invoke.RUN_AS_NOT_FOUND)])
+    (ORG, INSTALL, "Bad Action!", invoke.RUN_AS_NOT_FOUND)],
+    ids=["empty-org", "blank-org", "bad-install", "bad-action"])
 def test_a_run_that_names_nothing_reads_nothing(run: _Run, org: str, install: str,
                                                 action: str, code: str) -> None:
     got = _read(action, org=org, install=install)

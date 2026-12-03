@@ -4,6 +4,9 @@
 code on 2026-08-24 · §2's `/calendar` GATE CORRECTED 2026-08-25** (anchors below
 were read from the tree that day; re-verify every path at dispatch, R4/§1.4).
 
+**2026-11-30, task 4535 (QW-4): My WhatsApp is `preview` again.** The live set of
+§2 holds fourteen panes. Owner decision D241.18.
+
 ⚠️ **Correction, 2026-08-25 (WS-39 PR #91 repair round 1).** §2's `/calendar` row
 claimed the gate `feature:calendar`. **It is `feature:tasks`** — D54.1, and the
 code has always said so (`nav.ts`, `access.ts`'s `["/calendar", "tasks"]`, and
@@ -15,7 +18,7 @@ measured that no such route ever existed; the calendar was a *view* inside
 `/tasks`, which makes D54 an extraction rather than a rename.
 
 **BUILT 2026-08-24 on `claude/app-visibility-seat-management-jlvnhl`:**
-LS-1 · LS-2 · LS-3 · LS-4 · LS-5 · LS-6 · LS-7 · LS-8 · LS-9 · LS-10.
+LS-1 · LS-2 · LS-3 · LS-4 · LS-5 · LS-6 · LS-7 · LS-8 (withdrawn 2026-12-01) · LS-9 · LS-10.
 **Open:** LS-11 (OWNER-GATE), and the theme-switch check §10 cannot automate —
 CLAUDE.md §4 / `workbench/control_plane/AGENTS.md`: switch the org to Fluent,
 then Material, then Graphite, and look at Organisation → Seat assignments **and**
@@ -101,7 +104,6 @@ match it exactly, and `nav.test.ts` is the fence that says so (§9 LS-1).
 | **Personal Center** | Calendar | `/calendar` | `feature:tasks` | 🆕 **Added 2026-08-24 by D54**, extracted from a *view* inside `/tasks` (there was never a `/tasks/calendar` route — D54.5, measured). ⚠️ The gate is **`feature:tasks`, not a new `feature:calendar`** (D54.1): the calendar lived inside Tasks, so every `feature:tasks` holder already had it, and minting a new slug would ship the app dark to all of them until an admin granted it. Code + fence agree — `nav.ts:142`, `access.ts:94` (`["/calendar", "tasks"]`), `nav.test.ts:43`. `live` and not `preview` deliberately: it is reachable inside a live app today, so holding it back would *withdraw* a shipped capability (`calendar_focus_os.md` §10) |
 | **Personal Center** | My Profile | `/people/me` | ungated | Your own record is never the directory (D-PC-15) |
 | **Personal Center** | My Email | `/email` | `feature:email` | Named "My Email" since 2026-10-08 (owner), apart from a later shared team inbox. 🆕 **Live on 2026-10-02**, by owner decision of 2026-10-01 (H-21). WS-17 EM-T3b gave the app a connect flow with no setup step. A member connects Microsoft 365 from inside Email. Gmail shows as "Coming soon" (`email_app_master_plan.md` §10.4.3) |
-| **Personal Center** | My WhatsApp | `/whatsapp` | `feature:whatsapp` | 🆕 **Live on 2026-10-08**, by owner decision (WS-20 WA-C6). A member connects a WhatsApp Business account through Meta's Embedded Signup, the one official way in. The unofficial personal-number QR route left the connect screen the same day |
 | **Personal Center** | Artifacts | `/artifacts` | `feature:artifacts` | 🆕 **Live on 2026-10-13**, by owner direction (D99, `navigation_shell.md` NS-6 slice 6c: "do whatever it takes to go live"). It opens on the member's chats and the files each one made. The agents' own workspaces are its second tab. `feature:artifacts` reaches every role (migration 207) |
 | **Apps** | Projects | `/projects` | `feature:projects` | |
 | **Apps** | CRM | `/crm` | `feature:crm` | 🆕 **Live on 2026-10-11**, by owner decision in chat ("Promote CRM to live now"). `CRM_ENABLED` is on for each org. The Zoho mirror stays on for Fracktal only (`CRM_MIRROR_ORGS`). ⚠️ A member sees the CRM only when an admin opens it in CRM settings. Until then the member sees "The CRM is not open to you yet" |
@@ -114,13 +116,33 @@ match it exactly, and `nav.test.ts` is the fence that says so (§9 LS-1).
 | **Admin** | Appearance | `/settings/appearance` | ungated | Personal preference; the org-wide default on the same page is gateway-authorized |
 | **Admin** | Integrations | `/integrations` | none (each view gates itself) | 🆕 **Live on 2026-10-13**, by owner decision in chat ("I still don't see the integrations app on my sidebar ... turn it on"). WS-54 built the org connections (IN-0 to IN-4, IN-7, IN-8a). ⚠️ **Open to every member since 2026-10-14 (D-EA-9, WS-55 EA-4b).** The pane has no `feature`, and `/integrations` is an exact entry of `ALWAYS_ALLOWED`. Each member sees the AI agents view. The org views still need `feature:integrations`, which is `is_default false`. The pane stays in Admin |
 
-**Fifteen** entries, four sections, in that order. The set held eight until 2026-08-24,
+**Fourteen** entries, four sections, in that order. The set held eight until 2026-08-24,
 nine until 2026-09-20, ten until 2026-10-02, eleven until 2026-10-05, ten until
 2026-10-08, eleven until 2026-10-11, twelve until 2026-10-13, thirteen until later on
-2026-10-13, fourteen until 2026-10-18, fifteen until 2026-10-25, and fourteen until 2026-11-05. D54 added Calendar. The owner then promoted
+2026-10-13, fourteen until 2026-10-18, fifteen until 2026-10-25, fourteen until 2026-11-05,
+and fifteen until 2026-11-30. D54 added Calendar. The owner then promoted
 People, Email, WhatsApp, the CRM, Integrations, Artifacts and Knowledge. `nav.test.ts`'s
-count fence moved 8 → 9 → 10 → 11 → 10 → 11 → 12 → 13 → 14 → 15 → 14 → 15 in the same pull
-request as each pane. That is what the fence is for.
+count fence moved 8 → 9 → 10 → 11 → 10 → 11 → 12 → 13 → 14 → 15 → 14 → 15 → 14 in the same
+pull request as each pane. That is what the fence is for.
+
+**My WhatsApp left the sidebar on 2026-11-30** (D241.18, which answers QW-4 of the
+front office plan of task 4414). By D241.14, no app connects the WhatsApp of a
+person, and the WhatsApp numbers of the organization stay. The pane is
+`preview` in `nav.ts`, so its routes, its API, its tests and the `whatsapp`
+feature stay (§3). It was live from 2026-10-08 (WA-C6). Five things moved with it:
+
+- The chat opens no `/whatsapp` page (`in_app_path.PANES`, `chat_parity.APP_PAGE`).
+- The command bar draws no "Reply on WhatsApp" row, from its own list or from the
+  coordinator (`offersJob`, `registry.test.ts`).
+- The WhatsApp tile of Integrations, API keys, offers no new connection. It draws
+  only while a number is connected, and its panel disconnects (`tileDrawn`).
+- The catalog text of the tile holds no connect steps and no setup link.
+- Integrations, Connections, sends no member into the app. The owner of a number
+  gets "Disconnect in API keys". Another member sees who manages the number, with
+  no link (`connections.test.ts`, `test_integrations_connections_r8.py`).
+
+The WhatsApp bot channel and its setup (`whatsapp_assistant_channel.md`) did not
+change. The ingest of a connected number did not change.
 
 **My Tasks left the sidebar on 2026-10-25** (owner: "go ahead and turn on all the
 flags"). WS-64 OP-4 made it the My work section of Projects
@@ -155,6 +177,7 @@ answer rather than a diff:
 | Personal Center | Dashboard | `/dashboard` | Company-view-only today; the personal view is WS-15 |
 | Personal Center | Notes | `/notes` | WS-19 incomplete |
 | Personal Center | Memories | `/memory` | WS-9 — operator-grade surface, not customer-grade |
+| Personal Center | My WhatsApp | `/whatsapp` | **Withdrawn by D241.18 (QW-4), 2026-11-30.** No app connects the WhatsApp of a person. The numbers of the organization stay |
 | Apps | Centers (six panes) | `/centers/<slug>` | **Withdrawn by D49**, not merely incomplete (§5) |
 | AI Studio | Workflows | `/workflows` | WS-11 incomplete |
 | AI Studio | App Workshop | `/build/apps` | Incomplete |
@@ -163,7 +186,7 @@ answer rather than a diff:
 | Admin | Agent Registry | `/agents` | Operator concern |
 | Admin | Live Activity | `/observability` | Operator concern |
 
-**The count is the fence.** `nav.test.ts` asserts that exactly the **fifteen** rows
+**The count is the fence.** `nav.test.ts` asserts that exactly the **fourteen** rows
 of the live table are `live`. A pane added without a launch status fails the suite.
 Promoting one is a deliberate edit that also updates the test.
 
@@ -346,19 +369,15 @@ enabled Assign control. That is the directive's second bullet and the reason the
 seat tab reads the **gateway's** member roster (every member of the org) rather
 than only the Console's seat rows (only members who have ever held one).
 
-### 6.3 Invite assigns a seat
+### 6.3 Invite assigns no seat
 
-The invite dialog gains one checkbox, **"Assign a seat now"**, default **on**:
+**Changed 2026-12-01 (task 4255).** The invite dialog has no seat checkbox and
+sends no seat assign. Membership holds the Core seat, and the Console refuses an
+assign or a release of it with 400. The Console gives the Core seat at the first
+sign-in of the member. The Billing page also offers no assign and no release for
+the Core plan. It keeps both for each other plan.
 
-- Invite succeeds → attempt the seat assign → report both outcomes.
-- **The invite is never rolled back by a failed assign.** Two systems, two
-  transactions; a member who exists without a seat is exactly the *Unassigned*
-  state the surface is built to show, and unwinding a membership because billing
-  was briefly unreachable is the worse failure.
-- At the cap the assign returns 409 with `buy_more`; the dialog shows the
-  Console's own sentence (`buyMoreMessage`) and leaves the member Unassigned.
-- On an unwired deployment the assign returns 503 and the dialog says seat
-  management is not configured. The invite still stands.
+Fences: `inviteSeat.test.ts` and `billing/lib/coreSeatOffers.test.ts`.
 
 ### 6.4 The read that has to exist
 
@@ -452,9 +471,8 @@ move Projects and CRM into Apps. Rename "Your access" → "My Access" and the
 
 **Done when:** `nav.test.ts` asserts all four of these.
 
-- (a) The live set is exactly §2's **fifteen** `(section, href)` pairs (2026-10-25, after My Tasks left for Projects; Email joined
-  on 2026-10-02, My Access left for the People app on 2026-10-05, and WhatsApp
-  joined on 2026-10-08).
+- (a) The live set is exactly §2's **fourteen** `(section, href)` pairs (2026-11-30,
+  after My WhatsApp left by D241.14).
 - (b) Every pane carries an explicit `launch`.
 - (c) No section is named "Centers".
 - (d) `visibleSections` drops `preview` panes when the preview flag is off, and
@@ -517,13 +535,12 @@ the seat tab render Seated / Unassigned from it.
 []` and a seated one with `["core"]`, both from one roster call; `R8` — run
 against a real Postgres.
 
-### LS-8 · Invite assigns a seat — **AGENT-SAFE** · ✅ BUILT 2026-08-24
+### LS-8 · Invite assigns a seat — **WITHDRAWN 2026-12-01** (task 4255)
 
-§6.3, including the three failure paths (cap, unwired, invite-succeeded-
-assign-failed).
+Built 2026-08-24, then withdrawn. §6.3 now says that the invite assigns no seat.
 
-**Done when:** each of the three paths has a test asserting the member still
-exists and the dialog's message names the right cause.
+**Done when:** `inviteSeat.test.ts` shows that a good invite names the member
+and that a failed invite claims no member.
 
 ### LS-9 · Operator roster — **AGENT-SAFE** · ✅ BUILT 2026-08-24
 

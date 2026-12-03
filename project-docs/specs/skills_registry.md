@@ -3,6 +3,8 @@
 **Status:** S1 + S2 shipped pending review 2026-08-01 (catalog + toggles + enforcement); S3 generation half + scope-out + prepared default profile shipped pending review 2026-08-01 — **the fail-closed flip itself remains OWNER-GATED and OFF**; **S4 core-floor diet built 2026-08-01** (schema trim live; skills-index mode shipped OFF behind `SKILLS_INDEX_ONLY`, OWNER-GATED) · **Owner:** vjvarada · verified against code 2026-08-01
 **Owning workstream:** `work_plan.md` WS-23 (sequenced with WS-12 context discipline)
 
+> **D238.4 (2026-11-29).** The admin page that lists these families says "Built-in tools", because a family is a set of tools. In the UI, a skill is a Studio skill only (`ai_studio.md` §3.5). Only the words change. The ids, the routes and the code names stay. Task 4363.
+
 ## 0. Thesis
 
 Integrations settings answer "what can agents *reach*"; nothing answers "what

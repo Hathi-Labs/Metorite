@@ -228,7 +228,8 @@ def test_the_guard_reads_the_org_it_counts_and_has_a_cap_inside_the_deadline() -
     assert "current_setting('app.tenant_id', true)" in store._F8_READY_SQL
     assert 0 < store._F8_GUARD_CAP_S <= 1.0
     src = (_ROOT / "apps/services/gateway/gateway/studio/objects_store.py").read_text(encoding="utf-8")
-    for fn in ("query_records", "aggregate_records"):
+    # D13c-2: the page read of `query_records` and `read_lines` is `_read_records`.
+    for fn in ("_read_records", "aggregate_records"):
         body = src[src.index(f"async def {fn}("):]
         body = body[:body.index("\nasync def ", 10) if "\nasync def " in body[10:] else len(body)]
         assert body.index("deadline = _clock()") < body.index("await _warm_f8(db, deadline)"), fn

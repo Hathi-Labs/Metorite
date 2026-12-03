@@ -491,6 +491,90 @@ class TestTheKeyStaysOutOfEveryRecord:
 
 # ── The door, with no database ──────────────────────────────────────────────
 
+# ── Task 2452: a vendor body above the cap ───────────────────────────────────
+
+class _Endless(httpx.AsyncByteStream):
+    """A body of 64 MB, yielded in 64 KB chunks. It counts what the reader took."""
+
+    def __init__(self) -> None:
+        self.sent = 0
+
+    async def __aiter__(self):
+        for _ in range(1024):
+            self.sent += 65_536
+            yield b" " * 65_536
+
+
+class TestAnOversizedVendorBody:
+    def _big(self, body: _Endless) -> stt_assemblyai.AssemblyAIHandler:
+        return stt_assemblyai.AssemblyAIHandler(transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, stream=body)))
+
+    def test_the_handler_fails_as_an_upstream_error_and_stops_reading(self):
+        body = _Endless()
+        with pytest.raises(NativeProviderError) as exc:
+            _run(self._big(body), _payload(make_wav(1)))
+        assert exc.value.status_code is None  # no status: the chain moves on
+        assert not exc.value.terminal
+        assert body.sent <= 2 * 1024 * 1024  # it never took the 64 MB
+
+    def test_the_chain_moves_to_the_next_step(self):
+        step = ResolvedTier(tier="tier-stt", model=AAI_MODEL, task="transcribe", rank=1)
+        whisper = ResolvedTier(tier="tier-stt", model=WHISPER, task="transcribe", rank=2)
+        handler = self._big(_Endless())
+
+        async def _attempt(tier: ResolvedTier) -> object:
+            if tier is step:
+                return await handler.call("transcribe", _payload(make_wav(1)))
+            return {"text": "from whisper"}
+
+        _answer, resolved = asyncio.run(router_mod.walk_chain([step, whisper], _attempt))
+        assert resolved.model == WHISPER
+
+    def _replying(self, status: int, headers: dict[str, str], body: _Endless,
+                  seen: list[httpx.Request] | None = None) -> stt_assemblyai.AssemblyAIHandler:
+        def _reply(request: httpx.Request) -> httpx.Response:
+            if seen is not None:
+                seen.append(request)
+            return httpx.Response(status, headers=headers, stream=body)
+
+        return stt_assemblyai.AssemblyAIHandler(transport=httpx.MockTransport(_reply))
+
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            {"content-length": str(50 * 1024 * 1024)},
+            {"content-encoding": "gzip"},
+            {"content-encoding": "gzip, gzip"},
+            {"content-encoding": "identity, gzip"},
+            {"content-encoding": "deflate"},
+        ],
+    )
+    def test_a_reply_it_cannot_cap_fails_with_no_read(self, headers):
+        body = _Endless()
+        with pytest.raises(NativeProviderError) as exc:
+            _run(self._replying(200, headers, body), _payload(make_wav(1)))
+        assert exc.value.status_code is None
+        assert not exc.value.terminal
+        assert body.sent == 0  # refused on the headers, before one byte
+
+    def test_the_request_asks_for_no_compression(self):
+        seen: list[httpx.Request] = []
+        with pytest.raises(NativeProviderError):
+            _run(self._replying(200, {}, _Endless(), seen), _payload(make_wav(1)))
+        assert seen[0].headers["accept-encoding"] == "identity"
+
+    def test_an_error_status_keeps_its_status_and_reads_no_body(self):
+        body = _Endless()
+        with pytest.raises(NativeProviderError) as exc:
+            _run(self._replying(429, {}, body), _payload(make_wav(1)))
+        assert exc.value.status_code == 429
+        assert body.sent == 0
+
+    def test_a_body_under_the_cap_still_parses(self):
+        assert _run(_AssemblyAI().handler(), _payload(make_wav(1))).text == SAID
+
+
 def _cred() -> router_mod.Credential:
     return router_mod.Credential(secret=KEY, api_base=None, byok=False)
 

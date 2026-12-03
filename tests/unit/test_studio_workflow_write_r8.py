@@ -40,6 +40,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
@@ -60,6 +62,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit._tenant_ladder import triggers_off
 
 _ROOT = Path(__file__).resolve().parents[2]
 _GATEWAY = _ROOT / "apps" / "services" / "gateway" / "gateway"
@@ -76,6 +79,11 @@ def _node(nid: str, ntype: str, label: str | None = None, config: dict | None = 
 
 def _edges(*pairs: tuple[str, str]) -> list[dict]:
     return [{"id": f"{a}->{b}", "source": a, "target": b} for a, b in pairs]
+
+
+#: F10b-2a. The record that the `close_visit` node names. The park reads no
+#: record, so the id needs no row.
+CLOSE_REC = str(uuid.uuid4())
 
 
 def _write_config(pkg: str = PKG, **over: Any) -> dict:
@@ -428,6 +436,8 @@ def _manifest() -> dict[str, Any]:
         "actions": [
             {"id": "add", "uses": "object:visit.create"},
             {"id": "peek", "uses": "object:visit.get"},
+            # F10b-2a: a set-action, for the parked detail of its merged data.
+            {"id": "close_visit", "uses": "object:visit.update", "set": {"status": "done"}},
         ],
     }
 
@@ -448,9 +458,8 @@ def _grant_app_role(ded_admin_url, dedicated: str) -> None:
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
             f"rolname='{_APP_ROLE}') THEN CREATE ROLE {_APP_ROLE} LOGIN; "
             f"END IF; END $$;"))
-        c.execute(text(
-            f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
@@ -510,7 +519,7 @@ async def _make_package(org: str, member: str) -> tuple[str, str]:
     from gateway.studio import objects_store, packages_store
 
     async with tenant_session(org) as db:
-        made = await packages_store.create_package(db, member, _manifest())
+        made = await packages_store.create_package(db, member, _manifest(), author=packages_store.NO_HISTORY)
         obj = await objects_store.define_object(db, member, package_id=made.id,
                                                 name="visit", fields=_FIELDS)
         assert obj is not None
@@ -557,6 +566,9 @@ def world():
                 write_cfg=_write_config(ns.pkg_b)))),
             ("Write in B", ns.org_b, OWNER_B, compile_graph(_graph(
                 write_cfg=_write_config(ns.pkg_b)))),
+            ("Close in A", ns.org_a, OWNER_A, compile_graph(_graph(
+                write_cfg=_write_config(ns.pkg_a, action="close_visit",
+                                        data={"site": "Plant 4"}, record_id=CLOSE_REC)))),
         ):
             ns.wf[name] = (_seed_workflow(conn, org, owner, name, serialized), org, serialized)
     yield ns
@@ -681,8 +693,7 @@ def _scan(w: Any) -> int:
 
 
 def _expire(w: Any, decision_id: str) -> None:
-    with w.admin_engine.begin() as c:
-        c.execute(text("SET LOCAL session_replication_role = replica"))
+    with w.admin_engine.begin() as c, triggers_off(c, "pm_decisions"):
         c.execute(text(
             "UPDATE pm_decisions SET created_at = now() - interval '2 hours', "
             "expires_at = now() - interval '1 minute' WHERE id = CAST(:d AS uuid)"),
@@ -743,6 +754,19 @@ class TestTheStudioWriteOfAWorkflowNodeOnARealDatabase:
         assert forced == 4
 
     # ── The acceptance: one decision, one write, no second card ─────────
+
+    def test_the_parked_detail_of_a_set_action_names_the_set_fields(self, w):
+        """F10b-2a review P2. The node of `close_visit` sends only `site`. The
+        parked card shows `status` too, because the digest binds the data with
+        the declared set merged in."""
+        _run_id, made = _park(w, "Close in A")
+        task = _one(w, "SELECT description FROM pm_tasks WHERE id = :t", t=made.subject_id)
+        assert "object:visit.update" in task.description
+        assert "Fields (2):" in task.description, task.description
+        assert 'status: "done"' in task.description and 'site: "Plant 4"' in task.description
+        assert made.payload[park.WRITE_DIGEST] == invoke.workflow_write_digest(
+            package_id=w.pkg_a, action="close_visit", uses="object:visit.update",
+            record_id=CLOSE_REC, data={"site": "Plant 4", "status": "done"})
 
     def test_an_approved_decision_writes_exactly_one_record_and_opens_no_card(self, w):
         run_id, made = _park(w)

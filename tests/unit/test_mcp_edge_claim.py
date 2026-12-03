@@ -74,6 +74,8 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 
 from acb_auth import agent_signing, agent_tokens
@@ -306,6 +308,26 @@ class TestClaimTaskAtTheEdge:
         sent = await _tool("claim_task", {**_claim_args(), "external_link": ok})
         assert sent["isError"] is False, sent
 
+    async def test_sw108b2_a_replaced_dispatcher_gives_the_fixed_text_with_no_run_id(
+            self, edge):
+        """SW-108b-2 (``agent_coordination.md`` §3.12.10, Q8). The gateway took
+        the dispatcher from a dispatch record. The edge gives its own fixed
+        text, and never the gateway's text or a run id."""
+        boss, sent = str(uuid.uuid4()), str(uuid.uuid4())
+        edge.gateway.answers[("POST", CLAIM_PATH)] = (200, {
+            **edge.gateway.task, "updated_at": V2, "moved": True, "assigned": True,
+            "agent_run_id": None, "warning": f"Run {boss} won over {sent}.",
+            "dispatched_by_dropped": "replaced"})
+        result = await _tool("claim_task", {**_claim_args(), "dispatched_by": sent})
+        assert result["isError"] is False, result
+        out = result["structuredContent"]
+        assert out["warning"] == tools.DISPATCH_TEXTS["replaced"]
+        assert boss not in json.dumps(result) and sent not in out["warning"]
+        assert "dispatch record" in tools._DISPATCHED_BY_INPUT["description"]
+        from gateway.routes.projects import agent_runs as gw
+
+        assert tools.DISPATCH_TEXTS["replaced"] == gw.DISPATCH_DROPS["replaced"]
+
     async def test_a_failed_re_read_gives_the_claim_answer(self, edge):
         edge.gateway.answers[("GET", f"/projects/tasks/{TASK}")] = (503, {})
         result = await _tool("claim_task", _claim_args())
@@ -483,8 +505,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
@@ -900,6 +922,16 @@ def _consistent(world, task: str) -> bool:
 #: The runs of each race test (fix round 3). No barrier: the two requests
 #: start together, and the database decides who goes first.
 RACE_RUNS = 10
+
+
+def _race_key(kind: str, n: int) -> str:
+    """An idempotency key that is new for each run of a test (CIV-4e-2).
+
+    pytest-rerunfailures runs a failed test again on the same module database.
+    A fixed key from the first try then names a run of another task, and the
+    start answers 409 "This idempotency_key started another run". Made when the
+    test runs, never at import, so no test id holds it."""
+    return f"race-{kind}-{n}-{uuid.uuid4().hex[:12]}"
 
 
 async def _together(world, *calls: tuple[str, str, dict[str, Any], str | None, str | None],
@@ -1415,7 +1447,7 @@ class TestTheClaimRaceWithRuns(TestTheClaimRace):
                 live,
                 ("POST", f"/projects/tasks/{task}/claim", {}, "write", None),
                 ("POST", f"/projects/tasks/{task}/agent-runs",
-                 {"idempotency_key": f"race-start-{n}"}, "write", None),
+                 {"idempotency_key": _race_key("start", n)}, "write", None),
                 errors=True)
             for answer in (claim, start):
                 assert "deadlock" not in str(answer).lower(), (n, answer)
@@ -1439,7 +1471,7 @@ class TestTheClaimRaceWithRuns(TestTheClaimRace):
                 ("POST", f"/projects/tasks/{task}/claim", {}, "write", None),
                 ("POST", f"/projects/tasks/{task}/agent-runs",
                  {"connection_id": live.c["write"], "body": "Fix it.",
-                  "idempotency_key": f"race-member-{n}"}, None, None),
+                  "idempotency_key": _race_key("member", n)}, None, None),
                 errors=True)
             for answer in (claim, start):
                 assert "deadlock" not in str(answer).lower(), (n, answer)
@@ -1451,6 +1483,41 @@ class TestTheClaimRaceWithRuns(TestTheClaimRace):
             assert len(_runs(live, task)) == 1, n
             assert _consistent(live, task), n
 
+    async def test_a_member_start_between_the_gate_reads_is_the_own_run(
+            self, live, monkeypatch):
+        """Task 4994. The member's start commits after the claim read "no own
+        run" and before it reads the holder. The holder is then the run of
+        the claim's own connection, so the claim takes it.
+
+        Mutation O-M4994: ``_gate_task`` raises ``task_held`` with no second
+        read of the own run. The claim then answers 409."""
+        from gateway.routes.projects import agent_runs
+
+        task = _task(live, live.team, live.s.todo, "start between the gate reads")
+        real = agent_runs._own_run
+        between: list[httpx.Response] = []
+
+        async def start_after_the_first_read(db, args, session):
+            own = await real(db, args, session)
+            if args["cid"] is not None and not between:
+                assert own is None
+                between.append(await asyncio.create_task(_gateway_unscoped(
+                    live, "POST", f"/projects/tasks/{task}/agent-runs",
+                    body={"connection_id": live.c["write"], "body": "Fix it.",
+                          "idempotency_key": _race_key("between", 0)},
+                    signed=None)))
+            return own
+
+        monkeypatch.setattr(agent_runs, "_own_run", start_after_the_first_read)
+        [claim] = await _together(
+            live, ("POST", f"/projects/tasks/{task}/claim", {}, "write", None))
+        [start] = between
+        assert start.status_code == 201, start.text
+        assert claim.status_code == 200, claim.text
+        [run] = _runs(live, task)
+        assert claim.json()["agent_run_id"] == str(run.id)
+        assert start.json()["run"]["id"] == str(run.id)
+
     async def test_a_claim_and_an_archive_request_never_deadlock(self, live):
         for n in range(RACE_RUNS):
             task = _task(live, live.team, live.s.doing, f"claim vs archive {n}")
@@ -1458,7 +1525,7 @@ class TestTheClaimRaceWithRuns(TestTheClaimRace):
                 live,
                 ("POST", f"/projects/tasks/{task}/claim", {}, "write", None),
                 ("POST", f"/projects/tasks/{task}/archive-request",
-                 {"idempotency_key": f"race-archive-{n}"}, "write", None),
+                 {"idempotency_key": _race_key("archive", n)}, "write", None),
                 errors=True)
             for answer in (claim, ask):
                 assert "deadlock" not in str(answer).lower(), (n, answer)

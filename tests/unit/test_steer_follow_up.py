@@ -41,6 +41,7 @@ stream_relay = pytest.importorskip(
     "orchestrator.stream_relay", reason="orchestrator not installed",
 )
 steer = pytest.importorskip("orchestrator.steer")
+from acb_common.tenant_redis import TenantRedis  # noqa: E402
 
 _ORG = "33333333-3333-4333-8333-333333333333"
 _ALICE = "alice@steer.test"
@@ -115,6 +116,7 @@ def world(monkeypatch):
 
     w = _World()
     steer._PENDING_GUIDANCE.clear()
+    steer._SEEN_STEER_IDS.clear()
     steer._CLOSED.clear()
 
     async def _get_client():
@@ -135,7 +137,7 @@ def world(monkeypatch):
     async def _false(*_a, **_k):
         return False
 
-    async def _dispatch(_tid, _cmd):
+    async def _dispatch(_tid, _cmd, **_k):
         w.calls.append("dispatch")
         return True
 
@@ -168,6 +170,9 @@ def world(monkeypatch):
         yield {"type": "RUN_STARTED", "threadId": thread_id}
 
     monkeypatch.setattr(stream_relay, "_get_client", _get_client)
+    # Task 4348: the steer store goes through the real tenant wrapper, over
+    # the same fake, so each test sees the wire key ``cc:<org>:steer:<t>``.
+    monkeypatch.setattr(steer, "get_tenant_redis", lambda **_k: TenantRedis(w.redis))
     monkeypatch.setattr(stream_relay, "is_active", _is_active)
     monkeypatch.setattr(stream_relay, "get_run_source", _source)
     monkeypatch.setattr(stream_relay, "get_run_floor", _noop)
@@ -188,6 +193,7 @@ def world(monkeypatch):
     monkeypatch.setattr(acb_memory, "add_episode", _noop)
     yield w
     steer._PENDING_GUIDANCE.clear()
+    steer._SEEN_STEER_IDS.clear()
     steer._CLOSED.clear()
 
 
@@ -235,7 +241,7 @@ def test_a_second_message_to_a_live_thread_steers_and_starts_no_run(world):
     assert body["steered"] is True and body["reason"] == "folded_into_live_run"
     assert world.calls == ["dispatch"], "a steer starts no run, no executor and no mint"
     # Durable before dispatch: the store holds it for the follow-up.
-    stored = [json.loads(x) for x in world.redis.lists["cc:steer:t-live"]]
+    stored = [json.loads(x) for x in world.redis.lists[f"cc:{_ORG}:steer:t-live"]]
     assert [s["text"] for s in stored] == ["Also add a due date"]
 
 
@@ -251,7 +257,9 @@ def test_a_steer_after_the_last_tool_call_still_gets_an_answer(world):
     assert steer.buffer_guidance("t-late", _ALICE, "Also add a due date", signal_id=sid)
 
     # The model writes its final answer with no tool call, and the run ends.
-    asyncio.run(stream_relay.push_event("t-late", {"type": "RUN_FINISHED"}))
+    asyncio.run(stream_relay.push_event(
+        "t-late", {"type": "RUN_FINISHED"}, organization_id=_ORG,
+    ))
     world.active = False
 
     # The chat asks for the follow-up, with the steer bubble in its history.
@@ -288,13 +296,13 @@ def test_a_follow_up_while_a_run_goes_on_starts_nothing(world):
     """A run still going gets its steers itself. The follow-up waits."""
     asyncio.run(steer.persist_signal("t-busy", steer.make_signal(
         thread_id="t-busy", author=_ALICE, text="and the owner",
-    )))
+    ), organization_id=_ORG))
     world.active = True
     code, body = _post(_body("t-busy", "", followup=True))
     assert code == 202 and body["reason"] == "run_in_flight"
     assert world.calls == []
     # The steer stays stored for the next ENGAGE.
-    assert asyncio.run(steer.has_pending_steers("t-busy")) is True
+    assert asyncio.run(steer.has_pending_steers("t-busy", organization_id=_ORG)) is True
 
 
 def test_a_refusal_after_engage_gives_the_steers_back(world, monkeypatch):
@@ -305,7 +313,7 @@ def test_a_refusal_after_engage_gives_the_steers_back(world, monkeypatch):
 
     asyncio.run(steer.persist_signal("t-race", steer.make_signal(
         thread_id="t-race", author=_ALICE, text="and the owner",
-    )))
+    ), organization_id=_ORG))
 
     async def _busy(*_a, **_k):
         raise HTTPException(status_code=409, detail={"error": "run_in_progress"})
@@ -314,7 +322,7 @@ def test_a_refusal_after_engage_gives_the_steers_back(world, monkeypatch):
     code, _ = _post(_body("t-race", "", followup=True))
     assert code == 409
     assert world.calls.count("run") == 0
-    pending = asyncio.run(steer.take_pending_steers("t-race"))
+    pending = asyncio.run(steer.take_pending_steers("t-race", organization_id=_ORG))
     assert [p["text"] for p in pending] == ["and the owner"], "the steer must not be lost"
 
 
@@ -338,7 +346,7 @@ def _steer_then_buffer(world, thread: str, words: str = "Also add a due date") -
 
 def _owner_ends_the_cancelled_run(world, thread: str) -> None:
     """The owner's drain finally: it gives the unread steer back."""
-    asyncio.run(steer.end_of_run(thread))
+    asyncio.run(steer.end_of_run(thread, organization_id=_ORG))
     world.active = False
 
 
@@ -351,14 +359,14 @@ def test_review_a_steer_then_a_bare_stop_asks_for_no_follow_up(world):
     code, body = _post(_body("t-stop-a", "", followup=True))
     assert code == 202 and body["reason"] == "stopped"
     assert world.calls.count("run") == 0, "the agent must not go on after a Stop"
-    assert asyncio.run(steer.has_pending_steers("t-stop-a")) is False
+    assert asyncio.run(steer.has_pending_steers("t-stop-a", organization_id=_ORG)) is False
 
 
 def test_review_a_steer_then_the_stop_button_asks_for_no_follow_up(world):
     """(b) The member steers, then presses Stop at once. The steer's 202
     reaches the tab after the Stop, so the tab still asks."""
     _steer_then_buffer(world, "t-stop-b")
-    assert asyncio.run(stream_relay.cancel_run("t-stop-b")) is True
+    assert asyncio.run(stream_relay.cancel_run("t-stop-b", organization_id=_ORG)) is True
     _owner_ends_the_cancelled_run(world, "t-stop-b")
     code, body = _post(_body("t-stop-b", "", followup=True))
     assert code == 202 and body["reason"] == "stopped"
@@ -370,7 +378,7 @@ def test_review_another_tabs_retry_after_a_stop_starts_nothing(world):
     try after the Stop answers ``stopped``, and the next real message runs
     clean: no replay, and the mark is gone."""
     _steer_then_buffer(world, "t-stop-c")
-    asyncio.run(stream_relay.cancel_run("t-stop-c"))
+    asyncio.run(stream_relay.cancel_run("t-stop-c", organization_id=_ORG))
     _owner_ends_the_cancelled_run(world, "t-stop-c")
     for _ in range(3):
         code, body = _post(_body("t-stop-c", "", followup=True))
@@ -383,7 +391,7 @@ def test_review_another_tabs_retry_after_a_stop_starts_nothing(world):
     assert world.calls.count("run") == 1
     assert world.payloads[-1]["message"] == "Now the budget"
     # The mark does not leak into the next run.
-    assert asyncio.run(steer.was_stopped("t-stop-c")) is False
+    assert asyncio.run(steer.was_stopped("t-stop-c", organization_id=_ORG)) is False
 
 
 def test_a_new_run_start_clears_the_stop_mark(monkeypatch):
@@ -399,6 +407,7 @@ def test_a_new_run_start_clears_the_stop_mark(monkeypatch):
 
     from orchestrator import run_liveness
     monkeypatch.setattr(stream_relay, "_get_client", _get_client)
+    monkeypatch.setattr(steer, "get_tenant_redis", lambda **_k: TenantRedis(fake))
     for name in ("mark_active", "register_live_run", "mark_inactive",
                  "unregister_live_run", "_stop_control_listener_wait"):
         monkeypatch.setattr(stream_relay, name, _noop)
@@ -417,11 +426,11 @@ def test_a_new_run_start_clears_the_stop_mark(monkeypatch):
             yield ""
 
     async def _go():
-        await steer.mark_stopped("t-new")
-        assert await steer.was_stopped("t-new") is True
-        async for _ in stream_relay.run_detached("t-new", _gen()):
+        await steer.mark_stopped("t-new", organization_id=_ORG)
+        assert await steer.was_stopped("t-new", organization_id=_ORG) is True
+        async for _ in stream_relay.run_detached("t-new", _gen(), organization_id=_ORG):
             pass
-        return await steer.was_stopped("t-new")
+        return await steer.was_stopped("t-new", organization_id=_ORG)
 
     assert asyncio.run(_go()) is False
 
@@ -434,6 +443,7 @@ def test_a_buffered_steer_survives_the_owner_dying(world):
     _steer_then_buffer(world, "t-crash", "and the owner")
     # The owner process dies: its buffer is gone, nothing gave it back.
     steer._PENDING_GUIDANCE.clear()
+    steer._SEEN_STEER_IDS.clear()
     world.active = False
     asyncio.run(stream_relay.push_event("t-crash", {"type": "RUN_FINISHED", "interrupted": True}))
     code, _ = _post(_body("t-crash", "", followup=True))
@@ -490,7 +500,7 @@ def saves(world, monkeypatch) -> list[dict[str, Any]]:
 
 
 def _stored(world, thread: str) -> list[dict[str, Any]]:
-    return [json.loads(x) for x in world.redis.lists.get(f"cc:steer:{thread}", [])]
+    return [json.loads(x) for x in world.redis.lists.get(f"cc:{_ORG}:steer:{thread}", [])]
 
 
 def _no_typed_text() -> str:
@@ -509,7 +519,9 @@ def test_pz31_an_own_typed_steer_grounds_a_save_in_the_follow_up(world, saves):
     assert steer.buffer_guidance(
         "t-pz-own", _ALICE, _ANSWER, signal_id=body["signalId"], typed=True,
     )
-    asyncio.run(stream_relay.push_event("t-pz-own", {"type": "RUN_FINISHED"}))
+    asyncio.run(stream_relay.push_event(
+        "t-pz-own", {"type": "RUN_FINISHED"}, organization_id=_ORG,
+    ))
     world.active = False
 
     code, _ = _post(_body("t-pz-own", "", followup=True))
@@ -615,7 +627,7 @@ def test_pz31_a_stored_steer_with_no_typed_key_grounds_nothing(world, saves):
     """(g) A steer stored before PZ-31 has no flag. It fails closed."""
     old = steer.make_signal(thread_id="t-pz-old", author=_ALICE, text=_ANSWER)
     del old["typed"]
-    world.redis.lists["cc:steer:t-pz-old"] = [json.dumps(old)]
+    world.redis.lists[f"cc:{_ORG}:steer:t-pz-old"] = [json.dumps(old)]
 
     code, _ = _post(_body("t-pz-old", "", followup=True))
     assert code == 200
@@ -637,6 +649,7 @@ def test_pz31_the_applier_and_the_run_end_keep_the_typed_flag(monkeypatch):
 
     from orchestrator import run_liveness
     monkeypatch.setattr(stream_relay, "_get_client", _get_client)
+    monkeypatch.setattr(steer, "get_tenant_redis", lambda **_k: TenantRedis(fake))
     for name in ("mark_active", "register_live_run", "mark_inactive",
                  "unregister_live_run", "_stop_control_listener_wait"):
         monkeypatch.setattr(stream_relay, name, _noop)
@@ -656,18 +669,18 @@ def test_pz31_the_applier_and_the_run_end_keep_the_typed_flag(monkeypatch):
             assert stream_relay._apply_control_local("t-apply", {
                 "cmd": "steer", "signal_id": sid, "author": _ALICE,
                 "text": f"words of {sid}", **extra,
-            })
+            }, organization_id=_ORG)
         buffered.extend((e["id"], e["typed"]) for e in steer._PENDING_GUIDANCE["t-apply"])
         if False:
             yield ""
 
     async def _go():
-        async for _ in stream_relay.run_detached("t-apply", _gen()):
+        async for _ in stream_relay.run_detached("t-apply", _gen(), organization_id=_ORG):
             pass
         task = stream_relay._DETACHED_TASKS.get("t-apply")
         if task is not None:
             await task
-        return await steer.take_pending_steers("t-apply")
+        return await steer.take_pending_steers("t-apply", organization_id=_ORG)
 
     returned = asyncio.run(_go())
     assert buffered == [("s-typed", True), ("s-old", False)]

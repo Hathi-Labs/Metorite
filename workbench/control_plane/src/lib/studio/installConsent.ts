@@ -1,0 +1,341 @@
+/**
+ * The install consent of an app (`ai_studio.md` §14 J6, slice J6b-2, task 1426).
+ *
+ * `GET /api/studio/packages/<id>/install/consent?scope=` answers what an install at a scope asks
+ * the installer to agree to. `POST /api/studio/packages/<id>/install` installs, and it carries the
+ * `consent_hash` of the answer that the installer read. A 409 `consent_changed` means that the
+ * live version asks for more than the answer showed, so the flow reads the consent again.
+ *
+ * This module holds NO list of capabilities. `sectionsOf` walks the answer, and a new key in the
+ * answer draws as a new section with no change here. `LABELS` only gives a heading to a key that
+ * it knows, and every other key gets its own name as its heading.
+ *
+ * Pure of React. Fence: `installConsent.test.ts` and `InstallConsent.test.tsx`.
+ */
+
+/** The consent route answer, as the gateway sends it. */
+export interface ConsentAnswer {
+  scope_kind: string;
+  scope: string;
+  version: number;
+  installed_version: number | null;
+  /** What the app asks. Its keys are the rows of the screen. */
+  consent: Record<string, unknown>;
+  consent_hash: string;
+  /** What the live version adds to the installed one. Null when the scope holds no install. */
+  widens: string[] | null;
+}
+
+export type ConsentRead =
+  | { kind: "ok"; answer: ConsentAnswer }
+  /** The member may not install, the switch is off, or the app has no live version. Draw nothing. */
+  | { kind: "hidden" }
+  | { kind: "error"; message: string };
+
+export type InstallResult =
+  | { kind: "installed"; created: boolean; version: number | null }
+  /** 202: the org install waits for a review. Nothing is installed. */
+  | { kind: "pending" }
+  /** 409 `consent_changed`: the consent moved after the read. */
+  | { kind: "changed"; message: string }
+  | { kind: "error"; status: number; message: string };
+
+export const READ_FAILED_LINE = "The install terms did not load. Try again.";
+export const INSTALL_FAILED_LINE = "The install did not work. Try again.";
+export const OFFLINE_LINE = "The request did not go through. Check your connection and try again.";
+export const CHANGED_LINE = "The app changed after you read it. Read the terms again, then install.";
+export const GONE_LINE = "This app is no longer available to install.";
+export const PENDING_LINE = "Sent for review. The app installs for your organization after a reviewer approves it.";
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === "object" && !Array.isArray(v);
+const text = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
+
+/** The consent answer of the wire, or null when the body is not one. */
+export function parseConsent(body: unknown): ConsentAnswer | null {
+  if (!isObject(body) || !isObject(body.consent)) return null;
+  const hash = text(body.consent_hash);
+  if (!hash || typeof body.version !== "number") return null;
+  const widens = Array.isArray(body.widens) ? body.widens.filter((l): l is string => typeof l === "string")
+    : body.widens === null || body.widens === undefined ? null : undefined;
+  if (widens === undefined) return null;
+  return {
+    scope_kind: text(body.scope_kind) ?? "",
+    scope: text(body.scope) ?? "",
+    version: body.version,
+    installed_version: typeof body.installed_version === "number" ? body.installed_version : null,
+    consent: body.consent,
+    consent_hash: hash,
+    widens,
+  };
+}
+
+/** The sentence of a gateway refusal: `{detail: {code, message}}`, `{detail: "sentence"}` or `{message}`. */
+function sentenceOf(body: unknown): string | null {
+  const detail = isObject(body) ? body.detail : undefined;
+  return (isObject(detail) ? text(detail.message) : null)
+    ?? (typeof detail === "string" ? text(detail) : null)
+    ?? (isObject(body) ? text(body.message) : null);
+}
+
+const codeOf = (body: unknown): string | null =>
+  isObject(body) && isObject(body.detail) ? text(body.detail.code) : null;
+
+const consentUrl = (pkg: string, scope: string): string =>
+  `/api/studio/packages/${encodeURIComponent(pkg)}/install/consent?scope=${encodeURIComponent(scope)}`;
+
+/**
+ * Read the consent at a scope. A 403, a 404 and a 409 (no live version) draw no screen: the member
+ * may not install, or there is nothing to install. Any other failure is an error line.
+ */
+export async function getConsent(pkg: string, scope: string, fetchImpl: typeof fetch = fetch): Promise<ConsentRead> {
+  try {
+    const res = await fetchImpl(consentUrl(pkg, scope));
+    if (res.status === 403 || res.status === 404 || res.status === 409) return { kind: "hidden" };
+    const body = await res.json().catch(() => null);
+    if (!res.ok) return { kind: "error", message: sentenceOf(body) ?? READ_FAILED_LINE };
+    const answer = parseConsent(body);
+    return answer ? { kind: "ok", answer } : { kind: "error", message: READ_FAILED_LINE };
+  } catch {
+    return { kind: "error", message: OFFLINE_LINE };
+  }
+}
+
+/** Install at the scope. `hash` is the `consent_hash` of the answer that the installer read. */
+export async function installPackage(
+  pkg: string, scope: string, hash: string, fetchImpl: typeof fetch = fetch,
+): Promise<InstallResult> {
+  try {
+    const res = await fetchImpl(`/api/studio/packages/${encodeURIComponent(pkg)}/install`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scope, consent_hash: hash }),
+    });
+    const body = await res.json().catch(() => null);
+    if (res.status === 202) return { kind: "pending" };
+    if (res.ok) {
+      const install = isObject(body) && isObject(body.install) ? body.install : null;
+      return {
+        kind: "installed",
+        created: isObject(body) ? body.created !== false : true,
+        version: install && typeof install.version === "number" ? install.version : null,
+      };
+    }
+    if (res.status === 409 && codeOf(body) === "consent_changed") {
+      return { kind: "changed", message: sentenceOf(body) ?? CHANGED_LINE };
+    }
+    return { kind: "error", status: res.status, message: sentenceOf(body) ?? INSTALL_FAILED_LINE };
+  } catch {
+    return { kind: "error", status: 0, message: OFFLINE_LINE };
+  }
+}
+
+// ── What the screen draws ──────────────────────────────────────────────────
+
+/** One line of a section. `lead` is the name of the thing, and `text` is the rest. */
+export interface ConsentLine {
+  lead: string | null;
+  text: string;
+}
+
+export interface ConsentSection {
+  /** The key of the answer. */
+  key: string;
+  label: string;
+  lines: ConsentLine[];
+  /** The full text of the lines, for a row that shows a short summary and folds the rest. */
+  detail?: string;
+}
+
+/** Headings for the keys that the gateway sends today. A key that is not here uses its own name. */
+const LABELS: Record<string, string> = {
+  reads: "Reads",
+  writes: "Writes",
+  links: "Reads from other apps",
+  sends: "Sends",
+  connections: "Connections",
+  viewers: "Who sees it",
+  knowledge: "Knowledge it reads",
+  hooks: "Hooks",
+  runtime: "Runtime",
+  sensitive_fields: "Sensitive fields",
+  unclassified: "Other parts",
+  shapes: "Rules and shapes",
+  run_as: "Runs as",
+};
+
+/** What a section says when the answer holds nothing for it. */
+const EMPTY: Record<string, string> = {
+  sensitive_fields: "No field of this app is marked sensitive.",
+  run_as: "No member is named. A run uses the member who starts it.",
+};
+export const EMPTY_LINE = "None";
+
+/** "sensitive_fields" gives "Sensitive fields". */
+export function humanKey(key: string): string {
+  const words = key.replace(/[_-]+/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : key;
+}
+
+export const labelOf = (key: string): string => LABELS[key] ?? humanKey(key);
+export const emptyLineOf = (key: string): string => EMPTY[key] ?? EMPTY_LINE;
+
+function isEmpty(v: unknown): boolean {
+  if (v === null || v === undefined || v === "") return true;
+  if (Array.isArray(v)) return v.every(isEmpty);
+  if (isObject(v)) return Object.values(v).every(isEmpty);
+  return false;
+}
+
+/** One value as one string. A list joins with commas, and a nested map reads `key: value`. */
+function inline(v: unknown): string {
+  if (Array.isArray(v)) return v.filter((x) => !isEmpty(x)).map(inline).join(", ");
+  if (isObject(v)) {
+    return Object.entries(v).filter(([, x]) => !isEmpty(x))
+      .map(([k, x]) => `${k}: ${isObject(x) ? `(${inline(x)})` : inline(x)}`).join(", ");
+  }
+  return String(v);
+}
+
+/** A row of a list. A row that names itself (`object` or `name`) leads with that name. */
+function rowLine(row: unknown): ConsentLine {
+  if (!isObject(row)) return { lead: null, text: inline(row) };
+  const lead = typeof row.object === "string" ? "object" : typeof row.name === "string" ? "name" : null;
+  if (!lead) return { lead: null, text: inline(row) };
+  const rest = Object.fromEntries(Object.entries(row).filter(([k]) => k !== lead));
+  return { lead: row[lead] as string, text: inline(rest) };
+}
+
+/** The lines of one value of the answer. An empty value gives no line. */
+export function linesOf(v: unknown): ConsentLine[] {
+  if (isEmpty(v)) return [];
+  if (Array.isArray(v)) return v.filter((x) => !isEmpty(x)).map(rowLine);
+  if (isObject(v)) {
+    return Object.entries(v).filter(([, x]) => !isEmpty(x)).map(([k, x]) => ({ lead: humanKey(k), text: inline(x) }));
+  }
+  return [{ lead: null, text: String(v) }];
+}
+
+/** Keys whose row is a short summary with the full text folded. */
+const FOLDED = new Set(["shapes"]);
+
+/** One short line for each part of a value: a count and a name for a map or a list, the value for a scalar. */
+function summaryOf(v: unknown): ConsentLine[] {
+  if (!isObject(v)) return linesOf(v);
+  return Object.entries(v).filter(([, x]) => !isEmpty(x)).map(([k, x]) => {
+    const n = Array.isArray(x) ? x.filter((y) => !isEmpty(y)).length
+      : isObject(x) ? Object.entries(x).filter(([, y]) => !isEmpty(y)).length : null;
+    return { lead: null, text: `${humanKey(k)}: ${n === null ? String(x) : n}` };
+  });
+}
+
+/** The sections of the screen: one for each key of the answer, in the order of the answer. */
+export function sectionsOf(consent: Record<string, unknown>): ConsentSection[] {
+  return Object.entries(consent).map(([key, value]) => {
+    const lines = linesOf(value);
+    if (!FOLDED.has(key) || lines.length === 0) return { key, label: labelOf(key), lines };
+    return {
+      key, label: labelOf(key), lines: summaryOf(value),
+      detail: lines.map((l) => `${l.lead ? `${l.lead} ` : ""}${l.text}`).join("\n"),
+    };
+  });
+}
+
+export type InstallAction =
+  | { kind: "install" | "update" | "approve"; label: string }
+  /** The scope holds this version, so nothing is left to do. */
+  | { kind: "done"; label: string };
+
+/** The button of the answer. A move that widens is an Approve, a first install is an Install. */
+export function actionOf(a: ConsentAnswer): InstallAction {
+  if (a.installed_version === null) return { kind: "install", label: "Install" };
+  if (a.installed_version === a.version) return { kind: "done", label: `Installed at version ${a.version}` };
+  if (a.widens && a.widens.length > 0) return { kind: "approve", label: "Approve and update" };
+  return { kind: "update", label: "Update" };
+}
+
+/** The title of the screen for a scope: `org` or `group:<slug>`. */
+export function scopeTitle(scope: string): string {
+  return scope === "org" ? "Install for your organization" : `Install for the group ${scope.replace(/^group:/, "")}`;
+}
+
+// ── The flow ───────────────────────────────────────────────────────────────
+
+export interface InstallView {
+  phase: "loading" | "ready" | "hidden" | "gone" | "error";
+  answer: ConsentAnswer | null;
+  busy: boolean;
+  /** A 409 moved the consent. The screen shows the new answer and a short note. */
+  changed: boolean;
+  problem: string | null;
+  result: { kind: "installed"; version: number | null } | { kind: "pending" } | null;
+}
+
+export const INITIAL_VIEW: InstallView = {
+  phase: "loading", answer: null, busy: false, changed: false, problem: null, result: null,
+};
+
+export interface InstallFlow {
+  load: () => Promise<void>;
+  install: () => Promise<void>;
+  /** The page left. No call sets a state after this. */
+  dispose: () => void;
+  view: () => InstallView;
+}
+
+/**
+ * The flow of one screen. `install` sends the hash of the answer that the screen shows. On a 409 it
+ * reads the consent again, shows the new answer with `changed` set, and sends nothing more. The
+ * installer then reads the new terms and presses the button again.
+ */
+export function createInstallFlow(
+  pkg: string, scope: string,
+  opts: { onChange: (v: InstallView) => void; fetchImpl?: typeof fetch },
+): InstallFlow {
+  const fetchImpl = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
+  let view: InstallView = INITIAL_VIEW;
+  let alive = true;
+  const set = (patch: Partial<InstallView>) => {
+    if (!alive) return;
+    view = { ...view, ...patch };
+    opts.onChange(view);
+  };
+  const apply = (read: ConsentRead, extra: Partial<InstallView> = {}) => {
+    if (read.kind === "ok") set({ phase: "ready", answer: read.answer, ...extra });
+    else if (read.kind === "hidden") set({ phase: "hidden", answer: null, ...extra });
+    else if (view.answer) set({ problem: read.message, ...extra });
+    else set({ phase: "error", problem: read.message, ...extra });
+  };
+  return {
+    view: () => view,
+    dispose: () => { alive = false; },
+    async load() {
+      const read = await getConsent(pkg, scope, fetchImpl);
+      apply(read);
+    },
+    async install() {
+      const shown = view.answer;
+      if (!shown || view.busy || view.result?.kind === "pending" || actionOf(shown).kind === "done") return;
+      set({ busy: true, problem: null, changed: false, result: null });
+      const out = await installPackage(pkg, scope, shown.consent_hash, fetchImpl);
+      if (out.kind === "changed") {
+        const read = await getConsent(pkg, scope, fetchImpl);
+        if (read.kind === "hidden") {
+          // The app left while the member read. Keep the card and say why.
+          set({ phase: "gone", busy: false, changed: false, problem: null });
+        } else {
+          apply(read, { busy: false, changed: read.kind === "ok" });
+          if (read.kind !== "ok") set({ problem: out.message });
+        }
+      } else if (out.kind === "error") {
+        set({ busy: false, problem: out.message });
+      } else if (out.kind === "pending") {
+        set({ busy: false, result: { kind: "pending" } });
+      } else {
+        // The scope holds a new version, so read the answer of now. A failed read keeps the old one.
+        const read = await getConsent(pkg, scope, fetchImpl);
+        apply(read, { busy: false, result: { kind: "installed", version: out.version } });
+      }
+    },
+  };
+}

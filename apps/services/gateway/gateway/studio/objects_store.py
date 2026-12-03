@@ -171,6 +171,30 @@ the writes. A record of another package or another org is not found, so the
 line is refused. :func:`_find_lines` reads the relations after the org lock,
 and a relation that no longer fits its line object refuses the batch.
 
+**The cross-package relations (OPM-1f).** A relation field is covered when its
+``to`` is ``<app>.<object>`` and ``packages_store.SYSTEM_MANIFESTS[<app>]``
+declares ``<object>``. Today that is ``crm.product`` only. Each other target
+(``crm.company``, ``crm.account``, a member package) and a relation inside one
+package are not checked: REL-R4 (task 3385) owns them. After the writes,
+:func:`_check_cross_relations` checks each new id of a covered field, under the
+one deadline of the batch. A create checks each id. An update checks only an
+id that the record did not hold before the batch, so an old dangling id never
+blocks another edit. A delete, a null value and a derived write check nothing.
+``studio_fields.relation_key`` normalizes each id, and an id that is not a
+UUID refuses before any statement. One statement finds the anchor row
+``system:<app>`` with the predicates of ``packages_store._SYSTEM_GET_SQL``, and
+the target object. It never calls ``ensure_system_package``, because that call
+writes and takes the ``apps`` row lock after the org lock. A missing anchor
+row refuses. One more statement for each target object reads the ids as the
+email of the viewer with NO roles, through the row rule of the target. A role
+belongs to the source package, and the owner shortcut of the source package
+does not apply. With no roles, the scope is open or reads nothing. So a row
+rule of the target object does not bind row by row here, and the scoped read
+cannot run. Any ``access`` on the target refuses every writer until REL-R4
+(task 3385). A missing, hidden, deleted, malformed or other-org id gives
+one :class:`~acb_common.studio_fields.FieldError` text that never holds the
+id. A batch with no covered id runs no statement for it.
+
 **The hierarchy (C18).** A rule of kind ``hierarchy`` makes the records of one
 object a tree, through one hot relation field that points to the same object.
 After the writes of a batch, :func:`_check_trees` walks up and down from each
@@ -233,7 +257,9 @@ keys that changed, each as ``{"old": ..., "new": ...}``. An update that
 changes no value writes no row. A delete holds each old value. A derived
 write of a roll-up parent writes no row. ``app_audit`` still holds no value.
 :func:`purge_record_changes` deletes the rows of a package in chunks, before
-:func:`purge_records`. No reader exists yet (C4a-2).
+:func:`purge_records`. :func:`list_record_changes` is the one reader
+(C4a-2). It reads through the gate of a get, and it drops each key that the
+viewer may not read, so the store keeps each value and the reader hides.
 
 **On a floor of 0 or less, a write that does not lower a group never reads
 the group.** The store adds up the net change of the batch on each key of
@@ -283,6 +309,31 @@ that the viewer can read. ``test_studio_row_rules.py`` fails each call of
 these eight that passes no viewer. C2d-a: :func:`aggregate_records` takes a REQUIRED
 ``viewer`` too, and it reads what :func:`query_records` reads.
 
+**The object options (OPM-1a).** Migration ``studio_append_only`` (562 at
+build) adds ``studio_objects.append_only`` and ``studio_objects.writer``, and
+only the sync of a publish writes them (:func:`_sync_options`).
+
+* ``append_only``: :func:`_lock_objects` refuses an update and a delete of a
+  record of the object with :class:`AppendOnly`, before any record statement,
+  and :func:`_derive_parent` refuses a derived write of a roll-up parent. The
+  database trigger ``studio_records_append_only`` refuses the same acts as a
+  backstop. It lets a delete of a cascade through (``pg_trigger_depth() > 1``),
+  so the delete of a package, an object and an org still work, and a delete of
+  :func:`purge_records`, which sets ``studio.purge`` for each chunk. The option
+  is one-way: a sync that turns it off gives the problem ``option_changed``.
+  :func:`drop_object` refuses such an object while it holds records. A sync
+  never drops an object (``object_removed``). So only the delete of a package
+  and the purge path take its records.
+* ``writer``: the name of one logic module. :func:`_lock_objects` refuses each
+  write of a record of the object, and :func:`_derive_parent` each derived
+  write, with :class:`WriterOnly`, unless the batch names that module in the
+  keyword ``logic_module`` of :func:`apply_writes`. Only
+  ``gateway/studio/logic/apply.py`` passes it, after the module ran
+  (``test_studio_append_only.py`` fails each other caller). So a form, the
+  chat, the MCP, a workflow, a bulk batch and a CSV import cannot write such a
+  record. The store checks ``writer``. The database does not, because it
+  cannot tell one module from another.
+
 ⚠️ The store does not authenticate. It only scopes. The actor of a write is
 an argument that the caller takes from the session, never from request input
 (R5, contract R11). The door (B2) checks the package, and the viewer's email
@@ -305,7 +356,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from acb_common import studio_query
-from acb_common.paging import page_line
+from acb_common.paging import PAGE_MAX, page_line
 from acb_common.studio_access import (
     AccessError,
     Grant,
@@ -323,6 +374,8 @@ from acb_common.studio_access import (
     with_formulas,
 )
 from acb_common.studio_fields import (
+    HISTORY_DECISION,
+    HISTORY_VALUES,
     HOT_TEXT_CHARS,
     MAX_FIELDS_PER_OBJECT,
     MAX_HOT_BACKFILL,
@@ -347,14 +400,18 @@ from acb_common.studio_fields import (
     hot_value,
     lines_problem,
     max_entry_bytes,
+    off_list_target,
     parse_field_spec,
     record_json,
+    record_title,
     relation_key,
     storable_text,
     stored_field,
+    title_key_of,
     validate_record,
 )
 from acb_common.studio_flags import num_f8_org
+from acb_common.studio_manifest import LOGIC_NAME
 from acb_common.studio_query import Condition, Query, QueryError, parse_query
 from acb_common.studio_rules import (
     FORMULA,
@@ -409,6 +466,8 @@ from acb_common.studio_rules import (
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from gateway.studio import files_store
+
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
 #: The advisory lock of the org. The trigger ``studio_object_fields_hot_budget``
@@ -437,11 +496,13 @@ _TURN_COLD = ", so turn a hot field cold first."
 BACKFILL_PAGE = 2_000
 
 _NAME_RE = re.compile(NAME_PATTERN, re.ASCII)
+#: OPM-1a. The name of a logic module, for ``writer`` and ``logic_module``.
+_LOGIC_NAME_RE = re.compile(LOGIC_NAME, re.ASCII)
 _ZERO_UUID = "00000000-0000-0000-0000-000000000000"
 
 _OBJECT_COLUMNS = (
     "id::text, package_id::text, name, label, created_by, created_at, updated_at, constraints, "
-    "access"
+    "access, append_only, writer"
 )
 _RECORD_COLUMNS = "id::text, object_id::text, data, created_by, updated_by, created_at, updated_at"
 #: The value columns of a hot row, as ``jsonb_to_recordset`` reads them.
@@ -454,6 +515,13 @@ _PACKAGE_SQL = (
     f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:pid AS uuid) "
     "AND format = 'manifest'"
 )
+
+#: D13c. The ``apps`` row of the package, ``FOR KEY SHARE``, as the FIRST lock
+#: of :func:`lock_record`. A ``studio_record_files`` row has a foreign key to
+#: ``apps``, so its INSERT takes this lock too. A publish holds the row ``FOR
+#: UPDATE`` and then waits for the org lock, so a render that took the org lock
+#: first would wait for the row: a deadlock. This lock comes before the org lock.
+_SHARE_PACKAGE_SQL = _PACKAGE_SQL + " FOR KEY SHARE"
 
 _OBJECT_COUNTS_SQL = (
     "SELECT count(*) FILTER (WHERE package_id = CAST(:pid AS uuid)), count(*) "
@@ -512,9 +580,11 @@ _LOCK_OBJECT_SQL = _GET_OBJECT_SQL + " FOR UPDATE"
 #: C8a: the grants of the object, and the owner of the package in lower case.
 #: The owner passes every row rule, so the store reads the owner here and never
 #: takes it from a caller. The ``apps`` row takes no lock.
+#: OPM-1a: the two object options, ``append_only`` and ``writer``.
 _SHARE_OBJECT_SQL = (
     "SELECT name, constraints, access, (SELECT lower(a.owner_email) FROM apps a "
-    f"WHERE a.organization_id = {_BOUND_ORG} AND a.id = CAST(:pid AS uuid)) "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND a.id = CAST(:pid AS uuid)), "
+    "append_only, writer "
     "FROM studio_objects "
     f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:oid AS uuid) "
     "AND package_id = CAST(:pid AS uuid) FOR KEY SHARE"
@@ -624,6 +694,21 @@ _ACCESS_ROW_SQL = (
 #: cannot read is not found, so the refusal is the one of a parent that is gone.
 _LINE_PARENTS_SCOPED_SQL = f"{_LINE_PARENTS_SQL} AND {_ACCESS_ROW_SQL}"
 
+#: OPM-1f. The objects of the system packages that the covered relations of a
+#: batch name: the owner of the anchor row, the object name, the package id,
+#: the object id, the grants and the rules. The anchor row has the predicates of
+#: ``packages_store._SYSTEM_GET_SQL``: ``format = 'manifest'`` and the owner and
+#: the slug are both ``system:<app>``. A target that the org does not hold gives
+#: no row, and each of its values then refuses. One statement for each batch.
+_CROSS_TARGETS_SQL = (
+    "SELECT a.owner_email, o.name, a.id::text, o.id::text, o.access, o.constraints "
+    "FROM apps a "
+    f"JOIN studio_objects o ON o.organization_id = {_BOUND_ORG} AND a.id = o.package_id "
+    "AND o.name = ANY(CAST(:names AS text[])) "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND a.format = 'manifest' "
+    "AND a.owner_email = ANY(CAST(:owners AS text[])) AND a.slug = a.owner_email"
+)
+
 #: Every object of one package, and then every field of those objects. The
 #: caller (``sync_objects``) holds the org lock, so the two reads agree.
 _LIST_OBJECTS_SQL = (
@@ -703,6 +788,26 @@ _DROP_OBJECT_SQL = (
     f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:oid AS uuid) RETURNING id"
 )
 
+#: OPM-1a. Whether an object is append-only and holds a record, read under the
+#: org lock before a drop. Each record write takes the org lock, so no record
+#: comes in between this read and the drop.
+_DROP_GUARD_SQL = (
+    "SELECT o.append_only, EXISTS (SELECT 1 FROM studio_records r "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND r.object_id = o.id) "
+    f"FROM studio_objects o WHERE o.organization_id = {_BOUND_ORG} "
+    "AND o.id = CAST(:oid AS uuid)"
+)
+
+#: OPM-1a. The two object options, written by the sync of a publish only.
+#: ``append_only`` is one-way: the statement keeps a stored true, so even a
+#: caller that skips the check of :func:`_plan_sync` cannot turn it off.
+_SET_OPTIONS_SQL = (
+    "UPDATE studio_objects SET append_only = (append_only OR CAST(:append_only AS boolean)), "
+    "writer = :writer, updated_at = now() "
+    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:oid AS uuid) "
+    "AND package_id = CAST(:pid AS uuid) RETURNING id"
+)
+
 #: The record and its hot rows, in one statement.
 _CREATE_RECORD_SQL = (
     "WITH r AS ("
@@ -738,6 +843,15 @@ _GET_RECORD_SQL = (
     f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid) "
     f"AND id = CAST(:rid AS uuid) AND {_IN_PACKAGE}"
 )
+
+#: REL-R1. The records of one object by id, for the titles of a page of relation
+#: cells. One statement for the whole page. The scoped form adds the row rule.
+_GET_RECORDS_SQL = (
+    f"SELECT {_RECORD_COLUMNS} FROM studio_records "
+    f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid) "
+    f"AND id = ANY(CAST(:rids AS uuid[])) AND {_IN_PACKAGE}"
+)
+_GET_RECORDS_SCOPED_SQL = f"{_GET_RECORDS_SQL} AND {_ACCESS_ROW_SQL}"
 
 #: A batch locks each record that it changes, before its first write.
 _LOCK_RECORD_SQL = _GET_RECORD_SQL + " FOR NO KEY UPDATE"
@@ -791,6 +905,33 @@ _CHANGE_SQL = (
     "CAST(:changes AS jsonb))"
 )
 
+#: C4a-2. The rows of the change history of one record. The index
+#: ``(organization_id, object_id, record_id, id)`` serves each statement below.
+#: The bound org filters it beside RLS.
+_CHANGES_OF_RECORD = (
+    f"FROM studio_record_changes WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid) AND record_id = CAST(:rid AS uuid)"
+)
+
+#: C4a-2. One page of the history, oldest first, by key. ``:keys`` are the keys
+#: that the viewer reads. An update that changed none of them is not in the
+#: statement, so the page and ``next`` never show that a hidden key changed
+#: (fix round 1). ``jsonb_exists_any`` and not ``?|``, so no driver reads a
+#: ``?`` as a bind. ``:n`` is one past the page, so the reader knows whether
+#: a next page exists.
+_CHANGES_PAGE_SQL = (
+    f"SELECT id, op, actor, via_kind, via_id, changes, at {_CHANGES_OF_RECORD} "
+    "AND id > :after AND (op <> 'update' OR jsonb_exists_any(changes, CAST(:keys AS text[]))) "
+    "ORDER BY id LIMIT :n"
+)
+
+#: C4a-2 fix round 1. The last change of a key that a row rule of the viewer
+#: reads: the change that brought the record into the scope of the viewer.
+_CHANGES_SCOPE_START_SQL = (
+    f"SELECT max(id) {_CHANGES_OF_RECORD} "
+    "AND jsonb_exists_any(changes, CAST(:wkeys AS text[]))"
+)
+
 #: The kinds of a ``via`` (C4a-1). The CHECK ``studio_record_changes_via_kind``
 #: holds the same two.
 VIA_KINDS = ("workflow_run", "agent")
@@ -842,6 +983,44 @@ class AccessDenied(ObjectStoreError):
     code = "access_denied"
 
 
+class AppendOnly(AccessDenied):
+    """OPM-1a. A record of an append-only object never changes and never goes.
+    An update, a delete, a derived write of a roll-up and the drop of such an
+    object that holds records are refused. The text names the object and never
+    a record. A correction posts a new record."""
+
+    code = "append_only"
+
+
+class WriterOnly(AccessDenied):
+    """OPM-1a. The object names one logic module as its ``writer``, and the
+    batch did not come from the apply step of that module. The text names the
+    object and the module, and never a record."""
+
+    code = "writer_only"
+
+
+class RecordChanged(ObjectStoreError):
+    """D13c. The record changed after the caller read it: its ``updated_at``
+    is not the value that the caller read. :func:`lock_record` raises it under
+    the lock, before any write. The door answers 409."""
+
+    code = "record_changed"
+
+
+def option_refusal(obj: StudioObject) -> AccessDenied | None:
+    """OPM-1a, for D13c. The error that an update of a record of *obj* gets
+    when no logic module sends it, or None. The texts are those of the batch.
+    A ``writer`` comes first, as in :func:`_lock_objects`. The door asks it
+    before a render, so no child process starts for a write that the store
+    refuses. The batch checks again under the lock."""
+    if obj.writer is not None:
+        return WriterOnly(_writer_text(obj.writer, obj.name))
+    if obj.append_only:
+        return AppendOnly(_append_only_text(obj.name))
+    return None
+
+
 class NoTree(ObjectStoreError):
     """D18-2a. The object holds no hierarchy rule, or its parent field is not
     hot, so it has no tree to read. The door answers 422 for it."""
@@ -878,6 +1057,10 @@ class StudioObject:
     constraints: tuple[Rule, ...] = ()
     #: C8a. The grants of the object, or None for an open object.
     access: tuple[Grant, ...] | None = None
+    #: OPM-1a. A record of the object never changes and never goes.
+    append_only: bool = False
+    #: OPM-1a. The one logic module that writes records of the object, or None.
+    writer: str | None = None
 
     @property
     def computed(self) -> tuple[str, ...]:
@@ -975,7 +1158,8 @@ def _object(row: Any, fields: Sequence[FieldSpec]) -> StudioObject:
         id=str(row[0]), package_id=str(row[1]), name=str(row[2]),
         label=None if row[3] is None else str(row[3]), created_by=str(row[4]),
         created_at=row[5], updated_at=row[6], fields=tuple(fields),
-        constraints=stored_rules(_json(row[7])), access=stored_access(_json(row[8])))
+        constraints=stored_rules(_json(row[7])), access=stored_access(_json(row[8])),
+        append_only=bool(row[9]), writer=None if row[10] is None else str(row[10]))
 
 
 def _record(row: Any) -> Record:
@@ -1006,7 +1190,7 @@ def _sqlstate(exc: DBAPIError) -> str | None:
     return None if code is None else str(code)
 
 
-async def _lock_org(db: Any) -> None:
+async def _lock_org(db: Any, share_package: str | None = None) -> bool:
     """Take the advisory lock of the org, and wait at most
     :data:`ORG_LOCK_WAIT_MS`. Each write and each registry change comes here.
 
@@ -1029,18 +1213,30 @@ async def _lock_org(db: Any) -> None:
     that row already. Fence:
     ``test_r8_two_deletes_and_a_publish_in_one_org_never_deadlock`` in
     ``test_studio_package_delete_r8.py``.
+
+    D13c: the render puts a file row, and its foreign key reads the ``apps``
+    row ``FOR KEY SHARE``. So :func:`lock_record` takes that row FIRST, with
+    the same bound: it passes *share_package*, and this function then runs
+    ``_SHARE_PACKAGE_SQL`` in place of the org lock and answers True when the
+    row is there. The bounded wait stays in this one function.
     """
     wait = await db.execute(text(_LOCK_WAIT_SQL), {"ms": str(ORG_LOCK_WAIT_MS)})
     old = str(wait.one()[0])
+    found = True
     try:
         async with db.begin_nested():
-            await db.execute(text(_ORG_LOCK_SQL))
+            if share_package is None:
+                await db.execute(text(_ORG_LOCK_SQL))
+            else:
+                found = (await db.execute(text(_SHARE_PACKAGE_SQL),
+                                          {"pid": share_package})).first() is not None
     except DBAPIError as exc:
         if _sqlstate(exc) in _BUSY_SQLSTATES:
             raise StoreBusy(_BUSY_MESSAGE) from None
         raise
     finally:
         await db.execute(text(_LOCK_WAIT_BACK_SQL), {"ms": old})
+    return found
 
 
 async def _org_hot(db: Any) -> int:
@@ -1062,10 +1258,19 @@ def _check_label(label: object) -> str | None:
     return label
 
 
-def _check_fields(fields: Sequence[Mapping[str, Any]]) -> list[FieldSpec]:
+def _check_fields(fields: Sequence[Mapping[str, Any]],
+                  held: Mapping[str, str] | None = None) -> list[FieldSpec]:
+    """The field specs of one object. *held* maps a field key to the ``to``
+    that the stored field holds outside the closed list of targets (REL-R4a,
+    :func:`_held_of`). Only the sync of a stored object passes it."""
     if isinstance(fields, str | bytes | Mapping):
         raise ObjectStoreError("fields must be a list of field specs")
-    specs = [parse_field_spec(f) for f in fields]
+    held = held or {}
+    # A key that is no string (a list, a dict) must reach parse_field_spec and
+    # get its FieldError. A held lookup with it would raise TypeError.
+    specs = [parse_field_spec(f, held=held.get(f.get("key")) if isinstance(f, Mapping)
+                              and isinstance(f.get("key"), str) else None)
+             for f in fields]
     if len(specs) > MAX_FIELDS_PER_OBJECT:
         raise BudgetExceeded(f"An object holds at most {MAX_FIELDS_PER_OBJECT} fields.")
     keys = [s.key for s in specs]
@@ -1305,9 +1510,19 @@ async def set_field_hot(db: Any, object_id: str, key: str, hot: bool) -> bool:
 
 async def drop_object(db: Any, object_id: str) -> bool:
     """Delete the object *object_id*, with its fields, records and hot rows (by
-    cascade). Answers False when the bound org holds no object of the id."""
+    cascade). Answers False when the bound org holds no object of the id.
+
+    OPM-1a: an append-only object that holds a record raises
+    :class:`AppendOnly` and deletes nothing. The cascade of the drop would pass
+    the trigger (``pg_trigger_depth() > 1``), so this check is the guard."""
     oid = _uuid(object_id, "object_id")
     await _lock_org(db)
+    guard = (await db.execute(text(_DROP_GUARD_SQL), {"oid": oid})).first()
+    if guard is None:
+        return False
+    if bool(guard[0]) and bool(guard[1]):
+        raise AppendOnly("This object is append-only and holds records, so it cannot go. "
+                         "Delete its package to remove them.")
     return (await db.execute(text(_DROP_OBJECT_SQL), {"oid": oid})).first() is not None
 
 
@@ -1447,11 +1662,13 @@ FIELD_REFUSED = "field_refused"
 STORE_REFUSED = "store_refused"
 #: C8a. The access of an object that the store refuses.
 ACCESS_REFUSED = "access_refused"
+#: OPM-1a. An object option that a sync cannot change: append_only turned off.
+OPTION_CHANGED = "option_changed"
 
 #: The parts of a field that a sync cannot change. ``hot`` is not one of them.
 _FIELD_ATTRS = (
     "type", "many", "options", "to", "required", "label", "lines", "min", "max", "units", "format",
-    "normal", "critical", "conversions")
+    "normal", "critical", "conversions", "system")
 
 
 #: C15a. The parts of an autonumber field that a sync cannot change, each read
@@ -1473,6 +1690,9 @@ class SyncProblem:
     field: str | None = None
     rule: str | None = None
     message: str = ""
+    #: OPM-1b. True when the store refused at a cap (:class:`BudgetExceeded`).
+    #: The message names the cap. A retry does not help, so a caller says so.
+    budget: bool = False
 
 
 class ObjectsOutOfSync(ObjectStoreError):
@@ -1494,11 +1714,13 @@ class SyncResult:
     rules_set: tuple[str, ...] = ()
     #: C8a. The objects whose grants changed.
     access_set: tuple[str, ...] = ()
+    #: OPM-1a. The objects whose options (``append_only``, ``writer``) changed.
+    options_set: tuple[str, ...] = ()
 
     @property
     def changed(self) -> bool:
         return bool(self.objects_created or self.fields_added or self.hot_changed or self.rules_set
-                    or self.access_set)
+                    or self.access_set or self.options_set)
 
 
 @dataclass
@@ -1518,6 +1740,10 @@ class _Item:
     #: C8a. The grants of the manifest, or None for an open object.
     access: tuple[Grant, ...] | None = None
     set_access: bool = False
+    #: OPM-1a. The two object options of the manifest.
+    append_only: bool = False
+    writer: str | None = None
+    set_options: bool = False
 
 
 async def list_objects(db: Any, package_id: str) -> list[StudioObject]:
@@ -1541,15 +1767,28 @@ def _rules_json(rules: Sequence[Rule]) -> str:
     return json.dumps([r.stored() for r in rules], sort_keys=True, ensure_ascii=False)
 
 
-def _read_entry(entry: Any, problems: list[SyncProblem]) -> _Item | None:
+def _held_of(row: StudioObject | None) -> dict[str, str]:
+    """REL-R4a. The ``to`` of each stored relation field of *row* that is
+    outside the closed list of targets, by field key. A2 took such a target
+    before REL-R4a, and a sync cannot change or drop the field. So the sync
+    takes the same ``to`` at the same key again. A new object holds none."""
+    if row is None:
+        return {}
+    return {f.key: str(f.to) for f in row.fields
+            if f.type == "relation" and off_list_target(f.to)}
+
+
+def _read_entry(entry: Any, problems: list[SyncProblem],
+                held: Mapping[str, str] | None = None) -> _Item | None:
     """One object of the manifest, or None with a problem. The manifest check
-    of A2 ran at publish, so this only guards the store."""
+    of A2 ran at publish, so this only guards the store. *held* is as for
+    :func:`_check_fields`."""
     name = entry.get("name") if isinstance(entry, Mapping) else None
     try:
         clean = _check_name(name)
         label = _check_label(entry.get("label"))
         raw_fields = list(entry.get("fields") or [])
-        fields = _check_fields(raw_fields)
+        fields = _check_fields(raw_fields, held)
     except FieldError as exc:
         problems.append(SyncProblem(
             FIELD_REFUSED, str(name), field=exc.field, message=exc.message))
@@ -1568,7 +1807,34 @@ def _read_entry(entry: Any, problems: list[SyncProblem]) -> _Item | None:
     except AccessError as exc:
         problems.append(SyncProblem(ACCESS_REFUSED, clean, message=exc.message))
         return None
-    return _Item(clean, label, raw_fields, fields, raw_rules, rules, access=access)
+    try:
+        append_only, writer = _check_options(entry)
+    except ObjectStoreError as exc:
+        problems.append(SyncProblem(STORE_REFUSED, clean, message=str(exc)))
+        return None
+    return _Item(clean, label, raw_fields, fields, raw_rules, rules, access=access,
+                 append_only=append_only, writer=writer)
+
+
+def _check_options(entry: Mapping[str, Any]) -> tuple[bool, str | None]:
+    """OPM-1a. The options ``append_only`` and ``writer`` of one object of the
+    manifest. ``append_only`` is a boolean, and ``writer`` is None or the name
+    of a logic module. The manifest check of A2 holds the same rule."""
+    append_only = entry.get("append_only", False)
+    if not isinstance(append_only, bool):
+        raise ObjectStoreError("append_only is true or false.")
+    return append_only, _logic_name(entry.get("writer"), "writer")
+
+
+def _logic_name(value: Any, what: str) -> str | None:
+    """None, or the name of a logic module (``studio_manifest.LOGIC_NAME``)."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not _LOGIC_NAME_RE.fullmatch(value):
+        raise ObjectStoreError(
+            f"{what} is the name of a logic module: lower-case letters, digits and _, "
+            "a letter first, at most 48.")
+    return value
 
 
 async def _plan_fields(db: Any, item: _Item, row: StudioObject,
@@ -1629,17 +1895,22 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject],
     items: list[_Item] = []
     by_name = {r.name: r for r in rows}
     for entry in objects:
-        item = _read_entry(entry, problems)
+        name = entry.get("name") if isinstance(entry, Mapping) else None
+        stored = by_name.get(name) if isinstance(name, str) else None
+        item = _read_entry(entry, problems, _held_of(stored))
         if item is None:
             continue
         item.row = by_name.get(item.name)
         if item.row is None:
             item.set_rules = bool(item.rules)
             item.set_access = item.access is not None
+            item.set_options = item.append_only or item.writer is not None
         else:
             await _plan_fields(db, item, item.row, problems)
             item.set_rules = _rules_json(item.rules) != _rules_json(item.row.constraints)
             item.set_access = _access_json(item.access) != _access_json(item.row.access)
+            _plan_options(item, item.row, problems)
+        _plan_rollup_parent(item, problems)
         items.append(item)
     kept = {i.name for i in items}
     for row in rows:
@@ -1649,6 +1920,36 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject],
                 message=f"Object `{row.name}` is not in the manifest. A published object "
                 "cannot go yet."))
     return items, problems
+
+
+def _plan_rollup_parent(item: _Item, problems: list[SyncProblem]) -> None:
+    """OPM-1a repair round 1. A roll-up writes its parent record at each write
+    of a line (:func:`_derive_parent`). So a parent that is append-only, or
+    that names a writer, would refuse every write of its lines. The publish
+    refuses such a roll-up first, with a problem that names the rule."""
+    stored = item.row.append_only if item.row is not None else False
+    if not (item.append_only or stored or item.writer is not None):
+        return
+    why = ("is append-only" if item.append_only or stored
+           else f"is written only by the logic module `{item.writer}`")
+    for rule in item.rules:
+        if rule.kind == ROLLUP:
+            problems.append(SyncProblem(
+                RULES_REFUSED, item.name, rule=rule.name,
+                message=f"Roll-up `{rule.name}` changes records of `{item.name}`, which {why}. "
+                "Remove the roll-up, or move its field to another object."))
+
+
+def _plan_options(item: _Item, row: StudioObject, problems: list[SyncProblem]) -> None:
+    """OPM-1a. The plan of the options of an object that the rows hold.
+    ``append_only`` may turn on, and never off. ``writer`` may change."""
+    if row.append_only and not item.append_only:
+        problems.append(SyncProblem(
+            OPTION_CHANGED, item.name,
+            message=f"Object `{item.name}` is append-only, and a publish cannot turn that off. "
+            "Keep append_only true."))
+        return
+    item.set_options = (row.append_only, row.writer) != (item.append_only, item.writer)
 
 
 @dataclass
@@ -1664,6 +1965,7 @@ class _Done:
     heated: list[tuple[str, str, bool]] = dc_field(default_factory=list)
     ruled: list[str] = dc_field(default_factory=list)
     accessed: list[str] = dc_field(default_factory=list)
+    optioned: list[str] = dc_field(default_factory=list)
 
 
 async def _sync_new_objects(db: Any, who: str, pid: str, items: Sequence[_Item],
@@ -1678,6 +1980,21 @@ async def _sync_new_objects(db: Any, who: str, pid: str, items: Sequence[_Item],
             raise ObjectStoreError("The package is gone.")
         done.ids[it.name] = made.id
         done.created.append(it.name)
+
+
+async def _sync_options(db: Any, pid: str, items: Sequence[_Item], done: _Done) -> None:
+    """OPM-1a. The two object options of each object whose options changed,
+    after the new objects exist. This is the one writer of the two columns."""
+    for it in items:
+        if not it.set_options:
+            continue
+        done.where, done.field = it.name, None
+        row = (await db.execute(text(_SET_OPTIONS_SQL), {
+            "oid": done.ids[it.name], "pid": pid, "append_only": it.append_only,
+            "writer": it.writer})).first()
+        if row is None:
+            raise ObjectStoreError("The object is gone.")
+        done.optioned.append(it.name)
 
 
 async def _sync_new_fields(db: Any, items: Sequence[_Item], done: _Done) -> None:
@@ -1801,6 +2118,7 @@ async def _apply_sync(db: Any, who: str, pid: str, items: Sequence[_Item]) -> Sy
             first = await _sync_rules_first(db, pid, items, done)
             await _sync_heat(db, items, done, hot=False)
             await _sync_new_objects(db, who, pid, items, done)
+            await _sync_options(db, pid, items, done)
             await _sync_new_fields(db, items, done)
             await _sync_heat(db, items, done, hot=True)
             await _sync_rules_full(db, pid, items, done, first)
@@ -1819,10 +2137,11 @@ async def _apply_sync(db: Any, who: str, pid: str, items: Sequence[_Item]) -> Sy
             message=exc.message)]) from None
     except ObjectStoreError as exc:
         raise ObjectsOutOfSync([SyncProblem(
-            STORE_REFUSED, done.where, field=done.field, message=str(exc))]) from None
+            STORE_REFUSED, done.where, field=done.field, message=str(exc),
+            budget=isinstance(exc, BudgetExceeded))]) from None
     return SyncResult(
         tuple(done.created), tuple(done.added), tuple(done.heated), tuple(done.ruled),
-        tuple(done.accessed))
+        tuple(done.accessed), tuple(done.optioned))
 
 
 async def sync_objects(db: Any, actor: str, *, package_id: str,
@@ -1843,8 +2162,10 @@ async def sync_objects(db: Any, actor: str, *, package_id: str,
     write. Each other difference is a problem: an object that the manifest no
     longer holds, a field that is gone, a field that changed (its type, ``many``,
     ``options``, ``to``, ``required`` or label), a new required field on an
-    object with records, and a refusal of a store call, rules included. A
-    problem raises :class:`ObjectsOutOfSync` with the list, and the write phase
+    object with records, a refusal of a store call, rules included, and an
+    append-only object that the manifest turns back (``option_changed``,
+    OPM-1a). An object is never dropped, so an append-only object keeps its
+    records. A problem raises :class:`ObjectsOutOfSync` with the list, and the write phase
     runs in a SAVEPOINT, so no part of it stays. Records are never rewritten.
 
     Answers None when the bound org holds no Studio package of the id, and the
@@ -1931,6 +2252,15 @@ _PURGE_SQL = (
     f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid) "
     "ORDER BY id LIMIT :n))"
 )
+
+#: OPM-1a. The mark of the purge path for the trigger ``studio_records_append_only``
+#: (migration 562). It lets a delete of a record of an append-only object
+#: through. ``set_config`` with ``true`` is local to the transaction, and the
+#: store sets it back to ``off`` after each chunk. ⚠️ The setting is NOT a
+#: privilege boundary: any SQL of the app role can set it. It only marks this
+#: path, and the store refuses every other delete of such a record first.
+_PURGE_ON_SQL = "SELECT set_config('studio.purge', 'on', true)"
+_PURGE_OFF_SQL = "SELECT set_config('studio.purge', 'off', true)"
 
 #: At most ``:n`` history rows of one object (C4a-1), by key as in
 #: :data:`_PURGE_SQL`. The subselect needs no order, because each row goes.
@@ -2044,7 +2374,13 @@ async def purge_records(db: Any, package_id: str, *, limit: int = PURGE_CHUNK,
     comes first. So the route of a delete keeps each purge inside its budget.
     A timeout rolls back this call only, deletes nothing, and raises
     :class:`StoreBusy`. A retry continues: nothing is lost. The purge runs no
-    rule of an object, because each record of the package goes."""
+    rule of an object, because each record of the package goes.
+
+    OPM-1a: each chunk runs between :data:`_PURGE_ON_SQL` and
+    :data:`_PURGE_OFF_SQL`, so the trigger lets the delete of a record of an
+    append-only object through, and a later DELETE of the same transaction
+    meets the trigger again. A failed chunk rolls back its SAVEPOINT, and that
+    rolls the setting back too."""
     pid = _uuid(package_id, "package_id")
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
         raise ObjectStoreError("limit must be a whole number from 1")
@@ -2056,7 +2392,9 @@ async def purge_records(db: Any, package_id: str, *, limit: int = PURGE_CHUNK,
             for (oid,) in found:
                 if left <= 0:
                     break
+                await db.execute(text(_PURGE_ON_SQL))
                 gone = await timed.execute(text(_PURGE_SQL), {"oid": str(oid), "n": left})
+                await db.execute(text(_PURGE_OFF_SQL))
                 left -= int(gone.rowcount or 0)
     except QueryError:
         raise StoreBusy(_BUSY_MESSAGE) from None
@@ -2125,6 +2463,9 @@ class _View:
     scope: Scope
     rules: tuple[Rule, ...] = ()
     tainted: frozenset[str] = frozenset()
+    #: C4a-2. True when the viewer is the owner of the package, from the
+    #: ``apps`` row. ``scope.open`` is True for an open object too.
+    owner: bool = False
 
     def hidden(self, data: Mapping[str, Any]) -> frozenset[str]:
         """The keys hidden on the record *data*, with each formula that reads one."""
@@ -2170,7 +2511,7 @@ async def _view(db: Any, oid: str, pid: str, viewer: Viewer) -> _View | None:
     owner = row[2] is not None and str(row[2]) == viewer.email
     rules = stored_rules(_json(row[0]))
     scope = scope_for(stored_access(_json(row[1])), viewer, owner=owner, rules=rules)
-    return _View(scope, rules, await _tainted(db, pid, rules, viewer, owner))
+    return _View(scope, rules, await _tainted(db, pid, rules, viewer, owner), owner)
 
 
 async def query_hidden_keys(db: Any, *, package_id: str, object_id: str,
@@ -2204,22 +2545,321 @@ def _scoped(sql: str, scoped_sql: str, scope: Scope, binds: dict[str, Any]) -> s
 
 
 async def get_record(db: Any, object_id: str, record_id: str, *,
-                     package_id: str, viewer: Viewer) -> Record | None:
+                     package_id: str, viewer: Viewer,
+                     budget_s: float | None = None) -> Record | None:
     """The record *record_id* of the object *object_id* of the package
     *package_id*, or None.
 
     C8a: a record that the row rule of *viewer* does not read answers None, as
-    a record that is not there does, and each hidden key leaves the answer."""
+    a record that is not there does, and each hidden key leaves the answer.
+
+    OPM-1c: with *budget_s*, the read runs under that deadline in seconds, as
+    in :func:`query_records`, and never above
+    :data:`~acb_common.studio_query.TIMEOUT_MS`. A budget of 0 or less refuses
+    with ``query_timeout`` before any statement. Without it, the read is as before."""
+    if budget_s is None:
+        view, rec = await _read_record(db, object_id, record_id, package_id=package_id,
+                                       viewer=viewer)
+    else:
+        span = min(studio_query.TIMEOUT_MS / 1000, max(0.0, float(budget_s)))
+        if span <= 0:
+            raise QueryError(studio_query.TIMEOUT, _TIMEOUT_MESSAGE)
+        async with _time_limit(db, _clock() + span) as timed:
+            view, rec = await _read_record(timed, object_id, record_id,
+                                           package_id=package_id, viewer=viewer)
+    return None if view is None or rec is None else view.shown(rec)
+
+
+#: D13c. The narrowest reader of a member: no role and no address of a real
+#: member (``.invalid`` is a reserved name). It reads an open object, and no
+#: record of an object with ``access``. The render reads the relation titles
+#: as this reader, so a PDF names a related record only when every member may
+#: read it.
+ANY_READER = Viewer("any-reader@studio.invalid")
+
+
+async def reader_hidden_keys(db: Any, *, package_id: str, object_id: str) -> frozenset[str] | None:
+    """D13c. Each key of the object *object_id* that SOME reader may not see
+    on SOME record, or None when the package holds no such object.
+
+    The readers are :data:`ANY_READER` and a reader with each one role of the
+    grants of the object. A reader with more roles sees more, never less. For
+    each, the one rule of C8a decides: ``_View.maybe_hidden``, with the
+    formula taint and the roll-up taint of that reader (:func:`_tainted`). The
+    answer is the union. A PDF that leaves these keys out shows no reader a
+    value that the reader may not see, whoever opens the file. The owner
+    passes no rule, so no owner view is in the union."""
+    oid, pid = _uuid(object_id, "object_id"), _uuid(package_id, "package_id")
+    row = (await db.execute(text(_VIEW_SQL), {"oid": oid, "pid": pid})).first()
+    if row is None:
+        return None
+    rules = stored_rules(_json(row[0]))
+    grants = stored_access(_json(row[1]))
+    roles = sorted({g.role for g in grants or ()})
+    out: frozenset[str] = frozenset()
+    for one in ((), *((r,) for r in roles)):
+        reader = Viewer(ANY_READER.email, roles=frozenset(one))
+        scope = scope_for(grants, reader, owner=False, rules=rules)
+        view = _View(scope, rules, await _tainted(db, pid, rules, reader, False))
+        out |= view.maybe_hidden()
+    return out
+
+
+async def _read_record(db: Any, object_id: str, record_id: str, *, package_id: str,
+                       viewer: Viewer) -> tuple[_View | None, Record | None]:
+    """The one gate of a record read (C8a): the view of *viewer*, and the
+    record with each value, or None when the row rule of *viewer* does not
+    read it or it is not there. The view is None when the package holds no
+    such object, or when the viewer reads no record of it. The caller hides
+    the keys. :func:`get_record` and :func:`list_record_changes` call it."""
     who = _check_viewer(viewer)
     oid = _uuid(object_id, "object_id")
     binds = {"oid": oid, "rid": _uuid(record_id, "record_id"),
              "pid": _uuid(package_id, "package_id")}
     view = await _view(db, oid, binds["pid"], who)
     if view is None or not view.scope.reads:
-        return None
+        return None, None
     sql = _scoped(_GET_RECORD_SQL, _GET_RECORD_SCOPED_SQL, view.scope, binds)
     row = (await db.execute(text(sql), binds)).first()
-    return None if row is None else view.shown(_record(row))
+    return view, None if row is None else _record(row)
+
+
+async def lock_record(db: Any, object_id: str, record_id: str, *, package_id: str,
+                      viewer: Viewer, updated_at: datetime) -> Record | None:
+    """D13c. Lock the record *record_id* of the object *object_id* for a
+    write, and check that it did not change. A twin of :func:`_read_record`.
+
+    ⚠️ **The one lock order:** the ``apps`` row ``FOR KEY SHARE``, then the
+    org lock (:func:`_lock_org`), then the object row (``_SHARE_OBJECT_SQL``),
+    then the record row ``FOR NO KEY UPDATE`` with the row rule of *viewer*.
+    The render puts a ``studio_record_files`` row, whose foreign key takes the
+    ``apps`` row ``FOR KEY SHARE``. A publish holds that row ``FOR UPDATE`` and
+    then takes the org lock. So the ``apps`` row comes first here, and the
+    render waits at it while a publish runs. Fence:
+    ``test_studio_document_render_r8.py``
+    (``test_r8_a_holder_of_the_apps_row_takes_the_org_lock_while_a_render_waits``).
+
+    Answers None when the package, the object or the record is not there, or
+    when *viewer* cannot read the record now. Raises :class:`RecordChanged`
+    when the ``updated_at`` of the record is not *updated_at*, the value that
+    the caller read before it. Raises :class:`StoreBusy` past the bound of a
+    lock wait. The locks hold to the end of the caller's transaction, and the
+    caller's batch takes them again with no wait."""
+    who = _check_viewer(viewer)
+    oid = _uuid(object_id, "object_id")
+    binds = {"oid": oid, "rid": _uuid(record_id, "record_id"),
+             "pid": _uuid(package_id, "package_id")}
+    # The apps row first, with the bound of the org lock (a publish may hold it).
+    if not await _lock_org(db, share_package=binds["pid"]):
+        return None
+    await _lock_org(db)
+    if (await db.execute(text(_SHARE_OBJECT_SQL),
+                         {"oid": oid, "pid": binds["pid"]})).first() is None:
+        return None
+    view = await _view(db, oid, binds["pid"], who)
+    if view is None or not view.scope.reads:
+        return None
+    sql = _scoped(_LOCK_RECORD_SQL, _LOCK_RECORD_SCOPED_SQL, view.scope, binds)
+    row = (await db.execute(text(sql), binds)).first()
+    if row is None:
+        return None
+    rec = _record(row)
+    if rec.updated_at != updated_at:
+        raise RecordChanged("This record changed after it was read. Make the PDF again.")
+    return rec
+
+
+@dataclass(frozen=True)
+class RecordChange:
+    """One row of the change history of a record, as a viewer reads it (C4a-2).
+
+    ``changes`` holds ``{key: {"old": ..., "new": ...}}`` with only the keys
+    that the viewer may read. ``actor`` is the address of the member who
+    wrote, or None for a viewer of an install."""
+
+    id: int
+    op: str
+    actor: str | None
+    via_kind: str | None
+    via_id: str | None
+    changes: dict[str, Any]
+    at: datetime
+
+
+@dataclass(frozen=True)
+class ChangePage:
+    """One page of the change history of a record, oldest first (C4a-2).
+    ``next`` is the id to send as ``after`` for the next page, or None when
+    the page holds the last row."""
+
+    changes: tuple[RecordChange, ...]
+    next: int | None
+
+    def without_writer(self) -> ChangePage:
+        """The page with no actor and no ``via`` (J2a: a viewer of an install),
+        as ``InstalledApp.project_record`` drops the writer."""
+        return ChangePage(tuple(replace(r, actor=None, via_kind=None, via_id=None)
+                                for r in self.changes), self.next)
+
+
+def _history_bound(value: Any, what: str, low: int, high: int) -> int:
+    """*value* as a whole number from *low* to *high*. A bool is no number."""
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise ObjectStoreError(f"{what} must be a whole number from {low} to {high}")
+    return value
+
+
+def _history_shown(fields: Sequence[FieldSpec], hidden: frozenset[str]) -> frozenset[str]:
+    """The keys of the history that a viewer reads (C4a-2): each field of the
+    object that *hidden* does not hold and whose type
+    ``studio_fields.HISTORY_DECISION`` shows. A key with no field now, or a
+    type with no decision, is dropped (fail closed)."""
+    return frozenset(f.key for f in fields if f.key not in hidden
+                     and HISTORY_DECISION.get(f.type) == HISTORY_VALUES)
+
+
+async def _scope_start(db: Any, view: _View, oid: str, rid: str) -> int | None:
+    """C4a-2 fix round 1. For a viewer that a row rule binds, the id of the
+    last change of a key that its row rules read, or None. Before that change
+    the record may have been in the rows of another person, so the viewer
+    reads the history from that change on. Each other viewer gets None."""
+    if not view.scope.row_bound:
+        return None
+    found = (await db.execute(text(_CHANGES_SCOPE_START_SQL), {
+        "oid": oid, "rid": rid, "wkeys": list(view.scope.where_keys)})).first()
+    return None if found is None or found[0] is None else int(found[0])
+
+
+def _change(row: Any, shown: frozenset[str], boundary: int | None) -> RecordChange:
+    """One row of the page with only the keys of *shown*. An update of the id
+    *boundary* shows only the new values: the old ones are of the time before
+    the record came into the scope of the viewer. A create has no old value."""
+    changes = {k: v for k, v in (_json(row[5]) or {}).items() if k in shown}
+    if boundary is not None and int(row[0]) == boundary and str(row[1]) == "update":
+        changes = {k: {"new": v.get("new") if isinstance(v, dict) else None}
+                   for k, v in changes.items()}
+    return RecordChange(int(row[0]), str(row[1]), str(row[2]), _opt(row[3]), _opt(row[4]),
+                        changes, row[6])
+
+
+async def list_record_changes(db: Any, object_id: str, record_id: str, *, package_id: str,
+                              viewer: Viewer, limit: int | None = None,
+                              after: int | None = None,
+                              only: Collection[str] | None = None) -> ChangePage | None:
+    """The change history of the record *record_id*, oldest first, one page of
+    at most *limit* rows with an id past *after* (C4a-2). Answers None when
+    the viewer may not read the history. *only* narrows the keys further (J2a:
+    the fields of the installed version).
+
+    **The gate is the gate of a get.** :func:`_read_record` decides, with the
+    row rule of *viewer*. A record that the viewer cannot read answers None,
+    as :func:`get_record` does. **A deleted record** has no row, so no row
+    rule can run on it. Only the owner of the package reads its history, and
+    each other viewer gets None (fail closed).
+
+    **The hide.** The store keeps each value, and this reader drops each key
+    that some grant of the viewer may hide (``maybe_hidden``) or that the
+    record hides now, with each formula that reads one. An old value can come
+    from a time when other grants read the record, so the reader takes the
+    wider set, and it can hide more than a get. It drops too each key with no
+    field now, and each type that ``HISTORY_DECISION`` does not show. **The
+    statement** leaves out each update that changed no shown key, so the page
+    holds *limit* rows until the history ends, and ``next`` is always the id
+    of a row of the page. A create or a delete stays, also with no shown key:
+    it shows only that the record exists, and the viewer reads the record or
+    owns the package.
+
+    **The scope start (fix round 1).** A viewer that a row rule binds reads
+    from the last change of a key that its row rules read, and that row shows
+    only the new values. So a viewer who got a record by a move never reads
+    the values of the time before the move. The owner and a viewer who reads
+    each record read the whole history."""
+    size = _history_bound(studio_query.DEFAULT_LIMIT if limit is None else limit,
+                          "limit", 1, PAGE_MAX)
+    start = _history_bound(0 if after is None else after, "after", 0, 2**63 - 1)
+    view, rec = await _read_record(db, object_id, record_id, package_id=package_id,
+                                   viewer=viewer)
+    if view is None or (rec is None and not view.owner):
+        return None
+    oid, rid = _uuid(object_id, "object_id"), _uuid(record_id, "record_id")
+    hidden = view.maybe_hidden() | (frozenset() if rec is None else view.hidden(rec.data))
+    shown = _history_shown(await _fields(db, oid), hidden)
+    if only is not None:
+        shown &= frozenset(only)
+    boundary = await _scope_start(db, view, oid, rid)
+    if boundary is not None:
+        start = max(start, boundary - 1)
+    rows = (await db.execute(text(_CHANGES_PAGE_SQL), {
+        "oid": oid, "rid": rid, "after": start, "keys": sorted(shown), "n": size + 1})).all()
+    if rec is None and not rows and start == 0:
+        # The owner names a record that never had a change: not found.
+        return None
+    page = rows[:size]
+    return ChangePage(tuple(_change(r, shown, boundary) for r in page),
+                      int(page[-1][0]) if len(rows) > size else None)
+
+
+def _opt(value: Any) -> str | None:
+    return None if value is None else str(value)
+
+
+#: REL-R1. A page names at most this many relation targets. Later ids get None.
+RELATION_NAMES_CAP = 200
+
+
+async def record_titles(db: Any, object_id: str, ids: Sequence[str], *, package_id: str,
+                        viewer: Viewer, only_keys: Collection[str] | None = None,
+                        budget_s: float | None = None) -> dict[str, str | None]:
+    """REL-R1. The title of each record in *ids* of the object *object_id* of
+    the package *package_id*, as *viewer* may read it. The key is the id as the
+    caller gave it. The value is None when the viewer may not read the record,
+    when the record is not there, when the id is no UUID, when the viewer's
+    ``hide`` hides the title field, or when the id is past the first
+    :data:`RELATION_NAMES_CAP` distinct ids. A hidden record and a missing one
+    look the same, so the answer is no oracle for an id.
+
+    The page costs a constant count of statements: the view, the fields and one
+    read of the records. The view and the row rule are those of
+    :func:`get_record`. A record with no title text is named by its id, as the
+    client does. *only_keys* limits the fields to the keys that an installed
+    version declares (J2a), so its title key is the one of that version.
+
+    The statements run in a SAVEPOINT under one deadline (:func:`_time_limit`),
+    as in :func:`query_records`. *budget_s* is a lower deadline in seconds. A
+    timeout raises ``query_timeout``, and a database error raises. Both roll
+    back the SAVEPOINT only, so the caller's transaction stays usable."""
+    who = _check_viewer(viewer)
+    oid, pid = _uuid(object_id, "object_id"), _uuid(package_id, "package_id")
+    wanted = list(dict.fromkeys(str(i) for i in ids))[:RELATION_NAMES_CAP]
+    out: dict[str, str | None] = dict.fromkeys((str(i) for i in ids), None)
+    by_uuid: dict[str, list[str]] = {}
+    for given in wanted:
+        try:
+            by_uuid.setdefault(_uuid(given, "record_id"), []).append(given)
+        except ObjectStoreError:
+            continue  # not a UUID: no record can have it, so no statement
+    if not by_uuid:
+        return out
+    span = studio_query.TIMEOUT_MS / 1000
+    if budget_s is not None:
+        span = min(span, max(0.0, float(budget_s)))
+    async with _time_limit(db, _clock() + span) as timed:
+        view = await _view(timed, oid, pid, who)
+        if view is None or not view.scope.reads:
+            return out
+        fields = [f for f in await _fields(timed, oid) if only_keys is None or f.key in only_keys]
+        binds: dict[str, Any] = {"oid": oid, "pid": pid, "rids": sorted(by_uuid)}
+        sql = _scoped(_GET_RECORDS_SQL, _GET_RECORDS_SCOPED_SQL, view.scope, binds)
+        rows = (await timed.execute(text(sql), binds)).all()
+    key = title_key_of(fields)
+    for row in rows:
+        rec = _record(row)
+        if key is not None and key in view.hidden(rec.data):
+            continue  # the viewer may not read the title: the same None
+        title = record_title(fields, rec.data) or rec.id
+        for given in by_uuid.get(str(uuid.UUID(rec.id)), ()):
+            out[given] = title
+    return out
 
 
 async def update_record(db: Any, actor: str, object_id: str, record_id: str,
@@ -2641,6 +3281,23 @@ def _q_access(rid: str) -> str:
             "AND ac.v_text = CAST(:me AS text))")
 
 
+def _q_access_probe(rid: str) -> str:
+    """The row rule of :func:`_q_access` for a WALK, as a probe by record id (task 3375).
+
+    The plain EXISTS is flattened into a semi-join, and with no statistics the planner took
+    ``studio_record_hot_num_f8_idx`` for ``ac`` and joined it to the walk by a filter: 2,003
+    edges x 671 rows of ``ac`` for each of 3 passes, 267,466 buffers and 1.4 s for 2,000
+    nodes on the box. Here the lookup sits in a subquery with ``OFFSET 0``, so it stays one
+    probe for each record id, and the object test is ``IS NOT DISTINCT FROM`` so that the
+    primary key ``(organization_id, record_id, field_key)`` is the only index with a full
+    equality prefix. The rows are the same. :func:`_q_access` stays as it is for
+    ``build_query``: a list over a big object may prefer to start from the person field."""
+    return (f"EXISTS (SELECT 1 FROM (SELECT ac.record_id FROM studio_record_hot ac "
+            f"WHERE ac.{_OF_ORG} AND ac.object_id IS NOT DISTINCT FROM CAST(:oid AS uuid) "
+            f"AND ac.record_id = {rid} AND ac.field_key = ANY(CAST(:akeys AS text[])) "
+            "AND ac.v_text = CAST(:me AS text) OFFSET 0) ap)")
+
+
 def _q_where(conditions: Sequence[Condition], params: dict[str, Any], rid: str,
              skip: int | None = None, only_hot: bool = False) -> str:
     """Each condition, with its index in *conditions*, so one statement holds
@@ -2933,6 +3590,63 @@ def _empty_page(start: int, size: int) -> RecordPage:
     return RecordPage(records=(), total=0, total_at_least=None, offset=start, limit=size, line=line)
 
 
+async def _read_records(db: Any, *, package_id: str, object_id: str, viewer: Viewer,
+                        filter: Any, sort: Any, start: int, size: int,
+                        budget_s: float | None) -> tuple[int, tuple[Record, ...]] | None:
+    """The ONE read of a set of records with a filter (C2a). The page of
+    :func:`query_records` and the lines of :func:`read_lines` (D13c-2) both
+    come from here. Each caller passes its own *size*.
+
+    Answers ``(total, records)``, or None when the bound org holds no such
+    object in the package. A viewer whose roles read no record gets
+    ``(0, ())``. The deadline is :data:`~acb_common.studio_query.TIMEOUT_MS`,
+    or *budget_s* when it is lower. The statements run in the SAVEPOINT of
+    :func:`_time_limit`, so this function opens no SAVEPOINT of its own."""
+    who = _check_viewer(viewer)
+    span = studio_query.TIMEOUT_MS / 1000
+    if budget_s is not None:
+        span = min(span, max(0.0, float(budget_s)))
+    deadline = _clock() + span
+    oid = _uuid(object_id, "object_id")
+    pid = _uuid(package_id, "package_id")
+    items = studio_query.check_shape(filter, sort)
+    await _warm_f8(db, deadline)
+    async with _time_limit(db, deadline) as timed:
+        view = await _view(timed, oid, pid, who)
+        if view is None:
+            return None
+        _refuse_hidden_query(view, items, sort)
+        if not view.scope.reads:
+            return 0, ()
+        access = (view.scope.where_keys, who.email) if view.scope.row_bound else None
+        rows = await _read_page(timed, oid, pid, filter, sort, size, start, access)
+    records = tuple(view.shown(_record(row[3:])) for row in rows if row[3] is not None)
+    return int(rows[0][0]), records
+
+
+async def read_lines(db: Any, *, package_id: str, object_id: str, via: str, parent_id: str,
+                     viewer: Viewer, limit: int,
+                     budget_s: float | None = None) -> tuple[Record, ...] | None:
+    """D13c-2. The lines of the record *parent_id*: the records of the line
+    object *object_id* whose back relation *via* names that record. Answers
+    at most *limit* records in the order of the record id, or None when the
+    bound org holds no such object in the package.
+
+    It reads with one ``eq`` filter on *via*, the filter of the sheet
+    (``relatedArgs``), through the one read of :func:`query_records`. So the
+    package check, RLS, the row rule of *viewer* and ``hot_or_small`` bind it
+    as they bind a page. It takes no lock. A refusal raises
+    :class:`~acb_common.studio_query.QueryError`. The caller passes its own
+    *limit*, and it is not cut to ``PAGE_MAX``."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ObjectStoreError("limit must be a whole number of 1 or more")
+    parent = _uuid(parent_id, "parent_id")
+    lines = [{"field": via, "op": "eq", "value": parent}]
+    got = await _read_records(db, package_id=package_id, object_id=object_id, viewer=viewer,
+                              filter=lines, sort=None, start=0, size=limit, budget_s=budget_s)
+    return None if got is None else got[1]
+
+
 async def query_records(db: Any, *, package_id: str, object_id: str, viewer: Viewer,
                         filter: Any = None, sort: Any = None, limit: Any = None,
                         offset: Any = None,
@@ -2961,27 +3675,15 @@ async def query_records(db: Any, *, package_id: str, object_id: str, viewer: Vie
     :data:`~acb_common.studio_query.TIMEOUT_MS`. A budget of 0 or less refuses
     with ``query_timeout`` before any statement.
     """
-    who = _check_viewer(viewer)
-    span = studio_query.TIMEOUT_MS / 1000
-    if budget_s is not None:
-        span = min(span, max(0.0, float(budget_s)))
-    deadline = _clock() + span
-    oid = _uuid(object_id, "object_id")
-    pid = _uuid(package_id, "package_id")
     start, size = studio_query.page_bounds(offset, limit)
-    items = studio_query.check_shape(filter, sort)
-    await _warm_f8(db, deadline)
-    async with _time_limit(db, deadline) as timed:
-        view = await _view(timed, oid, pid, who)
-        if view is None:
-            return None
-        _refuse_hidden_query(view, items, sort)
-        if not view.scope.reads:
-            return _empty_page(start, size)
-        access = (view.scope.where_keys, who.email) if view.scope.row_bound else None
-        rows = await _read_page(timed, oid, pid, filter, sort, size, start, access)
-    count = int(rows[0][0])
-    records = tuple(view.shown(_record(row[3:])) for row in rows if row[3] is not None)
+    got = await _read_records(db, package_id=package_id, object_id=object_id, viewer=viewer,
+                              filter=filter, sort=sort, start=start, size=size,
+                              budget_s=budget_s)
+    if got is None:
+        return None
+    count, records = got
+    if count == 0 and not records:
+        return _empty_page(start, size)
     exact = count < studio_query.TOTAL_CAP
     shown = len(records)
     reach = studio_query.MAX_OFFSET
@@ -3424,6 +4126,9 @@ class _Held:
     #: viewer cannot read (``studio_access.tainted_rules``). Each key that one
     #: reads is blocked, so on a change it never runs (:func:`_check_records`).
     taint: frozenset[str] = frozenset()
+    #: OPM-1a. The two object options.
+    append_only: bool = False
+    writer: str | None = None
 
     def view(self) -> _View:
         """The view of the viewer of the batch, as a read builds it."""
@@ -3476,8 +4181,12 @@ class _Batch:
     error gets its place in the list."""
 
     def __init__(self, who: str, pid: str, steps: Sequence[Write], viewer: Viewer,
-                 via: tuple[str, str] | None = None) -> None:
+                 via: tuple[str, str] | None = None,
+                 logic_module: str | None = None) -> None:
         self.who = who
+        #: OPM-1a. The logic module whose apply step sent the batch, or None.
+        #: Only ``logic/apply.py`` sets it (:func:`apply_writes`).
+        self.logic_module = logic_module
         self.pid = pid
         self.steps = steps
         #: C8a. The viewer of the batch, and whether the viewer owns the package.
@@ -3583,10 +4292,14 @@ async def _lock_objects(db: Any, batch: _Batch) -> None:
     parent objects of the roll-ups join the list, so all come in one order."""
     first: dict[str, int] = {}
     writes: set[str] = set()
+    #: OPM-1a. The first update or delete of each object, for the place of a refusal.
+    changing: dict[str, int] = {}
     for i, step in enumerate(batch.steps):
         first.setdefault(step.object_id, i)
         if step.op != "delete":
             writes.add(step.object_id)
+        if step.op != "create":
+            changing.setdefault(step.object_id, i)
     for parent, _, _ in batch.rollups:
         first.setdefault(parent, 0)
         writes.add(parent)  # a derived write computes the formulas of the parent
@@ -3596,6 +4309,7 @@ async def _lock_objects(db: Any, batch: _Batch) -> None:
         row = (await db.execute(text(_SHARE_OBJECT_SQL), {"oid": oid, "pid": batch.pid})).first()
         if row is None:
             raise RecordNotFound("This package holds no such object.")
+        append_only, writer = bool(row[4]), None if row[5] is None else str(row[5])
         fields = await _fields(db, oid)
         rules = stored_rules(_json(row[1]))
         # A delete computes nothing, so only a create or an update builds the plan.
@@ -3605,6 +4319,14 @@ async def _lock_objects(db: Any, batch: _Batch) -> None:
                           rules=rules)
         if oid in stepped and not scope.writes:
             raise AccessDenied(f"Your roles in this app cannot change records of `{row[0]}`.")
+        if oid in stepped:
+            # OPM-1a: the options refuse before any record statement. They come
+            # after the scope check, so a viewer with no write role gets the
+            # plain refusal and never learns the name of the writer module.
+            _check_writer(batch, str(row[0]), writer)
+            if append_only and oid in changing:
+                batch.index = changing[oid]
+                raise AppendOnly(_append_only_text(str(row[0])))
         tainted = await _tainted(db, batch.pid, rules, batch.viewer, batch.owner)
         # Fix round 1 (P1-4): the roll-ups of other objects that read this one.
         readers = [r for _, _, r in batch.rollups if r.source == str(row[0])]
@@ -3612,8 +4334,26 @@ async def _lock_objects(db: Any, batch: _Batch) -> None:
         blocked = blocked_keys(scope, rules, hidden, readers)
         taint = tainted_rules(scope, rules, hidden)
         batch.objects[oid] = _Held(str(row[0]), fields, rules, plan, scope, tainted, blocked,
-                                   taint)
+                                   taint, append_only, writer)
     _block_children(batch)
+
+
+def _append_only_text(name: str) -> str:
+    """OPM-1a. The one text of an update or a delete of an append-only record."""
+    return (f"Records of `{name}` are append-only, so they cannot change or go. "
+            "Post a new record that corrects it.")
+
+
+def _writer_text(writer: str, name: str) -> str:
+    """OPM-1a. The one text of a write of an object that a logic module writes."""
+    return f"Only the logic module `{writer}` writes records of `{name}`, so use its action."
+
+
+def _check_writer(batch: _Batch, name: str, writer: str | None) -> None:
+    """OPM-1a. A record of an object with a ``writer`` is written only by the
+    apply step of that module. The batch names its module in ``logic_module``."""
+    if writer is not None and batch.logic_module != writer:
+        raise WriterOnly(_writer_text(writer, name))
 
 
 def _block_children(batch: _Batch) -> None:
@@ -3853,6 +4593,134 @@ async def _check_line_parents(db: Any, batch: _Batch, deadline: float) -> None:
                 if rid not in found:
                     batch.index = index
                     raise _no_parent(link)
+
+
+# --- the cross-package relations (OPM-1f) ---------------------------------------
+#
+# A relation field whose `to` is `<app>.<object>`, where `<object>` is an object
+# of `packages_store.SYSTEM_MANIFESTS[<app>]`, is covered. Today that is
+# `crm.product` only. Each other target stays unchecked: a core CRM target and
+# a member package wait for REL-R4 (task 3385).
+#
+#   4b. `_check_cross_relations` runs after the writes, beside the check of the
+#       line parents, under the one deadline of the batch. Each new id of a
+#       covered field must name a record of the target object that the member
+#       can read. A missing, hidden, deleted, malformed or other-org id gets one
+#       text, so a refusal tells nothing more.
+
+
+def _covered_fields(held: _Held, manifests: Mapping[str, Mapping[str, Any]]
+                    ) -> list[tuple[FieldSpec, str, str]]:
+    """OPM-1f. Each covered relation field of *held*, with its app and its
+    target object. *manifests* is ``packages_store.SYSTEM_MANIFESTS``. Runs no
+    statement."""
+    out: list[tuple[FieldSpec, str, str]] = []
+    for field in held.fields:
+        if field.type != "relation" or field.lines is not None or not isinstance(field.to, str):
+            continue
+        app, dot, name = field.to.partition(".")
+        objects = (manifests.get(app) or {}).get("objects") if dot else None
+        if isinstance(objects, list) and any(
+                isinstance(o, Mapping) and o.get("name") == name for o in objects):
+            out.append((field, app, name))
+    return out
+
+
+def _relation_ids(field: FieldSpec, value: Any) -> list[str]:
+    """The ids that a checked value of the relation *field* holds."""
+    values = value if field.many and isinstance(value, list) else [value]
+    return [str(v["id"]) for v in values if isinstance(v, Mapping) and isinstance(v.get("id"), str)]
+
+
+def _cross_place(batch: _Batch, oid: str, rid: str, key: str, first: int) -> int:
+    """The place of the last write of the batch that sent *key* for the record
+    *rid*, or *first* when no write sent it."""
+    place = first
+    for i, step in enumerate(batch.steps):
+        if step.object_id != oid or step.op == "delete" or not isinstance(step.data, Mapping):
+            continue
+        target = batch.made.get(i) if step.op == "create" else step.record_id
+        if target == rid and key in step.data:
+            place = i
+    return place
+
+
+def _no_target(key: str, app: str, name: str) -> FieldError:
+    """OPM-1f. The one text of a covered id that names no record that the
+    member can read. It never holds the id."""
+    return FieldError(key, f"Field `{key}` names no `{app}.{name}` record that you can read.")
+
+
+def _cross_wanted(batch: _Batch, manifests: Mapping[str, Mapping[str, Any]]
+                  ) -> dict[tuple[str, str], dict[str, tuple[int, str]]]:
+    """OPM-1f. The new ids of the covered fields of the batch, by target, each
+    with the place of its write and the field key. A create names each id. An
+    update names only an id that the record did not hold before the batch, so
+    an old dangling id never blocks another edit. A delete and a null name
+    none. An id that is not a UUID refuses here, before any statement."""
+    covered = {oid: found for oid, held in batch.objects.items()
+               if (found := _covered_fields(held, manifests))}
+    out: dict[tuple[str, str], dict[str, tuple[int, str]]] = {}
+    if not covered:
+        return out
+    for (oid, rid), mark in sorted(batch.marks.items(), key=lambda kv: kv[1].index):
+        fields = covered.get(oid)
+        if fields is None or mark.after is None or mark.derived:
+            continue
+        for field, app, name in fields:
+            before = {relation_key(i) for i in _relation_ids(
+                field, (mark.before or {}).get(field.key))}
+            for raw in _relation_ids(field, mark.after.get(field.key)):
+                key = relation_key(raw)
+                if key in before:
+                    continue
+                index = _cross_place(batch, oid, rid, field.key, mark.index)
+                if not _plain_id(key):
+                    batch.index = index
+                    raise _no_target(field.key, app, name)
+                out.setdefault((app, name), {}).setdefault(key, (index, field.key))
+    return out
+
+
+async def _check_cross_relations(db: Any, batch: _Batch, deadline: float) -> None:
+    """Step 4b (OPM-1f). Each new id of a covered relation names a record of the
+    target object of the system package that the member can read.
+
+    The member reads as ``Viewer(email)`` with NO roles, because a role belongs
+    to the source package. The target rule binds through ``scope_for``. The
+    check never takes the owner shortcut of the source package. A batch with no
+    covered id runs no statement. Any other batch runs one resolve statement
+    and one read for each target object, under the one deadline of the batch.
+
+    The import is local, because ``packages_store`` imports this module. The
+    check never calls ``ensure_system_package``: that call writes, and it takes
+    the ``apps`` row lock after the org lock. A missing anchor row refuses."""
+    from gateway.studio import packages_store
+
+    wanted = _cross_wanted(batch, packages_store.SYSTEM_MANIFESTS)
+    if not wanted:
+        return
+    owner_of = {app: packages_store.system_owner(app) for app, _ in wanted}
+    binds: dict[str, Any] = {"owners": sorted(set(owner_of.values())),
+                             "names": sorted({name for _, name in wanted})}
+    reader = Viewer(batch.viewer.email)
+    async with _time_limit(db, deadline, _RULE_TIMEOUT_MESSAGE) as timed:
+        rows = (await timed.execute(text(_CROSS_TARGETS_SQL), binds)).all()
+        targets = {(str(r[0]), str(r[1])): r for r in rows}
+        for (app, name), ids in sorted(wanted.items()):
+            row = targets.get((owner_of[app], name))
+            found: set[str] = set()
+            if row is not None:
+                scope = scope_for(stored_access(_json(row[4])), reader, owner=False,
+                                  rules=stored_rules(_json(row[5])))
+                if scope.reads:
+                    read = {"oid": str(row[3]), "pid": str(row[2]), "ids": sorted(ids)}
+                    sql = _scoped(_LINE_PARENTS_SQL, _LINE_PARENTS_SCOPED_SQL, scope, read)
+                    found = {str(r[0]) for r in (await timed.execute(text(sql), read)).all()}
+            for rid, (index, key) in sorted(ids.items(), key=lambda kv: kv[1][0]):
+                if rid not in found:
+                    batch.index = index
+                    raise _no_target(key, app, name)
 
 
 def _refuse_hidden_write(held: _Held, data: Any, *, create: bool = False) -> None:
@@ -4119,6 +4987,64 @@ async def _fill_autonumbers(db: Any, batch: _Batch, oid: str, held: _Held, data:
     return out
 
 
+#: D13b-2. The one sentence of a file id that an update may not set. It is the
+#: same for each cause: a file of another org, package, object, record or field,
+#: or an id that names no file. So a refusal tells nothing of a file elsewhere.
+_FILE_NOT_HELD = ("Field `{key}` takes the id of a file that this field of this record "
+                  "holds. This record holds no such file.")
+#: D13b-2. A create names no file id: a file row names a record, and a new record
+#: has none yet.
+_FILE_ON_CREATE = ("Field `{key}` takes no file id on a new record. Save the record "
+                   "first, then add the file.")
+
+
+def _file_ids(value: Any) -> list[str]:
+    """D13b-2. The file ids of one value of a ``file`` field, as
+    ``validate_record`` keeps it: one ``{"id": ...}``, or a list of them for a
+    ``many`` field."""
+    items = value if isinstance(value, list) else [value]
+    return [v["id"] for v in items if isinstance(v, Mapping) and isinstance(v.get("id"), str)]
+
+
+def _refuse_files_on_create(held: _Held, checked: Mapping[str, Any]) -> None:
+    """D13b-2. A create that names a file id is refused. A file row names its
+    record by a foreign key, so no row can name a record that does not exist
+    yet. No statement runs."""
+    for f in held.fields:
+        if f.type == "file" and _file_ids(checked.get(f.key)):
+            raise FieldError(f.key, _FILE_ON_CREATE.format(key=f.key))
+
+
+async def _check_files(db: Any, batch: _Batch, oid: str, rid: str, held: _Held,
+                       changes: Mapping[str, Any], before: Mapping[str, Any] | None,
+                       checked: Mapping[str, Any]) -> None:
+    """D13b-2. Each file id that an update sets must name a row of
+    ``studio_record_files`` of the bound org, this package, this object, this
+    record and this field. One statement reads all the ids of the write
+    (:func:`files_store.held_files`).
+
+    Only a key that the update names is checked, so a value that the write
+    does not name stays. An id that the field held before this write is not
+    checked again: the Form block sends each field on an edit, so an edit
+    that does not touch the file still names it. Each id of a ``many`` list is
+    checked."""
+    wanted: list[tuple[str, str]] = []
+    for f in held.fields:
+        if f.type != "file" or f.key not in changes:
+            continue
+        old = set(_file_ids((before or {}).get(f.key)))
+        for fid in _file_ids(checked.get(f.key)):
+            if fid not in old and (f.key, fid) not in wanted:
+                wanted.append((f.key, fid))
+    if not wanted:
+        return
+    found = await files_store.held_files(db, package_id=batch.pid, object_id=oid,
+                                         record_id=rid, wanted=wanted)
+    for key, fid in wanted:
+        if (key, fid) not in found:
+            raise FieldError(key, _FILE_NOT_HELD.format(key=key))
+
+
 async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     """Step 4, for one write. Only this function runs the three write statements."""
     oid = step.object_id
@@ -4139,6 +5065,8 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
         checked = validate_record(plain, data)
         # Fix round 3 (rule 2): the access rules come before each formula.
         _check_write(held, None, checked, _sent(held, step.data))
+        # D13b-2: a new record holds no file yet.
+        _refuse_files_on_create(held, checked)
         clean = run_formulas(held.plan, held.name, checked)
         moves = _line_moves(batch, oid, None, clean)
         row = (await db.execute(text(_CREATE_RECORD_SQL), {
@@ -4179,6 +5107,9 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     # formula error or rule refusal comes first. The formulas then keep the
     # stored value of each frozen target (`_formulas`).
     _check_write(held, mark.after, checked)
+    # D13b-2: each file id that the update sets names a file of this record.
+    await _check_files(db, batch, oid, str(step.record_id), held, changes, mark.after,
+                       checked)
     clean = _formulas(held, checked, mark.after)
     if _line_moves(batch, oid, mark.after, clean):
         batch.moved[(oid, str(step.record_id))] = batch.index
@@ -4462,6 +5393,10 @@ async def _derive_parent(timed: _Timed, batch: _Batch, key: tuple[str, str],
     also for a single delete (:func:`delete_record` takes one)."""
     oid, rid = key
     held, mark = batch.objects[oid], batch.marks[key]
+    # OPM-1a: a derived write is a write of the parent record too.
+    if held.append_only:
+        raise AppendOnly(_append_only_text(held.name))
+    _check_writer(batch, held.name, held.writer)
     plan = held.plan
     assert plan is not None  # the parent holds a roll-up, so it has a plan
     clean = _formulas(held, validate_record(list(plan.plain), without_targets(plan, data)),
@@ -4571,10 +5506,11 @@ async def _run_steps(db: Any, batch: _Batch) -> list[Record | bool]:
         batch.index = i
         answers.append(await _apply_write(db, batch, step))
     # One deadline (C1b) for every read after the writes: the parents of the
-    # lines (C13), the aggregates and the derived writes of the roll-ups (C7b),
-    # then the key checks.
+    # lines (C13), the targets of the cross-package relations (OPM-1f), the
+    # aggregates and the derived writes of the roll-ups (C7b), then the key checks.
     deadline = _clock() + studio_query.TIMEOUT_MS / 1000
     await _check_line_parents(db, batch, deadline)
+    await _check_cross_relations(db, batch, deadline)
     await _recompute_parents(db, batch, deadline)
     _check_org_caps(batch, usage, await _org_usage(db))
     keys = _check_records(batch)
@@ -4626,13 +5562,14 @@ def _masked(batch: _Batch, exc: Exception) -> Exception:
 
 async def _apply_batch(db: Any, who: str, pid: str, steps: list[Write],
                        viewer: Viewer,
-                       via: tuple[str, str] | None = None) -> list[Record | bool]:
+                       via: tuple[str, str] | None = None,
+                       logic_module: str | None = None) -> list[Record | bool]:
     """The one path of a record write. An error rolls back the SAVEPOINT as it
     leaves the block, so the batch writes nothing and the caller's earlier work
     stays."""
     if not steps:
         return []
-    batch = _Batch(who, pid, steps, viewer, via)
+    batch = _Batch(who, pid, steps, viewer, via, logic_module)
     try:
         async with db.begin_nested():
             answers = await _run_steps(db, batch)
@@ -4647,7 +5584,8 @@ async def _apply_batch(db: Any, who: str, pid: str, steps: list[Write],
 
 async def apply_writes(db: Any, actor: str, *, package_id: str,
                        writes: Sequence[Write], viewer: Viewer,
-                       via: tuple[str, str] | None = None) -> list[Record | bool]:
+                       via: tuple[str, str] | None = None,
+                       logic_module: str | None = None) -> list[Record | bool]:
     """Apply *writes* to the package *package_id*, all or none (C1b).
 
     Answers one item for each write: the :class:`Record` of a create or an
@@ -4671,12 +5609,29 @@ async def apply_writes(db: Any, actor: str, *, package_id: str,
     ``(kind, id)`` with a kind of :data:`VIA_KINDS`. The caller takes it from
     the session, never from request input (R5). A bad *via* raises
     :class:`ObjectStoreError` before any statement.
+
+    OPM-1a: *logic_module* names the logic module whose apply step sent the
+    batch. ⚠️ Only ``gateway/studio/logic/apply.py`` passes it, with the name
+    of the module that ran, never a name from request input. The fence
+    ``test_studio_append_only.py`` fails each other caller. A write of an
+    object whose ``writer`` is another module, or that has a ``writer`` while
+    *logic_module* is None, gives :class:`WriterOnly`. An update or a delete
+    of a record of an append-only object gives :class:`AppendOnly`.
+
+    OPM-1f: a batch also reads past its own package for one check. Each new id
+    of a relation to an object of a system package (today ``crm.product``) must
+    name a record of that object in the bound org. The read runs as the email
+    of *viewer* with no roles, through the row rule of the target object. An id
+    that is missing, hidden, deleted, of another form or of another org gives
+    :class:`~acb_common.studio_fields.FieldError` with one text for the key. A
+    relation to any other target is not checked.
     """
     who = _actor(actor)
     seen = _check_viewer(viewer)
     pid = _uuid(package_id, "package_id")
     how = _via(via)
-    return await _apply_batch(db, who, pid, _clean_writes(writes), seen, how)
+    module = _logic_name(logic_module, "logic_module")
+    return await _apply_batch(db, who, pid, _clean_writes(writes), seen, how, module)
 
 
 async def _one_write(db: Any, who: str, package_id: str, write: Write,
@@ -4838,8 +5793,8 @@ def _tree_read_sql(roots: str, scoped: bool = False) -> str:
     at a record that the viewer cannot read, and the subtree below it is cut.
     The limit, the levels and the parent ids count only the records that the
     viewer reads."""
-    root_rule = " AND " + _q_access("r.id") if scoped else ""
-    step_rule = " AND " + _q_access("h.record_id") if scoped else ""
+    root_rule = " AND " + _q_access_probe("r.id") if scoped else ""
+    step_rule = " AND " + _q_access_probe("h.record_id") if scoped else ""
     return (
         "WITH RECURSIVE " + _TREE_KIDS + ", roots AS (" + roots + " AND " + _IN_PACKAGE + root_rule + "), "
         "tree(id, parent, depth, path, key) AS ("

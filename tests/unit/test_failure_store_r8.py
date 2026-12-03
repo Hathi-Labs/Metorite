@@ -50,6 +50,7 @@ from acb_common import failure_log as fl
 from acb_common.db import bind_tenant, release_tenant
 from sqlalchemy import text
 
+from tests.unit import _definer_lookups as definer_mig
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _APP_ROLE,
@@ -111,6 +112,9 @@ def world(promoted, app_engine):  # noqa: F811
     body = _migration().replace("acb_app", _APP_ROLE)
     with p.admin_engine.begin() as c, c.connection.dbapi_connection.cursor() as cur:
         cur.execute(body)
+    # The old file put its old guard back on a lookup that acb_definer owns.
+    # The ladder runs 550 after it, so the replay does too (AROH-1c).
+    definer_mig.reapply(p.admin_engine)
     org_c = str(uuid.uuid4())
     with p.admin_engine.begin() as c:
         c.execute(text("INSERT INTO organization (id, slug, display_name) "
@@ -273,6 +277,59 @@ def test_the_door_and_mcp_values_of_tof_2d_pass_the_store(world, monkeypatch) ->
     platform = _admin(world, "SELECT tool, exc_type, code_site FROM failure_fingerprints")
     assert len(platform) == 8
     assert "acme" not in repr(platform) and "ravi" not in repr(platform).lower()
+
+
+def test_an_inline_build_failure_lands_under_the_tenant(world, monkeypatch) -> None:
+    """SBX-20b (``agent_sandbox.md`` §12.8 decision 6, done-when 13), R8. The
+    failure row of an inline build passes the CHECKs of the store through the
+    one writer, under the bound tenant: the platform name ``user_tool``, the
+    raw name ``build_tool`` in the tenant column only, the source
+    ``chat_tool`` and the type of ``UserToolBuildFailed``. RLS shows it to
+    its own org only, and the platform rows hold no member text."""
+    from acb_common import get_settings
+    from acb_skills import user_tool_build as ute
+
+    class Down:
+        async def incr(self, *a: Any, **k: Any) -> int:
+            raise ConnectionError("no redis in this suite")
+
+        expire = incr
+
+    fl._reset_for_tests()
+    monkeypatch.setattr(get_settings(), "tool_failure_log_orgs", world.a)
+    monkeypatch.setattr(fl, "_redis", lambda: Down())
+
+    async def go() -> int:
+        url = world.p.app_url.render_as_string(hide_password=False)
+        async with tenant_engine_scope(url):
+            token = bind_tenant(world.a)
+            try:
+                ute._inline_failure(ute.NO_PASS, member="Ravi@Tof2b.test", run="run-inline",
+                                    thread="thread-inline")
+            finally:
+                release_tenant(token)
+            took = await fl.flush()
+            await fl.stop_drain()
+            return took
+
+    try:
+        assert asyncio.run(go()) == 1
+    finally:
+        fl._reset_for_tests()
+    [row] = _admin(world, "SELECT organization_id::text, tool, tool_name, error_code, source, "
+                   "surface, exc_type, member_email, run_id, session_id FROM failure_events")
+    assert row == (world.a, "user_tool", "build_tool", "exception", "chat_tool", "chat",
+                   "acb_skills.user_tool_build.UserToolBuildFailed", "ravi@tof2b.test",
+                   "run-inline", "thread-inline"), row
+    with world.app.connect() as c, c.begin():
+        c.execute(text(_BIND), {"o": world.b})
+        assert c.execute(text("SELECT count(*) FROM failure_events")).scalar() == 0
+    with world.app.connect() as c, c.begin():
+        c.execute(text(_BIND), {"o": world.a})
+        assert c.execute(text("SELECT count(*) FROM failure_events")).scalar() == 1
+    platform = _admin(world, "SELECT tool, exc_type, code_site FROM failure_fingerprints")
+    assert len(platform) == 1 and platform[0][0] == "user_tool"
+    assert "ravi" not in repr(platform).lower() and "build_no_pass" not in repr(platform)
 
 
 # ── b. Refusals (P3) ─────────────────────────────────────────────────────────

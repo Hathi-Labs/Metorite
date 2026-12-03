@@ -37,6 +37,14 @@ seconds (``handled.handled_run``). The answer gains ``handled``, what the
 apps closed for the member today, and ``handled_ok``, the claim flag. Neither
 is a card or a group, and neither counts against ``limit``.
 
+**Why am I seeing this** (MD-9, LOOP-4b, ``proactive_loop.md`` §7.2 W1 to
+W5). For an org in ``MY_DAY_LEARN_ORGS``, ``feed_answer`` adds ``why_seen`` to
+each card of its answer, after the order and the cut. It is a list of
+sentences that code writes (``feed_why.explain``). A failed state read or a
+failed learned read gives no key, and an org off the list keeps its bytes.
+``feed_cards`` adds no key, so the reach loop and the briefs see none. Fence:
+``tests/unit/test_feed_why.py`` and ``test_my_day_state.py``.
+
 **The read cache** (MD-5a, §8.4) wraps the run: ``shell_feed`` asks
 ``cache.serve``, and only a miss calls ``feed_answer``. ``feed_answer`` hands
 back the answer with its time edges, so the cache knows when the clock changes
@@ -98,7 +106,7 @@ from zoneinfo import ZoneInfo
 from acb_auth import UserContext, get_current_user
 from acb_common.priority import task_cell
 from fastapi import Depends, HTTPException, Request, Response
-from gateway.routes.shell import cache, feed_rank, handled, needs, state
+from gateway.routes.shell import cache, feed_rank, feed_why, handled, needs, state
 from gateway.routes.shell.needs import (
     PER_APP,
     Found,
@@ -1102,6 +1110,70 @@ register(Provider("agent_questions", ("projects",), _agent_questions, QUESTION_K
                   needs=False, gated=True, app="projects"))
 
 
+# ── Idle work (IDLE-6d, agent_coordination.md §3.12.21, feed only, gated) ────
+#
+# `idle_work`: the work that the machines would do when idle, as ONE card. The
+# source reads the machine record through its one read,
+# `box_health.list_agent_machines` (SW-77b), and sums it with
+# `box_health.idle_would`: M is the sum of `would` over S1 to S7 and UNKNOWN,
+# in the rows that are not offline. It writes no SQL, and this file names no
+# table. The read decides who sees which counts: a member sees the boxes of
+# the member's own connections, and a holder of `data:org:read` sees every box
+# of the organization. So `hash_permission` keeps that grant in the cache key.
+#
+# Gated like the other feed-only sources (MD-3b): it runs only while
+# `MY_DAY_PROVIDERS` lists `idle_work`, so the answer of the feed does not
+# change by one byte before the flip. `AGENT_BOX_HEALTH_ORGS` gates it inside
+# too (`SourceAbsent`), as the read answers 404. No count, no card: M = 0 gives
+# no signal, so the card never says "0". Its one act opens the Agents map in
+# Projects. The item detail stays in the report on each box.
+#
+# Fence: `tests/unit/test_feed_idle_work.py` and its `_r8` twin.
+
+IDLE_WORK_KINDS = frozenset({"idle_work"})
+#: The link of the card: Projects, where the Agents map draws.
+IDLE_WORK_HREF = "/projects"
+
+
+def _idle_work_signal(total: int, machines: int, reported_at: Any) -> Signal:
+    """The one card of the idle work: *total* is M, *machines* the count of the
+    machines that hold some of it, and *reported_at* the newest report among
+    them. The signal id is the UTC date of that report, so a dismiss holds for
+    that day, and the count of each minute does not bring the card back."""
+    at = _instant(reported_at)
+    day = at.astimezone(ZoneInfo("UTC")).date().isoformat() if at is not None else "undated"
+    title = f"Idle work ({total})"
+    return Signal(
+        signal_id=f"machines:idle:{day}", app="projects", kind="idle_work",
+        entity={"type": "machines", "id": day, "label": title}, title=title,
+        facts={"total": total, "machines": machines, "reported_at": _iso(at)},
+        href=IDLE_WORK_HREF,
+        acts=(link("open-agents-map", "Open the Agents map", IDLE_WORK_HREF),),
+        at=_iso(at),
+    )
+
+
+async def _idle_work(user: UserContext) -> Found:
+    from acb_auth import agent_oauth
+    from gateway.routes import box_health
+
+    if not agent_oauth.box_health_allowed(getattr(user, "organization_id", None)):
+        raise needs.SourceAbsent("AGENT_BOX_HEALTH_ORGS does not hold the org")
+    # The one read of the machine record: its session, its tenant and its rule.
+    answer = await box_health.list_agent_machines(user=user)
+    machines = list(answer.get("machines") or [])
+    total, held = box_health.idle_would(machines)
+    newest = max((m["reported_at"] for m in machines
+                  if not m.get("offline") and m.get("reported_at")), default=None)
+    signals = [_idle_work_signal(total, held, newest)] if total > 0 else []
+    return Found([], total, capped=bool(answer.get("truncated")), signals=lambda: signals)
+
+
+register(Provider("idle_work", ("projects",), _idle_work, IDLE_WORK_KINDS,
+                  needs=False, gated=True, app="projects",
+                  hash_permission="data:org:read"))
+
+
 # ── Knowledge (WS-61 KB-9a and KB-9b, knowledge_base.md §9, feed only, gated) ─
 #
 # Three kinds, one source. `kb_gap` keys on `knowledge:gap:<id>`: a question
@@ -1445,6 +1517,22 @@ def _provider_line(_facts: dict[str, Any]) -> str:
     return "An AI vendor account needs a look. Open the provider page."
 
 
+def _ask_line(_facts: dict[str, Any]) -> str:
+    """The why line of ``connection_ask`` (WS-STU I8b-1b). The source gives no
+    feed signal today, so no card uses it. A fixed sentence: it names no
+    member, because an ask holds no member text (``ai_studio.md`` §8.2)."""
+    return "A member asked an admin to connect this. Open the connect page."
+
+
+def _idle_work_line(facts: dict[str, Any]) -> str:
+    """The why line of ``idle_work`` (IDLE-6d). A code template over two
+    counts: never a word that a box wrote."""
+    total, machines = int(facts.get("total") or 0), int(facts.get("machines") or 0)
+    items = "1 item" if total == 1 else f"{total} items"
+    boxes = "1 machine holds" if machines == 1 else f"{machines} machines hold"
+    return f"{boxes} {items} of idle work. The report on each machine lists them."
+
+
 def _review_line(facts: dict[str, Any], tz: ZoneInfo, today: date) -> str:
     """The why line of ``doc_needs_review`` (KB-9b). It names the review date
     and nothing else: no person."""
@@ -1475,6 +1563,10 @@ _ORG_CARD_LINES: dict[str, tuple[str, Any]] = {
     "source_sync_failed": ("source_failed", lambda f, _tz, _today: _source_line(f)),
     # AO-2: the AI vendor alert of the operator's admins.
     "provider_alert": ("provider_alert", lambda f, _tz, _today: _provider_line(f)),
+    # WS-STU I8b-1b: a member asks an admin to connect a provider.
+    "connection_ask": ("connection_ask", lambda f, _tz, _today: _ask_line(f)),
+    # IDLE-6d: the idle work of the machines that the member may see.
+    "idle_work": ("idle_work", lambda f, _tz, _today: _idle_work_line(f)),
 }
 
 
@@ -1906,10 +1998,31 @@ async def feed_cards(user: UserContext, now: datetime | None = None, *,
 async def feed_answer(user: UserContext, size: int) -> cache.Computed:
     """One run of the providers: the answer, and what the read cache needs
     to keep it (its time edges, and whether item 18 lets it be stored)."""
-    fr = await feed_cards(user, read=True)
+    # PZ-57: the member's own concerns, read beside the providers. With the
+    # flag off for the org, no task starts and no session opens.
+    watch = asyncio.create_task(state.concern_read(user)) if state.concerns_on(user) else None
+    try:
+        fr = await feed_cards(user, read=True)
+    except BaseException:
+        if watch is not None:
+            watch.cancel()
+        raise
     joined, closed, now, tz = fr.joined, fr.closed, fr.now, fr.tz
     assert closed is not None  # read=True runs the Handled reads
     cards = feed_rank.order(fr.cards, size)
+    # A concern moves a card up inside its group, after the cut, so the set
+    # of cards is the set of `order` (§20.1 item 3).
+    concern_ok = True
+    if watch is not None:
+        found, concern_ok = await watch
+        cards = feed_rank.by_concern(cards, found)
+    # LOOP-4b (W1, W2): only the cards of this answer take `why_seen`, each in
+    # a new dict, so no card of `fr.cards` changes. Only when the org learns
+    # and both reads were sound. So an org off the list keeps its bytes (P5).
+    taught = joined.taught
+    if joined.ok and taught is not None and taught.ok:
+        cards = [{**c, "why_seen": feed_why.explain(c, taught, joined.acted, now)}
+                 for c in cards]
     counts = {g: sum(1 for c in cards if c["group"] == g) for g in feed_rank.GROUPS}
     body = {
         "cards": cards,
@@ -1940,5 +2053,6 @@ async def feed_answer(user: UserContext, size: int) -> cache.Computed:
         edges.append(joined.snooze_edge)
     # LOOP-4a: a fault of the learned path sets `cacheable` False and leaves
     # `ok` True, so the answer is served and not stored.
-    kept = joined.ok and joined.cacheable and fr.band_ok
+    # PZ-57 review P2: a failed concern read is served, never stored.
+    kept = joined.ok and joined.cacheable and fr.band_ok and concern_ok
     return cache.Computed(body, tuple(edges), cache.storable(body, state_ok=kept))

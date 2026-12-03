@@ -273,7 +273,7 @@ export default function NotesPage() {
                   onClick={() => setShowNewMenu((v) => !v)}
                   aria-label="More ways to start"
                   aria-expanded={showNewMenu}
-                  className="tech-transition rounded-r-lg border-l border-primary-foreground/20 bg-primary px-2 py-2 text-primary-foreground hover:opacity-90"
+                  className="tech-transition rounded-r-lg border-l border-primary-foreground/20 bg-primary px-2 py-2 text-primary-foreground hover:bg-primary-hover"
                 >
                   ▾
                 </button>

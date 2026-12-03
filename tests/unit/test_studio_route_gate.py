@@ -100,6 +100,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     # F2a, the skill routes.
     ("GET", "/studio/skills"),
     ("POST", "/studio/skills"),
+    # TOF rung 1 (task 3830): does a saved skill match these words.
+    ("POST", "/studio/skills/match"),
     ("GET", "/studio/skills/{skill_id}"),
     ("GET", "/studio/skills/{skill_id}/versions/{version}"),
     ("POST", "/studio/skills/{skill_id}/versions"),
@@ -128,9 +130,14 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/studio/packages"),
     ("GET", "/studio/packages/{package_id}"),
     ("PUT", "/studio/packages/{package_id}/draft"),
+    # WS-STU G8a, the draft files of a package (behind the code-right gate).
+    ("GET", "/studio/packages/{package_id}/files"),
+    ("PUT", "/studio/packages/{package_id}/files"),
     # C11b, the CSV import of an object.
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import"),
     ("POST", "/studio/packages/{package_id}/objects/{object_name}/import/preview"),
+    # WS-STU D13b, the file of one record.
+    ("GET", "/studio/packages/{package_id}/objects/{object_name}/records/{record_id}/files/{file_id}"),
     ("POST", "/studio/packages/{package_id}/versions"),
     ("GET", "/studio/packages/{package_id}/versions"),
     ("GET", "/studio/packages/{package_id}/versions/{version}"),
@@ -139,6 +146,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("DELETE", "/studio/packages/{package_id}"),
     # WS-PKG PKG-8b, the org and group install.
     ("POST", "/studio/packages/{package_id}/install"),
+    # WS-STU J6b-1, what the install asks the installer to agree to.
+    ("GET", "/studio/packages/{package_id}/install/consent"),
     # WS-PKG PKG-8e, the org and group uninstall.
     ("DELETE", "/studio/packages/{package_id}/install"),
     # WS-STU B6a, the member of a run with no viewer.
@@ -157,6 +166,8 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/studio/approvals"),
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval/approve"),
     ("POST", "/studio/packages/{package_id}/versions/{version}/approval/reject"),
+    # SBX-6c, the approver's read of one pending version.
+    ("GET", "/studio/approvals/{package_id}/versions/{version}"),
     # I8a, the connections of a draft (Connect in place).
     ("GET", "/studio/packages/{package_id}/connections"),
     # I8b-1a, the ask of an admin and its withdraw.
@@ -173,6 +184,15 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/studio/mcp/{server}/refresh"),
     # B1b-3, the approval of the text of one MCP tool.
     ("POST", "/studio/mcp/{server}/tools/{tool}/approve"),
+    # SBX-1a, the gap view of an approver (agent_sandbox.md §9.2).
+    ("GET", "/studio/tool-gaps"),
+    # WS-STU J7a, the admin routes of the code right.
+    ("GET", "/studio/settings/code"),
+    ("PUT", "/studio/settings/code"),
+    ("POST", "/studio/settings/code/pause"),
+    ("POST", "/studio/settings/code/resume"),
+    # WS-STU G16a, the gate for the caller (no admin right, writes nothing).
+    ("GET", "/studio/settings/code/mine"),
 )
 
 _PARAMS = {
@@ -186,6 +206,9 @@ _PARAMS = {
     "server": "github",
     "tool": "get_issue",
     "object_name": "ledger",
+    # D13b, the file of one record.
+    "record_id": str(uuid.uuid4()),
+    "file_id": str(uuid.uuid4()),
     "proposal_id": str(uuid.uuid4()),
 }
 
@@ -238,9 +261,19 @@ def no_store(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
         return _fn
 
-    from gateway.routes.studio import connections, invoke, packages, skills, views
+    from gateway.routes.studio import (
+        code_settings,
+        connections,
+        files,
+        invoke,
+        packages,
+        skills,
+        tool_gaps,
+        views,
+    )
 
-    for module in (actions, connections, invoke, packages, skills, views):
+    for module in (actions, code_settings, connections, files, invoke, packages, skills,
+                   tool_gaps, views):
         if hasattr(module, "_tenant_session"):
             monkeypatch.setattr(module, "_tenant_session", _trip(f"{module.__name__}.session"))
     monkeypatch.setattr(actions, "catalog_rows", _trip("catalog_rows"))

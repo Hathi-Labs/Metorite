@@ -203,3 +203,41 @@ describe("DELETE", () => {
     // it is typed again. Nothing here can change that, and that is the point.
   });
 });
+
+// AROH-5 (task 4242), review finding P3. On a Google box the browser never
+// holds a sign-in token, so a token posted here is refused before the Console.
+describe("POST on a Google box", () => {
+  beforeEach(() => {
+    vi.stubEnv(IDENTITY_FLAG, "true");
+    vi.stubEnv("OPERATOR_TOKEN_SOURCE", "google");
+  });
+
+  it("refuses a browser token without calling the Console", async () => {
+    const res = await post({ access_token: "a.google.idtoken" });
+    expect(res.status).toBe(400);
+    expect(exchangeSession).not.toHaveBeenCalled();
+    expect(setCalls).toHaveLength(0);
+  });
+
+  it("refuses on an unknown token source too", async () => {
+    vi.stubEnv("OPERATOR_TOKEN_SOURCE", "auth0");
+    const res = await post({ access_token: "t" });
+    expect(res.status).toBe(400);
+    expect(exchangeSession).not.toHaveBeenCalled();
+  });
+
+  it("still exchanges the token when the source is unset", async () => {
+    vi.stubEnv("OPERATOR_TOKEN_SOURCE", "");
+    exchangeSession.mockResolvedValue({
+      status: 200,
+      body: JSON.stringify({
+        token: "cc_sess_x_y",
+        expires_at: null,
+        operator: { email: "a@b.c", role: "viewer" },
+      }),
+    });
+    const res = await post({ access_token: "supabase-token" });
+    expect(res.status).toBe(200);
+    expect(exchangeSession).toHaveBeenCalledWith("supabase-token");
+  });
+});

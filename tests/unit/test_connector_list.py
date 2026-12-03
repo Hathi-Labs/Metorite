@@ -8,13 +8,17 @@ TypeScript reader reads the same file by a generated twin.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import sys
+from datetime import date
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from acb_common import connector_list as cl
 from acb_common.studio_manifest import CONNECTION_NAME_RE
 from gateway.calendar_sync import connections as cal
+from gateway.connections import mcp as mcp_registry
 from gateway.kb_sources.registry import SOURCES as DRIVE_SOURCES
 from gateway.routes import integrations
 from gateway.routes import integrations_api_connect as api_connect
@@ -46,6 +50,8 @@ def _flows() -> set[str]:
     out = {"mailbox", "whatsapp", "zoho", "github", "mcp"}
     # API-5: each API template with a connect flow (``api_connections.md`` §2.11).
     out.add(api_connect.PROVIDER)
+    # API-11: the Salesforce connect (``api_connections.md`` §2.13).
+    out.add(api_connect.SALESFORCE_PROVIDER)
     out |= set(cal.SOURCES)
     out |= set(DRIVE_SOURCES)
     out |= {s.replace("-", "_") for s in integrations._SETUP_GUIDES if s not in _NOT_A_KEY_GUIDE}
@@ -112,6 +118,84 @@ def test_copy_follows_the_style() -> None:
 def test_connector_lookup() -> None:
     assert cl.connector("zoho")["owning_app"] == "crm"
     assert cl.connector("nope") is None
+
+
+# ── The MCP catalog (INT-UX, integrations_console.md §3.10.3, row C3) ─────
+
+_ENTRY_KEYS = {
+    "id", "label", "line", "aliases", "domain", "connector", "signin",
+    "variants", "note", "docs_url", "checked",
+}
+
+
+def test_mcp_catalog_entry_shape() -> None:
+    entries = cl.mcp_catalog()
+    assert entries
+    for e in entries:
+        want = _ENTRY_KEYS | ({"header"} if e["signin"] == "key" else set())
+        assert set(e) == want, e["id"]
+        assert e["signin"] in cl.MCP_SIGNINS, e["id"]
+        assert e["label"].strip() and e["line"].strip() and e["domain"].strip(), e["id"]
+        assert re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", e["domain"]), e["id"]
+        assert all(isinstance(a, str) and a == a.strip().lower() for a in e["aliases"]), e["id"]
+        if e["signin"] == "key":
+            assert set(e["header"]) == {"name", "prefix", "hint"}, e["id"]
+            assert e["header"]["name"] == "Authorization" and e["header"]["hint"].strip(), e["id"]
+            assert e["header"]["prefix"] in ("", "Bearer "), e["id"]
+        assert e["variants"], e["id"]
+        for v in e["variants"]:
+            assert set(v) == {"id", "label", "url"}, e["id"]
+            assert v["label"].strip(), e["id"]
+
+
+def test_mcp_catalog_names_pass_the_server_name_rule_and_are_unique() -> None:
+    """A card fills the add form, so each name it can fill passes ``NAME_RE``."""
+    ids = [e["id"] for e in cl.mcp_catalog()]
+    assert len(ids) == len(set(ids))
+    names = ids + [
+        f"{e['id']}-{v['id']}" for e in cl.mcp_catalog() for v in e["variants"][1:]
+    ]
+    assert len(names) == len(set(names))
+    for name in names:
+        assert mcp_registry.NAME_RE.fullmatch(name), name
+    for e in cl.mcp_catalog():
+        vids = [v["id"] for v in e["variants"]]
+        assert len(vids) == len(set(vids)), e["id"]
+
+
+def test_mcp_catalog_urls_are_https_and_unique() -> None:
+    urls = [v["url"] for e in cl.mcp_catalog() for v in e["variants"]]
+    assert len(urls) == len(set(urls))
+    for url in urls + [e["docs_url"] for e in cl.mcp_catalog()]:
+        parts = urlsplit(url)
+        assert parts.scheme == "https" and parts.hostname, url
+        assert parts.username is None and parts.password is None, url
+        # §3.10.3: a URL with a placeholder is per customer, and does not ship.
+        assert not set("<>{}[] ") & set(url), url
+
+
+def test_mcp_catalog_dates_and_connectors() -> None:
+    for e in cl.mcp_catalog():
+        checked = date.fromisoformat(e["checked"])
+        assert date(2026, 12, 1) <= checked, e["id"]
+        if e["connector"]:
+            assert cl.connector(e["connector"]) is not None, e["id"]
+
+
+def test_mcp_catalog_copy_follows_the_style() -> None:
+    for e in cl.mcp_catalog():
+        for text in [e["line"], e["note"], *[v["label"] for v in e["variants"]]]:
+            assert ";" not in text, e["id"]
+            for sentence in filter(None, re.split(r"(?<=[.!?])\s+", text)):
+                assert len(sentence.split()) <= 20, (e["id"], sentence)
+
+
+def test_mcp_catalog_holds_no_credential() -> None:
+    from acb_common.secret_shapes import is_secret_field_key
+
+    for e in cl.mcp_catalog():
+        assert not any(is_secret_field_key(k) for k in e), e["id"]
+        assert not re.search(r"(sk-|ghp_|xox[bp]-|Bearer )\S{8,}", json.dumps(e)), e["id"]
 
 
 def test_the_ts_reader_reads_the_one_file() -> None:

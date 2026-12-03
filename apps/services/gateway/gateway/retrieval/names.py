@@ -612,9 +612,16 @@ async def resolve_names(
     # gets 404 before any check of the input.
     name: str = "",
     kinds: str | None = None,
+    # A plain string, so FastAPI checks nothing before the 404 of an org off
+    # FIND_ORGS (review P2). Only "true" asks for the card.
+    card: str = "",
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """The records that hold one name, in every app this member reaches."""
+    """The records that hold one name, in every app this member reaches.
+
+    *card* (KG-7, D-FIND-3): with ``GRAPH_SEARCH_ORGS`` naming the org, the
+    answer also gets ``card``, the related records of the one sure record
+    (:func:`card_of`). Off, *card* changes nothing, byte for byte."""
     if not user.email:
         raise HTTPException(status_code=401, detail="Authentication required")
     if not find_allowed(user):
@@ -648,8 +655,90 @@ async def resolve_names(
     # FIND-11: a record of a mirrored module is no kind of the closed list, so
     # the tool text and the 422 stay as they were. With no `kinds` it joins the
     # rows. Only a CRM that the two flags open gives one.
-    return answer_of(typed, wanted, answers,
-                     (*wanted, sources.MODULE_KIND) if not kinds else wanted, began)
+    answer = answer_of(typed, wanted, answers,
+                       (*wanted, sources.MODULE_KIND) if not kinds else wanted, began)
+    if str(card).strip().lower() == "true" and card_allowed(user):
+        answer["card"] = await card_of(user, answer, typed)
+    return answer
+
+
+def card_allowed(user: UserContext) -> bool:
+    """True when ``GRAPH_SEARCH_ORGS`` names the member's org. Fails closed."""
+    try:
+        from gateway.kb_entities import graph
+
+        return bool(graph.search_allowed(user.organization_id))
+    except Exception:
+        return False
+
+
+#: The verdicts of a card: one sure record, or one record that an app did not
+#: answer in full. Any other verdict gives no card, so the model asks first.
+CARD_VERDICTS = ("one", "partial")
+#: Why a card has no record (closed list): the verdict is not one sure record,
+#: or the one record is a kind with no card (a saved name, a member).
+CARD_REASONS = ("verdict", "kind")
+#: The most records of one kind on a card. The rest of that kind is a count in
+#: ``more``, so a big customer does not flood the turn (metorite-78 review).
+CARD_PER_KIND = 4
+
+
+def card_order(hits: list[Any]) -> tuple[list[Any], dict[str, int]]:
+    """The records of a card, newest first, at most :data:`CARD_PER_KIND` of
+    each kind, and the count of the rest of each kind. Only records that the
+    member opened are counted, so a count tells nothing of a hidden record.
+    A record with no stamp comes last. Pure."""
+    ordered = sorted(hits, key=lambda h: str(getattr(h, "stamp", None) or ""), reverse=True)
+    kept: list[Any] = []
+    seen: dict[str, int] = {}
+    more: dict[str, int] = {}
+    for hit in ordered:
+        n = seen.get(hit.kind, 0)
+        seen[hit.kind] = n + 1
+        if n < CARD_PER_KIND:
+            kept.append(hit)
+        else:
+            more[hit.kind] = more.get(hit.kind, 0) + 1
+    return kept, more
+
+
+async def card_of(user: UserContext, answer: dict[str, Any], typed: str) -> dict[str, Any]:
+    """The card of the one sure record of *answer* (KG-7).
+
+    With no card, ``{"of": None, "reason": ...}``, a reason of
+    :data:`CARD_REASONS`: the verdict is not in :data:`CARD_VERDICTS`, or the
+    one record is no kind that rung 4 follows (``find.RELATED_KINDS``). Else
+    the ref of the record, its related records, each opened as the member
+    (``company.card_related``), and ``loaded``: False when a source failed or
+    the time ran out, so the tool never says that nothing links (review P1).
+    It adds no alias and no name: the record's own row is in ``rows``
+    already. Its counts (``more``) count opened records only, and ``cut`` is
+    True when the cap or the token budget cut the records, so more may exist. The log line holds the error type only.
+    """
+    if answer.get("verdict") not in CARD_VERDICTS:
+        return {"of": None, "reason": "verdict"}
+    sure = [r for r in answer.get("rows") or []
+            if r.get("match") in EXACT_MATCHES and r.get("kind") in find.RELATED_KINDS]
+    if len(sure) != 1:
+        return {"of": None, "reason": "kind"}
+    row = sure[0]
+    anchor = sources.Hit(app=str(row["app"]), kind=str(row["kind"]), id=str(row["id"]),
+                         title=str(row.get("name") or ""), hint="", href=str(row.get("href") or ""))
+    try:
+        related, loaded, cut = await company.card_related(
+            user, anchor, find.content_words(typed))
+    except Exception as exc:
+        logger.info("search.names card failed", extra={"error": type(exc).__name__})
+        related, loaded, cut = [], False, False
+    shown, more = card_order(related)
+    card: dict[str, Any] = {"of": find.ref_of(anchor),
+                            "related": [h.as_dict(stamp=True, find=True) for h in shown],
+                            "loaded": loaded}
+    if more:
+        card["more"] = more
+    if cut:
+        card["cut"] = True
+    return card
 
 
 async def saved_name_only(user: UserContext, name: Any, kinds: str | None) -> dict[str, Any] | None:

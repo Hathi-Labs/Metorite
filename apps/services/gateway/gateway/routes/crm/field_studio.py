@@ -319,7 +319,8 @@ class CustomField:
 _CUSTOM_FIELDS_SQL = (
     "SELECT key, label, type, options, required, default_value::text AS "
     "default_value, lookup_target, is_system, retired_at FROM crm_field_defs "
-    "WHERE entity = :entity"
+    # MIR-1b: no field of the Salesforce mirror (crm_connectors.md §4.7).
+    "WHERE entity = :entity AND source IS DISTINCT FROM 'salesforce'"
 )
 
 

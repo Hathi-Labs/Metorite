@@ -19,6 +19,9 @@ What a wrapped request answers, and nothing else:
   :data:`ALLOWED_HEADERS`. The name must be an exact ``str``: a ``str``
   subclass (which can change its own ``lower()``) is a violation. ``items``,
   ``keys``, ``values``, ``raw``, ``repr`` and ``str`` are violations.
+  ``getlist`` also takes :data:`RUN_HEADERS`, but ONLY while the run window
+  is open (task 4842, :data:`_RUN_WINDOW`). The window is shut by default, so
+  a thread or an executor that loses the context trips.
   ⚠️ ``iter(headers)`` yields the header NAMES, a deliberate exception: the
   trigger of §10.1 is "any header whose name starts with ``X-Agent-``".
 * ``scope.get`` and ``scope[key]`` for :data:`ALLOWED_SCOPE_KEYS`. Inside a
@@ -54,12 +57,28 @@ from fastapi import Header, Request
 #: The four signed headers, the two that tell branch 0 to refuse a body on a
 #: GET, the nonce of a write (EA-6a), the signed MCP session key (SW-7), and
 #: the signed approval of a door write with the ``If-Match`` that its digest
-#: reads (MCP-P1b-2, AD-6 and AD-17).
+#: reads (MCP-P1b-2, AD-6 and AD-17), and the signed batch key of a bulk call
+#: (MCP-G28a, D209).
 ALLOWED_HEADERS = frozenset({
     "x-agent-connection", "x-agent-timestamp", "x-agent-signature",
     "x-actor-via", "content-length", "transfer-encoding", "x-agent-nonce",
-    "x-agent-session", "x-agent-approval", "if-match",
+    "x-agent-session", "x-agent-approval", "if-match", "x-agent-batch",
 })
+
+#: SBX-2: the capability of the sandbox sibling, and the headers that the
+#: sibling reads only to refuse a second credential. Allowed ONLY while the
+#: sibling runs (:data:`_IN_SANDBOX`), so a read of one in branch 0 trips.
+#: SBX-3a adds the one-use ticket of an approved write.
+SANDBOX_HEADERS = frozenset({
+    "x-sandbox-capability", "authorization", "x-user-email", "x-user-role",
+    "x-sandbox-ticket",
+})
+
+#: Task 4842: the headers of a dispatched run. Branches 1a and 1b of
+#: ``get_current_user`` read them with ``getlist``, after the internal bearer
+#: checked. Allowed ONLY through ``getlist``, and ONLY while
+#: :data:`_RUN_WINDOW` is open. So a read of one in branch 0 trips.
+RUN_HEADERS = frozenset({"x-run-agent", "x-run-task"})
 
 #: ``route`` and ``app`` find the matched template. ``path`` and
 #: ``query_string`` are the signed path and query. CIV-14b:
@@ -82,6 +101,23 @@ VIOLATIONS: list[str] = []
 
 _IN_MATCHES: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "branch_zero_tripwire_in_matches", default=False)
+
+#: True while the sandbox sibling (``deps._sandbox_user``) runs.
+_IN_SANDBOX: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "branch_zero_tripwire_in_sandbox", default=False)
+
+#: Task 4842: the run window. It FAILS CLOSED: the default is shut, so a
+#: thread or an executor that does not copy the context cannot open it. Only
+#: the agent trigger opens it, when it answers "not branch 0", and only inside
+#: :func:`current_user_override`. So it covers the part of
+#: ``get_current_user`` after branch 0 and nothing else. The override shuts
+#: it again when the real ``get_current_user`` returns.
+_RUN_WINDOW: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "branch_zero_tripwire_run_window", default=False)
+
+#: True while :func:`current_user_override` runs the real ``get_current_user``.
+_IN_OVERRIDE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "branch_zero_tripwire_in_override", default=False)
 
 #: The classes this module makes, so a wrapped request is never wrapped twice.
 _WRAPPER_CLASSES: set[type] = set()
@@ -152,8 +188,11 @@ MONITOR = _Monitor()
 
 
 def _headers(real: Any, log: list[str]) -> Any:
-    def _check(name: Any) -> None:
-        if type(name) is not str or name.lower() not in ALLOWED_HEADERS:
+    def _check(name: Any, run: bool = False) -> None:
+        allowed = ALLOWED_HEADERS | SANDBOX_HEADERS if _IN_SANDBOX.get() else ALLOWED_HEADERS
+        if run and _RUN_WINDOW.get() is True:
+            allowed = allowed | RUN_HEADERS  # task 4842: after branch 0, by getlist
+        if type(name) is not str or name.lower() not in allowed:
             _violate(f"the header {name!r} (type {type(name).__name__})")
         log.append(name.lower())
 
@@ -165,7 +204,7 @@ def _headers(real: Any, log: list[str]) -> Any:
             return real.get(key, default)
 
         def getlist(self, key: Any) -> list[str]:
-            _check(key)
+            _check(key, run=True)
             return real.getlist(key)
 
         def __getitem__(self, key: Any) -> Any:
@@ -324,8 +363,9 @@ def _patch_matches(monkeypatch: Any) -> None:
 def arm(monkeypatch: Any, deps: Any, agent_user: Any = None) -> Armed:
     """Wrap every request that branch 0 sees, for the rest of the test.
 
-    Patches ``deps._is_agent_request`` and ``deps._agent_user`` so a direct
-    caller of ``get_current_user`` is covered too. :func:`current_user_override`
+    Patches ``deps._is_agent_request`` and ``deps._agent_user``, and the
+    sandbox sibling ``deps._is_sandbox_request`` and ``deps._sandbox_user``
+    (SBX-2), so a direct caller of ``get_current_user`` is covered too. :func:`current_user_override`
     covers the body of ``get_current_user`` itself, for an app. *agent_user*
     replaces ``_agent_user``, for a mutation test. Clears :data:`VIOLATIONS`
     and arms the RAISE hook until the test ends; the caller calls
@@ -335,15 +375,40 @@ def arm(monkeypatch: Any, deps: Any, agent_user: Any = None) -> Armed:
     armed = Armed(deps)
     is_agent = deps._is_agent_request
     user = agent_user or deps._agent_user
+    is_sandbox = deps._is_sandbox_request
+    sandbox_user = deps._sandbox_user
 
     def _trigger(request: Any) -> bool:
-        return is_agent(armed.wrap(request))
+        _RUN_WINDOW.set(False)
+        hit = is_agent(armed.wrap(request))
+        if hit is False and _IN_OVERRIDE.get() is True:
+            # Task 4842: branch 0 does not run, so the rest of
+            # `get_current_user` may read the run headers. The override shuts
+            # the window when the real function returns.
+            _RUN_WINDOW.set(True)
+        return hit
 
     async def _branch_zero(request: Any) -> Any:
+        _RUN_WINDOW.set(False)
         return await user(armed.wrap(request))
+
+    def _sandbox_trigger(request: Any) -> bool:
+        _RUN_WINDOW.set(False)
+        return is_sandbox(armed.wrap(request))
+
+    async def _sandbox_branch(request: Any) -> Any:
+        _RUN_WINDOW.set(False)
+        token = _IN_SANDBOX.set(True)
+        try:
+            return await sandbox_user(armed.wrap(request))
+        finally:
+            _IN_SANDBOX.reset(token)
 
     monkeypatch.setattr(deps, "_is_agent_request", _trigger)
     monkeypatch.setattr(deps, "_agent_user", _branch_zero)
+    # SBX-2: the sandbox sibling runs under the same wrapper.
+    monkeypatch.setattr(deps, "_is_sandbox_request", _sandbox_trigger)
+    monkeypatch.setattr(deps, "_sandbox_user", _sandbox_branch)
     monkeypatch.setattr(MONITOR, "armed", True)
     _patch_matches(monkeypatch)
     return armed
@@ -362,11 +427,19 @@ def current_user_override(armed: Armed) -> Any:
         authorization: Annotated[str | None, Header(alias="Authorization")] = None,
         request: Request = None,  # type: ignore[assignment]
     ) -> Any:
-        return await real_get_current_user(
-            x_user_email=x_user_email, x_user_role=x_user_role,
-            authorization=authorization,
-            request=armed.wrap(request) if request is not None else None,
-        )
+        # Task 4842: the run window starts shut, and only the agent trigger
+        # opens it. It is shut again when the real function returns.
+        window = _RUN_WINDOW.set(False)
+        inside = _IN_OVERRIDE.set(True)
+        try:
+            return await real_get_current_user(
+                x_user_email=x_user_email, x_user_role=x_user_role,
+                authorization=authorization,
+                request=armed.wrap(request) if request is not None else None,
+            )
+        finally:
+            _IN_OVERRIDE.reset(inside)
+            _RUN_WINDOW.reset(window)
 
     return _get_current_user
 

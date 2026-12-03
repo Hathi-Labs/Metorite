@@ -27,8 +27,13 @@ import re
 from datetime import date
 from typing import Any
 
+from acb_common.brand import product_name
+
 #: The formats. A deck is 16:9 slides, a report is A4 pages.
 FORMATS = ("deck", "report")
+#: DOC-6: the format of ``make_document`` that makes an Excel file
+#: (``acb_skills.spreadsheets``). It never reaches :func:`prepare`.
+SPREADSHEET = "spreadsheet"
 #: The slide types of a deck.
 SLIDE_TYPES = ("cover", "section", "content", "quote", "closing")
 #: The visuals a slide or a section may hold: the image kinds of ``whatsapp_ui``.
@@ -70,7 +75,7 @@ def _scan(value: Any, path: str, depth: int = 0) -> None:
             if str(key).strip().lower() in _REFUSED_KEYS:
                 raise DocumentError(
                     f'{path}.{key}: a document takes text and numbers only. '
-                    "Metorite draws every visual itself, from a \"visual\" spec")
+                    f"{product_name()} draws every visual itself, from a \"visual\" spec")
             _scan(inner, f"{path}.{key}", depth + 1)
     elif isinstance(value, list):
         for i, inner in enumerate(value):
@@ -188,6 +193,12 @@ def prepare(data: Any, *, today: date | None = None) -> dict[str, Any]:
         raise DocumentError('"data" must be an object')
     _scan(data, "data")
     fmt = str(data.get("format") or "").strip().lower()
+    if fmt == SPREADSHEET:
+        # Only the web chat's make_document makes one. A WhatsApp document is
+        # a PDF, so the answer says so and sends nothing (DOC-6).
+        raise DocumentError(
+            "an Excel spreadsheet cannot be sent on WhatsApp yet. Nothing was "
+            "exported. Say so, and offer it in the web chat")
     if fmt not in FORMATS:
         raise DocumentError(f'"format" must be one of: {", ".join(FORMATS)}')
     title = _text(data, "title", TITLE_MAX, "data", required=True)
@@ -232,6 +243,7 @@ __all__ = [
     "MAX_SLIDES",
     "MAX_VISUALS",
     "SLIDE_TYPES",
+    "SPREADSHEET",
     "VISUAL_KINDS",
     "DocumentError",
     "announce_saved",
@@ -247,10 +259,26 @@ __all__ = [
 
 
 async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
-    """Make a PDF FILE from Metorite's data: a sales or pitch deck, a report or
-    an analysis, laid out as slides or pages with charts, tiles and tables.
-    The member gets a card with a preview and a download. Collect the facts
-    first (CRM, email, projects). Never invent a number.
+    """Make a FILE from Metorite's data: a PDF deck, a PDF report, or an Excel
+    spreadsheet. A deck or a report is slides or pages with charts, tiles and
+    tables. The member gets a card with a preview and a download. Collect the
+    facts first (CRM, email, projects). Never invent a number.
+
+    An export, Excel or spreadsheet ask is {"format": "spreadsheet", "title",
+    "sheets": [1-10 of {"name", "source", "columns", "where", "sort",
+    "group_by", "totals"}]}. The server reads the records as the member and
+    writes ALL matching rows (up to 10,000), so do not read them first and
+    never type them in. source: {"type": "crm", "module": leads|deals|
+    contacts|organizations|a module name, filters "q", "owner" ("me"),
+    "status_id", "created_from", "created_to", "updated_from", "updated_to",
+    "custom": {key: value}} or {"type": "tasks", filters "project_id",
+    "status_category", "assignees", "overdue", "due_before", "tags", "q",
+    "scope": "mine"} or {"type": "rows", "rows": [{key: value}]} (500 rows you
+    hold). One file takes one source type. columns: field names or {"field",
+    "header", "type": text|number|integer|currency|date|datetime}. where:
+    [{"field", "equals"|"contains"|"in"|"empty": value}]. sort: ["-amount"].
+    group_by: a field, with a subtotal for each group. totals: true. A wrong
+    field answers with the fields that exist. Say the row count and filters.
 
     spec: {"format": "deck"|"report", "title", "subtitle", "for" (who it is
     for), "filename",
@@ -280,6 +308,12 @@ async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
 
     from acb_skills.whatsapp_ui import current_run
 
+    if isinstance(spec, dict) and str(spec.get("format") or "").strip().lower() == SPREADSHEET:
+        # DOC-6: one tool for a PDF and an Excel file (option D, task 4144), so
+        # the request carries no extra tool. The one XLSX writer builds it.
+        from acb_skills.spreadsheets import make_file
+
+        return await make_file({k: v for k, v in spec.items() if k != "format"})
     if current_run() is not None:
         return {"ok": False, "error": 'on WhatsApp, call whatsapp_ui kind "document"'}
     try:
@@ -468,7 +502,7 @@ def _announce(ctx: Any, dest: Any, file: dict[str, Any], *, mirror_task: Any = N
                   "mime_type": file["mime_type"],
                   "modified_at": datetime.now(tz=UTC).isoformat(), "is_dir": False},
         gateway_url=ctx.get("gateway_url", "http://127.0.0.1:8000"),
-        gateway_token=ctx.get("gateway_token", "sk-local-dev-change-me"),
+        gateway_token=ctx.get("gateway_token") or "",
         mirror_task=mirror_task,
         announce=announce,
     ))

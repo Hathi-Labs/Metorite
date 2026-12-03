@@ -32,6 +32,8 @@ the state can refuse.
 | M13 | API-5 review: the cancel takes the entry before it reads the member | ``test_cancel_by_another_admin_changes_nothing`` |
 | M14 | API-5 review: ``_keep_pending`` does not drop the older entry | ``test_a_newer_consent_revokes_the_older_pending_token`` |
 | M15 | API-5 review: ``_start_again`` runs before ``sign_state`` | ``test_a_signing_fault_keeps_the_old_pending_pick`` |
+| M16 | API-10a: ``_resolve`` of the call routes skips the ``ops_hash`` check | ``test_api10a_a_new_op_asks_the_admin_again_and_a_reconnect_approves_it`` |
+| M17 | API-10a: the status always says ``operations_changed`` is false | ``test_api10a_a_new_op_asks_the_admin_again_and_a_reconnect_approves_it`` |
 """
 
 from __future__ import annotations
@@ -299,7 +301,8 @@ def test_provider_meta_keeps_the_public_facts_only() -> None:
         "accounts_server": "https://accounts.zoho.in",
         "access_token": S_ACCESS, "account_id": "x",
     }, organization_id="60001")
-    assert set(meta) == set(connect.PUBLIC_META_KEYS)
+    assert set(meta) == set(connect.PUBLIC_META_KEYS) - {
+        connect.META_CLIENT_ID, connect.META_SOURCE_ORG_ID}  # API-11, MIR-4
     assert meta["grant"] == "admin" and meta["organization_id"] == "60001"
     assert meta["template_version"] == str(ZOHO_BOOKS.version)
     assert meta["ops_hash"] == connect.ops_hash(ZOHO_BOOKS)
@@ -497,7 +500,8 @@ async def test_ac5_one_organization_saves_a_connected_admin_row(world: World) ->
     assert saved["connected_by"] == ADMIN
     assert tuple(saved["scopes"]) == connect.ZOHO_BOOKS_SCOPES
     meta = dict(saved["credential"].provider_meta)
-    assert set(meta) == set(connect.PUBLIC_META_KEYS)
+    assert set(meta) == set(connect.PUBLIC_META_KEYS) - {
+        connect.META_CLIENT_ID, connect.META_SOURCE_ORG_ID}  # API-11, MIR-4
     assert meta["grant"] == "admin" and meta["organization_id"] == "60001"
     assert meta["location"] == "in" and meta["api_domain"] == "https://www.zohoapis.in"
     # The context read, then the test read, each with the Zoho header.
@@ -946,3 +950,74 @@ def test_the_bff_mirror_of_the_zoho_accounts_hosts_is_the_python_list() -> None:
     hosts = re.findall(r'"([a-z0-9.-]+)"', body)
     assert sorted(hosts) == sorted(zoho_auth.ACCOUNTS_HOSTS)
     assert len(hosts) == len(set(hosts))
+
+
+# ── API-10a: a new op asks the admin again ──────────────────────────────────
+
+
+async def _describe(who: UserContext, op: str) -> httpx.Response:
+    """One describe call through the real router of the call routes (API-3)."""
+    from acb_common.db import bind_tenant, clear_tenant, release_tenant
+    from gateway.routes import api_connections
+
+    async def _caller() -> Any:
+        bind_tenant(str(who.organization_id))
+        return who
+
+    app = FastAPI()
+    app.include_router(api_connections.router)
+    app.dependency_overrides[get_current_user] = _caller
+    scope = clear_tenant()
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://gateway.test",
+        ) as client:
+            return await client.get(f"/connections/api/zoho_books/ops/{op}")
+    finally:
+        release_tenant(scope)
+
+
+async def test_api10a_a_new_op_asks_the_admin_again_and_a_reconnect_approves_it(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An org that approved the op set of API-1 (no ``list_contacts``) gets
+    ``operations_changed`` for each call. The status says so. After the admin
+    connects again (the approve path of §2.2), the call resolves."""
+    import dataclasses
+
+    from gateway.routes import api_connections
+
+    async def _no_spend(found: Any) -> None:
+        return None
+
+    monkeypatch.setattr(api_connections, "tenant_session", world.registry.session)
+    monkeypatch.setattr(api_connections, "_spend_limiter", _no_spend)
+    old = dataclasses.replace(ZOHO_BOOKS, operations=tuple(
+        op for op in ZOHO_BOOKS.operations if op.name != "list_contacts"))
+    assert connect.ops_hash(old) != connect.ops_hash(ZOHO_BOOKS)
+
+    # The org connected while the template had the old op set.
+    assert (await _callback(await _start())).status_code == 302
+    row = world.registry.rows[ORG_A]
+    row["credential"] = dataclasses.replace(row["credential"], provider_meta={
+        **row["credential"].provider_meta, connect.META_OPS_HASH: connect.ops_hash(old)})
+
+    member = _user(perms=["integrations:manage", "integrations:use:api-zoho_books"])
+    for op in ("list_contacts", "list_invoices"):
+        res = await _describe(member, op)
+        assert res.status_code == 409, res.text
+        assert res.json()["detail"] == {"code": "operations_changed"}
+    status = (await _call(_user(), "GET", "/integrations/api/zoho_books")).json()
+    assert status["connected"] is True and status["operations_changed"] is True
+
+    # The admin connects again. The row now holds the hash of the template.
+    assert (await _callback(await _start())).status_code == 302
+    meta = world.registry.rows[ORG_A]["credential"].provider_meta
+    assert meta[connect.META_OPS_HASH] == connect.ops_hash(ZOHO_BOOKS)
+    status = (await _call(_user(), "GET", "/integrations/api/zoho_books")).json()
+    assert status["connected"] is True and status["operations_changed"] is False
+    res = await _describe(member, "list_contacts")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert (body["op"], body["class"]) == ("list_contacts", "A")
+    assert [a["name"] for a in body["arguments"]] == ["page", "per_page"]

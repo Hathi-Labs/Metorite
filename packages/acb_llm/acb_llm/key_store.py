@@ -23,10 +23,16 @@ from __future__ import annotations
 
 import base64
 import os
+import time
 from typing import Any
 
 from acb_common import get_logger, get_settings
-from acb_common.env_guard import EnvWriteRefused, check_env_write, is_platform_env
+from acb_common.env_guard import (
+    EnvWriteRefused,
+    check_env_write,
+    is_platform_env,
+    value_problem,
+)
 from cryptography.fernet import Fernet, InvalidToken  # noqa: F401 (re-exported)
 
 _log = get_logger("key_store")
@@ -109,6 +115,16 @@ INTEGRATION_ENV_MAP: dict[str, dict[str, str]] = {
     # reserved. Fence: `tests/unit/test_integrations_mail_app_keys.py`.
 }
 
+#: Seconds that :meth:`ProviderKeyStore.provider_key` remembers a MISS, and
+#: "no sole organization". Task 4382 (H-43b). With BYOK on, a miss is the
+#: normal state of an organization that brought no key for a provider.
+#: Without this cache, each such model call opened a new database connection
+#: (``connect_timeout`` 5 s). A ``put`` or ``delete`` in this process clears
+#: the entry at once. A write in another process is seen when the entry ends.
+#: Only the model-call path keeps a miss. An integration read through
+#: :meth:`ProviderKeyStore.get` sees a new row at once, as before.
+MISS_TTL_S = 60.0
+
 #: The ``credential_type`` of a built-in integration key. Startup loads
 #: only this type.
 BUILTIN_INTEGRATION_TYPE = "integration"
@@ -129,6 +145,16 @@ class ProviderKeyStore:
         # "openai" would be served the first tenant's decrypted key straight
         # from memory, without a query ever running.
         self._cache: dict[tuple[str, str], str] = {}
+        # Task 4382 (H-43b): ``(organization_id, provider)`` → the monotonic
+        # time at which a remembered miss ends. The SAME key as ``_cache``,
+        # for the same reason: a miss of org A never answers for org B.
+        self._miss: dict[tuple[str, str], float] = {}
+        # The monotonic time until which ``_resolve_org(None)`` answers ""
+        # (no sole organization) from memory. Only that answer is kept. A
+        # remembered sole org would keep answering for up to the TTL after a
+        # second organization signs up, which is the leak MT-0d fails closed
+        # against. A remembered "" can only fail closed for longer.
+        self._no_sole_org_until = 0.0
 
     @property
     def _f(self) -> Fernet:
@@ -180,7 +206,9 @@ class ProviderKeyStore:
 
         return await asyncio.to_thread(_sync)
 
-    async def _resolve_org(self, organization_id: str | None) -> str:
+    async def _resolve_org(
+        self, organization_id: str | None, *, keep_none: bool = False,
+    ) -> str:
         """The organization a credential read/write belongs to. Fails CLOSED.
 
         MT-0d (``saas_multitenancy.md`` §6.3). ``provider_keys`` was
@@ -202,19 +230,46 @@ class ProviderKeyStore:
         """
         if organization_id:
             return str(organization_id)
+        if keep_none and time.monotonic() < self._no_sole_org_until:
+            return ""
         rows = await self._execute(
             "SELECT id FROM organization WHERE (SELECT count(*) FROM organization) = 1"
         )
-        return str(rows[0]["id"]) if rows else ""
+        if not rows:
+            # Task 4382: a model call with no bound tenant on a pooled box
+            # asks this each time. With *keep_none*, remember the "" (fail
+            # closed) for the TTL. A sole org is never remembered.
+            if keep_none:
+                self._no_sole_org_until = time.monotonic() + MISS_TTL_S
+            return ""
+        return str(rows[0]["id"])
 
-    async def get(self, provider: str, organization_id: str | None = None) -> str:
+    def _miss_cached(self, cache_key: tuple[str, str]) -> bool:
+        """Whether a miss of *cache_key* is remembered and has not ended."""
+        until = self._miss.get(cache_key)
+        if until is None:
+            return False
+        if time.monotonic() < until:
+            return True
+        self._miss.pop(cache_key, None)
+        return False
+
+    async def get(
+        self, provider: str, organization_id: str | None = None,
+        *, keep_miss: bool = False,
+    ) -> str:
         """Return the plain-text API key for a provider, or '' if not set.
 
         MT-0d: scoped to *organization_id*, or to the sole organization when it
         is omitted (see :meth:`_resolve_org` — that resolution fails closed once
         a second tenant exists).
+
+        Task 4382 (H-43b): with *keep_miss* (the model-call path,
+        :meth:`provider_key`), a miss (no row, or a row that does not decrypt)
+        is remembered for :data:`MISS_TTL_S` under ``(org, provider)``, so the
+        next miss reads no SQL. :meth:`put` and :meth:`delete` clear it.
         """
-        org = await self._resolve_org(organization_id)
+        org = await self._resolve_org(organization_id, keep_none=keep_miss)
         if not org:
             _log.warning("key_store.no_tenant_resolved", provider=provider)
             return ""
@@ -222,6 +277,8 @@ class ProviderKeyStore:
         cache_key = (org, provider)
         if cache_key in self._cache:
             return self._cache[cache_key]
+        if keep_miss and self._miss_cached(cache_key):
+            return ""
 
         rows = await self._execute(
             "SELECT encrypted FROM provider_keys "
@@ -230,6 +287,8 @@ class ProviderKeyStore:
             provider=provider,
         )
         if not rows:
+            if keep_miss:
+                self._miss[cache_key] = time.monotonic() + MISS_TTL_S
             return ""
 
         try:
@@ -238,6 +297,8 @@ class ProviderKeyStore:
             return plain
         except Exception:
             _log.warning("key_store.decrypt_failed", provider=provider)
+            if keep_miss:
+                self._miss[cache_key] = time.monotonic() + MISS_TTL_S
             return ""
 
     def encrypt(self, plain_text: str) -> str:
@@ -310,6 +371,7 @@ class ProviderKeyStore:
             service=svc,
         )
         self._cache[(org, provider)] = api_key
+        self._miss.pop((org, provider), None)
         _log.info("key_store.put", provider=provider,
                    credential_type=credential_type)
 
@@ -326,7 +388,32 @@ class ProviderKeyStore:
             provider=provider,
         )
         self._cache.pop((org, provider), None)
+        self._miss.pop((org, provider), None)
         _log.info("key_store.delete", provider=provider)
+
+    async def delete_custom_service(
+        self, service_id: str, *, organization_id: str,
+    ) -> None:
+        """Remove each ``custom:<service_id>:*`` key of ONE organization.
+
+        Bug 3766 (S1d). ``organization_id`` is required, and there is no
+        sole-organization fallback, so a call with no tenant removes nothing.
+        It decrypts no row.
+        """
+        if not organization_id:
+            raise ValueError("delete_custom_service requires an organization_id")
+        org = str(organization_id)
+        rows = await self._execute(
+            "DELETE FROM provider_keys "
+            " WHERE organization_id = :org_id AND starts_with(provider, :prefix) "
+            " RETURNING provider",
+            org_id=org,
+            prefix=f"custom:{service_id}:",
+        )
+        for row in rows:
+            self._cache.pop((org, row["provider"]), None)
+            self._miss.pop((org, row["provider"]), None)
+        _log.info("key_store.delete_custom_service", service=service_id, removed=len(rows))
 
     async def _decrypt_rows(self, org: str, rows: list[dict[str, Any]]) -> dict[str, str]:
         """Decrypt ``(provider, encrypted)`` rows, using and filling the cache.
@@ -347,6 +434,7 @@ class ProviderKeyStore:
                     base64.urlsafe_b64decode(row["encrypted"])
                 ).decode("utf-8")
                 self._cache[cache_key] = plain
+                self._miss.pop(cache_key, None)
                 result[provider] = plain
             except Exception:
                 _log.warning("key_store.decrypt_failed", provider=provider)
@@ -476,58 +564,139 @@ class ProviderKeyStore:
                             env_var=env_var,
                         )
 
-    async def configure_litellm(self) -> None:
-        """Load all stored keys into litellm's module-level config.
+    async def provider_key(self, provider: str, *, organization_id: str | None) -> str:
+        """The key of ONE direct model call to *provider*, or ``""``.
 
-        Call once at startup so litellm.acompletion() can route to any
-        configured provider without needing a proxy.  Also sets os.environ
-        so the Settings UI shows providers as configured.
+        D58.2 (task 625, H-43). A direct litellm call passes this value as
+        ``api_key``. Nothing copies it into ``os.environ``, into a litellm
+        module attribute or into the env file, so no other caller in the
+        process, and no other organization after a restart, can send it.
+
+        The order:
+
+        1. ONLY while BYOK is on (``settings.byok_enabled``,
+           :func:`byok_reads_store`): the stored key of *organization_id*.
+           ``None`` resolves to the sole organization, and to nothing once a
+           second one exists (:meth:`_resolve_org`). A caller with no
+           organization therefore never gets a tenant key on a pooled box.
+        2. Else the PLATFORM key: the env var of :data:`PROVIDER_ENV_VARS`,
+           which only the operator sets on the box (:func:`platform_key`).
+
+        ⚠️ With BYOK off (the default) this reads NO row and opens no
+        connection. Every call sends the platform key, exactly as production
+        did before task 625. The reason: old rows are copies of operator keys
+        (migration 158 gave them to the org with slug ``default``, and the
+        first-boot seed copied the env until task 4382 removed it). A stale
+        row must not win for live speech-to-text while no member can see or
+        delete it.
+
+        With BYOK on, a miss is remembered for :data:`MISS_TTL_S` (task 4382),
+        so a call for a bound organization that brought no key opens no
+        connection. A call with no bound tenant still runs the sole-org query
+        each time while exactly one organization exists, because a sole org is
+        never remembered (:meth:`_resolve_org`). With two or more, the "no sole
+        org" answer is remembered for the same TTL.
+
+        A stored value that fails layer A (``acb_common.env_guard``) is not
+        sent, because a control character in a header is an injection. A store
+        that does not answer falls back to the platform key. The key name is
+        logged, never the value.
+
+        Fence: ``tests/unit/test_llm_call_credentials.py``.
         """
-        import litellm as _litellm
+        if provider not in PROVIDER_ENV_VARS:
+            return ""
+        key = ""
+        if byok_reads_store():
+            try:
+                key = (await self.get(
+                    provider, organization_id=organization_id, keep_miss=True,
+                )).strip()
+            except Exception as exc:  # the platform key still answers
+                _log.warning(
+                    "key_store.provider_key_unavailable",
+                    provider=provider, error_type=type(exc).__name__,
+                )
+        if key and value_problem(key):
+            _log.warning("key_store.provider_key_refused", provider=provider)
+            key = ""
+        return key or platform_key(provider)
 
-        # Provider slug → (litellm attr, env var name)
-        _provider_config = {
-            "openai":     ("api_key",             "OPENAI_API_KEY"),
-            "anthropic":  ("anthropic_api_key",   "ANTHROPIC_API_KEY"),
-            "gemini":     ("gemini_api_key",      "GEMINI_API_KEY"),
-            "deepseek":   ("deepseek_api_key",    "DEEPSEEK_API_KEY"),
-            "groq":       ("groq_api_key",        "GROQ_API_KEY"),
-            "mistral":    ("mistral_api_key",     "MISTRAL_API_KEY"),
-            "together":   ("together_api_key",    "TOGETHER_API_KEY"),
-            "openrouter": ("openrouter_api_key",  "OPENROUTER_API_KEY"),
-            # Speech-to-text provider (Note Taker STT tier). litellm's Deepgram
-            # transcription handler reads DEEPGRAM_API_KEY from the environment.
-            "deepgram":   ("deepgram_api_key",    "DEEPGRAM_API_KEY"),
-            # AssemblyAI is reached by a NATIVE provider (acb_stt) and by the
-            # live-token endpoint, both of which read the env var directly.
-            "assemblyai": ("assemblyai_api_key",  "ASSEMBLYAI_API_KEY"),
-        }
+    async def stored_providers(self, *, organization_id: str | None) -> frozenset[str]:
+        """The slugs of :data:`PROVIDER_ENV_VARS` that *organization_id* holds.
 
-        # 🔒 Layers A and B (acb_common.env_guard). The provider keys are on
-        # the deny list, and this loader owns exactly the names of its map.
-        owned = frozenset(env for _, env in _provider_config.values())
+        The same BYOK gate as :meth:`provider_key`: with BYOK off it reads no
+        row and answers the empty set. One query, for the Models page badge.
+        It never answers a value, and never another organization's row.
+        """
+        if not byok_reads_store():
+            return frozenset()
+        try:
+            rows = await self.get_by_type("llm", organization_id=organization_id)
+        except Exception as exc:
+            _log.warning("key_store.stored_providers_unavailable", error_type=type(exc).__name__)
+            return frozenset()
+        return frozenset(
+            p for p, v in rows.items()
+            if p in PROVIDER_ENV_VARS and v.strip() and not value_problem(v.strip())
+        )
 
-        all_keys = await self.get_all()
-        for provider, key in all_keys.items():
-            if not key:
-                continue
-            cfg = _provider_config.get(provider)
-            if cfg:
-                litellm_attr, env_var = cfg
-                try:
-                    check_env_write(env_var, key, owned=owned)
-                except EnvWriteRefused as exc:
-                    _log.warning(
-                        "key_store.litellm_row_refused",
-                        env_var=env_var,
-                        rule="platform" if exc.platform else "value",
-                    )
-                    continue
-                setattr(_litellm, litellm_attr, key)
-                os.environ[env_var] = key
-                _log.debug("key_store.litellm_configured", provider=provider)
-            else:
-                _log.debug("key_store.unknown_provider", provider=provider)
+
+def byok_reads_store() -> bool:
+    """Whether a direct call may send an organization's STORED provider key.
+
+    D58.2 (task 625). True only while ``settings.byok_enabled`` is on. The
+    flag is the operator's, set on one deployment (``customer_console.md``
+    §5.1). A settings read that fails answers False, so the call sends the
+    platform key, as production does with BYOK off. Never raises.
+    """
+    try:
+        return bool(get_settings().byok_enabled)
+    except Exception:
+        return False
+
+
+#: Store slug → the env var of the PLATFORM key of that provider. The one
+#: provider table of the key store. The env value is the operator's (the env
+#: file of the box). No code path copies a stored key into the env or into
+#: the env file (D58.2).
+PROVIDER_ENV_VARS: dict[str, str] = {
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+    "deepseek": "DEEPSEEK_API_KEY",
+    "groq": "GROQ_API_KEY",
+    "mistral": "MISTRAL_API_KEY",
+    "together": "TOGETHER_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+    # Speech-to-text (the Note Taker STT tier). litellm's Deepgram handler and
+    # the native AssemblyAI provider both take the key per call.
+    "deepgram": "DEEPGRAM_API_KEY",
+    "assemblyai": "ASSEMBLYAI_API_KEY",
+}
+
+#: A litellm provider name → its store slug, where the two differ.
+_LITELLM_PROVIDER_SLUG: dict[str, str] = {"together_ai": "together"}
+
+
+def provider_slug(name: str) -> str | None:
+    """The store slug of a litellm provider name or a model prefix, or None."""
+    slug = _LITELLM_PROVIDER_SLUG.get(name, name)
+    return slug if slug in PROVIDER_ENV_VARS else None
+
+
+def platform_key(provider: str) -> str:
+    """The operator's key for *provider* from the env, or ``""``.
+
+    It READS the env and never writes it. A value that fails layer A is not
+    returned.
+    """
+    env_var = PROVIDER_ENV_VARS.get(provider, "")
+    value = os.environ.get(env_var, "").strip() if env_var else ""
+    if value and value_problem(value):
+        _log.warning("key_store.platform_key_refused", env_var=env_var)
+        return ""
+    return value
 
 
 # ---------------------------------------------------------------------------
@@ -543,3 +712,30 @@ def get_key_store() -> ProviderKeyStore:
     if _store is None:
         _store = ProviderKeyStore()
     return _store
+
+
+async def caller_provider_key(provider: str) -> str:
+    """The key of ONE direct call to *provider*, for the bound organization.
+
+    D58.2 (task 625). The one entry point that the direct callers use: the
+    litellm arm (``acb_llm.client.call_credentials``), the live STT token
+    (``gateway.routes.notes.live``) and the AssemblyAI provider. The
+    organization is ``acb_common.db.current_tenant()``, which the auth
+    dependency or a job binds. It never comes from request input (R5, R11).
+    With BYOK off it is the platform key, always.
+    See :meth:`ProviderKeyStore.provider_key` for the order.
+    """
+    from acb_common.db import current_tenant
+
+    return await get_key_store().provider_key(provider, organization_id=current_tenant())
+
+
+async def caller_stored_providers() -> frozenset[str]:
+    """The provider slugs that the bound organization holds in the store.
+
+    D58.2 (task 625). For the Models page, so a badge reads the caller's own
+    store and never another organization's. Empty with BYOK off.
+    """
+    from acb_common.db import current_tenant
+
+    return await get_key_store().stored_providers(organization_id=current_tenant())

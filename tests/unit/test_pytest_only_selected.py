@@ -99,3 +99,39 @@ def test_the_plugin_takes_its_variables_out_of_the_environment(tmp_path):
         cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8", timeout=120,
     )
     assert out.returncode == 0, out.stdout + out.stderr
+
+
+def test_each_xdist_worker_runs_only_the_listed_files(tmp_path):
+    """CIV-4e-2 (task 4499). pr-check runs each shard under pytest-xdist. The
+    controller configures first, and then it starts the workers. If it took
+    the list out of the environment, each worker would run the whole tree.
+    An unlisted file here fails. Each worker still takes the two variables
+    out before its tests run."""
+    import os
+
+    unit = tmp_path / "tests" / "unit"
+    unit.mkdir(parents=True)
+    scripts = str(_ROOT / "scripts")
+    for name in ("test_a.py", "test_b.py"):
+        (unit / name).write_text(
+            "import os\n"
+            "def test_env():\n"
+            "    assert 'SHARD_SELECTED_FILES' not in os.environ\n"
+            f"    assert {scripts!r} not in os.environ.get('PYTHONPATH', '')\n",
+            encoding="utf-8",
+        )
+    (unit / "test_unlisted.py").write_text(
+        "def test_never():\n    assert False, 'an unlisted file ran'\n", encoding="utf-8")
+    sel = tmp_path / "sel.txt"
+    sel.write_text("tests/unit/test_a.py tests/unit/test_b.py", encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]" + chr(10), encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": scripts, "SHARD_SELECTED_FILES": str(sel),
+           "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+    out = subprocess.run(
+        [sys.executable, "-m", "pytest", "tests/unit", "-q", "-p", "xdist.plugin",
+         "-n", "2", "--dist", "loadfile",
+         "-p", "pytest_only_selected", "-p", "no:cacheprovider"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8", timeout=180,
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "2 passed" in out.stdout, out.stdout

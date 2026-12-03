@@ -1031,6 +1031,19 @@ That role holds 628 grants of its own and belongs to no other role. No file in
 this repo imports `@supabase/supabase-js` or calls `/rest/v1`. The Data API
 gives us nothing, and it re-exposes 157 tables.
 
+📌 **A second project, 2026-12-02 (SEC-ANON, task 4935).** The Supabase project
+`wbjpwtxigkileyjsgahk` still gives table grants to `anon` and `authenticated`.
+Its Data API answers 503 today, so the risk is latent. On 14 tables without RLS
+both roles hold grants, among them provider_keys, agent_token and org_membership.
+
+Migration 599 revokes the table, sequence and function grants of both roles in
+`public`, and their default privileges. It removes only grants that the runner
+made. A grant of another grantor makes the file fail and name it. The fence is
+`tests/unit/test_revoke_anon_grants_r8.py`. Turning the Data API off stays an
+owner step.
+
+The release slot after the merge applies 599 on the application project. Before that, read the grantors there with the query on task 4935.
+
 📌 **This closed a hole. It did not build the tenancy mechanism.** RLS stays
 the real answer (D15, R5). `04_policies.sql` stays the staged half. H3 on the
 board stays the cutover. What changed is the schedule: that cutover can now
@@ -2171,7 +2184,7 @@ constructed without one **refuses to run** rather than defaulting.
 > belongs to WS-29's H4 slice, not to Projects. Fence:
 > `tests/unit/test_workflows_lifecycle_rls_r8.py`.
 
-#### MT-1e · Redis: prefixes enforced by the client · ◐ **WRAPPER BUILT, ONE CALL SITE CONVERTED (EM-T2b, BUILT, not merged)**
+#### MT-1e · Redis: prefixes enforced by the client · ◐ **WRAPPER BUILT, SITES CONVERTING: task 570 slice 1 MERGED (8d79884d2, PR 3075). Slice 2a (task 4348, steer) MERGED (e09c5ba62f, PR 3367). Slice 2b-1 (task 4922, the org of a run, no key moves) BUILT, not merged. 107 raw sites left (the ratchet's baseline)**
 
 > **Built:** `acb_common/tenant_redis.py` — a client that *cannot* express an unprefixed key,
 > plus two AST ratchets (a direct `redis` import, and a hand-written `cc:` literal).
@@ -2191,13 +2204,265 @@ constructed without one **refuses to run** rather than defaulting.
 > There is no dual read of the old `cc:cost:{day}`. `activity.py` stays on the import
 > allow-list for its one-shot no-loop clients, and on the literal allow-list for the
 > unattributed key only. Fence: `tests/unit/test_cost_rollup_tenant.py`.
+>
+> **Converted (task 570, slice 1, 2026-11-29, MERGED as 8d79884d2, PR 3075):** the room layer and the
+> session memory cache. The room stream is `cc:<org>:room:<thread>`. The presence hash is
+> `cc:<org>:presence:<thread>`, and the memory block is
+> `cc:<org>:session-mem:<thread>[:<clearance>]`. Each caller passes the org of the session.
+> With no org, the code touches no key, and the memory block builds each turn.
+>
+> **The deploy (R6).** There is no dual read of the old keys, as the rule below says. The
+> release costs one rebuild of each open memory block (a cache of 600 s). A presence rail
+> fills again at the next heartbeat (15 s). The rail's list of recent room events starts
+> empty, because the release reads no old stream. Postgres keeps the room state and the
+> transcript. No lock, claim, rate limit or queue moved.
+>
+> **The ratchet.** `tests/unit/test_redis_key_sites.py` scans the tree with an AST taint
+> pass (`tests/unit/_redis_key_sites.py`). A raw site is one of three things. A module
+> builds a raw client, or it sends a command on one, or it gives one to a third party. Main held 131 raw
+> sites on 2026-11-29. Slice 1 moved 12, and slice 2a moved the 12 of `steer.py`, so 107
+> are left. `BASELINE_SITES` holds the figure, and it only goes down. A new site fails
+> with its file, its line and the wrapper.
+>
+> Each left site has a class. Class `a` holds tenant data, and it names slice 2 or a
+> decision. Class `b` is global on purpose. Class `c` is dead code or a manual script.
+> Real Redis fence: `tests/unit/test_tenant_keys_real_redis.py`.
+>
+> **Converted (task 4348, slice 2a, MERGED as e09c5ba62f, PR 3367):** the steer store and the Stop mark
+> of `orchestrator/steer.py`. They are `cc:<org>:steer:<thread>` and
+> `cc:<org>:steer-stopped:<thread>`, through the wrapper. The wrapper got `rename`,
+> `ltrim` and `lrem`. `rename` refuses two keys of two orgs, so the temporary key of
+> `take_pending_steers` stays in the org. Each function takes `organization_id`, and the
+> caller reads it from the server side:
+>
+> | Caller | Source of the org |
+> |---|---|
+> | Gateway run route, follow-up gate, cancel route, edit | `user.organization_id` of the session |
+> | `start_detached` (`clear_stopped`), its drain (`end_of_run`) | the run's server argument |
+> | `cancel_run` (`mark_stopped`) | a new keyword, which each gateway caller fills from the session |
+> | `push_event` at a terminal event (`return_unconsumed`) | a new keyword, else the bound tenant of the run |
+> | The model call (`take_steer_turns`, the discard callback) | `executor._current_run_org()`, read on the call's frame and passed by value |
+> | The sweep (`run_liveness.interrupt_run`) | `record["org"]` of the dead process's record |
+> | `send_once.was_stopped` | the org that `send_once` already binds |
+>
+> With no org, a function touches no key, logs `steer.no_org`, and returns its empty
+> answer. It never raises. A terminal event with no org keeps the unread notes in the
+> buffer (`steer.give_back_no_org`), and `end_of_run` gives them back with the run's org.
+>
+> **`cancel_run` with the run check of task 4831.** One `organization_id` keyword has two
+> jobs. Task 4831 (`projects_ai_chat.md` §21.19) uses it as the caller's org of the run
+> check. Its default `_ORG_UNCHECKED` runs no run check and writes no Stop mark. No
+> production caller passes it. Every
+> other value runs the check, `None` too, and the check refuses a `foreign` run. A refused run
+> gets no Stop mark, no cancel and no terminal event.
+>
+> The Stop mark and the terminal
+> give-back take the org only when it is a string. The default and `None` write no mark,
+> and `steer` logs `steer.no_org`. Each gateway caller gives the session's org. The callers
+> are the cancel route, the edit (`settle_active_run`) and a bare "stop" (`_apply_turn_decision`,
+> ABORT).
+> Fence: `tests/unit/test_run_control_tenant.py` (`test_cancel_run_union_*`).
+>
+> **The deploy of slice 2a (R6).** There is no dual read. The pending steers (TTL 1800 s)
+> and the Stop marks at the restart are lost once. A lost steer is still in the transcript,
+> but no follow-up answers it. Owner accepted the one-release loss, task 4348, answer
+> 58a4f05b, 2026-12-01. There is no rename hook and no flag: the release is the cutover.
+>
+> **Verify slice 2a.** Acceptance, with the commands:
+>
+> 1. `steer.py` builds no raw key, and `BASELINE_SITES = 107`:
+>    `uv run pytest tests/unit/test_redis_key_sites.py tests/unit/test_tenant_redis.py -q`.
+> 2. The wrapper `rename` refuses two keys of two orgs:
+>    `test_tenant_redis.py::test_rename_refuses_two_keys_of_different_orgs`.
+> 3. With no org, a steer writes nothing and the run does not raise:
+>    `uv run pytest tests/unit/test_steer_tenant.py -q`.
+> 4. On a real Redis, org B's steer and Stop never reach org A, and B cannot discard A's
+>    steer: `TENANT_KEYS_REDIS_URL=... uv run pytest tests/unit/test_tenant_keys_real_redis.py -v -rs`.
+>    It is advisory (R7), because no CI lane sets the URL yet.
+> 5. The steer suites pass: `test_steer_routing.py`, `test_steer_follow_up.py`,
+>    `test_steer_user_turn.py`, `test_steer_unsent_card.py`, `test_card_closes_on_steer.py`,
+>    `test_chat_deploy_recovery.py`.
+>
+> **Slice 2b (class a): the run relay (task 4348).** `stream_relay.py` holds the run stream,
+> `cc:active`, `cc:runactor`, `cc:runsource`, `cc:runfloor` and `cc:control`. `run_liveness.py`
+> holds `cc:runowner` and `cc:recover`, which sit beside `cc:active`. The two modules share
+> `cc:active`, so slice 2b moves them together. These keys hold claims, so slice 2b has a
+> deploy plan. The ingestion streams wait for a decision, because no code maps a webhook to
+> an org.
+>
+> **Why the slice splits.** Each process map of the relay is keyed by the thread id only.
+> The maps are `_DETACHED_TASKS`, `_RUN_TOKENS`, `_LOCAL_CONTROL_HANDLERS` and the
+> `_RUN_ORG` map of the executor. The steer buffer and the futures of `pending_ask` are keyed
+> the same way. The id of `chat_session` is a global primary key of the table
+> (`infra/postgres/02_chat_history.sql`).
+>
+> Today the verdicts of task 4831 and task 4838 read the raw `cc:active` key. So they refuse
+> a call of another org. After a move to the prefix, org B reads `idle` on the live run of
+> the other org. Then a `cancel_run` of org B would cancel the local task of org A. A start
+> of org B would cancel it too. The `/copilot/chat` route has no room guard, so the inner checks are
+> its only defence. So slice 2b-1 adds the inner checks first, and slice 2b-2 moves the keys.
+>
+> **Design G (decided, task 4348, answer 70025e60).** One live run per thread id across the
+> deployment. The key `cc:runowner:<thread>` stays a raw class `b` key. Its value is a
+> process id, as in `cc:instance-runs`. The org of a live run is the `"org"` field of its
+> process record.
+>
+> Design P re-keys each process map by the org and the thread. The owner did not choose it.
+> It touches every map, and the fold still meets the global primary key.
+>
+> | Slice | Task | Tier | Rung | Scope |
+> |---|---|---|---|---|
+> | 2b-1 | 4922 | HIGH, tenancy | 0, the inner checks | The no-org guard, the org of each local task, the holder refresh, the org keyword. No key moves. |
+> | 2b-2 | 4923 | HIGH, tenancy | 0, the cutover | Every class `a` key of the two modules moves under `cc:<org>:` in one release. The verdicts read the new keys. `_ORG_UNCHECKED` goes. |
+> | 2b-3 | 4924 | STANDARD | cleanup | Delete the org mark of the stream (`mark_stream_org`, `_StreamOrgMark`, `stream_marked_by`) when the stream key carries the org. |
+>
+> **Slice 2b-1 (task 4922, BUILT, not merged).** Scope:
+>
+> 1. **The no-org guard.** The FIRST statement of `start_detached` refuses a start with no
+>    org. It logs `stream_relay.detached_run_missing_org` with `refused=true` and raises
+>    `RunOrgMissing`, a subclass of `SupersedeRefused`. No key, task or applier exists then,
+>    and the generator never runs. The run route answers the event `run_org_missing`, or 403
+>    for a continuation. `/copilot/chat` answers the event `run_org_missing`. Neither falls
+>    back to the direct stream. The cost is unmeasured: the count of
+>    `detached_run_missing_org` in production is not known yet.
+> 2. **The org of each local task.** `_DETACHED_ORGS` keeps the org beside each task of
+>    `_DETACHED_TASKS`. The two are set together and removed together (`_forget_task`).
+>    `cancel_run` refuses a local task of another org, even when the verdict reads `idle`.
+>    Each applier of the control bus carries the org of its run. `dispatch_control` and
+>    `publish_control` carry the caller's org, and `_apply_control_local` applies a command
+>    only for a run of that org. A command with no org touches nothing and logs
+>    `stream_relay.no_org`.
+> 3. **The holder refresh.** `_keep_run_alive` pushes out `cc:active` and `cc:runowner`
+>    together, at each event and at each heartbeat of a wait. The holder used to lapse after
+>    one hour. `mark_inactive` still removes it. The key name does not change.
+> 4. **The org keyword.** Six functions take `organization_id` as a required keyword. They
+>    are `start_detached`, `run_detached`, `dispatch_control`, `publish_control`,
+>    `register_control_command` and `_apply_control_local`. The function `cancel_run` keeps
+>    its default `_ORG_UNCHECKED` until slice 2b-2. A fence holds that each production call
+>    names the org.
+>
+> | Call site | Source of the org |
+> |---|---|
+> | Run route, stream and continuation (`routes/agent.py`) | `user.organization_id` of the session |
+> | `/copilot/chat` (`main.py`) | `user.organization_id` of the session |
+> | Respond-input route, the relay of an answer | `user.organization_id` of the session |
+> | `steer.send_steer`, the relay of a steer | its `organization_id`, from the session |
+> | `cancel_run`, the relay of a cancel | its `organization_id`, from the session |
+> | `start_detached`, the cancel and steer appliers | the run's server argument |
+> | `run_agent_stream`, the respond-input applier | the run's `organization_id` argument |
+>
+> **Non-goals of slice 2b-1.** No key moves, and the ratchet stays at 107. The other
+> thread-keyed reads and writes (`push_event`, `mark_active`, `is_active`, the replays) get
+> their keyword in slice 2b-2, where the keyword has a use. The futures of `pending_ask`
+> and the local answer path (`resolve_user_input`) are not changed. `_PARKED_STREAMS`,
+> `_LOCAL_RUNS` and `_KEEPERS` stay keyed by the thread id.
+>
+> **Risks and costs that slice 2b-1 leaves open.**
+>
+> To drop design G, revert its five commits: e592d6a0be, 74cb94243b, 9098493a55, 1339b717b6
+> and 8f13929089. That revert conflicts on two text hunks of the docs commit 0fabe326b3. They
+> are the `_STARTING_ORGS` comment in `stream_relay.py`, and the design G bullets of this
+> list. Resolve each conflict to the side from before design G.
+>
+> - In ONE process the race is closed. The design G check reserves the thread for its org
+>   in `_STARTING_ORGS`, with no await between its last read and that write. The `finally`
+>   of `start_detached` removes the reservation, so a start that fails strands no
+>   reservation.
+> - A start that is cancelled after `mark_active` still leaves `cc:active`, `cc:runactor`
+>   and the holder, as main does. The thread then stays stuck for up to
+>   `STREAM_TTL_SECONDS`, on main too. The reason: `_route_incoming_turn` sends each new
+>   message to steer while `cc:active` holds.
+> - Across processes, the check and the write are two steps, not one atomic step. The
+>   check reads the holder `cc:runowner`, and `mark_active` writes it later. So two starts
+>   of two orgs in two processes in the same few milliseconds can both pass.
+> - A holder with no org in its record counts as the caller's org in two cases. The
+>   caller's live-run index lists the thread, or the holder is THIS process and its local
+>   task or start has the caller's org. In each other case it refuses every org, the same
+>   org too. That shape lasts from `claim_run` to `record_instance_run`, or longer when both
+>   writes fail. It fails closed on purpose, because no record names the org.
+> - The N1 shape: a holder of THIS process with no record and no local task refuses every
+>   org, until the holder lapses.
+> - A holder can lose its record when `mark_inactive` deletes `cc:active` and the holder
+>   DELETE fails. That holder refuses every org, the same org too, for up to one hour. Main
+>   reads that thread as idle.
+> - A Redis fault on the holder read fails OPEN in slice 2b-1. The raw `cc:runactor` check
+>   of an actor still refuses. Slice 2b-2 MUST make this read fail closed, as
+>   `run_control_verdict` does (`RUN_UNKNOWN`).
+> - `push_event` makes two Redis calls for each event, a SET and an EXPIRE. Main made one.
+>   Slice 2b-2 should send them in one pipeline.
+> - `/copilot/chat` with NO thread id still runs `event_generator()` directly, with no org
+>   guard. That is the old behaviour.
+> - A relayed command from a process of the build before slice 2b-1 carries no org. The new
+>   owner refuses it, so a Stop or an answer across the release is not confirmed once.
+>
+> **Acceptance of slice 2b-1.** Each row names its fence (R7).
+>
+> 1. A start with no org raises `RunOrgMissing`, writes no key, and never runs the
+>    generator. The run route and `/copilot/chat` answer `run_org_missing`. Fence:
+>    `tests/unit/test_run_org_guard.py` (`test_row1_*`). The `/copilot/chat` case reads the
+>    handler order from the source, because the route needs the whole MAF stack to run.
+> 2. Design G (decided, task 4348, answer 70025e60). A run of org A lives on a thread. A
+>    start of org B on that thread raises `SupersedeRefused`. This holds even when the
+>    verdict reads `idle`. After the run of org A ends, org B can start. Fence:
+>    `tests/unit/test_run_org_guard_design_g.py`.
+> 3. A `cancel_run` of org B leaves the local task of org A running. A control command of
+>    org B does not reach that task. Both hold even when the verdict reads `idle`. Both hold in one
+>    process, and across two processes on a real Redis. Fences: `test_run_org_guard.py` (`test_row3_*`), and
+>    `test_tenant_keys_real_redis.py` (`test_relay_*`, advisory, a private Redis).
+> 4. A supersede, a Stop and a control command of the same org work as before. Fences:
+>    `test_run_org_guard.py` (`test_row4_*`), and the suites of row 7.
+> 5. After `STREAM_TTL_SECONDS`, the holder of a live run is still present, and it goes
+>    when the run ends. Fence: `test_run_org_guard.py`
+>    (`test_the_holder_lives_as_long_as_the_active_flag_and_goes_at_the_end`).
+> 6. No raw Redis site is added, and `BASELINE_SITES = 107`. Fence:
+>    `tests/unit/test_redis_key_sites.py`.
+> 7. Each suite in this list passes:
+>    - `test_chat_deploy_recovery`, `test_concurrent_run_guard`, `test_active_sessions_tenant`
+>    - `test_run_control_tenant`, `test_run_control_tenant_r8` (R8)
+>    - `test_reconnect_waterline`, `test_reconnect_waterline_r8` (R8)
+>    - `test_resume_continuation`, `test_steer_tenant`, `test_steer_routing`
+>    - `test_steer_follow_up`, `test_chat_supersede`, `test_chat_supersede_rls` (R8)
+>    - `test_send_once`, `test_control_ack`, `test_run_cap`, `test_h227_thread_scope` (R8)
+>
+> **Verify slice 2b-1.** Run each command on its own:
+>
+> 1. `uv run pytest tests/unit/test_run_org_guard.py tests/unit/test_run_org_guard_design_g.py -q`
+> 2. `uv run pytest tests/unit/test_redis_key_sites.py -q`
+> 3. `TENANT_KEYS_REDIS_URL=<a private Redis> uv run pytest tests/unit/test_tenant_keys_real_redis.py -v -rs`.
+>    A skip is not a pass.
+> 4. The suites of row 7, one at a time. The R8 suites need a real database.
+> 5. `uv run ruff check . --select F821,F601,F602,F502,F7,B006`
+>
+> **Gates of slice 2b-1.** HIGH, tenancy. No flag, no migration, no deploy write, no owner
+> gate. The release is the change: the guard and the checks act at once.
+>
+> **The deploy plan of slice 2b-2 (task 4923).** From the audit and the owner's answer
+> 70025e60. Slice 2b-2 must check it against the tree again before it builds.
+>
+> 1. All class `a` keys of `stream_relay.py` and `run_liveness.py` move in ONE release. The
+>    class `b` keys stay raw: `cc:instance`, `cc:instances`, `cc:instance-runs`,
+>    `cc:instance-sweep`, `cc:ctrl-ack` and `cc:runowner`.
+> 2. There is no dual read of the old keys (the rule of this ticket). The stop step drains
+>    the live runs first (`GET /internal/drain`). So no run lives across the release.
+> 3. The owner accepts the loss (answer 70025e60). The release reads no stream of an ended
+>    run. A reconnect then reads the saved reply from Postgres. A parked stream of 24 hours
+>    (D-RES-7) is lost, so a late Approve opens a new reply (case B). A recovery claim
+>    (`cc:recover`, 15 s) and a control ack in flight are lost once.
+> 4. Then the verdicts of task 4831 and task 4838 read the keys of the caller's org. The inner checks of slice 2b-1 then carry the cross-org refusal.
+>    `_ORG_UNCHECKED` goes in the same release.
+> 5. Task 4923 makes the holder read of design G fail closed on a Redis fault. It does as
+>    `run_control_verdict` does (`RUN_UNKNOWN`). In slice 2b-1 it fails open.
+> 6. Task 4923 sends the SET and the EXPIRE of `_keep_run_alive` in one pipeline. Then each
+>    event costs one round trip again.
+>
 > **NOT converted:** the other key sites, across 9 clients. Deliberately separate — the docstring
 > carries the migration path, including *not* writing a dual-read shim (every key is cache,
 > presence or a bounded stream, so conversion is a cache-cold event, not a data migration).
 >
 > ⚠️ **Three things no ratchet can catch, all verified against the tree:**
-> 1. `routes/chat.py:707` — `SCAN match="cc:active:*"` **enumerates every tenant's sessions**
->    the moment a second exists. Highest severity in the inventory.
+> 1. ~~`routes/chat.py:707` — `SCAN match="cc:active:*"` **enumerates every tenant's sessions**
+>    the moment a second exists.~~ Fixed: `/chat/active-sessions` reads the per-org
+>    `liveruns` hash. Fence: `tests/unit/test_active_sessions_tenant.py`.
 > 2. `ingestion/consumer.py:95` — `_GROUP = "cc-ingest"` is **one consumer group shared by all
 >    tenants**; §1.9 requires one per tenant.
 > 3. **Untenanted non-`cc:` namespaces** invisible to the `cc:` ratchet:
@@ -3341,6 +3606,18 @@ ratchet's cadence; each PR banks its progress.
 > | `gateway/main.py` lifespan (2 store calls) | startup: no request, no session, no tenant. |
 > | `routes/settings.py::_inject_env_into_litellm`'s `os.environ` half | same class, and it is a **cross-tenant write**: org #2 saving its key overwrites the process-wide env var for everyone. Marked, not fixed. |
 >
+> 🆕 **2026-11-22 (task 625, D58.2):** the latch now only seeds the store on first boot, and
+> task 625 removed `configure_litellm`. Each direct call takes its key per call
+> (`acb_llm.client.call_credentials`). With BYOK off (the default), that is the platform
+> key, and no row is read. With BYOK on, the bound organization's stored key wins. Task
+> 625 also removed `_inject_env_into_litellm`. A BYOK save writes only the caller's store,
+> and never `os.environ` or the env file.
+>
+> 🆕 **2026-11-30 (task 4382, H-43b):** the first-boot seed is gone from the latch and from
+> the lifespan. The four H4 key_store sites were the seed, so the walker-visible remainder
+> is now zero. A platform key lives in the env only. Fence:
+> `tests/unit/test_credential_tenant_threading.py`.
+>
 > **What a real fix needs:** a **tenant-scoped API key** (`user_management_contract.md`
 > R11's second admitted identity source) plus per-request provider credentials instead of
 > per-process ones. Widening `LITELLM_MASTER_KEY`'s scope is a **credential-scope change —
@@ -3424,6 +3701,9 @@ ratchet's cadence; each PR banks its progress.
 > | `key_store.py:420` (`configure_integrations`) | `self.get(provider)` | `_resolve_org` returns `""` → the read yields `""`, so no stored integration credential reaches `os.environ` |
 > | `key_store.py:433` (`configure_integrations`) | `self.put(...)` — the env→store auto-migration | **RAISES** (`put` fails closed on a write), aborting the loop mid-way; its one caller wraps the whole block in `try/except` → `gateway.key_store_skipped`, so every integration after the raising one is silently left unconfigured rather than the process failing |
 > | `key_store.py:472` (`configure_litellm`) | `self.get_all()` | returns `{}` → no provider key is loaded into `litellm`'s module config |
+>
+> 🆕 **2026-11-22 (task 625):** the `:472` row went with `configure_litellm`. The two
+> `configure_integrations` rows stay, and their scope is task 3176.
 >
 > **Same class as H4, not a separate ticket.** The two methods holding them are called
 > from exactly the places the H4 tables already name: `configure_integrations` only from

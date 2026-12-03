@@ -19,7 +19,14 @@ What breaks this fence:
   archive that did not end clean, deletes a host file that the copy in did
   not send, or runs after an aborted command;
 - the sweep, the health probe and the end of a run do not reach the remote
-  daemon, or a remote container outlives its run.
+  daemon, or a remote container outlives its run;
+- (SBX-15b1, §12.10 D1, D2, D5, D6, D7) a remote ``tools`` copy carries the
+  member's working dir, a name outside the fixed layout comes back, a log
+  line of the copy holds a file name, the preflight measures the working dir
+  in place of ``<tool-data>``, the tmpfs cannot hold a full ``site/`` or is
+  not below ``sandbox_memory``, the tool caps disagree, an idle remote
+  ``tools`` container is not reused, the run token reaches an argv, or a
+  remote ``tools`` handle gets an egress grant before SBX-15b2.
 
 The fair share of D227 is pinned in ``test_sandbox_broker_tenant.py`` and the
 runtime flag in ``test_sandbox_broker_argv.py``. The Docker half at the end
@@ -37,7 +44,7 @@ import sys
 import tarfile
 import uuid
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 
 import pytest
@@ -993,8 +1000,11 @@ def starts_without_admit(source: str) -> tuple[list[str], list[str]]:
     A starter is a function that runs a container or builds its argv. It is
     an offender unless EACH of its runs lies in the body of one
     ``async with self._start_gate(...)`` whose same body awaits
-    ``_remote_org_admit`` (review round 2, P3). A starter that builds an
-    argv and runs nothing is an offender too.
+    ``_remote_org_admit`` (review round 2, P3). SBX-15c: that await is a
+    statement of its own in the gate body, and the run lies in a LATER
+    statement of the same body. An admit after the run, or an admit inside an
+    ``if``, does not count. A starter that builds an argv and runs nothing is
+    an offender too.
     """
     import ast
 
@@ -1017,9 +1027,22 @@ def starts_without_admit(source: str) -> tuple[list[str], list[str]]:
                 for w in item.items
             ):
                 continue
-            body = [c for b in item.body for c in ast.walk(b) if isinstance(c, ast.Call)]
-            if any(_call_name(c.func) == "_remote_org_admit" for c in body):
-                gated |= {id(c) for c in body if _is_run(c)}
+            first_admit = next(
+                (
+                    i for i, stmt in enumerate(item.body)
+                    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Await)
+                    and isinstance(stmt.value.value, ast.Call)
+                    and _call_name(stmt.value.value.func) == "_remote_org_admit"
+                ),
+                None,
+            )
+            if first_admit is None:
+                continue
+            after = [
+                c for b in item.body[first_admit + 1:] for c in ast.walk(b)
+                if isinstance(c, ast.Call)
+            ]
+            gated |= {id(c) for c in after if _is_run(c)}
         if not runs or any(id(r) not in gated for r in runs):
             offenders.append(node.name)
     return starters, offenders
@@ -1066,6 +1089,21 @@ def test_the_admit_detector_sees_each_shape_of_a_start() -> None:
         "        await self._run_container(h, argv)\n",
         # An argv that is built and never run under a gate.
         "def j(b):\n    return build_run_argv(binding=b)\n",
+        # SBX-15c: the run before the admit, in one gate.
+        "async def k(self, h, argv):\n    async with self._start_gate(True):\n"
+        "        await self._run_container(h, argv)\n"
+        "        await self._remote_org_admit(h.org)\n",
+        # SBX-15c: the admit and the run in one statement.
+        "async def m(self, h, argv):\n    async with self._start_gate(True):\n"
+        "        await asyncio.gather(self._remote_org_admit(h.org), self._run_container(h, argv))\n",
+        # SBX-15c: an admit that only an `if` runs.
+        "async def n(self, h, argv, x):\n    async with self._start_gate(True):\n"
+        "        if x:\n            await self._remote_org_admit(h.org)\n"
+        "        await self._run_container(h, argv)\n",
+        # SBX-15c: an admit that is not awaited.
+        "async def p(self, h, argv):\n    async with self._start_gate(True):\n"
+        "        self._remote_org_admit(h.org)\n"
+        "        await self._run_container(h, argv)\n",
     ]
     for source in bad:
         assert starts_without_admit(source)[1], source
@@ -1229,6 +1267,330 @@ async def test_the_local_backend_keeps_end_run_a_no_op(
     assert mounts_of(docker.runs()[-1]), "the local backend still binds the working dir"
 
 
+# ── SBX-15b1: the tools target on the remote backend (§12.10) ───────────────
+
+TOOL_TOKEN = "msbx_" + "R" * 43
+
+
+@pytest.fixture
+def remote_tools(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The remote env of a tool build: the scope, egress and a door upstream."""
+    s = env["settings"]
+    monkeypatch.setattr(s, "maf_coding_scope", "code_task:*,tools:*")
+    monkeypatch.setattr(s, "sandbox_egress_enabled", True)
+    monkeypatch.setattr(s, "sandbox_egress_door_upstream", "10.0.0.5:8080")
+    monkeypatch.setattr(s, "sandbox_max_per_org", 4)
+    monkeypatch.setattr(s, "sandbox_max_total", 8)
+    return env
+
+
+def _tool_thread() -> str:
+    return str(uuid.uuid4())
+
+
+def _seed_tool_data(binding: sb.RunBinding) -> Path:
+    """A ``<tool-data>`` as a build leaves it before its smoke test."""
+    data = binding.tool_data
+    (data / "pkg").mkdir(parents=True, exist_ok=True)
+    (data / "outputs").mkdir(exist_ok=True)
+    (data / "pkg" / "main.py").write_bytes(b"print('tool')\n")
+    (data / "input.json").write_bytes(b"{}\n")
+    (data / "outputs" / "old.json").write_bytes(b"[1]\n")
+    return data
+
+
+async def test_remote_tools_push_sends_tool_data_never_workspace(
+    broker: sb.SandboxBroker, docker: RemoteFakeDocker, remote_tools: dict[str, Any],
+) -> None:
+    """Done-when 1 (§12.10 D1, F1). A remote ``tools`` exec copies
+    ``<tool-data>`` to ``/workspace/.run`` and its ``outputs/`` to
+    ``/workspace/outputs``. No name and no byte of the member's working dir
+    goes in. Mutation: push ``handle.workspace`` in ``_push``, or drop the
+    layout -> red."""
+    with bound_run(ORG, thread=_tool_thread()) as ws:
+        (ws / "member-secret.txt").write_bytes(b"MEMBER-ONLY\n")
+        (ws / "outputs").mkdir(exist_ok=True)
+        (ws / "outputs" / "member.csv").write_bytes(b"MEMBER-ONLY\n")
+        _seed_tool_data(sb.read_tool_binding())
+        handle = await broker.acquire_tool()
+        await broker.exec(handle, "python3 /workspace/.run/pkg/main.py", 10)
+    assert handle.remote
+    assert mounts_of(docker.runs()[-1]) == [], "a remote tools start binds no host path"
+    names = [n.removeprefix("./") for n in docker.pushed_names[-1]]
+    assert set(names) == {
+        ".run", "outputs", ".run/pkg", ".run/pkg/main.py", ".run/input.json",
+        "outputs/old.json",
+    }, names
+    files = docker.fs[handle.name]
+    assert all(b"MEMBER-ONLY" not in body for body in files.values())
+    assert not any("member" in n for n in names)
+    assert handle.pushed == frozenset({"pkg/main.py", "input.json", "outputs/old.json"}), (
+        "the push keeps host names, so the pull deletes in host names"
+    )
+    await broker.release_tool(handle)
+
+
+async def test_remote_tools_pull_maps_layout_and_names_strays(
+    broker: sb.SandboxBroker, docker: RemoteFakeDocker, remote_tools: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Done-when 2 (§12.10 D1). The pull maps ``.run/`` back to
+    ``<tool-data>`` and ``outputs/`` to ``<tool-data>/outputs``. It drops each
+    name outside the layout and names it in the note, and a ``.run/outputs``
+    name never writes the host ``outputs``. A file that the box removed goes
+    on the host. The working dir stays as it was. The log holds bytes and ms,
+    and no file name (SBX-F15). Mutation: map a stray to the host root, drop
+    the round-trip check of ``to_host``, or log the names -> red."""
+    lines: list[tuple[str, dict[str, Any]]] = []
+
+    class _Log:
+        def info(self, event: str, **kw: Any) -> None:
+            lines.append((event, kw))
+
+        def warning(self, event: str, **kw: Any) -> None:
+            lines.append((event, kw))
+
+    monkeypatch.setattr(sb, "_log", _Log())
+    with bound_run(ORG, thread=_tool_thread()) as ws:
+        (ws / "keep.txt").write_bytes(b"member\n")
+        before = sorted(p.relative_to(ws).as_posix() for p in ws.rglob("*"))
+        data = _seed_tool_data(sb.read_tool_binding())
+        handle = await broker.acquire_tool()
+
+        async def command(argv: list[str]) -> None:
+            files = docker.fs[handle.name]
+            files[".run/site/lib/__init__.py"] = b"x = 1\n"
+            files["outputs/result.json"] = b'{"ok": true}\n'
+            del files[".run/input.json"]
+            files[".local/bin/evil"] = b"#!/bin/sh\n"
+            files["planted.py"] = b"import os\n"
+            files[".run/outputs/dup.json"] = b"DUP\n"
+
+        docker.on_stream = command
+        result = await broker.exec(handle, "python3 /workspace/.run/pkg/main.py", 10)
+        assert (data / "site" / "lib" / "__init__.py").read_bytes() == b"x = 1\n"
+        assert (data / "outputs" / "result.json").read_bytes() == b'{"ok": true}\n'
+        assert (data / "outputs" / "old.json").read_bytes() == b"[1]\n"
+        assert not (data / "input.json").exists(), "a file the box removed goes on the host"
+        assert not (data / "outputs" / "dup.json").exists()
+        assert not (data / ".local").exists() and not (data / "planted.py").exists()
+        assert not (data / "outputs" / "outputs").exists()
+        after = sorted(p.relative_to(ws).as_posix() for p in ws.rglob("*"))
+        assert after == before, "the working dir changed"
+    for stray in (".local/bin/evil", "planted.py", ".run/outputs/dup.json"):
+        assert stray in result.message, result.message
+    assert "3 name(s)" in result.message
+    pulled = [kw for event, kw in lines if event == "sandbox_broker.pulled"]
+    pushed = [kw for event, kw in lines if event == "sandbox_broker.pushed"]
+    assert pulled and pushed
+    assert pulled[-1]["strays"] == 3 and pulled[-1]["bytes"] > 0 and "ms" in pulled[-1]
+    assert pushed[-1]["bytes"] == len(b"print('tool')\n{}\n[1]\n") and "ms" in pushed[-1]
+    logged = repr([kw for _event, kw in lines])
+    for name in ("evil", "planted", "dup.json", "main.py", "result.json"):
+        assert name not in logged, f"a log line holds the name {name}"
+    await broker.release_tool(handle)
+
+
+def test_the_tools_layout_maps_each_name_one_way() -> None:
+    """D1, the table itself. Each host name has one box name, and each box
+    name has one host name or none."""
+    layout = sb.copy_layout(sb.TOOLS_TARGET)
+    assert layout.to_box("pkg/main.py") == ".run/pkg/main.py"
+    assert layout.to_box("outputs/r.json") == "outputs/r.json"
+    assert layout.to_box("outputs") == "outputs"
+    assert layout.to_host(".run/pkg/main.py") == "pkg/main.py"
+    assert layout.to_host("outputs/r.json") == "outputs/r.json"
+    assert layout.to_host(".run") == "" and layout.to_host("outputs") == "outputs"
+    for stray in (".run/outputs", ".run/outputs/x", ".local/x", "x", ".runx/y", "outputsx"):
+        assert layout.to_host(stray) is None, stray
+    ident = sb.copy_layout("code_task")
+    assert ident.to_box("a/b") == "a/b" and ident.to_host("a/b") == "a/b"
+    with pytest.raises(sb.SandboxRefused):
+        sb.copy_layout(sb.PROJECTS_TARGET)
+
+
+async def test_remote_tools_preflight_measures_tool_data(
+    broker: sb.SandboxBroker, docker: RemoteFakeDocker, remote_tools: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Done-when 3 (§12.10 D5, F7). For ``tools`` the remote preflight
+    measures ``<tool-data>``, not the working dir. A big working dir admits,
+    and a big ``<tool-data>`` refuses before any docker call. Mutation:
+    measure ``binding.workspace`` in ``_preflight`` -> red."""
+    monkeypatch.setattr(remote_tools["settings"], "sandbox_remote_workspace_mb", 400)
+    with bound_run(ORG, thread=_tool_thread()) as ws:
+        with open(ws / "big-member-file.bin", "wb") as fh:
+            fh.truncate(600 * 1024 * 1024)  # sparse: the size counts, not the blocks
+        handle = await broker.acquire_tool()
+    await broker.release_tool(handle)
+    await broker.stop()
+    docker.calls.clear()
+    with bound_run(ORG, thread=_tool_thread()):
+        data = _seed_tool_data(sb.read_tool_binding())
+        with open(data / "pkg" / "huge.bin", "wb") as fh:
+            fh.truncate(401 * 1024 * 1024)
+        with pytest.raises(sb.SandboxRefused, match="more than 400 MB"):
+            await broker.acquire_tool()
+    assert docker.runs() == []
+
+
+async def test_acquire_tool_remote_reuses_held_container(
+    broker: sb.SandboxBroker, docker: RemoteFakeDocker, remote_tools: dict[str, Any],
+) -> None:
+    """Done-when 4 (§12.10 D7, F6). A second build in the thread reuses the
+    idle remote container. Mutation: drop ``remote=`` from ``_reusable`` or
+    from ``_claim`` in ``acquire_tool`` -> red (a second ``docker run``)."""
+    preflights: list[str] = []
+    real_preflight = broker._preflight
+
+    async def counted(binding: sb.RunBinding) -> None:
+        preflights.append(binding.name)
+        await real_preflight(binding)
+
+    broker._preflight = counted  # type: ignore[method-assign]
+    thread = _tool_thread()
+    with bound_run(ORG, thread=thread):
+        first = await broker.acquire_tool()
+        await broker.release_tool(first)
+        again = await broker.acquire_tool()
+    assert again is first and again.remote and not again.removed
+    assert len(docker.runs()) == 1
+    assert len(preflights) == 1, "a reused remote container needs no second preflight"
+    assert docker.removals() == []
+    await broker.release_tool(again)
+
+
+async def test_tool_caps_settings_agree(
+    broker: sb.SandboxBroker, docker: RemoteFakeDocker, remote_tools: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Done-when 6 (§12.10 D5). The defaults of the two tool caps stay 1. A
+    remote ``tools`` start refuses before any docker call when
+    ``user_tool_max_per_org`` is above ``user_tool_max_total``. Mutation:
+    drop ``_check_tools_remote_caps`` -> red."""
+    from acb_common.settings import Settings
+
+    fields = Settings.model_fields
+    assert fields["user_tool_max_per_org"].default == 1
+    assert fields["user_tool_max_total"].default == 1
+    s = remote_tools["settings"]
+    monkeypatch.setattr(s, "user_tool_max_per_org", 3)
+    monkeypatch.setattr(s, "user_tool_max_total", 2)
+    with bound_run(ORG, thread=_tool_thread()), pytest.raises(
+        sb.SandboxRefused, match="user_tool_max_per_org is above user_tool_max_total",
+    ):
+        await broker.acquire_tool()
+    assert docker.calls == []
+    monkeypatch.setattr(s, "user_tool_max_total", 3)
+    with bound_run(ORG, thread=_tool_thread()):
+        handle = await broker.acquire_tool()
+    await broker.release_tool(handle)
+
+
+async def test_remote_tools_workspace_fits_site(
+    broker: sb.SandboxBroker, docker: RemoteFakeDocker, remote_tools: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Done-when 7 (§12.10 D5). A remote ``tools`` start refuses unless the
+    tmpfs holds ``SITE_MAX_BYTES`` plus 64 MB, and is below
+    ``sandbox_memory``. The broker's copy of ``SITE_MAX_BYTES`` agrees with
+    the engine's. A ``code_task`` start keeps its rules. Mutation: drop
+    either check of ``_check_tools_remote_size`` -> red."""
+    from acb_skills import user_tool_build as ute
+
+    assert sb.TOOLS_SITE_MAX_BYTES == ute.SITE_MAX_BYTES
+    s = remote_tools["settings"]
+    assert s.sandbox_remote_workspace_mb * 1024 * 1024 >= ute.SITE_MAX_BYTES + 64 * 1024 * 1024, (
+        "the default tmpfs must hold a full site/"
+    )
+    monkeypatch.setattr(s, "sandbox_remote_workspace_mb", 363)
+    with bound_run(ORG, thread=_tool_thread()), pytest.raises(sb.SandboxRefused, match="below 364 MB"):
+        await broker.acquire_tool()
+    for memory in ("1g", "1024m"):
+        monkeypatch.setattr(s, "sandbox_memory", memory)
+        monkeypatch.setattr(s, "sandbox_remote_workspace_mb", 1024)
+        with bound_run(ORG, thread=_tool_thread()), pytest.raises(
+            sb.SandboxRefused, match="not below sandbox_memory",
+        ):
+            await broker.acquire_tool()
+    assert docker.runs() == []
+    with bound_run(ORG, agent="agent-x", thread="t-code"):
+        code = await broker.acquire()  # the tools rule binds tools only
+    await broker.release(code)
+    await broker.stop()
+    monkeypatch.setattr(s, "sandbox_memory", "1g")
+    monkeypatch.setattr(s, "sandbox_remote_workspace_mb", 364)
+    with bound_run(ORG, thread=_tool_thread()):
+        handle = await broker.acquire_tool()
+    assert "size=364m" in " ".join(flag_values(docker.runs()[-1], "--tmpfs"))
+    await broker.release_tool(handle)
+
+
+async def test_end_run_removes_remote_tools_container(
+    broker: sb.SandboxBroker, docker: RemoteFakeDocker, remote_tools: dict[str, Any],
+) -> None:
+    """Done-when 8 (§12.10 D4 path, as for ``code_task``). The end of the run
+    removes the idle remote ``tools`` container, so its tmpfs copy of
+    ``<tool-data>`` does not outlive the run, and ``<tool-data>`` goes on the
+    host. Mutation: keep remote tools handles out of ``end_run`` -> red."""
+    with bound_run(ORG, thread=_tool_thread()):
+        data = _seed_tool_data(sb.read_tool_binding())
+        handle = await broker.acquire_tool()
+        await broker.exec(handle, "true", 5)
+        await broker.release_tool(handle)
+        assert await broker.end_run() is True
+        await broker.settle()
+    assert docker.removals() == [handle.container_id]
+    assert handle.removed and docker.box == {}
+    assert not data.exists()
+
+
+async def test_remote_run_token_never_in_argv(
+    broker: sb.SandboxBroker, docker: RemoteFakeDocker, remote_tools: dict[str, Any],
+) -> None:
+    """Done-when 9 (§12.10 D2). On the remote backend the run token reaches
+    the box only through ``docker exec --env-file``, which the CLI reads on
+    the gateway. No argv of any docker call holds it, and the copy in does
+    not carry it. The file is gone after the command. Mutation: pass the
+    token with ``--env`` or in the command -> red."""
+    seen: dict[str, Path] = {}
+
+    async def look(argv: list[str]) -> None:
+        if sb.EXEC_WRAPPER in argv:
+            seen["path"] = Path(flag_values(argv, "--env-file")[0])
+            assert seen["path"].read_text(encoding="utf-8") == f"METORITE_API_TOKEN={TOOL_TOKEN}\n"
+
+    docker.on_stream = look
+    with bound_run(ORG, thread=_tool_thread()):
+        data = _seed_tool_data(sb.read_tool_binding())
+        handle = await broker.acquire_tool()
+        await broker.exec(handle, "python3 /workspace/.run/pkg/main.py", 10,
+                          env_file={"METORITE_API_TOKEN": TOOL_TOKEN})
+    assert all(TOOL_TOKEN not in part for call in docker.calls for part in call)
+    (call,) = docker.command_execs()
+    assert call.index("--env-file") < call.index(handle.name)
+    assert not seen["path"].exists(), "the env file outlived the command"
+    assert not seen["path"].is_relative_to(data), "the env file is never in <tool-data>"
+    assert all(TOOL_TOKEN.encode() not in body for body in docker.fs[handle.name].values())
+    await broker.release_tool(handle)
+
+
+async def test_remote_tools_egress_stays_refused(
+    broker: sb.SandboxBroker, docker: RemoteFakeDocker, remote_tools: dict[str, Any],
+) -> None:
+    """§12.10 scope of 15b1: egress on the remote backend is SBX-15b2. A
+    grant on a remote ``tools`` handle refuses in plain words, and no
+    network or proxy is made, so a build that needs a grant fails closed."""
+    with bound_run(ORG, thread=_tool_thread()):
+        handle = await broker.acquire_tool()
+        docker.calls.clear()
+        with pytest.raises(sb.SandboxRefused, match="no egress yet"):
+            await broker.grant_egress(handle, "user_tool_smoke", (sb.DOOR_HOST,))
+    assert docker.calls == []
+    assert handle.egress is None
+    await broker.release_tool(handle)
+
+
 # ── DockerCLI.transfer with a real process ──────────────────────────────────
 
 
@@ -1246,6 +1608,261 @@ async def test_transfer_feeds_stdin_and_caps_stdout(monkeypatch: pytest.MonkeyPa
     result = await cli.transfer(echo, timeout=60, source=b"x" * 5000, sink=sink, limit=100)
     assert result.rc == -1 and "limit" in result.stderr
     assert len(sink.getvalue()) <= 100
+
+
+# ── SBX-15c: three follow-ups of the docker-remote backend ──────────────────
+
+
+class _StreamProc:
+    """A ``docker`` child for :meth:`DockerCLI.collect`, with two real readers."""
+
+    def __init__(self, stdout: bytes, stderr: bytes) -> None:
+        self.returncode = 0
+        self.stdin = None
+        self.stdout = asyncio.StreamReader()
+        self.stdout.feed_data(stdout)
+        self.stdout.feed_eof()
+        self.stderr = asyncio.StreamReader()
+        self.stderr.feed_data(stderr)
+        self.stderr.feed_eof()
+
+    async def wait(self) -> int:
+        return 0
+
+
+#: The stderr of a compute run when the ssh link drops: the docker CLI names
+#: the ssh command line, the key file and the cert dir of the gateway box.
+_SSH_DROP = (
+    b"Traceback: ValueError: bad row\n"
+    b"error during connect: command [ssh -o ConnectTimeout=30 -T -l sandbox -p 2222 -- "
+    b"10.20.30.40 docker system dial-stdio] has exited with exit status 255: "
+    b"sandbox@10.20.30.40: Connection reset.\n"
+    b"Identity file /home/acb/.ssh/sandbox_key not accessible.\n"
+    b"ssh: connect to host 10.20.30.40 port 2222: Connection refused\n"
+    b"dial tcp 10.0.0.5:2376: connect: connection refused\n"
+    b"open /etc/metorite/sandbox-tls/key.pem: permission denied\n"
+    b"Authorization: Bearer abcdef0123456789 sk-ant-api03-abcdefghijklmnopqrstuvwx\n"
+)
+
+
+def _set_home(monkeypatch: pytest.MonkeyPatch, home: str) -> None:
+    """Give ``Path.home()`` the POSIX path *home* on every platform. The broker
+    runs on Linux. On Windows ``Path.home()`` does not read ``HOME``."""
+    monkeypatch.setattr(sb.Path, "home", classmethod(lambda cls: PurePosixPath(home)))
+
+
+async def test_the_stderr_of_a_compute_run_holds_no_address_path_or_key(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SBX-15c fix 1. ``run_compute`` gives the stderr of ``collect`` to the
+    model, so ``collect`` scrubs it through ``_scrub``, the one scrub of the
+    broker."""
+    _set_home(monkeypatch, "/home/acb")
+    monkeypatch.setattr(env["settings"], "sandbox_docker_cert_path", "/etc/metorite/sandbox-tls")
+
+    async def fake_exec(*args: Any, **kw: Any) -> _StreamProc:
+        return _StreamProc(b"result 42\n", _SSH_DROP)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    cli = sb.DockerCLI()
+    cli._binary = lambda: "/usr/bin/docker"  # type: ignore[method-assign]
+    got = await cli.collect(["exec", "c", "python", "main.py"], timeout=5, cap=1 << 20)
+    err = got.stderr.decode("utf-8")
+    for leak in (
+        "sandbox@", "-l sandbox", "2222", "/home/acb", "/etc/metorite/sandbox-tls",
+        "sk-ant-api03", "abcdef0123456789", "10.20.30.40", "10.0.0.5", "2376",
+    ):
+        assert leak not in err, f"{leak!r} reached the stderr of a compute run: {err}"
+    assert "-l (user) -p (port)" in err
+    assert "connect to host (sandbox box) port (port)" in err  # review P3
+    assert "dial tcp (sandbox box)" in err
+    assert "(host path)/.ssh/sandbox_key" in err and "(secret)" in err
+    assert "ValueError: bad row" in err, "the member's own error stays readable"
+    assert got.stdout == b"result 42\n", "the stdout of the member's code stays as it is"
+
+
+def test_the_scrub_takes_a_whole_host_path_on_any_backend(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(env["settings"], "sandbox_backend", "docker")
+    monkeypatch.setattr(env["settings"], "sandbox_docker_host", "")
+    _set_home(monkeypatch, "/root")
+    out = sb._scrub("open /root/.ssh/id: no; /rootfs/bin and /root.bak stay; /root. Bearer abc.def")
+    assert out == (
+        "open (host path)/.ssh/id: no; /rootfs/bin and /root.bak stay; (host path). (secret)"
+    )
+    _set_home(monkeypatch, "/")
+    assert sb._scrub("/usr/bin/python") == "/usr/bin/python", "a home of / takes nothing"
+
+
+async def test_a_failed_startup_removal_is_recorded_and_reaped(
+    broker: sb.SandboxBroker, docker: RemoteFakeDocker,
+) -> None:
+    """SBX-15c fix 2. The ssh link drops during the ``rm -f`` of the startup
+    sweep. The old container of org A goes to the orphan record, the reaper
+    removes it, and org B then starts."""
+    docker.box = {"cid-old-a": ORG}
+    docker.ps_ids = ["cid-old-a"]
+    docker.fail_rm = 1
+    await broker.sweep()
+    assert docker.box == {"cid-old-a": ORG}, "the failed removal left the container"
+    assert broker._remote_orphans == {"cid-old-a"}, "a failed sweep removal must be recorded"
+    assert broker._reaper is not None, "the reaper runs while an orphan stays"
+    with bound_run(ORG_B, thread="t-b"), pytest.raises(sb.SandboxBusy):
+        await broker.acquire()
+    docker.ps_ids = []
+    await broker.reap_once()
+    assert docker.box == {} and not broker._remote_orphans
+    with bound_run(ORG_B, thread="t-b"):
+        b = await broker.acquire()
+    assert b.org == ORG_B
+    await broker.stop()
+
+
+async def test_a_startup_removal_that_raises_is_recorded_too(
+    broker: sb.SandboxBroker, docker: RemoteFakeDocker, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    docker.box = {"cid-x": ORG}
+    docker.ps_ids = ["cid-x"]
+    real = docker.run
+
+    async def broken(args: Sequence[str], *, timeout: float) -> sb.DockerResult:
+        if list(args[:2]) == ["rm", "-f"]:
+            raise OSError("ssh: broken pipe")
+        return await real(args, timeout=timeout)
+
+    monkeypatch.setattr(docker, "run", broken)
+    assert await broker.sweep() == 0
+    assert broker._remote_orphans == {"cid-x"}
+    await broker.stop()
+
+
+async def test_the_local_sweep_keeps_no_orphan_record(
+    broker: sb.SandboxBroker, docker: RemoteFakeDocker, env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record is for the remote box. The local sweep runs at each start."""
+    monkeypatch.setattr(env["settings"], "sandbox_backend", "docker")
+    docker.ps_ids = ["cid-x"]
+    docker.fail_rm = 1
+    await broker.sweep()
+    assert not broker._remote_orphans
+
+
+def _late_daemon(docker: RemoteFakeDocker, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """``docker run`` times out. The test then makes the container, as a daemon
+    that finishes the create after the CLI died does. The start-label lookup
+    reads the daemon as it is."""
+    seen: dict[str, str] = {}
+    real = docker.run
+
+    async def run(args: Sequence[str], *, timeout: float) -> sb.DockerResult:
+        argv = list(args)
+        if argv[0] == "run":
+            docker.calls.append(argv)
+            labels = dict(v.split("=", 1) for v in flag_values(argv, "--label"))
+            seen.update(start=labels[sb.LABEL_START], org=labels[sb.LABEL_ORG])
+            return sb.DockerResult(-1, "", "docker run timed out", timed_out=True)
+        if argv[:3] == ["ps", "-aq", "--filter"] and argv[3].startswith(f"label={sb.LABEL_START}="):
+            docker.calls.append(argv)
+            sid = argv[3].split("=", 2)[2]
+            ids = [cid for cid, start in docker.starts.items() if start == sid]
+            return sb.DockerResult(0, "".join(f"{i}\n" for i in ids), "")
+        return await real(args, timeout=timeout)
+
+    monkeypatch.setattr(docker, "run", run)
+    return seen
+
+
+def _daemon_makes(docker: RemoteFakeDocker, seen: dict[str, str], cid: str = "cid-late") -> None:
+    docker.box[cid] = seen["org"]
+    docker.starts[cid] = seen["start"]
+
+
+async def test_a_container_made_after_a_run_timeout_is_reaped(
+    broker: sb.SandboxBroker, docker: RemoteFakeDocker, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SBX-15c fix 3. The cleanup looks up the start label and finds nothing,
+    and the daemon makes the container after that. The start label stays in
+    the orphan record, so the next tick finds the container and removes it."""
+    seen = _late_daemon(docker, monkeypatch)
+    with bound_run(ORG, thread="t-late"), pytest.raises(sb.SandboxUnavailable):
+        await broker.acquire()
+    entry = f"start:{seen['start']}"
+    assert entry in broker._remote_orphans, "a run timeout must leave its start label"
+    lookups = [c for c in docker.calls if c[:3] == ["ps", "-aq", "--filter"]]
+    assert lookups, "the cleanup looked up the start label once"
+    await broker.reap_once()
+    assert entry in broker._remote_orphans, "an empty lookup inside the window keeps it"
+    _daemon_makes(docker, seen)
+    await broker.reap_once()
+    assert ["rm", "-f", "cid-late"] in docker.calls
+    assert docker.box == {} and not broker._remote_orphans and not broker._late_starts
+    await broker.stop()
+
+
+async def test_a_cancel_during_docker_run_leaves_its_start_label(
+    broker: sb.SandboxBroker, docker: RemoteFakeDocker, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review P2. A cancel kills the CLI as a timeout does, so the daemon can
+    make the container late on this path too."""
+    docker.block_run = asyncio.Event()
+    with bound_run(ORG, thread="t-cancel"):
+        task = asyncio.create_task(broker.acquire())
+        await until(lambda: docker.runs(), "docker run must be in flight")
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    labels = dict(v.split("=", 1) for v in flag_values(docker.runs()[-1], "--label"))
+    entry = f"start:{labels[sb.LABEL_START]}"
+    assert entry in broker._remote_orphans and entry in broker._late_starts
+    await broker.stop()
+
+
+async def test_a_late_start_entry_ends_with_its_window(
+    docker: RemoteFakeDocker, env: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [1000.0]
+    broker = sb.SandboxBroker(docker=docker, clock=lambda: now[0])  # type: ignore[arg-type]
+    seen = _late_daemon(docker, monkeypatch)
+    with bound_run(ORG, thread="t-late"), pytest.raises(sb.SandboxUnavailable):
+        await broker.acquire()
+    now[0] += sb._LATE_START_WINDOW_SECONDS - 1
+    await broker.reap_once()
+    assert f"start:{seen['start']}" in broker._remote_orphans
+    now[0] += 2
+    await broker.reap_once()
+    assert not broker._remote_orphans and not broker._late_starts
+    await broker.stop()
+
+
+async def test_a_compute_run_timeout_leaves_its_start_label_too(
+    broker: sb.SandboxBroker, docker: RemoteFakeDocker, compute_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _late_daemon(docker, monkeypatch)
+    with bound_run(ORG, thread="t-compute"):
+        handle = await broker._compute_claim(sb.read_compute_binding())
+        with pytest.raises(sb.SandboxUnavailable):
+            await broker._compute_start(handle)
+        broker._compute_drop(handle)
+        await broker._remove(handle)  # the `finally` of run_compute
+    assert f"start:{seen['start']}" in broker._remote_orphans
+    _daemon_makes(docker, seen)
+    await broker.reap_once()
+    assert docker.box == {} and not broker._remote_orphans
+    await broker.stop()
+
+
+async def test_a_run_that_fails_in_time_records_no_late_start(
+    broker: sb.SandboxBroker, docker: RemoteFakeDocker,
+) -> None:
+    """Only a timeout leaves a start label. A refused run made nothing."""
+    docker.fail_run = True
+    with bound_run(ORG, thread="t-fail"), pytest.raises(sb.SandboxUnavailable):
+        await broker.acquire()
+    assert not broker._remote_orphans and not broker._late_starts
+    await broker.stop()
 
 
 # ═════════════════════════ the real-Docker half ═════════════════════════════
@@ -1385,3 +2002,109 @@ async def test_docker_a_name_that_cannot_come_back_never_touches_the_host(
         await broker.settle()
     gone = _docker("ps", "-aq", "--filter", f"label=metorite.start={handle.start_id}", host=host)
     assert gone.stdout.strip() == ""
+
+
+# ── SBX-15c on a real daemon ────────────────────────────────────────────────
+
+
+class _OwnOrgCLI(sb.DockerCLI):
+    """The real CLI, with two changes for a test on a shared daemon.
+
+    The sweep sees only the containers of ``DOCKER_ORG``, so it never removes
+    a sandbox of another session on this daemon. ``fail_rm`` refuses that many
+    ``rm -f`` calls, as a dropped ssh link does. ``late_run`` makes each
+    ``docker run`` time out before it reaches the daemon, and keeps its labels.
+    """
+
+    def __init__(self) -> None:
+        self.fail_rm = 0
+        self.late_run = False
+        self.labels: dict[str, str] = {}
+
+    async def run(
+        self, args: Sequence[str], *, timeout: float, stdin: bytes | None = None,
+    ) -> sb.DockerResult:
+        argv = list(args)
+        if argv == ["ps", "-aq", "--filter", f"label={sb.LABEL_SANDBOX}=1"]:
+            argv += ["--filter", f"label={sb.LABEL_ORG}={DOCKER_ORG}"]
+        if argv[:2] == ["rm", "-f"] and self.fail_rm:
+            self.fail_rm -= 1
+            return sb.DockerResult(1, "", "error during connect: ssh: connection reset")
+        if argv[:1] == ["run"] and self.late_run:
+            self.labels = dict(v.split("=", 1) for v in flag_values(argv, "--label"))
+            return sb.DockerResult(-1, "", "docker run timed out", timed_out=True)
+        return await super().run(argv, timeout=timeout, stdin=stdin)
+
+
+def _labelled(host: str, image: str, labels: dict[str, str]) -> str:
+    made = _docker(
+        "create", *[f"--label={k}={v}" for k, v in labels.items()], image, "true", host=host,
+    )
+    assert made.returncode == 0, made.stderr
+    return made.stdout.strip()
+
+
+def _exists(host: str, cid: str) -> bool:
+    return _docker("ps", "-aq", "--no-trunc", "--filter", f"id={cid}", host=host).stdout.strip() != ""
+
+
+@pytest.mark.sandbox_docker
+async def test_docker_the_stderr_of_collect_is_scrubbed_on_a_real_daemon(
+    remote: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SBX-15c fix 1 through real pipes: a container writes the daemon address,
+    a path of this box's home and a key to its stderr."""
+    host = remote["host"]
+    monkeypatch.setenv("HOME", "/home/acb")
+    script = f"echo {host} /home/acb/.ssh/k sk-ant-api03-abcdefghijklmnopqrstuvwx >&2; echo out"
+    got = await sb.DockerCLI().collect(
+        ["run", "--rm", f"--label={sb.LABEL_ORG}={DOCKER_ORG}", "--network=none",
+         remote["settings"].sandbox_image, "sh", "-c", script],
+        timeout=120, cap=1 << 20,
+    )
+    assert got.rc == 0, got.stderr
+    err = got.stderr.decode("utf-8")
+    assert host not in err and "/home/acb" not in err and "sk-ant-api03" not in err, err
+    assert sb.redact_docker_host(host) in err
+    assert "(host path)/.ssh/k" in err and "(secret)" in err
+    assert got.stdout == b"out\n"
+
+
+@pytest.mark.sandbox_docker
+async def test_docker_a_failed_sweep_removal_is_reaped_on_a_real_daemon(
+    remote: dict[str, Any],
+) -> None:
+    """SBX-15c fix 2: the sweep's ``rm -f`` fails, and the reaper removes the
+    container from the real daemon."""
+    host, image = remote["host"], remote["settings"].sandbox_image
+    cid = _labelled(host, image, {sb.LABEL_SANDBOX: "1", sb.LABEL_ORG: DOCKER_ORG})
+    cli = _OwnOrgCLI()
+    broker = sb.SandboxBroker(docker=cli)
+    cli.fail_rm = 1
+    assert await broker.sweep() == 0, "a failed removal removed nothing"
+    assert _exists(host, cid), "the failed removal left the container"
+    assert any(cid.startswith(o) for o in broker._remote_orphans)
+    await broker.reap_once()
+    assert not _exists(host, cid) and not broker._remote_orphans
+    await broker.stop()
+
+
+@pytest.mark.sandbox_docker
+async def test_docker_a_container_made_after_a_run_timeout_is_reaped_on_a_real_daemon(
+    remote: dict[str, Any],
+) -> None:
+    """SBX-15c fix 3: the daemon makes the container after the cleanup lookup.
+    The next reaper tick finds it by its start label on the real daemon."""
+    host, image = remote["host"], remote["settings"].sandbox_image
+    cli = _OwnOrgCLI()
+    cli.late_run = True
+    broker = sb.SandboxBroker(docker=cli)
+    with bound_run(DOCKER_ORG, thread="t-late"), pytest.raises(sb.SandboxUnavailable):
+        await broker.acquire()
+    start = cli.labels[sb.LABEL_START]
+    assert f"start:{start}" in broker._remote_orphans
+    cid = _labelled(host, image, cli.labels)
+    await broker.reap_once()
+    assert not _exists(host, cid), "the late container outlived the reaper tick"
+    assert not broker._remote_orphans and not broker._late_starts
+    await broker.stop()

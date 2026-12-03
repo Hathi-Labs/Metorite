@@ -454,7 +454,8 @@ def test_the_sixth_outcome_has_a_label_a_slot_and_a_legend_entry() -> None:
     ts = Path(__file__).resolve().parents[2] / (
         "workbench/control_plane/src/app/projects/lib/agentRunsReport.ts"
     )
-    text = ts.read_text(encoding="utf-8")
+    # AROH-3b: the label takes the product name from the brand.
+    text = ts.read_text(encoding="utf-8").replace("${productName()}", "Metorite")
     assert 'key: "server_closed"' in text and "Closed by Metorite" in text
     assert "server_closed: 9" in text
 

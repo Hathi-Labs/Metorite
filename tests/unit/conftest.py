@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.unit import _stop_flags
+
 
 @pytest.fixture
 def no_copilot_cli_download(monkeypatch):
@@ -23,3 +25,54 @@ def no_copilot_cli_download(monkeypatch):
                         lambda **_kw: "copilot-cli-not-downloaded")
     monkeypatch.setattr(dl, "get_or_download_cli", _refuse)
     monkeypatch.setattr(dl, "download_cli", _refuse)
+
+
+@pytest.fixture
+def no_blob_rows(monkeypatch):
+    """Stub the blob restore of a workspace with no rows (task 4640).
+
+    ``rehydrate_workspace`` calls ``blob_store.list_files``, which opens a real
+    DB connection. On a loaded box the connect can last past the 60 s health
+    cache of the sandbox broker. A test that runs the real executor and does
+    not assert the blob restore uses this fixture.
+    """
+    from acb_memory import blob_store
+
+    async def _no_blob_rows(*_a, **_k):
+        return []
+
+    monkeypatch.setattr(blob_store, "list_files", _no_blob_rows)
+
+
+@pytest.fixture
+def no_org_display_name(monkeypatch):
+    """Make the run's org-name read answer "" with no DB connect (task 4640).
+
+    ``executor._run_org_display_name`` reads ``organization.display_name``
+    through a real session. On a loaded box the connect waits a long time. The
+    executor leaves the name out of the turn context for "". A test that
+    asserts the org name does not use this fixture.
+    """
+    from orchestrator import executor
+
+    monkeypatch.setattr(executor, "_run_org_display_name", lambda: "")
+
+
+@pytest.fixture
+def no_granted_live_apps(monkeypatch):
+    """Make the grant lookup of Custom App tools answer no apps (task 4640).
+
+    ``app_tools._granted_live_apps`` joins three tables through a real
+    session on each tool injection. The tool load then adds no app tool. A
+    test that asserts an app tool does not use this fixture.
+    """
+    from orchestrator import app_tools
+
+    monkeypatch.setattr(app_tools, "_granted_live_apps", lambda agent_name: [])
+
+
+@pytest.fixture(autouse=True)
+def _clear_the_job_stop_flags():
+    """No test inherits a stopped job from the test before it (task 4982)."""
+    _stop_flags.reset()
+    yield

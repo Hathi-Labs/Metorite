@@ -270,7 +270,7 @@ def lw(dw, monkeypatch):  # noqa: F811
     # ``TestTheRealRule`` below runs with the real rule.
     w.real_live_unmet = invoke._live_unmet
     monkeypatch.setattr(invoke, "_live_unmet",
-                        lambda manifest, met: _resolve.first_unmet_connection(manifest, met, True))
+                        lambda manifest, met: _resolve.first_unmet_need(manifest, met, True))
     monkeypatch.setattr(get_settings(), "studio_live_preview_orgs", "*")
     mcp_tools._LIVE_IN_FLIGHT.clear()
     yield w
@@ -1020,11 +1020,14 @@ def test_one_function_of_the_door_reaches_the_live_read() -> None:
 
 
 def test_the_pinned_client_is_built_in_one_place() -> None:
-    """``outbound_guard.mcp_client`` is called once in ``mcp_tools``, in
-    ``_pinned``, and ``_pinned`` serves ``_sdk_list`` and ``_sdk_call`` only."""
+    """``outbound_guard.client_for`` is called once in ``mcp_tools``, in
+    ``_pinned``, and ``_pinned`` serves ``_sdk_list`` and ``_sdk_call`` only.
+    LNK-3b: ``client_for`` is the one branch, and it gives a URL row
+    ``mcp_client``. No call of ``mcp_client`` itself stays here."""
     source = Path(mcp_tools.__file__).read_text(encoding="utf-8")
-    assert source.count("outbound_guard.mcp_client(") == 1
-    assert "mcp_client" in _calls_in(mcp_tools._pinned)
+    assert source.count("outbound_guard.client_for(") == 1
+    assert source.count("outbound_guard.mcp_client(") == 0
+    assert "client_for" in _calls_in(mcp_tools._pinned)
     tree = ast.parse(source)
     users = sorted(f.name for f in ast.walk(tree)
                    if isinstance(f, ast.AsyncFunctionDef | ast.FunctionDef)
@@ -1344,7 +1347,7 @@ def test_the_answer_identity_holds_updated_at_and_the_list_identity_does_not() -
 
 
 class TestTheRealRule:
-    """``invoke._live_unmet`` as it ships: ``first_unmet_connection`` with
+    """``invoke._live_unmet`` as it ships: ``first_unmet_need`` with
     ``org_approved=False``, as ``_needs_connection`` asks for a preview of
     each other source. A draft is no install, so an ``org`` need is never
     met, and no live read of a draft calls a server today (fail closed)."""
@@ -1369,12 +1372,18 @@ class TestTheRealRule:
         assert r.status_code == 409, r.text
         assert r.json()["detail"]["code"] == "needs_connection"
         assert (r.json()["detail"]["provider"], r.json()["detail"]["as"]) == ("mcp:github", whose)
+        if whose == "org":
+            # I9b-1 rule 2: an org need of a draft says why, as the door does.
+            assert r.json()["detail"]["reason"] == "org_approval"
+            assert r.json()["detail"]["message"] == invoke.ORG_APPROVAL_TEXT
         assert real.lists == [] and real.calls == [] and real.meta_reads == []
 
     def test_the_rule_is_the_one_of_the_door(self) -> None:
-        """``_live_unmet`` calls ``first_unmet_connection`` with a literal
-        False, as ``_needs_connection`` gets ``org_approved=False`` for a draft."""
+        """``_live_unmet`` calls ``first_unmet_need`` with a literal False, as
+        ``_needs_connection`` gets ``org_approved=False`` for a draft. The
+        reason travels with it (I9b-1)."""
         src = inspect.getsource(invoke._live_unmet)
-        assert "first_unmet_connection(manifest, met, False)" in src
+        assert "first_unmet_need(manifest, met, False)" in src
         met = _resolve.Met(org=frozenset({"mcp:github"}), member=frozenset({"mcp:github"}))
-        assert invoke._live_unmet({"connections": ["mcp:github"]}, met) == ("mcp:github", "org")
+        assert invoke._live_unmet({"connections": ["mcp:github"]}, met) == (
+            "mcp:github", "org", "org_approval")

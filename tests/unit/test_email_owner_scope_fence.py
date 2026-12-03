@@ -70,6 +70,11 @@ _OWNER_PREDICATE = re.compile(
 #: EM-T3d added the fourteenth, and EM-G7 added ``oauth_providers``. A new
 #: entry needs a reason that a reviewer can check against the code.
 OWNER_SCOPE_EXEMPT: dict[str, str] = {
+    "mark_done_state": (
+        "Task 3995 (§6.6). Reads no table and no mailbox, and takes no value "
+        "from the request. It answers whether EMAIL_MARK_DONE_ORGS names the "
+        "bound tenant."
+    ),
     "resolve_metorite_files_route": (
         "H-392 (owner, 2026-10-24). Reads no email table and no mailbox. It "
         "resolves Metorite files through their own stores, as the member: an "
@@ -228,6 +233,15 @@ OWNER_SCOPE_EXEMPT: dict[str, str] = {
 #: and why its read is scoped. A key that ends in ``/`` is a package. Paths
 #: are relative to the repository root.
 OUTSIDE_EMAIL_READERS: dict[str, str] = {
+    "apps/services/gateway/gateway/calendar_sync/invites.py": (
+        "The mail invite writer (CE-16a), behind CALENDAR_INVITES_ORGS. It "
+        "asks only whether the sender of one invite is known to the OWNER of "
+        "the mailbox that carried it: a contact that a person added, or an "
+        "address in sent mail. Each read names the organization and "
+        "user_id = that owner, skips shared mailboxes, and returns one "
+        "boolean. The owner comes from the email_accounts row, never from "
+        "the mail. Fence: test_calendar_mail_invites.py."
+    ),
     "apps/services/gateway/gateway/kb_entities/graph.py": (
         "The WS-KG graph sweep (KG-5) runs as the graph.sweep job inside "
         "tenant_session(org) with FORCE RLS, behind GRAPH_SWEEP_ORGS. It reads "
@@ -255,11 +269,21 @@ OUTSIDE_EMAIL_READERS: dict[str, str] = {
     "apps/services/gateway/gateway/routes/tasks/capture_email.py": (
         "Captures a task from a message. _load_email joins email_accounts on "
         "user_id = the caller, and _account_owner checks id AND user_id, each "
-        "a 404 first. _fetch_thread then reads that same owned mailbox."
+        "a 404 first. _fetch_thread then reads that same owned mailbox. "
+        "_sent_mail and _thread_in_mailbox (task 4015) join email_accounts on "
+        "user_id = the caller too. Fence: test_capture_reply_thread_r8.py."
     ),
     "apps/services/gateway/gateway/routes/tasks/email_link.py": (
         "The task-close hop. _closer_owns_mailbox checks that the member who "
         "closes the task owns the mailbox before any write (EM-T2c item 8)."
+    ),
+    "apps/services/gateway/gateway/routes/chat.py": (
+        "WT-1b (one_assistant_context.md §9.3 item 9). One function, "
+        "_member_mail_bodies, reads the caller's own mail to frame a pasted "
+        "carry of the continue route. Its _MAIL_BODIES_SQL binds "
+        "lower(user_id) = the caller, a private mailbox only (shared_since IS "
+        "NULL), and the bound tenant. It returns no body, only the frame "
+        "decision. test_continue_stranger_frame.py (R8) counts one read."
     ),
     "apps/services/gateway/gateway/write_check_reader.py": (
         "The write check (LOOP-18, proactive_loop.md 4.9) reads the sent mail of "

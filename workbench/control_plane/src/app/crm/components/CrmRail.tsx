@@ -49,6 +49,7 @@ import type { EntitySlug } from "../lib/types";
 import type { CrmModule } from "../lib/modules";
 import type { CrmView } from "../lib/urlState";
 import {
+  CRM_FORMS_VIEW,
   CRM_SETTINGS_VIEW,
   MODULE_GROUP_LABEL,
   railEntries,
@@ -118,6 +119,7 @@ export default function CrmRail({
   labels = null,
   overlays = null,
   states = null,
+  forms = false,
 }: {
   tab: CrmView["tab"];
   onSelect: (tab: CrmView["tab"]) => void;
@@ -139,6 +141,11 @@ export default function CrmRail({
    * row that Zoho turned off and that holds no record leaves the rail.
    */
   states?: CoreStates | null;
+  /**
+   * CRM-FORMS-UI (task 4934): draw the Forms row after Reports. The page passes
+   * true only for a Native org with `CRM_FORMS_ORGS` on (`showFormsRow`).
+   */
+  forms?: boolean;
 }) {
   // The fold of the module group. `null` follows the screen: open while a
   // module of the group is on screen. A click of the member wins.
@@ -217,6 +224,7 @@ export default function CrmRail({
         </div>
       ) : null}
       {sections.tail.map(viewEntry)}
+      {forms ? row(CRM_FORMS_VIEW) : null}
       <div className="my-1.5 h-px bg-border" aria-hidden />
       {row(CRM_SETTINGS_VIEW)}
     </div>

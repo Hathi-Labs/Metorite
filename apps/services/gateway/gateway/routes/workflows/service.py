@@ -114,7 +114,7 @@ from typing import Any
 # parked decision is re-read in `_tenant_session(org)` before the write.
 # Fence: `tests/unit/test_studio_workflow_write_r8.py`.
 from acb_common.db import TenantUnbound, bind_tenant, release_tenant
-from gateway.routes.workflows import human_step, park, unattended
+from gateway.routes.workflows import human_step, park, stop_flag, unattended
 from gateway.routes.workflows.core import (
     _get_db,
     _log,
@@ -122,13 +122,14 @@ from gateway.routes.workflows.core import (
     parse_jsonb,
     publish_workflow_activity,
 )
+from gateway.routes.workflows.engine.graph import RETIRED_AGENT_MESSAGE, is_retired_agent
 from gateway.routes.workflows.engine.handlers import (
     WAIT_INLINE_MAX_SECONDS,
     NodeExecutionError,
     NodeServices,
     resolve_wait_seconds,
 )
-from gateway.routes.workflows.engine.runner import execute_workflow
+from gateway.routes.workflows.engine.runner import WORKFLOW_STOPPED, execute_workflow
 from gateway.routes.workflows.tools import (
     NOTIFY_ACTIVITY,
     NOTIFY_WHATSAPP,
@@ -316,10 +317,32 @@ async def _workflow_billing_member(workflow_id: str) -> str | None:
     return str(row.ambient_email or row.owner_email)
 
 
+def _refuse_retired_agent(agent: str) -> None:
+    """Raise :class:`NodeExecutionError` when *agent* names a retired
+    assistant (WFC-5, D242 item 6a).
+
+    A stored version can hold such a step from before WFC-5, so the run checks
+    the resolved name too. The check reads the static registry, never the
+    dynamic agents, so it needs no tenant. A registry that does not load fails
+    the step (fail closed).
+    """
+    try:
+        from gateway.routes.workflows.catalog import retired_agent_names
+
+        retired = retired_agent_names()
+    except Exception as exc:
+        raise NodeExecutionError("the agent list did not load") from exc
+    if is_retired_agent(agent, retired):
+        raise NodeExecutionError(RETIRED_AGENT_MESSAGE)
+
+
 def _agent_runner(workflow_id: str) -> Any:
     """The agent node's seam, with this workflow's billing member bound in."""
 
     async def _run_agent_node(agent: str, message: str, model: str | None) -> str:
+        # WFC-5: first, before the billing member read and `run_agent`, so a
+        # retired assistant never runs and no member is resolved for it.
+        _refuse_retired_agent(agent)
         try:
             from orchestrator.executor import AgentRunError, run_agent
         except Exception as exc:  # pragma: no cover - orchestrator is a dep
@@ -672,6 +695,49 @@ def _studio_writer(
     return _write
 
 
+#: The one read of the stop (STU-J3c-1). It reads, and it writes nothing.
+_SQL_WORKFLOW_STATUS = "SELECT status FROM workflows WHERE id = :wid"
+
+
+def _workflow_stop_reader(
+    workflow_id: str, organization_id: str | None, *, test_run: bool = False,
+) -> Any:
+    """The ``is_stopped`` seam of one run (STU-J3c-1), or ``None``.
+
+    ``None`` when the run has no org, when its org is off
+    ``WORKFLOW_STOP_ORGS`` (:func:`stop_flag.stop_on`), or when the run is a
+    Test of the draft (*test_run*, ``runs.run_workflow`` with ``draft``). An
+    author tests a fix of a disabled workflow before the enable, so a disable
+    never stops that run. Then the engine reads
+    nothing, and a disable leaves the run alone, as before J3c. The flag is
+    read once, when the run starts or resumes.
+
+    The callable reads ``workflows.status`` in :func:`_run_session` of the org
+    of the run, so FORCE RLS binds it to that org. It runs ONE ``SELECT`` and
+    writes nothing. A read that fails logs and answers False, so the run goes
+    on as it does with the flag off.
+    """
+    if test_run or not organization_id or not stop_flag.stop_on(organization_id):
+        return None
+
+    async def _is_stopped() -> bool:
+        try:
+            async with _run_session(organization_id) as db:
+                row = (
+                    await db.execute(text(_SQL_WORKFLOW_STATUS), {"wid": workflow_id})
+                ).fetchone()
+        except Exception as exc:  # a failed read must not fail the run
+            _log.warning(
+                "workflows.stop_check_failed",
+                workflow_id=workflow_id,
+                error=type(exc).__name__,
+            )
+            return False
+        return row is not None and str(row.status) == "disabled"
+
+    return _is_stopped
+
+
 def build_node_services(
     actor: str,
     workflow_id: str,
@@ -681,6 +747,7 @@ def build_node_services(
     trigger_kind: str = "",
     serialized: dict[str, Any] | None = None,
     parked: ParkedApproval | None = None,
+    test_run: bool = False,
 ) -> NodeServices:
     """The node seams of one run, bound to the run's organization.
 
@@ -697,6 +764,10 @@ def build_node_services(
     *serialized* and *parked*, each from the run (:func:`_execute_run`). Its
     defaults refuse each write: no kind is ``schedule``, and no decision is
     parked.
+
+    ``is_stopped`` is set only for an org on ``WORKFLOW_STOP_ORGS``, and
+    never for a Test of the draft (*test_run*) (:func:`_workflow_stop_reader`,
+    STU-J3c-1).
     """
     return NodeServices(
         run_agent=_agent_runner(workflow_id),
@@ -710,6 +781,7 @@ def build_node_services(
             trigger_kind=trigger_kind, serialized=serialized, parked=parked,
         ),
         organization_id=organization_id,
+        is_stopped=_workflow_stop_reader(workflow_id, organization_id, test_run=test_run),
     )
 
 
@@ -851,6 +923,7 @@ async def start_run(
     started_by: str = "",
     organization_id: str | None = None,
     delivery_key: str | None = None,
+    test_run: bool = False,
 ) -> str:
     """Create the run row + hub entry and launch the supervised task.
 
@@ -870,6 +943,9 @@ async def start_run(
     workflow writes no row and starts no task. It raises
     :class:`DuplicateDelivery` with the id of the first run.
     ``None`` means no key, so the run is never a duplicate.
+
+    *test_run* is True only for a Test of the draft (``runs.run_workflow``).
+    A disable never stops that run (STU-J3c-1).
     """
     global _ACTIVE_TOTAL
     if _ACTIVE_TOTAL >= MAX_CONCURRENT_RUNS:
@@ -932,6 +1008,7 @@ async def start_run(
             started_by=started_by,
             trigger_kind=trigger_kind,
             organization_id=organization_id,
+            test_run=test_run,
         ),
         name=f"workflow-run:{run_id}",
     )
@@ -1050,6 +1127,7 @@ async def _execute_run(
     organization_id: str | None = None,
     parked: ParkedApproval | None = None,
     done_human_steps: dict[str, str] | None = None,
+    test_run: bool = False,
 ) -> None:
     global _ACTIVE_TOTAL
     actor = f"workflow:{workflow_name or workflow_id}"
@@ -1106,6 +1184,7 @@ async def _execute_run(
             build_node_services(
                 actor, workflow_id, organization_id, run_id=run_id,
                 trigger_kind=trigger_kind, serialized=serialized, parked=parked,
+                test_run=test_run,
             ),
             variables=variables,
             emit=emit,
@@ -1171,6 +1250,8 @@ async def _execute_run(
             run_id=run_id,
             status=status,
             organization_id=organization_id,
+            # STU-J3c-1: a stop names its reason, as the resume refusal does.
+            **({"reason": WORKFLOW_STOPPED} if error == WORKFLOW_STOPPED else {}),
         )
         try:
             await evaluate_automation_health(
@@ -1788,6 +1869,13 @@ async def resume_run(
     That is not ``failed``: the platform stopped the run, so the auto-disable
     policy does not count it. A node that already ran stays replayed, so a
     resume past it goes on.
+
+    ⚠️ **A resume never wakes a disabled workflow** (STU-J3c-1). For an org
+    on ``WORKFLOW_STOP_ORGS`` (the org of the run row), a run whose workflow
+    is ``disabled`` closes as ``cancelled`` with ``WORKFLOW_STOPPED``, and its
+    pause as ``rejected``. No executor starts. The rejected pause is settled,
+    so no scan tries it again. A disable that lands after the claim is caught
+    by the engine check at the first node that is not replayed.
     """
     global _ACTIVE_TOTAL
     from acb_common.no_person import no_person_present, no_person_refusal
@@ -1848,6 +1936,18 @@ async def resume_run(
             if isinstance(res, dict) and res.get("status") == "ok"
         }
         blind = [n for n in _member_blind_write_nodes(serialized) if n not in precomputed]
+        # STU-J3c-1: the stop. The flag takes the org of the run row. The read
+        # is one SELECT in this session, so FORCE RLS binds it.
+        run_org = getattr(run, "organization_id", None)
+        stopped = False
+        if stop_flag.stop_on(str(run_org) if run_org else organization_id):
+            status_row = (
+                await db.execute(
+                    text(_SQL_WORKFLOW_STATUS), {"wid": str(run.workflow_id)}
+                )
+            ).fetchone()
+            stopped = status_row is not None and str(status_row.status) == "disabled"
+        refused_reason = WORKFLOW_STOPPED if stopped else (_RESUME_REFUSED if blind else None)
         # The compare-and-set (AUTO-7b). Each UPDATE names the status that it
         # read, and RETURNING says whether it won. Two concurrent resumers
         # read the same pending pause. The second UPDATE waits for the first
@@ -1860,19 +1960,19 @@ async def resume_run(
                     "resolved_at = now() WHERE id = :id AND status = 'pending' "
                     "RETURNING id"
                 ),
-                {"id": str(pause.id), "settled": "rejected" if blind else "resolved"},
+                {"id": str(pause.id), "settled": "rejected" if refused_reason else "resolved"},
             )
         ).fetchone()
         if claimed is None:
             return {"ok": False, "error": f"run {run_id} has no pending pause"}
-        if blind:
+        if refused_reason:
             moved = await db.execute(
                 text(
                     "UPDATE workflow_runs SET status = 'cancelled', "
                     "error = :error, finished_at = now() "
                     "WHERE id = :id AND status = 'paused' RETURNING id"
                 ),
-                {"id": run_id, "error": _RESUME_REFUSED},
+                {"id": run_id, "error": refused_reason},
             )
         else:
             moved = await db.execute(
@@ -1897,9 +1997,10 @@ async def resume_run(
     )
     workflow_id = str(snapshot.get("workflow_id") or run.workflow_id)
     workflow_name = str(snapshot.get("workflow_name") or run.workflow_name)
-    run_org = getattr(run, "organization_id", None)
-    if blind:
-        _log.warning("workflows.resume_refused", run_id=run_id, nodes=blind)
+    if refused_reason:
+        _log.warning(
+            "workflows.resume_refused", run_id=run_id, nodes=blind, stopped=stopped,
+        )
         publish_workflow_activity(
             workflow_id,
             workflow_name,
@@ -1907,10 +2008,10 @@ async def resume_run(
             phase="end",
             run_id=run_id,
             status="cancelled",
-            reason=_RESUME_REFUSED,
+            reason=refused_reason,
             organization_id=str(run_org) if run_org else organization_id,
         )
-        return {"ok": False, "error": _RESUME_REFUSED, "run_id": run_id, "node_id": gate_node}
+        return {"ok": False, "error": refused_reason, "run_id": run_id, "node_id": gate_node}
     _HUBS[run_id] = RunHub()
     _ACTIVE_TOTAL += 1
     _ACTIVE_BY_WORKFLOW[workflow_id] = _ACTIVE_BY_WORKFLOW.get(workflow_id, 0) + 1

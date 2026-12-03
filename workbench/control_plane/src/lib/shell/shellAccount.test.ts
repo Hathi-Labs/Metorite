@@ -102,12 +102,15 @@ describe("the bar holds no account", () => {
     // nowhere else: not in the trigger, the classic foot or the phone.
     const src = SWITCHER();
     expect(src).not.toMatch(/BarSignature|data-shell-signature|MetoriteFoot|data-metorite|ourMarkLeads/);
-    expect(src.match(/<MetoriteMark\b/g) ?? []).toHaveLength(1);
-    expect(src).toMatch(/case "brand":\s*return \(\s*<div data-account-brand=""[^>]*>\s*<MetoriteMark size=\{14\} \/>\s*<span>Metorite<\/span>\s*<\/div>\s*\);/);
+    // AROH-3: the row draws the brand's mark and word (`ProductMark`,
+    // `productName()`). With the default brand they are the comet and
+    // "Metorite" (`src/lib/brand.test.ts`).
+    expect(src.match(/<(?:MetoriteMark|ProductMark)\b/g) ?? []).toHaveLength(1);
+    expect(src).toMatch(/case "brand":\s*return \(\s*<div data-account-brand=""[^>]*>\s*(?:\{\/\*[^*]*\*\/\}\s*)?<ProductMark size=\{14\} \/>\s*<span>\{productName\(\)\}<\/span>\s*<\/div>\s*\);/);
     // The trigger, the classic foot and the phone draw no comet.
     const foot = src.slice(src.indexOf("export function AccountFoot("), src.indexOf("export function AccountFootMenu"));
     const rest = src.slice(src.indexOf("export function OrglessAccounts"));
-    for (const part of [foot, rest, src.slice(0, src.indexOf("export function AccountFoot("))]) expect(part).not.toContain("MetoriteMark size");
+    for (const part of [foot, rest, src.slice(0, src.indexOf("export function AccountFoot("))]) for (const mark of ["MetoriteMark size", "ProductMark size"]) expect(part).not.toContain(mark);
     // The Metorite foot is gone, and its file with it.
     expect(existsSync(join(SRC, "components/MetoriteFoot.tsx"))).toBe(false);
   });

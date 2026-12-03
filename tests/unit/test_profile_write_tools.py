@@ -427,12 +427,45 @@ class TestSet:
         assert _refused(out, "not_your_words") == pt.LANGUAGE_FIXED_REFUSED
         assert own_chat.writes() == []
 
+    def test_a_list_cannot_carry_the_mark_past_the_members_words(
+            self, own_chat, monkeypatch) -> None:
+        # PZ-52: the list wins at the gateway, so its first tag is the one
+        # that the member's words must name.
+        monkeypatch.setattr(pt, "_member_words",
+                            lambda: "give me the answer in English, not Hindi")
+        out = _run(pt.profile_set(
+            "style", {"language": "en", "languages": ["kn"], "language_fixed": True}))
+        assert _refused(out, "not_your_words") == pt.LANGUAGE_FIXED_REFUSED
+        assert own_chat.writes() == []
+
     def test_a_language_mark_passes_on_the_members_words(self, own_chat, monkeypatch) -> None:
         monkeypatch.setattr(pt, "_member_words",
                             lambda: "give me the answer in English, not Hindi")
         _run(pt.profile_set("style", {"language": "en", "language_fixed": True}))
         (put,) = own_chat.writes()
         assert json.loads(put.content)["value"]["language_fixed"] is True
+
+    @pytest.mark.parametrize(("typed", "languages", "kept"), [
+        # A new first language that the member did not order drops the mark.
+        ("please summarise this mail", ["hi", "en"], False),
+        # Naming a language with no order about answers is not an order.
+        ("I also speak Hindi", ["hi", "en"], False),
+        # The member's typed order keeps the mark.
+        ("reply in Hindi from now on", ["hi", "en"], True),
+        # The same first language keeps it, in any case of the tag.
+        ("please summarise this mail", ["EN", "hi"], True),
+        # An empty or a null list has no first language.
+        ("please summarise this mail", [], False),
+        ("please summarise this mail", None, False),
+    ])
+    def test_a_new_list_keeps_the_mark_only_for_an_ordered_first_language(
+            self, own_chat, monkeypatch, typed, languages, kept) -> None:
+        own_chat.profile["style"] = {
+            "language": "en", "languages": ["en"], "language_fixed": True}
+        monkeypatch.setattr(pt, "_member_words", lambda: typed)
+        _run(pt.profile_set("style", {"languages": languages}))
+        (put,) = own_chat.writes()
+        assert json.loads(put.content)["value"].get("language_fixed", False) is kept
 
     def test_it_merges_and_puts_the_whole_sub_object(self, own_chat) -> None:
         out = _run(pt.profile_set("style", {"length": "detailed"}))
@@ -510,6 +543,50 @@ class TestSet:
 
 
 # ── 5. profile_alias ───────────────────────────────────────────────────────
+
+class TestVoiceLanguage:
+    """VLANG-1 (task 4553): "set my voice language to Hindi" through profile_set."""
+
+    def test_it_stores_the_one_key_of_apps(self, own_chat) -> None:
+        out = _run(pt.profile_set("voice_language", {"language": "hi-IN"}))
+        assert _status_of(out) == {"v": 1, "status": "saved"}
+        [put] = own_chat.writes()
+        assert json.loads(put.content) == {
+            "key": "apps", "value": {"chat": {"voice_language": "hi-IN"}}}
+        assert put.headers["X-Profile-Via"] == "chat"
+
+    @pytest.mark.parametrize("bad", ["fr-FR", "Hindi", "", None, 3])
+    def test_a_value_off_the_list_saves_nothing(self, own_chat, bad) -> None:
+        out = _run(pt.profile_set("voice_language", {"language": bad}))
+        assert _status_of(out)["status"] == "refused"
+        assert own_chat.writes() == []
+
+    def test_a_missing_language_saves_nothing(self, own_chat) -> None:
+        out = _run(pt.profile_set("voice_language", {"other": "hi-IN"}))
+        assert _status_of(out)["status"] == "refused"
+        assert own_chat.writes() == []
+
+    def test_the_same_value_is_already_set(self, own_chat) -> None:
+        own_chat.profile["apps"] = {"chat": {"voice_language": "hi-IN"}}
+        out = _run(pt.profile_set("voice_language", {"language": "hi-IN"}))
+        assert _refused(out, "duplicate") == "Already set."
+        assert own_chat.writes() == []
+
+    def test_a_shared_room_or_a_marked_run_cannot_write_it(self, own_chat, monkeypatch) -> None:
+        """The same gate as every other key: a run that is not the member's own chat."""
+        token = ap.bind_writes(False)
+        try:
+            out = _run(pt.profile_set("voice_language", {"language": "hi-IN"}))
+        finally:
+            ap.release_writes(token)
+        assert _status_of(out)["status"] == "refused"
+        assert own_chat.writes() == []
+
+    def test_a_profile_with_learning_off_saves_nothing(self, own_chat) -> None:
+        own_chat.profile["learning"] = False
+        out = _run(pt.profile_set("voice_language", {"language": "hi-IN"}))
+        assert _refused(out, "learning_off")
+        assert own_chat.writes() == []
 
 
 class TestAlias:
@@ -1561,7 +1638,9 @@ def test_a_written_out_address_asks_in_the_tool(own_chat) -> None:
 ])
 def test_a_language_tag_with_a_digit_run_is_refused(tag, ok) -> None:
     if ok:
-        assert ap._clean_style({"language": tag}) == {"language": tag}
+        # PZ-52: a lone language also gives a list of one, in lower case.
+        assert ap._clean_style({"language": tag}) == {
+            "language": tag, "languages": [tag.lower()]}
     else:
         with pytest.raises(ValueError, match="BCP 47"):
             ap._clean_style({"language": tag})
@@ -2159,7 +2238,9 @@ def test_the_persona_marks_detail_and_people_at_once() -> None:
     # PZ-32: `name` and `language` are profile_set areas too.
     assert ("For name, language and detail, mark it at once after profile_set, and for "
             "people after profile_alias") in " ".join(line.split())
-    assert "before any other\n    save" in (pt.profile_interview.__doc__ or "")
+    # Whitespace-folded: Python 3.13 dedents a docstring, so a text that counts
+    # the indent of a continuation line fails there and passes on 3.12.
+    assert "before any other save" in " ".join((pt.profile_interview.__doc__ or "").split())
 
 
 # ── 24. PZ-31: the member's own typed steers ground a save ─────────────────
@@ -2192,9 +2273,11 @@ PASTED_MAIL = f"From: Raj <raj@alpha.example>\nSubject: goals\n{ANSWER}"
 def steer_mod():
     steer = pytest.importorskip("orchestrator.steer")
     steer._PENDING_GUIDANCE.clear()
+    steer._SEEN_STEER_IDS.clear()
     steer._CLOSED.clear()
     yield steer
     steer._PENDING_GUIDANCE.clear()
+    steer._SEEN_STEER_IDS.clear()
     steer._CLOSED.clear()
 
 

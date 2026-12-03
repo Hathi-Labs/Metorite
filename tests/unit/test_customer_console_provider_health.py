@@ -28,7 +28,11 @@ from customer_console import store
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
-from tests.unit._customer_console_ladder import apply_ladder, ensure_deployment
+from tests.unit._customer_console_ladder import (
+    apply_ladder,
+    callable_test_vendors,
+    ensure_deployment,
+)
 from tests.unit.test_customer_console_end_to_end import (
     ENC_KEY,
     OP,
@@ -69,6 +73,9 @@ def db():
 
 @pytest.fixture
 def client(monkeypatch):
+    # MS-2 refuses a provider the Router cannot call (rule H2). The vendors
+    # here are made up per run (`e2ez<run>`), and a fake answers for them.
+    callable_test_vendors(monkeypatch, starts=("e2e",))
     monkeypatch.setenv("CUSTOMER_CONSOLE_OPERATOR_TOKEN", TOKEN)
     monkeypatch.setenv("CUSTOMER_CONSOLE_ENCRYPTION_KEY", ENC_KEY)
     pb.drain_refusals()
@@ -363,3 +370,42 @@ def test_the_vendor_available_flag_false_reads_out(client, monkeypatch):
     client.post("/providers/health/check", headers=OP)
     row = _row(client, vendor)
     assert (row["status"], row["balance"], row["available"]) == ("out", "-0.05", False)
+
+
+# ── AROH-4c (task 4812): Vertex signs with the machine's identity ──────────
+
+
+@pytest.fixture
+def no_vertex_rows(db):
+    """Vertex has no key row, so its health rows are this test's own."""
+    def _clear():
+        with db.begin() as conn:
+            conn.execute(text("DELETE FROM provider_refusal WHERE provider = 'vertex_ai'"))
+            conn.execute(text("DELETE FROM provider_health WHERE provider = 'vertex_ai'"))
+
+    _clear()
+    yield
+    _clear()
+
+
+def test_a_vertex_token_failure_reaches_the_health_route(client, monkeypatch, no_vertex_rows):
+    """The buffer, the table and the route: a failed token step reads as a
+    Vertex outage on the panel, in our words."""
+    from customer_console import vertex_identity
+
+    monkeypatch.setenv(vertex_identity.PROJECT_ENV, "aroh-test-project")
+    assert _row(client, "vertex_ai")["status"] == "unknown"
+    vertex_identity._note_token_failure()
+    vx = _row(client, "vertex_ai")
+    assert (vx["status"], vx["cause"]) == ("refusing", "key")
+    assert vx["reason"] == pb._SIGNED_KEY_REASON
+    assert vx["last_refusal_status"] == 401
+
+
+def test_with_the_setting_off_the_health_route_has_no_vertex_row(
+        client, monkeypatch, no_vertex_rows):
+    from customer_console import vertex_identity
+
+    monkeypatch.delenv(vertex_identity.PROJECT_ENV, raising=False)
+    names = {p["provider"] for p in client.get("/providers/health", headers=OP).json()["providers"]}
+    assert "vertex_ai" not in names

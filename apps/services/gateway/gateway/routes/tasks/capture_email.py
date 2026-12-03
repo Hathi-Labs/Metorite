@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from datetime import UTC, datetime
 from typing import Any
 
@@ -43,6 +44,7 @@ from gateway.routes.tasks.core import (
     router,
 )
 from gateway.routes.tasks.item_source import item_source
+from gateway.routes.tasks.settings import _BOUND_ORG
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -83,11 +85,14 @@ class CaptureFromEmailResponse(BaseModel):
 #                  through the SAME persist path the one-click endpoint uses.
 
 class SimilarTaskModel(BaseModel):
+    """One row of the "you may already have this" list. The rows come from
+    ``routes/projects/similar.find_my_similar_tasks`` (SF-2b), which holds
+    the keys (``MINE_KEYS``) and the reasons (``MINE_REASONS``)."""
     id: str
     title: str
     disposition: str
     reason: str            # "same-thread" | "similar-title"
-    score: float = 0.0     # title similarity 0..1 ("" for same-thread)
+    score: float = 0.0     # 1.0 for a thread hit, else the title overlap 0..1
 
 
 class CaptureDraftModel(BaseModel):
@@ -115,6 +120,9 @@ class CapturePreviewResponse(BaseModel):
     # Echoed so /enhance and /create don't re-resolve the email.
     from_name: str = ""
     subject: str = ""
+    # The address of the sender. ``from_name`` is text that the sender sets, so
+    # the chat card shows the two (task 3973).
+    from_email: str = ""
 
 
 class CaptureEnhanceResponse(BaseModel):
@@ -149,9 +157,25 @@ def _parse_addr_list(raw: Any) -> list[dict[str, Any]]:
         return []
 
 
+def _sender_label(addr: dict[str, Any]) -> str:
+    """The text that shows one stored address: its name, else its address.
+
+    A display name can hold a false address, as in
+    ``"<ceo@company.test>" <mallory@evil.test>`` (task 4016). A name that
+    holds ``@`` or ``<``, in any width, and is not the address itself, shows
+    the real address. The stored ``from_address`` does not change.
+    """
+    name = str(addr.get("name") or "").strip()
+    email = str(addr.get("email") or "").strip()
+    folded = unicodedata.normalize("NFKC", name)
+    if (("@" in folded or "<" in folded)
+            and folded.lower() != email.lower()):
+        return email
+    return name or email
+
+
 def _fmt_addrs(addrs: list[dict[str, Any]], limit: int = 6) -> str:
-    out = [str(a.get("name") or a.get("email") or "").strip()
-           for a in addrs[:limit]]
+    out = [_sender_label(a) for a in addrs[:limit]]
     return ", ".join(x for x in out if x)
 
 
@@ -200,7 +224,7 @@ async def _fetch_thread(
         if not body:
             continue
         frm = _parse_addr(r.from_address)
-        sender = frm.get("name") or frm.get("email") or "?"
+        sender = _sender_label(frm) or "?"
         when = r.received_at.isoformat() if hasattr(r.received_at, "isoformat") else ""
         parts.append(f"From: {sender}" + (f" · {when}" if when else "")
                      + f"\n{body[:_THREAD_MSG_MAX_CHARS]}")
@@ -381,12 +405,17 @@ async def _find_pm_account_for_person(
     so a DELEGATED capture can be STAGED there — a teammate can't see a private
     LOCAL task. Matches by provider_user_id first, then email, then name.
     Returns (account_id, normalized-member) or None when no account has them.
+
+    ⚠️ Only the accounts of the BOUND org (H-312b, migration 515). Under the
+    owner role RLS does not apply, so the member filter alone could stage a
+    task on an account of the member's other org.
     """
     pid = str(person.get("provider_user_id") or "").strip()
     pemail = str(person.get("email") or "").strip().lower()
     pname = str(person.get("name") or "").strip().lower()
     rows = (await db.execute(text(
-        "SELECT id, schema_cache FROM task_accounts WHERE user_id = :uid"),
+        "SELECT id, schema_cache FROM task_accounts "
+        f"WHERE user_id = :uid AND organization_id = {_BOUND_ORG}"),
         {"uid": uid})).fetchall()
     for r in rows:
         cache = _parse_jsonb(r.schema_cache) or {}
@@ -445,35 +474,6 @@ async def _draft_due(db: Any, uid: str, raw: str) -> datetime | None:
 
 # ── Shared machinery (used by the one-click endpoint AND the popup steps) ─────
 
-_STOPWORDS = {
-    "the", "a", "an", "to", "for", "of", "and", "or", "on", "in", "with",
-    "re", "fwd", "fw", "please", "pls", "email", "from", "about", "your",
-    "our", "my", "this", "that", "is", "are", "be", "get", "need", "needs",
-}
-
-
-def _title_tokens(text_val: str) -> set[str]:
-    """Lowercased, stopword-stripped word set for fuzzy title comparison.
-    Reply prefixes are already noise; the stopword list drops the filler that
-    'Email from X: …' style titles share so the overlap reflects real subject
-    words, not scaffolding."""
-    words = re.findall(r"[a-z0-9]+", (text_val or "").lower())
-    return {w for w in words if len(w) > 2 and w not in _STOPWORDS}
-
-
-def _title_similarity(a: str, b: str) -> float:
-    """Jaccard overlap of the two titles' significant tokens (0..1). Cheap,
-    dependency-free (no pg_trgm), and good enough to flag near-duplicate asks
-    like 'Approve vendor quote' vs 'Review the vendor quote'."""
-    ta, tb = _title_tokens(a), _title_tokens(b)
-    if not ta or not tb:
-        return 0.0
-    return len(ta & tb) / len(ta | tb)
-
-
-_SIMILAR_TITLE_THRESHOLD = 0.5
-_SIMILAR_MAX = 4
-
 
 async def _load_email(db: Any, uid: str, account_id: str, email_id: str) -> Any:
     """Owner-checked email fetch THROUGH the mailbox (see the endpoint note).
@@ -499,47 +499,6 @@ async def _find_existing_capture(db: Any, uid: str, email_id: str) -> Any:
     return await item_source().find_by_origin(db, uid, "email_id", str(email_id))
 
 
-async def _find_similar_tasks(
-    db: Any, uid: str, thread_id: str, this_email_id: str, draft_title: str,
-) -> list[SimilarTaskModel]:
-    """"You may already have this" — flags OPEN items that are either captured
-    from the SAME email thread (a different message in the conversation) or
-    whose title is fuzzily similar to the drafted one. Thread hits rank first;
-    title hits are ordered by score. Bounded to a handful of rows."""
-    out: list[SimilarTaskModel] = []
-    seen: set[str] = set()
-
-    src = item_source()
-    if thread_id:
-        rows = await src.items_by_origin(
-            db, uid, "thread_id", str(thread_id),
-            exclude_email_id=str(this_email_id), limit=_SIMILAR_MAX)
-        for r in rows:
-            item = _row_to_item(r)
-            seen.add(item.id)
-            out.append(SimilarTaskModel(
-                id=item.id, title=item.title, disposition=item.disposition,
-                reason="same-thread", score=1.0))
-
-    # Fuzzy title match over the user's other OPEN items. Capture is a
-    # low-frequency action, so scanning open titles in Python is fine and keeps
-    # us off a pg_trgm migration.
-    rows = await src.open_items(db, uid, 400)
-    scored: list[tuple[float, Any]] = []
-    for r in rows:
-        if str(r.id) in seen:
-            continue
-        score = _title_similarity(draft_title, r.title or "")
-        if score >= _SIMILAR_TITLE_THRESHOLD:
-            scored.append((score, r))
-    scored.sort(key=lambda s: s[0], reverse=True)
-    for score, r in scored[:_SIMILAR_MAX]:
-        out.append(SimilarTaskModel(
-            id=str(r.id), title=r.title or "", disposition=r.disposition,
-            reason="similar-title", score=round(score, 2)))
-    return out
-
-
 async def _route_and_persist(
     db: Any, uid: str, email: Any, draft: dict[str, Any], people: list[dict],
 ) -> tuple[str, str, str | None]:
@@ -548,7 +507,7 @@ async def _route_and_persist(
     writes the item through the seam (plus its Waiting-For for follow-ups)
     and returns (item_id, disposition, assignee_name). Caller commits."""
     from_addr = _parse_addr(email.from_address)
-    from_name = str(from_addr.get("name") or from_addr.get("email") or "")
+    from_name = _sender_label(from_addr)
     from_email_ = str(from_addr.get("email") or "")
 
     # Resolve a delegate to a real person; a WAITING with a resolved teammate is
@@ -655,7 +614,7 @@ async def capture_from_email(
                 due_at=item.due_at)
 
         from_addr = _parse_addr(email.from_address)
-        from_name = str(from_addr.get("name") or from_addr.get("email") or "")
+        from_name = _sender_label(from_addr)
         from_email_ = str(from_addr.get("email") or "")
         to_list = _parse_addr_list(email.to_addresses)
         cc_list = _parse_addr_list(email.cc_addresses)
@@ -795,7 +754,7 @@ async def preview_capture_from_email(
     async with _tenant_session() as db:
         email = await _load_email(db, uid, req.account_id, req.email_id)
         from_addr = _parse_addr(email.from_address)
-        from_name = str(from_addr.get("name") or from_addr.get("email") or "")
+        from_name = _sender_label(from_addr)
 
         existing = await _find_existing_capture(db, uid, str(email.id))
         already = _row_to_item(existing) if existing is not None else None
@@ -809,12 +768,17 @@ async def preview_capture_from_email(
             disposition="INBOX", next_action="", assignee_name="",
             due_at="", defer_until="", context="")
 
-        similar = await _find_similar_tasks(
-            db, uid, str(email.thread_id or ""), str(email.id), draft.title)
+        # SF-2b: the one module of similar tasks, its read of the own lens.
+        from gateway.routes.projects import similar as similar_read
+        similar = [SimilarTaskModel(**row) for row in
+                   await similar_read.find_my_similar_tasks(
+                       db, uid, thread_id=str(email.thread_id or ""),
+                       exclude_email_id=str(email.id), title=draft.title)]
 
         return CapturePreviewResponse(
             already_captured=already, draft=draft, similar=similar,
-            from_name=from_name, subject=email.subject or "")
+            from_name=from_name, subject=email.subject or "",
+            from_email=str(from_addr.get("email") or ""))
 
 
 @router.post("/capture/from-email/enhance",
@@ -830,7 +794,7 @@ async def enhance_capture_from_email(
     async with _tenant_session() as db:
         email = await _load_email(db, uid, req.account_id, req.email_id)
         from_addr = _parse_addr(email.from_address)
-        from_name = str(from_addr.get("name") or from_addr.get("email") or "")
+        from_name = _sender_label(from_addr)
         from_email_ = str(from_addr.get("email") or "")
         to_list = _parse_addr_list(email.to_addresses)
         cc_list = _parse_addr_list(email.cc_addresses)
@@ -960,6 +924,25 @@ class CreateCommitmentRequest(BaseModel):
     body: str = ""
     reply_to_message_id: str | None = None
     draft: CaptureDraftModel
+    # Task 4015. The id of the sent mail that the chat card showed
+    # (`/from-reply/preview`). When the thread now resolves to another mail,
+    # the write is a 409 and makes nothing. None: no check (the app popup).
+    expect_email_id: str | None = None
+
+
+class ReplyThreadRequest(BaseModel):
+    account_id: str
+    thread_id: str
+
+
+class ReplyThreadResponse(BaseModel):
+    """The sent mail that ``/from-reply/create`` hangs the task on, for the
+    chat card (task 4015). ``email_id`` is empty when the thread holds no sent
+    mail. ``recipients`` holds each address of To, then Cc, then Bcc, once.
+    It holds no display name, because another person sets that text."""
+    email_id: str = ""
+    subject: str = ""
+    recipients: list[str] = []
 
 
 class _ReplyEmail:
@@ -979,30 +962,66 @@ class _ReplyEmail:
             {"name": owner_name or owner_email, "email": owner_email})
 
 
-async def _resolve_sent_email_id(
-    db: Any, account_id: str, thread_id: str, reply_to_message_id: str | None,
-) -> str:
-    """The local id to hang the task's origin on. Prefer the newest SENT message
-    in the thread (the reply, once mirrored); fall back to the message being
-    replied to (always mirrored); last resort a synthetic thread-scoped id so the
-    origin still links back to the conversation. Idempotency uses the thread when
-    the exact reply id isn't known yet, so a placeholder never duplicates."""
-    sent = (await db.execute(text(
-        "SELECT id FROM email_messages "
-        "WHERE account_id = :aid AND thread_id = :tid "
-        "AND LOWER(COALESCE(folder, '')) = 'sent' "
-        "ORDER BY received_at DESC NULLS LAST LIMIT 1"
-    ), {"aid": account_id, "tid": thread_id})).fetchone()
+async def _sent_mail(db: Any, uid: str, account_id: str, thread_id: str) -> Any:
+    """The newest SENT message of one thread, in a mailbox of the member, or
+    None. The card read (``/from-reply/preview``) and the write
+    (``_resolve_sent_mail``) share this one read, so both name the same mail
+    (task 4015). The ``m.id`` tie-break keeps the choice stable."""
+    return (await db.execute(text(
+        "SELECT m.id, m.subject, m.to_addresses, m.cc_addresses, m.bcc_addresses "
+        "FROM email_messages m JOIN email_accounts a ON a.id = m.account_id "
+        "WHERE m.account_id = :aid AND a.user_id = :uid AND m.thread_id = :tid "
+        "AND LOWER(COALESCE(m.folder, '')) = 'sent' "
+        "ORDER BY m.received_at DESC NULLS LAST, m.id DESC LIMIT 1"
+    ), {"aid": account_id, "uid": uid, "tid": thread_id})).fetchone()
+
+
+async def _thread_in_mailbox(db: Any, uid: str, account_id: str, thread_id: str) -> bool:
+    """True when a mailbox of the member holds a message of the thread that
+    is not a draft (the messages that ``_tag_thread_task_category`` labels)."""
+    return (await db.execute(text(
+        "SELECT 1 FROM email_messages m JOIN email_accounts a ON a.id = m.account_id "
+        "WHERE m.account_id = :aid AND a.user_id = :uid AND m.thread_id = :tid "
+        "AND LOWER(COALESCE(m.folder, '')) NOT IN ('drafts', 'draft') LIMIT 1"
+    ), {"aid": account_id, "uid": uid, "tid": thread_id})).fetchone() is not None
+
+
+def _recipient_addresses(row: Any) -> list[str]:
+    """Each address of To, then Cc, then Bcc of a stored mail, once, as it is
+    stored. A recipient with no address is not an address, so it is left out."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in (row.to_addresses, row.cc_addresses, row.bcc_addresses):
+        for addr in _parse_addr_list(raw):
+            email = addr.get("email")
+            if isinstance(email, str) and email and email.casefold() not in seen:
+                seen.add(email.casefold())
+                out.append(email)
+    return out
+
+
+async def _resolve_sent_mail(
+    db: Any, uid: str, account_id: str, thread_id: str,
+    reply_to_message_id: str | None,
+) -> tuple[str, str]:
+    """``(email_id, subject)``: the local id to hang the task's origin on, and
+    the stored subject of that mail. Prefer the newest SENT message in the
+    thread (the reply, once mirrored, :func:`_sent_mail`); fall back to the
+    message being replied to (always mirrored); last resort a synthetic
+    thread-scoped id, with no subject, so the origin still links back to the
+    conversation. Idempotency uses the thread when the exact reply id isn't
+    known yet, so a placeholder never duplicates."""
+    sent = await _sent_mail(db, uid, account_id, thread_id)
     if sent is not None:
-        return str(sent.id)
+        return str(sent.id), str(sent.subject or "")
     if reply_to_message_id:
         row = (await db.execute(text(
-            "SELECT id FROM email_messages "
+            "SELECT id, subject FROM email_messages "
             "WHERE account_id = :aid AND provider_message_id = :pmid LIMIT 1"
         ), {"aid": account_id, "pmid": reply_to_message_id})).fetchone()
         if row is not None:
-            return str(row.id)
-    return f"reply:{thread_id}"
+            return str(row.id), str(row.subject or "")
+    return f"reply:{thread_id}", ""
 
 
 async def _find_existing_commitment(db: Any, uid: str, thread_id: str) -> Any:
@@ -1270,10 +1289,37 @@ async def detect_commitment_from_reply(
             energy=detected.get("energy", ""),
             time_estimate_mins=detected.get("time_estimate_mins"),
             subtasks=detected.get("subtasks", []) or [])
-        similar = await _find_similar_tasks(
-            db, uid, req.thread_id, "", draft.title)
+        from gateway.routes.projects import similar as similar_read
+        similar = [SimilarTaskModel(**row) for row in
+                   await similar_read.find_my_similar_tasks(
+                       db, uid, thread_id=req.thread_id, exclude_email_id="",
+                       title=draft.title)]
         return DetectCommitmentResponse(
             is_commitment=True, draft=draft, similar=similar, used_llm=True)
+
+
+@router.post("/capture/from-reply/preview",
+             response_model=ReplyThreadResponse)
+async def preview_commitment_thread(
+    req: ReplyThreadRequest,
+    user: UserContext = Depends(get_current_user),
+):
+    """Task 4015. The sent mail that ``/from-reply/create`` hangs the task on,
+    for the chat card: its id, its stored subject and its recipient
+    addresses. It reads a mailbox of the caller only (404 first, as
+    ``create`` does), and it writes nothing. A thread with no message in that
+    mailbox is a 404. A thread with no sent mail gives an empty ``email_id``."""
+    uid = _uid(user)
+    async with _tenant_session() as db:
+        await _account_owner(db, uid, req.account_id)
+        sent = await _sent_mail(db, uid, req.account_id, req.thread_id)
+        if sent is None:
+            if not await _thread_in_mailbox(db, uid, req.account_id, req.thread_id):
+                raise HTTPException(status_code=404, detail="Thread not found")
+            return ReplyThreadResponse()
+        return ReplyThreadResponse(
+            email_id=str(sent.id), subject=str(sent.subject or ""),
+            recipients=_recipient_addresses(sent))
 
 
 @router.post("/capture/from-reply/create",
@@ -1298,11 +1344,17 @@ async def create_commitment_from_reply(
                 assignee_name=item.assignee.name if item.assignee else None,
                 due_at=item.due_at)
 
-        email_id = await _resolve_sent_email_id(
-            db, req.account_id, req.thread_id, req.reply_to_message_id)
+        email_id, stored_subject = await _resolve_sent_mail(
+            db, uid, req.account_id, req.thread_id, req.reply_to_message_id)
+        if req.expect_email_id is not None and email_id != req.expect_email_id:
+            raise HTTPException(
+                status_code=409,
+                detail="The thread changed after the card showed. Nothing changed.")
+        # A request with no subject takes the subject of the stored mail. The
+        # chat sends none, so its task keeps what its card showed (task 4015).
         reply = _ReplyEmail(
             account_id=req.account_id, thread_id=req.thread_id,
-            email_id=email_id, subject=req.subject,
+            email_id=email_id, subject=req.subject or stored_subject,
             owner_name=owner_name, owner_email=owner_email)
 
         from gateway.routes.tasks.people import fetch_people_for_clarify

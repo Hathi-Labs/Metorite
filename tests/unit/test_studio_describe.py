@@ -196,15 +196,17 @@ def test_fields_part_gives_one_value_shape_for_each_new_type() -> None:
     Mutation: drop the `percent` line of `VALUE_SHAPES`. This test turns red.
     """
     f = run("fields")["fields"]
-    new = ["richText", "rating", "duration", "quantity", "percent", "barcode", "autonumber"]
+    new = ["richText", "rating", "duration", "quantity", "percent", "barcode", "autonumber", "coded"]
     assert list(f["value_shapes"]) == new
     assert "15% is 1500" in f["value_shapes"]["percent"]
     assert "unit" in f["value_shapes"]["quantity"]
     assert "FV-0042" in f["value_shapes"]["autonumber"]
+    assert "system" in f["value_shapes"]["coded"] and "64" in f["value_shapes"]["coded"]
     assert f["spec_parts"] == {
         "rating": ["min", "max"], "barcode": ["format"],
         "quantity": ["units", "normal", "critical", "conversions"],  # C24a
         "autonumber": ["prefix", "pad", "reset"],  # C15a
+        "coded": ["system"],  # C23a
     }
     assert "computed" in f["value_shapes"]["quantity"]
 
@@ -235,16 +237,16 @@ def test_the_quantity_refusal_names_the_units() -> None:
 def test_blocks_part_teaches_the_tree_and_aggregate_actions_with_an_example_that_validates() -> None:
     """STU-D18-3: a tree view needs ``object:<name>.tree`` declared, and nothing adds it."""
     oa = run("blocks")["blocks"]["object_actions"]
-    assert oa["declare_yourself"] == ["aggregate", "tree"]
+    assert oa["declare_yourself"] == ["aggregate", "history", "tree"]
     assert set(oa["declare_yourself"]) <= set(OBJECT_OPS)
     assert not set(oa["declare_yourself"]) & set(oa["added_for_you"])
-    assert "tree" in oa["rule"] and "aggregate" in oa["rule"]
+    assert "tree" in oa["rule"] and "aggregate" in oa["rule"] and "history" in oa["rule"]
     manifest = {
         "studio": 1, "id": "sites", "name": "Sites", "purpose": "Sites in a tree.",
         "connections": [], "views": [], "workflows": [],
         "objects": [{"name": "site", "fields": [{"key": "name", "type": "text"},
                                                 {"key": "parent", "type": "relation",
-                                                 "to": "sites.site", "hot": True}]}],
+                                                 "to": "site", "hot": True}]}],
         "actions": [oa["example"]],
     }
     from acb_common.studio_manifest import validate_manifest

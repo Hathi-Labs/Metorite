@@ -20,7 +20,6 @@ claims:
 """
 from __future__ import annotations
 
-import contextlib
 import os
 import re
 import shutil
@@ -154,12 +153,14 @@ def test_the_time_bounds_add_up(jobs: dict) -> None:
     three of those plus the connect budget fit inside the job timeout."""
     text = _read(SCRIPT)
     lock = _int_default(text, "SMOKE_LOCK_WAIT")
-    run = _int_default(text, "SMOKE_RUN_S")
+    # CIV-SMOKE-TURN: the persist child gets SMOKE_RUN_S + SMOKE_TURN_S.
+    run = _int_default(text, "SMOKE_RUN_S") + _int_default(text, "SMOKE_TURN_S")
     tries = _int_default(text, "SMOKE_WAIT_TRIES")
     nap = _int_default(text, "SMOKE_WAIT_NAP")
     assert "timeout -k 5 30 node " in text
     assert 'timeout -k 5 20 "$PY" -c "$PROBE_PY"' in text
-    assert 'timeout -k 10 "$SMOKE_RUN_S" "$PY" "$SMOKE_PY"' in text
+    assert "run_s=$((SMOKE_RUN_S + SMOKE_TURN_S))" in text
+    assert 'timeout -k 10 "$run_s" "$PY" "$SMOKE_PY"' in text
     worst = 35 + lock + tries * 25 + (tries - 1) * nap + run + 10
     m = re.search(r"worst case\s+(\d+) s", text)
     assert m and int(m.group(1)) == worst, (worst, m and m.group(1))
@@ -236,7 +237,7 @@ SECRET_LINES = {
     'SMOKE_COOKIE="$COOKIE_NAME=$jwe"',
     'state="$(SMOKE_COOKIE="$SMOKE_COOKIE" timeout -k 5 20 "$PY" -c "$PROBE_PY" </dev/null '
     '2>/dev/null)" || state="down:000"',
-    'SMOKE_COOKIE="$SMOKE_COOKIE" timeout -k 10 "$SMOKE_RUN_S" "$PY" "$SMOKE_PY" </dev/null '
+    'SMOKE_COOKIE="$SMOKE_COOKIE" timeout -k 10 "$run_s" "$PY" "$SMOKE_PY" </dev/null '
     '|| rc=$?',
 }
 _EXPANDS = re.compile(r"\$\{?(SMOKE_COOKIE|jwe|auth_secret)\b")
@@ -290,6 +291,7 @@ if [ "$1" = "-c" ]; then
   if [ "$n" -le "${PROBE_DOWN:-0}" ]; then echo "down:502"; else echo "${PROBE_STATE:-ok}"; fi
   exit 0
 fi
+printf '%s|%s|%s|%s\n' "${SMOKE_CHAT_TURN:-}" "${SMOKE_CHAT_TURN_CAP_USD:-}" "${SMOKE_CHAT_TURN_EST_USD:-}" "${SMOKE_TURN_ONLY:-}" >> "$FAKE/turn.log"
 [ -n "${SMOKE_HANG:-}" ] && exec /bin/sleep "$SMOKE_HANG"
 echo "ok   1 create session"
 [ "${SMOKE_RC:-0}" = 1 ] && { echo "FAIL 2 save one row: HTTP 500"; exit 1; }
@@ -317,23 +319,30 @@ def app(tmp_path: Path):
     (binr / "sleep").chmod(0o755)
     (appd / "scripts" / "smoke_chat_persist.py").write_text("# fake\n", encoding="utf-8")
     (tmp_path / "acb-deploy.lock").write_text("", encoding="utf-8")
+    (tmp_path / "systmp").mkdir()
     (appd / "workbench" / "control_plane" / ".env.local").write_text(
         f'AUTH_URL=https://app.metorite.com\nAUTH_SECRET="{SECRET}"\n',
         encoding="utf-8", newline="\n")
 
-    def run(via_stdin: bool = False, **extra: str) -> subprocess.CompletedProcess:
+    def run(via_stdin: bool = False, args: tuple[str, ...] = (),
+            **extra: str) -> subprocess.CompletedProcess:
         env = dict(os.environ)
-        env.pop("SMOKE_BASE_URL", None)
+        for name in ("SMOKE_BASE_URL", "SMOKE_CHAT_TURN", "SMOKE_CHAT_TURN_CAP_USD",
+                     "SMOKE_CHAT_TURN_EST_USD"):
+            env.pop(name, None)
         env.update(PATH=f"{binr}{os.pathsep}{env.get('PATH', '')}",
                    FAKE=fake.as_posix(), APP_DIR=appd.as_posix(), HOME=tmp_path.as_posix(),
-                   DEPLOY_LOCK=(tmp_path / "acb-deploy.lock").as_posix())
+                   DEPLOY_LOCK=(tmp_path / "acb-deploy.lock").as_posix(),
+                   # A private TMPDIR: a temp file of the script lands under
+                   # tmp_path, where _files_holding reads every file.
+                   TMPDIR=(tmp_path / "systmp").as_posix())
         env.update(extra)
         if via_stdin:
             # How deploy.yml runs it: `ssh ... "bash -s" < deploy/smoke_chat.sh`.
             return subprocess.run(["bash", "-s"], input=_read(SCRIPT), cwd=tmp_path, env=env,
                                   capture_output=True, text=True, encoding="utf-8",
                                   timeout=60)
-        return subprocess.run(["bash", SCRIPT.as_posix()], cwd=tmp_path, env=env,
+        return subprocess.run(["bash", SCRIPT.as_posix(), *args], cwd=tmp_path, env=env,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               encoding="utf-8", timeout=60)
 
@@ -342,27 +351,57 @@ def app(tmp_path: Path):
 
     a = App()
     a.root, a.fake, a.run = tmp_path, fake, run
+    a.box_env = appd / ".env"
     return a
 
 
-def _tmp_snapshot(skip: Path) -> dict[Path, float]:
-    """Every file under the system temp dir, with its mtime. The test's own
-    tmp_path is left out, because its fakes hold the values on purpose."""
-    snap: dict[Path, float] = {}
-    for dirpath, dirnames, filenames in os.walk("/tmp"):
-        if Path(dirpath).resolve() == skip.resolve():
-            dirnames[:] = []
-            continue
-        for name in filenames:
-            p = Path(dirpath) / name
-            with contextlib.suppress(OSError):
-                snap[p] = p.stat().st_mtime
+def _tmp_snapshot(skip: Path) -> dict[str, float | None]:
+    """The top-level entries of the system temp dir.
+
+    Each top-level FILE of this user maps to its mtime, and every other entry
+    to None. The script runs with a private TMPDIR under tmp_path (see
+    ``run``), and _files_holding reads every file there. This snapshot is for
+    a write to a fixed /tmp path. It does not walk all of /tmp: on a shared box
+    /tmp held 2.2 million files (aroh-dev-1, 2026-12-01, task 4665), and two
+    walks ran past 300 seconds.
+
+    It finds: a new top-level entry (read in full), and a rewrite of a
+    top-level file of this user. It does not find a write deep inside a /tmp
+    dir that existed before the run. Only a full walk finds that, and the
+    script writes no file of its own today. ``skip`` stays for the callers.
+    """
+    snap: dict[str, float | None] = {}
+    uid = os.getuid()
+    with os.scandir("/tmp") as entries:
+        for e in entries:
+            try:
+                own_file = e.is_file(follow_symlinks=False) and e.stat().st_uid == uid
+                snap[e.name] = e.stat().st_mtime if own_file else None
+            except OSError:
+                snap[e.name] = None
     return snap
 
 
-def _tmp_changed(before: dict[Path, float], skip: Path) -> list[Path]:
+def _tmp_changed(before: dict[str, float | None], skip: Path) -> list[Path]:
+    """Every file of this user that the run made or rewrote at the top of /tmp,
+    and every file of this user under a top-level entry that the run made."""
+    changed: list[Path] = []
+    uid = os.getuid()
     after = _tmp_snapshot(skip)
-    return [p for p, m in after.items() if p.is_file() and before.get(p) != m]
+    for name, mtime in sorted(after.items(), key=lambda kv: kv[0]):
+        top = Path("/tmp") / name
+        if name in before:
+            if mtime is not None and before[name] != mtime:
+                changed.append(top)  # a top-level file of this user, rewritten
+            continue
+        try:
+            if top.resolve() == skip.resolve() or top.stat().st_uid != uid:
+                continue  # another process of the shared box, not the script
+            paths = [top] if top.is_file() else [p for p in top.rglob("*") if p.is_file()]
+            changed += [p for p in paths if p.stat().st_uid == uid]
+        except OSError:
+            continue  # it went away during the check: not a file of the script
+    return changed
 
 
 def _files_holding(root: Path, needle: str) -> list[Path]:
@@ -379,7 +418,10 @@ class TestTheScript:
         before = _tmp_snapshot(app.root)
         r = app.run()
         for path in _tmp_changed(before, app.root):
-            body = path.read_text(encoding="utf-8", errors="replace")
+            try:
+                body = path.read_text(encoding="utf-8", errors="replace")
+            except FileNotFoundError:
+                continue  # another session of the box removed its own file
             assert JWE not in body and SECRET not in body, f"a secret in {path}"
         assert r.returncode == 0, r.stdout + r.stderr
         assert r.stdout.splitlines() == [
@@ -451,9 +493,52 @@ class TestTheScript:
             (app.fake / "stdin.log").read_text(encoding="utf-8"))
 
     def test_a_persist_run_past_its_bound_is_named_a_timeout(self, app) -> None:
-        r = app.run(SMOKE_HANG="5", SMOKE_RUN_S="1")
+        r = app.run(SMOKE_HANG="5", SMOKE_RUN_S="1", SMOKE_TURN_S="0")
         assert r.returncode == 1, r.stdout + r.stderr
         assert "did not finish in 1s" in r.stderr
+
+    # ── CIV-SMOKE-TURN (task 4061): the switch, the cap and --turn-only ──
+
+    def _turn_log(self, app) -> list[str]:
+        return (app.fake / "turn.log").read_text(encoding="utf-8").splitlines()
+
+    def test_the_turn_is_off_with_no_box_env(self, app) -> None:
+        r = app.run()
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert self._turn_log(app) == ["|||0"], "no .env means the turn is off"
+
+    def test_the_switch_and_the_cap_come_from_the_box_env(self, app) -> None:
+        app.box_env.write_text(
+            'SMOKE_CHAT_TURN=0\nSMOKE_CHAT_TURN="1"\nSMOKE_CHAT_TURN_CAP_USD=\'5\'\r\n'
+            "SMOKE_CHAT_TURN_EST_USD=0.5\n",
+            encoding="utf-8", newline="\n")
+        r = app.run()
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert self._turn_log(app) == ["1|5|0.5|0"], "the last line wins, and quotes go"
+
+    def test_the_environment_wins_over_the_box_env(self, app) -> None:
+        app.box_env.write_text("SMOKE_CHAT_TURN=1\nSMOKE_CHAT_TURN_CAP_USD=5\n",
+                               encoding="utf-8", newline="\n")
+        r = app.run(SMOKE_CHAT_TURN="0")
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert self._turn_log(app) == ["0|5||0"]
+
+    def test_turn_only_is_passed_on_and_leaks_nothing(self, app) -> None:
+        app.box_env.write_text("SMOKE_CHAT_TURN=1\nSMOKE_CHAT_TURN_CAP_USD=5\n",
+                               encoding="utf-8", newline="\n")
+        r = app.run(args=("--turn-only",))
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert self._turn_log(app) == ["1|5||1"]
+        argv = (app.fake / "argv.log").read_text(encoding="utf-8")
+        for value in (SECRET, JWE):
+            assert value not in argv and value not in r.stdout + r.stderr
+        assert "--turn-only" not in argv, "the flag goes to python in the environment"
+
+    def test_an_unknown_argument_exits_2_and_runs_nothing(self, app) -> None:
+        r = app.run(args=("--turn",))
+        assert r.returncode == 2
+        assert "unknown argument" in r.stderr
+        assert not (app.fake / "argv.log").exists()
 
     def test_no_secret_exits_2(self, app) -> None:
         (app.root / "app" / "workbench" / "control_plane" / ".env.local").write_text(
@@ -486,6 +571,8 @@ case "$mode" in
   drop) echo "client_loop: send disconnect: Connection reset by peer" >&2; exit 255 ;;
   nopass) echo "ok   1 create session"; exit 0 ;;
   busy) echo "smoke_chat: BUSY." >&2; exit 75 ;;
+  turnskip) echo "WARNING T1 turn skipped: 20 turns ran this month. No model turn ran."
+            echo "WARNING T4 gateway log: journalctl exited 1. The log was not checked." ;;
   fail) echo "FAIL 2 save one row: HTTP 500"; exit 1 ;;
   env)  echo "smoke_chat: the smoke org is missing." >&2; exit 2 ;;
   auth) echo "acb@10.0.0.1: Permission denied (publickey)." >&2; exit 255 ;;
@@ -553,6 +640,15 @@ class TestTheWorkflowStep:
     def test_a_wrong_environment_is_red_and_does_not_retry(self, runner, jobs) -> None:
         r = runner.run(jobs, SMOKE_MODE="env")
         assert r.returncode == 1, r.stdout + r.stderr
+        assert _runs(runner) == 1
+
+    def test_a_skipped_turn_is_green_with_a_warning(self, runner, jobs) -> None:
+        """Fix round 1 (review P2): a skip must show on the run page."""
+        r = runner.run(jobs, SMOKE_MODE="turnskip")
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert ("::warning title=Model turn skipped::WARNING T1 turn skipped: 20 turns ran"
+                in r.stdout), r.stdout
+        assert "::warning title=Model turn log not checked::WARNING T4" in r.stdout
         assert _runs(runner) == 1
 
     def test_a_busy_lock_is_a_warning_and_not_a_red(self, runner, jobs) -> None:

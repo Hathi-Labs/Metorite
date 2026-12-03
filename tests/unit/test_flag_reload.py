@@ -32,7 +32,10 @@ from gateway import flag_reload as fr
 from gateway.routes.crm import flags as crm_flags
 
 _ROOT = Path(__file__).resolve().parents[2]
-_START = {"CRM_ORGS": "acme", "CRM_ENABLED": "true", "DATABASE_URL": "postgresql://a/b"}
+#: ``STUDIO_ORGS`` holds acme, because the reader of ``STUDIO_CORE_NAMES_ORGS``
+#: also needs ``studio_allowed`` (REL-R4a). The org globex stays off both lists.
+_START = {"CRM_ORGS": "acme", "CRM_ENABLED": "true", "DATABASE_URL": "postgresql://a/b",
+          "STUDIO_ORGS": "acme"}
 
 
 @pytest.fixture
@@ -137,6 +140,23 @@ def test_waiting_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     assert not waiting_allowed("globex")
 
 
+def test_app_owner_root_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """WS-MCP SW-44, agent_coordination.md §3.10.1. The reload list holds the
+    key, and the one reader sees a change with no restart."""
+    from gateway.routes.projects.needs_attention import app_roots_of
+
+    root = "11111111-2222-4333-8444-555555555555"
+    assert fr.reloadable("APP_OWNER_ROOT_ORGS")
+    # `setenv` records the key, so the teardown takes out what the reload writes.
+    monkeypatch.setenv("APP_OWNER_ROOT_ORGS", "")
+    get_settings.cache_clear()
+    assert app_roots_of("acme") == ()
+    env(**{**_START, "APP_OWNER_ROOT_ORGS": f"acme={root}"})
+    assert fr.reload_flags().applied == ("APP_OWNER_ROOT_ORGS",)
+    assert app_roots_of("acme") == (root,)
+    assert app_roots_of("globex") == ()
+
+
 def test_my_day_learn_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-58 LOOP-4a, proactive_loop.md §7.2. The reload list holds the key,
     and the one reader sees a change with no restart."""
@@ -176,36 +196,75 @@ def test_github_app_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> Non
     assert not github_app_org_allowed("acme"), "the master off is off for all"
 
 
-def test_workflow_studio_gate_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
-    """WS-STU J1-3, ai_studio.md §14 J1-3. The reload list holds the key, and
-    the one reader of the authoring gate sees a change with no restart."""
-    from gateway.routes.workflows.core import author_gate_on
+# CIV-HS slice 3 (task 3284): one line for each flag whose reader is `reader(org) -> bool`.
+# Keep the lines SORTED by flag name. A new flag adds one line here, at its sorted place.
+_READERS = {
+    "AGENT_BULK_RELEASE_ORGS": (
+        "gateway.routes.projects.agent_summary", "agent_bulk_release_allowed",
+    ),
+    "API_CHAT_ORGS": ("acb_common.api_connections_flag", "api_chat_allowed"),
+    "API_DISCOVERY_ORGS": ("acb_common.api_connections_flag", "api_discovery_allowed"),
+    "APP_LEAD_RUNS_ORGS": ("gateway.routes.projects.filters", "app_lead_runs_allowed"),
+    "ASSISTANT_PROFILE_CONCERNS_ORGS": ("acb_common.assistant_profile", "concerns_for"),
+    "CALENDAR_INVITES_ORGS": ("gateway.calendar_sync.flags", "invites_allowed"),
+    "CHAT_CONTINUE_ORGS": ("acb_common.chat_continue_flag", "continue_allowed"),
+    "CHAT_GLOSSARY_ORGS": ("gateway.routes.notes.glossary", "chat_glossary_allowed"),
+    "CHAT_GUIDANCE_ORGS": ("gateway.routes.agent_guidance", "chat_guidance_allowed"),
+    "CORE_EVENTS_ORGS": ("gateway.core_events", "core_events_allowed"),
+    "CRM_CORE_FILTER_WORDS_ORGS": ("gateway.routes.crm.flags", "core_filter_words_allowed"),
+    "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
+    "CRM_TAX_ID_TERM_ORGS": ("gateway.routes.crm.flags", "tax_id_term_allowed"),
+    "GITHUB_WRITEBACK_ORGS": ("gateway.github_writeback", "writeback_org_listed"),
+    "GRAPH_CONNECTION_ORGS": ("gateway.kb_entities.graph_connections", "connection_allowed"),
+    "GRAPH_KEYS_ORGS": ("gateway.kb_entities.graph", "keys_allowed"),
+    "GRAPH_REVIEW_ORGS": ("gateway.kb_entities.graph", "review_allowed"),
+    "GRAPH_SEARCH_ORGS": ("gateway.kb_entities.graph", "search_allowed"),
+    "MEMBER_ACTIONS_ORGS": ("acb_common.member_actions", "enabled_for"),
+    "NOTES_AUTO_DISPATCH_ORGS": ("gateway.routes.notes.dispatch", "auto_dispatch_allowed"),
+    "OPS_APPS_ORGS": ("gateway.routes.studio.flags", "ops_apps_allowed"),
+    "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),
+    "SEAMLESS_TOOLS_ORGS": ("acb_common.seamless_tools_flag", "seamless_tools_on"),
+    "SIMILAR_TASKS_ORGS": ("gateway.routes.projects.flags", "similar_tasks_allowed"),
+    "STUDIO_APP_SKILL_VIEWER_ORGS": ("gateway.routes.studio.flags", "app_skill_viewer_allowed"),
+    "STUDIO_CORE_NAMES_ORGS": ("gateway.routes.studio.flags", "core_names_allowed"),
+    "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
+    "STUDIO_DOOR_OPS_ORGS": ("gateway.routes.studio.flags", "door_ops_allowed"),
+    "STUDIO_LOGIC_ORGS": ("gateway.routes.studio.flags", "logic_allowed"),
+    "STUDIO_NUM_F8_ORGS": ("acb_common.studio_flags", "num_f8_allowed"),
+    "STUDIO_SEARCH_ORGS": ("gateway.routes.studio.flags", "search_allowed"),
+    "TASK_VECTORS_ORGS": ("gateway.routes.projects.flags", "task_vectors_allowed"),
+    "TEAMS_ORGS": ("gateway.routes.projects.team_scope", "teams_allowed"),
+    "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
+    "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
+    "WHATSAPP_FORWARD_GUARD_ORGS": (
+        "gateway.routes.whatsapp_channel.flags", "forward_guard_on",
+    ),
+    "WORKFLOW_STOP_ORGS": ("gateway.routes.workflows.stop_flag", "stop_on"),
+    "WORKFLOW_STUDIO_GATE_ORGS": ("gateway.routes.workflows.core", "author_gate_on"),
+}
 
-    assert fr.reloadable("WORKFLOW_STUDIO_GATE_ORGS")
+
+@pytest.mark.parametrize("flag", sorted(_READERS))
+def test_a_flag_reloads_and_its_reader_follows(env, monkeypatch, flag) -> None:
+    """The reload list holds the key, and the one reader of the switch sees a
+    change with no restart. Spec rows: `ai_studio_rows/` (E12a, C5a, B4a, C2c, J1-3, B2b-2)."""
+    import importlib
+
+    module, name = _READERS[flag]
+    reader = getattr(importlib.import_module(module), name)
+    assert fr.reloadable(flag)
     # `setenv` records the key, so the teardown takes out what the reload writes.
-    monkeypatch.setenv("WORKFLOW_STUDIO_GATE_ORGS", "")
+    monkeypatch.setenv(flag, "")
     get_settings.cache_clear()
-    assert not author_gate_on("acme")
-    env(**{**_START, "WORKFLOW_STUDIO_GATE_ORGS": "acme"})
-    assert fr.reload_flags().applied == ("WORKFLOW_STUDIO_GATE_ORGS",)
-    assert author_gate_on("acme")
-    assert not author_gate_on("globex")
+    assert not reader("acme")
+    env(**{**_START, flag: "acme"})
+    assert fr.reload_flags().applied == (flag,)
+    assert reader("acme")
+    assert not reader("globex")
 
 
-def test_studio_door_ops_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
-    """WS-STU B2b-2b, ai_studio.md §14 B2b-2. The reload list holds the key, and
-    the one reader of the door op switch sees a change with no restart."""
-    from gateway.routes.studio.flags import door_ops_allowed
-
-    assert fr.reloadable("STUDIO_DOOR_OPS_ORGS")
-    # `setenv` records the key, so the teardown takes out what the reload writes.
-    monkeypatch.setenv("STUDIO_DOOR_OPS_ORGS", "")
-    get_settings.cache_clear()
-    assert not door_ops_allowed("acme")
-    env(**{**_START, "STUDIO_DOOR_OPS_ORGS": "acme"})
-    assert fr.reload_flags().applied == ("STUDIO_DOOR_OPS_ORGS",)
-    assert door_ops_allowed("acme")
-    assert not door_ops_allowed("globex")
+def test_the_reader_table_is_sorted_by_flag_name() -> None:
+    assert list(_READERS) == sorted(_READERS), "put a new line at its sorted place"
 
 
 def test_chat_no_shrink_orgs_reload_and_their_reader_follows(env, monkeypatch) -> None:
@@ -283,6 +342,79 @@ def test_compute_run_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> No
     assert not compute_enabled(None)
 
 
+def test_user_tool_disabled_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """SBX-6a, agent_sandbox.md §12.7 decision 2. The reload list holds the
+    deny list, and the one reader of the tools gate sees a change with no
+    restart. Mutation: tools_enabled skips the deny list -> the second
+    ``acme`` assert fails."""
+    from orchestrator.sandbox_broker import tools_enabled
+
+    assert fr.reloadable("USER_TOOL_DISABLED_ORGS")
+    monkeypatch.setenv("USER_TOOL_DISABLED_ORGS", "")
+    monkeypatch.setenv("SELF_SERVE_SIGNUP_ENABLED", "")
+    monkeypatch.setenv("MAF_CODING_SCOPE", "tools:acme,tools:globex")
+    get_settings.cache_clear()
+    assert tools_enabled("acme")
+    env(**{**_START, "USER_TOOL_DISABLED_ORGS": "ACME"})
+    assert fr.reload_flags().applied == ("USER_TOOL_DISABLED_ORGS",)
+    assert not tools_enabled("acme")
+    assert tools_enabled("globex")
+    env(**{**_START, "USER_TOOL_DISABLED_ORGS": "*"})
+    fr.reload_flags()
+    assert not tools_enabled("globex")
+
+
+def test_user_tool_share_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """SBX-6b, agent_sandbox.md §12.7 decision 6. The reload list holds the
+    share allow list, and its one reader sees a change with no restart. A
+    ``*`` reads as off while signup is on. Mutations: tool_share_open
+    ignores the list -> the first ``acme`` assert fails. It honours ``*``
+    while signup is on -> the signup assert fails."""
+    from gateway.studio.packages_store import tool_share_open
+
+    assert fr.reloadable("USER_TOOL_SHARE_ORGS")
+    monkeypatch.setenv("USER_TOOL_SHARE_ORGS", "")
+    monkeypatch.setenv("SELF_SERVE_SIGNUP_ENABLED", "")
+    get_settings.cache_clear()
+    assert not tool_share_open("acme")
+    env(**{**_START, "USER_TOOL_SHARE_ORGS": "ACME"})
+    assert fr.reload_flags().applied == ("USER_TOOL_SHARE_ORGS",)
+    assert tool_share_open("acme")
+    assert not tool_share_open("globex")
+    assert not tool_share_open(None) and not tool_share_open("*")
+    env(**{**_START, "USER_TOOL_SHARE_ORGS": "*"})
+    fr.reload_flags()
+    assert tool_share_open("globex")
+    monkeypatch.setattr(get_settings(), "self_serve_signup_enabled", "true")
+    assert not tool_share_open("globex"), "a * is off while signup is on"
+    assert tool_share_open("acme") is False, "the * entry alone opened acme"
+
+
+def test_user_tool_inline_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """SBX-20b, agent_sandbox.md §12.8 decision 9 (done-when 17). The reload
+    list holds the key, and the one reader of the inline build sees a change
+    with no restart. It reads the bound tenant only. Mutation: inline_on
+    reads a value cached at import -> the second assert fails."""
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_skills.user_tool_build import inline_on
+
+    assert fr.reloadable("USER_TOOL_INLINE_ORGS")
+    monkeypatch.setenv("USER_TOOL_INLINE_ORGS", "")
+    get_settings.cache_clear()
+    token = bind_tenant("acme")
+    try:
+        assert not inline_on("acme")
+        env(**{**_START, "USER_TOOL_INLINE_ORGS": "ACME"})
+        assert fr.reload_flags().applied == ("USER_TOOL_INLINE_ORGS",)
+        assert inline_on("acme")
+        assert not inline_on("globex"), "another org than the bound tenant reads as off"
+        env(**{**_START, "USER_TOOL_INLINE_ORGS": ""})
+        fr.reload_flags()
+        assert not inline_on("acme")
+    finally:
+        release_tenant(token)
+
+
 def test_chat_card_record_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-CO CO-17, chat_organization.md §16.3. The reload list holds the key,
     and the one reader of the card record switch sees a change with no restart."""
@@ -313,21 +445,6 @@ def test_chat_join_shadow_orgs_reloads_and_its_reader_follows(env, monkeypatch) 
     assert shadow_allowed("ACME ")
     assert not shadow_allowed("globex")
     assert not shadow_allowed(None)
-
-
-def test_core_events_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
-    """WS-STU E12a, ai_studio.md §14 E12a. The reload list holds the key, and
-    the one reader of the core events switch sees a change with no restart."""
-    from gateway.core_events import core_events_allowed
-
-    assert fr.reloadable("CORE_EVENTS_ORGS")
-    monkeypatch.setenv("CORE_EVENTS_ORGS", "")
-    get_settings.cache_clear()
-    assert not core_events_allowed("acme")
-    env(**{**_START, "CORE_EVENTS_ORGS": "acme"})
-    assert fr.reload_flags().applied == ("CORE_EVENTS_ORGS",)
-    assert core_events_allowed("acme")
-    assert not core_events_allowed("globex")
 
 
 def test_crm_mirror_age_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
@@ -371,20 +488,6 @@ def test_crm_module_reread_orgs_reloads_and_its_reader_follows(env, monkeypatch)
     assert not crm_flags.module_reread_allowed("globex")
 
 
-def test_studio_search_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
-    """WS-STU C5a, ai_studio.md §14 C5a. The reload list holds the key, and
-    the one reader of the search switch sees a change with no restart."""
-    from gateway.routes.studio.flags import search_allowed
-
-    assert fr.reloadable("STUDIO_SEARCH_ORGS")
-    monkeypatch.setenv("STUDIO_SEARCH_ORGS", "")
-    get_settings.cache_clear()
-    assert not search_allowed("acme")
-    env(**{**_START, "STUDIO_SEARCH_ORGS": "acme"})
-    assert fr.reload_flags().applied == ("STUDIO_SEARCH_ORGS",)
-    assert search_allowed("acme")
-    assert not search_allowed("globex")
-
 def test_find_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-FIND FIND-2, find_engine.md section 8. The reload list holds the key,
     and the one reader of the switch sees a change with no restart."""
@@ -427,6 +530,22 @@ def test_studio_chat_tools_orgs_reloads_and_its_reader_follows(env, monkeypatch)
     assert fr.reload_flags().applied == ("STUDIO_CHAT_TOOLS_ORGS",)
     assert chat_tools_allowed("acme")
     assert not chat_tools_allowed("globex")
+
+def test_studio_app_skills_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """WS-STU F10b-1, ai_studio_rows/F10.md. The reload list holds the key,
+    and the one reader of the app skill switch sees a change with no
+    restart."""
+    from gateway.routes.studio.flags import app_skills_allowed
+
+    assert fr.reloadable("STUDIO_APP_SKILLS_ORGS")
+    monkeypatch.setenv("STUDIO_APP_SKILLS_ORGS", "")
+    get_settings.cache_clear()
+    assert not app_skills_allowed("acme")
+    env(**{**_START, "STUDIO_APP_SKILLS_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("STUDIO_APP_SKILLS_ORGS",)
+    assert app_skills_allowed("acme")
+    assert not app_skills_allowed("globex")
+    assert not app_skills_allowed(None)
 
 def test_studio_skill_offer_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-TOF TOF-1d, ai_studio.md §14 TOF-1d. The reload list holds the key,
@@ -476,35 +595,6 @@ def test_studio_skill_tests_orgs_reloads_and_its_reader_follows(env, monkeypatch
     assert skill_tests_allowed("acme")
     assert not skill_tests_allowed("globex")
     assert not skill_tests_allowed(None)
-
-def test_studio_logic_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
-    """WS-STU B4a, ai_studio.md §14 B4a. The reload list holds the key, and
-    the one reader of the logic module switch sees a change with no restart."""
-    from gateway.routes.studio.flags import logic_allowed
-
-    assert fr.reloadable("STUDIO_LOGIC_ORGS")
-    monkeypatch.setenv("STUDIO_LOGIC_ORGS", "")
-    get_settings.cache_clear()
-    assert not logic_allowed("acme")
-    env(**{**_START, "STUDIO_LOGIC_ORGS": "acme"})
-    assert fr.reload_flags().applied == ("STUDIO_LOGIC_ORGS",)
-    assert logic_allowed("acme")
-    assert not logic_allowed("globex")
-
-
-def test_studio_num_f8_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
-    """WS-STU C2c, ai_studio.md §14 C2c. The reload list holds the key, and
-    the one reader of the float8 switch sees a change with no restart."""
-    from acb_common.studio_flags import num_f8_allowed
-
-    assert fr.reloadable("STUDIO_NUM_F8_ORGS")
-    monkeypatch.setenv("STUDIO_NUM_F8_ORGS", "")
-    get_settings.cache_clear()
-    assert not num_f8_allowed("acme")
-    env(**{**_START, "STUDIO_NUM_F8_ORGS": "acme"})
-    assert fr.reload_flags().applied == ("STUDIO_NUM_F8_ORGS",)
-    assert num_f8_allowed("acme")
-    assert not num_f8_allowed("globex")
 
 
 def test_studio_connection_gate_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
@@ -602,6 +692,57 @@ def test_api_connections_orgs_reloads_and_its_reader_follows(env, monkeypatch) -
     assert not api_connections_allowed(None)
 
 
+def test_mcp_oauth_own_client_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """IN-8e, integrations_console.md §3.6.12 (row O26). The reload list holds
+    the key, and the one reader of the switch sees a change with no restart.
+    ``MCP_OAUTH_ENABLED`` must be on too, and it does not reload."""
+    from gateway.connections.mcp_oauth import own_client_allowed
+
+    assert fr.reloadable("MCP_OAUTH_OWN_CLIENT_ORGS")
+    monkeypatch.setenv("MCP_OAUTH_ENABLED", "true")
+    monkeypatch.setenv("MCP_OAUTH_OWN_CLIENT_ORGS", "")
+    get_settings.cache_clear()
+    assert not own_client_allowed("acme")
+    env(**{**_START, "MCP_OAUTH_OWN_CLIENT_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("MCP_OAUTH_OWN_CLIENT_ORGS",)
+    assert own_client_allowed("ACME ")
+    assert not own_client_allowed("globex")
+    assert not own_client_allowed(None)
+
+
+def test_integration_access_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """ACC-1, integrations_console.md §3.9.4. The reload list holds the key,
+    and the one reader of the switch of the two rule routes sees a change
+    with no restart."""
+    from gateway.routes.admin._common import integration_access_allowed
+
+    assert fr.reloadable("INTEGRATION_ACCESS_ORGS")
+    monkeypatch.setenv("INTEGRATION_ACCESS_ORGS", "")
+    get_settings.cache_clear()
+    assert not integration_access_allowed("acme")
+    env(**{**_START, "INTEGRATION_ACCESS_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("INTEGRATION_ACCESS_ORGS",)
+    assert integration_access_allowed("ACME ")
+    assert not integration_access_allowed("globex")
+    assert not integration_access_allowed(None)
+
+
+def test_integrations_catalog_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """Task 4701. The reload list holds the key, and the one reader of the new
+    integrations catalog sees a change with no restart."""
+    from gateway.integrations_catalog_flag import integrations_catalog_allowed
+
+    assert fr.reloadable("INTEGRATIONS_CATALOG_ORGS")
+    monkeypatch.setenv("INTEGRATIONS_CATALOG_ORGS", "")
+    get_settings.cache_clear()
+    assert not integrations_catalog_allowed("acme")
+    env(**{**_START, "INTEGRATIONS_CATALOG_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("INTEGRATIONS_CATALOG_ORGS",)
+    assert integrations_catalog_allowed("ACME ")
+    assert not integrations_catalog_allowed("globex")
+    assert not integrations_catalog_allowed(None)
+
+
 def test_connection_model_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """WS-SEM SEM-12, semantic_model.md §10.4. The reload list holds the key,
     and the one reader of the switch sees a change with no restart.
@@ -636,6 +777,43 @@ def test_chat_card_precondition_orgs_reloads_and_its_reader_follows(env, monkeyp
     assert not card_precondition_on("globex")
 
 
+def test_claim_gate_shadow_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """LBB-2, engineering_practice.md section 7b.2. The reload list holds the
+    key, and the one reader of the shadow of the claim gate sees a change with
+    no restart. The other flag of the gate does not move."""
+    from gateway.routes.projects.claim_gate import claim_gate_on, claim_gate_shadow_on
+
+    assert fr.reloadable("CLAIM_GATE_SHADOW_ORGS")
+    monkeypatch.setenv("CLAIM_GATE_SHADOW_ORGS", "")
+    monkeypatch.setenv("CLAIM_GATE_ORGS", "")
+    get_settings.cache_clear()
+    assert not claim_gate_shadow_on("acme")
+    env(**{**_START, "CLAIM_GATE_SHADOW_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("CLAIM_GATE_SHADOW_ORGS",)
+    assert claim_gate_shadow_on("ACME ")
+    assert not claim_gate_shadow_on("globex")
+    assert not claim_gate_shadow_on(None)
+    assert not claim_gate_on("acme")
+
+
+def test_claim_gate_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """LBB-2, engineering_practice.md section 7b.2. The reload list holds the
+    key, and the one reader of the claim gate sees a change with no restart.
+    ``*`` names every org."""
+    from gateway.routes.projects.claim_gate import claim_gate_on, claim_gate_shadow_on
+
+    assert fr.reloadable("CLAIM_GATE_ORGS")
+    monkeypatch.setenv("CLAIM_GATE_ORGS", "")
+    monkeypatch.setenv("CLAIM_GATE_SHADOW_ORGS", "")
+    get_settings.cache_clear()
+    assert not claim_gate_on("acme")
+    env(**{**_START, "CLAIM_GATE_ORGS": "*"})
+    assert fr.reload_flags().applied == ("CLAIM_GATE_ORGS",)
+    assert claim_gate_on("acme") and claim_gate_on("globex")
+    assert not claim_gate_on("")
+    assert not claim_gate_shadow_on("acme")
+
+
 def test_each_reloadable_field_is_named_by_its_env_key() -> None:
     """The reload maps ``CRM_ORGS`` to the field ``crm_orgs``. An alias would
     break that map, and ``str`` keeps every value valid."""
@@ -662,7 +840,8 @@ def test_a_changed_flag_reaches_the_settings_and_its_reader(env) -> None:
 
 
 def test_a_removed_flag_takes_its_default_again(env) -> None:
-    env(CRM_ENABLED="true", DATABASE_URL="postgresql://a/b")
+    # Only CRM_ORGS leaves the file. STUDIO_ORGS stays, as `_START` holds it.
+    env(CRM_ENABLED="true", DATABASE_URL="postgresql://a/b", STUDIO_ORGS="acme")
     assert fr.reload_flags().applied == ("CRM_ORGS",)
     assert "CRM_ORGS" not in os.environ
     assert get_settings().crm_orgs == Settings.model_fields["crm_orgs"].default

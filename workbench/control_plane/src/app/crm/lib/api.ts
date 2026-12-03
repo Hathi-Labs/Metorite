@@ -10,7 +10,9 @@
 // a refusal, which is the difference between a rule and a bug.
 
 import { invalidate } from "@/lib/dataCache";
-import { filenameFromDisposition, saveBlob, saveCsv } from "@/lib/export";
+import { dropCounts } from "@/lib/savedViews/counts";
+import { VIEW_COUNT_PREFIX } from "./viewCountPrefix";
+import { type ExportFormat, filenameFromDisposition, saveBlob, saveCsv } from "@/lib/export";
 import { moveRequest, type DealMove, type MoveExtras } from "./board";
 import { queryString, type ListQuery } from "./filters";
 import type { ConnectionInfo, CrmSettings, SyncStatus } from "./connect";
@@ -113,6 +115,11 @@ export class CrmError extends Error {
   }
 }
 
+export { VIEW_COUNT_PREFIX } from "./viewCountPrefix";
+
+/** The options of a list read. `signal` stops the fetch. */
+export type ListReadOptions = { signal?: AbortSignal };
+
 /**
  * The one way to call the gateway (CRM-C4p item 5). Each CRM route goes
  * through it, so a refusal keeps its status, its code and its field. A second
@@ -120,10 +127,18 @@ export class CrmError extends Error {
  * are the exceptions, because their bodies are not JSON.
  */
 export async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`/api/crm${path}`, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...init?.headers },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`/api/crm${path}`, {
+      ...init,
+      headers: { "Content-Type": "application/json", ...init?.headers },
+    });
+  } finally {
+    // Also on a refusal or a lost answer: the write can have landed.
+    if ((init?.method ?? "GET") !== "GET" && !path.startsWith("/views")) {
+      dropCounts(VIEW_COUNT_PREFIX);
+    }
+  }
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as {
       detail?: unknown;
@@ -199,9 +214,10 @@ function fieldOf(body: { detail?: unknown }): string | undefined {
 
 export function listRecords<T = Record<string, unknown>>(
   entity: EntitySlug,
-  query: ListQuery = {}
+  query: ListQuery = {},
+  options: ListReadOptions = {},
 ): Promise<ListResponse<T>> {
-  return call<ListResponse<T>>(`/${entity}${queryString(query)}`);
+  return call<ListResponse<T>>(`/${entity}${queryString(query)}`, { signal: options.signal });
 }
 
 export function getRecord<T>(entity: EntitySlug, id: string): Promise<T> {
@@ -259,8 +275,8 @@ export async function listOwners(): Promise<CrmOwner[]> {
 // ── The CSV export (WS-26i-export) ────────────────────────────────────────
 
 /** What a download is called when the proxy dropped the server's header. */
-export function exportFilename(entity: EntitySlug): string {
-  return `crm-${entity}.csv`;
+export function exportFilename(entity: EntitySlug, format: ExportFormat = "csv"): string {
+  return `crm-${entity}.${format}`;
 }
 
 /**
@@ -279,9 +295,10 @@ export function exportFilename(entity: EntitySlug): string {
  */
 export async function exportRecords(
   entity: EntitySlug,
-  query: ListQuery
+  query: ListQuery,
+  format: ExportFormat = "csv"
 ): Promise<void> {
-  const res = await fetch(`/api/crm/export/${entity}.csv${queryString(query)}`);
+  const res = await fetch(`/api/crm/export/${entity}.${format}${queryString(query)}`);
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as {
       detail?: unknown;
@@ -293,7 +310,7 @@ export async function exportRecords(
     await res.blob(),
     filenameFromDisposition(
       res.headers.get("content-disposition"),
-      exportFilename(entity)
+      exportFilename(entity, format)
     )
   );
 }
@@ -544,9 +561,11 @@ export function listModules(): Promise<CrmModule[]> {
 export function listModuleRecords(
   module: string,
   query: ListQuery = {},
+  options: ListReadOptions = {},
 ): Promise<ModuleListResponse> {
   return call<ModuleListResponse>(
     `/modules/${encodeURIComponent(module)}/records${queryString(query)}`,
+    { signal: options.signal },
   );
 }
 
@@ -643,6 +662,11 @@ export type CrmModeBody = {
    * create a pipeline. Each other CRM leaves it out.
    */
   pipeline_create?: boolean;
+  /**
+   * CRM-FORMS-UI (task 4934): true when `CRM_FORMS_ORGS` lets this Native org
+   * use the Forms section. Task 4933 sends it. Each other CRM leaves it out.
+   */
+  forms?: boolean;
 };
 
 /**

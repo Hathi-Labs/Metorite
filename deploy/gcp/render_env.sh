@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# ════════════════════════════════════════════════════════════════════════════
+# Write the four env files of the Aroh VM from deploy/gcp/env/*.template
+# (AROH-2, task 4239). startup.sh runs it as root at each boot.
+#
+# The secrets come from Secret Manager, read with the VM's own Google identity
+# (sa-aroh-app-test on the test VM, sa-aroh-prod on aroh-prod-1). Root reads them over the REST API
+# with the token of the metadata server. The user acb cannot reach that server
+# (units/aroh-metadata-guard.service). No value is printed, and no value
+# touches the disk outside the four env files and the CA file.
+#
+# Each env file keeps its inode. The gateway sandbox binds the inode of .env
+# at start (deploy/hostinger/AGENTS.md, tests/unit/test_env_inode.py). So the
+# render writes the new bytes into the old file, and never renames onto it.
+#
+# Fence: tests/unit/test_gcp_deploy.py.
+# ════════════════════════════════════════════════════════════════════════════
+set -euo pipefail
+# shellcheck source=deploy/gcp/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=deploy/gcp/gcp.conf
+. "$GCP_DIR/gcp.conf"
+umask 077
+
+require_aroh_vm
+say "Env files from Secret Manager"
+
+project="$(md project/project-id)"
+prefix="$(md instance/attributes/aroh-secret-prefix)"
+prefix="${prefix:-$AROH_SECRET_PREFIX}"
+[[ "$prefix" =~ ^aroh-[a-z0-9-]+$ ]] || fail "the secret prefix '$prefix' must start with aroh-"
+
+token="$(md instance/service-accounts/default/token \
+  | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["access_token"])' 2>/dev/null || true)"
+[ -n "$token" ] || fail "no token from the metadata server. Does the VM have its service account?"
+
+# fetch ID: print the latest value of the secret <prefix>-ID, or exit 3 when it
+# is missing or the VM may not read it. The value goes to stdout only.
+fetch() {
+  local name="$prefix-$1" body code
+  body="$(mktemp -p "$AROH_RUN")"
+  # The token goes to curl on stdin (-K -), never on the command line, where
+  # any local user could read it in /proc (deploy/hostinger/gateway-drain.sh
+  # keeps its bearer off the command line the same way).
+  code="$(printf 'header = "Authorization: Bearer %s"\n' "$token" \
+    | curl -sS -K - -o "$body" -w '%{http_code}' \
+      "https://secretmanager.googleapis.com/v1/projects/$project/secrets/$name/versions/latest:access" || true)"
+  if [ "$code" != 200 ]; then
+    rm -f "$body"
+    printf '%s' "$code" > "$err_file"
+    return 3
+  fi
+  python3 -I -c 'import base64,json,sys; sys.stdout.write(base64.b64decode(json.load(open(sys.argv[1]))["payload"]["data"]).decode())' "$body"
+  rm -f "$body"
+}
+err_file="$(mktemp -p "$AROH_RUN")"
+trap 'rm -f "$err_file"' EXIT
+
+declare -A cache=()
+missing=""
+# load ID OPTIONAL: read the secret into the cache. It runs in this shell,
+# never in a command substitution, so the cache and the list of missing
+# names stay. Each secret is read from Secret Manager once.
+load() {
+  local id="$1" optional="$2" v
+  [ -n "${cache[$id]+x}" ] && return 0
+  if v="$(fetch "$id")"; then
+    # A value goes into a systemd env file, a compose env file and a URL.
+    # So it holds only the unreserved characters of a URL (RFC 3986): no
+    # space, quote, $, #, /, :, @ or newline.
+    [[ "$v" =~ ^[A-Za-z0-9._~-]+$ ]] || fail "the secret $prefix-$id holds a character that is not allowed (use A-Z a-z 0-9 . _ ~ -)"
+    cache[$id]="$v"
+  else
+    cache[$id]=""
+    [ "$optional" = 1 ] || missing="$missing $prefix-$id(HTTP $(cat "$err_file"))"
+  fi
+}
+
+# The computed values ({{var:NAME}}).
+base="$(base_host)"
+sslmode="$(md instance/attributes/aroh-sql-sslmode)"
+sslmode="${sslmode:-verify-ca}"
+case "$sslmode" in verify-ca|require) ;; *) fail "aroh-sql-sslmode must be verify-ca or require" ;; esac
+seed="$(seed_mode)"
+demo_email="$(md_key instance/attributes/aroh-demo-email)"
+# The demo seed needs its executive, so `demo` keeps the dev_up.sh default.
+# With `none` (production) there is NO default: EXECUTIVE_EMAILS stays blank
+# until the metadata names a real person, so no stand-in address gets a role.
+if [ "$seed" = demo ]; then demo_email="${demo_email:-dev@fracktal.in}"; fi
+[ -z "$demo_email" ] || [[ "$demo_email" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail "aroh-demo-email is not an address"
+case "$AROH_BRAND" in aroh|metorite) ;; *) fail "AROH_BRAND in gcp.conf must be aroh or metorite" ;; esac
+# Each checked value is read into a plain variable first: a `fail` inside a
+# command substitution of `declare -A var=(...)` does not stop the script.
+sql_ip="$(sql_host)"
+label="$(deployment_label)"
+env_name="$(acb_env)"
+declare -A var=(
+  [APP_URL]="https://app.$base"
+  [API_URL]="https://api.$base"
+  [OPERATOR_URL]="https://operator.$base"
+  [SQL_HOST]="$sql_ip"
+  [SQL_SSLMODE]="$sslmode"
+  [SQL_OWNER]="$AROH_SQL_OWNER"
+  [SQL_APP_ROLE]="$AROH_SQL_APP_ROLE"
+  [TENANT_DB]="$AROH_SQL_TENANT_DB"
+  [CONSOLE_DB]="$AROH_SQL_CONSOLE_DB"
+  [DEMO_EMAIL]="$demo_email"
+  [BRAND]="$AROH_BRAND"
+  [DEPLOYMENT_LABEL]="$label"
+  [ACB_ENV]="$env_name"
+)
+
+# render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.
+render() {
+  local tpl="$1" target="$2" out line pre kind arg rest val
+  out="$(mktemp -p "$AROH_RUN")"
+  while IFS= read -r line || [ -n "$line" ]; do
+    # A comment passes as it is. The header of each template names the
+    # placeholder forms, and they must not resolve.
+    if [[ "$line" =~ ^[[:space:]]*# ]]; then printf '%s\n' "$line" >> "$out"; continue; fi
+    rest="$line"; line=""
+    while [[ "$rest" =~ ^(.*)\{\{(secret|secret\?|var):([A-Za-z0-9_-]+)\}\}(.*)$ ]]; do
+      # The regex is greedy, so it takes the LAST placeholder first.
+      pre="${BASH_REMATCH[1]}"; kind="${BASH_REMATCH[2]}"; arg="${BASH_REMATCH[3]}"
+      line="${BASH_REMATCH[4]}$line"
+      case "$kind" in
+        secret)  load "$arg" 0; val="${cache[$arg]}" ;;
+        secret\?) load "$arg" 1; val="${cache[$arg]}" ;;
+        var)     [ -n "${var[$arg]+x}" ] || fail "$tpl names an unknown {{var:$arg}}"; val="${var[$arg]}" ;;
+      esac
+      line="$val$line"
+      rest="$pre"
+    done
+    printf '%s\n' "$rest$line" >> "$out"
+  done < "$tpl"
+  if [ -n "$missing" ]; then rm -f "$out"; return 0; fi
+  # acb writes the file, not root. The target is in a tree that acb owns, so
+  # a symlink there could point root at any file. As acb, it can reach only
+  # what acb can write already. `cat >` writes in place: the inode stays (see
+  # the header). The bytes go on stdin, never on a command line.
+  # shellcheck disable=SC2016  # $1 expands in the acb shell
+  as_acb sh -c 'umask 077; cat > "$1" && chmod 0600 "$1"' sh "$target" < "$out" \
+    || { rm -f "$out"; fail "acb could not write $target"; }
+  rm -f "$out"
+  note "wrote $target"
+}
+
+render "$GCP_DIR/env/app.env.template" "$APP/.env"
+render "$GCP_DIR/env/customer_console.env.template" "$APP/apps/services/customer_console/.env"
+render "$GCP_DIR/env/workbench.env.local.template" "$APP/workbench/control_plane/.env.local"
+render "$GCP_DIR/env/operator_console.env.local.template" "$APP/workbench/operator_console/.env.local"
+
+# The server CA of Cloud SQL: a public certificate, so 0644.
+install -d -m 0755 "$AROH_ETC"
+if ca="$(fetch sql-server-ca)"; then
+  case "$ca" in -----BEGIN\ CERTIFICATE-----*) ;; *) fail "the secret $prefix-sql-server-ca is not a PEM certificate" ;; esac
+  printf '%s\n' "$ca" > "$AROH_ETC/sql-server-ca.pem.tmp"
+  chmod 0644 "$AROH_ETC/sql-server-ca.pem.tmp"
+  mv "$AROH_ETC/sql-server-ca.pem.tmp" "$AROH_ETC/sql-server-ca.pem"
+  note "wrote $AROH_ETC/sql-server-ca.pem"
+else
+  missing="$missing $prefix-sql-server-ca(HTTP $(cat "$err_file"))"
+fi
+
+# The public facts that deploy.sh prints. No secret.
+{
+  printf 'APP_URL=%s\nAPI_URL=%s\nOPERATOR_URL=%s\nDEMO_EMAIL=%s\nBRAND=%s\nSEED=%s\n' \
+    "${var[APP_URL]}" "${var[API_URL]}" "${var[OPERATOR_URL]}" "${var[DEMO_EMAIL]}" "${var[BRAND]}" "$seed"
+} > "$AROH_ETC/stack.conf"
+chmod 0644 "$AROH_ETC/stack.conf"
+
+if [ -n "$missing" ]; then
+  fail "these secrets are missing, or the VM may not read them:$missing
+   HTTP 403: the VM's service account has no accessor role on them (README.md §3, step 3).
+   HTTP 404: run  bash deploy/gcp/infra.sh secrets  on the operator's machine."
+fi
+say "Env files done"

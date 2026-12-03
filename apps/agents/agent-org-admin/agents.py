@@ -13,8 +13,20 @@ The tools are in ``acb_skills.org_admin_tools`` (PAR-2a),
 ``acb_skills.org_admin_more_tools`` (PAR-4a: groups, roles, overrides and the
 name of the org. PAR-4c: the removal and the purge of a member. PAR-4d: the
 seats), ``acb_skills.integrations_admin_tools`` (PAR-6a) and
-``acb_skills.people_tools`` (P-5b-1, the pack ``people``), and this module
-keeps no copy. They call the admin and Integrations routes over
+``acb_skills.people_tools`` (P-5b-1 and P-5b-5, the pack ``people``) and
+``acb_skills.notes_read_tools`` (tasks 3963 and 4271, the pack ``notes``), with its four
+writes in ``acb_skills.notes_write_tools`` (task 4117) and its seven meeting
+writes in ``acb_skills.notes_meeting_write_tools`` (task 4345) and its four
+lifecycle writes in ``acb_skills.notes_meeting_lifecycle_tools`` (task 4645) and its
+AI question in ``acb_skills.notes_ai_tools`` (task 4727), and
+``acb_skills.agent_registry_tools`` (task 3970, the pack ``agent-registry``). The four tools
+of the dark pack ``chat-files`` are in ``acb_skills.chat_workspace_tools``
+(PAR-11 part c, task 4014). The one act of
+the dark pack ``calendar-connections`` is ``skill_my_tasks``'s
+``my_tasks_calendar_connection`` (P-1c, task 3923). The three tools of the
+dark pack ``chat-threads`` are in ``acb_skills.chat_thread_tools`` (PAR-11
+part a, task 4012), and its eight tools of who is in a chat are in
+``acb_skills.chat_room_tools`` (PAR-11 part b, task 4013). This module keeps no copy. They call the admin and Integrations routes over
 HTTP as the member, and take no org or member argument. The routes decide
 each right.
 
@@ -33,7 +45,16 @@ from pathlib import Path
 from typing import Any
 
 from acb_common import get_settings
+from acb_skills.agent_registry_tools import AGENT_REGISTRY_TOOLS
+from acb_skills.chat_room_tools import CHAT_ROOM_TOOLS
+from acb_skills.chat_thread_tools import CHAT_THREAD_TOOLS
+from acb_skills.chat_workspace_tools import CHAT_WORKSPACE_TOOLS
 from acb_skills.integrations_admin_tools import INTEGRATIONS_ADMIN_TOOLS
+from acb_skills.notes_ai_tools import NOTES_AI_TOOLS
+from acb_skills.notes_meeting_lifecycle_tools import NOTES_MEETING_LIFECYCLE_TOOLS
+from acb_skills.notes_meeting_write_tools import NOTES_MEETING_WRITE_TOOLS
+from acb_skills.notes_read_tools import NOTES_READ_TOOLS
+from acb_skills.notes_write_tools import NOTES_WRITE_TOOLS
 from acb_skills.org_admin_more_tools import ORG_ADMIN_MORE_TOOLS, ORG_ADMIN_SEAT_TOOLS
 from acb_skills.org_admin_tools import ORG_ADMIN_TOOLS
 from acb_skills.people_tools import PEOPLE_TOOLS
@@ -45,8 +66,25 @@ INSTRUCTIONS = (
     else "You hold the member tools of the organization. You are not a second assistant."
 )
 
+# P-1c (task 3923, option a): the act on a connected calendar, for the dark pack
+# ``calendar-connections``. This owner never runs as an agent and has no
+# specialist, so a dark pack of it cannot take the reach of the Projects owner
+# away (``tests/unit/test_calendar_connections_pack.py``). The owner choice
+# waits on the owner's answer on task 3923.
+_CALENDAR_CONNECTION_TOOLS: list[Any] = []
+try:
+    from skill_my_tasks import my_tasks_calendar_connection
+
+    _CALENDAR_CONNECTION_TOOLS = [my_tasks_calendar_connection]
+except ImportError:
+    # skill-my-tasks is not installed: the pack is then empty, not broken.
+    pass
+
 _TOOLS = [*ORG_ADMIN_TOOLS, *ORG_ADMIN_MORE_TOOLS, *ORG_ADMIN_SEAT_TOOLS, *PEOPLE_TOOLS,
-          *INTEGRATIONS_ADMIN_TOOLS]
+          *_CALENDAR_CONNECTION_TOOLS, *NOTES_READ_TOOLS, *NOTES_WRITE_TOOLS,
+          *NOTES_MEETING_WRITE_TOOLS, *NOTES_MEETING_LIFECYCLE_TOOLS, *NOTES_AI_TOOLS,
+          *CHAT_THREAD_TOOLS, *CHAT_ROOM_TOOLS, *CHAT_WORKSPACE_TOOLS,
+          *AGENT_REGISTRY_TOOLS, *INTEGRATIONS_ADMIN_TOOLS]
 
 
 def _register_agent_tools() -> dict[str, Any]:

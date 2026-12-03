@@ -126,7 +126,6 @@ PANES: tuple[Pane, ...] = (
     Pane("/calendar", "tasks"),
     Pane("/people/me", None),
     Pane("/email", "email"),
-    Pane("/whatsapp", "whatsapp"),
     Pane("/artifacts", "artifacts"),
     Pane("/projects", "projects"),
     Pane("/crm", "crm"),

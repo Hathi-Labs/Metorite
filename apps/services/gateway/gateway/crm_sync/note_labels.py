@@ -74,7 +74,7 @@ import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from acb_common import get_logger
@@ -537,48 +537,30 @@ def batch_failed(reason: str | None) -> bool:
         ("unreadable", "build_failed"))
 
 
-# ── The request counter (Redis, as My Day's ``feed_decide.reserve``) ────────
+# ── The request counter (Redis, the shared ``gateway.jobs.daily_cap``) ──────
 
 
 def _utc_date(now: datetime | None = None) -> str:
-    return (now or datetime.now(UTC)).astimezone(UTC).date().isoformat()
+    from gateway.jobs import daily_cap
 
-
-def _requests_key(utc_date: str) -> Any:
-    from acb_common.tenant_redis import key
-
-    return key(NAMESPACE, "requests", utc_date)
-
-
-def _redis() -> Any:
-    from acb_common.tenant_redis import get_tenant_redis
-
-    return get_tenant_redis()
+    return daily_cap.utc_date(now)
 
 
 async def requests_used(org: str, utc_date: str) -> int:
     """The requests that the org sent on ``utc_date``."""
-    from acb_common.tenant_redis import organization_scope
+    from gateway.jobs import daily_cap
 
-    with organization_scope(org):
-        return int(await _redis().get(_requests_key(utc_date)) or 0)
+    return await daily_cap.used(NAMESPACE, org, utc_date)
 
 
 async def reserve_request(org: str, utc_date: str, cap: int) -> bool:
     """Count one request against the org's ``cap`` for ``utc_date``, BEFORE
     it is sent. A request that times out or fails is billed too, so it
-    counts. Answers False, and gives the count back, at the cap."""
-    from acb_common.tenant_redis import organization_scope
+    counts. Answers False, and gives the count back, at the cap. The one
+    shared counter is ``gateway.jobs.daily_cap`` (SF-3b)."""
+    from gateway.jobs import daily_cap
 
-    with organization_scope(org):
-        redis = _redis()
-        k = _requests_key(utc_date)
-        used = int(await redis.incr(k, 1))
-        await redis.expire(k, REQUESTS_TTL_S)
-        if used > cap:
-            await redis.decrby(k, 1)
-            return False
-    return True
+    return await daily_cap.reserve(NAMESPACE, org, utc_date, cap, ttl_s=REQUESTS_TTL_S)
 
 
 # ── The step ────────────────────────────────────────────────────────────────

@@ -27,6 +27,8 @@
    ──────────────────────────────────────────────────────────────────────── */
 
 :root {
+  /* UI-INK-2 (task 4897): the accent as text, dark mode. See `.light`. */
+  --primary-text: var(--primary-text-on-dark, var(--primary));
   /* Structural tokens — shape, typography and effects. */
   --border-width: 1px;
   /* A platform stack follows each webfont handle: if the face never
@@ -138,6 +140,9 @@
      translucent ink over --muted, drawn by a repeating-linear-gradient. A
      texture, never text. Mirrored in themes.ts; themes.test.ts holds the two. */
   --hatch-stripe: hsl(215 20% 65% / 0.3);
+  /* The light fill of an event that I have not accepted (CE-18). Opaque, so
+     the grid lines do not show through. Mirrored in themes.ts. */
+  --external-pending: hsl(220 13% 11.5%);
 
   /* Categorical ramp — eight mutually distinguishable hues for sets whose
      members have no ranking and no meaning (@contexts, tags, custom-field
@@ -189,6 +194,9 @@
 
 /* ── Light theme ──────────────────────────────────────────────────────── */
 .light {
+  /* UI-INK-2 (task 4897): the accent as text. The store writes both values of a
+     member's accent. With no accent set, `--primary` stays. */
+  --primary-text: var(--primary-text-on-light, var(--primary));
   --background: hsl(0 0% 100%);
   --foreground: hsl(222.2 84% 4.9%);
 
@@ -249,6 +257,7 @@
   --violet: hsl(268 70% 50%);
   --violet-foreground: hsl(210 40% 98%);
   --hatch-stripe: hsl(215 16% 47% / 0.24);
+  --external-pending: hsl(210 40% 98.5%);
 
   /* Categorical ramp — light mode. Deeper than the dark-mode values because
      these have to clear AA against a white card, not a near-black one. */
@@ -293,6 +302,9 @@
    Rules for these blocks:
      • They come AFTER `:root` and `.light`. themes.test.ts reads the FIRST
        `:root {` and `.light {` in this file as classic.
+     • `--primary-fill` is the surface under `--primary-foreground` (UI-INK).
+       For the glass blue in dark it is a darker shade, so white reads. A
+       member's accent sets the pair inline (`accentFill`).
      • `html[data-look="glass"]` (0,1,1) out-specifies `:root` (0,1,0), and
        `…].light` (0,2,1) out-specifies `.light`. The density and accent
        inline styles on <html> still win over both.
@@ -350,11 +362,14 @@ html[data-look="glass"] {
 
   /* The tint. Apple's dark-mode blue: 4.5 : 1 as text on black and on dark
      cards. A member's or an organization's accent replaces it inline.
-     The ink on it is black, not Apple's white: white on #0a84ff is 3.65 : 1,
-     under AA for a button's label. `accentInk()` makes the same choice for
-     an accent this light. Open for the owner: glass_look.md §9 Q3. */
+     A filled surface takes `--primary-fill`, a darker shade, with white ink
+     (owner, 2026-12-01, task 4788). It answers glass_look.md §9 Q3.
+     `accentFill()` gives the same pair. */
   --primary: #0a84ff;
-  --primary-foreground: #000000;
+  --primary-fill: #0975e3;
+  --primary-foreground: #ffffff;
+  /* The ink on the raw tint, for a sandboxed frame (glassTokens.ts). */
+  --primary-tint-foreground: #000000;
 
   /* Fills are translucent, as Apple's are, so they read on any surface. */
   --secondary: rgb(118 118 128 / 0.24);
@@ -440,11 +455,13 @@ html[data-look="glass"] {
   --sidebar-background: rgb(30 30 32 / 0.66);
   --sidebar-foreground: #f5f5f7;
   --sidebar-primary: #0a84ff;
-  --sidebar-primary-foreground: #000000;
+  --sidebar-primary-foreground: #ffffff;
   --sidebar-accent: rgb(118 118 128 / 0.28);
   --sidebar-accent-foreground: #f5f5f7;
   --sidebar-border: rgb(255 255 255 / 0.08);
   --sidebar-ring: #0a84ff;
+  /* UI-INK-2 (task 4897): the glass blue as text reads 4.5 : 1 on its tint; a member accent replaces it. */
+  --primary-text: var(--primary-text-on-dark, #4fa6ff);
 }
 
 /* ── The glass look, light ──────────────────────────────────────────────── */
@@ -466,7 +483,9 @@ html[data-look="glass"].light {
   /* Apple blue, a shade deeper than iOS's #007aff, so text in the tint
      passes 4.5 : 1 on white and on the grouped grey. */
   --primary: #0068d6;
+  --primary-fill: var(--primary);
   --primary-foreground: #ffffff;
+  --primary-tint-foreground: #ffffff;
 
   --secondary: rgb(120 120 128 / 0.12);
   --secondary-foreground: #1d1d1f;
@@ -527,6 +546,8 @@ html[data-look="glass"].light {
   --sidebar-accent-foreground: #1d1d1f;
   --sidebar-border: rgb(60 60 67 / 0.1);
   --sidebar-ring: #007aff;
+  /* UI-INK-2: the same, light mode. */
+  --primary-text: var(--primary-text-on-light, #0056b2);
 }
 
 /* Without backdrop blur, glass falls back to an opaque surface. */
@@ -540,6 +561,69 @@ html[data-look="glass"].light {
     --sidebar-background: #f5f5f7;
   }
 }
+
+/* BRAND-LAYER-START ── The accent of a brand that is not the default ──────
+   AROH-3d (task 4568). `layout.tsx` renders `data-brand` on <html> only for
+   a brand that is not Metorite (`brandAttributes()` in lib/brand.ts). A
+   Metorite page has no such attribute, so these blocks never match it.
+
+   A brand changes the accent and nothing else: no surface, no gradient and
+   no font. These blocks set the same five tokens that a member's accent sets
+   (ACCENT_PROPERTIES and ACCENT_INK_PROPERTIES in lib/theme/storage.ts). A
+   member's or an organization's accent is an inline style on <html>, so it
+   still wins over these blocks.
+
+   Specificity: `html[data-look="glass"][data-brand="aroh"]` (0,2,1) ties the
+   glass light block and comes after it. The light block below (0,3,1) wins
+   in light mode.
+
+   The values are the Aroh tokens (AROH-3e, task 4689): Living Leaf #19b036
+   in dark mode and Evergreen #1f6e4b in light mode. The source is
+   Dewin-Solutions/aroh-web, brand/palette/tokens.json. Change them here, and
+   nowhere else. A brand colour may
+   appear only between the two markers. Fence: lib/brandLayer.test.ts. */
+html[data-look="glass"][data-brand="aroh"] {
+  /* Ink by accentInk(): Living Leaf is light, so the ink is black. */
+  --primary: #19b036;
+  --primary-fill: var(--primary);
+  --primary-foreground: #000000;
+  --ring: #19b036;
+  --sidebar-primary: #19b036;
+  --sidebar-primary-foreground: #000000;
+  /* UI-INK-2: the brand colour is its own text, as it was. */
+  --primary-text: var(--primary-text-on-dark, var(--primary));
+}
+html[data-look="glass"][data-brand="aroh"].light {
+  --primary: #1f6e4b;
+  --primary-fill: var(--primary);
+  --primary-foreground: #ffffff;
+  --ring: #1f6e4b;
+  --sidebar-primary: #1f6e4b;
+  --sidebar-primary-foreground: #ffffff;
+  /* UI-INK-2: the same, light mode. */
+  --primary-text: var(--primary-text-on-light, var(--primary));
+}
+/* The design refresh frame (AROH-8, task 4947), Aroh light. The frame is
+   always light (`components/onboarding/ForcedLight.tsx`), so only the light
+   block exists. The page is Dew Surface. Dew Surface, Evergreen Ink, Moss Ink
+   and Hairline come from aroh-web `brand/palette/tokens.json`. Evergreen Ink
+   is the text, never the mark. The shared tokens
+   are set too, so a field or a card inside the frame takes the same paper.
+   The accent tokens stay the brand block's, and a member's accent still wins. */
+html[data-brand="aroh"].light .rf-frame {
+  --rf-paper: #f9fef9;
+  --rf-surface: #f9fef9;
+  --rf-ink: #0b2519;
+  --rf-ink-2: #42554a;
+  --rf-line: #d6e5d5;
+  --background: var(--rf-surface);
+  --card: var(--rf-surface);
+  --foreground: var(--rf-ink);
+  --card-foreground: var(--rf-ink);
+  --muted-foreground: var(--rf-ink-2);
+  --border: var(--rf-line);
+}
+/* BRAND-LAYER-END */
 
 /* The variant: `glass:<class>` applies only under the attribute. Under
    classic it matches nothing. `:where` adds no specificity, so a glass class
@@ -579,6 +663,19 @@ html[data-look="glass"].light {
   --color-tooltip-foreground: var(--tooltip-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
+  /* UI-INK-2 (task 4897): `text-primary` draws the accent as text. It reads the
+     text-safe accent of the colour mode, which is the accent itself when that
+     reads. Rings and borders keep `--color-primary`. */
+  --text-color-primary: var(--primary-text, var(--primary));
+  /* UI-INK (task 4788): a filled surface takes the fill, which carries the
+     ink at 4.5 : 1. Tailwind reads `--background-color-*` before `--color-*`
+     for the `bg-` utilities only, so `text-primary` and rings keep the accent. */
+  --background-color-primary: var(--primary-fill, var(--primary));
+  /* The hover of a filled control (`hover:bg-primary-hover`). It darkens the
+     fill only. A filter or an opacity dims the ink too. */
+  --background-color-primary-hover: color-mix(in srgb, var(--primary-fill, var(--primary)) 90%, #000);
+  --background-color-accent: var(--primary-fill, var(--accent));
+  --background-color-sidebar-primary: var(--primary-fill, var(--sidebar-primary));
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
@@ -1270,6 +1367,21 @@ html[data-look="glass"] .cc-control:is(input, textarea) {
   outline-offset: -1px;
 }
 
+/* A field that the model refused (STU-AF7f, task 4865). The field carries
+   `data-refused="true"`, so it takes the danger border, and its focus ring
+   turns to the danger colour too. A blue ring on a refused field told the
+   member that nothing was wrong. One rule for the field of an editor that sets the
+   attribute (CommitInput), so no app writes its own colour. It is not keyed
+   on `aria-invalid`: other screens set that, and nobody has looked at them
+   with a red border. Fence:
+   src/lib/theme/fieldFocus.test.ts. */
+.cc-control:is(input, textarea)[data-refused="true"] {
+  border-color: var(--destructive);
+}
+.cc-control:is(input, textarea)[data-refused="true"]:focus-visible {
+  outline-color: var(--destructive);
+}
+
 /* ── Prose that follows the theme ───────────────────────────────────────
    `@tailwindcss/typography` ships one grey palette for light and
    `prose-invert` for dark. This app is dark by default and turns light
@@ -1916,7 +2028,7 @@ textarea.kb-title::placeholder { color: var(--muted-foreground); opacity: 0.6; }
   background: var(--background);
   cursor: pointer;
 }
-.kb-editor ul[data-type="taskList"] input[type="checkbox"]:checked { border-color: var(--primary); background: var(--primary); }
+.kb-editor ul[data-type="taskList"] input[type="checkbox"]:checked { border-color: var(--primary); background: var(--primary-fill, var(--primary)); }
 .kb-editor ul[data-type="taskList"] input[type="checkbox"]:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 .kb-editor ul[data-type="taskList"] input[type="checkbox"]:disabled { cursor: default; }
 .kb-editor ul[data-type="taskList"] li[data-checked="true"] > div { color: var(--muted-foreground); text-decoration: line-through; }
@@ -3280,4 +3392,72 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
     padding-inline: 0.75rem;
     font-size: var(--text-footnote);
   }
+}
+
+/* ── DESIGN REFRESH, stage 8a: the onboarding frame (AROH-8, task 4947) ────
+   `components/onboarding/OnboardingFrame.tsx` renders it, only when
+   NEXT_PUBLIC_DESIGN_REFRESH=1. With the flag off no element carries an
+   `rf-` class, so these rules match nothing.
+
+   Clean and minimal (Ishaan, 2026-12-02): a white page, one short bold
+   headline, one act, and the brand picture in a rounded panel. Per brand only
+   the mark, the name, the picture and the colours differ. The colours here
+   are the shared tokens. The Aroh values are in the brand layer above.
+
+   The mark tile reads `--primary`, so it takes the brand accent, and a
+   member's accent still recolours it. The mark on it is white, never black. */
+.rf-frame {
+  --rf-paper: var(--card);
+  --rf-ink: var(--foreground);
+  --rf-ink-2: var(--muted-foreground);
+  --rf-line: var(--border);
+  background: var(--rf-paper);
+  color: var(--rf-ink);
+}
+.rf-tile {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: calc(var(--radius) * 0.75);
+  background: var(--primary);
+}
+.rf-wordmark {
+  font-size: 1.0625rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+.rf-display {
+  font-size: clamp(2rem, 3.2vw, 2.75rem);
+  font-weight: 720;
+  letter-spacing: -0.035em;
+  line-height: 1.08;
+  text-wrap: balance;
+}
+.rf-lead {
+  margin-top: 0.75rem;
+  font-size: 1rem;
+  line-height: 1.55;
+  color: var(--rf-ink-2);
+}
+.rf-panel {
+  border-radius: calc(var(--radius) * 2.5);
+}
+/* The phone band fades into the page, so the picture has no hard edge. */
+.rf-band-fade {
+  background: linear-gradient(to bottom, transparent 40%, var(--rf-paper));
+}
+/* The main act is 48 px tall (aroh-web DESIGN.md §4). The shape stays the
+   theme's button shape. It matches the full-width buttons and button links
+   in the frame, but not a small (sm, 12 px) one, and so it never reaches a
+   classic screen. It wins over a glass height class. */
+.rf-frame button.w-full:not(.text-\[12px\]),
+.rf-frame a.w-full:not(.text-\[12px\]) {
+  height: 3rem;
+  font-size: 0.9375rem;
+}
+.rf-note {
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--rf-ink-2);
 }

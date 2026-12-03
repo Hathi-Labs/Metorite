@@ -23,7 +23,8 @@ import Button from "@/components/ui/Button";
 import {
   DEFAULT_MODE, capSentence, eventsOnDay, periodSource, periodTitle, stepPeriod, switchMode, type CalendarMode,
 } from "@/lib/studio/calendarWindow";
-import { moreLine, sourceKey, type Row, type StudioDataDoor } from "@/lib/studio/dataDoor";
+import { displayValue } from "@/lib/studio/blocks";
+import { moreLine, rowsMeta, sourceKey, type Row, type StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { ViewCalendar } from "@/lib/studio/viewBlocks";
 import { useCachedResource } from "@/lib/useCachedResource";
 
@@ -52,11 +53,16 @@ export default function StudioCalendar({ model, door, onOpenRecord, now: nowProp
     [model.source, model.start, model.startType, mode, anchor]);
   const rows = useCachedResource<Row[]>(sourceKey(door, source), () => door.read(source));
   const events = useMemo<GridEvent[]>(() => {
-    const list: ObjectRow[] = (rows.data ?? []).filter((r) => r.id != null).map((r) => ({ id: String(r.id), values: r }));
+    // REL-R2. A title that is a relation reads as the names of the linked records.
+    const rel = model.titleRelation;
+    const names = rowsMeta(rows.data)?.names;
+    const list: ObjectRow[] = (rows.data ?? []).filter((r) => r.id != null).map((r) => ({
+      id: String(r.id), values: rel ? { ...r, [rel.key]: displayValue(rel, r[rel.key], names) } : r,
+    }));
     return rowsToEvents(list, {
       dateField: model.start, titleField: model.titleField, ...(model.end ? { endField: model.end } : {}),
     });
-  }, [rows.data, model.start, model.end, model.titleField]);
+  }, [rows.data, model.start, model.end, model.titleField, model.titleRelation]);
 
   const base = model.openBase;
   const hrefOf = base ? (e: GridEvent) => `${base}${encodeURIComponent(e.id)}` : undefined;

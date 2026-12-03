@@ -53,6 +53,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("skill_projects", reason="skill-projects not installed")
 
@@ -136,7 +138,8 @@ class TestTheRecords:
         assert tools.NO_CHECK_DETAIL == checks.NO_CHECK
         assert tools.CHECK_CHANGED_DETAIL == checks.CHECK_CHANGED
         assert tools.CHECK_NOT_CLOSED == (
-            checks.ALREADY_CLOSED, checks.NO_DONE_STATUS, checks.HELD_BY_OTHER)
+            checks.ALREADY_CLOSED, checks.NO_DONE_STATUS, checks.HELD_BY_OTHER,
+            checks.WAITING_REVIEW)
         assert "check_text" in tools.CREATE_BODY_KEYS
         assert tools.TOOLS["create_task"].params["check"] == "check_text"
         assert tools.TOOLS["update_task"].params["check"] == "check_text"
@@ -297,8 +300,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "

@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+# box_health.sh — append one health line for the box to ~/lanes/box-health.tsv
+# (BOX-RES, task 4235), and send the machine record (IDLE-6b, task 4496). The
+# timer metorite-box-health.timer runs it each minute.
+# SW-110 (machine health) and AMR-10 (task 4228) read the file.
+#
+# Line (TAB separated):
+#   utc  cpu_some60  mem_some60  mem_full60  io_some60  io_full60  memavail_mb
+#   swap_used_mb  load1  slots_busy  slots  queue  lanes_live  lanes_working  quota
+#
+# - The pressure fields are the avg60 values of /proc/pressure (percent).
+# - slots_busy and queue come from heavy.sh: a held flock is a busy slot, and
+#   each wait.* file is one job in the queue.
+# - lanes_live counts `claude agents --json` entries. lanes_working counts
+#   the ones whose state is working.
+# - quota is "ok", or "limited:<n>" when the last keeper pass skipped <n>
+#   lanes for a usage limit.
+#
+# IDLE-6b (task 4496) adds ONE write: the machine record. After the line, it
+# counts the lines of the newest run of scripts/idle_work.py
+# (~/lanes/idle-work.tsv) for each state, as `would` or `did` (column 4). The
+# states S1 to S7 and UNKNOWN are the keys of BOX_IDLE_KEYS
+# (acb_auth/agent_oauth.py). RESCUE, LBB-3 and REAPER have no key. It sends
+# the counts, the free memory, the load, the lanes and the quota state with
+# the MCP tool report_box_health, through the /mcp edge. That is the one
+# channel of the record (SW-77a). Counts only: no item leaves the box.
+#
+# The token of that call is a box token with the scope box:runner alone. It
+# lives in its own file, ~/.config/metorite/box-runner.env (mode 0600, the
+# line METORITE_BOX_TOKEN=<token>). No environment variable moves that path.
+# The header helper of box_connect.sh (~/.local/bin/metorite-box-headers,
+# scripts/metorite_box_headers.sh) reads it, with the same checks as box.env.
+# With no such file, it writes one log line that names the path and sends
+# nothing. A failed send writes one log line, and the TSV line still stands.
+#
+# It never names an account. The token goes to builtins and to the stdin of
+# curl (-H @-), never to argv, a log, the TSV or a file. Fence:
+# tests/unit/test_heavy_sh.py (the box_health tests) and
+# tests/unit/test_box_health_send.py (the record).
+{ set +x; } 2>/dev/null
+set -u
+
+OUT="${BOX_HEALTH_OUT:-$HOME/lanes/box-health.tsv}"
+PRESSURE="${BOX_HEALTH_PRESSURE:-/proc/pressure}"
+MEMINFO="${HEAVY_MEMINFO:-/proc/meminfo}"
+DIR="${HEAVY_DIR:-/tmp/metorite-heavy}"
+SLOTS="${HEAVY_SLOTS:-3}"
+KEEPER_LOG="${BOX_HEALTH_KEEPER_LOG:-$HOME/lanes/keeper.log}"
+CLAUDE="${BOX_HEALTH_CLAUDE:-claude}"
+IDLE_REPORT="${BOX_HEALTH_IDLE_REPORT:-$HOME/lanes/idle-work.tsv}"
+HELPER="${BOX_HEALTH_HELPER:-$HOME/.local/bin/metorite-box-headers}"
+CURL="${BOX_HEALTH_CURL:-curl}"
+MCP_URL="${METORITE_MCP_URL:-https://mcp.metorite.com/mcp}"
+# The runner token file. On purpose, no environment variable moves it.
+RUNNER_ENV="$HOME/.config/metorite/box-runner.env"
+# A copy of agent_oauth.BOX_IDLE_KEYS. test_box_health_send.py holds the two equal.
+BOX_IDLE_KEYS="S1 S2 S3 S4 S5 S6 S7 UNKNOWN"
+
+avg60() { # <file> <some|full>
+  awk -v k="$2" '$1 == k { for (i = 2; i <= NF; i++) if ($i ~ /^avg60=/) { sub("avg60=", "", $i); print $i } }' \
+    "$PRESSURE/$1" 2>/dev/null | head -1
+}
+mem() { awk -v k="$1:" '$1 == k { printf "%d", $2 / 1024 }' "$MEMINFO" 2>/dev/null; }
+
+busy=0
+for i in $(seq 1 "$SLOTS"); do
+  f="$DIR/slot.$i"
+  [ -e "$f" ] || continue
+  # A read-only descriptor: flock(1) on a path opens with O_CREAT, which a
+  # sticky directory refuses for another user's file (fs.protected_regular).
+  exec {fd}<"$f" 2>/dev/null || continue
+  if ! flock -n "$fd"; then busy=$((busy + 1)); else flock -u "$fd"; fi
+  exec {fd}<&-
+done
+queue=$(find "$DIR" -maxdepth 1 -name 'wait.*' 2>/dev/null | wc -l)
+
+lanes=$(timeout 30 "$CLAUDE" agents --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    print("-\t-"); raise SystemExit
+work = sum(1 for a in d if a.get("state") == "working")
+print("%d\t%d" % (len(d), work))' 2>/dev/null)
+[ -n "$lanes" ] || lanes=$'-\t-'
+
+# The last keeper pass: the lines that share the newest minute stamp.
+quota=ok
+if [ -r "$KEEPER_LOG" ]; then
+  last=$(tail -200 "$KEEPER_LOG" | awk '{ print $1 " " substr($2, 1, 5) }' | tail -1)
+  n=$(tail -200 "$KEEPER_LOG" | grep -F "$last" | grep -c -E "usage limit|no API credits")
+  [ "${n:-0}" -gt 0 ] && quota="limited:$n"
+fi
+
+swap_used=$(( $(mem SwapTotal || echo 0) - $(mem SwapFree || echo 0) ))
+mkdir -p "$(dirname "$OUT")" 2>/dev/null
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  "$(avg60 cpu some)" "$(avg60 memory some)" "$(avg60 memory full)" \
+  "$(avg60 io some)" "$(avg60 io full)" \
+  "$(mem MemAvailable)" "$swap_used" "$(cut -d' ' -f1 /proc/loadavg 2>/dev/null)" \
+  "$busy" "$SLOTS" "$queue" "$lanes" "$quota" >> "$OUT"
+
+# ── The machine record (IDLE-6b, task 4496) ────────────────────────────────
+
+log() { printf 'box_health: %s\n' "$1"; }
+
+# The JSON body of report_box_health: the idle counts of the newest run and
+# the values of this line. No argument holds a token.
+record_body() { # <memavail_mb> <load1> <lanes_live> <quota>
+  python3 - "$IDLE_REPORT" "$BOX_IDLE_KEYS" "$@" <<'PY'
+import datetime as dt, json, sys, time
+
+# idle_work.py runs every 2 hours (engineering_practice.md 7b.11). An older
+# run is stale: send no idle_counts, so a hand run of last month never reads live.
+MAX_AGE_S = 9000
+
+path, keys, mem, load, live, quota = sys.argv[1:7]
+keys = keys.split()
+args = {}
+try:
+    with open(path, "rb") as fh:
+        fh.seek(0, 2)
+        size = fh.tell()
+        fh.seek(max(0, size - (1 << 20)))
+        lines = fh.read().decode("utf-8", "replace").splitlines()
+    if size > (1 << 20):
+        lines = lines[1:]  # the first line of the tail can be a part
+    rows = [ln.split("\t") for ln in lines if ln.count("\t") >= 3]
+except OSError:
+    rows = []
+if rows:
+    # One run shares one stamp, and each run writes its LBB-3 and REAPER lines.
+    stamp = rows[-1][0]
+    try:
+        age = time.time() - dt.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=dt.UTC).timestamp()
+    except ValueError:
+        age = None
+    if age is not None and -300 <= age <= MAX_AGE_S:
+        counts = {k: {"did": 0, "would": 0} for k in keys}
+        for row in rows:
+            # A row with no target ("-") is a skip note, not an idle item.
+            if (row[0] == stamp and row[2] in counts and row[3] in ("did", "would")
+                    and len(row) > 4 and row[4] != "-"):
+                counts[row[2]][row[3]] = min(counts[row[2]][row[3]] + 1, 1_000_000)
+        args["idle_counts"] = counts
+if mem.isdigit() and int(mem) <= 10_000_000:
+    args["mem_free_mb"] = int(mem)
+try:
+    if 0 <= float(load) <= 1000:
+        args["load_1m"] = float(load)
+except ValueError:
+    pass
+if live.isdigit() and int(live) <= 1000:
+    args["sessions"] = int(live)
+args["quota_state"] = "limited" if quota.startswith("limited") else "ok"
+print(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                  "params": {"name": "report_box_health", "arguments": args}}))
+PY
+}
+
+send_record() { # <memavail_mb> <load1> <lanes_live> <quota>
+  umask 077
+  if [ ! -e "$RUNNER_ENV" ] && [ ! -L "$RUNNER_ENV" ]; then
+    log "no runner token file at $RUNNER_ENV. The machine record is not sent."
+    return 0
+  fi
+  local hdr tok code rc
+  # tmp is not local: the EXIT trap reads it after the function returns.
+  tmp="$(mktemp -d)" || { log "could not make a temp folder. The record is not sent."; return 0; }
+  # send_record runs in a subshell, so its EXIT is the end of the send.
+  trap 'rm -rf "$tmp"' EXIT
+  # The helper checks the mode, the owner and the link count of the file, and
+  # the shape of the token. A refusal prints a sentinel bearer, not a token.
+  hdr="$("$HELPER" "$RUNNER_ENV" 2>"$tmp/helper.err")"
+  tok="${hdr#*\"Bearer }"
+  tok="${tok%%\"*}"
+  unset -v hdr
+  if [ -z "$tok" ] || [ "$tok" = "box-token-helper-refused" ] || [[ "$tok" == *[!A-Za-z0-9_-]* ]]; then
+    unset -v tok
+    log "the header helper refused the runner token file ($(head -c 300 "$tmp/helper.err" | tr -d '\r\n')). The record is not sent."
+    return 0
+  fi
+  record_body "$@" > "$tmp/body.json" || { unset -v tok; log "could not build the record."; return 0; }
+  # printf is a builtin. curl reads the header from stdin, so argv holds no token.
+  code="$(printf 'Authorization: Bearer %s\n' "$tok" | "$CURL" -sS -o "$tmp/answer.json" \
+    -w '%{http_code}' --max-time 20 -H @- -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' \
+    --data-binary @"$tmp/body.json" "$MCP_URL" 2>/dev/null)"
+  rc=$?
+  unset -v tok
+  if [ "$rc" != 0 ]; then
+    log "curl failed (exit $rc). The record is not sent."
+  elif [ "$code" != 200 ]; then
+    log "the edge answered HTTP $code. The record is not sent."
+  elif ! python3 -c '
+import json, sys
+m = json.load(open(sys.argv[1], encoding="utf-8"))
+sys.exit(0 if isinstance(m, dict) and "error" not in m and not (m.get("result") or {}).get("isError") else 1)
+' "$tmp/answer.json" 2>/dev/null; then
+    log "the edge refused the record (a tool error). The record is not sent."
+  fi
+  return 0
+}
+
+( send_record "$(mem MemAvailable)" "$(cut -d' ' -f1 /proc/loadavg 2>/dev/null)" \
+  "${lanes%%$'\t'*}" "$quota" ) || true

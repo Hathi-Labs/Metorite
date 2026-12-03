@@ -2122,3 +2122,50 @@ def test_the_store_skips_a_timer_in_the_checks_of_a_write() -> None:
     first = loop.body[0]
     assert isinstance(first, ast.If) and "TIMER" in ast.unparse(first.test), ast.unparse(first)
     assert isinstance(first.body[0], ast.Continue)
+
+
+# ── WS-OPS OPM-1: a hot relation is a key (operations_apps.md §3.2) ───────────
+# The hot row of a relation holds the id in `v_text` (`studio_fields.hot_value`),
+# so `unique` and `group_sum_min` can key on it. The key is the id in the form of
+# `relation_key`, never the JSON of the value, so it is hashable and equals the
+# text of the hot row.
+
+_PRODUCT = {"key": "product", "type": "relation", "to": "crm.product", "hot": True}
+_REL_FIELDS = [*FIELDS, sf.parse_field_spec(_PRODUCT)]
+_ONE_PRODUCT = {"name": "one_item", "kind": "unique", "fields": ["product"]}
+_BY_PRODUCT = {"name": "stock_ok", "kind": "group_sum_min", "field": "qty",
+               "group_by": ["product", "sku"], "min": 0}
+_ID = "0F8FAD5B-D9CB-469F-A165-70867728950E"
+
+
+def test_a_hot_relation_is_a_key_of_unique_and_of_a_group() -> None:
+    assert "relation" in sr.KEY_TYPES
+    sr.check_rules_fit([_rule(_ONE_PRODUCT)], _REL_FIELDS)
+    sr.check_rules_fit([_rule(_BY_PRODUCT)], _REL_FIELDS)
+
+
+@pytest.mark.parametrize(("over", "fragment"), [
+    ({"hot": False}, "must be hot"), ({"hot": False, "many": True}, "cannot be a key")])
+def test_a_relation_key_is_one_hot_relation(over: dict[str, Any], fragment: str) -> None:
+    fields = [*FIELDS, sf.parse_field_spec({**_PRODUCT, **over})]
+    with pytest.raises(ConstraintError) as refused:
+        sr.check_rules_fit([_rule(_ONE_PRODUCT)], fields)
+    assert fragment in refused.value.message
+
+
+def test_a_relation_key_is_the_id_that_the_hot_row_holds() -> None:
+    from acb_common import studio_query as sq
+
+    unique, group = _rule(_ONE_PRODUCT), _rule(_BY_PRODUCT)
+    data = {"product": {"id": _ID}, "sku": "a", "qty": 2}
+    [key] = sr.touched_keys(unique, None, data)
+    hot = sf.hot_value(_REL_FIELDS[-1], data["product"])
+    assert key == (hot["t"],) == (_ID.lower(),)
+    hash(key)  # the store keys a dict on it
+    # The same product in another case is the same key.
+    assert sr.touched_keys(unique, None, {"product": {"id": _ID.lower()}}) == [key]
+    [cond] = sq.parse_query(_REL_FIELDS, sr.key_filter(unique, key)).conditions
+    assert cond.value == hot["t"]
+    assert sr.touched_keys(group, None, data) == [(_ID.lower(), "a")]
+    assert sr.add_change(group, (_ID.lower(), "a"), None, data) == 2
+    assert sr.touched_keys(unique, None, {"product": None}) == []

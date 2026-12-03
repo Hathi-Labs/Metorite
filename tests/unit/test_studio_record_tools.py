@@ -167,7 +167,9 @@ def test_no_record_tool_takes_an_identity() -> None:
     assert len(st.STUDIO_RECORD_TOOLS) == 6
     for fn in st.STUDIO_RECORD_TOOLS:
         # STU-B2b-2c: studio_app_read picks a DECLARED action of the package by its id.
-        bar = identity - {"action"} if fn is st.studio_app_read else identity
+        # STU-F10b-2b: so does each write tool (decision 1). The door checks it again.
+        declared = fn is st.studio_app_read or fn.__name__ in st.STUDIO_RECORD_WRITES
+        bar = identity - {"action"} if declared else identity
         assert not set(inspect.signature(fn).parameters) & bar, fn.__name__
         assert inspect.iscoroutinefunction(fn)
     # A read takes no body of a write.
@@ -225,7 +227,8 @@ async def test_a_package_with_no_object_says_to_publish(gw) -> None:
     assert "Publish" in out["note"]
 
 
-@pytest.mark.parametrize("bad", ["x", "123", "../etc", PID + "/x", "{}"])
+@pytest.mark.parametrize("bad", ["x", "123", "../etc", PID + "/x", "{}"],
+                         ids=["x", "123", "../etc", "pid/x", "{}"])
 async def test_a_package_id_that_is_no_uuid_sends_nothing(gw, bad) -> None:
     for tool_call in (st.studio_package_get(bad), st.studio_record_list(bad, "visit")):
         out = await tool_call

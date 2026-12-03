@@ -48,10 +48,21 @@ records a PROPOSAL in ``zoho:questions`` and writes nothing in the plan.
 proposals. Only this module and ``crm_sync/questions.py`` read
 ``proposals``.
 
+**The tax id term (SEM-22, ``semantic_model.md`` §10.2).** While
+``CRM_TAX_ID_TERM_ORGS`` holds the org, :func:`load` reads the text fields of
+the companies, and the open questions add the question of the identifier
+term ``tax_id`` (``crm_sync/questions.tax_id_question``). An admin answers it
+through ``/answer`` or ``/reply``, as a money term. :func:`write_term_answer`
+stores it in ``term_answers``, the store of the money terms, and "None of
+these" removes the answer. :func:`certified_tax_id_field` is the ONE read of
+the certified field key. The graph's tax id form of KG-21 calls it.
+
 Fences: ``tests/unit/test_crm_questions.py`` and
 ``tests/unit/test_crm_questions_r8.py`` (R8), and for the chat
 ``tests/unit/test_crm_questions_chat.py`` and
-``tests/unit/test_crm_questions_chat_r8.py``.
+``tests/unit/test_crm_questions_chat_r8.py``. For the tax id term
+``tests/unit/test_crm_tax_id_term.py`` and
+``tests/unit/test_crm_tax_id_term_r8.py`` (R8).
 """
 
 from __future__ import annotations
@@ -63,6 +74,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
+from acb_common.brand import branded
 from fastapi import Depends, HTTPException, Query
 from gateway.crm_sync import questions as qs
 from gateway.routes.crm import access
@@ -70,7 +82,11 @@ from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.catalogue import SumKeys
 from gateway.routes.crm.core import _tenant_session, from_jsonb, router
 from gateway.routes.crm.field_rules import _GUARDS, _organization, _require_mirror
-from gateway.routes.crm.flags import questions_allowed, require_crm_mirror
+from gateway.routes.crm.flags import (
+    questions_allowed,
+    require_crm_mirror,
+    tax_id_term_allowed,
+)
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -100,8 +116,44 @@ _SAMPLES_SQL = (
 _OPTIONS_SQL = (
     "SELECT entity, key, options FROM crm_field_defs "
     "WHERE organization_id = CAST(:org AS uuid) "
-    "AND entity = ANY(CAST(:entities AS text[])) AND key = ANY(CAST(:keys AS text[]))"
+    "AND entity = ANY(CAST(:entities AS text[])) AND key = ANY(CAST(:keys AS text[])) "
+    # MIR-12a: no field of the Salesforce mirror (crm_connectors.md §4.7).
+    "AND source IS DISTINCT FROM 'salesforce'"
 )
+
+
+#: SEM-22: the text fields of the companies, metadata only. A retired field
+#: and a field that overlays a fixed column are no field of a tax id. The
+#: org is in the predicate, and RLS too.
+_IDENTIFIER_FIELDS_SQL = (
+    "SELECT key, label, type FROM crm_field_defs "
+    "WHERE organization_id = CAST(:org AS uuid) AND entity = :entity "
+    "AND type = ANY(CAST(:types AS text[])) AND retired_at IS NULL "
+    "AND NOT is_system ORDER BY position, key"
+)
+
+
+def tax_id_on(org: str | None) -> bool:
+    """True when the tax id term serves *org* (SEM-22): the open questions
+    serve it AND ``CRM_TAX_ID_TERM_ORGS`` holds it. It reads the settings
+    only."""
+    return bool(org) and questions_allowed(org) and tax_id_term_allowed(org)
+
+
+async def identifier_fields(db: Any, org: str) -> list[Any]:
+    """The text fields of the companies of *org*, in the caller's tenant
+    session, as ``catalogue.Field`` rows. The caller checked
+    :func:`tax_id_on`."""
+    from gateway.crm_sync import catalogue as cat
+    from gateway.crm_sync.terms import IDENTIFIER_TYPES
+    from gateway.routes.crm.core import FIELD_ENTITY_BY_SLUG
+
+    rows = (await db.execute(text(_IDENTIFIER_FIELDS_SQL), {
+        "org": org, "entity": FIELD_ENTITY_BY_SLUG[qs.COMPANY_ENTITY],
+        "types": list(IDENTIFIER_TYPES),
+    })).fetchall()
+    return [cat.Field(key=str(r.key), label=str(r.label or r.key), type=str(r.type))
+            for r in rows]
 
 
 def questions_off() -> HTTPException:
@@ -213,6 +265,8 @@ async def load(db: Any, org: str, *, now: datetime | None = None,
         proposals=qs.proposals_of(state(qs.QUESTIONS_ROW)) if proposals else {},
         # §18.16 part 4: the terms that the chat asked, and their answers.
         terms=term_buckets.asked, term_answers=term_buckets.answers,
+        # SEM-22: the fields of the tax id term, only while its flag is on.
+        identifiers=tuple(await identifier_fields(db, org)) if tax_id_on(org) else (),
     )
     if not full:
         return inputs
@@ -879,18 +933,63 @@ def term_pickers(inputs: qs.Inputs, question_id: str,
 async def write_term_answer(db: Any, org: str, q: qs.Question, value: Any) -> AnswerOut:
     """An admin's answer of a term (§18.16 part 4): the field that the word
     means, for everyone, in ``zoho:questions`` under ``term_answers``. The
-    caller checked the value against the question. It writes no plan."""
-    from gateway.crm_sync import runs
-    from gateway.crm_sync.terms import TERM_ANSWERS_BUCKET
+    caller checked the value against the question. It writes no plan.
 
-    if not isinstance(value, str) or value not in {c.value for c in q.choices}:
+    SEM-22: the tax id term takes each option of its question too, and the
+    one id of the term holds one field, so a second answer replaces the
+    first. "None of these" (``None``) is the admin's refusal: it removes the
+    answer, so no field is certified, and it dismisses the question on its
+    hash, so it asks again only when the text fields change."""
+    from gateway.crm_sync import runs
+    from gateway.crm_sync.terms import TAX_ID_QUESTION, TERM_ANSWERS_BUCKET
+
+    if value is None and q.id == TAX_ID_QUESTION and q.none:
+        await runs.lock_cursor(db, org, qs.QUESTIONS_ROW)
+        await runs.drop_cursor_entry(db, org, qs.QUESTIONS_ROW, TERM_ANSWERS_BUCKET, q.id)
+        await runs.merge_cursor_entry(db, org, qs.QUESTIONS_ROW, "dismissed", q.id,
+                                      {"schema": q.hash})
+        return AnswerOut(id=q.id, kind=q.kind, module=q.module,
+                         line=f"No field of {q.label} is the tax id now.")
+    if not isinstance(value, str) or value not in {c.value for c in (*q.choices, *q.options)}:
         raise _bad_choice()
     await runs.lock_cursor(db, org, qs.QUESTIONS_ROW)
     await runs.merge_cursor_entry(db, org, qs.QUESTIONS_ROW, TERM_ANSWERS_BUCKET, q.id,
                                   {"field": value})
     label = qs.value_label(q, value)
+    if q.id == TAX_ID_QUESTION:
+        return AnswerOut(id=q.id, kind=q.kind, module=q.module,
+                         line=f"{label} in {q.label} is now the tax id, for everyone.")
     return AnswerOut(id=q.id, kind=q.kind, module=q.module,
                      line=f'"{q.value}" in {q.label} now reads {label}, for everyone.')
+
+
+async def certified_tax_id_field(db: Any, org: str) -> str | None:
+    """THE read of the field that an admin certified as the identifier term
+    ``tax_id`` (SEM-22): the key of one text field of the companies of
+    *org*, or None.
+
+    *db* is a session of ``tenant_session(org)``. *org* is the org of that
+    session, from the job or from ``UserContext``, never from request input
+    (R5, R11). Each statement names the org, and RLS binds it too, so org B
+    never reads an answer of org A. With ``tax_id_on`` False it returns None
+    and sends no SQL. An answer that a member only proposed is no answer.
+    "None of these" removed the answer. A field that is gone, retired
+    or no longer text gives None (``terms.certified_tax_id``). A new label on the
+    same API key keeps the answer.
+
+    The tax id form of KG-21 (``kb_entities/graph.py``) calls it in the
+    tenant session of its sweep."""
+    from gateway.crm_sync import runs
+    from gateway.crm_sync.terms import TAX_ID_QUESTION, certified_tax_id, term_state
+
+    if not tax_id_on(org):
+        return None
+    cursors = await runs.read_cursors(db, org, qs.QUESTIONS_ROW)
+    row = cursors.get(qs.QUESTIONS_ROW)
+    answers = term_state(getattr(row, "state", None)).answers
+    if TAX_ID_QUESTION not in answers:
+        return None
+    return certified_tax_id(answers, await identifier_fields(db, org))
 
 
 def _guard_db(exc: DBAPIError) -> HTTPException | None:
@@ -1608,6 +1707,13 @@ def _cands_entry(src: Any, cands: Sequence[Any]) -> str:
     return f"{src.module}:cands:{digest}"
 
 
+async def cached_evidence(org: str, module: str) -> dict[str, tuple[str, ...]] | None:
+    """The evidence of *module* from its cache only, or None (SEM-2b). It
+    never runs the check, so a total never waits for it."""
+    found, _left = await _cached_evidence(org, module)
+    return found
+
+
 async def module_evidence(db: Any, org: str, src: Any,
                           cands: Sequence[Any] | None = None) -> dict[str, tuple[str, ...]]:
     """The evidence of the module *src*: the cache, else one fresh check,
@@ -1958,7 +2064,7 @@ async def reply_as(user: Any, question_id: str, raw_choice: str) -> ReplyOut:
                     raise _bad_choice()
                 await hold(org, member, q.id)
                 out = ReplyOut(id=q.id, kind=q.kind, result="default",
-                               line="Metorite uses the default for you for 24 hours.")
+                               line=branded("Metorite uses the default for you for 24 hours."))
             else:
                 ok, value = qs.chat_choice(q, choice)
                 if not ok:
@@ -2183,6 +2289,7 @@ __all__ = [
     "after_admin_write",
     "answer_question",
     "ask_questions_read",
+    "certified_tax_id_field",
     "chat_admits",
     "chat_card_questions",
     "clear_my_choice",
@@ -2193,6 +2300,7 @@ __all__ = [
     "forget_member_keys",
     "held_ids",
     "hold",
+    "identifier_fields",
     "list_questions",
     "load",
     "module_evidence",
@@ -2211,6 +2319,7 @@ __all__ = [
     "samples",
     "steering",
     "sum_check",
+    "tax_id_on",
     "undo_dismiss_question",
     "unhold",
 ]

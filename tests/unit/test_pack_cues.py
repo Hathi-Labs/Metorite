@@ -51,41 +51,85 @@ WHEN = {
         "Also my areas, task inbox and notifications."),
     "projects-reports": "Load for a status report, saved reports, who gets a report and when, or to export tasks.",
     # SP-8a and WS-39 LP-1a share the authority pack.
-    "projects-authority": "Load for questions that agents ask the member (list or answer), a project's authority page, a project update or an epic contract.",
+    # SF-2: a known bug. AGA-11: the agents at work and their runs.
+    "projects-authority": "Load for agents at work, their runs and questions, a project's authority page or update, an epic contract or a known bug.",
     # WS-39 SP-5a: the cycles pack.
     "projects-cycles": "Load for cycles (sprints): to list them, plan one, add or remove tasks, start one or close one.",
+    "projects-waiting": "Load to ask a member a question about a task, to wait on someone, or to withdraw an ask.",
     # CAL-1a: the day planner pack.
     "calendar-day": (
         "Load to rebuild the day, start or close it, block time, set the One Thing, roll over, or change calendar settings and day rules."),
+    # P-1b (task 3922): the task from a mail.
+    "mail-tasks": "Load to make a task from an email, or from a reply that the member sent.",
+    # CAL-6a (task 1680): the two reads of the saved day.
+    "calendar-day-state": "Load to read the saved day (the One Thing and the seeded tasks) or the roll-over log.",
     # STU-G1: the Studio builder pack. STU-B2c-2b adds the record write tools,
     # so the line says "read and change". STB-6a adds the workflow reads.
     # WS-67 TS-1b: the core builds an app, and studio-more holds the rest.
     "studio": (
-        "Load for AI Studio: build an app from a brief (manifest, actions), check it, "
-        "show the plan card, save and publish it."),
+        "Load for AI Studio, or a new tracker, register, log or approval flow: offer a small app first, then build and publish it."),
     "studio-more": (
         "Load for AI Studio: manage skills, ready apps, delete an app, read workflows, "
         "or read and change the records of a package."),
+    # STU-J2b-3a: the dark approval pack of the studio owner. It loads by its own words.
+    "studio-approvals": "Load to ask for, list, approve or reject the approval of an AI Studio app version for the organization.",
     # STB-6b: the small pack of the workflow writes, of the studio owner.
     # PAR-8a: the pack holds each act of the Workflows app.
     "studio-workflows": (
         "Load to run a workflow, read its runs, make, change or delete it, its code modules, or to publish or pause it."),
+    # STU-AF10b-3 (task 3292): the one-tool pack of the saved views, of the studio owner.
+    "studio-views": (
+        "Load to list, save, rename, share or delete the saved views of a Studio app."),
+    # WS-STU G16a (task 4787): the two-tool pack of the code files, of the studio owner.
+    "studio-code": "Load to read or change the code files of a custom screen of a Studio app.",
     # TOF-3a F12c: the small pack of the repair of a skill, of the studio owner.
     "studio-repair": "Load to fix a skill that failed, or to undo the newest version of a skill.",
     # WS-STU J2d: the small pack of the share of a skill, of the studio owner.
     "studio-share": (
         "Load to share a skill with the organization, end its share, or approve or reject "
         "a skill share."),
+    # PAR-5 (task 3108): the member's settings, of the pack-only owner settings-keeper.
+    # SW-31c (task 1531): the agent guidance joined the settings pack. Task 4662: the read of my access and of the AI tiers.
+    "settings": (
+        "Load to read or change your look, time zone, starred apps, number system, "
+        "profile, logo, access, AI tiers or agent guidance."),
+    # PAR-9 (task 3950): the small pack of the Custom Apps, of the studio owner.
+    "studio-apps": (
+        "Load to read, change, publish, share or pin a Custom App of the App Workshop, its "
+        "files or its stored data."),
     # PAR-2a (task 3102): the members of the org. PAR-4a (task 3107): the groups,
     # the roles, the overrides and the name of the org. PAR-6a (task 3109): the
     # Integrations. PAR-4d (task 3936): the seats.
     "org-admin": (
         "Load for org members, seats, sign-in requests, groups, roles, overrides or name, or "
         "integrations, MCP servers, plugins, GitHub."),
-    # P-5b-1 (task 3114): the dark people pack of the same owner.
+    # P-5b-1 (task 3114): the dark people pack of the same owner. P-5b-2 (task
+    # 3943) added the changes of your own row and your absences. P-5b-5 (task
+    # 3946) added the send of my brief.
     "people": (
-        "Load for the people directory, your own row, the open work of a colleague, or the "
-        "Reach preview."),
+        "Load for the people directory, your row or its changes, your absences, a "
+        "colleague's work, the Reach preview, or to send my brief."),
+    # P-1c (task 3923): the dark calendar-connections pack of the same owner.
+    "calendar-connections": (
+        "Load to sync a connected Google or Outlook calendar now, or to show or hide "
+        "your tasks in it."),
+    # Task 3963: the notes pack of the same owner. Task 4271 added the reads of one meeting.
+    "notes": (
+        "Load for your meetings, transcripts, notes, actions, agenda or notetaker, "
+        "or Note Taker settings, copilot instructions, glossary."),
+    # PAR-11 part a (task 4012): the dark chat-threads pack of the same owner.
+    # PAR-11 part b (task 4013): and who is in a chat.
+    "chat-threads": (
+        "Load to list, rename, archive, restore, delete or move a chat, make a topic, "
+        "or see or change who is in a chat."),
+    # PAR-11c (task 4014): the dark chat-files pack of the same owner.
+    "chat-files": (
+        "Load to list the files of this chat, see the history of a file, or save, delete or "
+        "move a file."),
+    # Task 3970: the agent-registry pack of the same owner.
+    "agent-registry": (
+        "Load for the agents of the Agent Registry, the mutation queue, the office roster, "
+        "the AI cost, the run history or an agent avatar."),
 }
 
 

@@ -110,6 +110,12 @@ _FMT = "%Y-%m-%dT%H:%M:%SZ"
 _ORG = "11111111-2222-3333-4444-555555555555"
 
 
+async def _no_auth_wait(*_a, **_k):
+    """No sign-in wait (task 4211), so the loop syncs at once and reads no
+    database."""
+    return None
+
+
 @pytest.fixture(autouse=True)
 def _no_catch_up_misses():
     """Each test starts with no short catch-up counted and none abandoned
@@ -1518,6 +1524,7 @@ async def test_a_short_catch_up_backs_the_loop_off(monkeypatch) -> None:
     monkeypatch.setattr(sched, "_sync_account", _sync)
     monkeypatch.setattr(sched, "run_hook", _hook)
     monkeypatch.setattr(sched, "_get_account_sync_interval", _interval)
+    monkeypatch.setattr(sched, "_auth_wait_left", _no_auth_wait)
     monkeypatch.setattr(sched.asyncio, "sleep", _sleep)
     with pytest.raises(asyncio.CancelledError):
         await sched._account_sync_loop("acc-1", 300, organization_id=_ORG)

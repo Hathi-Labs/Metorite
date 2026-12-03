@@ -1,0 +1,423 @@
+# The unit suite of deploy.yml, in 8 shards (CIV-4d, task 4065).
+#
+# deploy.yml's job `test` calls this file. That caller job keeps the id
+# `test`, the concurrency group of a push batch (CIV-4), `needs`, `if` and
+# `permissions`. So `needs.test.result` and `needs.test.outputs.tested` keep
+# their meaning for `mark-green`, `release-window` and `publish-release`.
+#
+# Why not a matrix on `test`: a group is on a job. Eight shards in one group
+# cancel each other, because GitHub keeps one running and one pending job in
+# a group. A group for each shard lets two runs fold out of step, so one run
+# can lose some of its shards. A caller job holds ONE group for the whole
+# set: the tip job, the 8 shards and the aggregate fold together, or not.
+#
+# ⚠️ NO concurrency key in this file. The group is on the caller alone
+# (fence: test_deploy_pipeline.py). A group here would meet the caller's.
+#
+# The jobs API names a job of this file "<caller name> / <job name>". So
+# the shard jobs read "Unit tests (a signal on a push, a gate on a release) /
+# Unit batch (shard N/8)". The repair rounds of scripts/ci_unit_guard.py
+# match only pr-check's "Unit tests (shard N)", so these names never meet
+# them.
+#
+# The `github` context here is the caller's: the event, the run id, the run
+# attempt and GITHUB_SHA are those of the deploy.yml run.
+#
+# Spec: project-docs/specs/ci_velocity.md, CIV-4d.
+# Fence: tests/unit/test_deploy_pipeline.py.
+name: unit-batch
+
+on:
+  workflow_call:
+    inputs:
+      release_sha:
+        description: "The commit of the job release-commit. A release and a dispatch test it. A push uses it when the tip step does not run."
+        type: string
+        required: true
+      # The two inputs below keep their defaults in deploy.yml. A test of
+      # this file on a test branch sets them (the CIV-4d live proof).
+      tip_branch:
+        description: "The branch whose tip a push batch tests. deploy.yml leaves it at main."
+        type: string
+        default: main
+      paths:
+        description: "The pytest paths of each shard. deploy.yml leaves it at tests/unit/."
+        type: string
+        default: tests/unit/
+    outputs:
+      tested:
+        description: "The ONE commit that every shard tested."
+        value: ${{ jobs.tip.outputs.tested }}
+
+permissions:
+  contents: read
+
+jobs:
+  # ── The tip and the range, once for the batch (CIV-4) ─────────────────
+  # This job picks the ONE commit that the shards test. Its two steps are
+  # the steps of the old single `test` job, unchanged.
+  tip:
+    name: "Unit batch (tested commit)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Read only. The range step reads the Actions API (`actions: read`) and
+    # the notice of the last green batch (`checks: read`). The caller's
+    # block caps these.
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      # The tip on a push batch. Else the checkout: GITHUB_SHA on a rerun of
+      # a push (release-commit gives GITHUB_SHA on every push), the release
+      # commit on a release run.
+      tested: ${{ steps.tip.outputs.sha || inputs.release_sha }}
+    steps:
+      # A release run and a dispatch test the release commit (CIV-30). A
+      # push keeps the default checkout, GITHUB_SHA on local `main`, which
+      # the batch then moves to the tip. A rerun of a push tests GITHUB_SHA.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name != 'push' && inputs.release_sha || '' }}
+
+      # ── A push batch tests the TIP of main (CIV-4) ─────────────────────
+      # The condition is the push term of the caller's group, so only a job
+      # in the batch group moves. The release, a dispatch and a rerun keep
+      # their checkout, because they ship it or check it again. Its notice
+      # names the tested commit. If the fetch fails, the job tests
+      # GITHUB_SHA and says so. A failed checkout fails the job.
+      - name: Test the tip of main
+        id: tip
+        if: ${{ github.event_name == 'push' && github.run_attempt == 1 }}
+        env:
+          TIP_BRANCH: ${{ inputs.tip_branch }}
+        run: |
+          set -euo pipefail
+          tested="$GITHUB_SHA"
+          if git fetch --no-tags --depth=1 origin "+refs/heads/${TIP_BRANCH}:refs/remotes/origin/${TIP_BRANCH}"; then
+            tested="$(git rev-parse "refs/remotes/origin/${TIP_BRANCH}")"
+            git checkout -q -B "$TIP_BRANCH" "refs/remotes/origin/${TIP_BRANCH}"
+          else
+            echo "::warning title=Tip of main unknown::The fetch of ${TIP_BRANCH} failed, so this batch tests its own commit ${GITHUB_SHA:0:12}."
+          fi
+          echo "sha=${tested}" >> "$GITHUB_OUTPUT"
+          echo "::notice title=Tested commit::${tested}"
+
+      # The shards check out this commit by its sha. A value that is not a
+      # full sha would check out GITHUB_SHA in silence, so it fails here.
+      - name: The tested commit is a full sha
+        env:
+          TESTED: ${{ steps.tip.outputs.sha || inputs.release_sha }}
+        run: |
+          if ! [[ "$TESTED" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=No tested commit::'${TESTED}' is not a full commit sha. No shard runs."
+            exit 1
+          fi
+          echo "The 8 shards test ${TESTED}."
+
+      # ── The tested range of a push batch (CIV-4) ──────────────────────
+      # From what the last green push batch tested, to what this batch
+      # tests, with the PR of each commit between them. A green batch is a
+      # run whose job SUITE_JOB passed. That job names its tested commit in
+      # its "Tested commit" notice. A run from before CIV-4d has the single
+      # job SUITE_JOB_BEFORE, which carries the same notice. With no notice,
+      # the step takes the run's push commit: an ancestor of what it tested,
+      # so the range can hold more commits, never fewer. It reads the JOB,
+      # not the run: a run is red when only `publish-staging` failed. With no
+      # answer, it writes "unknown". It writes nothing but the summary, and
+      # it runs before the suite, so a red batch still names its PRs. A
+      # failure here never fails the batch (`continue-on-error`).
+      - name: Name the tested range
+        if: ${{ github.event_name == 'push' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The aggregate job below, as the jobs API names it. The readers
+          # on the home box use a copy in scripts/batch_verdict.py (CIV-30b).
+          # Fence: tests/unit/test_batch_verdict.py.
+          SUITE_JOB: "Unit tests (a signal on a push, a gate on a release) / Unit batch (every shard)"
+          # The single suite job of a run from before CIV-4d.
+          SUITE_JOB_BEFORE: "Unit tests (a signal on a push, a gate on a release)"
+          # The tip on a batch. GITHUB_SHA on a rerun, which skips the tip step.
+          TESTED_SHA: ${{ steps.tip.outputs.sha || github.sha }}
+        run: |
+          set +e
+          set -uo pipefail
+          tmp="$(mktemp -d)"
+          api="repos/${GITHUB_REPOSITORY}"
+          cat > "$tmp/range.py" <<'PY'
+          import json, re, sys
+
+          def load(path):
+              try:
+                  with open(path, encoding="utf-8") as fh:
+                      return json.load(fh)
+              except (OSError, ValueError):
+                  return None
+
+          mode = sys.argv[1]
+          if mode == "runs":
+              # Newest first. This run is in the list too, so skip it.
+              runs = (load(sys.argv[2]) or {}).get("workflow_runs")
+              if not isinstance(runs, list):
+                  sys.exit(1)
+              for run in runs:
+                  if str(run.get("id")) != sys.argv[3]:
+                      print(run.get("id"), run.get("head_sha"))
+          elif mode == "green":
+              # Print the id of the suite job when it passed. The id is also
+              # the id of its check run, which holds its notices. Each name
+              # after the file is a name of the suite job.
+              names = set(sys.argv[3:])
+              jobs = (load(sys.argv[2]) or {}).get("jobs") or []
+              ids = [j.get("id") for j in jobs
+                     if j.get("name") in names and j.get("conclusion") == "success"]
+              if not ids:
+                  sys.exit(1)
+              print(ids[0])
+          elif mode == "tested":
+              notes = load(sys.argv[2])
+              shas = [str(n.get("message", "")).strip()
+                      for n in (notes if isinstance(notes, list) else [])
+                      if isinstance(n, dict) and n.get("title") == "Tested commit"]
+              shas = [s for s in shas if re.fullmatch(r"[0-9a-f]{40}", s)]
+              if not shas:
+                  sys.exit(1)
+              print(shas[0])
+          elif mode == "summary":
+              path, head, own, base, run_url, why = sys.argv[2:8]
+              out = ["### Tested range", "",
+                     "- To: `" + head[:12] + "`, the commit that this job tested."]
+              if head != own:
+                  out.append("- This run's push was `" + own[:12] + "`. The job tested the"
+                             " tip of main when it started, which holds that push.")
+              doc = load(path) if base else None
+              doc = doc if isinstance(doc, dict) else None
+              status = doc.get("status") if doc else None
+              if base and doc is None:
+                  why = "the compare API gave no answer"
+              elif status == "behind":
+                  why = ("the last green batch tested `" + base[:12]
+                         + "`, which is newer than this commit")
+              elif status == "diverged":
+                  why = "`" + base[:12] + "` and this commit have diverged"
+              elif doc is not None and status not in ("ahead", "identical"):
+                  why = "the compare API gave the status " + str(status)
+              if doc is None or status not in ("ahead", "identical"):
+                  out.append("- From: unknown (" + why + ").")
+              else:
+                  commits = doc.get("commits") or []
+                  total = doc.get("total_commits", len(commits))
+                  out.append("- From: `" + base[:12] + "`, what the last green batch tested: " + run_url)
+                  prs, rows = [], []
+                  for c in commits:
+                      msg = (c.get("commit") or {}).get("message") or ""
+                      subject = msg.partition("\n")[0].strip()
+                      m = (re.search(r"\(#(\d+)\)$", subject)
+                           or re.match(r"Merge pull request #(\d+)", subject))
+                      if m:
+                          prs.append("#" + m.group(1))
+                      rows.append("  - `" + str(c.get("sha", ""))[:12] + "` " + subject)
+                  out.append("- " + str(total) + " new commit(s). PRs: "
+                             + (", ".join(prs) or "none named") + ".")
+                  out += rows
+                  if total > len(commits):
+                      out.append("- The API listed " + str(len(commits)) + " of " + str(total) + " commits.")
+              print("\n".join(out))
+          PY
+          from=""
+          from_run=""
+          why="no push run of this job passed in the last 40 runs"
+          if gh api "${api}/actions/workflows/deploy.yml/runs?branch=main&event=push&per_page=40" > "$tmp/runs.json" \
+             && python3 "$tmp/range.py" runs "$tmp/runs.json" "$GITHUB_RUN_ID" > "$tmp/ids.txt"; then
+            while read -r id sha; do
+              if [ "$SECONDS" -ge 90 ]; then
+                why="the search for a green run took over 90 s"
+                break
+              fi
+              # stdin from /dev/null, so no call can eat the list of runs.
+              if gh api "${api}/actions/runs/${id}/jobs?per_page=100" > "$tmp/jobs.json" < /dev/null \
+                 && job="$(python3 "$tmp/range.py" green "$tmp/jobs.json" "$SUITE_JOB" "$SUITE_JOB_BEFORE" < /dev/null)"; then
+                from="$sha"
+                from_run="$id"
+                if gh api "${api}/check-runs/${job}/annotations?per_page=100" > "$tmp/notes.json" < /dev/null \
+                   && noted="$(python3 "$tmp/range.py" tested "$tmp/notes.json" < /dev/null)"; then
+                  from="$noted"
+                fi
+                break
+              fi
+            done < "$tmp/ids.txt"
+          else
+            why="the Actions API gave no list of runs"
+          fi
+          # `gh api` prints an error body on stdout. A failed call leaves no file.
+          if [ -n "$from" ]; then
+            gh api "${api}/compare/${from}...${TESTED_SHA}" > "$tmp/compare.json" || rm -f "$tmp/compare.json"
+          fi
+          python3 "$tmp/range.py" summary "$tmp/compare.json" "$TESTED_SHA" "$GITHUB_SHA" "$from" \
+            "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${from_run}" "$why" \
+            >> "$GITHUB_STEP_SUMMARY"
+
+  # ── The suite, in 8 shards (CIV-4d) ───────────────────────────────────
+  # The shard count is scripts/ci_unit_guard.py ALL_SHARDS, the count of
+  # pr-check's full run. Fence: test_deploy_pipeline.py fails when they
+  # differ. pytest-split cuts the suite by `.test_durations` with pr-check's
+  # flags. `duration_based_chunks` keeps collection order, so tests that
+  # share a module stay together.
+  #
+  # Each shard checks out the ONE tested commit by its sha, so no shard
+  # tests a newer tip that landed while the batch ran.
+  #
+  # `fail-fast: false`: one red shard does not cancel the others, so a run
+  # reports the first failure of each shard. The aggregate fails anyway.
+  #
+  # `timeout-minutes: 45`: the longest shard took 13 min in a simulated
+  # split of 2026-11-29, plus about 5 min of setup. A hung shard ends at 45
+  # min with the conclusion `cancelled`, and the aggregate turns red.
+  shard:
+    name: "Unit batch (shard ${{ matrix.shard }}/8)"
+    runs-on: ubuntu-latest
+    needs: [tip]
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.tip.outputs.tested }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.3.0
+        with:
+          enable-cache: true
+
+      - name: Install Python
+        run: uv python install 3.12
+
+      - name: Sync deps
+        run: uv sync
+
+      # The command of the old single job (`-x -v --reruns 1`, the fence
+      # ignore), plus the split flags of pr-check. Two-speed CI
+      # (2026-10-19): the process fences are advisory, so they must not hold
+      # the release, and a timing flake gets one rerun. The safety fences
+      # still gate here. PYTEST_PATHS is `tests/unit/` in deploy.yml.
+      - name: Run unit tests (this shard)
+        env:
+          PYTEST_PATHS: ${{ inputs.paths }}
+        run: |
+          set -f
+          uv run python -m pytest $PYTEST_PATHS -x -v --reruns 1 \
+            $(python3 scripts/fences.py pytest-ignore) \
+            --splits 8 --group ${{ matrix.shard }} \
+            --splitting-algorithm duration_based_chunks \
+            -o junit_family=xunit1 --junitxml=junit/shard-${{ matrix.shard }}.xml
+
+      # `always()`, so a RED shard keeps its report. The bisect poller reads
+      # the report of a red batch.
+      # No `continue-on-error` here, on purpose: the aggregate needs all 8
+      # reports for `r8-covered`, so a lost upload fails the batch either way.
+      # That fails closed. The merged `unit-junit` upload keeps the old rule.
+      - name: Keep this shard's report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-junit-shard-${{ matrix.shard }}
+          path: junit/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # ── Every shard passed, and the R8 skips are covered ──────────────────
+  # `always()`, so a failed, skipped or cancelled shard turns THIS job red
+  # instead of skipping it. A skipped job reads as no failure (the #1077
+  # trap of pr-check). The caller's `needs.test.result` is `success` only
+  # when this job and every job before it passed.
+  aggregate:
+    name: "Unit batch (every shard)"
+    runs-on: ubuntu-latest
+    needs: [tip, shard]
+    if: always()
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Every shard passed
+        env:
+          TIP: ${{ needs.tip.result }}
+          SHARDS: ${{ needs.shard.result }}
+        run: |
+          echo "tested commit: $TIP, shards: $SHARDS"
+          [ "$TIP" = "success" ] || exit 1
+          [ "$SHARDS" = "success" ] || exit 1
+
+      # The steps below run on a red batch too, so its reports reach
+      # `unit-junit` for the bisect poller.
+      - uses: actions/checkout@v5
+        if: always()
+        with:
+          ref: ${{ needs.tip.outputs.tested }}
+
+      - uses: actions/download-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          pattern: unit-junit-shard-*
+          path: junit
+          merge-multiple: true
+
+      # CIV-5b (task 1633). The bisect poller on the home box reads this
+      # report when a push batch of `main` goes red, and it needs the failed
+      # test ids. The artifact name is also the default of
+      # scripts/home_server/bisect_poll.sh. An upload error must never turn
+      # the release gate red.
+      - name: Keep the unit report for the bisect poller
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-junit
+          path: junit/
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
+
+      # A shard that wrote no report would leave its tests out of the R8
+      # check below. So each of the 8 reports must be there.
+      - name: Each shard left its report
+        run: |
+          set -euo pipefail
+          for n in 1 2 3 4 5 6 7 8; do
+            if [ ! -s "junit/shard-${n}.xml" ]; then
+              echo "::error title=Shard report missing::junit/shard-${n}.xml is not there. The R8 check cannot read shard ${n}."
+              exit 1
+            fi
+          done
+
+      # ── Every R8 skip here runs in the release gate (CIV-4c) ───────────
+      # The shards have no database, so each R8 suite skips there. The R8
+      # gate runs only the `affected_tests.py --r8` list. A file that skips
+      # for an R8 reason and is not in the list runs nowhere, so this step
+      # fails. It reads the reports of all 8 shards. No `if:`: it runs only
+      # after a green batch, and a red one stays red. An empty list or a
+      # report with no test fails it too.
+      - name: Every R8 skip is in the release gate's R8 list
+        run: |
+          set -euo pipefail
+          python3 scripts/affected_tests.py --r8 > r8_files.txt
+          if ! grep -q . r8_files.txt; then
+            echo "::error title=R8 list empty::affected_tests.py --r8 found no file. The check stops."
+            exit 1
+          fi
+          python3 scripts/ci_unit_guard.py r8-covered --junit junit --list r8_files.txt
+
+      # The range step of the next batch reads this notice. It is the
+      # notice of the job that the range step finds green.
+      - name: Name the tested commit
+        env:
+          TESTED: ${{ needs.tip.outputs.tested }}
+        run: echo "::notice title=Tested commit::${TESTED}"

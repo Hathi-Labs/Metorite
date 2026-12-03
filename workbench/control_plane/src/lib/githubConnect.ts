@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * The decisions of the GitHub card and of the GitHub App connect flow
  * (WS-54 GH-3 and GH-7, `project-docs/specs/github_integration.md` §7).
@@ -81,7 +83,7 @@ export const GITHUB_RETURN_TEXT: Record<GitHubReturnCode, { tone: Tone; text: st
     tone: "info",
     text: "Your GitHub organization owner must approve the install. Press Connect again after they approve.",
   },
-  failed: { tone: "error", text: "Metorite could not finish the GitHub connect. Try again." },
+  failed: { tone: "error", text: `${productName()} could not finish the GitHub connect. Try again.` },
   not_yours: {
     tone: "error",
     text: "You cannot see that GitHub installation. Sign in to GitHub as a person who installed the App.",
@@ -92,15 +94,15 @@ export const GITHUB_RETURN_TEXT: Record<GitHubReturnCode, { tone: Tone; text: st
   },
   suspended: {
     tone: "error",
-    text: "The Metorite App is suspended on that GitHub account. Unsuspend it at GitHub first.",
+    text: `The ${productName()} App is suspended on that GitHub account. Unsuspend it at GitHub first.`,
   },
   confirm: { tone: "info", text: "Confirm the GitHub account to connect." },
   other_org: {
     tone: "error",
-    text: "This GitHub account is connected to another Metorite organization.",
+    text: `This GitHub account is connected to another ${productName()} organization.`,
   },
   connected: { tone: "success", text: "GitHub is connected." },
-  unavailable: { tone: "error", text: "Metorite could not reach its store. Try again in a minute." },
+  unavailable: { tone: "error", text: `${productName()} could not reach its store. Try again in a minute.` },
   not_configured: { tone: "error", text: "The GitHub App is not set up on this server yet." },
 };
 
@@ -113,11 +115,11 @@ export interface DialogCopy {
 
 /** The dialog after the return: the click that writes the connection. */
 export function confirmCopy(account: string, orgName: string | null): DialogCopy {
-  const org = orgName?.trim() ? orgName.trim() : "this Metorite organization";
+  const org = orgName?.trim() ? orgName.trim() : `this ${productName()} organization`;
   return {
     title: `Connect ${account} to ${org}?`,
     body:
-      `Metorite will read the pull requests and the checks of the repositories that you ` +
+      `${productName()} will read the pull requests and the checks of the repositories that you ` +
       `picked on GitHub for ${account}. It writes nothing to GitHub.`,
     note: null,
     confirmLabel: "Connect",
@@ -128,8 +130,8 @@ export function confirmCopy(account: string, orgName: string | null): DialogCopy
  *  now (§7.4): the App connection takes the place of the token. */
 export function replaceTokenCopy(): DialogCopy {
   return {
-    title: "Connect the Metorite GitHub App?",
-    body: "GitHub opens next. Pick the account and the repositories that Metorite may read.",
+    title: `Connect the ${productName()} GitHub App?`,
+    body: `GitHub opens next. Pick the account and the repositories that ${productName()} may read.`,
     note: "This replaces the token that is connected now.",
     confirmLabel: "Continue to GitHub",
   };
@@ -141,11 +143,11 @@ export function replaceTokenCopy(): DialogCopy {
  *  confirms here. */
 export function replaceAppCopy(): DialogCopy {
   return {
-    title: "Replace the Metorite App with this token?",
+    title: `Replace the ${productName()} App with this token?`,
     body:
-      "Metorite then reads GitHub with the token only. Pull requests and checks stop coming in by " +
+      `${productName()} then reads GitHub with the token only. Pull requests and checks stop coming in by ` +
       "webhook, and a merge no longer moves an agent's task to Done.",
-    note: "The Metorite App stays installed at GitHub. Connect GitHub again to go back to the App.",
+    note: `The ${productName()} App stays installed at GitHub. Connect GitHub again to go back to the App.`,
     confirmLabel: "Use the token",
   };
 }
@@ -158,7 +160,7 @@ export function tokenReplacesApp(info: GitHubAccount | null): boolean {
 /** The note of the agent wizard's GitHub step when the org is on the App:
  *  the App asks for no Contents permission (G-9). */
 export const AGENT_REPO_APP_NOTE =
-  "The Metorite App does not read private repositories. To install an agent from a private repository, " +
+  `The ${productName()} App does not read private repositories. To install an agent from a private repository, ` +
   "add a token under Advanced. That token replaces the App. For a public repository, skip this step.";
 
 /** The connection facts that `GET /api/integrations/github/account` sends. */
@@ -211,7 +213,7 @@ export function githubCardView(info: GitHubAccount | null, canManage: boolean): 
     if (!info.connected) {
       return {
         mode: "attention",
-        headline: "The Metorite App is suspended or needs attention at GitHub.",
+        headline: `The ${productName()} App is suspended or needs attention at GitHub.`,
         connectLabel: connectLabel("Reconnect GitHub"),
         warnsOfToken: false,
         canDisconnect: canManage,
@@ -220,7 +222,7 @@ export function githubCardView(info: GitHubAccount | null, canManage: boolean): 
     const reach = SELECTION[info.repository_selection ?? ""] ?? "its repositories";
     return {
       mode: "app",
-      headline: `Connected to ${info.login ?? "GitHub"} through the Metorite App. Metorite reads ${reach}.`,
+      headline: `Connected to ${info.login ?? "GitHub"} through the ${productName()} App. ${productName()} reads ${reach}.`,
       connectLabel: connectLabel("Change on GitHub"),
       warnsOfToken: false,
       canDisconnect: canManage,
@@ -296,6 +298,6 @@ export function refusalText(detail: unknown): string {
     return GITHUB_RETURN_TEXT[detail as GitHubReturnCode].text;
   }
   if (detail === "not_available") return "The GitHub App is not turned on for this server.";
-  if (detail === "cross_origin") return "Open Integrations in Metorite and try again.";
+  if (detail === "cross_origin") return `Open Integrations in ${productName()} and try again.`;
   return GITHUB_RETURN_TEXT.failed.text;
 }

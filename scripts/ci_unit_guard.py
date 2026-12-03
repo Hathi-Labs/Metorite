@@ -41,8 +41,10 @@ does not parse, a missing key or an empty list fails closed.
 finds the newest finished pr-check run of the same PR, reads its shard
 reports, and selects the files that failed there. It adds the files that the
 fix reaches, and the files that main's move since that run reaches. Any doubt
-gives the normal PR selection, unchanged. ``gate-meta`` writes the base and
-the head of the merge that a run tests, so the next run can find main's move.
+gives the normal PR selection, unchanged. ``gate-meta`` writes the base, the
+head and the tree of the merge that a run tests, so the next run can find
+main's move. CIV-4e-5: when the PR merged main since the old run, the repair
+reads the diff between the two tested trees instead.
 
 Stdlib only: the ``Unit tests`` job runs it without ``uv sync``.
 Fence: tests/unit/test_ci_unit_guard.py, and tests/unit/test_green_pointer.py
@@ -455,6 +457,14 @@ def durations(junit_dir: Path) -> dict[str, float]:
 # two parts: the PR's own commits (old head to new head), and main's move
 # (old base to new base). The ``changes`` job keeps both SHAs of the merge it
 # tested in the ``gate-meta`` artifact. A run without that artifact gives full.
+#
+# CIV-4e-5. A merge commit between the old head and the new head moves the
+# merge base, and then the two-part delta can miss a file. Example: main
+# changed f before the old run, and the PR's merge of main kept the PR's f.
+# Neither diff names f, but the tested f changed. So across a merge the delta
+# is the diff between the two TESTED TREES. The old tree is rebuilt with
+# ``git merge-tree`` and must equal the tree that the old run recorded. This
+# run's tree is HEAD's own. Any doubt gives full.
 SHARD_JOB = "Unit tests (shard "
 _SHARD_NAME = re.compile(r"^Unit tests \(shard (\d+)\)$")
 _RUN_CONCLUSIONS = ("success", "failure")
@@ -597,6 +607,7 @@ def repair_decision(
     delta_gate: dict | None,
     main_gate: dict | None,
     exists=lambda p: True,
+    merge_gate: dict | None = None,
 ) -> dict:
     """``{"mode": "repair"|"full", "reason": str, "files": [...]}``.
 
@@ -605,7 +616,11 @@ def repair_decision(
     the ``affected_tests.gate`` result for the PR's own delta. ``main_gate``:
     the same for main's move between the two runs, None when it is unknown.
     Each gate result already holds the SAFETY fences. The R8 must-run check
-    then reads this list as it reads any selection (``--only-selected``)."""
+    then reads this list as it reads any selection (``--only-selected``).
+
+    ``merge_gate`` (CIV-4e-5): the gate result for the diff between the tree
+    that the old run tested and the tree that this run tests. Only a delta
+    with a merge commit reads it, and then it replaces both other gates."""
 
     def full(reason: str) -> dict:
         return {"mode": "full", "reason": reason, "files": []}
@@ -620,7 +635,7 @@ def repair_decision(
     if merges is None:
         return full("git could not read the commits since the old head")
     if merges:
-        return full("a merge commit sits between the old head and the new head")
+        return _across_merge(old_failed, merge_gate, exists)
     if bad(delta_gate):
         return full("the selector gave no answer for the delta")
     if bad(main_gate):
@@ -645,6 +660,35 @@ def repair_decision(
     }
 
 
+def _across_merge(old_failed: list[str], merge_gate: dict | None, exists) -> dict:
+    """The decision when a merge commit sits between the old head and the new
+    head (CIV-4e-5). The set: the files that failed in the old run, plus the
+    reach of each file that differs between the two tested trees."""
+    if not isinstance(merge_gate, dict) or "full" not in merge_gate or "files" not in merge_gate:
+        return {
+            "mode": "full",
+            "reason": "a merge commit sits between the old head and the new head, "
+            "and the two tested trees could not be compared",
+            "files": [],
+        }
+    if merge_gate["full"]:
+        return {
+            "mode": "full",
+            "reason": "the diff between the two tested trees selects the full suite",
+            "files": [],
+        }
+    picked = set(old_failed) | {str(f) for f in merge_gate["files"]}
+    files = sorted(p for p in picked if _SAFE_PATH.match(p) and exists(p))
+    if not files:
+        return {"mode": "full", "reason": "the repair selection came out empty", "files": []}
+    return {
+        "mode": "repair",
+        "reason": f"{len(files)} files (failed in the old run, plus reach of the "
+        "diff between the two tested trees, across a merge of main)",
+        "files": files,
+    }
+
+
 def _git(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], capture_output=True, text=True, check=False)
 
@@ -662,6 +706,35 @@ def git_delta(old: str, new: str) -> tuple[bool, list[str] | None, list[str] | N
     return True, merges, changed
 
 
+def merged_tree(base: str, head: str) -> str | None:
+    """The tree of a clean merge of ``base`` and ``head``, as ``git merge-tree``
+    builds it. None on a conflict, a git error, or a git older than 2.38."""
+    out = _git("merge-tree", "--write-tree", "--no-messages", base, head)
+    words = out.stdout.split() if out.returncode == 0 else []
+    return words[0] if len(words) == 1 and _SHA.match(words[0]) else None
+
+
+def tested_diff(old_meta: dict) -> list[str] | None:
+    """The files that differ between the tree that the old run tested and the
+    tree that HEAD holds (CIV-4e-5). None on any doubt:
+
+    * the old run recorded no tree (a run from before CIV-4e-5),
+    * the merge of its base and its head does not rebuild that exact tree,
+    * a git command fails."""
+    want = old_meta.get("tree")
+    if not isinstance(want, str) or not _SHA.match(want):
+        return None
+    if merged_tree(old_meta["base"], old_meta["head"]) != want:
+        return None
+    here = _git("rev-parse", "HEAD^{tree}")
+    if here.returncode != 0 or not _SHA.match(here.stdout.strip()):
+        return None
+    diff = _git("diff", "--name-only", "--no-renames", want, here.stdout.strip())
+    if diff.returncode != 0:
+        return None
+    return sorted(n.strip().replace("\\", "/") for n in diff.stdout.splitlines() if n.strip())
+
+
 def have_commit(sha: str) -> bool:
     """True when ``sha`` is in the clone. Fetches it from origin once if not."""
     if not _SHA.match(sha):
@@ -673,17 +746,19 @@ def have_commit(sha: str) -> bool:
 
 
 def gate_meta() -> dict | None:
-    """``{"base": ..., "head": ...}``: the two parents of the merge commit that
-    the checkout tested. None when HEAD is not a merge of two commits."""
-    out = _git("rev-parse", "HEAD^1", "HEAD^2")
+    """``{"base": ..., "head": ..., "tree": ...}``: the two parents of the merge
+    commit that the checkout tested, and its tree (CIV-4e-5). None when HEAD is
+    not a merge of two commits."""
+    out = _git("rev-parse", "HEAD^1", "HEAD^2", "HEAD^{tree}")
     shas = out.stdout.split() if out.returncode == 0 else []
-    if len(shas) != 2 or not all(_SHA.match(s) for s in shas):
+    if len(shas) != 3 or not all(_SHA.match(s) for s in shas):
         return None
-    return {"base": shas[0], "head": shas[1]}
+    return {"base": shas[0], "head": shas[1], "tree": shas[2]}
 
 
 def read_meta(path: Path) -> dict | None:
-    """The ``gate-meta`` JSON, or None when it is absent or malformed."""
+    """The ``gate-meta`` JSON, or None when it is absent or malformed. The
+    ``tree`` key is optional: a run from before CIV-4e-5 has none."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -692,7 +767,12 @@ def read_meta(path: Path) -> dict | None:
         return None
     if not all(isinstance(data.get(k), str) and _SHA.match(data[k]) for k in ("base", "head")):
         return None
-    return {"base": data["base"], "head": data["head"]}
+    meta = {"base": data["base"], "head": data["head"]}
+    if "tree" in data:
+        if not (isinstance(data["tree"], str) and _SHA.match(data["tree"])):
+            return None
+        meta["tree"] = data["tree"]
+    return meta
 
 
 def _gh_json(*args: str) -> dict | list | None:
@@ -780,19 +860,24 @@ def _repair(
     import affected_tests  # scripts/affected_tests.py, standard library only
 
     descends, merges, changed = git_delta(old_sha, new_sha)
-    delta = None
-    if descends and merges == [] and changed is not None:
+    delta = main_gate = merge_gate = None
+    if descends and merges:
+        # CIV-4e-5. The PR merged main: diff the two tested trees.
+        tree_changed = tested_diff(old_meta)
+        if tree_changed is not None:
+            merge_gate = affected_tests.gate(tree_changed, root)
+    elif descends and merges == [] and changed is not None:
         delta = affected_tests.gate(changed, root)
-    main_gate = None
-    if old_meta["base"] == new_meta["base"]:
-        main_gate = {"full": False, "files": [], "reasons": []}
-    else:
-        main_descends, _, main_changed = git_delta(old_meta["base"], new_meta["base"])
-        if main_descends and main_changed is not None:
-            main_gate = affected_tests.gate(main_changed, root)
+        if old_meta["base"] == new_meta["base"]:
+            main_gate = {"full": False, "files": [], "reasons": []}
+        else:
+            main_descends, _, main_changed = git_delta(old_meta["base"], new_meta["base"])
+            if main_descends and main_changed is not None:
+                main_gate = affected_tests.gate(main_changed, root)
     decision = repair_decision(
-        failed, merges, descends, delta, main_gate, exists=lambda p: (root / p).is_file()
-    )
+        failed, merges, descends, delta, main_gate,
+        exists=lambda p: (root / p).is_file(), merge_gate=merge_gate,
+    )  # fmt: skip
     if decision["mode"] != "repair":
         return full(decision["reason"])
     tmp = gate_json.with_suffix(".repair.tmp")
@@ -891,6 +976,56 @@ def _gate_lines(gate_json: Path) -> list[str]:
     except Exception:  # unreadable or malformed: run everything
         return ["full=true", "files="]
     return [f"full={'true' if full else 'false'}", f"files={'' if full else text}"]
+
+
+#: CIV-4e-4 (task 4500). The folder whose test files a FULL run splits by file.
+UNIT_DIR = "tests/unit"
+_TEST_FILE_GLOBS = ("test_*.py", "*_test.py")
+
+
+def unit_test_files(root: Path = Path("."), ignored: str = "") -> list[str]:
+    """Every file under tests/unit that pytest collects by its default
+    ``python_files``, without the files that ``ignored`` lists. Sorted."""
+    skip = {t.removeprefix("--ignore=") for t in ignored.split()}
+    base = root / UNIT_DIR
+    found: set[str] = set()
+    for pattern in _TEST_FILE_GLOBS:
+        for f in base.rglob(pattern):
+            rel = f.relative_to(root).as_posix()
+            if "__pycache__" in f.parts or rel in skip or not f.is_file():
+                continue
+            found.add(rel)
+    return sorted(found)
+
+
+def full_file_groups(
+    files: list[str], seconds: dict[str, float] | None, count: int = ALL_SHARDS
+) -> list[list[str]] | None:
+    """CIV-4e-4 (task 4500). Cut the files of a FULL run into ``count`` groups
+    of near equal measured time, by whole files.
+
+    Before, each shard collected all of tests/unit (about 3.3 min), and
+    pytest-split then kept one group of TEST ITEMS. A shard that gets its own
+    files collects only those. Each file goes to the group with the least time
+    so far, the costliest file first, and ties go by path, so each shard
+    computes the same groups from the same checkout. A file with no timing
+    counts DEFAULT_FILE_S.
+
+    None (and so the old split) when there are no timings, or when a group
+    comes out empty. All shards then take the old split together: a mix of the
+    two would run some tests twice and some never."""
+    if not seconds or count < 1 or len(files) < count:
+        return None
+    cost = {f: seconds.get(f, DEFAULT_FILE_S) for f in files}
+    groups: list[list[str]] = [[] for _ in range(count)]
+    load = [0.0] * count
+    for f in sorted(files, key=lambda f: (-cost[f], f)):
+        i = min(range(count), key=lambda i: (load[i], i))
+        groups[i].append(f)
+        load[i] += cost[f]
+    if any(not g for g in groups):
+        return None
+    return [sorted(g) for g in groups]
 
 
 def select_shard(
@@ -1017,6 +1152,10 @@ def main(argv: list[str] | None = None) -> int:
     sel.add_argument("--files", default="")
     sel.add_argument("--changes-result", default="", help="needs.changes.result")
     sel.add_argument("--ignored", default="", help="the output of fences.py pytest-ignore")
+    sel.add_argument(
+        "--group", type=int, default=0,
+        help="CIV-4e-4: this shard's number. A FULL run then gets its own files in paths",
+    )
     e = sub.add_parser("empty-report", help="write a zero-test JUnit report if none exists")
     e.add_argument("--out", type=Path, required=True)
     r = sub.add_parser("r8-covered", help="every R8 skip of a no-database run is in the --r8 list")
@@ -1046,7 +1185,7 @@ def main(argv: list[str] | None = None) -> int:
             print("gate-meta: HEAD is not a merge of two commits, so no file")
             return 0
         args.out.write_text(json.dumps(meta), encoding="utf-8")
-        print(f"gate-meta: base {meta['base']} head {meta['head']}")
+        print(f"gate-meta: base {meta['base']} head {meta['head']} tree {meta['tree']}")
         return 0
     if args.cmd == "r8-covered":
         problems = r8_covered(args.junit, args.list)
@@ -1058,9 +1197,24 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "select":
         mode, paths = select_shard(args.full, args.files, args.ignored, args.changes_result)
+        secs = file_seconds()
+        if mode == "full" and args.group >= 1:
+            # CIV-4e-4. Paths of a FULL run name this shard's files. Empty paths
+            # keep the old split of the whole tree.
+            groups = full_file_groups(unit_test_files(ignored=args.ignored), secs)
+            if groups and args.group <= len(groups):
+                paths = groups[args.group - 1]
+                est = sum(secs.get(p, DEFAULT_FILE_S) for p in paths) if secs else 0.0
+                print(
+                    f"::notice::FULL run split by file: shard {args.group} of {len(groups)} "
+                    f"collects {len(paths)} files, about {est:.0f} s measured",
+                    file=sys.stderr, flush=True,
+                )
+            else:
+                print("::notice::FULL run: no file split, so each shard collects the whole tree",
+                      file=sys.stderr, flush=True)
         print(f"mode={mode}")
         print(f"paths={' '.join(paths)}")
-        secs = file_seconds()
         for line in missing_timing_warnings(paths, secs):
             print(line, file=sys.stderr, flush=True)
         print(f"splits={shard_count(mode, paths, secs) or ALL_SHARDS}")

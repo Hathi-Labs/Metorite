@@ -96,6 +96,8 @@ export function refreshConnections(): void {
 
 export { isConnectionId, isProvider } from "./calendarIds";
 import { isConnectionId, isProvider } from "./calendarIds";
+import { productName } from "@/lib/brand";
+import { aProduct } from "@/lib/brandArticle";
 
 // ── Words ───────────────────────────────────────────────────────────────────
 
@@ -131,8 +133,8 @@ export function connectedLine(row: CalendarConnection): string {
   const tasks = !row.push_tasks
     ? PUSH_OFF_LINE
     : row.metorite_calendar
-      ? "Your tasks go to the 'Metorite' calendar."
-      : "Your tasks go to a 'Metorite' calendar when you schedule one.";
+      ? `Your tasks go to the '${productName()}' calendar.`
+      : `Your tasks go to ${aProduct().replace(productName(), `'${productName()}'`)} calendar when you schedule one.`;
   return `Connected as ${row.account_email}. ${reading} ${tasks}`;
 }
 
@@ -141,11 +143,11 @@ export const PUSH_OFF_LINE = "Your tasks do not go to this calendar.";
 /** The note after the member turns the switch off. The server note wins when it sends one. */
 export const PUSH_OFF_NOTE = "Your tasks no longer go to this calendar. The events already there stay.";
 export const PUSH_NOT_AVAILABLE_LINE = "This setting is not available. Reload the page.";
-export const PUSH_FAILED_LINE = "Metorite could not save this. Try again.";
+export const PUSH_FAILED_LINE = `${productName()} could not save this. Try again.`;
 
 /** The label of the switch of a row. It names the provider. */
 export function pushSwitchLabel(provider: Provider): string {
-  return `Show my Metorite tasks in ${provider === "google" ? "Google Calendar" : "Outlook"}`;
+  return `Show my ${productName()} tasks in ${provider === "google" ? "Google Calendar" : "Outlook"}`;
 }
 
 export function reconnectLine(provider: Provider): string {
@@ -175,32 +177,32 @@ export function errorCopy(
   if (c === "consent_declined" || c === "access_denied" || c === "needs_admin") {
     const admin =
       provider === "google"
-        ? "A company Google account may need an administrator to allow Metorite."
+        ? `A company Google account may need an administrator to allow ${productName()}.`
         : provider === "outlook"
-          ? "A work or school account may need an administrator to approve Metorite."
-          : "A work or school account may need an administrator to allow Metorite.";
+          ? `A work or school account may need an administrator to approve ${productName()}.`
+          : `A work or school account may need an administrator to allow ${productName()}.`;
     return text(`The sign-in was cancelled or blocked. ${admin} See How to connect. Then press Connect.`);
   }
   if (c === "already_connected") return text("This calendar is already connected. Reload the page.");
   if (c === "scope_missing") return text("The consent did not include calendar access. Press Connect and allow every box.");
   if (c === "scope_extra") {
-    return text(`${who} gave Metorite more access than it asks for. Remove Metorite at ${page}, then connect again.`);
+    return text(`${who} gave ${productName()} more access than it asks for. Remove ${productName()} at ${page}, then connect again.`);
   }
   if (c === "no_refresh_token") {
-    return text(`${who} did not send a long-lived sign-in. Remove Metorite at ${page}, then connect again.`);
+    return text(`${who} did not send a long-lived sign-in. Remove ${productName()} at ${page}, then connect again.`);
   }
   if (c === "needs_reconnect" || c === "invalid_grant" || c === "consent_required" || c === "interaction_required" || /^token_\d+$/.test(c)) {
     return text(`${who} needs you to sign in again. Press Reconnect.`);
   }
   if (c === "forbidden" || c === "unauthorized_client" || c === "invalid_scope") {
-    return text(`${who} does not let Metorite read this calendar. Ask your administrator to allow Metorite. See How to connect.`);
+    return text(`${who} does not let ${productName()} read this calendar. Ask your administrator to allow ${productName()}. See How to connect.`);
   }
   const host = provider === "google" ? "Google" : provider === "outlook" ? "Microsoft" : "Your calendar provider";
-  if (c === "transport") return text(`Metorite could not reach ${host}. It will try again in a minute.`);
-  if (c === "guard_refused") return text(`Metorite could not reach ${host} safely. Try again later. If it stays, tell your administrator.`);
+  if (c === "transport") return text(`${productName()} could not reach ${host}. It will try again in a minute.`);
+  if (c === "guard_refused") return text(`${productName()} could not reach ${host} safely. Try again later. If it stays, tell your administrator.`);
   if (c === "unauthorized") return text(`${host} no longer accepts the sign-in. Press Reconnect.`);
-  if (c === "rate_limited") return text(`${host} asked Metorite to slow down. The next sync is in a few minutes.`);
-  if (/^rate_limited_\d+$/.test(c)) return text(`${who} asks Metorite to slow down. The next sync tries again on its own.`);
+  if (c === "rate_limited") return text(`${host} asked ${productName()} to slow down. The next sync is in a few minutes.`);
+  if (/^rate_limited_\d+$/.test(c)) return text(`${who} asks ${productName()} to slow down. The next sync tries again on its own.`);
   if (c === "server_error" || /^graph_\d+$/.test(c) || c === "bad_reply" || c === "bad_answer" || c === "bad_request") {
     return text(`${who} had a problem. The next sync tries again in a minute.`);
   }
@@ -208,10 +210,10 @@ export function errorCopy(
     return text("This calendar is too large to read in one pass. Press Sync now. If it repeats, contact support.");
   }
   if (["no_calendar", "no_calendar_id", "calendar_not_created", "event_not_saved", "no_event_id", "not_found"].includes(c)) {
-    return text("Metorite could not reach the 'Metorite' calendar. Press Sync now. If it repeats, press Reconnect.");
+    return text(`${productName()} could not reach the '${productName()}' calendar. Press Sync now. If it repeats, press Reconnect.`);
   }
   if (c === "identity_missing" || c === "account_unreadable") {
-    return text(`Metorite could not read your ${who} account address. Press Connect again.`);
+    return text(`${productName()} could not read your ${who} account address. Press Connect again.`);
   }
   return text(context === "sync" ? "The last sync did not work. Press Sync now. Try again in a minute." : "Connecting did not work. Try again.");
 }
@@ -220,7 +222,7 @@ export function disconnectCopy(provider: Provider): { title: string; body: strin
   const name = PROVIDER_NAME[provider];
   return {
     title: `Disconnect ${name}?`,
-    body: `The ${name} events leave Metorite. Your tasks stay. The Metorite calendar in ${name} stays until you delete it.`,
+    body: `The ${name} events leave ${productName()}. Your tasks stay. The ${productName()} calendar in ${name} stays until you delete it.`,
   };
 }
 

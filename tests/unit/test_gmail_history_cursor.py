@@ -120,6 +120,12 @@ Answer = Callable[[httpx.Request], httpx.Response]
 # ── the fake Gmail ──────────────────────────────────────────────────────────
 
 
+async def _no_auth_wait(*_a, **_k):
+    """No sign-in wait (task 4211), so the loop syncs at once and reads no
+    database."""
+    return None
+
+
 class _Gmail:
     """One fake Gmail API.
 
@@ -2236,6 +2242,7 @@ def _loop_sleeps(monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(sched, "_sync_account", _sync)
     monkeypatch.setattr(sched, "run_hook", _hook)
     monkeypatch.setattr(sched, "_get_account_sync_interval", _interval)
+    monkeypatch.setattr(sched, "_auth_wait_left", _no_auth_wait)
     monkeypatch.setattr(sched.asyncio, "sleep", _sleep)
 
     async def _run() -> list[float]:

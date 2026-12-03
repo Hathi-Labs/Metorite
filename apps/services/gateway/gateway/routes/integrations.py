@@ -24,6 +24,7 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from acb_auth import (
@@ -35,11 +36,12 @@ from acb_auth import (
     require_role,
 )
 from acb_common import env_guard, get_logger, get_settings
-from acb_common.api_connections_flag import api_connections_allowed
+from acb_common.brand import branded, product_name
 from acb_llm.key_store import CUSTOM_INTEGRATION_TYPE, INTEGRATION_ENV_MAP
 from fastapi import APIRouter, Depends, HTTPException, status
 from gateway import outbound_guard
 from gateway.connections import github as github_connection
+from gateway.connections import profile_trigger
 from gateway.connections import store as connection_store
 from gateway.db import current_tenant, tenant_session
 from pydantic import BaseModel, Field, StrictBool, StrictStr, field_validator, model_validator
@@ -201,22 +203,18 @@ _SETUP_GUIDES: dict[str, dict[str, Any]] = {
     # (`RETIRED_SERVICE_IDS`). Fence: `tests/unit/test_gmail_one_scope_set.py`.
     "whatsapp": {
         "label": "WhatsApp Business",
-        "description": "Manage WhatsApp Business numbers via Meta's official "
-        "Cloud API. Connect one or more numbers — each stored as its own "
-        "per-account encrypted token, so several numbers coexist.",
-        "setup_url": "https://business.facebook.com/wa/manage/",
+        "description": "The WhatsApp Business numbers that are connected "
+        "through Meta's official Cloud API. Each one is stored with its own "
+        "encrypted token.",
+        # No setup link and no steps: no app offers a person a new WhatsApp
+        # connection (D241.14, QW-4, 2026-11-30).
+        "setup_url": "",
         "docs_url": "https://developers.facebook.com/docs/whatsapp/cloud-api",
-        "instructions": (
-            "WhatsApp connects per-number (multi-account) via a guided wizard:\n"
-            "1. Open the WhatsApp app → Connect a number (one-click Embedded "
-            "Signup, or paste your phone-number id + token).\n"
-            "2. The wizard live-tests the credentials against Meta before "
-            "saving. Repeat to add more numbers."
-        ),
+        "instructions": "",
         # NO env_vars: WhatsApp is multi-account (wa_accounts,
         # per-account encrypted tokens) via /whatsapp/accounts — not a
         # process-wide credential. The APIs tab renders a dedicated connector
-        # (list numbers + disconnect + a link to the connect wizard).
+        # (list numbers + disconnect).
         "env_vars": [],
     },
     "smtp": {
@@ -248,19 +246,19 @@ _SETUP_GUIDES: dict[str, dict[str, Any]] = {
         # `PUT /keys` refuse `GITHUB_TOKEN` with 422: its one writer is
         # `PUT /integrations/github/token`.
         "description": (
-            "Pull requests and checks on your tasks, through the Metorite "
+            branded("Pull requests and checks on your tasks, through the Metorite "
             "GitHub App. A personal access token is the advanced path, for "
-            "private agent repositories."
+            "private agent repositories.")
         ),
         "uses": ["Pull requests", "Checks", "Repo access"],
         # No "Get credentials" link: the GitHub card is the way in (GH-7).
         "setup_url": "",
         "docs_url": "https://docs.github.com/en/apps/using-github-apps/installing-a-github-app-from-a-third-party",
         "instructions": (
-            "Press Connect GitHub, pick the GitHub account and the "
+            branded("Press Connect GitHub, pick the GitHub account and the "
             "repositories, and confirm in Metorite.\n\n"
             "Advanced: paste a personal access token with the `repo` scope "
-            "when an agent must read a private repository."
+            "when an agent must read a private repository.")
         ),
         "env_vars": [
             {"key": "GITHUB_TOKEN", "label": "Personal access token (Advanced)", "sensitive": True},
@@ -324,8 +322,8 @@ _SETUP_GUIDES: dict[str, dict[str, Any]] = {
         # keys read-only under `operator_env_vars`, because layer B refuses
         # each one. Fence: `tests/unit/test_integrations_mail_app_keys.py`.
         "description": (
-            "Outlook and Microsoft 365 mail. Metorite owns this app, and the "
-            "operator sets it on the server."
+            branded("Outlook and Microsoft 365 mail. Metorite owns this app, and the "
+            "operator sets it on the server.")
         ),
         "setup_url": "",
         "docs_url": "",
@@ -380,6 +378,33 @@ async def _db_query(sql: str, **params: Any) -> list[dict[str, Any]]:
     return await get_key_store()._execute(sql, **params)
 
 
+async def _custom_api_sql(sql: str, **params: Any) -> list[dict[str, Any]]:
+    """Run one statement on ``custom_api_definitions`` in the caller's tenant.
+
+    INT-FIX-1 (R5). The statement runs in ``tenant_session()`` of the bound
+    tenant, so FORCE RLS shows and changes only the rows of that org. With no
+    bound tenant, ``tenant_session`` raises ``TenantUnbound``. A statement with
+    no result rows answers ``[]``.
+    """
+    org = current_tenant()
+    async with tenant_session(str(org) if org else None) as db:
+        result = await db.execute(text(sql), params)
+        if not result.returns_rows:
+            return []
+        return [dict(row) for row in result.mappings().all()]
+
+
+#: The one message of a failed custom API statement. The browser never gets
+#: the database text (INT-FIX-1). The server log names the exception class.
+CUSTOM_API_STORE_ERROR = "The custom API store is not available. Try again later."
+
+
+def _custom_api_failed(op: str, exc: Exception) -> HTTPException:
+    """Log a failed custom API statement by its class, and make the fixed 500."""
+    _log.warning("integrations.custom_store_failed", op=op, error=type(exc).__name__)
+    return HTTPException(500, CUSTOM_API_STORE_ERROR)
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -399,6 +424,13 @@ APP_OWNED_SERVICES: dict[str, tuple[str, str]] = {
 #: What the Zoho CRM test says when the org has no live CRM connection.
 ZOHO_CRM_NOT_CONNECTED = (
     "Zoho is not connected for your organization. Connect it in CRM settings."
+)
+
+#: Bug 3766 (S1a): what ``/test`` says for a custom API of the org. No checker
+#: exists for it, so the test never reads its keys.
+CUSTOM_API_NOT_TESTABLE = branded(
+    "Metorite cannot test a custom API yet, and the chat cannot use it. To use "
+    "this service in the chat, add its MCP server in Integrations."
 )
 
 
@@ -704,7 +736,7 @@ async def _custom_key_services() -> dict[str, str]:
     written straight into the table, or before the fix, can hold one.
     """
     try:
-        rows = await _db_query(
+        rows = await _custom_api_sql(
             "SELECT * FROM custom_api_definitions ORDER BY created_at"
         )
     except Exception as exc:
@@ -717,9 +749,8 @@ async def _custom_key_services() -> dict[str, str]:
                 "integrations.custom_row_reserved_id", service_id=row.get("service_id"),
             )
             continue
-        for var in row.get("env_vars") or []:
-            if isinstance(var, dict) and isinstance(var.get("key"), str):
-                services.setdefault(var["key"], str(row.get("service_id", "")))
+        for var in _keyed_entries(row.get("env_vars")):
+            services.setdefault(var["key"], str(row.get("service_id", "")))
     return services
 
 
@@ -894,17 +925,14 @@ async def integration_status(
 
     # Merge user-added custom API definitions from DB
     try:
-        custom_rows = await _db_query(
+        custom_rows = await _custom_api_sql(
             "SELECT * FROM custom_api_definitions ORDER BY created_at"
         )
         known = {r["service"] for r in result} | RESERVED_SERVICE_IDS
         for row in custom_rows:
             if row["service_id"] in known:
                 continue  # skip if service_id conflicts with built-in
-            status_row = _custom_status_row(row, custom_keys_by_service)
-            if api_connections_allowed(current_tenant()):
-                status_row["chat_use"] = dict(CUSTOM_ROW_CHAT_USE)
-            result.append(status_row)
+            result.append(_custom_status_row(row, custom_keys_by_service))
     except Exception:
         pass  # graceful degradation if table doesn't exist yet
 
@@ -926,13 +954,42 @@ async def _stored_custom_keys(store: Any) -> dict[str, list[str]]:
     return keys
 
 
-#: API-6 (task 3792, bug 3766). A custom row from "Add API" stores keys, and no
-#: chat path reads them. With API connections on for the org, the row says so.
-#: The text names the way that works: a connection from the templates.
+#: API-6 (task 3792) and API-6b (bug 3766). A custom row from "Add API" stores
+#: keys, and no chat path reads them. Each custom row says so, for each org and
+#: with no flag. The text names the way that works: an MCP server.
 CUSTOM_ROW_CHAT_USE: dict[str, Any] = {
     "usable": False,
-    "note": "The chat cannot use this yet. A connected API from the template list works in the chat.",
+    "note": (
+        "The chat cannot use a custom API yet. To use this service in the chat, "
+        "add its MCP server in Integrations."
+    ),
 }
+
+
+#: Bug 3766 (S1f): the 400 of a definition with an entry that names no key.
+CUSTOM_API_ENTRY_WITHOUT_KEY = (
+    "Each entry of env_vars must have a key name, such as ACME_API_KEY. Add the "
+    "key name, or remove the entry."
+)
+
+
+def _has_key_name(entry: Any) -> bool:
+    """True when one ``env_vars`` entry names a key."""
+    if not isinstance(entry, dict):
+        return False
+    key = entry.get("key")
+    return isinstance(key, str) and bool(key.strip())
+
+
+def _keyed_entries(stored: Any) -> list[dict[str, Any]]:
+    """The entries of a stored ``env_vars`` value that name a key.
+
+    A stored value that is not a list has no entry. So one bad row raises no
+    error in a reader.
+    """
+    if not isinstance(stored, list):
+        return []
+    return [entry for entry in stored if _has_key_name(entry)]
 
 
 def _custom_status_row(
@@ -943,19 +1000,27 @@ def _custom_status_row(
     🔒 A custom key lives in the store of the organization
     (``custom:<service_id>:<key in lower case>``), and never in the env since
     2026-10-05. A value that an older env write left still counts.
+
+    A definition with no key (a public API) needs nothing, so it is
+    configured, and its storage is ``none``.
+
+    🔒 Each row carries ``chat_use`` with ``usable`` false. So ``configured``
+    true never reads as usable in the chat (bug 3766).
     """
     svc = row["service_id"]
-    env_vars = row.get("env_vars") or []
+    stored = row.get("env_vars") or []
+    # A stored entry with no key name is skipped, so one bad entry removes no
+    # row from the list. A row with only bad entries is not set up.
+    env_vars = _keyed_entries(stored)
     custom_db = custom_keys_by_service.get(svc, [])
 
     def _held(key: str) -> bool:
         return key.lower() in custom_db or bool(os.getenv(key, ""))
 
-    configured = bool(
-        env_vars and all(_held(v.get("key", "")) for v in env_vars if v.get("key"))
-    )
-    missing = [v["key"] for v in env_vars if not _held(v.get("key", ""))]
-    storage = "encrypted-db" if custom_db else ("env-file" if configured else "none")
+    configured = bool(env_vars or not stored) and all(_held(v["key"]) for v in env_vars)
+    missing = [v["key"] for v in env_vars if not _held(v["key"])]
+    in_env = bool(env_vars) and configured
+    storage = "encrypted-db" if custom_db else ("env-file" if in_env else "none")
     return {
         "service": svc,
         "label": row.get("label", svc),
@@ -974,6 +1039,7 @@ def _custom_status_row(
         "storage": storage,
         "category": row.get("category", "custom"),
         "is_custom": True,
+        "chat_use": dict(CUSTOM_ROW_CHAT_USE),
     }
 
 
@@ -1359,7 +1425,20 @@ async def discover_api(
 
     The model call goes through the Console (``acb_llm.client.complete``),
     never to a vendor directly (task 2449 A6, D90 clause 3).
+
+    **API-8a S4b** (``api_connections.md`` §2.14, task 4891). For each org,
+    the call names the app :data:`DISCOVER_APP` and the feature
+    :data:`DISCOVER_FEATURE` on the meter, and a 402 of the Router answers
+    402 ``no_credits``. With ``API_DISCOVERY_ORGS`` off, the answer does not
+    change. With it on, each result also has ``host`` (a bare public host,
+    else empty) and ``openapi_url`` (an address that passes rule 1 of the
+    fetch, else empty). The route fetches neither. Fences:
+    ``tests/unit/test_integrations_discover_routed.py`` and
+    ``tests/unit/test_api_discovery_ai.py``.
     """
+    from acb_common.api_connections_flag import api_discovery_allowed
+
+    extended = api_discovery_allowed(user.organization_id)
     if not req.query.strip():
         raise HTTPException(status_code=400, detail="query cannot be empty")
 
@@ -1422,10 +1501,13 @@ Each item in the array must have EXACTLY these fields:
 }
 
 - env var keys: SCREAMING_SNAKE_CASE, e.g. NOTION_API_TOKEN, GOOGLE_SHEETS_SA_JSON_PATH
+- env_vars: use [] for a public API that needs no key
 - sensitive=true for secrets/tokens; sensitive=false for plain URLs/IDs
 - domain: base domain only, no https://, used for logo fetching
 - Return ONLY the JSON array, no markdown fences, no extra text"""
     )
+    if extended:
+        prompt += _DISCOVER_DRAFT_FIELDS
 
     # 3. Call the model through the Console (task 2449 A6).
     #
@@ -1434,35 +1516,34 @@ Each item in the array must have EXACTLY these fields:
     # so all four failed, and the member read the vendor's raw 401: "x-api-key
     # header is required". `complete` sends the TIER to the Console, which
     # owns the keys, the failover across models and the bill.
+    from acb_common._log import automation_agent_scope, bind_run_context, run_context_scope
     from acb_llm.client import LLMTier, complete
-    from acb_llm.run_errors import classify_run_error, run_ref
+    from acb_llm.routed import RoutedRefusal
 
     try:
-        content = await complete(
-            tier=LLMTier.TIER_2,
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=2400,
-            job="structured",
-        )
+        # S4b: the app and the feature of the call reach the usage row of the
+        # Console. The member stays as the session bound it.
+        with run_context_scope():
+            bind_run_context(app=DISCOVER_APP)
+            with automation_agent_scope(DISCOVER_FEATURE):
+                content = await complete(
+                    tier=LLMTier.TIER_2,
+                    messages=[{"role": "user", "content": prompt}],
+                    max_tokens=2400,
+                    job="structured",
+                )
+    except RoutedRefusal as exc:
+        if exc.status != 402:
+            raise _discover_failed(exc, query, user.email) from exc
+        _log.warning("integrations.discover_no_credits", actor=user.email)
+        raise HTTPException(
+            status_code=402,
+            detail={"code": "no_credits", "message": DISCOVER_NO_CREDITS},
+        ) from None
     except Exception as exc:
         # ⚠️ The vendor text goes to the log, never to the member. `ref` lets
         # an operator find this line from what the member reads out.
-        ref = run_ref()
-        _log.warning(
-            "integrations.discover_failed",
-            ref=ref,
-            code=classify_run_error(exc),
-            error=str(exc)[:500],
-            query=query,
-            actor=user.email,
-        )
-        raise HTTPException(
-            status_code=502,
-            detail=(
-                "AI discovery could not reach the AI model just now. "
-                f"Try again in a minute. Reference: {ref}."
-            ),
-        ) from exc
+        raise _discover_failed(exc, query, user.email) from exc
 
     results = _discovered_definitions(content)
     if not results:
@@ -1486,6 +1567,8 @@ Each item in the array must have EXACTLY these fields:
         service_ids=[r.get("service_id") for r in results],
         actor=user.email,
     )
+    if extended:
+        results = [_with_draft_fields(r) for r in results]
     return {
         "ok": True,
         "results": results,
@@ -1494,12 +1577,68 @@ Each item in the array must have EXACTLY these fields:
     }
 
 
+#: The app and the feature of the discovery call on the meter (API-8a S4b).
+DISCOVER_APP = "integrations"
+DISCOVER_FEATURE = "integrations.discover"
+DISCOVER_NO_CREDITS = (
+    "Your organization has no AI credits left, so AI discovery made no list. "
+    "An admin can add credits."
+)
+#: The two fields that the prompt asks for with ``API_DISCOVERY_ORGS`` on.
+_DISCOVER_DRAFT_FIELDS = (
+    "\n\nEach item also has two more fields:\n"
+    '- "host": the host name of the API only, such as api.notion.com, or ""\n'
+    '- "openapi_url": the https address of the OpenAPI document of the API, or ""'
+)
+
+
+def _with_draft_fields(item: dict[str, Any]) -> dict[str, Any]:
+    """*item* with ``host`` and ``openapi_url`` (API-8a S4b). ``host`` is a
+    bare public host (``api_document.public_host``), else empty.
+    ``openapi_url`` passes rule 1 of the fetch (``plain_https_url``), else
+    empty. Nothing fetches either value."""
+    from gateway.connections.api_document import public_host
+    from gateway.connections.api_org_rules import plain_https_url
+
+    host, url = item.get("host"), item.get("openapi_url")
+    return {
+        **item,
+        "host": str(host).lower() if public_host(host) else "",
+        "openapi_url": url if isinstance(url, str) and plain_https_url(url) else "",
+    }
+
+
+def _discover_failed(exc: Exception, query: str, actor: str | None) -> HTTPException:
+    """The 502 of a discovery call that failed. The vendor text goes to the
+    log, never to the member."""
+    from acb_llm.run_errors import classify_run_error, run_ref
+
+    ref = run_ref()
+    _log.warning(
+        "integrations.discover_failed",
+        ref=ref,
+        code=classify_run_error(exc),
+        error=str(exc)[:500],
+        query=query,
+        actor=actor,
+    )
+    return HTTPException(
+        status_code=502,
+        detail=(
+            "AI discovery could not reach the AI model just now. "
+            f"Try again in a minute. Reference: {ref}."
+        ),
+    )
+
+
 def _discovered_definitions(content: str) -> list[dict[str, Any]]:
     """The model's answer as a list of API definitions. Empty when unreadable.
 
     The model may wrap the JSON in a markdown fence, and it may answer one
-    object in place of an array. An item without ``service_id``, ``label``
-    and ``env_vars`` is dropped.
+    object in place of an array. An item without ``service_id`` and ``label``
+    is dropped, and so is an item with no ``env_vars`` list. An empty list is
+    legal: a public API needs no key. An entry with no key name is dropped. An
+    item whose entries are all dropped goes too, so it does not read as public.
     """
     body = "\n".join(
         ln for ln in (content or "").splitlines() if not ln.strip().startswith("```")
@@ -1512,11 +1651,82 @@ def _discovered_definitions(content: str) -> list[dict[str, Any]]:
         parsed = [parsed]
     if not isinstance(parsed, list):
         return []
-    return [
-        item for item in parsed
-        if isinstance(item, dict)
-        and item.get("service_id") and item.get("label") and item.get("env_vars")
-    ]
+    found: list[dict[str, Any]] = []
+    for item in parsed:
+        if not (
+            isinstance(item, dict)
+            and item.get("service_id") and item.get("label")
+            and isinstance(item.get("env_vars"), list)
+        ):
+            continue
+        entries = [v for v in item["env_vars"] if _has_key_name(v)]
+        if entries or not item["env_vars"]:
+            found.append(_without_unsafe_links({**item, "env_vars": entries}))
+    return found
+
+
+# ---------------------------------------------------------------------------
+# The links of a definition (bug 3766, S1c)
+# ---------------------------------------------------------------------------
+# A model writes `setup_url`, `docs_url` and `domain`. The console puts the two
+# URLs in `href`, and it puts the domain in the logo URLs.
+
+_HOST_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_BARE_HOST_RE = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*")
+
+
+def _is_https_url(value: str) -> bool:
+    """True for an ``https://`` URL with a host, no space and no backslash.
+
+    The host part is ASCII, with no ``@`` and no ``%``. User information such as
+    ``https://good.com@evil.com/`` hides the real host, and so do an encoded
+    character and a letter that looks like another letter.
+    """
+    if "\\" in value or any(ch.isspace() or not ch.isprintable() for ch in value):
+        return False
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname
+    except ValueError:
+        return False
+    netloc = parts.netloc
+    if "@" in netloc or "%" in netloc or not netloc.isascii():
+        return False
+    return parts.scheme == "https" and bool(host)
+
+
+def _is_bare_host(value: str) -> bool:
+    """True for a host name only: no scheme, port, path, query or user."""
+    return len(value) <= 253 and _BARE_HOST_RE.fullmatch(value) is not None
+
+
+#: Each link field, its check, and the words of the 400. Empty is always legal.
+_LINK_FIELDS: tuple[tuple[str, Any, str], ...] = (
+    ("setup_url", _is_https_url,
+     "The setup URL must start with https://. Type a full https address, or "
+     "leave the field empty."),
+    ("docs_url", _is_https_url,
+     "The documentation URL must start with https://. Type a full https "
+     "address, or leave the field empty."),
+    ("domain", _is_bare_host,
+     "The domain must be a host name only, such as notion.so. Remove https://, "
+     "each path and each port, or leave the field empty."),
+)
+
+
+def _without_unsafe_links(item: dict[str, Any]) -> dict[str, Any]:
+    """A discovered definition with each unsafe link field set to empty.
+
+    So the console never draws an unsafe link, and the save of a discovered
+    definition does not fail on a link that the model wrote badly.
+    """
+    clean = dict(item)
+    for field, is_safe, _words in _LINK_FIELDS:
+        if field in clean:
+            value = clean[field]
+            value = value.strip() if isinstance(value, str) else ""
+            clean[field] = value if value and is_safe(value) else ""
+    return clean
 
 
 # ---------------------------------------------------------------------------
@@ -1535,13 +1745,42 @@ class CustomApiDef(BaseModel):
     env_vars: list[dict[str, Any]] = []
 
 
+async def _key_of_another_custom_api(req: CustomApiDef) -> tuple[str, str] | None:
+    """``(key, service_id)`` when another custom definition of the bound org
+    declares a key of *req*, or None.
+
+    Bug 3766 (S1e). One key name has one owner, the oldest definition
+    (``_custom_key_services``). So the key of a second API went into the slot
+    of the first one. A failed read answers the fixed store message, and
+    nothing is saved.
+    """
+    keys = {v["key"] for v in req.env_vars}
+    if not keys:
+        return None
+    try:
+        rows = await _custom_api_sql(
+            "SELECT service_id, env_vars FROM custom_api_definitions ORDER BY created_at"
+        )
+    except Exception as exc:
+        raise _custom_api_failed("create", exc) from None
+    for row in rows:
+        other = str(row.get("service_id", ""))
+        # A row with a built-in id owns no key (`_custom_key_services`).
+        if other == req.service_id or other in RESERVED_SERVICE_IDS:
+            continue
+        for var in _keyed_entries(row.get("env_vars")):
+            if var["key"] in keys:
+                return var["key"], other
+    return None
+
+
 @router.get("/custom")
 async def list_custom_apis(
     user: UserContext = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
     """List all user-defined custom API definitions."""
     try:
-        rows = await _db_query(
+        rows = await _custom_api_sql(
             "SELECT * FROM custom_api_definitions ORDER BY created_at"
         )
         return [
@@ -1562,7 +1801,7 @@ async def list_custom_apis(
             for r in rows
         ]
     except Exception as exc:
-        raise HTTPException(500, f"DB error: {exc}") from exc
+        raise _custom_api_failed("list", exc) from None
 
 
 @router.post("/custom", dependencies=[_REQUIRE_MANAGE])
@@ -1579,6 +1818,12 @@ async def create_custom_api(
     🔒 A ``service_id`` that is a built-in id (``RESERVED_SERVICE_IDS``) is 400
     (round 2). A custom ``github`` with the key ``TOKEN`` used to take the
     slot ``github:token`` of the built-in GitHub token.
+
+    🔒 ``setup_url`` and ``docs_url`` are empty or ``https://``, and ``domain``
+    is empty or a bare host. Each other value is 400 (bug 3766).
+
+    🔒 A key that another custom definition of the org declares is 409 (bug
+    3766). A save of the same ``service_id`` again is legal.
     """
     import json as _json  # noqa: PLC0415
 
@@ -1595,37 +1840,57 @@ async def create_custom_api(
             400,
             f"{req.service_id!r} is a built-in integration. Choose another service_id.",
         )
+    links: dict[str, str] = {}
+    for field, is_safe, words in _LINK_FIELDS:
+        links[field] = str(getattr(req, field)).strip()
+        if links[field] and not is_safe(links[field]):
+            raise HTTPException(400, words)
+    if not all(_has_key_name(v) for v in req.env_vars):
+        raise HTTPException(400, CUSTOM_API_ENTRY_WITHOUT_KEY)
     _refuse_unsafe_env_writes(
-        ((str(v["key"]), "") for v in req.env_vars if v.get("key") is not None),
-        actor=user.email,
+        ((v["key"], "") for v in req.env_vars), actor=user.email,
     )
+    clash = await _key_of_another_custom_api(req)
+    if clash:
+        key, other = clash
+        raise HTTPException(
+            409,
+            f"The custom API '{other}' already declares the key {key}. Use "
+            f"another key name for this API, or delete '{other}' first.",
+        )
+    org = current_tenant()
     try:
-        await _db_query(
+        # The org comes from the session (R5), never from the request. With no
+        # bound org, the session refuses. The conflict target is per org, so
+        # two orgs can each save one id.
+        await _custom_api_sql(
             """
             INSERT INTO custom_api_definitions
-                (service_id, label, category, description, domain,
-                 setup_url, docs_url, instructions, env_vars)
+                (organization_id, service_id, label, category, description,
+                 domain, setup_url, docs_url, instructions, env_vars)
             VALUES
-                (:service_id, :label, :category, :description, :domain,
-                 :setup_url, :docs_url, :instructions, :env_vars)
-            ON CONFLICT (service_id) DO UPDATE SET
-                label        = :label,
-                category     = :category,
-                description  = :description,
-                domain       = :domain,
-                setup_url    = :setup_url,
-                docs_url     = :docs_url,
-                instructions = :instructions,
-                env_vars     = :env_vars,
+                (CAST(:organization_id AS uuid), :service_id, :label, :category,
+                 :description, :domain, :setup_url, :docs_url, :instructions,
+                 CAST(:env_vars AS jsonb))
+            ON CONFLICT (organization_id, service_id) DO UPDATE SET
+                label        = EXCLUDED.label,
+                category     = EXCLUDED.category,
+                description  = EXCLUDED.description,
+                domain       = EXCLUDED.domain,
+                setup_url    = EXCLUDED.setup_url,
+                docs_url     = EXCLUDED.docs_url,
+                instructions = EXCLUDED.instructions,
+                env_vars     = EXCLUDED.env_vars,
                 updated_at   = now()
             """,
+            organization_id=str(org) if org else None,
             service_id=req.service_id,
             label=req.label,
             category=req.category,
             description=req.description,
-            domain=req.domain or "",
-            setup_url=req.setup_url,
-            docs_url=req.docs_url,
+            domain=links["domain"],
+            setup_url=links["setup_url"],
+            docs_url=links["docs_url"],
             instructions=req.instructions,
             env_vars=_json.dumps(req.env_vars),
         )
@@ -1636,7 +1901,7 @@ async def create_custom_api(
         )
         return {"ok": True, "service_id": req.service_id}
     except Exception as exc:
-        raise HTTPException(500, f"DB error: {exc}") from exc
+        raise _custom_api_failed("create", exc) from None
 
 
 @router.delete("/custom/{service_id}", dependencies=[_REQUIRE_MANAGE])
@@ -1644,9 +1909,22 @@ async def delete_custom_api(
     service_id: str,
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Delete a custom API definition."""
+    """Delete a custom API definition and its stored keys.
+
+    🔒 It removes the ``custom:<service_id>:*`` keys of the caller's
+    organization (bug 3766). So a later definition with the same id starts with
+    no key. The keys go first. If that step fails, the definition stays, and
+    the admin can delete it again. With no bound tenant, it removes nothing.
+    """
+    org = current_tenant()
     try:
-        await _db_query(
+        if org:
+            from acb_llm.key_store import get_key_store
+
+            await get_key_store().delete_custom_service(
+                service_id, organization_id=str(org),
+            )
+        await _custom_api_sql(
             "DELETE FROM custom_api_definitions WHERE service_id = :service_id",
             service_id=service_id,
         )
@@ -1657,7 +1935,7 @@ async def delete_custom_api(
         )
         return {"ok": True, "service_id": service_id, "deleted": True}
     except Exception as exc:
-        raise HTTPException(500, f"DB error: {exc}") from exc
+        raise _custom_api_failed("delete", exc) from None
 
 
 async def _github_connected() -> bool:
@@ -1724,7 +2002,7 @@ async def _test_github_app(row: Any, user: UserContext) -> dict[str, Any]:
               ok=answer.status == 200, actor=user.email)
     if answer.status == 200:
         login = row.provider_meta.get("account_login") or "?"
-        return {"ok": True, "detail": f"The Metorite GitHub App is installed on '{login}'."}
+        return {"ok": True, "detail": f"The {product_name()} GitHub App is installed on '{login}'."}
     return {"ok": False, "detail": f"GitHub answered status {answer.status}."}
 
 
@@ -1821,6 +2099,24 @@ async def _test_crm_zoho() -> dict[str, Any]:
     return {"ok": True, "detail": "The CRM holds a live Zoho connection."}
 
 
+async def _is_custom_api(service: str) -> bool:
+    """True when the bound org holds a custom API definition with this id.
+
+    A built-in id is never custom, and it costs no read. A failed read answers
+    the fixed ``CUSTOM_API_STORE_ERROR``.
+    """
+    if service in RESERVED_SERVICE_IDS:
+        return False
+    try:
+        rows = await _custom_api_sql(
+            "SELECT service_id FROM custom_api_definitions WHERE service_id = :service_id",
+            service_id=service,
+        )
+    except Exception as exc:
+        raise _custom_api_failed("test", exc) from None
+    return any(r.get("service_id") == service for r in rows)
+
+
 @router.get("/test")
 async def test_integration(
     service: str,
@@ -1855,6 +2151,9 @@ async def test_integration(
         result = await _test_crm_zoho()
         _log.info("integrations.test", service=service, ok=result.get("ok"), actor=user.email)
         return {"service": service, **result}
+
+    if await _is_custom_api(service):
+        return {"service": service, "ok": False, "detail": CUSTOM_API_NOT_TESTABLE}
 
     if not _is_configured(service, settings):
         return {
@@ -2152,7 +2451,7 @@ async def read_mcp_use(
 
 #: D85: an MCP server over stdio starts a process on the host.
 _MCP_STDIO_REFUSED = (
-    "Metorite does not run MCP servers over stdio. Use an http-sse server."
+    branded("Metorite does not run MCP servers over stdio. Use an http-sse server.")
 )
 
 
@@ -2206,7 +2505,8 @@ async def register_mcp_server(
             )
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Metorite does not connect to this URL: {exc.reason}.",
+                detail=(f"{product_name()} does not connect to this URL. "
+                        f"{outbound_guard.refusal_advice(exc.reason)}"),
             ) from None
 
     try:
@@ -2220,6 +2520,15 @@ async def register_mcp_server(
     except mcp_registry.McpSwitchRefused as exc:
         # MCP-C2: both switches on, or the read-only key on an OAuth row.
         raise _mcp_switch_refusal(exc) from None
+    except mcp_registry.LinkRowConflict:
+        # LNK-1a (§3.8.7 rule a): a local connector holds this name, and a
+        # ``link`` row never takes a URL. The row stays as it was.
+        _log.info("mcp.register_link_conflict", name=req.name, actor=user.email)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A local connector uses this name, and a local connector has no URL. "
+                   "Use a different name, or remove the connector first.",
+        ) from None
     except mcp_registry.OAuthUrlChange:
         # WS-54 IN-8a (review of #931): the token of an OAuth server is for
         # its URL. A new URL is another server, so the admin disconnects it
@@ -2249,6 +2558,11 @@ async def register_mcp_server(
                       outcome="created" if created else "updated")
     _log.info("mcp.registered", name=req.name, actor=user.email,
               always_confirm=always_saved, read_only_key=req.read_only_key)
+    # SEM-13e-3: queue a profile of the server, due 90 s later. Dark behind
+    # CONNECTION_MODEL_ORGS and JOB_QUEUE. The org is of the session. The
+    # trigger guards the import and the call, so a fault never changes this
+    # answer.
+    await profile_trigger.queue_profile(org, req.name, profile_trigger.CONNECT)
     return {"ok": True, "name": req.name}
 
 
@@ -2389,12 +2703,14 @@ async def test_mcp_server(
             )
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Metorite does not connect to this URL: {exc.reason}.",
+                detail=(f"{product_name()} does not connect to this URL. "
+                        f"{outbound_guard.refusal_advice(exc.reason)}"),
             ) from None
         except httpx.ConnectError:
             return {"ok": False, "detail": f"Could not connect to {req.url}."}
-        except Exception as exc:
-            return {"ok": False, "detail": str(exc)}
+        except Exception as exc:  # task 4625: the class only, never the message
+            _log.warning("mcp.test_failed", error=type(exc).__name__)
+            return {"ok": False, "detail": "The test failed. Check the address."}
         if answer.status_code < 500:
             return {"ok": True, "detail": f"Server reachable (HTTP {answer.status_code})."}
         return {"ok": False, "detail": f"Server returned HTTP {answer.status_code}."}
@@ -2518,16 +2834,18 @@ async def install_plugin(
             "plugins.manifest_refused", host=exc.host, reason=exc.reason, actor=user.email,
         )
         raise HTTPException(
-            422, f"Metorite does not fetch from this URL: {exc.reason}.",
+            422, f"{product_name()} does not fetch from this URL. "
+                 f"{outbound_guard.refusal_advice(exc.reason)}",
         ) from None
-    except Exception as exc:
-        raise HTTPException(422, f"Failed to fetch manifest: {exc}") from exc
+    except Exception as exc:  # task 4625: the class only, never the message
+        _log.warning("plugins.manifest_unreachable", error=type(exc).__name__)
+        raise HTTPException(422, "The manifest address did not answer.") from exc
     if manifest_resp.status_code != 200:
         raise HTTPException(422, f"Failed to fetch manifest: HTTP {manifest_resp.status_code}")
     try:
         manifest: dict[str, Any] = json.loads(manifest_resp.body)
     except ValueError as exc:
-        raise HTTPException(422, f"Failed to fetch manifest: {exc}") from exc
+        raise HTTPException(422, "That address did not give a plugin manifest in JSON.") from exc
     if not isinstance(manifest, dict):
         raise HTTPException(422, "The manifest is not a JSON object.")
 
@@ -2808,9 +3126,9 @@ async def github_disconnect(
             "revoked_at_github": False,
             "installation_url": summary.get("installation_url"),
             "note": (
-                "Metorite no longer reads this GitHub account. The Metorite App "
+                branded("Metorite no longer reads this GitHub account. The Metorite App "
                 "stays installed at GitHub. To remove it, open the installation "
-                "page and uninstall it there."
+                "page and uninstall it there.")
             ),
         }
     removed = await github_connection.disconnect(org)
@@ -2820,9 +3138,9 @@ async def github_disconnect(
         "removed": removed,
         "revoked_at_github": False,
         "note": (
-            "The token is deleted from Metorite. Metorite cannot revoke a "
+            branded("The token is deleted from Metorite. Metorite cannot revoke a "
             "personal access token at GitHub, so revoke it at "
-            "https://github.com/settings/tokens."
+            "https://github.com/settings/tokens.")
         ),
     }
 

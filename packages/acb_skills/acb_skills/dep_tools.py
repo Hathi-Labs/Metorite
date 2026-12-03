@@ -6,7 +6,8 @@ agent-site (``/var/lib/acb-gateway/agent-site``) with ``uv pip install
 --target``, and NEVER into the shared venv, because the deploy runs code from
 the venv as a user with sudo. ``acb_skills.agent_site`` builds the command,
 with the venv's constraints. When the unit's dirs are absent, the tool refuses
-and installs nothing.
+and installs nothing. The install takes wheels only (task 4375), so no
+package's ``setup.py`` runs on the host.
 
 Auto-injected into every agent (MAF and GitHub Copilot SDK) by the executor.
 """
@@ -90,7 +91,10 @@ async def install_dependency(packages: str) -> str:
     def _run() -> tuple[int, str]:
         try:
             agent_site.prepare(uv_bin)
-            cmd = agent_site.install_command(uv_bin, specs, only_binary=False)
+            # Task 4375: wheels only. An sdist runs its setup.py or its build
+            # backend on the host when uv builds it. A wheel install only
+            # unpacks files. No setting opens a source build here.
+            cmd = agent_site.install_command(uv_bin, specs, only_binary=True)
             r = subprocess.run(
                 cmd, capture_output=True, text=True, timeout=600,
                 env=child_env(),

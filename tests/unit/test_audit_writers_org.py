@@ -249,7 +249,9 @@ def test_the_executor_passes_the_run_binding_to_both_calls() -> None:
         encoding="utf-8",
     )
     calls = src.count("await attempt_self_mutation(")
-    stamped = src.count("audit_organization_id=_RUN_ORG.get(thread_id)")
+    stamped = src.count(
+        "audit_organization_id=(_RUN_ORG.get(thread_id) if thread_id else None)",
+    )
     assert calls == 2
     assert stamped == calls, (
         "an attempt_self_mutation call in the executor does not pass the run's "

@@ -126,6 +126,7 @@ from gateway.routes.crm.core import (
     DEAL_PIPELINE_SQL,
     _tenant_session,
     count_records,
+    fitted_value_sql,
     from_jsonb,
     router,
 )
@@ -202,10 +203,15 @@ _ACTIVITY_SQL = (
     "count(*) FILTER (WHERE ext_source IS DISTINCT FROM 'zoho') AS native "
     "FROM crm_activities WHERE organization_id = CAST(:org AS uuid) GROUP BY type"
 )
+#: MIR-1b (``crm_connectors.md`` §4.8): the module count and the field count
+#: count Zoho and native only. A row of the Salesforce mirror
+#: (``crm_sync.salesforce_mirror.EXT_SOURCE``) is neither, and a cutover does
+#: not move it. Fence: ``tests/unit/test_salesforce_mirror_r8.py``.
 _MODULE_SQL = (
     "SELECT module, count(*) FILTER (WHERE ext_source = 'zoho') AS from_zoho, "
     "count(*) FILTER (WHERE ext_source IS DISTINCT FROM 'zoho') AS native "
     "FROM crm_module_records WHERE organization_id = CAST(:org AS uuid) "
+    "AND ext_source IS DISTINCT FROM 'salesforce' "
     "GROUP BY module"
 )
 _OWNER_SQL = (
@@ -247,7 +253,8 @@ _LINKS_SQL = (
 _FIELDS_SQL = (
     "SELECT count(*) FILTER (WHERE source = 'zoho') AS from_zoho, "
     "count(*) FILTER (WHERE source IS DISTINCT FROM 'zoho') AS native "
-    "FROM crm_field_defs WHERE organization_id = CAST(:org AS uuid)"
+    "FROM crm_field_defs WHERE organization_id = CAST(:org AS uuid) "
+    "AND source IS DISTINCT FROM 'salesforce'"
 )
 _VIEWS_SQL = (
     "SELECT count(*) AS n FROM crm_views WHERE organization_id = CAST(:org AS uuid)"
@@ -954,10 +961,11 @@ def _check_leave_out(
         )
 
 
-#: The generic modules that hold records here.
+#: The generic Zoho modules that hold records here. MIR-1b: a module of the
+#: Salesforce mirror is not a key of the cutover.
 _RECORD_MODULES_SQL = (
     "SELECT DISTINCT module FROM crm_module_records "
-    "WHERE organization_id = CAST(:org AS uuid)"
+    "WHERE organization_id = CAST(:org AS uuid) AND ext_source = 'zoho'"
 )
 
 
@@ -1220,8 +1228,24 @@ async def fold_cutover_overlay(db: Any, org: str) -> dict[str, int]:
     ⚠️ A raw write to two guarded tables, on purpose: it runs inside phase 2,
     after the mode check under ``FOR UPDATE``. Only this module names it
     (``test_crm_upsert_from_source_fence.py``).
+
+    CRM-M3b (D166): a deal stage's ``ui_probability`` goes into each of its
+    pipeline memberships too, BEFORE the stage fold clears it. Each reader
+    takes the membership value first (migration 513), so the board reads the
+    same win chance before and after the switch. A value that breaks the
+    clamp of D-CRM-10 for the type of the stage goes in as NULL, and NULL
+    reads the stage row, which the fold sets to the same value
+    (``core.fitted_value_sql``, CRM-M3b repair 1).
     """
     folded: dict[str, int] = {}
+    members = await db.execute(text(
+        "UPDATE crm_pipeline_stages ps SET probability = "
+        f"{fitted_value_sql('probability', 's.ui_probability')} "
+        "FROM crm_deal_statuses s WHERE s.id = ps.status_id "
+        "AND s.ui_probability IS NOT NULL AND s.organization_id = CAST(:o AS uuid) "
+        "AND ps.organization_id = CAST(:o AS uuid)"
+    ), {"o": org})
+    folded["crm_pipeline_stages"] = int(getattr(members, "rowcount", 0) or 0)
     for table, ranked in (
         ("crm_deal_statuses", _DEAL_RANK_CTE), ("crm_lead_statuses", _LEAD_RANK_CTE),
     ):
@@ -1261,7 +1285,10 @@ async def own_cutover_fields(db: Any, org: str) -> int:
     result = await db.execute(text(
         "UPDATE crm_field_defs SET source = 'metorite', updated_at = now() "
         "WHERE organization_id = CAST(:o AS uuid) "
-        "AND source IS DISTINCT FROM 'metorite'"), {"o": org})
+        "AND source IS DISTINCT FROM 'metorite' "
+        # MIR-1b: a field of the Salesforce mirror is not the CRM's. It keeps
+        # its source, as the field count of the preview (_FIELDS_SQL) does.
+        "AND source IS DISTINCT FROM 'salesforce'"), {"o": org})
     return int(getattr(result, "rowcount", 0) or 0)
 
 

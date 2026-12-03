@@ -10,8 +10,10 @@ from typing import Any
 from acb_auth import (UserContext, UserRole, get_current_user,
                       identity_read_failed, require_authenticated,
                       require_role)
+from acb_auth.secret_check import check_startup_secrets
 from acb_common import configure_logging, get_logger, get_settings
 from acb_common import db_busy
+from acb_common.brand import branded
 from acb_common.db import TenantUnbound, clear_tenant, release_tenant
 from fastapi import BackgroundTasks, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
@@ -102,6 +104,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     configure_logging(settings.log_level)
     _log.info("gateway.startup", env=settings.acb_env)
 
+    # Task 574 (WS-2d, BO-8): the secrets that the gateway needs. Shadow (the
+    # default) logs each empty or public one by name and goes on. Enforce
+    # refuses the start. ⚠️ Keep it OUTSIDE every `try`, and before the first
+    # await: a swallow-all `except` would turn enforce into a log line.
+    # Fence: tests/unit/test_secret_startup_check.py.
+    check_startup_secrets("gateway", settings)
+
     # A flag flip is a SIGHUP, not a restart (gateway/flag_reload.py). After
     # the logging set-up, so its lines are formatted. `/version` reports it.
     try:
@@ -185,7 +194,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         except Exception as exc:
             _log.warning("gateway.clone_scrub_failed", error=str(exc)[:200])
         try:
-            from acb_skills.loader import _install_agent_deps, load_agent
+            from acb_skills.loader import load_agent, warm_install_agent_deps
 
             from gateway.routes.agent import _AGENT_REGISTRY, _load_dynamic_agents
             from gateway.routes.workspace import _agent_workspace_dir
@@ -226,9 +235,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
                     # Already cloned — ensure its declared deps are installed
                     # into agent-site (WS-49 BH-7; idempotent, a no-op when
                     # unchanged), so its tools work before the next run.
+                    # Task 3850: through the first-party gate. Only a
+                    # local_path inside apps/agents installs. A refusal logs
+                    # the agent and skips it, and never stops startup.
                     try:
                         await _asyncio.to_thread(
-                            _install_agent_deps, _ws, settings
+                            warm_install_agent_deps, name, _ws, settings,
+                            local_path=local_path,
                         )
                     except Exception:
                         pass
@@ -261,30 +274,34 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.chat_tools_warm_skipped", error=str(exc)[:200])
 
-    # Load provider API keys from encrypted Postgres store into litellm SDK.
+    # STL-2b (task 4906): measure the cost of each tool pack once, on a thread,
+    # so the first seamless turn reads kept rows and never builds an owner on
+    # the event loop. The thread reads SEAMLESS_TOOLS_ORGS on each round, so
+    # the start reads no flag and a SIGHUP flip is followed within a minute.
+    try:
+        import threading as _threading
+
+        from acb_skills import tool_packs as _tool_packs
+
+        _threading.Thread(target=_tool_packs.warm_pack_costs_when_on,
+                          name="pack-costs-warm", daemon=True).start()
+    except Exception as exc:
+        _log.warning("gateway.pack_costs_warm_skipped", error=str(exc)[:200])
+
+    # Load the built-in integration credentials.
     #
-    # H4: lifespan startup — there is no request, no session and no bound
-    # tenant, and the destination (`configure_litellm` / `configure_integrations`
-    # → `litellm.<provider>_api_key` + `os.environ`) is process-global anyway.
-    # See `acb_llm.client._ensure_keys_loaded`'s H4 note for the full argument;
-    # MT-1j slice 5 records this site rather than threading a guessed tenant
-    # through it (`saas_multitenancy.md` §11).
+    # Lifespan startup: there is no request, no session and no bound tenant.
+    # D58.2 (task 625): NO provider key goes into a process global here. Each
+    # direct model call takes its own organization's key per call
+    # (`acb_llm.client.call_credentials`). Task 4382 (H-43b) removed the
+    # first-boot seed that copied the env provider keys into the store of the
+    # sole organization: a platform key lives in the env only, so a rotated
+    # key reaches every call, and no organization looks as if it brought a
+    # key it did not. `configure_integrations` still writes `os.environ` for
+    # integration credentials. That is task 3176 (IN-3), not this site.
     try:
         from acb_llm.key_store import get_key_store
         store = get_key_store()
-        existing = await store.get_all()
-        if not existing:
-            _env_to_provider = {
-                "GEMINI_API_KEY": "gemini", "OPENAI_API_KEY": "openai",
-                "ANTHROPIC_API_KEY": "anthropic", "DEEPSEEK_API_KEY": "deepseek",
-                "OPENROUTER_API_KEY": "openrouter", "GROQ_API_KEY": "groq",
-                "MISTRAL_API_KEY": "mistral", "TOGETHER_API_KEY": "together",
-            }
-            for env_var, provider in _env_to_provider.items():
-                val = os.environ.get(env_var, "")
-                if val and val.strip():
-                    await store.put(provider, val.strip())
-        await store.configure_litellm()
         await store.configure_integrations()
         _log.info("gateway.keys_loaded_from_store")
     except Exception as exc:
@@ -356,6 +373,40 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await start_whatsapp_bot_sweep()
     except Exception as exc:
         _log.warning("gateway.whatsapp_bot_sweep_skipped", error=str(exc))
+
+    # WS-WB WB-1a: the retention sweep of `wa_event`, the ledger of the org
+    # numbers (whatsapp_bots.md §6.4). It binds each org in turn and deletes
+    # rows older than 14 days. An empty ledger costs one DELETE for each org
+    # an hour.
+    try:
+        from gateway.routes.whatsapp.org_events import (
+            start_sweep as start_wa_event_sweep,
+        )
+        await start_wa_event_sweep()
+    except Exception as exc:
+        _log.warning("gateway.wa_event_sweep_skipped", error=str(exc))
+
+    # WS-WB WB-5b: the consumer of the WhatsApp hand-over (whatsapp_bots.md
+    # §14.3). Every 5 s it binds each org of WHATSAPP_BOTS_ORGS in turn. With
+    # the flag empty, a pass reads nothing.
+    try:
+        from gateway.routes.whatsapp.org_handover import (
+            start_consumer as start_wa_handover_consumer,
+        )
+        await start_wa_handover_consumer()
+    except Exception as exc:
+        _log.warning("gateway.wa_handover_consumer_skipped", error=str(exc))
+
+    # WS-WB WB-1d-1: the media fetch of the org numbers (whatsapp_bots.md
+    # §14.3). Every 30 s it binds each org of WHATSAPP_BOTS_ORGS in turn. With
+    # the flag empty, a pass reads nothing and calls no driver.
+    try:
+        from gateway.routes.whatsapp.org_media import (
+            start_fetch as start_wa_media_fetch,
+        )
+        await start_wa_media_fetch()
+    except Exception as exc:
+        _log.warning("gateway.wa_media_fetch_skipped", error=str(exc))
 
     # Workflow scheduling subsystem — the orphan-run reconcile sweep and the
     # cron schedule scanner. Both carry a default-ON launch-defang kill-switch
@@ -433,6 +484,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         _log.info("gateway.crm_mirror_sync", started=crm_mirror_started)
     except Exception as exc:
         _log.warning("gateway.crm_mirror_sync_skipped", error=str(exc))
+
+    # Start the Salesforce mirror loop (gateway/crm_sync/salesforce_scheduler.py;
+    # spec crm_connectors.md §7.5, WS-MIR MIR-1c). It READS Salesforce into the
+    # mirror and writes nothing back. It is its own loop, apart from the Zoho
+    # loop. It always starts, and each tick reads SALESFORCE_MIRROR_ORGS, so a
+    # reload applies. With the flag empty a tick makes no DB or HTTP call.
+    try:
+        from gateway.crm_sync.salesforce_scheduler import start_salesforce_mirror_sync
+        sf_mirror_started = await start_salesforce_mirror_sync()
+        _log.info("gateway.salesforce_mirror_sync", started=sf_mirror_started)
+    except Exception as exc:
+        _log.warning("gateway.salesforce_mirror_sync_skipped", error=str(exc))
 
     # Start the Knowledge sync loop (gateway/kb_sync/scheduler.py; spec
     # knowledge_curation.md §7.2 and §22, WS-61 KC-3). It READS the Drive
@@ -565,11 +628,31 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.pending_ask_prune_skipped", error=type(exc).__name__)
     try:
+        # The retention of the act record registers its prune hook at import
+        # (WS-PZ MM-1, gateway/member_action_prune.py). Its own try, as above.
+        from gateway import member_action_prune as _member_action_prune  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.member_action_prune_skipped", error=type(exc).__name__)
+    try:
         # The stub of `align.check` registers at import (WS-ALN ALN-1,
         # gateway/align/check.py). Its own try, for the reason above.
         from gateway.align import check as _align_check  # noqa: F401
     except Exception as exc:
         _log.warning("gateway.align_jobs_skipped", error=str(exc))
+    try:
+        # The task vector kind and its prune hook register at import (WS-SF
+        # SF-1, gateway/routes/projects/task_vectors.py). Dark: the enqueue and
+        # the reconcile need TASK_VECTORS_ORGS. Its own try, for the reason above.
+        from gateway.routes.projects import task_vectors as _task_vectors  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.task_vector_jobs_skipped", error=type(exc).__name__)
+    try:
+        # The stored triage verdict kind registers at import (WS-SF SF-3b,
+        # gateway/align/triage.py). Dark: the enqueue needs TRIAGE_VERDICT_ORGS.
+        # Its own try, for the reason above.
+        from gateway.align import triage as _align_triage  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.align_triage_jobs_skipped", error=type(exc).__name__)
     try:
         # The headless turn (WS-AUTO AUTO-8a, gateway/jobs/headless_turn.py)
         # registers `auto.turn` at import, only with JOB_QUEUE on. Dark: no
@@ -585,6 +668,22 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.graph_jobs_skipped", error=str(exc))
     try:
+        # The Books customer pass of the graph (WS-KG KG-20,
+        # gateway/kb_entities/graph_connections.py) registers its detached kind
+        # and seed hook at import. Dark: the seed needs GRAPH_CONNECTION_ORGS,
+        # GRAPH_SWEEP_ORGS and API_CONNECTIONS_ORGS. Its own try, as above.
+        from gateway.kb_entities import graph_connections as _kg_connections  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.graph_connection_jobs_skipped", error=type(exc).__name__)
+    try:
+        # The profile of a connection (WS-SEM SEM-13e-3,
+        # gateway/connections/profile_job.py) registers its detached kind and
+        # its weekly seed hook at import. Dark: each start needs
+        # CONNECTION_MODEL_ORGS. Its own try, as above.
+        from gateway.connections import profile_job as _profile_job  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.profile_jobs_skipped", error=type(exc).__name__)
+    try:
         # The failure sync kind, its seed hook and its prune hook register at
         # import (WS-TOF TOF-2e, gateway/failures/sync.py). Dark: each needs
         # TOOL_FAILURE_TASKS and the three ids. Its own try, for the reason above.
@@ -598,6 +697,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         from gateway import provider_alerts as _provider_alerts  # noqa: F401
     except Exception as exc:
         _log.warning("gateway.provider_alert_jobs_skipped", error=type(exc).__name__)
+    try:
+        # The write-back kind of GitHub issues registers at import (WS-SF
+        # SF-8a, gateway/github_writeback.py). Dark: no hook enqueues it yet
+        # (SF-8b), and GITHUB_WRITEBACK_ORGS ships empty. Its own try, as above.
+        from gateway import github_writeback as _github_writeback  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.github_writeback_jobs_skipped", error=type(exc).__name__)
     try:
         from gateway.jobs.worker import start_job_worker
         _log.info("gateway.job_worker", started=await start_job_worker())
@@ -713,6 +819,39 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         pass
 
+    try:
+        from gateway.routes.whatsapp.org_events import (
+            stop_sweep as stop_wa_event_sweep,
+        )
+        await stop_wa_event_sweep()
+    except Exception:
+        pass
+
+    # WS-WB WB-5b: stop the hand-over consumer BEFORE the drain of the org
+    # send writes below, so a write of a reply that the stop cancelled is in
+    # that drain. Bounded to `CONSUMER_STOP_S` (0.5 s), and the restart gap
+    # counts it (test_gateway_drain.py). A row that the stop cut stays
+    # `running`, and the stale rule ends it `reply_unsure`. It never sends again.
+    try:
+        from gateway.routes.whatsapp.org_handover import (
+            stop_consumer as stop_wa_handover_consumer,
+        )
+        await stop_wa_handover_consumer()
+    except Exception:
+        pass
+
+    # WS-WB WB-1d-1: stop the media fetch of the org numbers. Bounded to
+    # `FETCH_STOP_S` (0.2 s), and the restart gap counts it
+    # (test_gateway_drain.py). A row that the stop cut stays open, and the
+    # next start fetches it again.
+    try:
+        from gateway.routes.whatsapp.org_media import (
+            stop_fetch as stop_wa_media_fetch,
+        )
+        await stop_wa_media_fetch()
+    except Exception:
+        pass
+
     # Stop the CRM ⟷ Zoho sync loop. Unconditional, like every other
     # supervised loop here: a flag-gated loop that never started is still
     # stopped, so the shutdown path never has to know why it is absent.
@@ -726,6 +865,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.crm_sync.scheduler import stop_crm_mirror_sync
         await stop_crm_mirror_sync()
+    except Exception:
+        pass
+
+    # Stop the Salesforce mirror loop and wait for a run that it started.
+    try:
+        from gateway.crm_sync.salesforce_scheduler import stop_salesforce_mirror_sync
+        await stop_salesforce_mirror_sync()
     except Exception:
         pass
 
@@ -888,6 +1034,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         pass
 
+    # WS-WB WB-1c: wait for each org send write that outlived a cancel of its
+    # caller. Meta already has those messages. Bounded to 2 s with the grace
+    # for each cancel, and a write that does not end logs `record_failed`
+    # (whatsapp_bots.md §14.3 WB-1c). The restart gap counts the 2 s
+    # (test_gateway_drain.py).
+    try:
+        from gateway.routes.whatsapp.org_send import drain_pending_writes
+        await drain_pending_writes()
+    except Exception:
+        pass
+
     # Flush audit writes that are still on worker threads. `acb_audit.record`
     # is non-blocking on the event loop (BO-10), which means an event recorded
     # moments before shutdown is in flight rather than committed; exiting here
@@ -916,7 +1073,7 @@ async def _prewarm_prompt_cache() -> None:
     if os.environ.get("PROMPT_CACHE_PREWARM", "0") != "1":
         return
     try:
-        from acb_llm.client import _TIER_MODEL, ensure_model_registered
+        from acb_llm.client import _TIER_MODEL, call_credentials, ensure_model_registered
         from acb_llm.prompt_cache import is_anthropic_model
         from litellm import acompletion
         from orchestrator.agents import build_orchestrator_agent
@@ -949,6 +1106,10 @@ async def _prewarm_prompt_cache() -> None:
             warmed.add(model)
             ensure_model_registered(model)
             try:
+                # D58.2: no tenant is bound at startup. With BYOK off
+                # `call_credentials` answers the operator's platform key. With
+                # BYOK on, the sole organization's stored key, and else the
+                # platform key. Never a key that a process global holds.
                 await acompletion(
                     model=model,
                     messages=[
@@ -957,6 +1118,7 @@ async def _prewarm_prompt_cache() -> None:
                     ],
                     max_tokens=1,
                     temperature=0.0,
+                    **(await call_credentials(model)),
                 )
                 _log.info(
                     "gateway.cache_prewarm_complete", tier=tier_id, model=model
@@ -1032,6 +1194,19 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # With GITHUB_APP_ENABLED off it answers 404. routes/github/webhook.py.
     "/webhooks/github",
 
+    # WS-MCP SW-72 — the release record that the deploy workflow posts.
+    # HMAC-SHA256 of the raw body (X-Metorite-Signature, through
+    # github.webhook.signature_ok) after a 64 KiB stream cap. The org comes
+    # only from the box setting RELEASE_RECORD_ORG, never from the body. With
+    # no RELEASE_RECORD_SECRET or no org it answers 404. It only stores the
+    # record. routes/releases.py.
+    "/releases",
+    # SW-72 — the signed read of the newest stored record, the base of the
+    # next record. The same cap, 404, HMAC and org checks as /releases, and a
+    # probe more than 5 minutes from now is 401. It reads in
+    # tenant_session(box org) and never writes. routes/releases.py.
+    "/releases/last",
+
     # Agent dispatch — HMAC-SHA256 over the raw body (X-CC-Signature), and it
     # fails closed when unconfigured. See routes/agent.verify_webhook_signature.
     "/agent/webhook/{source}",
@@ -1070,6 +1245,10 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # Meeting-bot worker callbacks — machine-authed by MEETING_BOT_TOKEN.
     "/notes/meetings/{meeting_id}/live/segment",
     "/notes/stt/bot-live-token",
+    # Task 4126: the worker asks if it may stream. The route checks the bot
+    # token first, then binds the tenant of the meeting through the SECURITY
+    # DEFINER `notes_meeting_org`. The body is {wanted, reason} only.
+    "/notes/meetings/{meeting_id}/live/wanted",
 
     # Workflow webhook trigger — the unguessable per-workflow hook token IS
     # the credential (+ optional HMAC); rate-limited and it only fires
@@ -1091,12 +1270,17 @@ def docs_enabled(env: str) -> bool:
 
 _docs_enabled = docs_enabled(get_settings().acb_env)
 
+from gateway.routes.projects.run_gate import RUN_ALLOWED_ROUTES  # noqa: E402
+
 app = FastAPI(
     title="AI Company Brain — Gateway",
     version="0.0.1",
     description="Pull queries, push notifications, approvals. See project-docs/system_architecture.md §3.",
     lifespan=lifespan,
-    dependencies=[require_authenticated(public=PUBLIC_ROUTES)],
+    # H-444 gap 4: a dispatched run reaches only `RUN_ALLOWED_ROUTES`. The
+    # gate is this one dependency, so each route of the app passes it.
+    dependencies=[require_authenticated(
+        public=PUBLIC_ROUTES, run_allowed=RUN_ALLOWED_ROUTES)],
     docs_url="/docs" if _docs_enabled else None,
     redoc_url="/redoc" if _docs_enabled else None,
     openapi_url="/openapi.json" if _docs_enabled else None,
@@ -1247,8 +1431,8 @@ async def _db_unavailable(request: Request, exc: Exception):
             headers={"Retry-After": "3"},
             content={
                 "detail": (
-                    "Metorite is busy for a moment, often during an update."
-                    " Try again in a moment."
+                    branded("Metorite is busy for a moment, often during an update."
+                    " Try again in a moment.")
                 ),
                 "code": "db_busy",
             },
@@ -1274,6 +1458,31 @@ async def _provider_did_not_answer(request: Request, exc: ProviderDidNotAnswer):
     return JSONResponse(
         status_code=503, headers={"Retry-After": "60"},
         content={"detail": exc.detail, "code": "provider_did_not_answer"},
+    )
+
+
+# ── A sign-in check that got no answer is a 503, not a 500 ───────────────────
+# Task 4211. `authenticate()` gives False only for a refusal. A timeout, a 5xx
+# or a 429 of the check raises `ProviderSignInUnchecked`, so a route that
+# calls it with no handler of its own answers 503 with the words of
+# `provider_errors.sign_in_unchecked`, and not a 500.
+# Fence: tests/unit/test_email_sign_in_check.py.
+from email_ingestion.providers.base import ProviderSignInUnchecked  # noqa: E402
+
+
+@app.exception_handler(ProviderSignInUnchecked)
+async def _provider_sign_in_unchecked(request: Request, exc: ProviderSignInUnchecked):
+    from gateway.routes.email.provider_errors import (
+        SIGN_IN_RETRY_AFTER_SECS,
+        SIGN_IN_UNCHECKED_DETAIL,
+    )
+    _log.warning(
+        "email.sign_in_unchecked",
+        extra={"mail_path": request.url.path, "mail_step": exc.step},
+    )
+    return JSONResponse(
+        status_code=503, headers={"Retry-After": str(SIGN_IN_RETRY_AFTER_SECS)},
+        content={"detail": SIGN_IN_UNCHECKED_DETAIL, "code": "sign_in_unchecked"},
     )
 
 
@@ -1441,6 +1650,13 @@ class TenantScopeMiddleware:
             release_tenant(token)
 
 
+# SBX-2 (agent_sandbox.md §12.2 decision 9): the 4 MB cap and the log line of
+# each call that the sandbox sibling of branch 0 admitted. Pure ASGI, and
+# inside TenantScopeMiddleware, so the record of the call and the route run
+# in one task. Every other request passes through byte for byte.
+from gateway.sandbox_door import SandboxDoorLimits  # noqa: E402
+
+app.add_middleware(SandboxDoorLimits)
 app.add_middleware(TenantScopeMiddleware)
 
 # WS-41 I-7: cap an import upload BEFORE it is read. FastAPI spools a whole
@@ -1578,6 +1794,7 @@ if _HAS_MAF:
                 enriched = await enrich_instructions_with_memory(
                     agent, user_id, last_user_msg,
                     thread_id=_thread_id_for_mem,
+                    organization_id=_organization_id,
                 )
                 opts = agent.default_options
                 if isinstance(opts, dict) and enriched:
@@ -1794,7 +2011,10 @@ if _HAS_MAF:
                     get_detached_task,
                     run_detached,
                 )
-                from orchestrator.stream_relay import SupersedeRefused
+                from orchestrator.stream_relay import (
+                    RunOrgMissing,
+                    SupersedeRefused,
+                )
                 try:
                     # `actor` is not decoration: run_detached's reset DELETES the
                     # thread's event log, and without a recorded owner this
@@ -1814,6 +2034,20 @@ if _HAS_MAF:
                         organization_id=_organization_id,
                     ):
                         yield f"data: {_json.dumps(evt)}\n\n"
+                except RunOrgMissing:
+                    # Task 4348 slice 2b-1: the session has no org. The start
+                    # refused before any state changed, and the generator
+                    # never ran. A refusal, never the direct stream below.
+                    _log.warning("copilot_chat.run_org_missing")
+                    yield "data: " + _json.dumps({
+                        "type": "RUN_ERROR",
+                        "code": "run_org_missing",
+                        "message": (
+                            "This session has no organization, so the "
+                            "assistant cannot run here."
+                        ),
+                    }) + "\n\n"
+                    return
                 except SupersedeRefused:
                     _log.warning("copilot_chat.supersede_refused")
                     yield "data: " + _json.dumps({
@@ -1890,6 +2124,18 @@ except Exception:  # pragma: no cover
     pass
 
 try:
+    # WS-LNK LNK-2 — the approve form of a local connector
+    # (integrations_console.md §3.8.4). Dark: while LINK_CONNECTOR_ORGS does
+    # not hold the org, each route answers 404. Behind the member session, so
+    # it is NOT in PUBLIC_ROUTES. The two public routes of the pairing live
+    # on the agent edge.
+    from gateway.routes.integrations_connectors import router as _connectors_router
+
+    app.include_router(_connectors_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
     # WS-54 IN-8a — MCP OAuth for an org connection. Dark: with
     # MCP_OAUTH_ENABLED off, each of its routes answers 404.
     from gateway.routes.integrations_mcp_oauth import router as _mcp_oauth_router
@@ -1906,6 +2152,16 @@ try:
     from gateway.routes.integrations_api_connect import router as _api_connect_router
 
     app.include_router(_api_connect_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # MIR-1b — the three routes of the Salesforce mirror. Dark: while
+    # API_CONNECTIONS_ORGS and SALESFORCE_MIRROR_ORGS do not both hold the
+    # org, each route answers 404.
+    from gateway.routes.integrations_salesforce_mirror import router as _sf_mirror_router
+
+    app.include_router(_sf_mirror_router)
 except Exception:  # pragma: no cover
     pass
 
@@ -1940,6 +2196,15 @@ try:
     from gateway.routes.github.webhook import router as _github_webhook_router
 
     app.include_router(_github_webhook_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # WS-MCP SW-72 — POST /releases, in PUBLIC_ROUTES above. It
+    # authenticates itself with the HMAC of agent_coordination.md row SW-72.
+    from gateway.routes.releases import router as _releases_router
+
+    app.include_router(_releases_router)
 except Exception:  # pragma: no cover
     pass
 
@@ -2521,6 +2786,26 @@ except Exception:  # pragma: no cover
 from gateway.routes.agent_kit import router as _agent_kit_router  # noqa: E402
 
 app.include_router(_agent_kit_router)
+
+# SBX-3a (agent_sandbox.md §12.5 decision 4): the one write route of the
+# sandbox door, `POST /sandbox/v1/batch`. Only a sandbox call reaches it, and
+# the door stays off while `SANDBOX_DOOR_ORGS` is empty. A plain import, so a
+# real import error stops the start and does not hide.
+from gateway.sandbox_batch import router as _sandbox_batch_router  # noqa: E402
+
+app.include_router(_sandbox_batch_router)
+
+# WS-MCP SW-77a — the heartbeat of an agent box (agent_coordination.md
+# SW-77a): the write of `report_box_health`, for a box token with
+# `box:runner` only. Dark: 404 while `AGENT_BOX_HEALTH_ORGS` does not hold the
+# caller's org. A plain import, so a real import error stops the start.
+from gateway.routes.box_health import machines_router as _box_machines_router  # noqa: E402
+from gateway.routes.box_health import router as _box_health_router  # noqa: E402
+
+app.include_router(_box_health_router)
+# WS-MCP SW-77b: the read `GET /agent-machines` (`list_agent_machines`), in
+# the same module, behind the same flag.
+app.include_router(_box_machines_router)
 
 try:
     # WS-MCP SW-94 — one policy store for agent work (agent_coordination.md

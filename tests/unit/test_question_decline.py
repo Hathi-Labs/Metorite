@@ -432,7 +432,7 @@ def test_the_route_relays_the_decline_to_the_parked_run(monkeypatch, fake_redis)
     calls: list[dict] = []
 
     def _resolve(rid, answer, was_freeform=True, *, thread_id, declined=False,
-                 responder=None):
+                 responder=None, taken=None):
         calls.append({"rid": rid, "answer": answer, "declined": declined, "thread": thread_id})
         return True
 
@@ -453,7 +453,7 @@ def test_the_route_relays_the_decline_to_the_parked_run(monkeypatch, fake_redis)
 def test_the_control_command_names_the_decline_only_on_a_decline(monkeypatch, fake_redis):
     sent: list[dict] = []
 
-    async def _dispatch(_tid: str, command: dict) -> bool:
+    async def _dispatch(_tid: str, command: dict, **_k) -> bool:
         sent.append(command)
         return True
 

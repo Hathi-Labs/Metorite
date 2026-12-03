@@ -57,6 +57,9 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
     share to others (D180.3, `package_host.md` §6.1), and its uninstall of
     PKG-8e. WS-STU B6a adds the third reader: `set_install_run_as`, because the
     right that installs the app names the member of a run with no viewer.
+    WS-STU J6b-1 adds `install_consent`, with one
+    `user.has_permission(SHARE_RIGHT)`: the right of the install reads what
+    the install asks.
 
     J2a (the read of a viewer, `ai_studio.md` §14 J2a) adds no reader. A
     viewer reads through an install that a holder of the verb made, and the
@@ -78,7 +81,9 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
     `list_approvals` (the list of an approver, 403 for each other caller), and
     `approve_approval` and `reject_approval`, which pass the answer to the
     store as `can_publish`. The ask of the owner (`request_approval`) reads no
-    right. Since A5c-2,
+    right. SBX-6c adds one reader: `read_approval`, the approver's read of
+    one pending version (403 for each other caller, and the answer goes to
+    the store as `can_publish`). Since A5c-2,
     `user.has_permission(ADMIN_RIGHT)` in `_delete_mode`: the admin
     path of a delete, which reads `admin:members:manage` (the seam of
     `routes/admin/members.py`) and no other right. No route gains a
@@ -93,10 +98,27 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
     (`request_skill_share`) reads no right. `skills.py` imports the name
     from `packages.py`, so the constant stays once.
 
+    SBX-1a adds one reader in `tool_gaps.py`: `list_tool_gaps`, the gap view
+    of an approver (`agent_sandbox.md` §9.2), with one
+    `user.has_permission(SHARE_RIGHT)` (403 for each other caller). It
+    imports the name from `packages.py`. The test takes out its one entry of
+    each list first.
+
     WS-STU B1b-3 adds one reader of another right: `approve_mcp_tool` reads
     `integrations:manage` (`routes/integrations.MANAGE_PERMISSION`), the right
     that connects and edits an MCP server. It reads no share verb. The test
-    takes out its one entry first."""
+    takes out its one entry first.
+
+    WS-STU J7a adds one reader of another right: `_admin_gate` of
+    `code_settings.py` reads `admin:access:manage` (`CODE_ADMIN_RIGHT`), the
+    right of `routes/crm/access.py` `ADMIN_PERMISSION`. Each of the four
+    admin routes of the code right calls it. It reads no share verb. The
+    test takes out its one entry first.
+
+    WS-STU J3c-2 adds one reader in `skills.py`: `set_skill_state`, with one
+    `user.has_permission(SHARE_RIGHT)`. A holder of the verb pauses and
+    resumes an `org` skill of another member (the answer goes to the store
+    as `can_publish`), only for an org in `WORKFLOW_STOP_ORGS`."""
     import ast
 
     from gateway.routes.studio import packages
@@ -134,34 +156,51 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
         names.remove(share_name)
         calls.remove(share_call)
     # WS-STU J2c: the skill share reads the verb once in each of four handlers.
+    # WS-STU J3c-2: the holder path of the skill state reads it once too.
     for handler in ("list_skill_shares", "approve_skill_share", "reject_skill_share",
-                    "unshare_skill"):
+                    "unshare_skill", "set_skill_state"):
         share_name = ("skills.py", handler, "Load")
         share_call = ("skills.py", handler, "user.has_permission(SHARE_RIGHT)")
         assert names.count(share_name) == 1 and calls.count(share_call) == 1, (
             handler, names, calls)
         names.remove(share_name)
         calls.remove(share_call)
+    # SBX-1a: the gap view of an approver reads the verb once.
+    gaps_name = ("tool_gaps.py", "list_tool_gaps", "Load")
+    gaps_call = ("tool_gaps.py", "list_tool_gaps", "user.has_permission(SHARE_RIGHT)")
+    assert names.count(gaps_name) == 1 and calls.count(gaps_call) == 1, (names, calls)
+    names.remove(gaps_name)
+    calls.remove(gaps_call)
     # WS-STU B1b-3: the approval of an MCP tool reads the connections right once.
     approve_call = ("actions.py", "approve_mcp_tool",
                     "user.has_permission(_integrations.MANAGE_PERMISSION)")
     assert calls.count(approve_call) == 1, calls
     calls.remove(approve_call)
+    # WS-STU J7a: the admin routes of the code right read the access right once.
+    code_call = ("code_settings.py", "_admin_gate", "user.has_permission(CODE_ADMIN_RIGHT)")
+    assert calls.count(code_call) == 1, calls
+    calls.remove(code_call)
 
     assert verbs == [("packages.py", "<module>", "constant")], verbs
     assert sorted(names) == [("packages.py", "<module>", "Store"),
                              ("packages.py", "approve_approval", "Load"),
+                             ("packages.py", "install_consent", "Load"),
                              ("packages.py", "install_package", "Load"),
                              ("packages.py", "list_approvals", "Load"),
+                             ("packages.py", "read_approval", "Load"),
                              ("packages.py", "reject_approval", "Load"),
                              ("packages.py", "set_install_run_as", "Load"),
                              ("packages.py", "uninstall_package", "Load")], names
     assert sorted(calls) == [("packages.py", "_delete_mode", "user.has_permission(ADMIN_RIGHT)"),
                              ("packages.py", "approve_approval",
                               "user.has_permission(SHARE_RIGHT)"),
+                             ("packages.py", "install_consent",
+                              "user.has_permission(SHARE_RIGHT)"),
                              ("packages.py", "install_package",
                               "user.has_permission(SHARE_RIGHT)"),
                              ("packages.py", "list_approvals",
+                              "user.has_permission(SHARE_RIGHT)"),
+                             ("packages.py", "read_approval",
                               "user.has_permission(SHARE_RIGHT)"),
                              ("packages.py", "reject_approval",
                               "user.has_permission(SHARE_RIGHT)"),
@@ -240,9 +279,9 @@ def test_a_second_read_of_the_admin_right_fails() -> None:
     sources = _studio_sources()
     share = "    if not user.has_permission(SHARE_RIGHT):\n"
     text = sources["packages.py"].replace("\r\n", "\n")
-    assert text.count(share) == 5, (
-        "non-vacuity: the share checks of the install, the uninstall, the run_as (B6a), "
-        "the share of J2b-2 and the unshare of J2b-5 (unshare_package)")
+    assert text.count(share) == 6, (
+        "non-vacuity: the share checks of the install, the consent read (J6b-1), the "
+        "uninstall, the run_as (B6a), the share of J2b-2 and the unshare of J2b-5")
     mutated = {**sources, "packages.py": text.replace(
         share, "    if not (user.has_permission(SHARE_RIGHT) or user.has_permission(ADMIN_RIGHT)):\n", 1)}
     assert admin_right_reads(mutated) == sorted(
@@ -250,3 +289,161 @@ def test_a_second_read_of_the_admin_right_fails() -> None:
     other = {**sources, "skills.py": sources["skills.py"] + (
         "\n\ndef _peek(user):\n    return user.has_permission(f\"admin:members:manage\")\n")}
     assert admin_right_reads(other) == sorted([*_ADMIN_READS, ("skills.py", "_peek", "constant")])
+
+
+# ── G8a: the file routes ask the feature before the session ────────────────
+
+#: WS-STU G8a (task 4857). The two routes of the draft files, in
+#: ``packages.py``. Each asks ``members_holding_studio`` (through
+#: ``_studio_held``) BEFORE it opens its ``_tenant_session``, and passes the
+#: answer to the store as ``studio_held`` (J7a, ``code_right.code_refusal``).
+#: G8b (task 4858) adds ``_publish_draft``, the one publish path: it passes
+#: ``studio_held`` to ``store.publish_version``. Each key is a function of
+#: ``packages.py``, and its value is the store function that takes the answer.
+_FILE_ROUTES = {"get_draft_files": "get_draft_files", "save_draft_files": "save_draft_files",
+                "_publish_draft": "publish_version"}
+
+
+def _held_names(fn: Any) -> set[str]:
+    """The names to which *fn* assigns the answer of ``_studio_held(...)``,
+    with or without ``await``."""
+    import ast
+
+    names: set[str] = set()
+    for n in ast.walk(fn):
+        if not isinstance(n, ast.Assign):
+            continue
+        value = n.value.value if isinstance(n.value, ast.Await) else n.value
+        if isinstance(value, ast.Call) and getattr(value.func, "id", None) == "_studio_held":
+            names.update(t.id for t in n.targets if isinstance(t, ast.Name))
+    return names
+
+
+def file_route_order_gaps(src: str) -> list[str]:
+    """Each file route of *src* that opens its session before it asks the
+    feature, or that does not pass ``studio_held`` to the store. The value of
+    the keyword must be the name that holds the answer of ``_studio_held``
+    (G8b review, P3), so ``studio_held=True`` is a gap."""
+    import ast
+
+    tops = {t.name: t for t in ast.parse(src).body
+            if isinstance(t, ast.AsyncFunctionDef | ast.FunctionDef)}
+    gaps: list[str] = []
+    for name, target in _FILE_ROUTES.items():
+        fn = tops.get(name)
+        if fn is None:
+            gaps.append(f"{name}: missing")
+            continue
+        asked = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
+                 and getattr(n.func, "id", None) == "_studio_held"]
+        opened = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.AsyncWith)
+                  and any(getattr(i.context_expr.func, "id", None) == "_tenant_session"
+                          for i in n.items if isinstance(i.context_expr, ast.Call))]
+        stored = [n for n in ast.walk(fn) if isinstance(n, ast.Call)
+                  and getattr(n.func, "attr", None) == target]
+        given = [k.value for n in stored for k in n.keywords if k.arg == "studio_held"]
+        held = _held_names(fn)
+        if not asked or not opened or min(asked) >= min(opened):
+            gaps.append(f"{name}: the session opens before the feature answer")
+        if not given:
+            gaps.append(f"{name}: no studio_held to the store")
+        elif not all(isinstance(v, ast.Name) and v.id in held for v in given):
+            gaps.append(f"{name}: studio_held is not the feature answer")
+    helper = tops.get("_studio_held")
+    calls = {getattr(n.func, "id", None) for n in ast.walk(helper)
+             if isinstance(n, ast.Call)} if helper else set()
+    if "members_holding_studio" not in calls or "_tenant_session" in calls:
+        gaps.append("_studio_held: not the resolver alone")
+    return gaps
+
+
+def test_the_file_routes_ask_the_feature_before_the_session() -> None:
+    assert file_route_order_gaps(_studio_sources()["packages.py"]) == []
+
+
+def test_a_file_route_that_asks_inside_its_session_fails_the_scan() -> None:
+    """Non-vacuity: move the ask of each route into its session. G8b: the
+    publish path too. Then drop ``studio_held`` from the publish call."""
+    src = _studio_sources()["packages.py"].replace("\r\n", "\n")
+    ask = "    held = await _studio_held(user)\n    async with _tenant_session() as db:\n"
+    assert src.count(ask) == 3
+    moved = src.replace(ask, "    async with _tenant_session() as db:\n"
+                             "        held = await _studio_held(user)\n")
+    assert file_route_order_gaps(moved) == [
+        "get_draft_files: the session opens before the feature answer",
+        "save_draft_files: the session opens before the feature answer",
+        "_publish_draft: the session opens before the feature answer"]
+    keyword = "                                                  studio_held=held)"
+    assert src.count(keyword) == 1
+    dropped = src.replace(keyword, "                                                  )", 1)
+    assert file_route_order_gaps(dropped) == ["_publish_draft: no studio_held to the store"]
+
+
+def test_a_file_route_that_passes_a_constant_fails_the_scan() -> None:
+    """G8b review, P3. Non-vacuity: ``studio_held=True`` in each of the three
+    routes gives a gap, and so does a name that is not the answer of
+    ``_studio_held``. Each route still asks the feature, so only the value
+    is wrong."""
+    src = _studio_sources()["packages.py"].replace("\r\n", "\n")
+    keyword = "studio_held=held)"
+    assert src.count(keyword) == 3, "the save, the read and the publish"
+    for name in _FILE_ROUTES:
+        fn = src.index(f"def {name}(")
+        at = src.index(keyword, fn)
+        mutated = src[:at] + "studio_held=True)" + src[at + len(keyword):]
+        assert file_route_order_gaps(mutated) == [
+            f"{name}: studio_held is not the feature answer"], name
+    other = src.replace("studio_held=held)", "studio_held=pid)", 1)
+    assert len(file_route_order_gaps(other)) == 1
+
+
+# ── G16a: the read of the gate asks the feature before the session ─────────
+
+
+def mine_route_order_gaps(src: str) -> list[str]:
+    """WS-STU G16a (task 4787). ``get_my_code_right`` of ``code_settings.py``
+    must ask ``_studio_held`` BEFORE it opens its ``_tenant_session``, and pass
+    the answer to ``code_refusal`` as ``studio_held``. Each gap is a line."""
+    import ast
+
+    tops = {t.name: t for t in ast.parse(src).body
+            if isinstance(t, ast.AsyncFunctionDef | ast.FunctionDef)}
+    fn = tops.get("get_my_code_right")
+    if fn is None:
+        return ["get_my_code_right: missing"]
+    gaps: list[str] = []
+    asked = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
+             and getattr(n.func, "id", None) == "_studio_held"]
+    opened = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.AsyncWith)
+              and any(getattr(i.context_expr.func, "id", None) == "_tenant_session"
+                      for i in n.items if isinstance(i.context_expr, ast.Call))]
+    held = _held_names(fn)
+    passed = [n for n in ast.walk(fn) if isinstance(n, ast.Call)
+              and getattr(n.func, "attr", None) == "code_refusal"
+              and any(k.arg == "studio_held" and isinstance(k.value, ast.Name)
+                      and k.value.id in held for k in n.keywords)]
+    if not asked or not opened or min(asked) >= min(opened):
+        gaps.append("get_my_code_right: the session opens before the feature answer")
+    if not passed:
+        gaps.append("get_my_code_right: no studio_held to the gate")
+    return gaps
+
+
+def test_the_mine_route_asks_the_feature_before_the_session() -> None:
+    assert mine_route_order_gaps(_studio_sources()["code_settings.py"]) == []
+
+
+def test_a_mine_route_that_asks_inside_its_session_fails_the_scan() -> None:
+    """Non-vacuity: move the ask into the session, or drop ``studio_held``."""
+    src = _studio_sources()["code_settings.py"].replace("\r\n", "\n")
+    ask = "    held = await _studio_held(user)\n    async with _tenant_session() as db:\n"
+    assert src.count(ask) == 1
+    moved = src.replace(ask, "    async with _tenant_session() as db:\n"
+                             "        held = await _studio_held(user)\n")
+    assert mine_route_order_gaps(moved) == [
+        "get_my_code_right: the session opens before the feature answer"]
+    dropped = src.replace("user.email, studio_held=held)", "user.email, held)")
+    assert dropped != src
+    assert mine_route_order_gaps(dropped) == ["get_my_code_right: no studio_held to the gate"]
+    constant = src.replace("user.email, studio_held=held)", "user.email, studio_held=True)")
+    assert mine_route_order_gaps(constant) == ["get_my_code_right: no studio_held to the gate"]

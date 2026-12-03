@@ -1,6 +1,8 @@
 # Task references — links, pull requests, commits, pasted images and `#123` pills
 
-**Status:** ✅ BUILT. TR-1, TR-2 and TR-3 are live since 2026-10-13 (PR #956, migration 255 applied in production). TR-4 is live since 2026-10-13 (PR #955). TR-5 is built on branch `task-pills-v2`, with no migration, and ships in its own PR. Proposed 2026-10-13, owner directive. Verified against code on 2026-10-13 at `origin/main` 68e26cad.
+**Status:** ✅ BUILT. TR-1, TR-2 and TR-3 are live since 2026-10-13 (PR #956, migration 255 applied in production). TR-4 is live since 2026-10-13 (PR #955). TR-5 is built on branch `task-pills-v2`, with no migration, and ships in its own PR. Proposed 2026-10-13 by owner directive, and verified against code on 2026-10-13 at `origin/main` 68e26cad.
+
+**TR-5b status:** ✅ BUILT on branch `wordform-mt-1a140b5b`, with no flag and no migration (task 1595). The word form `task 3596` links in the chat reply ONLY (owner answer 7dbf65d9). It links a task that the reply used, or by the title after it (owner choice, 2026-11-30). The card and the saved links keep the bare `#N`.
 
 **Board row:** WS-57 (`work_plan.md` §2).
 
@@ -129,6 +131,68 @@ The owner asked for five things on 2026-10-13:
   - **One copy of each insert.** `refs.insert_ref` and `relations.insert_task_link` serve the routes and the text path. Each writes the `link` activity its route writes.
   - Fences: `test_task_refs_text_links.py` (R8 on a private database) and `taskRefs.test.ts`, both over `tests/fixtures/task_ref_cases.json`.
 
+### TR-5b — the word form `task 3596`, in the chat reply only (task 1595, built 2026-11-22, changed 2026-11-30)
+
+A chat answer often writes "task 3596" and not "#3596", and that number stayed text. The owner chose the narrow slice on 2026-11-22 (answer 209e4bcb). Later that day the owner limited it to the chat reply render (answer 7dbf65d9).
+
+**The owner's choice, 2026-11-30, on task 1595: "Link only a task that the reply really used."** The words `task N` link when the assistant read or made task N in that reply, or when the task's title follows the number. Ordinary counts and amounts stay text. So does a mention of a task that the assistant did not look up.
+
+**When it links.** `TaskWordRef` (`ChatTaskRef.tsx`) holds these steps, in order.
+
+1. While the block streams (it holds the caret), the words stay as written. There is no lookup. A finished block of the same turn can link.
+2. **The reply used the task.** Exactly one used task has the number, and a written «title», if any, is its title. The pill draws from the tool result, with no request.
+3. Two used tasks fit: the words stay, with no lookup. A written «title» can pick one of two tasks that share a number.
+4. No «title» follows: the words stay. **A word-form number is never looked up on its own.** A «name» of a person or a status is no title, and it keeps its own pill. So does a tag or a project.
+5. A «title» follows: the lookup (`GET /projects/search/refs`) links only when one visible task has that number AND that title. A title that disagrees leaves plain words, also for a used task. This is the rule of `#N «Title»`.
+
+**What "used in that reply" means** (`lib/turnTasks.ts`):
+
+- The result is part of THIS message: a tool of the turn, or a step of a sub-run that the turn asked (`subAgentTools`). The words of a sub-run's answer do not count.
+- The tool is a Projects tool, by its exact name (`PROJECT_CARD_TOOLS` and `OTHER_PROJECT_TOOLS`). An email, a CRM record and a connected MCP server count for nothing.
+- The call finished, and `entityIndex.ts` reads the number, the title and the id from its result.
+- The turn is by an agent that owns tasks (`taskRefModeForTurn`). Any other turn links no word form.
+
+**History.** A saved turn keeps its tool events, so it links the same tasks after a reload. A turn saved with no tool events links only by a title.
+
+**Forms for a used task only** (rule 9, `findUsedWordRefs`). The reply read or made the task, so these name it too. For a task that the reply did not use, they link nothing, and they ask nothing.
+
+- A colon: `Created task 12: Fix the login.` and `Task 12: done.`
+- The word priority: `Raised task 12 priority to High.`
+- `task number 12` and `task no. 12`.
+- A list after the plural: `Tasks 12 and 235` and `tasks 12, 34 and 235`. Each number links only when the reply used it. One number after `tasks` is a count.
+- A «title» after one of these joins it when it is the title of that used task, also past a colon (`task 12: «Fix the login»`). Another title leaves the words as written.
+
+The guards of a count, an amount and a range still hold. They are `%`, `of N`, a range, a decimal, a time (`task 10:30`) and the card line `task 1: #7`. A `%` or `of N` after a list refuses the whole list. A URL, another kind of number and the other rank words of rule 7 refuse a number too.
+
+**What a written title is.** "The task title follows" means the «title» form: the «name» that follows the number, with only white space between them. Code cannot know that other words are a title without a lookup. So `task 235 Spec the tool` stays words when the reply did not use task 235.
+
+A «name» is not a title when it resolves to a person, a status, a tag or a project, and no task carries it. The index of the reply decides this, so a status that the turn never printed reads as a title.
+
+**One pill.** `task 235 «Title»` is one node of the Markdown plugin, so it draws one pill and one link, as `#235 «Title»` does. `task ` stays words before it.
+
+**Where it holds.** `findTaskRefs` takes the option `{ wordForm: true }`, and it is off by default. `remarkEntityPills.ts` reads it only in a mode with names. `MarkdownBody` and `MarkdownMessage` take the prop `wordForm`, whose value is the used tasks. Only `MessageBubble` sets it, on the two renders of the reply.
+
+**Where it does not hold.** The task card's title, description and comments (`TaskRefText`, `TaskBody`) keep rules 1 to 7. So do a generative-UI card, `ProjectUpdateLine` and every other caller. The gateway's `text_links.py` saves links from a `#N` only, as before task 1595. A task number counts inside its root, so `task 3` in ordinary text is often a count or a heading.
+
+**A `#N` does not change.** Its rules, its lookup and its pill are those of TR-5.
+
+**The finder.** The word `task`, in any case, then spaces, tabs or no-break spaces on the same line, then a number that obeys rule 1. Examples: `task 3596`, `Task 12` and `(task 3596)`. `task #12` uses the old `#` rule.
+
+- **No candidate of rule 8:** `tasks 3`, `multitask 5`, `subtask 6`, `my-task 4`, `task12`, `task-12`, `task: 12` and a line break after `task`. A `/` or a dash with a digit after the number makes none too (`task 3/4`, `task 5-7`, and the same with an en dash). A `%` after the number makes it an amount (`task 80%`). A number or a word `task` that is part of a URL makes none. The old guards still apply from the number.
+- **A position is none.** The Projects tools write `task 5 of 7` (`forms.py`) and the card line `task 1: #7 «Fix the extruder»` (`guarded.py`). So `of` and a digit after the number make none (`task 5 of7` too). A colon after the number makes none, and so `task 10:30` is none. The `#7` in that card line still links.
+
+**Known limits.**
+
+- A count whose number equals a used task still links: "do the task 3 times" in a reply that read task 3. So does a plan step ("Task 3: set up the box").
+- After a colon, other words are not read as a title. `task 12: Buy milk` links the used task 12.
+- The My Tasks tools (`my_tasks_*`) print no task number, so their tasks are never used tasks.
+- The stream cuts a tool result at 2000 characters. A task after the cut is not a used task.
+- `**task 235** «Title»` has the title outside the run of the number, so it draws as the number and the name apart.
+
+**Fences.** `taskRefs.test.ts` runs the `cases` and `used_cases` of `src/lib/taskRefWordForm.cases.json`. Its source fence fails when a file other than `MessageBubble.tsx` sets `wordForm`. `chatTaskPills.test.ts` runs the `turn_cases` of that file and holds the chat reply from end to end. `turnTasks.test.ts` holds the used tasks.
+
+`TaskPanelHeader.test.ts` and `taskRefs.test.ts` hold the card. `tests/fixtures/task_ref_cases.json` and `test_task_refs_text_links.py` do not change.
+
 ## 7. Verification commands
 
 ```
@@ -158,3 +222,7 @@ R8: run the route test against a private database (`bash scripts/dev_db.sh`), ne
 - 2026-10-13 — TR-5 built on branch `task-pills`. §4 names the merged exports. §6 TR-5 records the root rule, the caps and the write paths.
 - 2026-10-13 — TR-5 review round 1. A root resolves a number alone, with no fallback. Only a number that is new in the edit links. The two Markdown layers share one case file. One save links at most 25 tasks. The My Tasks title and the organize steps join.
 - 2026-10-18 — §2, §3 and §8 point to `github_integration.md`, which now plans the GitHub App, the webhook and the merge rule.
+- 2026-11-22 — TR-5b built (task 1595). By owner answer 7dbf65d9, the word form `task 3596` links in the chat reply only. The card and the saved links keep the bare `#N`. The status header and §6 TR-5b say so.
+- 2026-11-30 — TR-5b ported onto current `main` (task 1595). A percent and a dash range after the word form make no reference.
+- 2026-11-30 — TR-5b changed by the owner's choice on task 1595. The word form links only a task that the reply used, or by the «title» after it. It never looks a number up on its own.
+- 2026-11-30 — Review round: a used task links past a colon and `priority`, in a plural list and as `task number N`. A «name» of a person, a status, a tag or a project keeps its pill.

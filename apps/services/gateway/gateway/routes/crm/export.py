@@ -115,6 +115,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user, require_permission
 from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
+from gateway import xlsx_export
 from gateway.csv_export import csv_cell, csv_document, csv_lines
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
@@ -367,55 +368,68 @@ def _too_many(entity: Entity, total: int, *, at_least: bool = False) -> HTTPExce
     )
 
 
-async def _export(
-    entity: Entity, params: ExportParams, user: Any = None,
-) -> Response:
-    """The caller's current filter, as a CSV file. One implementation, four
-    entities — the shape ``records._list`` uses for the same reason."""
-    async with _tenant_session() as db:
-        # WS-53 CRM-C7: the ONE list builder (``records.list_query``) — the
-        # converted-lead rule, the related lists, ``me``, the CRM-Q8 filters,
-        # the WHERE clause and the ORDER BY, with each of their 422s. So the
-        # file is the list on screen. Its `limit` is the PAGE clamp and is
-        # never read here; see rule 2 in the module docstring.
-        query = await list_query(db, entity, params, user)
-        total = int((await db.execute(
-            text(f"SELECT count(*) FROM {entity.table}{query.where}"),
-            query.params,
-        )).scalar() or 0)
-        if total > MAX_EXPORT_ROWS:
-            # Cheap and early: refused before a single row is rendered, and the
-            # count is exact so the message can name it. It is not the only
-            # gate — see the render below.
-            raise _too_many(entity, total)
+async def read_filtered(
+    db: Any, entity: Entity, params: ExportParams, user: Any = None,
+) -> list[dict[str, Any]]:
+    """Every record that *params* picks, in the list's order, or the refusal of
+    rule 3. The one read of the CSV export and of the spreadsheet export
+    (``spreadsheet.py``, DOC-6), so both cover exactly the rows of the list.
+    """
+    # WS-53 CRM-C7: the ONE list builder (``records.list_query``) — the
+    # converted-lead rule, the related lists, ``me``, the CRM-Q8 filters,
+    # the WHERE clause and the ORDER BY, with each of their 422s. So the
+    # file is the list on screen. Its `limit` is the PAGE clamp and is
+    # never read here; see rule 2 in the module docstring.
+    query = await list_query(db, entity, params, user)
+    total = int((await db.execute(
+        text(f"SELECT count(*) FROM {entity.table}{query.where}"),
+        query.params,
+    )).scalar() or 0)
+    if total > MAX_EXPORT_ROWS:
+        # Cheap and early: refused before a single row is rendered, and the
+        # count is exact so the message can name it. It is not the only
+        # gate — see the render below.
+        raise _too_many(entity, total)
 
-        inner = (
-            f"SELECT * FROM {entity.table}{query.where} "
-            f"ORDER BY {query.order_by} LIMIT :cap"
-        )
-        rows = (await db.execute(
-            # The same `project_joined` wrapper `core.run_list` uses, so a deal
-            # carries its organization's name here exactly as it does on the
-            # board. Without it the Company column would be empty on every
-            # row, which reads as missing data rather than a missing join.
-            text(project_joined(entity, inner, qualify(query.order_by, "base"))),
-            # ⚠️ **cap + 1, and the check below is what makes it a refusal.**
-            # `_tenant_session()` opens one transaction but Postgres defaults to
-            # READ COMMITTED, so the count and this render take DIFFERENT
-            # snapshots: count answers 9,998 (no 422), the auto-lead path
-            # inserts five matching rows, and a `LIMIT :cap` of exactly
-            # MAX_EXPORT_ROWS then returns exactly MAX_EXPORT_ROWS — a partial
-            # file with a 200 and no warning, which is the one outcome rule 3
-            # forbids. Fetching one row past the cap makes "did this overflow"
-            # a property of the rendered set rather than of a count taken
-            # earlier, so the invariant no longer depends on the two agreeing.
-            # This is NOT the calendar's truncate-and-say-so probe: the extra
-            # row is never rendered, it is the evidence for a refusal.
-            {**query.params, "cap": MAX_EXPORT_ROWS + 1},
-        )).fetchall()
-        if len(rows) > MAX_EXPORT_ROWS:
-            raise _too_many(entity, len(rows), at_least=True)
-        exported = [row_to_dict(r, entity.model) for r in rows]
+    inner = (
+        f"SELECT * FROM {entity.table}{query.where} "
+        f"ORDER BY {query.order_by} LIMIT :cap"
+    )
+    rows = (await db.execute(
+        # The same `project_joined` wrapper `core.run_list` uses, so a deal
+        # carries its organization's name here exactly as it does on the
+        # board. Without it the Company column would be empty on every
+        # row, which reads as missing data rather than a missing join.
+        text(project_joined(entity, inner, qualify(query.order_by, "base"))),
+        # ⚠️ **cap + 1, and the check below is what makes it a refusal.**
+        # `_tenant_session()` opens one transaction but Postgres defaults to
+        # READ COMMITTED, so the count and this render take DIFFERENT
+        # snapshots: count answers 9,998 (no 422), the auto-lead path
+        # inserts five matching rows, and a `LIMIT :cap` of exactly
+        # MAX_EXPORT_ROWS then returns exactly MAX_EXPORT_ROWS — a partial
+        # file with a 200 and no warning, which is the one outcome rule 3
+        # forbids. Fetching one row past the cap makes "did this overflow"
+        # a property of the rendered set rather than of a count taken
+        # earlier, so the invariant no longer depends on the two agreeing.
+        # This is NOT the calendar's truncate-and-say-so probe: the extra
+        # row is never rendered, it is the evidence for a refusal.
+        {**query.params, "cap": MAX_EXPORT_ROWS + 1},
+    )).fetchall()
+    if len(rows) > MAX_EXPORT_ROWS:
+        raise _too_many(entity, len(rows), at_least=True)
+    exported = [row_to_dict(r, entity.model) for r in rows]
+    return exported
+
+
+async def _export(
+    entity: Entity, params: ExportParams, user: Any = None, fmt: str = "csv",
+) -> Response:
+    """The caller's current filter, as a CSV file, or with *fmt* ``xlsx`` as
+    an Excel file (task 4139). One implementation, four entities — the shape
+    ``records._list`` uses for the same reason. Both formats hold the same
+    columns and the same rows."""
+    async with _tenant_session() as db:
+        exported = await read_filtered(db, entity, params, user)
         extra = await custom_columns(db, entity)
         # CRM-Q17a-1: None outside CRM_FILL_RANK_ORGS, so the file keeps each column.
         empty = set(await empty_columns(
@@ -426,6 +440,18 @@ async def _export(
         c for c in COLUMNS[entity.slug]
         if c[0] not in empty or not _blank_in_each(entity, c[0], exported)
     )
+    if fmt == "xlsx":
+        # Task 4139: the same header and rows, through the one XLSX writer.
+        return xlsx_export.list_workbook(
+            [header for _, header in columns] + [c.label for c in extra],
+            [
+                [_cell(entity, key, row) for key, _ in columns]
+                + [custom_cell((row.get("custom") or {}).get(c.key), c.options)
+                   for c in extra]
+                for row in exported
+            ],
+            filename=f"crm-{entity.slug}.xlsx", sheet=entity.slug.capitalize(),
+        )
     return Response(
         content=csv_document(
             [header for _, header in columns] + [c.label for c in extra],
@@ -495,6 +521,42 @@ async def export_organizations_csv(
     return await _export(ORGANIZATIONS, params, user)
 
 
+# Task 4139: the same four exports as Excel files. The filters, the cap and
+# the refusal are the CSV's, because both call `_export`.
+
+
+@router.get("/export/leads.xlsx")
+async def export_leads_xlsx(
+    params: ExportParams = Depends(),
+    user: UserContext = Depends(get_current_user),
+) -> Response:
+    return await _export(LEADS, params, user, fmt="xlsx")
+
+
+@router.get("/export/deals.xlsx")
+async def export_deals_xlsx(
+    params: ExportParams = Depends(),
+    user: UserContext = Depends(get_current_user),
+) -> Response:
+    return await _export(DEALS, params, user, fmt="xlsx")
+
+
+@router.get("/export/contacts.xlsx")
+async def export_contacts_xlsx(
+    params: ExportParams = Depends(),
+    user: UserContext = Depends(get_current_user),
+) -> Response:
+    return await _export(CONTACTS, params, user, fmt="xlsx")
+
+
+@router.get("/export/organizations.xlsx")
+async def export_organizations_xlsx(
+    params: ExportParams = Depends(),
+    user: UserContext = Depends(get_current_user),
+) -> Response:
+    return await _export(ORGANIZATIONS, params, user, fmt="xlsx")
+
+
 # ── The whole CRM as one ZIP (CRM-X0) ───────────────────────────────────────
 
 #: ``(file in the ZIP, table)``, in the order the files are written.
@@ -506,6 +568,15 @@ ZIP_ENTITIES: tuple[tuple[str, str], ...] = (
     ("activities.csv", "crm_activities"),
     ("module_records.csv", "crm_module_records"),
 )
+
+#: MIR-1b (``crm_connectors.md`` §4.8): the rows of a table that the ZIP
+#: leaves out. The Salesforce mirror is not the CRM's, and a CRM admin may
+#: hold no grant of the Salesforce connection (§4.7). The literal matches
+#: ``crm_sync.salesforce_mirror.EXT_SOURCE``. Fence:
+#: ``tests/unit/test_salesforce_mirror_r8.py``.
+ZIP_KEEP: dict[str, str] = {
+    "crm_module_records": "ext_source IS DISTINCT FROM 'salesforce'",
+}
 
 #: Rows read at a time. The memory of one request holds one page of one table.
 ZIP_PAGE_ROWS = 1000
@@ -556,6 +627,8 @@ async def _pages(db: Any, table: str, org: str) -> AsyncIterator[list[Any]]:
     after: str | None = None
     while True:
         where = "organization_id = CAST(:o AS uuid)"
+        if table in ZIP_KEEP:
+            where += f" AND {ZIP_KEEP[table]}"
         params: dict[str, Any] = {"o": org, "n": ZIP_PAGE_ROWS}
         if after is not None:
             where += " AND id > CAST(:after AS uuid)"
@@ -627,12 +700,22 @@ HANDLERS = {
     "organizations": export_organizations_csv,
 }
 
+#: Task 4139: slug → the Excel twin of each handler above.
+XLSX_HANDLERS = {
+    "leads": export_leads_xlsx,
+    "deals": export_deals_xlsx,
+    "contacts": export_contacts_xlsx,
+    "organizations": export_organizations_xlsx,
+}
+
 
 __all__ = [
     "COLUMNS",
     "HANDLERS",
     "MAX_EXPORT_ROWS",
+    "XLSX_HANDLERS",
     "ZIP_ENTITIES",
+    "ZIP_KEEP",
     "ZIP_PAGE_ROWS",
     "ExportParams",
     "zip_stream",

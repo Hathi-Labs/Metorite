@@ -115,7 +115,6 @@ const APP_BAR_HOME: Record<string, string> = {
   // pane that owns the route (`appBarPane`): "My Profile" here.
   "/people/me": "app/people/layout.tsx",
   "/email": "app/email/page.tsx",
-  "/whatsapp": "app/whatsapp/layout.tsx",
   // Live since 2026-10-13 (D99, NS-6 slice 6c).
   "/artifacts": "app/artifacts/page.tsx",
   "/projects": "app/projects/page.tsx",
@@ -146,6 +145,8 @@ const PREVIEW_BAR_HOME: Record<string, string> = {
   // routes, and still draws its bar until the OP-4 retire.
   "/tasks": "app/tasks/page.tsx",
   // AI Studio A1 went live (D179), and its row moved to `APP_BAR_HOME`.
+  // My WhatsApp left the nav on 2026-11-30 (D241.14, QW-4). Its pages route.
+  "/whatsapp": "app/whatsapp/layout.tsx",
 };
 
 /** My Day at `/`, behind `NEXT_PUBLIC_MY_DAY`. Not a nav pane, so apart. */

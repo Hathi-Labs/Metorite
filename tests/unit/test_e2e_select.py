@@ -44,6 +44,12 @@ def _all_rel_paths() -> list[str]:
     return out
 
 
+def _always() -> set[str]:
+    """The specs that join every partial selection: the `always_run` list and each
+    spec with no map entry. A new spec must not turn these tests red (2026-11-30)."""
+    return set(MAP["always_run"]) | set(sel.unmapped_specs(MAP, SPECS))
+
+
 def _covered_specs() -> set[str]:
     out: set[str] = set(MAP["always_run"])
     for area in MAP["areas"].values():
@@ -117,7 +123,7 @@ def test_one_shared_path_among_area_paths_still_selects_all():
 def test_an_area_path_selects_its_specs_and_always_run():
     mode, specs = run("src/app/knowledge/page.tsx")
     assert mode == "partial"
-    assert set(specs) == ({s for s in LIVE if s.startswith("knowledge-")} | set(MAP["always_run"]))
+    assert set(specs) == ({s for s in LIVE if s.startswith("knowledge-")} | (_always() & set(LIVE)))
     assert len(specs) < len(LIVE)
 
 
@@ -135,7 +141,7 @@ def test_a_path_outside_the_control_plane_selects_nothing():
 def test_a_spec_file_selects_itself_and_always_run():
     mode, specs = run("e2e/crm-landing-once.spec.ts")
     assert mode == "partial"
-    assert "crm-landing-once.spec.ts" in specs and set(specs) <= {"crm-landing-once.spec.ts", *MAP["always_run"]}
+    assert "crm-landing-once.spec.ts" in specs and set(specs) <= {"crm-landing-once.spec.ts"} | _always()
 
 
 def test_a_quarantined_spec_alone_selects_nothing():

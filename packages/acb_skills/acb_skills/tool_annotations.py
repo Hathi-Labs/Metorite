@@ -28,6 +28,8 @@ import inspect
 from collections.abc import Iterable
 from typing import Any, Callable
 
+from acb_common.brand import product_name
+
 # name → {read_only, destructive, idempotent, open_world}
 TOOL_ANNOTATIONS: dict[str, dict[str, bool]] = {
     # Inter-agent delegation — the sub-agent may act, and acts beyond our view.
@@ -46,7 +48,8 @@ TOOL_ANNOTATIONS: dict[str, dict[str, bool]] = {
     # and nothing leaves the working dir, so it is no egress tool (H-236).
     "package_artifacts":     {"read_only": False, "destructive": False, "idempotent": False, "open_world": False},
     # H-315: lays out a PDF in the gateway's own child and writes it to the
-    # chat's outputs. No network, no egress.
+    # chat's outputs. No network, no egress. DOC-6: its "spreadsheet" format
+    # reads a query through the gateway as the member, and writes an .xlsx.
     "make_document":         {"read_only": False, "destructive": False, "idempotent": False, "open_world": False},
     # projects_ai_chat.md §14.10: the same PDF seam, a report file in the
     # chat's outputs and one card. No network, no egress.
@@ -110,8 +113,9 @@ TOOL_ANNOTATIONS: dict[str, dict[str, bool]] = {
     # WS-43d (maf_coding_engine.md §7.4): the sandbox tools. run_command runs
     # code, so it is a shell tool (manifest.SHELL_TOOLS), and it runs only in
     # the container, which has no network: open_world is False until a grant
-    # (WS-43g). request_network_access is the stub of that grant. Neither is
-    # ever injected, so the risk block below never names them.
+    # (WS-43g). request_network_access asks the member for that grant on a
+    # card (WS-43g2b). Neither is ever injected, so the risk block below never
+    # names them.
     "run_command":           {"read_only": False, "destructive": False, "idempotent": False, "open_world": False},
     "request_network_access": {"read_only": False, "destructive": False, "idempotent": False, "open_world": True},
     # H-236: the other sandbox tools. MAF's eight file tools over the run's
@@ -483,6 +487,6 @@ def risk_summary_block(own: Iterable[tuple[str, bool, bool, bool]] = ()) -> str:
             f"user first): {', '.join(destructive)}"
         )
     lines.append(
-        f"- Open-world (reaches outside Metorite): {', '.join(open_world)}"
+        f"- Open-world (reaches outside {product_name()}): {', '.join(open_world)}"
     )
     return "\n".join(lines)

@@ -1,4 +1,9 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { NextConfig } from "next";
+
+import { brandKey } from "./src/lib/brand";
+import { brandIconRewrites } from "./src/lib/brandIcons";
 
 /**
  * WS-55 EA-4a (`external_agent_access.md` §10.5): the consent page of an
@@ -29,9 +34,29 @@ export const STUDIO_REDIRECTS = [
   { source: "/apis", destination: "/integrations", permanent: true },
 ];
 
+/**
+ * AROH-3d (task 4568): the favicon slot. A brand that is not Metorite serves
+ * its own icon from `public/brand/<key>/` for each file that exists there at
+ * build time. Metorite, and a brand with no files, get no rewrite.
+ * Fence: `src/lib/brandIcons.test.ts`.
+ */
+const BRAND_ICON_REWRITES = brandIconRewrites(
+  brandKey(process.env.BRAND ?? process.env.NEXT_PUBLIC_BRAND),
+  (publicPath) => existsSync(join(process.cwd(), "public", publicPath)),
+);
+
 const nextConfig: NextConfig = {
+  // AROH-3 (task 4240): the brand of this build, from the one setting
+  // `BRAND`. Next inlines it at `next build`, into the server and the
+  // browser code. Unset means Metorite (`src/lib/brand.ts`).
+  env: { NEXT_PUBLIC_BRAND: process.env.BRAND ?? process.env.NEXT_PUBLIC_BRAND ?? "" },
   async redirects() {
     return STUDIO_REDIRECTS;
+  },
+  // `beforeFiles`, so a brand file wins over the Metorite file of the same
+  // path, the app-dir icon routes included.
+  async rewrites() {
+    return { beforeFiles: BRAND_ICON_REWRITES, afterFiles: [], fallback: [] };
   },
   async headers() {
     return [

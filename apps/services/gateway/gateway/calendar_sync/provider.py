@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Protocol
 
+from acb_common.brand import current_brand
+
 from gateway.crm_sources.base import (
     NeedsReconnect,
     RateLimited,
@@ -37,7 +39,7 @@ TITLE_MAX = 200
 UNTITLED = "(No title)"
 
 #: The name of the calendar that Metorite writes to (CE-13).
-METORITE_CALENDAR_NAME = "Metorite"
+METORITE_CALENDAR_NAME = current_brand().product_name
 
 
 class ProviderError(SourceError):
@@ -106,7 +108,17 @@ class RemoteEvent:
     original_start: datetime | None = None
     original_start_date: date | None = None
     deleted: bool = False
+    #: The member's own answer: ``needs_action``, ``accepted``, ``tentative`` or
+    #: ``declined``. ``None`` when the event asks the member for none (CE-18).
+    my_rsvp: str | None = None
     updated: datetime | None = None  # provider last-change instant, UTC aware
+    #: CE-17: the iCalendar UID and, for an instance of a series, its original
+    #: start, both in the normal form of ``acb_common.ical``.
+    ical_uid: str | None = None
+    recurrence_id: str | None = None
+    #: CE-16a: the organizer's address, lower case. A synced copy takes the
+    #: place of a mailed invite only when both name the same one.
+    organizer_email: str | None = None
 
 
 @dataclass(frozen=True)

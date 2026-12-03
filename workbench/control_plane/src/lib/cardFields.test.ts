@@ -206,6 +206,55 @@ describe("the one-card batches (file_tasks, link_tasks_batch, 2026-10-18)", () =
   });
 });
 
+describe("the plan cards of the CRM Field mapping (task 3953)", () => {
+  // Mutation caught: the key "field 1" read as a custom field called "1".
+  it("draws the rules of a plan as one Rules row, and its other items as Plan items", () => {
+    expect(cardKey("rule 1")).toBe("rule N");
+    expect(fieldSpec("rule 1").label).toBe("Rule");
+    expect(runKey("rule 2")).toBe("rule");
+    const body = parseCardBody(
+      "This approves a new version of the field mapping.\n" +
+        "state: draft → approved\n" +
+        "rule 1: Deal «Segment» goes to the column «description»\n" +
+        "rule 2: Deal «Region» leaves the plan\n" +
+        "plan item 1: the slot «deals» moves from the module «A» to «B»",
+    );
+    expect(body.fields.map((f) => f.label)).toEqual(["State", "Rules", "Plan item"]);
+    expect(body.fields.map((f) => f.values?.length)).toEqual([undefined, 2, undefined]);
+  });
+});
+
+describe("the cards of the CRM setup questions (task 3955)", () => {
+  // Mutation caught: drop "best guess N" and the batch reads "Best guess 1", "Best guess 2".
+  it("draws a batch as one Best guesses row, and names what an answer changes", () => {
+    expect(cardKey("best guess 3")).toBe("best guess N");
+    expect(runKey("best guess 2")).toBe("best guess");
+    expect(fieldSpec("what changes").label).toBe("What changes");
+    const body = parseCardBody(
+      "This answer is for the whole organization.\n" +
+        "best guess 1: Totals of «Invoices» now use «Grand Total».\n" +
+        "best guess 2: «Payments» is now a module of the purpose «Payment received».",
+    );
+    expect(body.fields.map((f) => f.label)).toEqual(["Best guesses"]);
+    expect(body.fields.map((f) => f.values?.length)).toEqual([2]);
+  });
+});
+
+describe("the cards of a change, an Undo and a clear of a CRM question (P-3e, task 3955)", () => {
+  // Mutation caught: drop a line of CARD_FIELDS and the key reads as raw words.
+  it("names the answer now, the new answer and the member's own pick", () => {
+    expect(fieldSpec("in use now").label).toBe("In use now");
+    expect(fieldSpec("new answer").label).toBe("New answer");
+    expect(fieldSpec("your pick").label).toBe("Your pick");
+    const body = parseCardBody(
+      "This changes an answer for the whole organization.\n" +
+        "in use now: «Grand Total», set by «Veena Rao»\n" +
+        "new answer: «Sub Total»",
+    );
+    expect(body.fields.map((f) => f.label)).toEqual(["In use now", "New answer"]);
+  });
+});
+
 describe("the color kind (PJP-1)", () => {
   it("the one `color` key draws a swatch for status, tag and type cards alike", () => {
     expect(fieldSpec("color").kind).toBe("color");

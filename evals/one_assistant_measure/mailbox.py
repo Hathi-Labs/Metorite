@@ -170,7 +170,17 @@ class Mailbox(Gateway):
             "is_starred": False, "has_attachments": bool(m.attachments),
             "snippet": " ".join(m.body.split())[:80], "thread_id": m.thread_id,
             "folder": m.folder,
+            # EMR-1 (task 4678): the thread state that the real route gives.
+            "reply_status": "NEEDS_REPLY" if m.needs_reply else None,
+            "answered_later": self._answered_later(m),
         }
+
+    def _answered_later(self, m: Mail) -> bool:
+        """The member sent a mail in the thread of *m* after *m* (EMR-1)."""
+        return m.folder != "sent" and bool(m.thread_id) and any(
+            o.folder == "sent" and o.thread_id == m.thread_id
+            and o.account_id == m.account_id and o.days_ago < m.days_ago
+            for o in self.mails)
 
     def _full(self, m: Mail) -> dict[str, Any]:
         return {
@@ -186,6 +196,8 @@ class Mailbox(Gateway):
             return m.thread_id == p["thread_id"] and (
                 not p.get("account_id") or m.account_id == p["account_id"])
         if m.folder != str(p.get("folder") or "inbox"):
+            return False
+        if str(p.get("unanswered")).lower() == "true" and self._answered_later(m):
             return False
         if p.get("account_id") and m.account_id != p["account_id"]:
             return False

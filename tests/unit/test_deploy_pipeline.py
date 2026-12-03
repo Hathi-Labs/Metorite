@@ -47,6 +47,33 @@ def parsed(raw: str) -> dict:
     return yaml.safe_load(raw)
 
 
+#: CIV-4d: deploy.yml's job `test` calls this file. It holds the tip job, the
+#: 8 shards and the aggregate.
+BATCH = WORKFLOW.parent / "unit-batch.yml"
+_BATCH_DOC: dict = {}
+
+
+def _batch() -> dict:
+    if not _BATCH_DOC:
+        _BATCH_DOC.update(yaml.safe_load(BATCH.read_text(encoding="utf-8")))
+    return _BATCH_DOC
+
+
+def _batch_job(job: str) -> dict:
+    return _batch()["jobs"][job]
+
+
+def _batch_on() -> dict:
+    """PyYAML reads the bare key `on` as the boolean True."""
+    doc = _batch()
+    return doc["on"] if "on" in doc else doc[True]
+
+
+def _flat(run: str) -> str:
+    """A `run:` text on one line, with no backslash line breaks."""
+    return " ".join(run.replace("\\\n", " ").split())
+
+
 def test_the_workflow_exists_and_parses(parsed: dict) -> None:
     # Guards the guard: an unparseable workflow makes every test below vacuous,
     # and GitHub reports a broken workflow as "no runs" rather than as a failure.
@@ -188,9 +215,12 @@ RANGE_STEP = "Name the tested range"
 TIP_STEP = "Test the tip of main"
 TIP_IF = "${{ github.event_name == 'push' && github.run_attempt == 1 }}"
 #: The one fetch that the tip step makes. It keeps `origin/main` equal to HEAD.
+#: The step names the branch in TIP_BRANCH, and deploy.yml leaves it at main.
 TIP_FETCH = "git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main"
+TIP_FETCH_TEXT = 'git fetch --no-tags --depth=1 origin "+refs/heads/${TIP_BRANCH}:refs/remotes/origin/${TIP_BRANCH}"'
 #: The state that actions/checkout leaves on a push: local `main` at origin/main.
 TIP_CHECKOUT = "git checkout -q -B main refs/remotes/origin/main"
+TIP_CHECKOUT_TEXT = 'git checkout -q -B "$TIP_BRANCH" "refs/remotes/origin/${TIP_BRANCH}"'
 
 
 def _steps(parsed: dict, job: str) -> list[dict]:
@@ -198,8 +228,9 @@ def _steps(parsed: dict, job: str) -> list[dict]:
 
 
 def _named_step(parsed: dict, name: str) -> dict:
-    found = [s for s in _steps(parsed, "test") if s.get("name") == name]
-    assert len(found) == 1, f"the `test` job needs exactly one step named {name!r}"
+    """The one step of this name in unit-batch.yml, the file that `test` calls."""
+    found = [s for job in _batch()["jobs"].values() for s in job.get("steps", []) if s.get("name") == name]
+    assert len(found) == 1, f"unit-batch.yml needs exactly one step named {name!r}"
     return found[0]
 
 
@@ -352,7 +383,7 @@ def test_a_job_tests_the_tip_exactly_when_it_is_in_the_batch_group(
 
 
 def test_a_push_batch_tests_the_tip_and_a_release_tests_its_own_commit(parsed: dict) -> None:
-    steps = _steps(parsed, "test")
+    steps = _batch_job("tip")["steps"]
     names = [s.get("name") for s in steps]
     tip = _tip_step(parsed)
     assert tip.get("id") == "tip"
@@ -362,20 +393,27 @@ def test_a_push_batch_tests_the_tip_and_a_release_tests_its_own_commit(parsed: d
     )
     # A half-moved tree must fail the job, never test in silence.
     assert "continue-on-error" not in tip
-    assert TIP_FETCH in tip["run"] and TIP_CHECKOUT in tip["run"]
+    assert TIP_FETCH_TEXT in tip["run"] and TIP_CHECKOUT_TEXT in tip["run"]
+    assert tip["env"] == {"TIP_BRANCH": "${{ inputs.tip_branch }}"}
     # CIV-30: a release checks out the release commit, and a push keeps the
     # default checkout (GITHUB_SHA on local `main`), which the tip step moves.
     assert steps[0]["uses"].startswith("actions/checkout@") and steps[0].get("with") == {
-        "ref": "${{ github.event_name != 'push' && needs.release-commit.outputs.sha || '' }}",
+        "ref": "${{ github.event_name != 'push' && inputs.release_sha || '' }}",
     }, "the checkout takes the release commit on a release, and the default on a push"
     assert names[1] == TIP_STEP, "the tip step comes straight after the checkout"
-    assert names.index(TIP_STEP) < names.index(RANGE_STEP) < names.index("Sync deps") < names.index(
-        "Run unit tests"), "move the tree first, then name it, then install and test it"
+    assert names.index(TIP_STEP) < names.index(RANGE_STEP), "move the tree first, then name it"
     movers = [
-        s.get("name") or s.get("uses") for s in steps
+        f"{job}: {s.get('name') or s.get('uses')}" for job, j in _batch()["jobs"].items() for s in j["steps"]
         if s is not tip and re.search(r"\bgit\s+(fetch|checkout|switch|reset|pull)\b", s.get("run", ""))
     ]
     assert not movers, f"only the tip step may move the tree: {movers}"
+    # CIV-4d: each shard and the aggregate check out the ONE tested commit.
+    for job in ("shard", "aggregate"):
+        co = [s for s in _batch_job(job)["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")]
+        assert len(co) == 1 and co[0]["with"]["ref"] == "${{ needs.tip.outputs.tested }}", job
+        assert "tip" in _batch_job(job)["needs"], job
+    # The tip job runs no test. The suite is the shards' alone.
+    assert not any("pytest" in s.get("run", "") for s in steps)
     assert _range_step(parsed)["env"]["TESTED_SHA"] == "${{ steps.tip.outputs.sha || github.sha }}", (
         "the range must end at the commit that the job tested"
     )
@@ -396,7 +434,7 @@ def _run_tip(parsed: dict, tmp_path: Path, fetch_ok: bool) -> tuple[str, str, li
         "}\n"
     )
     env = {
-        **os.environ, "GIT_LOG": log.as_posix(), "FETCH_OK": "1" if fetch_ok else "0",
+        **os.environ, "TIP_BRANCH": "main", "GIT_LOG": log.as_posix(), "FETCH_OK": "1" if fetch_ok else "0",
         "TIP": _TIP, "GITHUB_SHA": _SHA[_OWN], "GITHUB_OUTPUT": str(out),
     }
     done = subprocess.run(
@@ -418,22 +456,33 @@ def test_the_suite_job_token_reads_and_never_writes(parsed: dict) -> None:
     assert parsed["jobs"]["test"].get("permissions") == {
         "contents": "read", "actions": "read", "checks": "read",
     }
+    # CIV-4d: the caller's block caps the token of each job it calls. The
+    # tip job reads the Actions API. The shards and the aggregate read code.
+    assert _batch_job("tip").get("permissions") == {"contents": "read", "actions": "read", "checks": "read"}
+    for job in ("shard", "aggregate"):
+        assert _batch_job(job).get("permissions") == {"contents": "read"}, job
+    assert _batch().get("permissions") == {"contents": "read"}
+    assert "secrets" not in parsed["jobs"]["test"], "the batch uses the GITHUB_TOKEN only"
 
 
 def test_a_hung_batch_cannot_hold_the_group_for_six_hours(parsed: dict) -> None:
     """Without a limit, GitHub stops a job after 360 minutes.
 
     A hung push batch would hold `main-full-suite` that long, and every later
-    merge would wait. The last four batches took 35 to 37 minutes (measured
-    2026-11-04). 90 minutes is about 2.4 times that. On a release, the same
-    limit ends a hung gate, and a red gate holds that day's release. A lower
-    limit can stop a slow but sound release, so change it only after a new
-    measurement.
+    merge would wait. CIV-4d (task 4065): the single job took 64 and 78 min
+    on 2026-11-29, so the batch runs in 8 shards. A caller job takes no
+    `timeout-minutes`, so each job of unit-batch.yml has its own. A simulated
+    split gave a longest shard of 13 min, plus about 5 min of setup. 45 min
+    is over twice that. A hung shard ends as `cancelled`, and the aggregate
+    then fails. The three limits in a row stay under the old 120 min, so the
+    release window of each slot still ships.
     """
-    assert parsed["jobs"]["test"].get("timeout-minutes") == 90, (
-        "the `test` job needs `timeout-minutes: 90`. Read this test's "
-        "docstring before you change the number."
-    )
+    assert "timeout-minutes" not in parsed["jobs"]["test"], "GitHub refuses a timeout on a caller job"
+    limits = {job: _batch_job(job).get("timeout-minutes") for job in ("tip", "shard", "aggregate")}
+    assert all(isinstance(v, int) and v > 0 for v in limits.values()), limits
+    assert limits["shard"] <= 45, "each shard has a timeout of 45 min or less (CIV-4d)"
+    assert limits["tip"] <= 15 and limits["aggregate"] <= 15, limits
+    assert sum(limits.values()) <= 120, limits
 
 
 def test_no_other_group_in_any_workflow_can_meet_the_suite_group() -> None:
@@ -465,16 +514,20 @@ def test_the_range_step_runs_on_a_push_and_cannot_fail_the_suite(parsed: dict) -
     )
     assert 0 < int(step.get("timeout-minutes", 0)) <= 5, "a hung API call must not hold the batch group"
     assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
-    # The jobs API names a job by its `name:`. A rename that forgets this
-    # value would find no green run, and every range would read "unknown".
-    assert step["env"]["SUITE_JOB"] == parsed["jobs"]["test"]["name"]
+    # The jobs API names a job by its `name:`. A job of a called workflow
+    # reads "<caller name> / <job name>" (CIV-4d). A rename that forgets
+    # this value would find no green run, and every range would read
+    # "unknown". A run from before CIV-4d has the caller's name alone.
+    caller = parsed["jobs"]["test"]["name"]
+    assert step["env"]["SUITE_JOB"] == f"{caller} / {_batch_job('aggregate')['name']}"
+    assert step["env"]["SUITE_JOB_BEFORE"] == caller
+    assert '"$SUITE_JOB" "$SUITE_JOB_BEFORE"' in step["run"]
     # GitHub runs the step under `bash -e`. A failed API call must reach the
     # summary line, so the script turns -e off.
     assert step["run"].lstrip().startswith("set +e")
-    names = [s.get("name") for s in _steps(parsed, "test")]
-    assert names.index(RANGE_STEP) < names.index("Run unit tests"), (
-        "the range goes first, so a red batch still names its PRs"
-    )
+    # The range step is in the tip job, and each shard needs the tip job.
+    assert step in _batch_job("tip")["steps"], "the range goes first, so a red batch still names its PRs"
+    assert "tip" in _batch_job("shard")["needs"]
 
 
 # The range step, run for real in bash. Shell functions shadow `gh` and
@@ -604,6 +657,11 @@ def _run_range(
 needs_bash = pytest.mark.skipif(_BASH is None, reason="no bash on this machine")
 
 
+def _suite_job(parsed: dict) -> str:
+    """The name of the aggregate job in the jobs API (CIV-4d)."""
+    return _range_step(parsed)["env"]["SUITE_JOB"]
+
+
 @needs_bash
 def test_the_tip_step_moves_the_tree_to_the_tip_and_names_it(parsed: dict, tmp_path: Path) -> None:
     out, stdout, calls = _run_tip(parsed, tmp_path, fetch_ok=True)
@@ -624,7 +682,7 @@ def test_a_failed_fetch_tests_the_run_commit_and_says_so(parsed: dict, tmp_path:
 @needs_bash
 def test_the_range_starts_at_what_the_last_green_batch_tested(parsed: dict, tmp_path: Path) -> None:
     """The green batch tested the tip at ITS start. Its notice names it."""
-    name = parsed["jobs"]["test"]["name"]
+    name = _suite_job(parsed)
     text, calls = _run_range(parsed, tmp_path, {
         _RUNS: _runs({_OWN: None, _FOLDED: "cancelled", _GREEN: "success", _OLDER: "success"}),
         # A folded run: its suite never started.
@@ -650,7 +708,7 @@ def test_a_green_batch_with_no_notice_starts_at_its_own_commit(parsed: dict, tmp
     """An older batch, or a failed notice read. Its push commit is an ancestor
     of what it tested, so the range can hold more commits, never fewer.
     It reads the JOB: a run is red when only `publish-staging` failed."""
-    name = parsed["jobs"]["test"]["name"]
+    name = _suite_job(parsed)
     text, _ = _run_range(parsed, tmp_path, {
         _RUNS: _runs({_OWN: None, _FOLDED: "failure", _GREEN: "success"}),
         _jobs_path(_FOLDED): _jobs(_FOLDED, "success", name),
@@ -662,9 +720,23 @@ def test_a_green_batch_with_no_notice_starts_at_its_own_commit(parsed: dict, tmp
 
 
 @needs_bash
+def test_a_green_run_from_before_the_shards_still_starts_the_range(parsed: dict, tmp_path: Path) -> None:
+    """The first sharded batch reads the last green run of the single job."""
+    old = _range_step(parsed)["env"]["SUITE_JOB_BEFORE"]
+    text, _ = _run_range(parsed, tmp_path, {
+        _RUNS: _runs({_OWN: None, _GREEN: "success"}),
+        _jobs_path(_GREEN): _jobs(_GREEN, "success", old),
+        _notes_path(_GREEN): _notes(_GREEN_TESTED),
+        _compare_path(_GREEN_TESTED): _compare("ahead", "Fix (#16)"),
+    })
+    assert f"- From: `{_GREEN_TESTED[:12]}`" in text, text
+    assert "PRs: #16." in text
+
+
+@needs_bash
 def test_a_rerun_names_its_own_commit(parsed: dict, tmp_path: Path) -> None:
     """A rerun skips the tip step, so it tests and names GITHUB_SHA."""
-    name = parsed["jobs"]["test"]["name"]
+    name = _suite_job(parsed)
     text, _ = _run_range(parsed, tmp_path, {
         _RUNS: _runs({_OWN: None, _GREEN: "success"}),
         _jobs_path(_GREEN): _jobs(_GREEN, "success", name),
@@ -686,7 +758,7 @@ def test_a_rerun_names_its_own_commit(parsed: dict, tmp_path: Path) -> None:
 def test_the_range_reads_unknown_and_the_step_still_ends_clean(
     parsed: dict, tmp_path: Path, case: str, why: str,
 ) -> None:
-    name = parsed["jobs"]["test"]["name"]
+    name = _suite_job(parsed)
     fixtures: dict[str, object] = {}
     if case != "api-down":
         fixtures[_RUNS] = _runs({_OWN: None, _FOLDED: "cancelled", _GREEN: "success"})
@@ -1040,22 +1112,36 @@ def test_the_r8_step_gives_pytest_the_list_the_guard_files_and_the_split(
 # runs the `--r8` list. A file that skips for an R8 reason and is not in the
 # list runs nowhere. The step reads the job's report and fails on such a file.
 
-UNIT_RUN = "Run unit tests"
+UNIT_RUN = "Run unit tests (this shard)"
 R8_COVER = "Every R8 skip is in the release gate's R8 list"
+SHARD_CHECK = "Every shard passed"
+REPORTS_CHECK = "Each shard left its report"
 #: The pytest command of the `test` job before CIV-4c. No flag may go.
-UNIT_FLAGS = "uv run python -m pytest tests/unit/ -x -v --reruns 1 $(python3 scripts/fences.py pytest-ignore)"
+#: CIV-4d: PYTEST_PATHS is `tests/unit/`, the default of the input `paths`.
+UNIT_FLAGS = "uv run python -m pytest $PYTEST_PATHS -x -v --reruns 1 $(python3 scripts/fences.py pytest-ignore)"
+#: The split flags of pr-check's unit shards (CIV-4d).
+SPLIT_FLAGS = (
+    "--splits {n} --group ${{{{ matrix.shard }}}} --splitting-algorithm duration_based_chunks"
+)
 
 
 def test_the_unit_run_keeps_its_flags_and_writes_a_report(parsed: dict) -> None:
-    run = " ".join(_named_step(parsed, UNIT_RUN)["run"].split())
-    assert run.startswith(UNIT_FLAGS), "the unit run keeps -x, -v, --reruns 1 and the fence ignore"
-    assert "--junitxml=junit/test.xml" in run and "-o junit_family=xunit1" in run
+    step = _named_step(parsed, UNIT_RUN)
+    assert step in _batch_job("shard")["steps"]
+    run = _flat(step["run"])
+    assert run.startswith("set -f " + UNIT_FLAGS), "the unit run keeps -x, -v, --reruns 1 and the fence ignore"
+    assert step["env"] == {"PYTEST_PATHS": "${{ inputs.paths }}"}
+    assert _batch_on()["workflow_call"]["inputs"]["paths"]["default"] == "tests/unit/"
+    assert "--junitxml=junit/shard-${{ matrix.shard }}.xml" in run and "-o junit_family=xunit1" in run
 
 
 def test_the_r8_cover_step_runs_after_the_unit_run_and_only_on_its_success(parsed: dict) -> None:
-    steps = _steps(parsed, "test")
+    steps = _batch_job("aggregate")["steps"]
     names = [s.get("name") for s in steps]
-    assert names.index(UNIT_RUN) + 1 == names.index(R8_COVER), "straight after the unit run"
+    # CIV-4d: the aggregate checks the shards first, then that each report
+    # is there, then the R8 skips over all of them.
+    assert names[0] == SHARD_CHECK
+    assert names.index(SHARD_CHECK) < names.index(REPORTS_CHECK) < names.index(R8_COVER)
     step = _named_step(parsed, R8_COVER)
     # No `if:`: the default is success(), so a red unit run is never hidden.
     assert "if" not in step and "continue-on-error" not in step
@@ -1249,24 +1335,170 @@ class TestTheApplyMustReachItsEnd:
 
 
 UNIT_UPLOAD = "Keep the unit report for the bisect poller"
+SHARD_UPLOAD = "Keep this shard's report"
 
 
 def test_the_unit_report_is_kept_for_the_bisect_poller_and_can_never_fail_the_gate(parsed: dict) -> None:
     """CIV-5b. The poller (scripts/home_server/bisect_poll.sh) reads the artifact
     `unit-junit` of a RED batch run, so the upload runs `always()`. It must
-    never turn the release gate red itself, so it carries continue-on-error."""
-    steps = _steps(parsed, "test")
-    names = [s.get("name") for s in steps]
-    assert names.index(UNIT_UPLOAD) > names.index(R8_COVER), "after the R8 cover step"
+    never turn the release gate red itself, so it carries continue-on-error.
+
+    CIV-4d: each shard uploads its report `always()`. The aggregate downloads
+    the 8 reports `always()`, and uploads them all as `unit-junit`."""
+    shard = _named_step(parsed, SHARD_UPLOAD)
+    assert shard in _batch_job("shard")["steps"]
+    assert shard["if"] == "always()"
+    assert shard["with"]["name"] == "unit-junit-shard-${{ matrix.shard }}"
+    assert shard["with"]["path"] == "junit/"
+    steps = _batch_job("aggregate")["steps"]
+    down = [s for s in steps if str(s.get("uses", "")).startswith("actions/download-artifact@")]
+    assert len(down) == 1 and down[0]["if"] == "always()"
+    assert down[0]["with"] == {"pattern": "unit-junit-shard-*", "path": "junit", "merge-multiple": True}
+    names = [s.get("name") or s.get("uses") for s in steps]
     step = _named_step(parsed, UNIT_UPLOAD)
+    assert step in steps
+    assert steps.index(down[0]) < steps.index(step), "download first, then upload"
     assert step["if"] == "always()"
     assert step["continue-on-error"] is True
     assert step["uses"].startswith("actions/upload-artifact@")
     assert step["with"]["name"] == "unit-junit"
-    assert step["with"]["path"] == "junit/test.xml"
+    assert step["with"]["path"] == "junit/"
+    assert names.index(UNIT_UPLOAD) < names.index(R8_COVER)
     # The R8 cover step is still the check that gates: no `if:` there.
     assert "if" not in _named_step(parsed, R8_COVER)
     # The poller's default artifact name, when the poller is in the tree.
     poll = Path(__file__).resolve().parents[2] / "scripts/home_server/bisect_poll.sh"
     if poll.is_file():
         assert "unit-junit" in poll.read_text(encoding="utf-8")
+
+
+# ── CIV-4d: the batch runs in 8 shards through unit-batch.yml ───────────────
+#
+# `project-docs/specs/ci_velocity.md`, CIV-4d (task 4065). The single job took
+# 64 and 78 min on 2026-11-29. `test` is now a caller job. The group stays on
+# it, so the tip job, the 8 shards and the aggregate fold as one set.
+
+
+def _all_shards() -> int:
+    sys.path.insert(0, str(WORKFLOW.parents[2] / "scripts"))
+    try:
+        import ci_unit_guard
+    finally:
+        sys.path.pop(0)
+    return ci_unit_guard.ALL_SHARDS
+
+
+def test_test_is_a_caller_job_that_keeps_its_contract(parsed: dict) -> None:
+    """`mark-green`, `release-window` and `publish-release` read
+    `needs.test.result` and `needs.test.outputs.tested`. They do not change."""
+    job = parsed["jobs"]["test"]
+    assert job["uses"] == "./.github/workflows/unit-batch.yml"
+    assert job["with"] == {"release_sha": "${{ needs.release-commit.outputs.sha }}"}, (
+        "deploy.yml leaves `tip_branch` and `paths` at their defaults"
+    )
+    assert "steps" not in job and "runs-on" not in job
+    call = _batch_on()["workflow_call"]
+    assert set(_batch_on()) == {"workflow_call"}, "the batch runs only when deploy.yml calls it"
+    assert call["outputs"]["tested"]["value"] == "${{ jobs.tip.outputs.tested }}"
+    assert call["inputs"]["release_sha"]["required"] is True
+    assert call["inputs"]["tip_branch"]["default"] == "main"
+
+
+def test_the_group_is_on_the_caller_only() -> None:
+    """A group in unit-batch.yml would meet the caller's group. One on each
+    shard would let two runs fold out of step and lose part of a set."""
+    assert "concurrency" not in _batch()
+    for name, job in _batch()["jobs"].items():
+        assert "concurrency" not in job, name
+
+
+def test_the_shard_count_is_all_shards() -> None:
+    """One constant drives the full run of both workflows."""
+    n = _all_shards()
+    shard = _batch_job("shard")
+    assert shard["strategy"]["matrix"]["shard"] == list(range(1, n + 1))
+    assert shard["strategy"]["fail-fast"] is False
+    assert shard["name"] == f"Unit batch (shard ${{{{ matrix.shard }}}}/{n})"
+    run = _flat(_named_step({}, UNIT_RUN)["run"])
+    assert SPLIT_FLAGS.format(n=n) in run
+    reports = next(s for s in _batch_job("aggregate")["steps"] if s.get("name") == REPORTS_CHECK)
+    assert f"for n in {' '.join(str(i) for i in range(1, n + 1))}; do" in reports["run"]
+
+
+def test_the_shard_step_uses_the_split_of_pr_check(pr_check: dict) -> None:
+    run = _flat(_named_step({}, UNIT_RUN)["run"])
+    pr_run = _flat(_job_step(pr_check, "test", "Run unit tests (this shard)")["run"])
+    for flag in ("--group ${{ matrix.shard }}", "--splitting-algorithm duration_based_chunks"):
+        assert flag in run and flag in pr_run, flag
+    assert "--splits " in pr_run
+    assert (WORKFLOW.parents[2] / ".test_durations").is_file(), "pytest-split reads .test_durations"
+    # CIV-4e-2: pr-check's shards run 4 pytest-xdist workers, one file at a
+    # time each. The batch shards of unit-batch.yml do not use xdist yet.
+    assert "-n 4 --dist loadfile" in pr_run
+
+
+def test_the_batch_shards_never_take_the_name_of_a_pr_check_shard() -> None:
+    """The repair rounds of ci_unit_guard.py match "Unit tests (shard N)"."""
+    sys.path.insert(0, str(WORKFLOW.parents[2] / "scripts"))
+    try:
+        import ci_unit_guard
+    finally:
+        sys.path.pop(0)
+    for job in _batch()["jobs"].values():
+        assert not job["name"].startswith(ci_unit_guard.SHARD_JOB), job["name"]
+
+
+def test_the_aggregate_runs_always_and_needs_every_shard_green() -> None:
+    """The #1077 trap: a skipped or cancelled shard must turn it red. A
+    skipped aggregate would make `needs.test.result` read as no failure."""
+    job = _batch_job("aggregate")
+    assert job["if"] == "always()"
+    assert job["needs"] == ["tip", "shard"]
+    step = job["steps"][0]
+    assert step["name"] == SHARD_CHECK
+    assert "if" not in step and "continue-on-error" not in step
+    assert step["env"] == {"TIP": "${{ needs.tip.result }}", "SHARDS": "${{ needs.shard.result }}"}
+    assert '[ "$TIP" = "success" ] || exit 1' in step["run"]
+    assert '[ "$SHARDS" = "success" ] || exit 1' in step["run"]
+    for name in (REPORTS_CHECK, R8_COVER, "Name the tested commit"):
+        s = _named_step({}, name)
+        assert "if" not in s and "continue-on-error" not in s, f"{name} runs only on a green batch"
+
+
+@needs_bash
+@pytest.mark.parametrize(("tip", "shards", "code"), [
+    ("success", "success", 0),
+    ("success", "failure", 1),
+    ("success", "cancelled", 1),
+    ("success", "skipped", 1),
+    ("failure", "skipped", 1),
+    ("cancelled", "cancelled", 1),
+])
+def test_the_shard_check_passes_only_when_every_job_passed(tmp_path: Path, tip: str, shards: str, code: int) -> None:
+    run = _batch_job("aggregate")["steps"][0]["run"]
+    done = subprocess.run(
+        [_BASH, "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
+        env={**os.environ, "TIP": tip, "SHARDS": shards}, capture_output=True, text=True, timeout=60, cwd=tmp_path,
+    )
+    assert done.returncode == code, done.stdout + done.stderr
+
+
+@needs_bash
+@pytest.mark.parametrize("missing", [None, 1, 8])
+def test_a_missing_shard_report_fails_the_aggregate(tmp_path: Path, missing: int | None) -> None:
+    (tmp_path / "junit").mkdir()
+    for n in range(1, _all_shards() + 1):
+        if n != missing:
+            (tmp_path / "junit" / f"shard-{n}.xml").write_text("<testsuites/>", encoding="utf-8")
+    run = _named_step({}, REPORTS_CHECK)["run"]
+    done = subprocess.run(
+        [_BASH, "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
+        capture_output=True, text=True, timeout=60, cwd=tmp_path,
+    )
+    assert done.returncode == (0 if missing is None else 1), done.stdout + done.stderr
+
+
+def test_the_aggregate_names_the_tested_commit_for_the_next_range() -> None:
+    step = _named_step({}, "Name the tested commit")
+    assert step["env"] == {"TESTED": "${{ needs.tip.outputs.tested }}"}
+    assert step["run"].strip() == 'echo "::notice title=Tested commit::${TESTED}"'

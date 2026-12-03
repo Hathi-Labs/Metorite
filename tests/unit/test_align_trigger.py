@@ -296,6 +296,10 @@ def _calls(node: ast.AST, name: str) -> list[ast.Call]:
 
 
 def _inside_tenant_session(function: ast.AST, call: ast.Call) -> bool:
+    return _inside_with(function, call, "_tenant_session")
+
+
+def _inside_with(function: ast.AST, call: ast.Call, session: str) -> bool:
     parents = {
         child: parent for parent in ast.walk(function)
         for child in ast.iter_child_nodes(parent)}
@@ -303,7 +307,7 @@ def _inside_tenant_session(function: ast.AST, call: ast.Call) -> bool:
     while node is not None:
         if isinstance(node, ast.AsyncWith) and any(
                 isinstance(item.context_expr, ast.Call)
-                and getattr(item.context_expr.func, "id", "") == "_tenant_session"
+                and getattr(item.context_expr.func, "id", "") == session
                 for item in node.items):
             return True
         node = parents.get(node)
@@ -369,9 +373,40 @@ def test_the_seam_skips_the_creators_that_the_spec_leaves_out(module: str) -> No
 
 
 def test_the_seam_intake_enqueues_inside_the_tenant_session() -> None:
-    function = _function(_tree(_ROUTES / "intake.py"), "capture_intake")
-    calls = _calls(function, "enqueue_check")
-    assert len(calls) == 1 and _inside_tenant_session(function, calls[0])
+    """SF-7 moved the writes into ``capture_task_in``. The core enqueues once,
+    on the caller's session, and EACH caller holds a tenant session."""
+    tree = _tree(_ROUTES / "intake.py")
+    core_fn = _function(tree, "capture_task_in")
+    calls = _calls(core_fn, "enqueue_check")
+    assert len(calls) == 1 and getattr(calls[0].args[0], "id", "") == "db"
+    assert not _calls(core_fn, "_tenant_session"), "the core opens no session"
+    route = _function(tree, "capture_intake")
+    captures = _calls(route, "capture_task_in")
+    assert len(captures) == 1 and _inside_tenant_session(route, captures[0])
+    assert getattr(captures[0].args[0], "id", "") == "db"
+    assert not _calls(route, "enqueue_check"), "one enqueue, in the core"
+
+
+def test_the_seam_each_github_capture_runs_in_a_tenant_session() -> None:
+    """The second caller of the core is ``github_issues``. It opens no session
+    of its own on that path: the webhook and the reconcile pass theirs, and
+    each one is a ``tenant_session``."""
+    tree = _tree(_GATEWAY / "github_issues.py")
+    callers = {
+        node.name for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef) and _calls(node, "capture_task_in")}
+    assert callers == {"_create"}
+    capture = _calls(_function(tree, "_create"), "capture_task_in")
+    assert len(capture) == 1 and getattr(capture[0].args[0], "id", "") == "db"
+    for name in ("apply_issue", "_create", "_update"):
+        assert not _calls(_function(tree, name), "tenant_session"), name
+    reconcile = _function(tree, "_reconcile_repo")
+    apply = _calls(reconcile, "apply_issue")
+    assert len(apply) == 1 and _inside_with(reconcile, apply[0], "tenant_session")
+    webhook = _tree(_ROUTES.parent / "github" / "webhook.py")
+    work = _function(webhook, "_work")
+    handled = _calls(work, "_handle")
+    assert len(handled) == 1 and _inside_with(work, handled[0], "tenant_session")
 
 
 def test_the_trigger_opens_no_session_and_names_no_org_in_the_job() -> None:

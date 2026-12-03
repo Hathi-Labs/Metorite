@@ -190,6 +190,16 @@ export function buildItems(
 }
 
 /**
+ * True when the bar holds the job `id` for this member. The coordinator picks
+ * from the member's features only, and it does not know the launch status. So
+ * the bar drops a job of a pane that it does not draw, such as a `preview`
+ * pane (`navigation_shell.md` §5.2 rule 8). Fence: `registry.test.ts`.
+ */
+export function offersJob(items: readonly BarItem[], id: string): boolean {
+  return items.some((i) => i.key === `do:${id}`);
+}
+
+/**
  * Add the install jobs (`packageManifest.ts`, PKG-6) to the Do group. A job
  * whose key a system job already holds is dropped: system wins. With no
  * install job, the SAME array comes back.

@@ -19,7 +19,7 @@ to be more than a slogan, and each is a separate mechanism below:
 1. **The decision is a pure function.** :func:`route_turn` has no I/O, so the
    four outcomes are testable without a Redis, a run, or a model.
 2. **The signal is durable before it is dispatched.** :func:`send_steer` writes
-   to ``cc:steer:{thread_id}`` *first* and dispatches second. A steer aimed at a
+   to ``cc:<org>:steer:{thread_id}`` *first* and dispatches second. A steer aimed at a
    run that died mid-send is therefore still on disk, and the next run to start
    on that thread replays it (:func:`take_pending_steers`). Losing a person's
    sentence to a race is the failure this ordering exists to prevent.
@@ -49,14 +49,16 @@ from enum import Enum
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.tenant_redis import get_tenant_redis, key, organization_scope
 from agent_framework import ChatMiddleware, ContextProvider
 
 _log = get_logger("orchestrator.steer")
 
 #: Pending steer signals for a thread. A LIST, not a stream: the only two
 #: operations are "append one" and "take all", and the durability window is a
-#: run boundary, not a replay window.
-STEER_PREFIX = "cc:steer"
+#: run boundary, not a replay window. The key is ``cc:<org>:steer:<thread>``,
+#: built by the tenant wrapper (task 4348, MT-1e slice 2a).
+STEER_NAMESPACE = "steer"
 
 #: Long enough to survive a worker restart and a fresh run starting, short
 #: enough that a steer nobody ever ran does not resurface hours later attached
@@ -227,69 +229,88 @@ def is_inside_run_floor(
 # ---------------------------------------------------------------------------
 # 3. The durable signal store
 # ---------------------------------------------------------------------------
+#
+# The tenant (task 4348, MT-1e slice 2a, R5). A steer holds a member's words,
+# and the Stop mark is keyed by a thread id, so each key carries the org:
+# ``cc:<org>:steer:<thread>`` and ``cc:<org>:steer-stopped:<thread>``. The
+# tenant wrapper builds them (``acb_common.tenant_redis``). Each function takes
+# ``organization_id`` from its caller, who reads it from the server side: the
+# session, the run's own argument, or the bound tenant of the run. Never from a
+# request field. With no org, a function touches no key, logs it, and returns
+# its empty answer. It never raises. A key of the old shape is not read: the
+# release loses the pending steers and the Stop marks once (TTL 1800 s).
+# Fences: ``tests/unit/test_steer_tenant.py``, ``test_redis_key_sites.py``.
 
-def _steer_key(thread_id: str) -> str:
-    return f"{STEER_PREFIX}:{thread_id}"
+
+def _steer_key(thread_id: str) -> Any:
+    """The tenant key of a thread's steer list. Call it with the org bound."""
+    return key(STEER_NAMESPACE, thread_id)
 
 
 #: A run that a member STOPPED (round 2 of the review of #920). The mark is
 #: per thread, so every tab and every member of a room reads one answer: a
 #: Stop asks for no follow-up. It lives as long as a stored steer, and the
 #: next run start clears it (:func:`clear_stopped`).
-STOPPED_PREFIX = "cc:steer-stopped"
+STOPPED_NAMESPACE = "steer-stopped"
 
 
-def _stopped_key(thread_id: str) -> str:
-    return f"{STOPPED_PREFIX}:{thread_id}"
+def _stopped_key(thread_id: str) -> Any:
+    """The tenant key of a thread's Stop mark. Call it with the org bound."""
+    return key(STOPPED_NAMESPACE, thread_id)
 
 
-async def mark_stopped(thread_id: str) -> None:
+def _no_org(op: str, thread_id: str, organization_id: str | None) -> bool:
+    """True, with a log line, when *op* has no org and must touch no key."""
+    if organization_id:
+        return False
+    _log.warning("steer.no_org", op=op, thread_id=(thread_id or "")[:12])
+    return True
+
+
+async def mark_stopped(thread_id: str, *, organization_id: str | None) -> None:
     """Record that a member stopped the run of *thread_id*. Never raises."""
-    if not thread_id:
+    if not thread_id or _no_org("mark_stopped", thread_id, organization_id):
         return
     try:
-        from orchestrator.stream_relay import _get_client  # noqa: PLC0415
-
-        r = await _get_client()
-        await r.set(_stopped_key(thread_id), "1", ex=STEER_TTL_SECONDS)
+        r = get_tenant_redis()
+        with organization_scope(organization_id):
+            await r.set(_stopped_key(thread_id), "1", ex=STEER_TTL_SECONDS)
     except Exception:  # noqa: BLE001
         _log.warning("steer.mark_stopped_failed", thread_id=thread_id[:12])
 
 
-async def was_stopped(thread_id: str) -> bool:
+async def was_stopped(thread_id: str, *, organization_id: str | None) -> bool:
     """True when the last run of *thread_id* ended by a Stop. False on error."""
-    if not thread_id:
+    if not thread_id or _no_org("was_stopped", thread_id, organization_id):
         return False
     try:
-        from orchestrator.stream_relay import _get_client  # noqa: PLC0415
-
-        r = await _get_client()
-        return bool(await r.get(_stopped_key(thread_id)))
+        r = get_tenant_redis()
+        with organization_scope(organization_id):
+            return bool(await r.get(_stopped_key(thread_id)))
     except Exception:  # noqa: BLE001
         return False
 
 
-async def clear_stopped(thread_id: str) -> None:
+async def clear_stopped(thread_id: str, *, organization_id: str | None) -> None:
     """Forget the Stop mark: a new run starts on the thread. Never raises."""
-    if not thread_id:
+    if not thread_id or _no_org("clear_stopped", thread_id, organization_id):
         return
     try:
-        from orchestrator.stream_relay import _get_client  # noqa: PLC0415
-
-        r = await _get_client()
-        await r.delete(_stopped_key(thread_id))
+        r = get_tenant_redis()
+        with organization_scope(organization_id):
+            await r.delete(_stopped_key(thread_id))
     except Exception:  # noqa: BLE001
         _log.debug("steer.clear_stopped_failed", thread_id=thread_id[:12])
 
 
-async def discard_pending(thread_id: str) -> int:
+async def discard_pending(thread_id: str, *, organization_id: str | None) -> int:
     """Take every stored steer of *thread_id* and drop it. Returns the count.
 
     A Stop asks for no follow-up, and the stopped run's steers are not
     replayed either. Their words stay in the transcript and in the saved
     row, so the next message's history still carries them.
     """
-    taken = await take_pending_steers(thread_id)
+    taken = await take_pending_steers(thread_id, organization_id=organization_id)
     if taken:
         _log.info("steer.discarded_after_stop", thread_id=thread_id[:12], count=len(taken))
     return len(taken)
@@ -318,29 +339,35 @@ def make_signal(
     }
 
 
-async def persist_signal(thread_id: str, signal: dict[str, Any]) -> bool:
+async def persist_signal(
+    thread_id: str, signal: dict[str, Any], *, organization_id: str | None,
+) -> bool:
     """Write a steer to the durable store. Returns False on a store failure.
 
     Called BEFORE dispatch, never after: a steer that reached the run but was
     never written would vanish if the run died between applying and answering,
     and a steer that was written but never reached the run is replayed. Only
-    one of those two orderings can lose a sentence.
+    one of those two orderings can lose a sentence. With no org, it writes
+    nothing and returns False.
     """
+    if _no_org("persist_signal", thread_id, organization_id):
+        return False
     try:
-        from orchestrator.stream_relay import _get_client  # noqa: PLC0415
-
-        r = await _get_client()
-        key = _steer_key(thread_id)
-        await r.rpush(key, json.dumps(signal, default=str))
-        await r.ltrim(key, -MAX_PENDING_STEERS, -1)
-        await r.expire(key, STEER_TTL_SECONDS)
+        r = get_tenant_redis()
+        with organization_scope(organization_id):
+            k = _steer_key(thread_id)
+            await r.rpush(k, json.dumps(signal, default=str))
+            await r.ltrim(k, -MAX_PENDING_STEERS, -1)
+            await r.expire(k, STEER_TTL_SECONDS)
         return True
     except Exception:  # noqa: BLE001
         _log.warning("steer.persist_failed", thread_id=thread_id[:12])
         return False
 
 
-async def take_pending_steers(thread_id: str) -> list[dict[str, Any]]:
+async def take_pending_steers(
+    thread_id: str, *, organization_id: str | None,
+) -> list[dict[str, Any]]:
     """Atomically remove and return every steer still pending for a thread.
 
     This is the replay half of durability, and it is called at **run start**:
@@ -349,20 +376,22 @@ async def take_pending_steers(thread_id: str) -> list[dict[str, Any]]:
 
     Uses a rename-then-read so a concurrent :func:`persist_signal` writes into a
     new list rather than into one being drained — two runs starting at once
-    must not each replay the same steer.
+    must not each replay the same steer. The temporary key is a key of the
+    same org (``TenantRedis.rename`` refuses two orgs).
     """
+    if _no_org("take_pending_steers", thread_id, organization_id):
+        return []
     try:
-        from orchestrator.stream_relay import _get_client  # noqa: PLC0415
-
-        r = await _get_client()
-        key = _steer_key(thread_id)
-        tmp = f"{key}:taking:{uuid.uuid4().hex[:8]}"
-        try:
-            await r.rename(key, tmp)
-        except Exception:
-            return []  # no pending steers (RENAME on a missing key errors)
-        raw = await r.lrange(tmp, 0, -1)
-        await r.delete(tmp)
+        r = get_tenant_redis()
+        with organization_scope(organization_id):
+            k = _steer_key(thread_id)
+            tmp = key(STEER_NAMESPACE, thread_id, "taking", uuid.uuid4().hex[:8])
+            try:
+                await r.rename(k, tmp)
+            except Exception:
+                return []  # no pending steers (RENAME on a missing key errors)
+            raw = await r.lrange(tmp, 0, -1)
+            await r.delete(tmp)
     except Exception:  # noqa: BLE001
         _log.warning("steer.take_failed", thread_id=thread_id[:12])
         return []
@@ -388,26 +417,27 @@ async def take_pending_steers(thread_id: str) -> list[dict[str, Any]]:
     return out
 
 
-async def has_pending_steers(thread_id: str) -> bool:
+async def has_pending_steers(thread_id: str, *, organization_id: str | None) -> bool:
     """True when the durable store holds a steer for *thread_id*.
 
     The steer follow-up asks this before it starts a run, so a follow-up for
     a steer that the run already took costs one read and starts nothing.
     Fails closed to False: a store that cannot be read has nothing to replay.
     """
-    if not thread_id:
+    if not thread_id or _no_org("has_pending_steers", thread_id, organization_id):
         return False
     try:
-        from orchestrator.stream_relay import _get_client  # noqa: PLC0415
-
-        r = await _get_client()
-        return bool(await r.lrange(_steer_key(thread_id), 0, 0))
+        r = get_tenant_redis()
+        with organization_scope(organization_id):
+            return bool(await r.lrange(_steer_key(thread_id), 0, 0))
     except Exception:  # noqa: BLE001
         _log.warning("steer.pending_probe_failed", thread_id=thread_id[:12])
         return False
 
 
-async def discard_signal(thread_id: str, signal_id: str) -> None:
+async def discard_signal(
+    thread_id: str, signal_id: str, *, organization_id: str | None,
+) -> None:
     """Drop one applied steer from the durable store.
 
     Called by the applier once the guidance is buffered into the live run, so a
@@ -415,20 +445,19 @@ async def discard_signal(thread_id: str, signal_id: str) -> None:
     Best-effort: a miss costs a duplicated note, never a lost one, which is the
     right direction for this trade.
     """
-    if not signal_id:
+    if not signal_id or _no_org("discard_signal", thread_id, organization_id):
         return
     try:
-        from orchestrator.stream_relay import _get_client  # noqa: PLC0415
-
-        r = await _get_client()
-        key = _steer_key(thread_id)
-        for item in await r.lrange(key, 0, -1) or []:
-            try:
-                if json.loads(item).get("id") == signal_id:
-                    await r.lrem(key, 1, item)
-                    return
-            except (json.JSONDecodeError, TypeError, AttributeError):
-                continue
+        r = get_tenant_redis()
+        with organization_scope(organization_id):
+            k = _steer_key(thread_id)
+            for item in await r.lrange(k, 0, -1) or []:
+                try:
+                    if json.loads(item).get("id") == signal_id:
+                        await r.lrem(k, 1, item)
+                        return
+                except (json.JSONDecodeError, TypeError, AttributeError):
+                    continue
     except Exception:  # noqa: BLE001
         _log.debug("steer.discard_failed", thread_id=thread_id[:12])
 
@@ -459,6 +488,10 @@ _GUIDANCE_SEQ = itertools.count()
 
 _CLOSED: set[str] = set()
 
+#: Steer ids that this process buffered for a thread (HRD-16). Cleared at run
+#: start with the buffer.
+_SEEN_STEER_IDS: dict[str, set[str]] = {}
+
 
 def buffer_guidance(
     thread_id: str, author: str, text: str, *, signal_id: str = "",
@@ -477,6 +510,13 @@ def buffer_guidance(
         return False
     if thread_id in _CLOSED:
         return False
+    # HRD-16: one steer, one note. The same id twice (the bus and a replay)
+    # counts once, even after the first note was read.
+    if signal_id:
+        seen = _SEEN_STEER_IDS.setdefault(thread_id, set())
+        if signal_id in seen:
+            return True
+        seen.add(signal_id)
     who = (author or "someone").strip()
     note = f"[steer from {who}] {text.strip()}"
     buf = _PENDING_GUIDANCE.setdefault(thread_id, [])
@@ -510,7 +550,12 @@ def _forget_durable(thread_id: str, entries: list[dict[str, Any]]) -> None:
     holds each steer until a model call reads it as a user turn. Best
     effort: a miss costs one duplicate, which ``take_pending_steers`` drops
     by id.
+
+    The org is read HERE, on the frame of the model call, and goes into each
+    callback by value (task 4348). The callback runs later on the owner's
+    loop, where no tenant of this run need be bound.
     """
+    org = _run_org()
     for e in entries:
         sid = str(e.get("id") or "")
         loop = e.get("loop")
@@ -518,7 +563,9 @@ def _forget_durable(thread_id: str, entries: list[dict[str, Any]]) -> None:
             continue
         try:
             loop.call_soon_threadsafe(
-                lambda sid=sid, loop=loop: loop.create_task(discard_signal(thread_id, sid)),
+                lambda sid=sid, loop=loop: loop.create_task(
+                    discard_signal(thread_id, sid, organization_id=org),
+                ),
             )
         except Exception:  # noqa: BLE001 — a closed loop, never a failed tool
             continue
@@ -561,10 +608,11 @@ def clear_guidance(thread_id: str) -> None:
     Called at run START, so it also reopens the thread for steering.
     """
     _PENDING_GUIDANCE.pop(thread_id, None)
+    _SEEN_STEER_IDS.pop(thread_id, None)
     _CLOSED.discard(thread_id)
 
 
-async def return_unconsumed(thread_id: str) -> int:
+async def return_unconsumed(thread_id: str, *, organization_id: str | None) -> int:
     """Close the run to guidance, and give back every note it never read.
 
     A steer is a user turn of the next model call (:class:`SteerTurns`). A
@@ -577,10 +625,21 @@ async def return_unconsumed(thread_id: str) -> int:
 
     Returns the count given back. Never raises: a run must end whatever
     happens here.
+
+    With no org (task 4348), it closes the run and gives back nothing. The
+    notes STAY in the buffer, with a log line, so :func:`end_of_run`, which
+    has the run's own org, can give them back.
     """
     if not thread_id:
         return 0
     _CLOSED.add(thread_id)
+    if not organization_id:
+        kept = len(_PENDING_GUIDANCE.get(thread_id, []))
+        if kept:
+            _log.warning(
+                "steer.give_back_no_org", thread_id=thread_id[:12], kept=kept,
+            )
+        return 0
     entries = _PENDING_GUIDANCE.pop(thread_id, [])
     given = 0
     for e in entries:
@@ -597,7 +656,9 @@ async def return_unconsumed(thread_id: str) -> int:
                 # grounds the member's own typed words.
                 "typed": e.get("typed") is True,
             }
-            if signal["text"] and await persist_signal(thread_id, signal):
+            if signal["text"] and await persist_signal(
+                thread_id, signal, organization_id=organization_id,
+            ):
                 given += 1
         except Exception:  # noqa: BLE001 — never fail a run's end
             continue
@@ -606,7 +667,9 @@ async def return_unconsumed(thread_id: str) -> int:
     return given
 
 
-async def give_back(thread_id: str, signals: list[dict[str, Any]]) -> int:
+async def give_back(
+    thread_id: str, signals: list[dict[str, Any]], *, organization_id: str | None,
+) -> int:
     """Put taken steers back in the durable store, under their own ids.
 
     The route takes the stored steers at ENGAGE, before its last refusals
@@ -617,7 +680,9 @@ async def give_back(thread_id: str, signals: list[dict[str, Any]]) -> int:
     given = 0
     for s in signals or []:
         try:
-            if str(s.get("text") or "").strip() and await persist_signal(thread_id, dict(s)):
+            if str(s.get("text") or "").strip() and await persist_signal(
+                thread_id, dict(s), organization_id=organization_id,
+            ):
                 given += 1
         except Exception:  # noqa: BLE001
             continue
@@ -626,17 +691,28 @@ async def give_back(thread_id: str, signals: list[dict[str, Any]]) -> int:
     return given
 
 
-async def end_of_run(thread_id: str) -> int:
+async def end_of_run(thread_id: str, *, organization_id: str | None) -> int:
     """The run's last cleanup, after its steer applier is gone.
 
     It gives back anything still buffered (a run that ended with no terminal
     event), then forgets the closed mark: no applier can buffer for this run
     any more, so the mark has done its work and the set stays small.
+
+    *organization_id* is the run's own org, from the server argument of
+    ``stream_relay.start_detached``. With no org, the notes that are left
+    cannot go to the store. They go, with a log line that counts them.
     """
     try:
-        return await return_unconsumed(thread_id)
+        return await return_unconsumed(thread_id, organization_id=organization_id)
     finally:
         _CLOSED.discard(thread_id)
+        if not organization_id:
+            dropped = len(_PENDING_GUIDANCE.pop(thread_id, None) or [])
+            if dropped:
+                _log.warning(
+                    "steer.give_back_dropped_no_org",
+                    thread_id=thread_id[:12], dropped=dropped,
+                )
 
 
 def _count_typed_steers(entries: list[dict[str, Any]]) -> None:
@@ -713,6 +789,26 @@ def _run_thread_id() -> str | None:
         return resolve_relay_thread_id()
     except Exception:
         return None
+
+
+def _run_org() -> str | None:
+    """The org of the run on this frame, or None. Never raises.
+
+    ``executor._current_run_org`` reads it from the server side only: the
+    run's own record, then the bound tenant (``acb_common.db.current_tenant``)
+    that ``stream_relay`` binds for the run from its server argument.
+    """
+    try:
+        from orchestrator.executor import _current_run_org
+
+        return _current_run_org()
+    except Exception:
+        try:
+            from acb_common.db import current_tenant
+
+            return current_tenant()
+        except Exception:
+            return None
 
 
 class SteerTurns(ChatMiddleware):
@@ -920,8 +1016,8 @@ def without_replayed(
 # ---------------------------------------------------------------------------
 
 async def send_steer(
-    thread_id: str, author: str, text: str, *, run_id: str | None = None,
-    typed: bool = False,
+    thread_id: str, author: str, text: str, *, organization_id: str | None,
+    run_id: str | None = None, typed: bool = False,
 ) -> dict[str, Any]:
     """Persist a steer and deliver it to whichever worker owns the run.
 
@@ -936,12 +1032,15 @@ async def send_steer(
 
     ``typed`` says the member typed *text* (PZ-31, :func:`make_signal`). The
     default is False, so a caller that does not say grounds nothing.
+
+    *organization_id* is the org of the session that sent the steer, never a
+    request field. With no org, nothing is stored, and ``stored`` is False.
     """
     signal = make_signal(
         thread_id=thread_id, author=author, text=text, run_id=run_id,
         typed=typed,
     )
-    stored = await persist_signal(thread_id, signal)
+    stored = await persist_signal(thread_id, signal, organization_id=organization_id)
 
     delivered = False
     command: dict[str, Any] = {
@@ -954,7 +1053,9 @@ async def send_steer(
     try:
         from orchestrator.stream_relay import dispatch_control  # noqa: PLC0415
 
-        delivered = await dispatch_control(thread_id, command)
+        delivered = await dispatch_control(
+            thread_id, command, organization_id=organization_id,
+        )
     except Exception:  # noqa: BLE001
         _log.warning("steer.dispatch_failed", thread_id=thread_id[:12])
     from orchestrator.stream_relay import delivery_of  # noqa: PLC0415

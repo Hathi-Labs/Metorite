@@ -1,14 +1,34 @@
 # The proactive loop: a member model, and nudges that learn from the member
 
-**Status: PROPOSED, 2026-11-16. This spec builds nothing.** Verified against
+**Status: PROPOSED, except LOOP-28 to LOOP-34: ACTIVE for the accepted parts
+(D235, D236, 2026-11-28).** Written 2026-11-16. This spec builds nothing.
+Verified against
 the code on 2026-11-16, at `origin/main` `320b04375`. Metorite task 3439, in the
 project "Personalization & Memory System".
 
 **LOOP-4a is BUILT, 2026-11-16** (task 3444, no migration). The pins of §7.2
 hold in the code. It ships dark behind `MY_DAY_LEARN_ORGS`, default empty.
-`my_day_feed.md` records it under MD-9. **LOOP-19 is BUILT, 2026-11-22** (task 3572,
-migration 496): the sent mail is searched by recipient and by file name. Every other
-slice of §10 is not built.
+`my_day_feed.md` records it under MD-9.
+
+**LOOP-4b is BUILT, 2026-11-26** (task 4006, no migration). The pins W1 to W5
+of §7.2 hold in the code. "Why am I seeing this" is dark behind the same flag,
+`MY_DAY_LEARN_ORGS`. The flip waits for the owner preview (D218).
+
+**LOOP-4c is BUILT, 2026-11-28** (task 4008, no migration). Row 7 of §7.2 says
+that a lowered kind sends no interrupt. It is dark behind the same flag.
+
+**LOOP-5 is BUILT, 2026-11-26** (task 3445, no migration). The pins L1 to L10
+of §7.3 hold in the code. Reach lowers a kind one class for one member, and no
+path raises a class. It is dark behind `MY_DAY_LEARN_ORGS`, and the flip waits
+for the owner preview (D218).
+
+**LOOP-19 is BUILT, 2026-11-22** (task 3572, migration 496). A search of the
+sent mail takes a recipient and a file name. **LOOP-7 is BUILT** (task 3447,
+`finding_contract.py`). **LOOP-9 is BUILT, dark** (task 3449, §7.6), and its
+records table is task 4004.
+
+**LOOP-18 is BUILT** (task 3571, `write_check.py`), and nothing calls it before
+LOOP-20. Every other slice of §10 is not built.
 
 The owner decides LOOP-Q1 to LOOP-Q13 (§12). The defaults hold until the owner
 answers. This spec takes no D-number.
@@ -204,9 +224,11 @@ evidence, `chat_run_continuity.md` §8 and `number_sense.md` state the fact of
 5. **No second store of member preference** (`personalization.md` §12.6).
 6. **No new card kind for a decision.** A decision uses the waiting cards that
    exist (§4.5).
-7. **No shared table of findings.** A stored finding lives in the table of its
-   app. `pm_alignment_findings` will be the first such table, when ALN-7
-   builds it (`project_alignment.md` §4.3). No migration holds it yet.
+7. **No table that mixes apps.** A stored finding lives in the table of its
+   app. `pm_alignment_findings` will be the first such table. SF-3b (task
+   4384, `software_factory.md` §3.3b) builds it, with the triage verdict as
+   its first check kind. ALN-7 adds the rule rows (`project_alignment.md`
+   §4.3).
 8. **No push approves anything** (D-RES-5).
 
 ---
@@ -809,6 +831,131 @@ The count read must add the bound-org predicate to `_HABITS_SQL`
 the change is `apply_state` and `join` in `state.py`. `state.py` imports
 `feed_decide` inside the function, because `feed_decide` imports `feed`.
 
+**The pins of LOOP-4b ("Why am I seeing this", 2026-11-26, task 4006).** An
+audit on the same day checked each pin against the code. LOOP-4b is built, and
+`routes/shell/feed_why.py` and `lib/shell/FeedCard.tsx` hold it.
+
+- **W1, the field.** The feed read adds `why_seen` to each card of its answer,
+  only for an org in `MY_DAY_LEARN_ORGS`. It is a list of sentences, in the
+  order of W3. With the org off, no card has the key (P5). The same holds when
+  `Applied.ok` or `Learned.ok` is False. On a Redis fault a muted needs card can
+  sit in Later with no sentence.
+- **W2, the function.** `explain(card, taught, acted, now)` in the new module
+  `routes/shell/feed_why.py` returns the list. It imports `feed_decide` inside
+  the function, because `feed_decide` imports `feed`. No new query runs.
+- **W2, the caller.** `feed.feed_answer` calls it after `feed_rank.order`, for
+  the cards of the answer only. `now` is `FeedRun.now`. It calls it only when
+  `joined.ok` is True and `joined.taught` is a read with `ok` True. It makes a
+  new dict for each card, and it changes no card of `fr.cards`.
+- **W2, the join.** `state.Applied` gains `taught: Learned | None = None` and
+  `acted: frozenset[str] = frozenset()`, after `cacheable`. `apply_state` fills
+  `acted` from the rows in state `acted`. `join` does not change.
+- **W2, who sees it.** `feed_cards` adds no key. So the reach loop, the briefs
+  and the chat brief see no `why_seen`. The chat tool `home_read` reads
+  `GET /shell/feed`, so it receives the key. `_read_feed` adds no such key to
+  its rows. Fence: `tests/unit/test_home_tools.py`.
+- **W3, the sentences.** Code writes each one. None holds a title, a name or
+  other text from a record. Each one shows only when its rule is true.
+
+| # | Rule | Sentence |
+|---|---|---|
+| 1a | Group `now` | "It is in Now, because a time on it is close or has passed, or it overlaps today." |
+| 1b | Group `needs_you` | "It is in Needs you, because it asks you to act." |
+| 1c | Group `ready` | "It is in Ready for you, because a task that blocked it closed." |
+| 1d | Group `fyi` | "It is in For your information, which comes after the cards that need you." |
+| 1e | Group `later`, a muted needs card (P3) | "It is in Later because you muted this kind. It needs you, so it stays in the feed." |
+| 1f | Group `later`, any other card | "It is in Later, because you saw it 3 times in one day." |
+| 2a | `overdue` is the main or a folded kind, and `days_late` is 1 or more | "It is 1 day late." or "It is N days late." |
+| 2b | Else the main kind is not `block_overlap`, and `urgent_at` is now or past | "Its start or due time has passed." |
+| 2c | Else the main kind is not `block_overlap`, and `urgent_at` is after now, and 2 hours away or less (`feed_rank.SOON`) | "Its start or due time is 2 hours away or less." |
+| 2d | Else the main kind is `block_overlap`, and `urgent_at` (the start of the overlap) is now or past | "An overlap on it has started." |
+| 2e | Else the main kind is `block_overlap`, and `urgent_at` is after now, and 2 hours away or less | "An overlap on it starts in 2 hours or less." |
+| 3 | `facts.priority` is a cell whose level is above 0 | "Its priority is <the label of the cell in `CELL_META`>." |
+| 4 | `promise_due` is the main or a folded kind | "It holds a promise that you made." |
+| 5a | The affinity of the main kind is above 0 | "In today's count of the last 30 days, you acted on this kind more than you marked it \"Not useful\", so it ranks higher." |
+| 5b | The affinity is below 0, and the card is no needs card | "In today's count of the last 30 days, you marked this kind \"Not useful\" more than you acted on it, so it ranks lower." |
+| 5c | The affinity is below 0, and the card is a needs card | "In today's count, your \"Not useful\" marks on this kind outnumber your acts. This card needs you, so they do not lower it." |
+| 6 | `visits` is 1 or more, and the id is not in `acted` | "You saw it 1 time today, so it ranks a little lower." or "N times" |
+| 7 | The main kind alone has a reaching class, the card with `Learned.lowered` has none, and no kind of the card is `block_soon` (LOOP-4c) | "In today's count, you marked this kind \"Not useful\" 3 times or more, so it is not sent to you as an interrupt. It stays here." |
+
+The affinity is the day value of P6, so the sentences of rows 5a, 5b and 5c name today's count.
+
+**Row 7** (LOOP-4c). `reach.classes.reach_class` gives both classes, so
+`feed_why` holds no copy of L2 to L4. `interrupt` and `urgent` are the reaching
+classes. The number comes from `state.LOWER_AFTER`.
+
+- The main kind alone must reach, because the sentence says "this kind". So a
+  card whose only reaching kind is a folded one says nothing.
+- A card with `block_soon` says nothing. With `BRIEF_EXCEPTIONS` on, Reach can
+  set `facts.notify_me`, and the feed answer does not hold that fact.
+- The sentence speaks of this card and its kind. A "Tell me on WhatsApp"
+  request is another signal, and the learner never lowers it (L3).
+- Reach reads the set on its own pass. After a learned fault there, the pass
+  fails open (L7), and the card can still interrupt.
+
+- **W4, the read.** `lib/shell/feed.ts` reads `why_seen` into `FeedCard`
+  (`readCard`). It keeps strings only, and it leaves the key out when the list
+  is empty. `visitCards` keeps the group of the visit. When it changes the group
+  of a card, it drops the first sentence of `why_seen`. It drops an empty list.
+  `carryCards` drops `why_seen` from a card that it carries from a failed
+  source, because a time or visit sentence can then be old.
+- **W4, the menu.** `cardMenuItems` and `phoneMenuItems` take an optional
+  `onWhy`, and `PhoneRowMenu` and both `ContextMenu` sites pass it. The item
+  "Why am I seeing this" is last, after a separator, with the icon `Info`. It is
+  no row of `MENU_CHOICES`. A card with no `why_seen` has no such item. The item
+  calls no server.
+- **W4, the box.** The component `WhyBox` shows one sentence for each line, and
+  a "Hide" `Button`. "Hide" returns the focus to the control that opened the
+  menu. When the card loses its sentences, the box closes. It opens again only
+  from the menu. The box takes the focus when it opens, so a screen reader says
+  it (LOOP-4c). In the card layout the box follows the why line. In the row
+  layout the why line sits in a truncated paragraph, so the box is a
+  `basis-full` block at the end of the section. It uses the tokens of the design
+  system.
+- **W5, not in this slice.** The score as a number. The judged group and weight
+  of MD-9, because the judged path changes no live card. "Tell My Day why",
+  "Stop showing <kind>" and the undo of a lowered class (L9). A menu item on a
+  reminder card, because the Reminders band draws those cards with no feed menu.
+
+**Done when.**
+
+- (a) With the org off, the body of `GET /shell/feed` keeps its bytes, and no
+  card has `why_seen`.
+- (b) For a listed org, with both reads sound, each card of the answer has a
+  `why_seen` whose first sentence is rule 1.
+- (c) Five cards of a kind shown and three "Not useful" give rule 5b, and rule
+  5c on a needs card.
+- (d) No card of `feed_cards` has `why_seen`.
+- (e) A static render tests the menu item and `WhyBox`. One Playwright case in
+  `e2e/my-day-feed.spec.ts` opens and hides the box.
+- (f) The visual review passes in light mode, at compact density, under a
+  changed accent and at phone width.
+- (g) An overlap later today gives 1a. A `waiting_quiet` card gives 1b. A
+  `doc_needs_review` card gives 1d. A card with an act and then a sighting
+  claims nothing about acts.
+- (h) A card that the visit holds in another group shows no group sentence.
+- (i) `home_read` of the feed returns no `why_seen`. A failed state read and a
+  failed learned read give no key.
+
+`tests/unit/test_feed_why.py` (new) holds one pass case and one fail case for
+each row of W3. `docs/flag_reload.md` and `work_plan.md` §6 say that the flag
+also adds `why_seen`. Verify with:
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+timeout 1200 uv run pytest tests/unit/test_feed_why.py tests/unit/test_my_day_state.py \
+  tests/unit/test_my_day_state_r8.py tests/unit/test_my_day_cache.py \
+  tests/unit/test_my_day_cache_r8.py tests/unit/test_shell_feed.py \
+  tests/unit/test_shell_feed_r8.py tests/unit/test_feed_decide.py \
+  tests/unit/test_reach_loop.py tests/unit/test_home_tools.py -q
+uv run ruff check apps/services/gateway tests/unit/test_feed_why.py
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/shell
+npx playwright test e2e/my-day-feed.spec.ts
+```
+
+**Tier.** STANDARD. Dark behind `MY_DAY_LEARN_ORGS`, so it merges on green
+(D218). The flip stays an `enforcement-flip` act of the owner.
+
 ### 7.3 A threshold for each kind
 
 **One member's dislike of a kind moves it from the interrupt to the digest.**
@@ -838,8 +985,10 @@ and no second read of the counts.
 - **L1, the threshold.** The learner lowers a kind for a member when
   `feed_decide._habits` gives the kind a `not_useful` count of 3 or more. The
   count is by `not_useful_at`, on the main kind, inside 30 days (§7.2 P2).
-  One constant, `LOWER_AFTER = 3`, holds the count until LOOP-7 adds the
-  `lower_after` field of §6.2. The class has no floor of 5 shown cards. Three
+  One constant, `state.LOWER_AFTER`, holds the count. LOOP-7 added the
+  `lower_after` field of §6.2 before LOOP-5, but no kind has a declaration
+  yet. So `LOWER_AFTER` takes `finding_contract.DEFAULT_LOWER_AFTER`, which
+  is 3. The class has no floor of 5 shown cards. Three
   "Not useful" are three acts of the member, not silence. In this slice, the
   class comes back when the next day value finds a count under 3.
 - **L2, one step down.** The step moves the class of a lowered kind one place
@@ -1073,8 +1222,9 @@ rung. Each LOOP row names its board task, under task 3439.
 | **LOOP-2** (task 3442) | 1 | The brief in the app for HathiLabs: `BRIEF_ENABLED`, `BRIEF_ORGS` (the org id), `BRIEF_IN_APP`, and `NEXT_PUBLIC_BRIEF_CARD` in a release. The slice first reads `JOB_QUEUE` and `UNATTENDED_LEDGER` on the box | `core_brief.md` §10 rows 2 and 5 | LOOP-Q4 | `GET /brief/today` answers the owner's run. The `brief_runs` row reads `delivered`. My Day shows the card. The task holds the box, the flags and the log line | STANDARD · AGENT-SAFE after the owner preview, under the `enforcement-flip` grant to 2026-11-30. After that date, OWNER-GATE |
 | **LOOP-3** (task 3443) | 1 | `CORE_EVENTS_ORGS` for HathiLabs. It gives a week of event evidence before rung 4 adds emit sites | `ai_studio.md` E12 | LOOP-Q4 | One person edit logs one `people.person.updated` event. The reload line is in the task | LOW · AGENT-SAFE under the `enforcement-flip` grant to 2026-11-30. After that date, OWNER-GATE |
 | **LOOP-4a** (task 3444) | 2 | MD-9, part 1, the server half: the flag `MY_DAY_LEARN_ORGS`, `affinity` from the one count read, and the `mutes` key on the feed. Dark | `my_day_feed.md` MD-9, §6.6, §7. The pins of §7.2 | None | The pins P1 to P6 of §7.2. Five cards of a kind shown and three "Not useful" give the affinity −12. A needs card never leaves the feed. A mute changes the feed and not the bell. One module reads the counts | STANDARD · AGENT-SAFE. The flip is `enforcement-flip` |
-| **LOOP-4b** | 2 | "Why am I seeing this": the card field, the clauses, the menu item and the panel | `my_day_feed.md` MD-9 | LOOP-4a | NOT DISPATCHABLE. The spec must name the field, the template of each clause, when each clause shows, the client files and a done-when | STANDARD · waits for a spec edit |
-| **LOOP-5** (task 3445) | 2 | The class that the learner lowers for one member (§7.3, pins L1 to L10): the step down in `classes.py`, a `lowered` argument of `plan.interrupt_candidates`, `Learned.lowered`, `Applied.lowered` and `loop.Snapshot.lowered`, and the set in `loop.member_pass` and `routes.reach_preview` | `proactive_reach.md` §4.2, §5.1. This spec §7.3 | LOOP-4a | The pins L1 to L10. A member with 3 "Not useful" on a kind in 30 days gets the kind one class lower, and `GET /reach/preview` shows no interrupt of it. Another member of the org keeps the class. No path raises a class. With the flag off, reach plans as before. `TestTheLearnerLowers` in `tests/unit/test_reach_plan.py` holds five cases. The step never raises a class, and it moves one place. The kinds of L3 never move. Both branches of L4 apply the step. `pair` does not change. Two members with the same cards get different plans. An R8 case in `tests/unit/test_my_day_state_r8.py` lowers the kind for one member only | STANDARD · AGENT-SAFE, dark behind `MY_DAY_LEARN_ORGS`. The flip is `enforcement-flip` |
+| **LOOP-4b** (task 4006), BUILT 2026-11-26, dark | 2 | "Why am I seeing this": the card field, the sentences, the menu item and the box | `my_day_feed.md` MD-9. The pins of §7.2 | LOOP-4a | The pins W1 to W5 and their done-when | STANDARD · AGENT-SAFE, dark |
+| **LOOP-4c** (task 4008), BUILT 2026-11-28, dark | 2 | The sentence of "Why am I seeing this" for a lowered kind | This spec §7.2 W5, §7.3 | LOOP-4b, LOOP-5 | The sentence is true under L3 and L4 | STANDARD · AGENT-SAFE, dark |
+| **LOOP-5** (task 3445), BUILT 2026-11-26, dark | 2 | The class that the learner lowers for one member (§7.3, pins L1 to L10): the step down in `classes.py`, a `lowered` argument of `plan.interrupt_candidates`, `Learned.lowered`, `Applied.lowered` and `loop.Snapshot.lowered`, and the set in `loop.member_pass` and `routes.reach_preview` | `proactive_reach.md` §4.2, §5.1. This spec §7.3 | LOOP-4a | The pins L1 to L10. A member with 3 "Not useful" on a kind in 30 days gets the kind one class lower, and `GET /reach/preview` shows no interrupt of it. Another member of the org keeps the class. No path raises a class. With the flag off, reach plans as before. `TestTheLearnerLowers` in `tests/unit/test_reach_plan.py` holds five cases. The step never raises a class, and it moves one place. The kinds of L3 never move. Both branches of L4 apply the step. `pair` does not change. Two members with the same cards get different plans. An R8 case in `tests/unit/test_my_day_state_r8.py` lowers the kind for one member only | STANDARD · AGENT-SAFE, dark behind `MY_DAY_LEARN_ORGS`. The flip is `enforcement-flip` |
 | **MM-1** | 3 | The act record (task 2878), with the acts of §5.3 | `personalization.md` §19.4 | None | The fences of §19.10, and each new act has its seam | HIGH · AGENT-SAFE, dark |
 | **MM-2**, **PZ-15**, **MM-5** | 3 | Habits (2879), proposals with Undo (309), a habit to a kept habit (2882) | `personalization.md` §12, §19 | MM-1 | Their own rows | Their own tiers · AGENT-SAFE |
 | **MM-6** | 3 | The page "How I work" (2883) | `personalization.md` §19.9 | MM-2, PZ-15 | Its own row | STANDARD · owner preview |
@@ -1103,6 +1253,14 @@ rung. Each LOOP row names its board task, under task 3439.
 | **LOOP-25** (task 3578) | W3 | Typed `facts` and `alternatives` on the card event: the same card kind, with a bigger payload (§3.2 rule 6). Another act opens a new card | `chat_failure_modes.md`, with stu-r3 and lane-ui | LOOP-20 | Its row | STANDARD UI · owner preview |
 | **LOOP-26** (task 3579) | W3 | A finding makes a write that acts at once show its card | `chat_first_surface.md` (D-CF-5) | LOOP-18, LOOP-Q12 | Its row | STANDARD · AGENT-SAFE |
 | **LOOP-27** (task 3580) | W4 | `write_context` from the customer card, and `write_rule_conflict` | `crm_conversational.md` §14, `project_alignment.md` | CRM-SIG-1 (2435), ALN-6 (1380), LOOP-8, LOOP-Q13 | Its row | STANDARD · AGENT-SAFE |
+| **LOOP-28** (task 4196) | CI-6 | List the built risk kinds (`deal_quiet`, `deal_close_passed`, `stale_next`, `waiting_quiet`, `no_answer`, `promise_due`) in `MY_DAY_PROVIDERS`, after a check of each kind on the local stack. Company intelligence rung 6 (task 4169) | `my_day_feed.md` §5.8 | None | Each kind shows one card on the local stack with its evidence. The owner approves the captures before the env change on the box | LOW · the env change needs the `env-write` grant and the owner's preview (D218) |
+| **LOOP-29** (task 4197) | CI-6 | The first cross-silo kind, `account_at_risk`: an overdue invoice, open support tickets and a quiet deal of ONE company give ONE finding, with the three records as evidence. `ENTITY_TYPES` gains `company`, the object type of `knowledge_graph.md` §3.1a (a company, never a person) | This spec §6, `my_day_feed.md` §4.1 | LOOP-7, KG-21 (the same customer across apps), KG-30 (the dated states, D236.1) and KG-29 (fresh writes, D236.3) | The demo fixture gives one finding, not three cards. A finding with a person as its entity is refused | HIGH · AGENT-SAFE, dark (D236). Fences `test_finding_contract.py` (extended), `test_account_at_risk_r8.py` (new) |
+| **LOOP-30** (task 4198) | CI-6 | The router of the block "Roles and reporting lines" (`building_blocks.md` §2): the record owner (CRM `owner_email`, `pm_projects.lead`), then the lead (`people.manager_id`), then an admin (`org_role`). It extends the ladder of `waiting_on_me.md` §4.5 and adds no second resolver and no new subject (D12). Each step runs both halves of §8.4 for the routed person: the `visibility_scope` check, and an authorized read of EACH evidence record as that person. A step that cannot read every evidence record is skipped. For a finding on the data of a connected server, §8.5 wins: it reaches only the admin who connected the server, or the wider D12 subject set on the connection. A model words the message, and never picks the person | This spec §8, `waiting_on_me.md` §4.5 | LOOP-29, AP-15 (task 1875) | R8: a step that cannot read one evidence record is skipped, even when it passes `visibility_scope`. A finding on connection data reaches only the connecting admin. The lead gets the finding after 2 days with no act. No code gives a score for a person | HIGH · AGENT-SAFE, dark. Fence `test_nudge_route_r8.py` (new) |
+| **RE-11** (task 4199) | CI-6 | Reach may address the routed person (D235.2). The row is in `proactive_reach.md` §16 | `proactive_reach.md` | LOOP-30 | Its row | HIGH · AGENT-SAFE, dark |
+| **LOOP-31** (task 4200) | CI-6 | Role presets for priorities: CEO, sales, finance, operations and support. A preset is data that sets the `prior` of each kind for a role (an `org_role` or a `group:<slug>`). The budget of Reach §6 (3 interrupts a day), its quiet hours and a digest by default stay the one budget. A critical item keeps its cap | This spec §7, `proactive_reach.md` §6 | LOOP-30 | A preset changes the order of the cards and never the set. A member's own mute wins over the preset | STANDARD · AGENT-SAFE, dark. Fence `test_role_presets.py` (new) |
+| **LOOP-32** (task 4201) | CI-6 | Learn from "Not useful": the card act calls `rate_alert` (RE-6), and the action rate of each rule across members is measured from the counts of LOOP-4a | This spec §7, `proactive_reach.md` RE-6 | LOOP-4a, LOOP-5 | A rating from a card lands on `reach_signal_log`. The weekly rate of each rule is one read | STANDARD · AGENT-SAFE, dark. Fence `test_rate_alert_route_r8.py` (new) |
+| **LOOP-33** (task 4202) | CI-6 | A rule with a low action rate becomes a proposal to an admin to retire it, on the one "Needs you". Nothing retires a rule by itself | This spec §7, `waiting_on_me.md` | LOOP-32 | A rule under the floor for 4 weeks gives one proposal, and an approve stops its findings | STANDARD · AGENT-SAFE, dark. Fence `test_rule_retire_proposal_r8.py` (new) |
+| **LOOP-34** (task 4203) | CI-6 | "Watch this for me" is AUTO-5 of `proactive_agent.md` §4.5, and that row stays its one home. This row only places it on rung 6: the watch is a workflow template on the one engine, and it emits a finding kind. Task 4203 carries AUTO-5, because its board task 1389 was not found on 2026-11-28. No second nudge engine | `proactive_agent.md` §4.5 (AUTO-5), this spec §6 | LOOP-7, and the AUTO-5 needs: AUTO-1, AUTO-6, AUTO-7, AUTO-8, AUTO-Q1, H-328 | A watch made in the chat gives a finding when its condition holds, and the member can stop it | STANDARD · AGENT-SAFE, dark. Fence `test_watch_template.py` (new) |
 
 The rows of rungs 4 to 6 and Later say "Its row". The plan after the rung 3
 demo writes each "done when" in full, before its slice starts.

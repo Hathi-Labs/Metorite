@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * Messages Metorite starts — what the My Profile section shows (WS-59 RE-1a).
  *
@@ -45,7 +47,7 @@ export function reachView(
     blocked = "Link your phone above first.";
   } else if (body.window_open !== true) {
     blocked =
-      "Send any message to Metorite on WhatsApp first. WhatsApp lets Metorite write first only within 24 hours of your last message.";
+      `Send any message to ${productName()} on WhatsApp first. WhatsApp lets ${productName()} write first only within 24 hours of your last message.`;
   }
   return {
     kind: "ready",
@@ -77,7 +79,7 @@ export function sendResult(res: { status: number; body: unknown }): {
   if (res.status === 200 && body.reason === "window_closed") {
     return {
       ok: false,
-      message: "Send any message to Metorite on WhatsApp first, then try again.",
+      message: `Send any message to ${productName()} on WhatsApp first, then try again.`,
     };
   }
   const why = body.reason ?? body.detail;

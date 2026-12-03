@@ -73,6 +73,11 @@ export function shownRecordTab(entity: EntitySlug, tab: RecordTab): RecordTab {
  * `module` is the list of one generic Zoho module (WS-53 CRM-Q6b). `?module=`
  * names it, and a `module` tab with no valid name opens Deals.
  *
+ * `forms` is the lead capture forms (CRM-FORMS-UI, task 4934). `?form=` names
+ * one form (`new` makes one), and `?ftab=` picks its tab. The tab shows only
+ * for a Native org with `CRM_FORMS_ORGS` on, and `lib/forms/formsFlag.ts` owns
+ * that rule.
+ *
  * The old `board` tab is gone (CRM-Q3, spec section 18.4). The board is the
  * `board` LAYOUT of the Deals view, and `LEGACY_TABS` keeps the old links alive.
  *
@@ -80,8 +85,20 @@ export function shownRecordTab(entity: EntitySlug, tab: RecordTab): RecordTab {
  * load effect both have to learn it, or the tab parses, the row highlights
  * and the screen keeps showing whatever was there.
  */
-export const NON_ENTITY_TABS = ["settings", "reports", "module"] as const;
+export const NON_ENTITY_TABS = ["settings", "reports", "module", "forms"] as const;
 export type NonEntityTab = (typeof NON_ENTITY_TABS)[number];
+
+/** The two tabs inside the editor of one form (`?ftab=`). */
+export const FORM_TABS = ["edit", "embed"] as const;
+export type FormTab = (typeof FORM_TABS)[number];
+
+/** `?ftab=`. An unknown value opens Edit. */
+export function parseFormTab(value: string | null): FormTab {
+  return (FORM_TABS as readonly string[]).includes(value ?? "") ? (value as FormTab) : "edit";
+}
+
+/** The id that `?form=` uses for a form that is not saved yet. */
+export const NEW_FORM = "new";
 
 /** How a Deals or Leads view draws its records. */
 export type CrmLayout = "list" | "board";
@@ -115,6 +132,19 @@ export type RangeKey = (typeof RANGE_KEYS)[number];
 export const CUSTOM_PARAM = "cf.";
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * The relation filters of a list (CRM-UI-4): "the records of this company" and
+ * "the records of this contact". The URL name is the wire name. `?contact=`
+ * is another parameter: it opens a record.
+ *
+ * The gateway decides which list takes which (`core.related_filters`), and it
+ * refuses the rest with a 422. So a value is sent as it is. A value dropped
+ * here would show the whole list under a link that named one record.
+ */
+export const LINKED_PARAMS = ["company_id", "contact_id"] as const;
+export type LinkedParam = (typeof LINKED_PARAMS)[number];
+export type Linked = Partial<Record<LinkedParam, string>>;
 
 export type CrmView = {
   /** Which view is behind the sheet. `deals` is the landing tab. */
@@ -160,6 +190,12 @@ export type CrmView = {
   /** The saved view in effect (`?view=`), or null. */
   viewId: string | null;
   /**
+   * The relation filters of a list (CRM-UI-4). A list only: a board reads none.
+   * A saved view never holds one. Optional, so an older view still
+   * type-checks: absent reads as none.
+   */
+  linked?: Linked;
+  /**
    * The generic module of a `module` tab (`?module=`, WS-53 CRM-Q6b). Optional,
    * so a view built before CRM-Q6b still type-checks: absent reads as none.
    */
@@ -175,6 +211,13 @@ export type CrmView = {
    * the page opens the default section.
    */
   section?: SettingsSectionId | null;
+  /**
+   * The form open on the forms tab (`?form=<id>`, or `new`). Optional, so a view
+   * built before CRM-FORMS-UI still type-checks: absent reads as the list.
+   */
+  form?: string | null;
+  /** The tab inside the editor (`?ftab=`). Edit unless the URL says embed. */
+  formTab?: FormTab;
 };
 
 export type OpenModuleRecord = { module: string; id: string };
@@ -195,9 +238,12 @@ export const DEFAULT_VIEW: CrmView = {
   ranges: {},
   custom: {},
   viewId: null,
+  linked: {},
   module: null,
   moduleRecord: null,
   section: null,
+  form: null,
+  formTab: "edit",
 };
 
 export function isEntity(value: string | null): value is EntitySlug {
@@ -261,11 +307,16 @@ export function parseView(search: string | URLSearchParams): CrmView {
     ranges: parseRanges(params),
     custom: parseCustom(params),
     viewId: params.get("view") || null,
+    linked: isEntity(tab) ? parseLinked(params) : {},
     module: tab === "module" ? moduleName : null,
     moduleRecord: record ? null : moduleRecord,
     // Only the settings tab has a section, as only a module tab has a module.
     // An unknown value parses as null, and the page opens the default.
     section: tab === "settings" ? parseSection(params.get("section")) : null,
+    // Only the forms tab has a form, and only an open form has a tab.
+    form: tab === "forms" ? params.get("form") || null : null,
+    // A new form has no Embed tab, so it always opens on Edit.
+    formTab: tab === "forms" && params.get("form") && params.get("form") !== NEW_FORM ? parseFormTab(params.get("ftab")) : "edit",
   };
 }
 
@@ -283,6 +334,20 @@ export function parseModuleRecord(value: string | null): OpenModuleRecord | null
   // The gateway returns a UUID in lower case, so the sheet compares the same form.
   const id = value.slice(at + 1).toLowerCase();
   return isModuleName(name) && id ? { module: name, id } : null;
+}
+
+function parseLinked(params: URLSearchParams): Linked {
+  const out: Linked = {};
+  for (const key of LINKED_PARAMS) {
+    const value = params.get(key);
+    if (value) out[key] = value;
+  }
+  return out;
+}
+
+/** Is the list narrowed to the records of one company or contact? */
+export function hasLinked(view: Pick<CrmView, "linked">): boolean {
+  return LINKED_PARAMS.some((key) => Boolean(view.linked?.[key]));
 }
 
 function parseRanges(params: URLSearchParams): Partial<Record<RangeKey, string>> {
@@ -313,6 +378,8 @@ function parseLayout(
   params: URLSearchParams,
 ): CrmLayout {
   if (!hasBoard(tab)) return "list";
+  // A board cannot filter by a relation (CRM-UI-4), whatever the URL says.
+  if (LINKED_PARAMS.some((key) => params.get(key))) return "list";
   if (raw === "board" || raw === "list") return raw;
   if (legacy) return legacy;
   // An old list link such as `?tab=deals&status=X` carries a filter. The board
@@ -357,6 +424,10 @@ export function serializeView(view: CrmView): string {
   if (view.tab !== "deals") params.set("tab", view.tab);
   if (view.tab === "module" && view.module) params.set("module", view.module);
   if (view.tab === "settings" && view.section) params.set("section", view.section);
+  if (view.tab === "forms" && view.form) {
+    params.set("form", view.form);
+    if (view.formTab === "embed" && view.form !== NEW_FORM) params.set("ftab", "embed");
+  }
   // A board that carries a filter says so, or the link would reopen as a list
   // (parseLayout): the filter is what the reader sent.
   const filtered = Boolean(view.q.trim() || view.statusId || view.sort);
@@ -384,6 +455,12 @@ export function serializeView(view: CrmView): string {
   }
   for (const [key, items] of Object.entries(view.custom)) {
     if (items.length > 0) params.set(`${CUSTOM_PARAM}${key}`, items.join(","));
+  }
+  if (isEntity(view.tab)) {
+    for (const key of LINKED_PARAMS) {
+      const value = view.linked?.[key];
+      if (value) params.set(key, value);
+    }
   }
   if (view.viewId) params.set("view", view.viewId);
   if (view.record) {
@@ -465,10 +542,28 @@ export function selectTab(view: CrmView, tab: CrmView["tab"]): CrmView {
     ranges: {},
     custom: {},
     viewId: null,
+    linked: {},
     module: null,
     moduleRecord: null,
     section: null,
+    form: null,
+    formTab: "edit",
   };
+}
+
+/** Open one form on the forms tab (`new` for a form that is not saved). It starts on Edit. */
+export function openForm(view: CrmView, id: string, formTab: FormTab = "edit"): CrmView {
+  return { ...selectTab(view, "forms"), form: id, formTab };
+}
+
+/** Back to the list of forms. */
+export function closeForm(view: CrmView): CrmView {
+  return { ...view, form: null, formTab: "edit" };
+}
+
+/** A tab inside the editor of one form. */
+export function selectFormTab(view: CrmView, formTab: FormTab): CrmView {
+  return { ...view, formTab };
 }
 
 /**
@@ -491,6 +586,8 @@ export function selectSection(view: CrmView, section: SettingsSectionId): CrmVie
  * on the oldest and smallest rows.
  */
 export function applySort(view: CrmView, key: string): CrmView {
+  // The empty key is the default order of the phone choice (CRM-UX-2).
+  if (!key) return { ...view, sort: null, dir: "desc" };
   if (view.sort === key) {
     return { ...view, dir: view.dir === "asc" ? "desc" : "asc" };
   }
@@ -500,6 +597,8 @@ export function applySort(view: CrmView, key: string): CrmView {
 /** The list or board switch. A tab with no board stays a list. */
 export function selectLayout(view: CrmView, layout: CrmLayout): CrmView {
   if (!hasBoard(view.tab) || layout === view.layout) return view;
+  // The board would drop the relation filter without a word (CRM-UI-4).
+  if (layout === "board" && hasLinked(view)) return view;
   // A status lane is a list filter and a board column at once. Keep it off the
   // board, where the columns already are the statuses.
   return { ...view, layout, record: view.record, statusId: layout === "board" ? null : view.statusId };

@@ -16,9 +16,11 @@ import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Protocol
 from urllib.parse import urlsplit
+
+from tally_bridge import brand
 
 # Metorite stops waiting for one tool call at 30 seconds (brief section 3).
 METORITE_CALL_LIMIT_S = 30.0
@@ -61,6 +63,11 @@ class Settings:
     # Metorite, such as https://metorite.example. Empty turns link mode off.
     # It has no default, so the program holds no domain of ours (test 17).
     link_url: str = ""
+    # AROH-3d (task 4272): the brand of the words of the bridge, "metorite"
+    # or "aroh". Empty falls back to the BRAND env and then to the default of
+    # the build. ``tally_bridge.brand`` reads it, and an unknown value is
+    # Metorite.
+    brand: str = ""
 
     def validate(self) -> Settings:
         """Refuse a setting that breaks a rule of the brief. Returns self."""
@@ -79,10 +86,8 @@ class Settings:
             raise SettingsError("TALLY_TIMEOUT_S must be above 0 and not above CALL_DEADLINE_S.")
         if self.start_tally_at_signin and not self.tally_exe:
             raise SettingsError("START_TALLY_AT_SIGNIN needs TALLY_EXE, the path of TallyPrime.")
-        if self.tally_exe and (
-            not self.tally_exe.lower().endswith(".exe") or '"' in self.tally_exe
-        ):
-            raise SettingsError("TALLY_EXE must be the path of a program (.exe), with no quotes.")
+        if self.tally_exe:
+            _check_tally_exe(self.tally_exe)
         if not 5 <= self.copy_interval_min <= 1440:
             raise SettingsError("COPY_INTERVAL_MIN must be between 5 and 1440.")
         if not 1 <= self.copy_max_age_days <= 90:
@@ -101,6 +106,22 @@ class Settings:
         if self.public_host and ("/" in self.public_host or ":" in self.public_host):
             raise SettingsError("PUBLIC_HOST is a host name only, with no scheme, path or port.")
         return self
+
+
+def _check_tally_exe(path: str) -> None:
+    """TLY-2d: the setup page can set this path, and the sign-in task runs it
+    for each person who signs in. So it is TallyPrime only: a full path on a
+    drive letter (no network share), to a file named tally.exe."""
+    if not path.lower().endswith(".exe") or '"' in path:
+        raise SettingsError("TALLY_EXE must be the path of a program (.exe), with no quotes.")
+    exe = PureWindowsPath(path)
+    drive = exe.drive
+    on_a_letter = len(drive) == 2 and drive[0].isalpha() and drive[1] == ":"
+    if not on_a_letter or not exe.is_absolute() or exe.name.lower() != "tally.exe":
+        raise SettingsError(
+            "TALLY_EXE must be the full path of TallyPrime on a drive, such as "
+            "C:\\Program Files\\TallyPrime\\tally.exe."
+        )
 
 
 def _is_loopback(host: str) -> bool:
@@ -132,6 +153,7 @@ _NAMES: dict[str, tuple[str, type]] = {
     "KEEP_AWAKE": ("keep_awake", bool),
     "LINK_URL": ("link_url", str),
     "LOG_DIR": ("log_dir", str),
+    "BRAND": ("brand", str),
 }
 
 
@@ -183,6 +205,12 @@ def _on_off(raw: str) -> bool:
     raise ValueError(raw)
 
 
+def _with_brand(settings: Settings) -> Settings:
+    """*settings*, after the brand module keeps their ``BRAND`` value."""
+    brand.use_setting(settings.brand)
+    return settings
+
+
 class SettingsStore(Protocol):
     def load(self) -> Settings: ...
 
@@ -205,7 +233,7 @@ class EnvSettingsStore:
             for name in _NAMES
             if self.PREFIX + name in self._env
         }
-        return settings_from_mapping(values)
+        return _with_brand(settings_from_mapping(values))
 
     def save(self, settings: Settings) -> None:
         raise SettingsError("The environment store is read only. Pass --settings-file.")
@@ -224,14 +252,14 @@ class FileSettingsStore:
 
     def load(self) -> Settings:
         if not self._path.exists():
-            return Settings().validate()
+            return _with_brand(Settings().validate())
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise SettingsError(f"The settings file {self._path} is not readable.") from exc
         if not isinstance(data, dict):
             raise SettingsError(f"The settings file {self._path} is not a JSON object.")
-        return settings_from_mapping({str(k): str(v) for k, v in data.items()})
+        return _with_brand(settings_from_mapping({str(k): str(v) for k, v in data.items()}))
 
     def save(self, settings: Settings) -> None:
         settings.validate()
@@ -254,14 +282,14 @@ class LiveSettings:
     """
 
     def __init__(self, settings: Settings) -> None:
-        self._settings = settings.validate()
+        self._settings = _with_brand(settings.validate())
 
     @property
     def current(self) -> Settings:
         return self._settings
 
     def replace(self, settings: Settings) -> None:
-        self._settings = settings.validate()
+        self._settings = _with_brand(settings.validate())
 
     def __getattr__(self, name: str) -> object:
         return getattr(self._settings, name)

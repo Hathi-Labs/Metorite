@@ -49,7 +49,10 @@ CRM_WRITES = {"create_lead", "update_deal_status", "convert_lead", "log_activity
 
 @pytest.fixture(scope="module")
 def scripted() -> tuple[list[dict[str, Any]], list[str]]:
-    return run.run_scripted(WORK_SCENARIOS)
+    # RSA-2: the arm ``pack_retired`` has its own fence
+    # (``test_specialists_retired.py``), so this one keeps its arms.
+    return run.run_scripted(WORK_SCENARIOS,
+                            tuple(a for a in run.ALL_ARMS if a != run.RETIRED_ARM))
 
 
 def _turns(group: tuple) -> int:
@@ -75,7 +78,8 @@ def test_the_set_has_the_turns_the_spec_asks_for() -> None:
     # ALN-4: projects-authority is the sixth Projects pack, and PJP-2's
     # projects-reports the seventh. Each needs a turn (pm_authority, pm_reports).
     # SP-5a: projects-cycles needs one too (pm_cycles), so the bound is 23.
-    assert 18 <= _turns(PROJECTS_SCENARIOS) <= 23
+    # AP-10a (task 4383): projects-waiting needs one (pm_ask), so it is 24.
+    assert 18 <= _turns(PROJECTS_SCENARIOS) <= 24
     assert _turns(MIXED_SCENARIOS) >= 3
     assert all(s.set == "crm" for s in CRM_SCENARIOS)
     assert all(s.set == "projects" for s in PROJECTS_SCENARIOS)
@@ -107,8 +111,11 @@ def test_every_pack_has_a_turn_that_needs_it() -> None:
     needed = {c.arg for sc in WORK_SCENARIOS for t in sc.turns for c in t.checks
               if c.kind == "right_pack"}
     # `calendar-day` (CAL-1a) shares the Projects owner but holds the day
-    # planner, not Projects work. This work set has no turn for it.
-    assert needed == (set(tool_packs.owner_packs(CRM)) | set(tool_packs.owner_packs(PROJECTS))) - {"calendar-day"}
+    # planner, not Projects work. This work set has no turn for it. P-1b (task
+    # 3922): neither does `mail-tasks`, the task from a mail. CAL-6a (task
+    # 1680): nor `calendar-day-state`, the two reads of the saved day.
+    assert needed == (set(tool_packs.owner_packs(CRM)) | set(tool_packs.owner_packs(PROJECTS))) - {
+        "calendar-day", "mail-tasks", "calendar-day-state"}
     kinds = {(s.mode, s.surface) for s in CRM_SCENARIOS}
     assert ("mirror", "crm") in kinds and ("native", "") in kinds
 
@@ -140,8 +147,188 @@ def test_the_words_of_each_pack_are_the_ones_a_turn_expects() -> None:
         words = [t.words for t in scenario(sid).turns]
         assert any(tool_packs.matched_layer(slug, w) == "words" for w in words), sid
     for sid, slug in {"pm_status": "projects-structure", "crm_miss": "crm-records",
-                      "pm_miss": "projects"}.items():
+                      "pm_miss": "projects", "pm_ask": "projects-waiting"}.items():
         assert tool_packs.matched_layer(slug, scenario(sid).turns[0].words) is None, sid
+
+
+# ── the person ask (WS-AP AP-10a, task 4383) ─────────────────────────────────
+
+
+def test_the_person_ask_turn_passes_after_the_model_loads_the_pack() -> None:
+    """``pm_ask`` on both arms, through the real run, the real tools and one
+    card. The words load no waiting pack, so the model loads it (layer b).
+    Mutation: drop the ``/asks`` route of the fake → the write route has no
+    fixture → red."""
+    rows, problems = run.run_scripted(
+        (scenario("pm_ask"),), tuple(a for a in run.ALL_ARMS if a != run.RETIRED_ARM))
+    assert problems == [], problems
+    by_arm = {r["arm"]: r for r in rows}
+    assert set(by_arm) == {"delegation", "pack"}
+    assert by_arm["pack"]["loaded_by_model"] == ["projects-waiting"]
+    assert by_arm["pack"]["specialist_handoffs"] == {}
+    for row in rows:
+        assert row["cards"] == 1, row
+        assert row["work_writes"] == [f"POST /projects/tasks/{wg.TASK_IDS[23]}/asks"], row
+
+
+async def test_the_fake_person_ask_routes_serve_both_tools(monkeypatch) -> None:
+    """The real ``ask_person`` and ``withdraw_ask`` against the fake. No turn of
+    the set withdraws, so this case holds the withdraw route.
+    Mutation: drop the ``withdraw`` route, or keep a withdrawn ask in the read
+    → red."""
+    import skill_projects
+    from skill_projects import client
+
+    from tests.unit._projects_agent_fakes import approve
+
+    monkeypatch.setattr(client, "current_user_email", lambda: wg.ME)
+    cards = approve(monkeypatch)
+    work = wg.WorkGateway()
+    work.install(monkeypatch)
+    task = wg.TASK_IDS[23]
+
+    sent = await skill_projects.ask_person(task, wg.ANANYA, "Is the fix final?")
+    assert sent.startswith("Asked") and "Fix the login crash" in sent, sent
+    (ask,) = work.asks
+    gone = await skill_projects.withdraw_ask(task)
+    assert gone.startswith("Withdrew the ask.") and ask["id"] in gone, gone
+    none = await skill_projects.withdraw_ask(task)
+    assert none.startswith("You have no open ask"), none
+    lost = await skill_projects.ask_person(wg.pid(999), wg.ANANYA, "Is it final?")
+    assert "task was not found" in lost, lost
+
+    assert [(m, p) for m, p, _ in work.writes()] == [
+        ("POST", f"/projects/tasks/{task}/asks"),
+        ("POST", f"/projects/asks/{ask['id']}/withdraw")]
+    assert len(cards) == 2 and work.unknown == []
+    again = work.route("POST", f"/projects/asks/{ask['id']}/withdraw", {}, None)
+    assert again == (409, {"detail": "ask_closed"})
+    never = work.route("POST", f"/projects/asks/{wg.pid(998)}/withdraw", {}, None)
+    assert never == (404, {"detail": "Ask not found"})
+
+
+_ASK = {"addressee": wg.ANANYA, "question": "Is the fix final?"}
+
+
+def _post_ask(work: wg.WorkGateway, body: Any) -> Any:
+    return work.route("POST", f"/projects/tasks/{wg.TASK_IDS[23]}/asks", {}, body)
+
+
+@pytest.mark.parametrize(("body", "field"), [
+    ({**_ASK, "asked_by": wg.KIRAN}, "asked_by"),
+    ({"to": wg.ANANYA, "text": "Is it?", "asked_by": wg.ME}, "to"),
+    ({"question": "Is it?"}, "addressee"),
+    ({"addressee": wg.ANANYA}, "question"),
+    ({**_ASK, "question": ""}, "question"),
+    ({**_ASK, "question": "q" * 141}, "question"),
+    ({**_ASK, "addressee": "a@"}, "addressee"),
+    ({**_ASK, "choices": [{"key": "yes"}, {"key": "no", "label": "No"}]}, "label"),
+    ({**_ASK, "due_at": "soon"}, "due_at"),
+])
+def test_the_fake_ask_refuses_a_body_that_the_request_model_refuses(body, field) -> None:
+    """The fake validates through ``AskIn`` of the route.
+    Mutation: take any body in ``_ask`` → 201 → red."""
+    work = wg.WorkGateway()
+    status, payload = _post_ask(work, body)
+    assert status == 422 and work.asks == [], payload
+    assert any(field in row["loc"] and row["loc"][0] == "body"
+               for row in payload["detail"]), payload
+
+
+def _choices(*keys: str) -> list[dict[str, str]]:
+    return [{"key": k, "label": k.title()} for k in keys]
+
+
+@pytest.mark.parametrize(("change", "status", "error"), [
+    ({"addressee": "Ananya"}, 422, "addressee_cannot_open"),
+    ({"addressee": wg.ME.upper()}, 422, "self_ask"),
+    ({"question": "   "}, 422, "bad_question"),
+    ({"choices": []}, 422, "bad_choices"),
+    ({"choices": _choices("yes")}, 422, "bad_choices"),
+    ({"choices": _choices("a", "b", "c", "d")}, 422, "bad_choices"),
+    ({"choices": _choices("yes", "reply")}, 422, "bad_choices"),
+    ({"choices": _choices("yes", "yes")}, 422, "bad_options"),
+    ({"choices": _choices("yes", "No way")}, 422, "bad_options"),
+    ({"due_at": "2026-10-30T10:00:00"}, 422, "bad_due"),
+    ({"due_at": "2026-10-27T10:00:00Z"}, 422, "bad_due"),
+    ({"due_at": "2027-01-01T10:00:00Z"}, 422, "bad_due"),
+])
+def test_the_fake_ask_refuses_as_the_route_does(change, status, error) -> None:
+    """Each guard of the route that the fake holds, with its code. A refused ask
+    writes no row. Mutation: drop that guard from ``_ask`` → 201 → red."""
+    work = wg.WorkGateway()
+    got, payload = _post_ask(work, {**_ASK, **change})
+    assert (got, payload["detail"]["error"]) == (status, error), payload
+    assert work.asks == []
+
+
+def test_the_fake_ask_takes_one_open_ask_for_each_person_and_task() -> None:
+    """A second open ask for one task and one person is a 409. Another person,
+    and the same person after a withdraw, get a 201.
+    Mutation: drop the open-ask guard → the second ask is a 201 → red."""
+    work = wg.WorkGateway()
+    first, made = _post_ask(work, {**_ASK, "question": "q" * 140})
+    assert first == 201, made
+    status, payload = _post_ask(work, {**_ASK, "addressee": wg.ANANYA.upper()})
+    assert (status, payload["detail"]["error"]) == (409, "ask_open"), payload
+    assert _post_ask(work, {**_ASK, "addressee": wg.KIRAN})[0] == 201
+    work.route("POST", f"/projects/asks/{made['decision']['id']}/withdraw", {}, None)
+    assert _post_ask(work, _ASK)[0] == 201
+    assert len(work.asks) == 3
+
+
+def test_the_fake_ask_shows_the_decision_as_the_route_does() -> None:
+    """The 201 and the withdraw hold each field of ``_wire``.
+    Mutation: answer the row of the fake in place of ``_shown`` → red."""
+    fields = {"id", "subject_kind", "subject_id", "decider", "options", "question",
+              "asked_by", "source", "state", "created_at", "expires_at", "answered_by",
+              "answer_key", "answer_reason", "answered_at", "due_at", "closed_at",
+              "closed_reason"}
+    work = wg.WorkGateway()
+    _, made = _post_ask(work, {**_ASK, "choices": _choices("yes", "no"),
+                               "due_at": "2026-10-30T09:00:00Z"})
+    ask = made["decision"]
+    assert set(ask) == fields | {"heard"}, sorted(ask)
+    assert (ask["state"], ask["subject_kind"], ask["closed_at"]) == ("open", "task", None)
+    assert [o["key"] for o in ask["options"]] == ["yes", "no", "not_me"]
+    assert ask["due_at"].startswith("2026-10-30T09:00")
+    assert ask["expires_at"].startswith("2026-11-06T09:00")  # the due date and a week
+    read = work.route("GET", "/projects/decisions", {"task_id": wg.TASK_IDS[23]}, None)
+    json.dumps(read)
+    assert read["asks"][0]["due_at"] == ask["due_at"]
+    gone = work.route("POST", f"/projects/asks/{ask['id']}/withdraw", {}, None)["decision"]
+    assert set(gone) == fields, sorted(gone)
+    assert (gone["state"], gone["closed_reason"]) == ("closed", "withdrawn")
+    assert gone["closed_at"]
+
+
+async def test_the_decision_tools_read_the_fake_as_the_gateway(monkeypatch) -> None:
+    """``my_decisions`` reads an empty list, never "Decisions are not on". The
+    real ``ask_person`` reads the refusal words of the fake.
+    Mutation: answer 404 to a read with no ``task_id`` → red."""
+    import skill_projects
+    from skill_projects import client
+
+    from tests.unit._projects_agent_fakes import approve
+
+    monkeypatch.setattr(client, "current_user_email", lambda: wg.ME)
+    approve(monkeypatch)
+    work = wg.WorkGateway()
+    work.install(monkeypatch)
+    task = wg.TASK_IDS[23]
+
+    mine = await skill_projects.my_decisions()
+    assert "(no decision waits for you)" in mine and "not on" not in mine, mine
+    assert work.unknown == []
+    assert work.route("GET", "/projects/decisions", {"task_id": ""}, None) == (
+        404, {"detail": "Task not found"})
+
+    self_ask = await skill_projects.ask_person(task, wg.ME, "Is it final?")
+    assert "The addressee is you" in self_ask, self_ask
+    assert (await skill_projects.ask_person(task, wg.ANANYA, "Is it?")).startswith("Asked")
+    twice = await skill_projects.ask_person(task, wg.ANANYA, "Is it now?")
+    assert "You already wait on this person" in twice, twice
+    assert len(work.asks) == 1
 
 
 # ── the fan-out chats wait for OA-9b ─────────────────────────────────────────
@@ -155,7 +342,9 @@ def test_the_fanout_chats_run_on_the_pack_and_the_spawn_arm() -> None:
     assert not any(s.skip for s in WORK_SCENARIOS)
     assert run.runnable(tuple(FANOUT_SCENARIOS)) == tuple(FANOUT_SCENARIOS)
     assert run.arms_for(FANOUT_SCENARIOS[0], run.ALL_ARMS) == ("pack", run.SPAWN_ARM)
-    assert run.arms_for(scenario("crm_pipeline"), run.ALL_ARMS) == ("delegation", "pack")
+    # RSA-2: the work chats run on ``pack_retired`` too (§10.6).
+    assert run.arms_for(scenario("crm_pipeline"), run.ALL_ARMS) == (
+        "delegation", "pack", run.RETIRED_ARM)
     assert run.arms_for(scenario("crm_pipeline"), (run.SPAWN_ARM,)) == ()
 
 
@@ -336,8 +525,8 @@ def test_the_pack_flag_turns_on_every_pack_of_each_owner() -> None:
     assert slugs == want and flag["tool_packs_orgs"] == run.ds.ORG
     assert {"crm-records", "projects", "projects-plan", "projects-structure",
             "projects-bulk", "projects-reminders", "projects-reports",
-            "projects-authority", "projects-cycles"} <= slugs
-    assert len(tool_packs.owner_packs(PROJECTS)) == 9  # PJP-2 + ALN-4: was 5, CAL-1a: calendar-day, SP-5a: cycles
+            "projects-authority", "projects-cycles", "projects-waiting"} <= slugs
+    assert len(tool_packs.owner_packs(PROJECTS)) == 12  # PJP-2 + ALN-4: was 5, CAL-1a: calendar-day, SP-5a: cycles, P-1b: mail-tasks, CAL-6a: calendar-day-state, AP-10a: projects-waiting
     # The email chats keep the email owner alone, as in OA-7h.
     assert set(run.pack_flag()["tool_packs"].split(",")) == set(tool_packs.owner_packs(EA))
     assert run.owners_of(scenario("read_invoice")) == (EA,)
@@ -1279,7 +1468,7 @@ def test_a_refused_hand_off_is_read_from_its_result() -> None:
     Mutation: match a prefix ("Not run") in place of the full text -> the
     owner's answer that starts so reads as refused -> red."""
     loader = tool_packs.LOADER_HANDOFF_REFUSED.format(owner=PROJECTS, packs="projects")
-    wrote = tool_packs.WROTE_HANDOFF_REFUSED.format(tool="create_personal_task")
+    wrote = tool_packs.LEGACY_WROTE_HANDOFF_REFUSED.format(tool="create_personal_task")
     fan = (f"[{PROJECTS}]\n{tool_packs.PACKS['projects'].delegation_refusal}\n\n"
            f"[{CRM}]\nFound the deal.")
     tasks = json.dumps([{"agent": PROJECTS, "message": "Plan it"},

@@ -3,7 +3,8 @@
     python -m tally_bridge new-token   # print a new read token and its hash, once
     python -m tally_bridge serve       # address mode on BIND_HOST:BIND_PORT
     python -m tally_bridge setup-link  # a new setup key, and the address that opens the page
-    python -m tally_bridge record-requests <folder> --company "<name>" --ledger "<name>"
+    python -m tally_bridge record-requests <folder> --company "<name>" --ledger "<name>" \
+        --year-from YYYY-MM-DD --as-of YYYY-MM-DD --month-from YYYY-MM-DD --month-to YYYY-MM-DD
     python -m tally_bridge delete-copy # delete every local copy (TLY-4)
     python -m tally_bridge apply-windows --windows      # TLY-5: sign-in task, firewall
     python -m tally_bridge uninstall-windows --windows  # TLY-5: undo every change
@@ -30,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from tally_bridge import __version__
+from tally_bridge.brand import product_name
 from tally_bridge.calllog import open_call_log
 from tally_bridge.localcopy import CopyStore, DevFileKeyProvider
 from tally_bridge.reader import TallyClient
@@ -80,6 +82,13 @@ def main(argv: list[str] | None = None) -> int:
         "--dev-link-file", help="pair, serve: DEV ONLY, a file that holds the link credential"
     )
     parser.add_argument("--ledger", help="record-requests: a busy ledger with a known Dr balance")
+    for flag, what in (
+        ("--year-from", "the first day of the books"),
+        ("--as-of", "the as-of date"),
+        ("--month-from", "the first day of a month with vouchers"),
+        ("--month-to", "the last day of that month"),
+    ):
+        parser.add_argument(flag, help=f"record-requests: {what}, YYYY-MM-DD")
     parser.add_argument("--settings-file", help="serve, setup-link: the settings file (JSON)")
     parser.add_argument(
         "--dev-secret-file", help="serve, setup-link: DEV ONLY, a file that holds the hashes"
@@ -122,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "new-token":
         token = new_token()
-        print("Read token (shown once; give it to the Metorite admin):")
+        print(f"Read token (shown once; give it to the {product_name()} admin):")
         print(token)
         print("Its SHA-256 (set TALLY_BRIDGE_READ_TOKEN_SHA256 to this):")
         print(token_sha256(token))
@@ -131,14 +140,40 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _record(args: argparse.Namespace) -> int:
+    from datetime import date
     from pathlib import Path
 
-    from tally_bridge.reader.recording import write_requests
+    from tally_bridge.reader.recording import Dates, write_requests
 
-    if not (args.folder and args.company and args.ledger):
-        print("record-requests needs a folder, --company and --ledger.", file=sys.stderr)
+    need = (args.year_from, args.as_of, args.month_from, args.month_to)
+    if not (args.folder and args.company and args.ledger and all(need)):
+        print(
+            "record-requests needs a folder, --company, --ledger, --year-from, --as-of,"
+            " --month-from and --month-to.",
+            file=sys.stderr,
+        )
         return 2
-    for path in write_requests(Path(args.folder), args.company, args.ledger):
+    parsed = []
+    for flag, text in zip(
+        ("--year-from", "--as-of", "--month-from", "--month-to"), need, strict=True
+    ):
+        try:
+            if len(text) != 10:
+                raise ValueError(text)
+            parsed.append(date.fromisoformat(text))
+        except ValueError:
+            print(
+                f"record-requests: write {flag} as YYYY-MM-DD, for example 2026-04-01.",
+                file=sys.stderr,
+            )
+            return 2
+    try:
+        dates = Dates(*parsed)
+        written = write_requests(Path(args.folder), args.company, args.ledger, dates)
+    except ValueError as exc:
+        print(f"record-requests: {exc}", file=sys.stderr)
+        return 2
+    for path in written:
         print(path)
     return 0
 
@@ -190,7 +225,7 @@ def _delete_copy(args: argparse.Namespace) -> int:
     return 0
 
 
-def _apply_windows(args: argparse.Namespace, runner: Any = None) -> int:
+def _apply_windows(args: argparse.Namespace, runner: Any = None, check_folder: Any = None) -> int:
     """Make the machine match the settings (TLY-5): the sign-in task of
     TallyPrime, and one firewall rule. The installer runs it, and so does a
     person after a change of the settings."""
@@ -199,13 +234,108 @@ def _apply_windows(args: argparse.Namespace, runner: Any = None) -> int:
     run = runner or system.run
     settings = _stores(args)[0].load()
     failed = 0
+    refused = False
+    from tally_bridge.windows.acl import UnsafeTallyFolder
+
     if settings.start_tally_at_signin or _had_startup(run):
-        failed += system.apply_startup(settings.start_tally_at_signin, settings.tally_exe, run) != 0
+        try:
+            failed += (
+                system.apply_startup(
+                    settings.start_tally_at_signin, settings.tally_exe, run, check_folder
+                )
+                != 0
+            )
+        except UnsafeTallyFolder as exc:  # task 3974: the folder is not locked
+            print(str(exc), file=sys.stderr)
+            refused = True
     # Delete, then add: one rule, whatever ran before.
     run(system.firewall_off())
     failed += run(system.firewall_on()) != 0
+    if refused:
+        print("The firewall rule is applied. The sign-in task is off: see the message above.")
+        return 1
     print("Applied." if not failed else f"{failed} change(s) failed. Run as an administrator.")
     return 0 if not failed else 1
+
+
+def _machine_check(windows: bool, check_folder: Any = None) -> Any:
+    """Task 3974: for the setup page, why the sign-in task is off, or None.
+    Without ``--windows`` there is no task, so there is no check."""
+    if not windows:
+        return None
+
+    def problem(settings: Settings) -> str | None:
+        from tally_bridge.windows import acl
+
+        try:
+            (check_folder or acl.check)(settings.tally_exe)
+        except acl.UnsafeTallyFolder as exc:
+            return str(exc)
+        return None
+
+    return problem
+
+
+def _signin_guard_at_start(
+    settings: Settings, runner: Any = None, check_folder: Any = None
+) -> str | None:
+    """Task 3974: at each start of the service, check the TallyPrime folder
+    again. When a user can now change the program (a support person loosened
+    the folder after setup), remove the sign-in task. Returns the message."""
+    if not settings.start_tally_at_signin:
+        return None
+    from tally_bridge.windows import acl, system
+
+    try:
+        (check_folder or acl.check)(settings.tally_exe)
+    except acl.UnsafeTallyFolder as exc:
+        (runner or system.run)(system.startup_off())
+        logging.getLogger("tally_bridge").warning("%s", exc)
+        return str(exc)
+    return None
+
+
+def _machine_applier(
+    windows: bool, awake: Any, runner: Any = None, check_folder: Any = None
+) -> Any:
+    """The callback of the setup page (TLY-2d). It makes the machine match the
+    two switches at once, and returns an error text, or None. Without
+    ``--windows`` (a dev box) it only saves, so it returns None to the caller."""
+    if not windows:
+        return None
+
+    def startup(new: Settings) -> str | None:
+        """The schtasks part. It runs in a worker thread (two processes)."""
+        from tally_bridge.windows import system
+        from tally_bridge.windows.acl import UnsafeTallyFolder
+
+        run = runner or system.run
+        wanted = new.start_tally_at_signin or _had_startup(run)
+        try:
+            if wanted and (
+                system.apply_startup(new.start_tally_at_signin, new.tally_exe, run, check_folder)
+                != 0
+            ):
+                return "Windows did not take the sign-in task. Restart the bridge, then try again."
+        except UnsafeTallyFolder as exc:  # task 3974: the folder is not locked
+            return str(exc)
+        return None
+
+    async def apply(new: Settings) -> str | None:
+        # Keep-awake stays on this thread: the request handlers run on the
+        # thread of ``_awake_while``, which ``SetThreadExecutionState`` binds to.
+        if new.keep_awake:
+            awake.start()
+        else:
+            awake.stop()
+        # schtasks blocks for up to a second, so it runs off the event loop.
+        try:
+            return await asyncio.to_thread(startup, new)
+        except Exception as exc:
+            logging.getLogger("tally_bridge").warning("the sign-in task failed (%s)", exc)
+            return "The switches are saved, but the sign-in task did not change."
+
+    return apply
 
 
 def _had_startup(run: Any) -> bool:
@@ -226,7 +356,7 @@ def _link_command(args: argparse.Namespace) -> int:
         settings = _stores(args)[0].load()
         if args.command == "pair":
             return linkcli.do_pair(args, settings, store)
-        return linkcli.do_unlink(settings, store)
+        return linkcli.do_unlink(settings, store, delete_copy=_copy_deleter(args, settings))
     except SettingsError as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -266,6 +396,16 @@ def _uninstall_windows(args: argparse.Namespace, runner: Any = None) -> int:
         CopyStore(copy_dir, DevFileKeyProvider("")).delete_all()
     print("Removed the sign-in task, the firewall rule, the stored secrets and the local copy.")
     return 0
+
+
+def _copy_deleter(args: argparse.Namespace, settings: Settings) -> Any:
+    """TLY-4: the delete of the local copy, or None when the copy is off or its
+    key is missing (then the copy cannot be read and ``delete-copy`` clears it)."""
+    try:
+        copy = _copy_store(args, settings)
+    except SettingsError:
+        return None
+    return copy.delete_all if copy is not None else None
 
 
 def _unlink_quietly(args: argparse.Namespace, settings_store: SettingsStore) -> None:
@@ -389,7 +529,21 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
     from tally_bridge import linkcli
 
     controller = linkcli.link_controller(args, live, reader, copy)
-    app = build_address_app(live, secrets, reader, store, copy, link=controller)
+    from tally_bridge.windows.system import KeepAwake
+
+    awake = KeepAwake()
+    app = build_address_app(
+        live,
+        secrets,
+        reader,
+        store,
+        copy,
+        link=controller,
+        on_machine_saved=_machine_applier(getattr(args, "windows", False), awake),
+        machine_check=_machine_check(getattr(args, "windows", False)),
+    )
+    if getattr(args, "windows", False):
+        _signin_guard_at_start(settings)
     link = None
     if controller is not None:
         from tally_bridge.transport.link.dispatch import McpDispatcher
@@ -399,7 +553,18 @@ def _serve(args: argparse.Namespace, stop: Any = None, need_secret: bool = True)
     server = uvicorn.Server(uvicorn.Config(app, **_server_options(settings)))
     _awake_while(
         settings.keep_awake,
-        lambda: asyncio.run(_serve_with_copy(server, reader, copy, live, stop, link)),
+        lambda: asyncio.run(
+            _serve_with_copy(
+                server,
+                reader,
+                copy,
+                live,
+                stop,
+                link,
+                controller.copy_allowed if controller is not None else None,
+            )
+        ),
+        awake=awake,
     )
     return 0
 
@@ -446,6 +611,7 @@ async def _serve_with_copy(
     live: Any,
     stop: Any = None,
     link: Any = None,
+    copy_allowed: Any = None,
 ) -> None:
     """Run the server, and the copy loop beside it when the copy is on. With
     *stop* (a ``threading.Event``), the server ends when it is set: the
@@ -453,7 +619,7 @@ async def _serve_with_copy(
     loop runs beside them, and it ends with the server."""
     from tally_bridge.localcopy.schedule import run_forever
 
-    loop_task = asyncio.create_task(run_forever(reader, copy, live)) if copy else None
+    loop_task = asyncio.create_task(run_forever(reader, copy, live, copy_allowed)) if copy else None
     link_stop = asyncio.Event()
     stop_task = (
         asyncio.create_task(_stop_when(stop, server, link_stop.set)) if stop is not None else None

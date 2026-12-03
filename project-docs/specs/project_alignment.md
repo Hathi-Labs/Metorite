@@ -1,12 +1,15 @@
 # Project alignment — Metorite checks work against the project's rules (WS-ALN)
 
-> **Product:** Metorite · **Feature:** the project of a task, the project's rules, and a check that asks a person · **Updated:** 2026-11-07 · **Owner:** vjvarada
+> **Product:** Metorite · **Feature:** the project of a task, the project's rules, and a check that asks a person.
+> **Updated:** 2026-11-30 · **Owner:** vjvarada
 > **Status:** 🟡 **IN BUILD, DARK.** ALN-0 (this spec), ALN-1 (§5, the durable trigger) and ALN-4 (§4.1, the pin: the table `pm_project_authorities`, migration 339, three routes and three chat tools, no UI) are built. `ALIGN_JOBS_ORGS` and `AUTHORITY_PINS_ORGS` ship empty and `JOB_QUEUE` ships off, so no job and no pin exists yet, and the `align.check` handler is a stub until ALN-7. ALN-2a (the table and the service of one person decides, migration 332, merged e827f2012) is built dark behind `DECISIONS_ORGS`. ALN-2b (a My Day card and a task panel block for one decision, built 2026-11-04) is built dark. It adds the gated feed-only source `decisions`, so an org needs `DECISIONS_ORGS` and `MY_DAY_PROVIDERS=decisions`. The Reach sender for `decision` stays its own slice. **ALN-5a (§4.2, the rules of a project) is built dark on 2026-11-04:** rule rows on `pm_agent_guidance`, migration 343, seven routes under `/project-rules`, an exact-quote check, no UI, no chat tool and no model call. `PROJECT_RULES_ORGS` ships empty. ALN-4b and ALN-5b are next. **On 2026-11-06 the owner chose the recommended answer to each of ALN-Q1 to ALN-Q5 (D192, §14).** Only the number of the ALN-Q4 cap stays open, and ALN-7 measures it.
 > **Verified against code on 2026-11-02 at `ce29836ea`.** Each path in §11 was read on that commit. Earlier task text came from a read at `308df8828`, and §2 lists each fact that changed.
 > **Board:** WS-ALN in `work_plan.md` §2.1. **Decision:** D160, and D192 for the answers of §14. D12, D75, D93, D100, D104, D105, D128, D131, D140, D145 and workflows G5 bind it.
 > **Metorite:** project "Projects/Tasks App", epic 1368, this spec task 1369. The questions are tasks 1370 to 1374. The slices ALN-1 to ALN-14 are tasks 1375 to 1388, in order.
 > **Research first:** the comment "Research notes, 2026-11-02 (project alignment)" on epic 1368, copied into §9.
 > **Gate summary:** every slice is AGENT-SAFE. The flag that spends credits stays the owner's flip. An eval over USD 0.50 needs the owner's OK. Each slice that changes what a member sees follows the D145 loop.
+
+**Findings store, 2026-11-30:** SF-3b creates `pm_alignment_findings` (§4.3). SF-3b is task 4384, in `software_factory.md` §3.3b. It is BUILT, dark behind `TRIAGE_VERDICT_ORGS` (its own migration). Its first check kind is `triage_verdict`, and ALN-7 adds the `rule` rows.
 
 ---
 
@@ -248,7 +251,7 @@ uv run python -m evals.project_rules_proposer.run --scripted
 
 ### 4.3 The finding (ALN-7)
 
-A new table `pm_alignment_findings`.
+A new table `pm_alignment_findings`. It is the ONE shared findings store of ALN. **SF-3b creates the table** (task 4384, `software_factory.md` §3.3b). Its first check kind is `triage_verdict`. ALN-7 adds its `rule` rows and its own index. It adds no second table. metorite-78 took this decision on 2026-11-29.
 
 | Column | Meaning |
 |---|---|
@@ -256,23 +259,38 @@ A new table `pm_alignment_findings`.
 | `project_id` | The project of the task at the check |
 | `subject_kind` | `task` in v1. `pr` joins with ALN-14 |
 | `subject_id` | The task id. A foreign key with ON DELETE CASCADE |
-| `rule_id`, `rule_version` | The row of §4.2 that the check used |
+| `check_kind` | `rule` (ALN-7, the default) or `triage_verdict` (SF-3b) |
+| `rule_id`, `rule_version` | The row of §4.2 that the check used. NULL for `triage_verdict` |
 | `content_hash` | The hash of the title, the description and the acceptance text at the check |
-| `verdict` | `deviates` or `unclear`. An `aligned` check writes no row |
-| `task_quote` | The exact task words that conflict. At most 300 characters. The server proved that they occur |
+| `verdict` | `deviates` or `unclear` for `rule`. An `aligned` check writes no row. `duplicate_of`, `related_to` or `new` for `triage_verdict` |
+| `task_quote` | The exact task words that conflict. At most 300 characters. The server proved that they occur. NULL for `triage_verdict` |
+| `target_task_id` | `triage_verdict` only. The task of a `duplicate_of` or `related_to` verdict. ON DELETE CASCADE |
+| `suggested_project_id`, `suggested_epic_id`, `suggested_rung` | `triage_verdict` only. Nullable. A deleted project or epic sets NULL. The rung is 0 to 9 |
+| `reason`, `origin`, `score` | `triage_verdict` only. The reason is at most 200 characters of closed words that the server builds. `origin` is `model` or `exact` |
 | `state` | `open`, `fixed`, `accepted` or `dismissed` |
 | `visibility` | `shadow` or `live`. A `shadow` row reaches no one |
 | `raised_at`, `surfaced_at` | When the check made the row, and when a person first saw it. NULL while `shadow` |
 | `answered_by`, `answered_at`, `answer_reason` | Nullable. The reason is at most 500 characters, and a person wrote it |
 | `decision_id` | Nullable. The ALN-2 decision that asked |
 
-**Indexes.** A partial unique index on (org, `subject_id`, `rule_id`) WHERE `state = 'open'` keeps one open finding for each task and rule. An index on (org, `project_id`, `state`) serves the view.
+**The kind CHECK** `pm_alignment_findings_kind_shape`. A `rule` row has `verdict` in (`deviates`, `unclear`), a `rule_id`, a `rule_version` and a `task_quote`, and each triage column is NULL. A `triage_verdict` row has `verdict` in (`duplicate_of`, `related_to`, `new`), and `rule_id`, `rule_version` and `task_quote` are NULL. It has a `target_task_id` exactly when the verdict is `duplicate_of` or `related_to`.
+
+**Indexes.** SF-3b adds a partial unique index on (org, `subject_id`, `check_kind`) WHERE `state = 'open' AND check_kind = 'triage_verdict'`, for one open verdict for each item.
+
+ALN-7 adds a partial unique index on (org, `subject_id`, `rule_id`) WHERE `state = 'open' AND check_kind = 'rule'`, for one open finding for each task and rule.
+
+SF-3b adds three more indexes:
+- (org, `project_id`, `state`) for the view
+- (org, `subject_id`, `check_kind`, `content_hash`) for the dismissal skip
+- (org, `subject_id`, `target_task_id`) WHERE `check_kind = 'triage_verdict'`, for the pair memory of SF-4
 
 **A dismissal stands.** A new check skips a task when a row with `state` in (`dismissed`, `accepted`) holds the same `content_hash` and `rule_version`. It runs again only when the task text or the rule changes.
 
 **No person column except `answered_by`.** There is no `raised_for` and no counter by person. This is the data form of ALN-Q5. `answered_by` exists for the record on the task, and no query groups by it.
 
-**The purge.** The member purge and the project delete handle the table. The tenant purge list names it.
+**The purge.** `answered_by` is the only person column. SF-4 sets the purge rule for the values that it writes: the accept and the dismiss of a triage verdict. ALN-7 sets the purge rule for the values that it writes: the answer to a rule finding. Until each slice lands, no code writes `answered_by`. So the member purge (`routes/admin/members.py` `_PURGE_DELETES`) has no row to delete today.
+
+The tenant purge (`acb_auth/offboard.py`) keeps no list of tables. It deletes the `organization` row, and the FK on `organization_id` cascades. `tests/unit/test_org_purge_tenant.py` fences that cascade. A project delete and a task delete cascade through the foreign keys.
 
 ---
 

@@ -110,7 +110,9 @@ start() {
   local name="$1" model="$2" file="$3" title="${4:-$1}"
   [ -f "$file" ] || die "no prompt file $file"
   tr -d '\r' < "$file" | r "mkdir -p ~/lanes && cat > ~/lanes/$name.txt"
-  r "cd ~/Metorite && git fetch -q origin && claude --bg --remote-control $(printf %q "$title") -n $(printf %q "$name") --model $(printf %q "$model") --permission-mode auto \"\$(cat ~/lanes/$name.txt)\" 2>&1 | tail -4"
+  # BOX-RES (task 4235): the start runs in a scope of metorite-lanes.slice, so a
+  # claude daemon that it spawns stays in the lanes pool.
+  r "cd ~/Metorite && git fetch -q origin && S=; systemctl --user show-environment >/dev/null 2>&1 && S='systemd-run --user --scope --quiet --collect --slice=metorite-lanes.slice --'; \$S claude --bg --remote-control $(printf %q "$title") -n $(printf %q "$name") --model $(printf %q "$model") --permission-mode auto --disallowedTools EnterWorktree -- \"\$(cat ~/lanes/$name.txt)\" 2>&1 | tail -4"
 }
 
 hub_login() {

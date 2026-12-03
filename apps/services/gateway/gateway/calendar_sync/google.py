@@ -38,11 +38,15 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import quote, urlencode
 
+from acb_common.ical import norm_uid, recurrence_id_date, recurrence_id_timed
+from acb_common.invite import address
+
 from gateway.calendar_sync.http import CalendarHttp, Http
 from gateway.calendar_sync.provider import (
     AccountIdentity,
     CalendarInfo,
     CursorExpired,
+    METORITE_CALENDAR_NAME,
     NeedsReconnect,
     OutEvent,
     OutResult,
@@ -83,8 +87,9 @@ MIN_PAGE_SIZE = 10
 #: Only the fields the mapper reads, so a page is small.
 EVENT_FIELDS = (
     "nextPageToken,nextSyncToken,items(id,etag,updated,status,htmlLink,summary,"
-    "description,location,start,end,transparency,eventType,recurringEventId,"
-    "originalStartTime,hangoutLink,conferenceData/entryPoints(entryPointType,uri))")
+    "description,location,start,end,transparency,eventType,recurringEventId,iCalUID,organizer(email),"
+    "originalStartTime,hangoutLink,conferenceData/entryPoints(entryPointType,uri),"
+    "attendees(self,responseStatus))")
 #: A safety stop: 100 pages of up to 100 events in one read.
 MAX_PAGES = 100
 
@@ -114,6 +119,17 @@ def grant_refusal(cred: SourceCredential) -> str | None:
 
 
 # ── Mapping ─────────────────────────────────────────────────────────────────
+
+_RSVP = {"needsAction": "needs_action", "accepted": "accepted",
+         "tentative": "tentative", "declined": "declined"}
+
+
+def _my_rsvp(item: Mapping[str, Any]) -> str | None:
+    """The answer of the connected account, from its own attendee row."""
+    for who in item.get("attendees") or ():
+        if isinstance(who, Mapping) and who.get("self") is True:
+            return _RSVP.get(str(who.get("responseStatus")))
+    return None
 
 
 def _utc(value: str) -> datetime:
@@ -173,8 +189,13 @@ def map_event(item: Mapping[str, Any]) -> RemoteEvent | None:
         conference_url=_conference(item),
         external_series_id=_text(item.get("recurringEventId"), 1024),
         updated=_updated(item.get("updated")),
+        ical_uid=norm_uid(item.get("iCalUID")),
+        organizer_email=address((item.get("organizer") or {}).get("email")
+                                if isinstance(item.get("organizer"), Mapping) else None),
+        my_rsvp=_my_rsvp(item),
     )
     original = item.get("originalStartTime")
+    instance = common["external_series_id"] is not None
     try:
         if "date" in start:
             first = date.fromisoformat(str(start["date"]))
@@ -183,6 +204,8 @@ def map_event(item: Mapping[str, Any]) -> RemoteEvent | None:
                 last = first + timedelta(days=1)
             if isinstance(original, Mapping) and "date" in original:
                 common["original_start_date"] = date.fromisoformat(str(original["date"]))
+                if instance:
+                    common["recurrence_id"] = recurrence_id_date(common["original_start_date"])
             return RemoteEvent(start_date=first, end_date=last, **common)
         begins = _utc(str(start["dateTime"]))
         ends = _utc(str(end["dateTime"]))
@@ -190,6 +213,8 @@ def map_event(item: Mapping[str, Any]) -> RemoteEvent | None:
             ends = begins
         if isinstance(original, Mapping) and "dateTime" in original:
             common["original_start"] = _utc(str(original["dateTime"]))
+            if instance:
+                common["recurrence_id"] = recurrence_id_timed(common["original_start"])
         return RemoteEvent(starts_at=begins, ends_at=ends,
                            tz=_text(start.get("timeZone"), 100), **common)
     except (KeyError, ValueError, TypeError):
@@ -210,7 +235,7 @@ def _out_body(event: OutEvent) -> dict[str, Any]:
     if event.location:
         body["location"] = event.location
     if event.task_url:
-        body["source"] = {"title": "Metorite", "url": event.task_url}
+        body["source"] = {"title": METORITE_CALENDAR_NAME, "url": event.task_url}
     if event.start_date and event.end_date:
         body["start"] = {"date": event.start_date.isoformat()}
         body["end"] = {"date": event.end_date.isoformat()}
@@ -344,7 +369,10 @@ class GoogleCalendar:
     ) -> SyncResult:
         cal = quote(calendar_id, safe="") if calendar_id else "primary"
         base: dict[str, str] = {
-            "singleEvents": "true", "showDeleted": "true", "fields": EVENT_FIELDS}
+            "singleEvents": "true", "showDeleted": "true", "fields": EVENT_FIELDS,
+            # CE-18. With more guests than this, Google sends only my own row,
+            # so a big meeting never pushes a page past the size cap.
+            "maxAttendees": "1"}
         if cursor:
             base["syncToken"] = cursor
         else:

@@ -29,6 +29,14 @@ gateway reads them.
   ``crm_create_pipeline``. :func:`pipelines_allowed` is the one check, and
   :func:`require_crm_pipelines` is the dependency. A name in the list spends
   nothing, so its flip is gate ``enforcement-flip``.
+* ``CRM_PRODUCTS_ORGS`` — the organization ids that get the catalog product
+  (WS-OPS OPM-1b, task 4609, ``operations_apps.md`` §5.1). The grammar is
+  the one of ``CRM_ORGS``. An empty list allows no organization:
+  ``GET /crm/products`` and ``POST /crm/products`` answer 404, and no
+  ``apps`` row of the system package ``crm`` is made. :func:`products_allowed`
+  is the one check. A name in the list spends nothing, so its flip is gate
+  ``enforcement-flip``. Fences: ``tests/unit/test_crm_product_owner.py``,
+  ``tests/unit/test_crm_product_r8.py``.
 * ``CRM_FILL_RANK_ORGS`` — the organization ids that get the fill rank and
   the source labels of the mirror (WS-53 CRM-Q17a-1, ``crm_platform.md``
   §18.9.3). The grammar is the one of ``CRM_ORGS``. An empty list allows no
@@ -108,6 +116,10 @@ gateway reads them.
   drift check. :func:`module_reread_allowed` is the one check. A full read
   spends Zoho API credits inside the budget of the sync run, so its flip is
   gate ``enforcement-flip``. Fence: ``tests/unit/test_crm_module_reread.py``.
+  ⚠️ Task 3870: the same flag turns on the delete walk of that weekly read.
+  A mirror row that two complete weekly reads missed is DELETED, with the
+  guards of the core walk. It deletes mirror rows only, never a Zoho record.
+  Fence: ``tests/unit/test_crm_module_delete_walk.py``.
 * ``CRM_MIRROR_AGE_ORGS`` — the organization ids whose CRM read tools say
   how old the Zoho mirror of a module is (WS-53 CRM-Q30c, task 3868,
   ``crm_platform.md`` §18.11.2). The grammar is the one of ``CRM_ORGS``. An
@@ -126,6 +138,29 @@ gateway reads them.
   none. :func:`semantic_model_allowed` is the one check. A name in the list
   spends nothing, so its flip is gate ``enforcement-flip``. Fence:
   ``tests/unit/test_crm_plan_kinds_semantic.py``.
+* ``CRM_TAX_ID_TERM_ORGS`` — the organization ids whose CRM admin may
+  certify one text field of the companies as the identifier term ``tax_id``
+  (WS-SEM SEM-22, task 4247, ``semantic_model.md`` §10.2). The grammar is
+  the one of ``CRM_ORGS``. An empty list allows no organization: the open
+  questions offer no tax id question, and
+  ``routes/crm/questions.certified_tax_id_field`` returns None with no SQL.
+  :func:`tax_id_term_allowed` is the one check. The term also needs
+  :func:`questions_allowed`, which its callers check. A name in the list
+  spends nothing, so its flip is gate ``enforcement-flip``. Fences:
+  ``tests/unit/test_crm_tax_id_term.py``,
+  ``tests/unit/test_crm_tax_id_term_r8.py``.
+* ``CRM_CORE_FILTER_WORDS_ORGS`` — the organization ids whose lists of
+  leads, deals, contacts and organizations take the filter words
+  ``custom.<key>.has``, ``.starts``, ``.not``, ``.empty``, ``.from`` and
+  ``.to`` (WS-53 CRM-UI-1g, task 4622, ``crm_platform.md`` §21). The grammar
+  is the one of ``CRM_ORGS``. An empty list allows no organization: a word
+  is the 422 of before, every other filter builds the SQL of before, a
+  saved view leaves out each word, and a save of a word is a 422.
+  :func:`core_filter_words_allowed` is the
+  one check. It is not ``CRM_MODULE_FIND_ORGS``. A name in the list spends
+  nothing, so its flip is gate ``enforcement-flip``. Fences:
+  ``tests/unit/test_crm_filter_words.py``,
+  ``tests/unit/test_crm_filter_ops_r8.py``.
 
 :func:`require_crm_enabled` is the router dependency in ``core.py``. It runs
 BEFORE ``require_feature_router("crm")``, so an organization outside the list
@@ -251,6 +286,25 @@ def pipelines_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_pipelines_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_products_orgs() -> frozenset[str]:
+    """The organization ids that get the catalog product (OPM-1b). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_products_orgs or ""))
+
+
+def products_allowed(organization_id: str | None) -> bool:
+    """True when this org gets the catalog product (OPM-1b, task 4609).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_PRODUCTS_ORGS``, or ``*`` there. It reads the settings and
+    nothing else, and no module reads it at import, so a SIGHUP reload
+    applies a flip (``docs/flag_reload.md``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_products_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -490,6 +544,49 @@ def semantic_model_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_core_filter_words_orgs() -> frozenset[str]:
+    """The organization ids whose core lists take the filter words
+    (CRM-UI-1g). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_core_filter_words_orgs or ""))
+
+
+def core_filter_words_allowed(organization_id: str | None) -> bool:
+    """True when the lists of the four core records of this org take the
+    filter words ``custom.<key><word>`` (CRM-UI-1g, task 4622).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_CORE_FILTER_WORDS_ORGS``, or ``*`` there. It reads the
+    settings and nothing else, and no module reads it at import, so a SIGHUP
+    reload applies a flip (``docs/flag_reload.md``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_core_filter_words_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_tax_id_term_orgs() -> frozenset[str]:
+    """The organization ids whose admin may certify the tax id term
+    (SEM-22). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_tax_id_term_orgs or ""))
+
+
+def tax_id_term_allowed(organization_id: str | None) -> bool:
+    """True when this org may certify and read the identifier term
+    ``tax_id`` (SEM-22, task 4247).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_TAX_ID_TERM_ORGS``, or ``*`` there. The term lives in the
+    open questions, so each caller also checks :func:`questions_allowed`. It
+    reads the settings and nothing else, and no module reads it at import,
+    so a SIGHUP reload applies a flip (``docs/flag_reload.md``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_tax_id_term_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 async def require_crm_enabled(
     user: Annotated[UserContext, Depends(get_current_user)],
 ) -> None:
@@ -521,6 +618,19 @@ async def require_crm_pipelines(
     reads ``user.organization_id`` and nothing else from the request.
     """
     if not pipelines_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_products(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization gets the catalog product (OPM-1b).
+
+    It is a dependency of each route, so it runs before FastAPI checks a
+    query value. A dark org gets 404 for any request, also a bad one. It
+    reads ``user.organization_id`` and nothing else from the request.
+    """
+    if not products_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

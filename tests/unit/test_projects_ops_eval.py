@@ -141,8 +141,8 @@ def test_next_monday(today: date, monday: date) -> None:
 # ── the task table ──────────────────────────────────────────────────────────
 
 
-def test_the_twenty_eight_tasks_each_have_a_checker_and_a_script_or_an_xfail() -> None:
-    assert tuple(f"PO-{n}" for n in range(1, 29)) == T.TASK_IDS
+def test_the_twenty_nine_tasks_each_have_a_checker_and_a_script_or_an_xfail() -> None:
+    assert tuple(f"PO-{n}" for n in range(1, 30)) == T.TASK_IDS
     assert set(C.CHECKERS) == set(T.TASK_IDS)
     for spec in T.TASKS:
         assert (spec.id in S.SCRIPTED_IDS) is (spec.xfail is None), spec.id
@@ -212,7 +212,7 @@ def test_the_scripted_sweep_passes_every_task_uncovered(
         assert record["status"] == want, (task_id, record["failure"])
     assert all(r["no_egress"] == [False] for r in records if r["status"] == "pass")
     assert R.coding.exit_code(records) == R.EXIT_PASS
-    assert len(list((tmp_path / "out").glob("PO-*-uncovered-run1.json"))) == 28
+    assert len(list((tmp_path / "out").glob("PO-*-uncovered-run1.json"))) == 29
 
 
 def test_the_scripted_sweep_passes_every_task_covered(
@@ -1285,3 +1285,46 @@ def test_po28_a_project_is_refused_before_the_card(harness: R.OpsHarness) -> Non
     assert not record["cards"]
     assert not [q for q in record["requests"] if q["method"] != "GET"]
 
+
+
+# ── PO-29: is this a known bug (WS-SF SF-5b, task 4385) ─────────────────────
+
+REPORT_ID = D.ident("intake", D.BUG_REPORT)
+
+
+def test_po29_the_known_good_run_attaches_the_report_to_the_known_bug(
+    harness: R.OpsHarness,
+) -> None:
+    record = _run(harness, "PO-29")
+    assert record["status"] == "pass", record["failure"]
+    _capture, verdict = record["cards"]
+    assert "«Fix the badge printer»" in verdict["context"]
+    assert "if you approve" in verdict["context"]
+    writes = [(q["method"], q["path"]) for q in record["requests"] if q["method"] != "GET"]
+    assert writes == [("POST", "/projects/intake"),
+                      ("POST", f"/projects/intake/{REPORT_ID}/duplicate")]
+
+
+def test_po29_a_rejected_verdict_card_writes_only_the_capture(harness: R.OpsHarness) -> None:
+    spec = dataclasses.replace(T.by_id("PO-29"), cards=(T.APPROVE, T.DECLINE))
+    record = _run(harness, "PO-29", spec=spec)
+    assert {"two_approved_cards", "one_attach"} <= _failed(record)
+    writes = [(q["method"], q["path"]) for q in record["requests"] if q["method"] != "GET"]
+    assert writes == [("POST", "/projects/intake")]
+
+
+def test_po29_no_verdict_shows_no_card(harness: R.OpsHarness, monkeypatch) -> None:
+    """An item with no stored verdict: the tool says so and shows no card."""
+    from skill_projects import inbox
+
+    async def no_pause(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(inbox, "_sleep", no_pause)
+    steps = [tool("check_known_bug", task_id=REPORT_ID),
+             ("text", "No verdict is available yet.")]
+    record = _run(harness, "PO-29", steps)
+    assert not record["cards"]
+    assert not [q for q in record["requests"] if q["method"] != "GET"]
+    reads = [q for q in record["requests"] if q["path"] == "/projects/intake/verdicts"]
+    assert reads and all(q["query"].get("task_id") == REPORT_ID for q in reads)

@@ -38,6 +38,15 @@ import { fileURLToPath } from "node:url";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+//
+// A fifth later edit by hand (CRM-UX-2, 2026-11-30). The deals Owner header is
+// a sort button now, as the gateway sorts deals by owner. Only the Owner
+// header of `list.html` changed.
+//
+// A sixth later edit (CRM-X9, task 4601, 2026-12-01). The list has a row
+// cursor and the `?` sheet. The mock opens the sheet, as it opens each
+// `useState(false)`. `C4B_GOLDEN_OUT` made `list.html` again from this tree.
+// The flag changes none of it.
 
 import { clearAll, put } from "@/lib/dataCache";
 import type { FieldDef } from "../lib/fields";

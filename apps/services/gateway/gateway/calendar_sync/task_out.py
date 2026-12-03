@@ -43,7 +43,7 @@ from acb_common import get_logger
 from acb_common.db import tenant_session
 from sqlalchemy import text
 
-from gateway.calendar_sync.provider import ProviderError
+from gateway.calendar_sync.provider import METORITE_CALENDAR_NAME, ProviderError
 from gateway.calendar_sync.task_links import block_hash
 from gateway.routes.projects.personal import MY_TASKS_FROM, my_tasks_binds
 
@@ -379,7 +379,7 @@ def _resolve_event(t: datetime) -> Any:
     # In the PAST and free: if the create makes a throwaway (the first one never
     # reached the provider), it neither shows as busy time nor rings a reminder
     # before the delete that follows it.
-    return OutEvent(title="Metorite", starts_at=t - timedelta(days=2),
+    return OutEvent(title=METORITE_CALENDAR_NAME, starts_at=t - timedelta(days=2),
                     ends_at=t - timedelta(days=2) + timedelta(hours=1), busy=False)
 
 

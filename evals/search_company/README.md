@@ -23,6 +23,7 @@ Metorite epic 783.
 | `score.py` | Recall, percentiles, the empty-source report, the verdict and the text of the report. No I/O |
 | `run.py` | The runner: `--check`, `--fixture` and `--live` |
 | `fixtures/misses.json` | The misses set (WS-FIND FIND-1): 20 synthetic cases that search misses today. See "The misses set" |
+| `copied.py`, `fixtures/copied.json`, `fixtures/copied_baseline.json` | The questions for a copied source (SEM-VM). See "The copied-source set" |
 
 An agent invented each name. No row comes from a real person, company or mail.
 
@@ -98,6 +99,33 @@ A case counts when its gold record is among the first 5 hits of the whole answer
   past chat or an outside app yet. They miss by construction. HRD-21 and FIND-10
   add the seed.
 - The real misses of production stay off the repo, in `~/.metorite/evals/kg1/`.
+
+## The copied-source set (SEM-VM, task 4969)
+
+`fixtures/copied.json` holds 30 questions about a synthetic copy of one
+accounting connection (Books): 10 customers and 10 invoices. It serves two rows
+of `project-docs/specs/semantic_model.md` §15.7.
+
+| Kinds | Count | Row |
+|---|---|---|
+| `legal_name`, `short_name` | 20 | KG-V2: the Books questions. The proposed gate is recall@5 of 0.8 or more. SEM-V6 counts the customers that resolve |
+| `invoice_number`, `row_text` | 10 | SEM-V6, with the 20 above |
+
+**The baseline (2026-12-03) is zero by construction, not by a run.** No table
+holds a copy of a connection row. A Books node of the graph holds no name, and
+the `connections` source has no search. So no seed exists, and `--fixture` does
+not run this set. SEM-V6 and KG-V2 add the seed, and they score with
+`copied.score`. `--check` holds the set, the hash and the score of the baseline.
+
+**What a later slice must add.**
+- A customer holds a name only. The graph pass of KG-20 makes a node only from
+  a key that meets one of our records. So KG-V2 adds keys and records of ours,
+  and it records the new hash.
+- The cut is the rank among the `connections` hits only. The seed maps each
+  route id to its record key.
+- Read `name_recall_at_1` beside recall@5. Two customers share a first word, and
+  recall@5 alone cannot show that a search tells them apart.
+- No card time and no p95 has a baseline yet.
 
 ## The real set (customer data)
 

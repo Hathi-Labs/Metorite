@@ -298,7 +298,8 @@ def test_r8_a_decided_version_cannot_be_asked_again(world, move: str) -> None:
 # ── e. An unshare stops the load at the next read ──────────────────────────
 
 
-@pytest.mark.parametrize(("who", "grants"), [(OWEN, STUDIO), (ADA, PUBLISHER)])
+@pytest.mark.parametrize(("who", "grants"), [(OWEN, STUDIO), (ADA, PUBLISHER)],
+                         ids=["owen", "ada"])
 def test_r8_an_unshare_stops_the_load_at_the_next_read(world, who: str,
                                                         grants: tuple[str, ...]) -> None:
     a = world.org_a

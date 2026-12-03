@@ -29,6 +29,10 @@ _TIMEOUT = httpx.Timeout(30.0)
 class BridgeProvider(BaseWhatsAppProvider):
     """Send/receive a personal WhatsApp number via the whatsmeow bridge."""
 
+    #: WS-WB WB-1c (§5). A personal number has no templates and no
+    #: interactive messages on this driver, so it names no capability.
+    capabilities: frozenset[str] = frozenset()
+
     def __init__(self, credentials: dict[str, Any]):
         super().__init__(credentials)
         # The wa_account id the bridge keys the paired client on.

@@ -10,6 +10,8 @@ export default defineConfig({
     // src/lib/gateway.test.ts, which imports the module under test through the
     // same specifier the app uses so `vi.mock("@/auth")` intercepts it.
     alias: {
+      // The kit entry of a custom screen, as tsconfig.json maps it (L4a).
+      "@cc/ui/blocks": fileURLToPath(new URL("./src/lib/artifactUiBlocks.ts", import.meta.url)),
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },

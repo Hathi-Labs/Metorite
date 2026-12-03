@@ -57,6 +57,7 @@ import {
 } from "../lib/syncHealth";
 import { invalidateCrmMode, useSyncHealth } from "../lib/useCrmMode";
 import { Card } from "./SettingsCards";
+import { productName } from "@/lib/brand";
 
 const NOTE = "The Zoho count against ours, records left out and the last error.";
 
@@ -266,7 +267,7 @@ export function SyncHealthCardView({
                     <tr>
                       <th className={th}>Records</th>
                       <th className={th}>In Zoho</th>
-                      <th className={th}>In Metorite</th>
+                      <th className={th}>In {productName()}</th>
                       <th className={th}>Difference</th>
                       {/* The one control. A held module does not sync. */}
                       <th className={th}>Sync</th>

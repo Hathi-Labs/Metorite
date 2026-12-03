@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 // ── The Change history of the CRM set-up (WS-CRM CRM-M1) ───────────────────
 //
 // Spec: crm_conversational.md §8 CRM-M1. `GET /crm/change-history` gives each
@@ -57,7 +59,7 @@ const VIA_WORDS: Record<string, string> = {
   chat: "Chat",
   whatsapp: "WhatsApp",
   ai_proposal: "AI suggestion",
-  system: "Metorite",
+  system: productName(),
 };
 
 export function viaLabel(via: string): string {

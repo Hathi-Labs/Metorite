@@ -105,6 +105,18 @@ class FakeRedis:
         return self.ttls.get(self._k(k), -1)
 
 
+def _language(value: str):
+    """A stand-in for the profile read: always *value*. It records its args."""
+    seen: list[tuple[str, str]] = []
+
+    async def _read(org: str, member: str) -> str:
+        seen.append((org, member))
+        return value
+
+    _read.seen = seen  # type: ignore[attr-defined]
+    return _read
+
+
 @pytest.fixture
 def box(monkeypatch):
     """A wired box with the flag on for ORG: the Console, Redis and settings."""
@@ -117,6 +129,8 @@ def box(monkeypatch):
     get_settings.cache_clear()
     monkeypatch.setattr(console_resolve, "_new_http_client", console.client)
     monkeypatch.setattr(tenant_redis, "get_tenant_redis", lambda **_: redis)
+    # VLANG-2: the profile read gives ``auto`` here. No case below opens a database.
+    monkeypatch.setattr(ct, "_voice_language", _language("auto"))
     try:
         yield console, redis
     finally:
@@ -573,3 +587,84 @@ def test_the_route_source_writes_no_file() -> None:
                    "File(", "= File", ": UploadFile"):
         assert banned not in code, banned
     assert "spool_max_size = MAX_BODY_BYTES + 1" in code
+
+
+# ── VLANG-2 and VLANG-3: the voice language hint and the clip log ───────────
+
+LANG_AUTO = 'name="language"\r\n\r\nauto\r\n'
+LANG_HI = 'name="language"\r\n\r\nhi-IN\r\n'
+
+
+def test_the_hint_comes_from_the_members_profile_and_reaches_the_console(box, monkeypatch) -> None:
+    """VLANG-2. The route reads the member's own preference, in their org, and
+    sends it as the form field ``language``.
+
+    Mutation: drop ``language=hint`` from the Console call -> red."""
+    console, _ = box
+    read = _language("hi-IN")
+    monkeypatch.setattr(ct, "_voice_language", read)
+    assert _post(_client()).status_code == 200
+    assert LANG_HI in console.requests[0].content.decode("latin-1")
+    assert read.seen == [(ORG, ME)]
+
+
+def test_a_client_field_never_sets_the_hint(box, monkeypatch) -> None:
+    """R11. A ``language`` field of the browser changes nothing: the profile does.
+
+    Mutation: read ``language`` from the form -> the Console gets ta-IN -> red."""
+    console, _ = box
+    monkeypatch.setattr(ct, "_voice_language", _language("auto"))
+    files = {"file": ("clip.wav", wav_clip(3), "audio/wav")}
+    res = _client().post("/chat/transcribe", files=files, data={"language": "ta-IN"})
+    assert res.status_code == 200
+    raw = console.requests[0].content.decode("latin-1")
+    assert LANG_AUTO in raw
+    assert "ta-IN" not in raw
+
+
+def test_a_profile_fault_gives_auto(monkeypatch) -> None:
+    """A failed profile read answers ``auto``, and never raises."""
+    import asyncio
+
+    import gateway.db as gdb
+
+    def _boom(*_a, **_k):
+        raise ConnectionError("no database")
+
+    monkeypatch.setattr(gdb, "tenant_session", _boom, raising=False)
+    assert asyncio.run(ct._voice_language(ORG, ME)) == "auto"
+
+
+def test_the_clip_line_has_the_codes_and_no_text(box, monkeypatch) -> None:
+    """VLANG-3. One ``chat.transcribe.clip`` line: hint, detected code, vendor,
+    seconds. The transcript, and any other text of the answer, stays out.
+
+    Mutation: put ``text`` in the line -> red."""
+    from structlog.testing import capture_logs
+
+    console, _ = box
+    monkeypatch.setattr(ct, "_voice_language", _language("hinglish"))
+    console.body = {"text": "kal ki meeting 3 baje hai", "language": "hi-IN", "vendor": "sarvam"}
+    with capture_logs() as logs:
+        assert _post(_client()).status_code == 200
+    [line] = [e for e in logs if e["event"] == "chat.transcribe.clip"]
+    assert line["lang_hint"] == "hinglish"
+    assert line["lang_detected"] == "hi-IN"
+    assert line["vendor"] == "sarvam"
+    assert line["seconds"] == 3.0
+    assert "kal ki meeting" not in repr(logs)
+
+
+def test_the_clip_line_drops_a_code_that_is_not_a_code(box) -> None:
+    """Vendor text in ``language`` or ``vendor`` logs as null."""
+    from structlog.testing import capture_logs
+
+    console, _ = box
+    console.body = {"text": "x", "language": "my secret words", "vendor": "A B"}
+    with capture_logs() as logs:
+        assert _post(_client()).status_code == 200
+    [line] = [e for e in logs if e["event"] == "chat.transcribe.clip"]
+    assert line["lang_detected"] is None
+    assert line["vendor"] is None
+    assert line["lang_hint"] == "auto"
+    assert "secret" not in repr(logs)

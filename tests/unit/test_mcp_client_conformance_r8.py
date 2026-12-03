@@ -61,6 +61,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 
 import httpx
@@ -185,8 +187,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
@@ -371,11 +373,11 @@ class TestAScriptedSessionOnTheRealGateway:
         # (2) The board shows the one disposition: the status, and ONE run.
         assert _task_status(world, task) == t.s.review
         assert _runs(world, task) == [(run_id, "completed")]
-        # The scorer reads the transcript. Its disposition test reads
-        # ``args.status``, and the real tool sends ``status_id`` (a finding).
-        # So a status move is not a disposition to it. Pinned here.
+        # The scorer reads the lane name from the result of ``set_task_status``
+        # (the real tool sends ``status_id``). The move to "In review" is the
+        # disposition, so only the worktree step fails (no shell in this run).
         failed = {s.id for s in _score(client).steps if not s.passed}
-        assert failed == {"worktree", "one_disposition", "finishes_run"}, failed
+        assert failed == {"worktree"}, failed
 
     async def test_the_release_path_ends_with_one_released_run(self, real, world, name):
         t = world.a

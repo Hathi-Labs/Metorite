@@ -10,7 +10,7 @@
 
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
-import { useState, useRef, useEffect, useCallback, useMemo, useReducer, useSyncExternalStore } from "react";
+import { useState, useRef, useEffect, useCallback, useId, useMemo, useReducer, useSyncExternalStore } from "react";
 import React from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
@@ -48,7 +48,10 @@ import { type FeedAnswer, feedAppIcon, feedKey, fetchFeed } from "@/lib/shell/fe
 import { holdsOnlyBrief } from "@/lib/shell/briefTurn";
 import { announceHelloOnce, isHelloRow } from "@/lib/shell/buddyHello";
 import { useCachedResource } from "@/lib/useCachedResource";
+import { requestFollowUps } from "@/lib/chatFollowUps";
+import { ghostDescription, ghostKey, ghostShown, ghostSuggestion } from "@/lib/chatGhost";
 import ConfirmationQueue, { type ConfirmationAnswer } from "@/components/ConfirmationQueue";
+import { DELETE_EARLIER_ANSWER } from "@/lib/replyCard";
 import ConfirmationReceipts from "@/components/ConfirmationReceipts";
 import AskPin from "@/components/AskPin";
 import { scrollToEnd } from "@/lib/scrollWithin";
@@ -67,6 +70,8 @@ import { DraftPinContext, draftPin, draftsOf } from "@/lib/pinnedDraft";
 import { withEmailSteps } from "@/lib/delegatedSteps";
 import { mailboxMarksOf } from "@/lib/mailboxMark";
 import MailboxMark from "@/components/MailboxMark";
+import PackSwitchMark from "@/components/PackSwitchMark";
+import { packSwitchesOf } from "@/lib/packSwitch";
 import ContinueOffer from "@/components/ContinueOffer";
 import { newestOfferId, type ContinueOpened } from "@/lib/chatContinue";
 import { ANSWER_CAPTION, typedAnswers, typedAnswerTarget } from "@/lib/typedAnswer";
@@ -75,6 +80,7 @@ import { attachStickToBottom, nearAfterScroll, showJumpToBottom } from "@/lib/st
 import { segmentsForCache } from "@/lib/chatPlacement";
 import {
   CONFIRMATION_NOT_DONE,
+  CONFIRMATION_ROW_RESULTS,
   CONFIRMATION_RESOLVED,
   EMPTY_CONFIRMATIONS,
   NO_EDITS,
@@ -83,7 +89,9 @@ import {
   liveCards,
   closedEdits,
   heldKeys,
+  answerReceiptLabel,
   receiptLabel,
+  rowResultsFromEvent,
   settleAnswer,
   type FormEdit,
   type FormEdits,
@@ -97,7 +105,7 @@ import {
   type KeptDraft,
   type SentVersion,
 } from "@/lib/redraftCard";
-import { sendRespondInputResult } from "@/lib/respondInput";
+import { answeredGivesBack, resendsAnswer, sendRespondInputResult, type AnsweredBy } from "@/lib/respondInput";
 import { createRejectHold } from "@/lib/rejectHold";
 import {
   CONFIRMATION_UNDO,
@@ -160,6 +168,7 @@ import { PresenceRail } from "@/components/room/PresenceRail";
 import { useRoom } from "@/hooks/useRoom";
 import { peopleOf } from "@/lib/rooms";
 import { getMessages, saveMessages, fetchMessagesFromDb, cacheMessages, type PersistedMessage } from "@/lib/sessions";
+import { hydrateRows } from "@/lib/chatOrder";
 import { computeContextUsage, activeContextSlice, isCompactionCheckpoint } from "@/lib/tokenCount";
 import { serializeReasoning } from "@/lib/chatStream";
 import { useAgentEvents } from "@/lib/agentEvents";
@@ -183,6 +192,7 @@ import {
   tierRoutingUiOn,
   type ThinkMode,
 } from "@/lib/tierRouting";
+import { productName } from "@/lib/brand";
 
 // Unified model fallback — shown while /api/models/all is loading.
 // Always includes the tiers (always accessible) and Gemini models (default provider).
@@ -771,6 +781,9 @@ export default function AgentChat({
   const [loadingHistory, setLoadingHistory] = useState(
     () => (expectedMessageCount ?? 0) > 0,
   );
+  // Task 4419: true once the history load of this chat is over. An answer that is
+  // already there then is an old answer, and it asks for no suggestion.
+  const [historyDone, setHistoryDone] = useState(false);
   // The loader appears only if the load takes longer than HISTORY_LOADER_DELAY_MS.
   // A fast load used to flash a spinner and three skeleton bubbles for a
   // fraction of a second, then swap in the thread.
@@ -833,6 +846,8 @@ export default function AgentChat({
   // accurate.  Rendering stays windowed regardless of how many we hold.
   useEffect(() => {
     let cancelled = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a new chat starts a new load
+    setHistoryDone(false);
     fetchMessagesFromDb(sessionId).then((remoteRaw) => {
       if (cancelled || remoteRaw.length === 0) return;
       // Drop stale __ERROR__ system messages persisted by older builds —
@@ -848,17 +863,15 @@ export default function AgentChat({
       const cur = getSessionState(sessionId);
       const local = cur.messages;
       // The reply of a live run is the stream's own: the saved row lags it.
+      // The load may have read before the gateway saved the prompt of that
+      // run. The prompt then stays, before its reply (task 4146): dropping
+      // it let the poll append it after the reply. `lib/chatOrder.ts` is
+      // the one merge of server rows.
       const liveId = isLivePhase(cur.run.phase) ? cur.run.messageId : null;
-      const mine = liveId ? local.find((m) => m.id === liveId) : undefined;
-      const withLive = (rows: ChatMessage[]): ChatMessage[] => {
-        if (!mine) return rows;
-        return rows.some((m) => m.id === mine.id)
-          ? rows.map((m) => (m.id === mine.id ? mine : m))
-          : [...rows, mine];
-      };
+      const hydrated = () => hydrateRows(local, remote as ChatMessage[], liveId);
       // Quick check: more messages → definitely use DB.
       if (remote.length > local.length) {
-        setMessages(withLive(remote as ChatMessage[]));
+        setMessages(hydrated());
         return;
       }
       // Same count but maybe richer content?  Compare total content length,
@@ -878,10 +891,17 @@ export default function AgentChat({
         remoteToolCount > localToolCount ||
         remoteCustomCount > localCustomCount
       ) {
-        setMessages(withLive(remote as ChatMessage[]));
+        setMessages(hydrated());
       }
     }).catch(() => {}).finally(() => {
-      if (!cancelled) setLoadingHistory(false);
+      if (cancelled) return;
+      // Task 4419: the answer that the load left last is an old one. Only an
+      // answer that finishes while this box is open asks for a suggestion.
+      const cur = getSessionState(sessionId);
+      const old = lastNonSteer(cur.messages);
+      if (old?.role === "assistant" && !isLivePhase(cur.run.phase)) lastSuggestedForRef.current = old.id;
+      setHistoryDone(true);
+      setLoadingHistory(false);
     });
     return () => { cancelled = true; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1337,6 +1357,12 @@ export default function AgentChat({
         const rid = (value as Record<string, unknown>).request_id;
         if (rid) dispatchConfirmation({ type: "notDone", requestId: String(rid) });
       }
+      // SBX-3b: the result of each row of a held sandbox card goes on the
+      // receipt line of that card.
+      if (name === CONFIRMATION_ROW_RESULTS) {
+        const results = rowResultsFromEvent(value);
+        if (results) dispatchConfirmation({ type: "rowResults", ...results });
+      }
       if (name === CONFIRMATION_RESOLVED && value && typeof value === "object") {
         const rid = (value as Record<string, unknown>).request_id;
         const answer = (value as Record<string, unknown>).answer;
@@ -1429,8 +1455,9 @@ export default function AgentChat({
           postRespondInput(
             { request_id: reqId, answer: message, was_freeform: true },
             () => submitText(message, HOLD_WORDS),
-            // Any failure sends the answer as a message, so it is never lost.
-            (outcome) => { if (outcome === "drop") submitText(message, HOLD_WORDS); },
+            // A "drop" sends the answer as a message, so it is never lost.
+            // "answered" (HRD-16) sends nothing: someone answered it first.
+            (outcome) => { if (resendsAnswer(outcome)) submitText(message, HOLD_WORDS); },
           );
         } else {
           submitText(message, HOLD_WORDS);
@@ -1645,19 +1672,28 @@ export default function AgentChat({
   // with an app update. The gateway hands back the question and the answer
   // as ONE message, and this sends it, with a notice that says why. The
   // caller then hears "resent" and sends nothing of its own.
+  //
+  // A 409 `answered_once` (HRD-16, owner decision 2026-11-23): a run already
+  // took an answer for this card, from another device or a double tap. The
+  // caller hears "answered" and sends NOTHING: no message, no run. A notice
+  // says that someone answered it, unless the card's own line says so
+  // (`answeredLine`, the confirmation receipt). Task 4036: when the member's
+  // own answer was taken, the notice says so, and `settle` hears `answeredBy`.
   const postRespondInput = useCallback(
     (
       payload: { request_id: string; answer: string; was_freeform: boolean; declined?: boolean },
       restoreCard: (reason?: string) => void,
-      settle?: (outcome: "ok" | "drop" | "resent", reason?: string) => void,
+      settle?: (outcome: "ok" | "drop" | "resent" | "answered", reason?: string, answeredBy?: AnsweredBy) => void,
       /** A held Reject sends for the session that held it (`lib/rejectHold.ts`). */
       sessionOverride?: string,
+      /** The card draws its own "someone answered it" line, so no notice. */
+      answeredLine?: boolean,
     ) => {
       const forSession = sessionOverride ?? sessionIdRef.current;
       // The account this tab drew the card for. The route refuses the answer
       // when the browser is signed in to another account now (WS-51 S2).
       const drawnFor = boundIdentity();
-      void sendRespondInputResult({ ...payload, thread_id: forSession, as: drawnFor }).then(({ outcome, resend, display, otherAccount, reason, resumed }) => {
+      void sendRespondInputResult({ ...payload, thread_id: forSession, as: drawnFor }).then(({ outcome, resend, display, otherAccount, reason, resumed, answeredBy }) => {
         // RESUME-3a: the late Approve started a continuation run. The run
         // state of its thread hears it, and the run list is asked at once, so
         // the attach starts. No envelope goes and no notice draws.
@@ -1683,6 +1719,20 @@ export default function AgentChat({
         // The card says why, beside its buttons (UXD-3). An other-account
         // refusal has its own notice above.
         if (outcome === "retry") { restoreCard(otherAccount ? undefined : reason); return; }
+        if (outcome === "answered") {
+          if (!answeredLine) {
+            setMessages((prev) => [...prev.filter((m) => m.id !== `answered-once-${payload.request_id}`), {
+              id: `answered-once-${payload.request_id}`,
+              role: "system",
+              content: `__ERROR__${JSON.stringify(answeredBy === "you"
+                ? { code: "answered_by_you", ref: null, raw: "" }
+                : { code: "answered_once", ref: null, raw: "" })}`,
+              timestamp: Date.now(),
+            }]);
+          }
+          settle?.("answered", reason, answeredBy);
+          return;
+        }
         if (resend) {
           // The model reads the envelope. The member reads the answered
           // card (owner report, 2026-10-13, `lib/cardAnswer.ts`). An old
@@ -1885,36 +1935,63 @@ export default function AgentChat({
   const missingMandatory = missingAgentIntegrations(statuses);
 
   // ── Smart follow-up suggestions (LLM-generated, contextual) ───────
-  const [smartSuggestions, setSmartSuggestions] = useState<string[]>([]);
+  // Task 4419: the top follow-up is the gray text in the empty box
+  // (`lib/chatGhost.ts`). Each member gets the request, once for each
+  // finished answer. No gate: the "Follow up" pills and their switch are gone.
+  // Each list names its answer, so an old list never shows under a new answer.
+  const [followUpFor, setFollowUpFor] = useState<{ id: string; items: string[] } | null>(null);
   const lastSuggestedForRef = useRef<string>("");
+  const followUpCtrlRef = useRef<AbortController | null>(null);
+  // Only a closed chat stops the request. A later change of `messages` must not
+  // cut it, because the answer is already marked as asked.
+  useEffect(() => () => followUpCtrlRef.current?.abort(), []);
   useEffect(() => {
-    if (isLoading) return;
+    if (isLoading || !historyDone) return;
     const last = lastNonSteer(messages);
     if (last?.role !== "assistant" || !last.content.trim() || last.streaming) return;
+    // The hello and the day's brief have their own chips and starter pills.
+    if (isHelloRow(last.id) || (briefOnly && starterFeedWanted)) return;
     if (lastSuggestedForRef.current === last.id) return; // already fetched
     lastSuggestedForRef.current = last.id;
-    setSmartSuggestions([]); // clear stale suggestions while fetching
     const lastUser = [...messages].reverse().find((m) => m.role === "user");
     const ctrl = new AbortController();
-    fetch("/api/chat/suggestions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    followUpCtrlRef.current = ctrl;
+    const answerId = last.id;
+    requestFollowUps(
+      {
         userMessage: lastUser?.content ?? "",
         assistantMessage: last.content.slice(0, 4000),
         agentName: currentAgentName,
-      }),
-      signal: ctrl.signal,
-    })
-      .then((r) => r.json())
-      .then((d: { suggestions?: string[] }) => {
-        if (Array.isArray(d.suggestions) && d.suggestions.length > 0) {
-          setSmartSuggestions(d.suggestions);
-        }
+      },
+      ctrl.signal,
+    )
+      .then((items) => {
+        if (items.length > 0) setFollowUpFor({ id: answerId, items });
       })
       .catch(() => {});
-    return () => ctrl.abort();
-  }, [messages, isLoading, currentAgentName]);
+  }, [messages, isLoading, historyDone, currentAgentName, briefOnly, starterFeedWanted]);
+
+  // The gray text in the empty box (task 4419). `ghostHidden` holds the key of
+  // the suggestion that the member hid (a key, a paste, Esc or Tab), so it stays
+  // hidden for this answer and returns for the next.
+  const ghostId = useId();
+  const [ghostHidden, setGhostHidden] = useState("");
+  const ghostLast = lastNonSteer(messages);
+  const ghostAnswerId =
+    ghostLast?.role === "assistant" && ghostLast.content.trim() && !ghostLast.streaming && !isHelloRow(ghostLast.id)
+      ? ghostLast.id
+      : undefined;
+  const ghostBase = ghostSuggestion({
+    scope: sessionId,
+    busy:
+      isLoading || isRunActive || loadingHistory || !!outage || voicePhase !== "idle" ||
+      interruptedTurn(messages) !== null,
+    starting: messages.length === 0 || (briefOnly && starterFeedWanted),
+    starter: starters[0]?.message,
+    answerId: ghostAnswerId,
+    followUps: followUpFor,
+  });
+  const ghost = ghostShown(ghostBase, input, ghostHidden);
 
   // ── Smart auto-scroll + scroll-to-bottom button ─────────────────────
   const threadRef = useRef<HTMLDivElement>(null);
@@ -2041,6 +2118,19 @@ export default function AgentChat({
     setInput((prev) => mergeCappedText(prev, text));
     inputRef.current?.focus();
   }, []);
+
+  // Task 4419: Tab, or the chip, puts the gray text in the box. It sends
+  // nothing, and the words carry no typed mark (`suggestToComposer`). The caret
+  // goes to the end. The box is empty, so no word of the member is lost.
+  const acceptGhost = useCallback(() => {
+    if (!ghost) return;
+    setGhostHidden(ghost.key);
+    suggestToComposer(ghost.text);
+    requestAnimationFrame(() => {
+      const box = inputRef.current;
+      if (box) box.setSelectionRange(box.value.length, box.value.length);
+    });
+  }, [ghost, suggestToComposer]);
 
   /**
    * Send words. While a run is live they STEER it (owner, 2026-10-12,
@@ -2206,6 +2296,25 @@ export default function AgentChat({
   }, [input]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Task 4419: Tab takes the gray text while it shows, and only then. Shift+Tab
+    // and a Tab with no gray text keep their usual meaning. Esc and a typed
+    // key hide it. Enter in the empty box sends nothing (`canSendMessage`).
+    const ghostAct = ghostKey(
+      { key: e.key, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, isComposing: e.nativeEvent.isComposing },
+      !!ghost,
+    );
+    if (ghostAct === "accept") {
+      e.preventDefault();
+      acceptGhost();
+      return;
+    }
+    if (ghostAct === "hide" && ghost) {
+      setGhostHidden(ghost.key);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        return;
+      }
+    }
     // VOX-1: while the mic records, Enter stops it and Escape cancels it.
     // Neither sends: the transcript goes in the box first.
     if (voicePhase === "recording" && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -2274,7 +2383,8 @@ export default function AgentChat({
       postRespondInput(
         { request_id: requestId, answer, was_freeform: true },
         () => submitText(answer, hold),
-        (outcome) => { if (outcome === "drop") submitText(answer, hold); },
+        // HRD-16: only a "drop" sends the answer. "answered" sends nothing.
+        (outcome) => { if (resendsAnswer(outcome)) submitText(answer, hold); },
       );
     },
     [postRespondInput, submitText]
@@ -2432,13 +2542,17 @@ export default function AgentChat({
       return;
     }
     const requestId = card.requestId;
-    const rejecting = answer === "REJECT";
+    // Task 3978: a Discard that also deletes the earlier draft is a REJECT, with
+    // the same Undo, so a slip of the finger trashes nothing.
+    const rejecting = answer === "REJECT" || answer === DELETE_EARLIER_ANSWER;
     // The card leaves with a word: one line says "Applying", then what
     // became of the answer (UXD-3). It draws under the newest message.
     dispatchConfirmation({
       type: "answering",
       key: card.key,
       label: receiptLabel(card),
+      // Task 3978: "Delete it" says that the member asked for the delete.
+      ...(answer === DELETE_EARLIER_ANSWER ? { label: answerReceiptLabel(card, answer) } : {}),
       intent: rejecting ? "rejected" : "approved",
       afterId: visibleMessages.length ? visibleMessages[visibleMessages.length - 1].id : null,
       ...(rejecting ? { undo: true } : {}),
@@ -2456,6 +2570,8 @@ export default function AgentChat({
         (outcome, reason) => dispatchConfirmation(
           outcome === "resent" ? settleAnswer(card, "drop") : settleAnswer(card, outcome, reason)),
         heldFor,
+        // HRD-16: the receipt line says "someone answered it" for this card.
+        true,
       );
     };
     if (!rejecting) { send(); return; }
@@ -2518,13 +2634,16 @@ export default function AgentChat({
         // The answer goes out as a message, as the genUI path
         // does, so it is never lost (2026-10-09). The message
         // carries the answer, so the card leaves.
-        (outcome) => {
+        (outcome, _reason, answeredBy) => {
           if (outcome === "ok") return;
           setElicitation((prev) => (prev?.requestId === reqId ? null : prev));
           // A card redrawn from the log may be one the run already
           // took an answer for: a refusal then is no lost answer,
           // and a steer would send it twice (review of #1171, P1).
-          if (outcome !== "drop") return;
+          // HRD-16: "answered" sends nothing. Task 4036: the words go back
+          // only when another member answered, so they never act twice.
+          if (outcome === "answered") { if (answeredGivesBack(answeredBy)) giveBack?.(); return; }
+          if (!resendsAnswer(outcome)) return;
           if (!redrawnRef.current.all.has(reqId)) submitText(answer, heldBack(giveBack));
           else giveBack?.();
         },
@@ -2543,10 +2662,13 @@ export default function AgentChat({
     postRespondInput(
       { request_id: card.requestId, answer, was_freeform: wasFreeform },
       () => { setUserInput(card); giveBack?.(); },
-      (outcome) => {
+      (outcome, _reason, answeredBy) => {
         if (outcome === "ok") return;
         setUserInput((prev) => (prev?.requestId === card.requestId ? null : prev));
-        if (outcome !== "drop" || !answer) return;
+        // HRD-16: "answered" sends nothing. Task 4036: the words go back
+        // only when another member answered, so they never act twice.
+        if (outcome === "answered") { if (answeredGivesBack(answeredBy)) giveBack?.(); return; }
+        if (!resendsAnswer(outcome) || !answer) return;
         if (!redrawnRef.current.all.has(card.requestId)) submitText(answer, heldBack(giveBack));
         else giveBack?.();
       },
@@ -2954,6 +3076,12 @@ export default function AgentChat({
                   mailboxMarksOf(msg.customEvents).map((label, k) => (
                     <MailboxMark key={`mbx-run-${msg.id}-${k}`} label={label} />
                   ))}
+                {/* WT-4: this turn loaded a tool pack that the last turn did not
+                    hold. One plain line, no tap. Saved with the turn. */}
+                {msg.role === "assistant" &&
+                  packSwitchesOf(msg.customEvents).map((label, k) => (
+                    <PackSwitchMark key={`psw-${msg.id}-${k}`} label={label} />
+                  ))}
                 <MessageBubble message={msg} sessionId={sessionId} onChoice={handleChoice}
                   onHitlRespond={handleGenUiHitl}
                   onHitlDecline={handleGenUiDecline}
@@ -3023,22 +3151,6 @@ export default function AgentChat({
               align="start"
             />
           )}
-          {!isLoading && !outage && !interruptedId && messages.length > 0 && !(briefOnly && starterFeedWanted) && (() => {
-            const last = lastNonSteer(messages);
-            // No follow-ups under the hello: its chips are the next step (BUD-1).
-            if (last && isHelloRow(last.id)) return null;
-            if (last?.role === "assistant" && last.content.trim() && !last.streaming) {
-              return (
-                <SuggestionPills
-                  suggestions={smartSuggestions.length > 0
-                    ? smartSuggestions
-                    : (AGENT_SUGGESTIONS[currentAgentName] ?? DEFAULT_SUGGESTIONS)}
-                  onPick={handleChoice} label="Follow up" align="start" />
-              );
-            }
-            return null;
-          })()}
-
           {/* Turn errors render once, inline in the thread, via the __ERROR__
               system message (see MessageBubble). The old bottom banner here was
               a duplicate and lingered after recovery, so it was removed. */}
@@ -3226,9 +3338,16 @@ export default function AgentChat({
             canSend ? "" : "pointer-events-none opacity-40",
           ].join(" ")}>
             <PendingChips items={att.items} onRemove={(id) => { att.remove(id); focusAfterPress(); }} onRetry={att.retry} />
+            <div className="relative">
             <textarea ref={inputRef} value={input}
-              onChange={(e) => { setInput(e.target.value); if (composerNotice) setComposerNotice(null); }}
+              onChange={(e) => {
+                setInput(e.target.value);
+                if (ghostBase) setGhostHidden(ghostBase.key);
+                if (composerNotice) setComposerNotice(null);
+              }}
+              aria-describedby={ghost ? ghostId : undefined}
               onPaste={(e) => {
+                if (ghostBase) setGhostHidden(ghostBase.key);
                 // A pasted image goes the same way as an attach. Pasted text
                 // stays text: a copy from a page can carry a picture as well.
                 const cd = e.clipboardData;
@@ -3248,10 +3367,24 @@ export default function AgentChat({
                   ? "Loading previous messages…"
                   : isRunActive
                     ? `Add to the reply of ${currentAgentLabel}…`
-                    : `Message ${currentAgentLabel}…`
+                    : ghost
+                      ? ""
+                      : `Message ${currentAgentLabel}…`
               }
               className="block w-full resize-none bg-transparent px-3 pt-2.5 pb-1 text-[16px] sm:text-sm text-foreground placeholder-muted-foreground focus:outline-none overflow-y-auto scrollbar-thin disabled:opacity-50 disabled:cursor-not-allowed glass:px-[18px] glass:pt-3.5"
               style={{ minHeight: "36px" }} />
+            {/* Task 4419: the gray suggestion. It overlays the empty box, so the box
+                keeps its height. The line truncates. The chip of the bottom row does
+                what Tab does, for a phone that has no Tab key and for a mouse. */}
+            {ghost && (
+              <div data-chat-ghost="" className="pointer-events-none absolute inset-0 flex items-start gap-2">
+                <span aria-hidden="true" className="min-w-0 flex-1 truncate pl-3 pr-3 pt-2.5 text-[16px] sm:text-sm text-muted-foreground glass:pl-[18px] glass:pr-[18px] glass:pt-3.5">
+                  {ghost.text}
+                </span>
+              </div>
+            )}
+            {ghost && <span id={ghostId} className="sr-only">{ghostDescription(ghost.text)}</span>}
+            </div>
             {/* Glass: the capsule's corner is 20 px, so the text sits 18 px in
                 and the bar 10 px in, clear of the corner (owner, 2026-10-31:
                 the text was too close to the rounded corner). */}
@@ -3493,6 +3626,15 @@ export default function AgentChat({
                     : null}
                 />
               )}
+              {/* Task 4419: the chip does what Tab does, for a phone that has no Tab
+                  key and for a mouse. It is one of this row's buttons, left of Send. */}
+              {ghost && (
+                <Button type="button" variant="ghost" size="sm" icon="ArrowRightToLine" tabIndex={-1}
+                  aria-label="Use the suggestion (Tab)" title="Use the suggestion (Tab)" onClick={acceptGhost}
+                  className={phoneChrome ? "h-11 shrink-0" : "h-8 w-8 shrink-0 !p-0"}>
+                  {phoneChrome ? "Tab" : null}
+                </Button>
+              )}
               {/* While history loads, the button stays in place and is
                   disabled. It showed a second spinner, beside the one in the
                   thread, which read as two separate things loading. */}
@@ -3542,7 +3684,7 @@ export default function AgentChat({
           {/* Disclaimer */}
           {!compact && (
             <p className="text-[9px] text-muted-foreground/50 text-center mt-1.5">
-              Metorite can make mistakes. Please verify important information.
+              {productName()} can make mistakes. Please verify important information.
             </p>
           )}
         </div>

@@ -160,9 +160,15 @@ job() {
   # (bodyLook.test.ts: "under 100 ms"), and two vitest runs at once broke it
   # (110 ms, 2026-11-04). The other jobs are not timed.
   [ "$label" = frontend ] && lk=(flock "$HOME/.ci-frontend.lock")
+  # Task 1304. `tsc --noEmit` of the control plane died at the default heap of
+  # about 2 GB in this container, so the vitest step never ran. The container
+  # has 4 GB, so the heap is 3 GB. GitHub's runner has more memory, and pr-check.yml
+  # stays as it is.
+  local env=()
+  case "$label" in frontend|operator-console) env=(-e NODE_OPTIONS=--max-old-space-size=3072);; esac
   (
     s=$(date +%s)
-    "${lk[@]}" docker run --rm --name "ci-job-$label-$TAG" -w "$PWD" "${net[@]}" --memory 4g --memory-swap 4g \
+    "${lk[@]}" docker run --rm --name "ci-job-$label-$TAG" -w "$PWD" "${net[@]}" --memory 4g --memory-swap 4g "${env[@]}" \
       -v "$HOME:$HOME" -v /var/run/docker.sock:/var/run/docker.sock --group-add "$DOCKER_GID" \
       "$IMAGE" bash "$RUN/$label.sh" > "$RUN/$label.log" 2>&1
     echo "$? $(( $(date +%s) - s ))" > "$RUN/$label.rc"
@@ -198,8 +204,20 @@ if [ -n "$SELECT_FILE" ]; then
              --ctx "steps.pick.outputs.paths=$(tr '\n' ' ' < "$SELECT_FILE")"
              --ctx "needs.changes.outputs.shards=[1,2,3,4,5,6]")
 fi
+# CIV-4e-2 (task 4499). pr-check runs each shard under 4 pytest-xdist workers.
+# Here a shard container has a 4 GB cap, sized for ONE pytest process, and this
+# PC runs more shards instead. So `-n 0` turns the workers off: this lane is
+# SERIAL, and it cannot see a failure that only xdist shows. Two are known:
+#   * a test id made from a random value, so the workers collect different
+#     ids. tests/conftest.py fails each collection, serial too, on such an id.
+#     Fence: tests/unit/test_collection_ids_are_stable.py.
+#   * a file order that only xdist makes. A cached structlog logger hid its
+#     events from capture_logs. tests/conftest.py turns that cache off.
+#     Fence: tests/unit/test_structlog_cache_off.py.
+# Another order fault of the same kind stays possible. pr-check shows it.
 for i in $(seq 1 "$SHARDS"); do
-  job "shard-$i" "ci-cc-$i-$TAG" test --ctx matrix.shard=$i "${SHARD_CTX[@]}" "--replace=--splits 6=>--splits $SHARDS"
+  job "shard-$i" "ci-cc-$i-$TAG" test --ctx matrix.shard=$i "${SHARD_CTX[@]}" "--replace=--splits 6=>--splits $SHARDS" \
+    "--replace=-n 4 --dist loadfile=>-n 0"
 done
 job lint "" lint
 job migrations "ci-ladder-$TAG" migrations

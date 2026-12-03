@@ -15,6 +15,7 @@
 - **The default layer is neutral.** HathiLabs rules are the HathiLabs layer in the HathiLabs organization, never the product default (§4).
 - **One agent is the default.** The setup tools propose one lane first. A second lane needs a named bottleneck (§3).
 - **Plan by the gratification ladder.** A plan is a set of rungs, and each rung ends in a demo that a person sees and uses. The nearest rung goes first (§6d).
+- **Pick a topology by the shape of the task.** Eight topologies have a catalog and a pick rule, and one agent stays the default (§6e).
 - **A fact that spreads needs a source and an age.** One false fact at the hub reaches every agent (§3).
 
 ---
@@ -79,7 +80,7 @@ Guidance comes in layers (D140.6, SW-31). P10 adds one at the bottom. The neares
 
 | # | Place | What it holds | Mechanism |
 |---|---|---|---|
-| 1 | **MCP prompts** (slash commands) | `set_up_agent_team`, `plan_slices`, `write_brief`, `review_my_fleet`, `run_retro`, and the session commands of SW-82 | `prompts/list` (EA3-39) |
+| 1 | **MCP prompts** (slash commands) | `set_up_agent_team`, `plan_slices`, `write_brief`, `review_my_fleet`, `run_retro`, `choose_topology`, `factory_protocol` (`software_factory.md` §5.4), and the session commands of SW-82 | `prompts/list` (EA3-39) |
 | 2 | **MCP resources** | One resource for each topic: `metorite://playbook/{slug}`, such as `metorite://playbook/brief-contract` and `metorite://playbook/patterns/one-agent-first`. The slug is the path of the topic in `acb_playbook`. Each has a version | SW-34a, PB-3b |
 | 3 | **Tips in results** | At most 2 short lines in the result of `claim_task`, `my_work` and `delegate_task`. Example on `claim_task`: "Write a brief before you delegate." Each line names a playbook topic and shows once for each run | SW-56 |
 | 4 | **Guidance layers** | The Metorite default, then the organization, the space and the project | SW-31 |
@@ -258,6 +259,43 @@ The brief holds no secret. The program plan (task 2546) holds the order of the p
 Until LAD-4 ships, an agent applies the order of this section by hand, with the `Rung N` tags and `get_plan`.
 
 **Fence.** `tests/unit/test_playbook_ladder.py` (LAD-1) proves that the planning pages and the `plan_slices` prompt state the demo task, the `Rung N` tag, rung 0 and rule 5. It checks words, so it cannot catch a page that contradicts the rule. The reviewer of a playbook change reads the pages against this section.
+
+---
+
+## 6e. Multi-agent topologies — the catalog and the pick rule
+
+**Task 4138, 2026-11-28.** This section owns the catalog of topologies, with when each one wins and what it costs. `agent_coordination.md` §3.12.10 owns how each topology shows on the map, and §3.12.11 owns the `topology` record. The names here are the eight values of that record. The evidence is in `research/multi_agent_topologies_2026-11.md`.
+
+**The default stays one agent.** Add a topology only when it measurably helps (Anthropic, "Building effective agents"). Name the bottleneck and the measure first. Public figures say a team of agents used about fifteen times the tokens of a chat, and one agent about four times. So a topology must earn its cost.
+
+| Topology | When it wins | Failure mode | Cost against one agent | On the map |
+|---|---|---|---|---|
+| `pipeline` | Fixed steps in order, such as build, verify, review | A step with no check lets errors pass | Low. About one extra pass for each stage | §3.12.10, row Pipeline |
+| `router` | One classifier, then specialists | A wrong class sends work to the wrong specialist | Low. One cheap call, then one specialist | §3.12.10, row Router |
+| `fan_out` | Independent slices, then one join | Slices share files, or the join is vague | High. Tokens grow with each lane, and time shrinks | §3.12.10, row Fan-out |
+| `orchestrator_workers` | The split is unknown before the work starts | Over-spawning, and vague briefs that cause duplicate work | High. Fan-out cost plus the planning calls | §3.12.10, row Orchestrator and workers |
+| `creator_critic` | A quality gate with clear criteria | A loop with no end, or a critic that agrees | Medium. Two or more passes for each round | §3.12.10, row Creator and critic |
+| `hierarchical` | A large program that one orchestrator cannot hold | Delay and lost detail at each level | Very high. Overhead at each level | §3.12.10, row Hierarchical |
+| `swarm` | Peers hand work on, with no single owner | Endless hand-offs, and no owner of the result | Medium to high. Rare as a first choice | §3.12.10, row Swarm |
+| `debate` | A decision with real tradeoffs | Sides repeat each other, and the judge has no criteria | High. Each side reads and writes each round | §3.12.10, row Debate |
+
+The cost column is a rough multiple, and only the figures for a chat and for a research team come from a source. The others come from the number of calls. The research note marks them as not measured.
+
+**The pick rule.** Ask in this order, and stop at the first yes.
+
+1. One agent can do it with a clear brief: use one agent.
+2. The slices are independent and share no files: `fan_out`.
+3. A fixed sequence of checks: `pipeline`.
+4. One classifier, then a specialist: `router`.
+5. A quality gate decides when it is done: `creator_critic`.
+6. The split is uncertain: `orchestrator_workers`.
+7. A decision with real tradeoffs: `debate`.
+8. A large program: `hierarchical`, with few levels.
+9. Peer hand-offs with no single owner: `swarm`, and rarely.
+
+**Where it ships.** The kit page `patterns/topologies` holds the product text of this section. The prompt `choose_topology` reads it, and the resource `metorite://playbook/patterns/topologies` serves it. The page follows the rule of §4, so it holds no rule of this repository. The record of the topology on a run is in `agent_coordination.md` §3.12.11. A default topology for each project is not built (task 4138, item 4).
+
+**Fence.** `tests/unit/test_playbook_topologies.py` proves that the kit page names each of the eight values and that the prompt lists them. `test_playbook_org_neutral.py` covers the neutral text. Neither test proves that a topology measurably helps. That stays advisory (R7).
 
 ---
 
@@ -492,6 +530,8 @@ Each slice ships dark behind `LEARNING_ORGS`. Each slice that adds a rule names 
 | KIT-3 | `uv run pytest -q -p no:cacheprovider tests/unit/test_kit_guard.py` (new) |
 | KIT-4 | `uv run pytest -q -p no:cacheprovider tests/unit/test_kit_download_r8.py tests/unit/test_tenant_coverage.py` (new file first) |
 | KIT-5 | `uv run pytest -q -p no:cacheprovider tests/unit/test_kit_version.py tests/unit/test_agent_doctor_r8.py` (new file first) |
+| §6e (task 4138) | `uv run pytest -q -p no:cacheprovider tests/unit/test_playbook_topologies.py tests/unit/test_mcp_edge_prompts.py tests/unit/test_mcp_edge_resources.py` |
+| SF-11 (task 4319) | `uv run pytest -q -p no:cacheprovider tests/unit/test_playbook_factory_protocol.py tests/unit/test_kit_conformance.py tests/unit/test_mcp_edge_prompts.py` |
 | PB-0 (this file) | `node .claude/hooks/ste-lint.mjs project-docs/specs/orchestration_playbook.md` and `uv run pytest -q -p no:cacheprovider tests/unit/test_doc_names_resolve.py tests/unit/test_index_completeness.py` |
 
 ---
@@ -510,3 +550,4 @@ Each slice ships dark behind `LEARNING_ORGS`. Each slice that adds a rule names 
 - **2026-11-06.** Written for PB-0 (task 1906), after the owner's second direction. Records D186.
 - **2026-11-09.** Replan (task 2518). Adds §6a, the agent kit, and the slices KIT-0 to KIT-9 (epic 2547). Section 6a lists the sources of the vendor facts.
 - **2026-11-11.** KIT-0 (task 2548). The five open cells of the file map in §6a are settled from official docs, with a source for each.
+- **2026-11-28.** Task 4138. Adds §6e, the catalog of eight topologies with a pick rule, the kit page `patterns/topologies` and the prompt `choose_topology`. The research is in `research/multi_agent_topologies_2026-11.md`.

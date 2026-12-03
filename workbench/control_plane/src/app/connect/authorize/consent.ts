@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * The consent page of an outside agent, as pure decisions (WS-55 EA-4a).
  *
@@ -133,7 +135,7 @@ export const READ_SCOPE = "projects:read";
 export const SCOPE_COPY: Record<string, { label: string; detail: string }> = {
   "projects:read": {
     label: "Read your projects and tasks",
-    detail: "Needed for everything below. Only what you can see in Metorite.",
+    detail: `Needed for everything below. Only what you can see in ${productName()}.`,
   },
   "projects:write": {
     label: "Change your projects and tasks",
@@ -141,7 +143,8 @@ export const SCOPE_COPY: Record<string, { label: string; detail: string }> = {
   },
   "context:read": {
     label: "Read company context",
-    detail: "The organization name, its branding and the memory you may read.",
+    // EA-5 (D-EA-6): the tool get_company_context returns these two and no more.
+    detail: "The organization name and its slug.",
   },
   [OFFLINE_ACCESS]: {
     label: "Stay connected",
@@ -284,7 +287,7 @@ export function refusalFor(status: number, body: unknown): Refusal {
   }
   if (status === 400) {
     return {
-      message: `Metorite refused the agent's request. ${description ?? ""}`.trim(),
+      message: `${productName()} refused the agent's request. ${description ?? ""}`.trim(),
       redirectTo,
     };
   }
@@ -297,15 +300,15 @@ export function refusalFor(status: number, body: unknown): Refusal {
     return { message: "Only an active member of an organization can approve an agent.", redirectTo: null };
   }
   if (status === 404) {
-    return { message: "Outside agents cannot connect to Metorite yet.", redirectTo: null };
+    return { message: `Outside agents cannot connect to ${productName()} yet.`, redirectTo: null };
   }
   if (status === 422) {
     return { message: "The agent's request is not valid. Start again from the agent.", redirectTo: null };
   }
   if (status === 503) {
-    return { message: "Metorite is busy. Try again in a moment.", redirectTo: null };
+    return { message: `${productName()} is busy. Try again in a moment.`, redirectTo: null };
   }
-  return { message: "Metorite could not answer. Try again in a moment.", redirectTo: null };
+  return { message: `${productName()} could not answer. Try again in a moment.`, redirectTo: null };
 }
 
 /**

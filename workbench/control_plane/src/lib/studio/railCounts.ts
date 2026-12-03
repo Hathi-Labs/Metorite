@@ -16,14 +16,18 @@ import { ownListArgs } from "@/lib/studio/viewBlocks";
 /** The store counts to this number, and then says "at least". */
 export const COUNT_CAP = 10_000;
 
-type PageCells = Pick<PageModel, "cells" | "tabs" | "side"> & { regions?: PageModel["regions"] };
+type PageCells = Pick<PageModel, "cells" | "tabs" | "side"> & {
+  regions?: PageModel["regions"];
+  sections?: PageModel["sections"];
+};
 type ObjectFields = { name: string; fields: readonly { key: string; type: string }[] };
 type ActionRef = readonly { id: string; uses: string }[];
 
-/** The ids of the views of a page, in the order of the screen: the cells, the tabs, the side. */
+/** The ids of the views of a page, in the order of the screen: the cells, the sections (STU-AF7), the tabs, the side. */
 export function pageViewIds(page: PageCells): string[] {
   return [
     ...page.cells.map((c) => c.view),
+    ...(page.sections ?? []).flatMap((x) => x.cells.map((c) => c.view)),
     ...page.tabs.flatMap((t) => t.cells.map((c) => c.view)),
     ...(page.side ? [page.side] : []),
     ...Object.values(page.regions ?? {}).flat(),

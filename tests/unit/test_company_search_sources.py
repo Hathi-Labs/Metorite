@@ -244,9 +244,11 @@ class TestTheRegistry:
         # The seven apps of before C5a, then `studio` (C5a), then `chat` LAST
         # (HRD-21), the feature of the chat router. FEATURES stays the seven, so
         # each old test sees the answer of before C5a.
+        # KG-20 adds `connections` after them: no feature, never searched.
         assert {k: s.feature for k, s in sources.REGISTRY.items()} == {
-            **FEATURES, "studio": "studio", "chat": "chat"}
-        assert list(sources.REGISTRY) == [*FEATURES, "studio", "chat"]
+            **FEATURES, "studio": "studio", "chat": "chat", "connections": ""}
+        assert list(sources.REGISTRY) == [*FEATURES, "studio", "chat", "connections"]
+        assert [k for k, s in sources.REGISTRY.items() if not s.searched] == ["connections"]
         for key, source in sources.REGISTRY.items():
             assert source.key == key and source.label
         # Only the chat source takes the current chat, and it has a switch.
@@ -502,7 +504,7 @@ class TestTheAnswer:
         assert e.value.status_code == 422 and "ledger" in e.value.detail
         # HRD-21: the list of keys names `chat` only while CHAT_SEARCH_ORGS
         # names the org. The flag is empty here, so it is the list of before.
-        keys = [k for k in sources.REGISTRY if k != "chat"]
+        keys = [k for k, s in sources.REGISTRY.items() if k != "chat" and s.searched]
         assert e.value.detail.endswith(f"One of: {', '.join(keys)}.")
         assert "chat" not in e.value.detail
         assert apps.calls == []

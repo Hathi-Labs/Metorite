@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
@@ -104,6 +105,26 @@ def task_number(raw: str) -> int | None:
     if not (stripped.isascii() and stripped.isdigit()) or len(stripped) > 18:
         return None
     return int(stripped)
+
+
+#: ``mt-`` and the first 8 hex digits of a task id: the ``short_id`` that
+#: ``get_task`` gives, and the form a branch name carries (IDLE-1b, task 4234).
+_SHORT_ID = re.compile(r"^mt-([0-9a-fA-F]{8})$")
+
+
+def task_short_id(raw: str) -> str | None:
+    """``mt-ca6db440`` → ``ca6db440`` (lower case), else ``None``.
+
+    A short id is a lookup, like a task number. The route matches it against
+    the start of the task id, inside the same visibility clause as every hit.
+    """
+    m = _SHORT_ID.match(clean_query(raw))
+    return m.group(1).lower() if m else None
+
+
+#: The parser of :func:`task_number`, by a second name. ``build_task_filters``
+#: has a ``task_number`` parameter that hides the function inside it.
+_parse_task_number = task_number
 
 
 def short_text_query(term: str) -> bool:
@@ -272,6 +293,9 @@ def build_task_filters(
     updated_after: str | None = None,
     created_after: str | None = None,
     title_prefix: str | None = None,
+    type_id: str | None = None,
+    type_name: str | None = None,
+    task_number: int | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
     """The WHERE fragments for one task query, and their bound parameters.
 
@@ -419,6 +443,28 @@ def build_task_filters(
     if title_prefix and title_prefix.strip():
         clauses.append("t.title ILIKE :title_prefix")
         params["title_prefix"] = like_escape(title_prefix.strip()) + "%"
+    # MCP-G19c. The type filters and the number of the agent door. They
+    # combine with every filter above. A type is the property of a project,
+    # so a type name can match a type in each project. The name form matches
+    # them all, not case sensitive. The number is unique only in one root
+    # project, so it can match one task in each root project.
+    if type_id:
+        try:
+            params["type_id"] = str(uuid.UUID(type_id))
+        except ValueError:
+            raise HTTPException(
+                status_code=422, detail="type_id is not a valid id.",
+            ) from None
+        clauses.append("t.type_id = CAST(:type_id AS uuid)")
+    if type_name and type_name.strip():
+        clauses.append(
+            "EXISTS (SELECT 1 FROM pm_task_types tn WHERE tn.id = t.type_id"
+            " AND lower(tn.name) = lower(:type_name))"
+        )
+        params["type_name"] = type_name.strip()
+    if task_number is not None:
+        clauses.append("t.task_number = :task_number")
+        params["task_number"] = task_number
 
     if importance_gte is not None:
         clauses.append("t.importance >= :importance_gte")
@@ -443,7 +489,9 @@ def build_task_filters(
     # an exact lookup on `task_number`, at any length, and never a text scan.
     # The search route answers it the same way, so the two endpoints agree.
     term = clean_query(q or "")
-    number = task_number(term) if term else None
+    # `task_number` is also a parameter of this function (MCP-G19c), so the
+    # parser is read through its module alias.
+    number = _parse_task_number(term) if term else None
     if number is not None:
         clauses.append("t.task_number = :q_number")
         params["q_number"] = number
@@ -844,11 +892,33 @@ async def attach_parent_context(
         }
         for r in found
     }
+    # H-444 gap 4: for a dispatched run, a hidden parent also drops its id.
+    # The run reads only its tree, and an id is a fact about another task.
+    agent = getattr(vis, "agent", None)
+    run = agent is not None and bool(getattr(agent, "run_task", ""))
     for row in rows:
         parent = row.get("parent_task_id")
         if parent:
             row["parent"] = seen.get(str(parent), {"hidden": True})
+            if run and str(parent) not in seen:
+                row["parent_task_id"] = None
     return rows
+
+async def hide_run_parents(
+    db: Any, vis: Any, rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """For a dispatched run, :func:`attach_parent_context`. Else nothing.
+
+    H-444 gap 4. A read that returns a task row with no parent context (the
+    single read, the PATCH answer) calls this. For a run, a parent out of the
+    run's reach then drops its id. For any other caller the rows do not
+    change, so the answer is as before.
+    """
+    agent = getattr(vis, "agent", None)
+    if agent is None or not getattr(agent, "run_task", ""):
+        return rows
+    return await attach_parent_context(db, vis, rows)
+
 
 def open_block_sql(link: str, blocker_status: str) -> str:
     """The ONE SQL text of an open ``blocks`` link: the link *link* is a
@@ -1312,10 +1382,15 @@ _OPEN_LIST = ", ".join(f"'{s}'" for s in AGENT_RUN_OPEN_STATUSES)
 #: the first line of the body of the newest `thought`, `response` or
 #: `elicitation`. A leading blank line is skipped. Python cuts it to
 #: :data:`AGENT_NOTE_MAX` characters.
+#:
+#: SW-123 (``agent_coordination.md`` §5.13, FM 9): a line that the server
+#: wrote (``content.system``, ``agent_runs._system_activity``) is never the
+#: note, so the pill never shows server text as the agent's own line.
 _AGENT_NOTE_SQL = (
     "(SELECT split_part(btrim(a.content->>'body', E' \t\r\n'), E'\n', 1)"
     "   FROM pm_agent_run_activities a"
     "  WHERE a.run_id = r.id AND a.type IN ('thought', 'response', 'elicitation')"
+    "    AND COALESCE(a.content->>'system', '') <> 'true'"
     "  ORDER BY a.seq DESC LIMIT 1)"
 )
 
@@ -1455,18 +1530,53 @@ def answer_changeable_sql(r: str, p: str) -> str:
     )
 
 
+#: AP-16. The key of ``content`` of an elicitation that holds the address of
+#: the person the question is for, in lower case. ``agent_runs.ASK_FOR_KEY``
+#: is this name, and only ``agent_runs.ask_for_of`` fills it.
+ASK_FOR_KEY = "for"
+
+
+def ask_for_is_sql(question: str, who: str) -> str:
+    """SW-120. The ONE text of "the question alias *question* is for *who*".
+    *who* is an SQL expression of an address in lower case. ``ask_for_of``
+    writes the address in lower case, and the test folds it again.
+
+    ``agent_runs.asked_you_sql`` (who may answer, For me) and
+    :func:`live_answer_sql` (whose answer is the run's answer) both read it,
+    so the two rules cannot drift.
+    """
+    return f"lower({question}.content ->> '{ASK_FOR_KEY}') = {who}"
+
+
 def live_answer_sql(where: str) -> str:
-    """SW-43. The newest answer of each run that *where* picks (a member
-    ``prompt`` with ``in_reply_to`` set, written by the run's own member),
-    with ``changeable``. The marker row
-    of a withdraw has no ``in_reply_to``, so it is never an answer."""
+    """SW-43. The newest answer of each run that *where* picks (a ``prompt``
+    with ``in_reply_to`` set), with ``changeable``. The marker row of a
+    withdraw has no ``in_reply_to``, so it is never an answer.
+
+    SW-120 (spec ``agent_coordination.md`` §5.13.3 item 1). The answer is a
+    prompt of the run's member, OR of the addressee of the question that it
+    replies to (:func:`ask_for_is_sql` over ``in_reply_to``). A prompt of any
+    other person, an admin too, is never the run's answer. Who may answer is
+    not here: the route keeps that rule.
+
+    ``changeable`` is the member's right to take the answer back
+    (:func:`answer_changeable_sql`). Only the member withdraws, so an answer
+    of the addressee reads ``changeable`` false, and the withdraw and replace
+    routes refuse it.
+    """
+    member = "lower(p.actor) = lower(r.member_email)"
     return (
         "SELECT DISTINCT ON (p.run_id) p.id, p.seq, p.run_id, p.in_reply_to,"
-        f" {answer_changeable_sql('r', 'p')} AS changeable"
+        f" ({answer_changeable_sql('r', 'p')} AND {member}) AS changeable"
         " FROM pm_agent_run_activities p"
         " JOIN pm_agent_runs r ON r.id = p.run_id AND r.task_id IS NOT NULL"
         " WHERE p.type = 'prompt' AND p.in_reply_to IS NOT NULL"
-        f" AND lower(p.actor) = lower(r.member_email) AND {where}"
+        f" AND ({member}"
+        "      OR EXISTS (SELECT 1 FROM pm_agent_run_activities aq"
+        "                  WHERE aq.id = p.in_reply_to AND aq.run_id = p.run_id"
+        "                    AND aq.type = 'elicitation'"
+        f"                    AND {ask_for_is_sql('aq', 'lower(p.actor)')}))"
+        f" AND {where}"
         " ORDER BY p.run_id, p.seq DESC"
     )
 
@@ -1494,6 +1604,25 @@ def agent_questions_allowed(organization_id: str | None) -> bool:
     if not org:
         return False
     raw = str(getattr(get_settings(), "agent_questions_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+def app_lead_runs_allowed(organization_id: str | None) -> bool:
+    """True when ``APP_LEAD_RUNS_ORGS`` holds the org, or holds ``*``.
+    Default OFF (WS-MCP SW-48, ``agent_coordination.md`` §3.10.2).
+
+    The one reader of the flag. ``agent_runs.may_end_run`` (Release and
+    Resume) and Needs attention (``can_act``) each bind its answer as
+    ``:lead_runs`` of ``agent_runs.person_may_end_sql``, so the route and the
+    button move together. The org comes from the session, never from request
+    input (R5). It reads ``get_settings()`` on each call, so a flag reload
+    applies a change with no restart.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "app_lead_runs_orgs", "") or "")
     listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
     return "*" in listed or org in listed
 
@@ -1766,7 +1895,8 @@ def agent_focus_clause(focus: str) -> str:
       ``AGENT_QUESTIONS_ORGS`` on for the bound tenant, it reads
       ``agent_runs.person_may_answer_sql`` instead, so "Waiting on me" and the
       list "For me" name the same people (§12.8, D-EA-14). The creator of the
-      task then counts too. It also reads ``agent_runs.listed_question_sql``
+      task then counts too, and so does the person that the open question
+      names in ``for`` (AP-16, D239). It also reads ``agent_runs.listed_question_sql``
       over the task's one open run. So a closed task counts in neither, and a
       typed archive request counts for the run's member only, in both.
     * ``held`` and ``free`` (SW-5): the lease. ``free`` is :func:`unheld_clause`,
@@ -1801,11 +1931,13 @@ def agent_focus_clause(focus: str) -> str:
                 person_may_answer_sql,
             )
 
-            # The pill row has no run id. A task has one open run at most
-            # (`pm_agent_runs_one_open_per_task`), so the awaiting run of the
-            # task is the run of the pill.
+            # The pill row names its run `run_id`. A task has one open run at
+            # most (`pm_agent_runs_one_open_per_task`), so the awaiting run of
+            # the task is the run of the pill. AP-16 reads the run id for the
+            # person that the open question is for.
             return _state_exists(
-                f"s.state = 'awaiting' AND {person_may_answer_sql('s', me=AGENT_FOCUS_ME)}"
+                "s.state = 'awaiting' AND "
+                f"{person_may_answer_sql('s', me=AGENT_FOCUS_ME, run_id='s.run_id')}"
                 " AND EXISTS (SELECT 1 FROM pm_agent_runs qr"
                 " WHERE qr.task_id = s.task_id AND qr.task_id IS NOT NULL"
                 f" AND qr.status = 'awaiting'"

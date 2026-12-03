@@ -13,12 +13,17 @@ The owner said yes to D-CSY-2 on 2026-11-20 (task 3403). D-CSY-4 is open.
 |---|---|---|---|---|
 | CSY-1 | 3400 | 2026-11-19 | `bf81bd008` | `CONNECTED_SYSTEMS_ORGS` |
 | CSY-2 | 3401 | 2026-11-21 | `7ab4a2d1d` | none |
+| CSY-3 | 3402 | 2026-11-27 | PR 2507 | none: eval only |
 | CSY-4 | 3403 | 2026-11-21 | this change | `MCP_MAIL_PRECEDENCE_ORGS`, owner-only |
 | CSY-5 | 3405 | 2026-11-19 | `65e304b36` | `CONNECTED_SYSTEMS_ORGS` |
 | CSY-6 | 3406 | 2026-11-20 | `a6b153ebf` | `CONNECTED_SYSTEMS_ORGS` |
 | CSY-7, description half | 3407 | 2026-11-16 | `496518c6d` | none |
 | CSY-8 | 3408 | 2026-11-21 | `cdedfb514` | none |
 | CSY-10 | 3410 | 2026-11-16 | `f19ed4135` | none |
+
+**CSY-3 (task 3402) is BUILT, 2026-11-27.** It is the scripted set `mcp` of
+`evals/one_assistant_measure`. It reads the block of §3.2. It has no live arm,
+so demo 3396 still proves the model's choice.
 
 **CSY-10 (task 3410) is BUILT, 2026-11-16.** CSY-10 covers the main chat row
 only. Sub-agent rows, saved history and the Tier 2 shim keep the old words.
@@ -58,6 +63,16 @@ the same step (§3.5). Before, MAF answered "not found", and the chat drew a
 failed step. The call goes through the same gate, so the card, the grant and
 the error text do not change. A name that no server of the run lists keeps the
 unknown-tool answer. Fence: `test_mcp_tool_autoload.py`.
+
+**Task 3849 is BUILT, 2026-11-30, with no flag.** A cut fold of the native
+session keeps each untrusted frame whole. The exact spill footer of the ref of
+the call sits after the END line (§3.5). Fences: `test_fold_keeps_frames_whole.py`,
+`test_mcp_result_untrusted_frame.py`.
+
+**Task 4423 is BUILT, 2026-11-30, with no flag.** A load closes each open
+block of a fold that a save before task 3849 stored. When the END lines need
+more room than the cap, the cut moves back to the last point that fits.
+Fence: `test_fold_keeps_frames_whole.py`.
 
 **CSY-8 (task 3408) is BUILT, 2026-11-20, with no flag.** Each chat call of
 `McpPermissionGate` adds one to `mcp-use:<server>:<date>`, with a TTL of 8
@@ -228,7 +243,8 @@ One pure function, `server_brief(server)`, in a new neutral module
 - **In.** The server's label and name, the admin's description, the server's
   own instructions (§3.5), and the remote names of its tools.
 - **Out.** A short text: the label, what the server holds, and how to use it.
-- **The cap.** 400 characters of the admin's description. 600 characters of
+- **The cap.** 400 characters of the admin's description. 300 characters of
+  the model summary (SEM-14, `semantic_model.md` §5 step 1). 600 characters of
   the server's instructions. A longer text is cut, and the cut ends in "…".
 - **The frame.** The admin's text and the server's text are data. Each one
   sits under a header that says who wrote it, as the guidance blocks of
@@ -287,6 +303,10 @@ path: the read-only pass, the card, and a refusal.
   value reads `job`. CSY-8 counts `source=chat` only.
 - **The outcome** comes from a closed list: `ok`, `error`, `timeout`,
   `refused`, `card_approved`, `card_denied`, `card_refused`.
+- **The kind** comes from a closed list: `mcp` for a tool of an MCP server,
+  and `api` for a call of `api_read` (API-4, `api_connections.md` §2.4). For
+  `kind=api`, `server` is the connection name and `tool` is the op name, each
+  only when the run knows it. CSY-8 counts an API call under its own key.
 - **Never logged.** An argument, a result, a header, a URL path.
 
 The line gives the evidence that §1 could not get: whether the chat calls a
@@ -434,10 +454,56 @@ then call it". The chat needs that recipe.
   Function failed.". The map of `failure_log.mcp_error_code` decides this. The connect
   path of rule 9 (`_watch_status` and the two marks) does not change. Fence:
   `test_mcp_tool_error_text.py`.
-- **What sits after the END line.** Of the lines after a server's answer,
-  only the compute marker, in its exact shape, sits after the END line. With
-  `TOOL_RESULT_SPILL` `on`, the spill footer sits inside the frame. This is a
-  known limit, and task 3849 follows it up.
+- **What sits after the END line** (task 3849). Two lines of Metorite can
+  sit after the END line: the spill footer, then the compute marker in its
+  exact shape. `SpillToolResults` records the ref that it wrote for the call
+  (`tool_result_spill.recording_spill`). The frame lifts a last line only when
+  it is exactly the footer of that ref, with ASCII numbers of at most 15
+  digits (`is_spill_footer`). Any other line that looks like a footer stays
+  inside. The error text of task 3896 has its own `Next:` line after the END
+  line, and the gate writes it. Fence: `test_mcp_result_untrusted_frame.py`.
+- **A fold keeps each frame whole** (task 3849). With `MAF_NATIVE_SESSIONS`
+  on, MAF folds an older tool group into one message and cuts it at 4,096
+  characters. `native_session_store.FramedToolResultCompactionStrategy`
+  closes each block that the cut leaves open, inside the cap. If no room is
+  left, it cuts back to the last point where the text and its END lines fit.
+  So many open markers in a result do not empty the fold (task 4423). This
+  covers each frame kind of `acb_skills.untrusted`, not only the MCP frame.
+  Fence: `test_fold_keeps_frames_whole.py`.
+- **The load closes a stored fold** (task 4423). MAF folds a tool group
+  only once. So a session that a save before task 3849 stored can hold a fold
+  with an open block. Each load sends each cut fold of the stored session
+  through the same close, before the compaction
+  (`native_session_store.repair_stored_folds`). A fault gives the fold with
+  no text, and the load still succeeds. Fence: `test_fold_keeps_frames_whole.py`.
+- **What the load repair changes** (task 4423). It changes only a message
+  with all four marks of a MAF 1.19 fold. The role is `assistant`, and the id
+  is `tool_summary_<group>`. `_group._summary_of_group_ids` holds that one
+  group, and the one text part is a cut fold. A user turn or a model answer
+  never changes. The new text is a head of the old text and then END lines.
+  So a result that an attacker shaped can close a block, but it cannot open
+  one or close one early.
+- **The load repair keeps the session** (task 4423). A second load changes
+  nothing, and the message id stays. The room fingerprint does not read the
+  text. The repaired fold fits the cap, and MAF never folds a fold, so the
+  budget never cuts it again.
+- **The rule of a split marker** (task 3849). A cut that ends in `<<<` and a
+  part of a marker of a label of `untrusted.FRAME_LABELS` loses that part.
+  Any other tail stays as MAF cut it, such as a bare `<<<`, `<<<EOF` or a git
+  conflict line. A bare `<<<` opens no block. So a cut fold with no open
+  block and no such split marker is MAF's fold, byte for byte. A fold that
+  differs from MAF's never ends in `<`, also after the cut moves back.
+- **A new frame label** (task 3849, fix round). A new label joins
+  `FRAME_LABELS`, and the static fence fails in CI until it does. The fence
+  follows a helper that passes a label from its caller, also from another
+  module, such as `chat_thread_tools._block` in `chat_room_tools`. A label
+  that is not a literal fails the fence, unless one entry of `_DYNAMIC` lists
+  each value that it can take. At run time, `untrusted._label` never stops a
+  tool for its label. A label outside the set becomes `TOOL DATA`, which is in
+  the set, so a fold still closes the block. The log line holds only the
+  length of the label. A label with a bad shape still raises, as before task 3849.
+  On 2026-11-30 the set holds 127 labels. Task 4517 added `PASTED MAIL`, the carry
+  frame of WT-1b, and `ITEM`, `CANDIDATE`, `PROJECT` and `EPIC` of `align/verdict.py`.
 - **What the frame does not cover.** A Copilot agent's repo `.mcp.json`
   server and the gateway's Studio preview client (`connections/mcp_tools.py`)
   get no frame.
@@ -535,7 +601,7 @@ side panel (`ConnectionSheet.tsx`) and Add form (`AddMcpModal.tsx`):
 
 ## 5. Cost and speed
 
-- The block costs about 60 words for the rule, plus at most 1,000 characters
+- The block costs about 60 words for the rule, plus at most 1,300 characters
   for each server. It exists only in a run with a server.
 - The lookahead of CSY-4 is one `enabled_meta` read, only with the flag on
   and a sticky mail pack in the turn. `_mcp_may_attach` can read the rows
@@ -593,7 +659,7 @@ model, so they ship with no flag.
 | **CSY-R0** | 3399 | 0 | The owner asks Shaurrya's admin to confirm that the key can only read, and to tick the switch | The registry row reads `read_only_key` true, and a `call_operation` call logs no `mcp.confirm` line | none: an act, not code | OWNER-GATE | none |
 | **CSY-1** | 3400 | 1 | BUILT dark, 2026-11-19. `server_brief` (§3.1) and the block (§3.2), behind `CONNECTED_SYSTEMS_ORGS`. `McpServer` gains the description | With a server attached and the flag on, the context ends with the block. With no server, or the flag off, the context is byte-identical. A server that the grant refuses never shows | `test_server_brief.py`, new. `test_connected_systems_block.py`, new. `test_maf_mcp_injection.py`, `test_no_tenant_name_in_prompts.py`, `test_studio_split_matrix.py`, and `test_tool_search_off.py` once PR 2369 merges | STANDARD, Opus review · AGENT-SAFE dark | PR 2369 merged |
 | **CSY-2** | 3401 | 1 | BUILT, 2026-11-21. The `mcp.call` line (§3.3) on every path of `McpPermissionGate` | Each call logs one line with an outcome from the closed list. No line holds an argument value, a result or a header | `test_mcp_call_log.py`, new. `test_maf_mcp_confirm.py` | STANDARD · AGENT-SAFE | PR 2369 merged |
-| **CSY-3** | 3402 | 1 | A scripted routing eval on the OA-8e harness, with a fake MCP server: a question that only the server answers, a Metorite question, a miss in Metorite, and a mail question | `--scripted` passes the four cases. A scripted run plays known-good plans, so it proves the path and the checks, never the model's choice. The model's choice is proved by demo 3396, or by a small live arm with the owner's OK | `test_one_assistant_measure_mcp.py`, new | LOW · AGENT-SAFE. A live run is OWNER-GATE (spend) | CSY-1 |
+| **CSY-3** | 3402 | 1 | BUILT, 2026-11-27. A scripted routing eval on the OA-8e harness, with a fake MCP server: a question that only the server answers, a Metorite question, a miss in Metorite, and a mail question | `--scripted` passes the four cases. A scripted run plays known-good plans, so it proves the path and the checks, never the model's choice. The model's choice is proved by demo 3396, or by a small live arm with the owner's OK | `test_one_assistant_measure_mcp.py`, new | LOW · AGENT-SAFE. A live run is OWNER-GATE (spend) | CSY-1 |
 | **CSY-4** | 3403 | 2 | BUILT dark, 2026-11-21. The precedence rule of §3.4, as one more reason inside `choose`, behind `MCP_MAIL_PRECEDENCE_ORGS` | Sticky email and server words: the pack is evicted and the server attaches. Named email and server words: the pack stays and the server stays out. No run holds a mail pack and an MCP tool | `test_pack_choose_server_words.py`, new, in the safety list of `tests/fences.json`. It holds the TS-1b matrix of `test_studio_split_matrix.py` and two rows of its own. It also covers the grammar, the fail-closed mark, the fresh guard, TOF-1b, the shared filter, the step-3a pin and the flag places. Kept green: `test_pack_guards.py`, `test_load_skill_tools.py`, `test_loader_replaces_handoff.py`, `test_maf_mcp_injection.py`, `test_maf_mcp_confirm.py`, `test_connected_systems_block.py`, `test_studio_split_matrix.py`, `test_tool_search_off.py`, `test_flag_doc_sorted.py`, and `test_maf_mcp_org_scope_r8.py` (R8) | HIGH: its own spec audit, an independent verifier and an Opus review · the flip is OWNER-GATE and waits for task 3604 | CSY-1. CSY-7 for admin words, held by D-CSY-4 |
 | **CSY-5** | 3405 | 2 | BUILT dark, 2026-11-19. The reasons line of §3.6 | Each reason of the closed list gives its line. A server that the grant refuses gives no line. The `mail` line names no mail | `test_connected_systems_block.py`, extended | STANDARD · AGENT-SAFE dark | CSY-1 |
 | **CSY-6** | 3406 | 2 | BUILT dark, 2026-11-19. The server's instructions (§3.5), kept by `RunScopedMCPTool` and carried by the brief | A fake server's instructions reach the block, capped and framed. A control character is escaped. The log holds the length only | `test_mcp_server_instructions.py`, new. `test_server_brief.py` | HIGH: third-party text · AGENT-SAFE dark | CSY-1. Read CA-1 (task 1029) first |
@@ -630,6 +696,8 @@ choose it.
 | **D-CSY-5** | May a server with a read-only key stay beside the email pack? | No. Keep OA-7b | A read-only key stops a write on the server. It does not stop mail text from steering the model to send mailbox data in a search argument. D-CSY-2 covers the common case |
 | **D-CSY-6** | Who asks Shaurrya's admin to tick the read-only key? | The owner. Shaurrya must confirm that the key can only read | The tick is the customer's statement about their key. MCP-C2 built the switch for this case |
 | **Owner directive, 2026-11-16 (task 3603)** | Does an external app's tool ask a card? | No. An external app's tool asks no card in a member's chat in Metorite. There D-CSY-6 (the read-only key tick) is no longer needed. On WhatsApp the tick is still needed: WhatsApp refuses Shaurrya's `call_operation`, which says that it is destructive, unless the tick is on | A member of Shaurrya approved 12 cards in 20 minutes for reads. `agent_architecture.md` §12.2 WS-8c item 33 (MCP-NC1) holds the rule: a member's run in Metorite asks no card, "always confirm" and the mark of §1.2 still ask, and a run with no member and a WhatsApp run still refuse a write |
+
+**Answered: D-CSY-1 = yes (2026-11-21, owner in chat, relayed by metorite-78, comment on task 3790).** The chat reads the admin's description of each attached server in each turn. It sits in the per-turn block of §3.2, capped at 400 characters and framed as data. D-CSY-2 to D-CSY-6 stay as they were. API-4 (task 3790) and SEM-14 (`semantic_model.md`) no longer wait for D-CSY-1.
 
 ## 10. Agreements with other sessions (2026-11-15)
 

@@ -408,6 +408,7 @@ The mask stays dark behind `SEAT_MASK_ORGS`, default OFF.
 | PLN-9 | 1288 | The seat mask in the one seam, and the Router 402 | HIGH | AGENT-SAFE | PLN-1, PLN-6, PKG-7 | A member's features never exceed the mask. The nav and the API agree. The Router refuses an AI tier the seat lacks. | `test_seat_entitlement_mask.py` |
 | PLN-14 | 1325 | Limits: agents at one time, automations, largest file | MEDIUM | AGENT-SAFE | PLN-1, PLN-6 | A Standard member cannot start a second agent. A downgrade lets three running agents finish. | `test_seat_limits.py` |
 | PLN-15 | 1326 | Storage numbers per tier, over the one object store | HIGH | AGENT-SAFE | PLN-1, task 701 | The quota of org A does not touch org B. A delete frees space at once. The nightly recount matches. | `test_storage_quota_r8.py` |
+| PLN-51 | 4483 | Storage packs on top of the tier allowance (D241.7, `front_office_apps.md` §2.8, FO-69). A pack raises the storage Limit of §6. It adds no fourth mechanism. It amends §6 ("Each mechanism reads the tier row"): a pack is per org, so the storage Limit reads the tier row plus the packs of the org. | HIGH | AGENT-SAFE with a test charge. OWNER-GATE: the first live charge. | PLN-1, PLN-15, task 701 | A full org gets a 413 with a "buy more storage" step. A test sale of a pack raises that org's limit only. Nothing is deleted. | `test_storage_packs_r8.py` |
 
 ### 11.3 Phase 3, the allowance, dark
 

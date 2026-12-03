@@ -26,18 +26,24 @@
  *    reads one row" turns red.
  * 7. No file address (STU-D19a). The real door has no `fileAddress` until D24 serves a file.
  *    Mutation: give the door one. "the real door gives no file address" turns red.
+ * 8. The history (STU-C4b). `door.read` sends `object:<name>.history` with only `id`, `after` and
+ *    `limit`, always with a `limit`, so the body is never the `{id}` of a delete.
+ *    Mutation: drop `history` from `READ_SOURCE`. "a history reads" turns red.
+ *    Mutation: post `source.args` whole for a history. "a history body holds only" turns red.
  */
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearAll, invalidate, read as cacheRead } from "@/lib/dataCache";
-import { sourceKey } from "./dataDoor";
+import { recordTabs } from "./recordPageModel";
 import {
-  AGGREGATE_KEYS, TREE_KEYS, TREE_LEVEL, TREE_PARENT, treeBody, flattenTree, aggregateBody, APPROVAL_SENTENCE, WAITING_SENTENCE, DoorReadError, STUDIO_OFF, createRealDoor, flattenRecords, getPackage, isReadSource,
+  AGGREGATE_KEYS, HISTORY_KEYS, HISTORY_LIMIT, historyBody, TREE_KEYS, TREE_LEVEL, TREE_PARENT, treeBody, flattenTree, aggregateBody, APPROVAL_SENTENCE, WAITING_SENTENCE, DoorReadError, STUDIO_OFF, createRealDoor, flattenRecords, getPackage, isReadSource, answerNames,
   listOrgPackages, listPackages, mapAnswer, ownMessage, createDoorKeeper, verbMap,
   NOT_OPEN_SENTENCE, READ_ONLY_SENTENCE, packageAccess, readActions,
+  GONE_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
 } from "./realDoor";
-import { canRetryRead, rowsMeta } from "./dataDoor";
+import { ACTION_FAILED } from "./TypedActionButton";
+import { canRetryRead, rowsMeta, sourceKey } from "./dataDoor";
 import { readRefusal } from "./formModel";
 
 beforeEach(() => clearAll());
@@ -155,6 +161,27 @@ describe("the rows", () => {
   it("gives null for an answer with no records list", () => {
     expect(flattenRecords({})).toBeNull();
     expect(flattenRecords("x")).toBeNull();
+  });
+  it("REL-R1: a list and a get carry the names of the answer through unchanged", async () => {
+    const names = { "id-1": "Plant 4", "id-2": null };
+    const list = fakeFetch(200, { records: [{ id: "r1", data: { team: { id: "id-1" } } }], total: 1, names });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: list.impl });
+    const rows = await door.read({ action: "object:visit.list" });
+    expect(rowsMeta(rows)?.names).toEqual(names);
+    expect(rows).toEqual([{ id: "r1", team: { id: "id-1" } }]);
+    const get = fakeFetch(200, { record: { id: "r1", data: {} }, names });
+    const one = await createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: get.impl })
+      .read({ action: "object:visit.get", args: { id: "r1" } });
+    expect(rowsMeta(one)?.names).toEqual(names);
+  });
+  it("REL-R1: an answer with no names, or a wrong type, gives no names", async () => {
+    expect(answerNames({ records: [] })).toBeUndefined();
+    expect(answerNames({ names: ["a"] })).toBeUndefined();
+    expect(answerNames({ names: { a: 3, b: "ok", c: null, d: { x: 1 } } })).toEqual({ b: "ok", c: null });
+    const plain = fakeFetch(200, { records: [], total: 0 });
+    const rows = await createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: plain.impl })
+      .read({ action: "object:visit.list" });
+    expect(rowsMeta(rows)?.names).toBeUndefined();
   });
   it("a read of a bad answer fails with a plain sentence", async () => {
     const { impl } = fakeFetch(200, { oops: 1 });
@@ -302,6 +329,16 @@ describe("the package routes", () => {
     const got = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Visits", manifest }, objects: [] }).impl);
     expect(got.objectAccess).toEqual({ pay: access, note: null });
   });
+  it("getPackage names ALL the objects of the manifest, not the published rows (REL-R4c-3)", async () => {
+    // The twin of `_declared_objects` in invoke.py: each object entry of the manifest with a text name.
+    // A `task` with no list verb still counts, and a published row that the manifest dropped does not.
+    const manifest = { actions: ACTIONS, objects: [{ name: "visit" }, { name: "task" }, { label: "No name" }, "x", ["y"]] };
+    const rows = [{ id: "o", name: "project", label: "Project", fields: [], rules: [] }];
+    const got = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Visits", access: "viewer", manifest }, objects: rows }).impl);
+    expect(got.objectNames).toEqual(["visit", "task"]);
+    const none = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Visits", manifest: {} }, objects: rows }).impl);
+    expect(none.objectNames).toEqual([]);
+  });
   it("getPackage keeps the nav of the manifest, and gives an empty list when it has none (AF-2a)", async () => {
     const nav = [{ title: "Work", rows: [{ page: "main", icon: "Home" }] }];
     const full = fakeFetch(200, { package: { id: PKG, name: "Visits", manifest: { actions: ACTIONS, nav } }, objects: [] });
@@ -311,6 +348,15 @@ describe("the package routes", () => {
     const counted = [{ title: "Work", rows: [{ page: "main", count: true }] }];
     const withCount = fakeFetch(200, { package: { id: PKG, name: "Visits", manifest: { actions: ACTIONS, nav: counted } }, objects: [] });
     expect((await getPackage(PKG, withCount.impl)).nav).toEqual(counted);
+  });
+  it("getPackage copies the record of a manifest object onto its row, by name (AF-5c)", async () => {
+    const manifest = { actions: ACTIONS, objects: [{ name: "visit", record: { tabs: ["files", "details"] } }, { name: "note" }, { name: "odd", record: "tabs" }] };
+    const objects = ["visit", "note", "odd"].map((name) => ({ id: name, name, label: name, fields: [], rules: [] }));
+    const got = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Visits", manifest }, objects }).impl);
+    expect(got.objects.map((o) => o.record)).toEqual([{ tabs: ["files", "details"] }, undefined, undefined]);
+    // The record page then draws the declared tabs, and a row with no record keeps the defaults.
+    expect(recordTabs(got.objects[0], got.objects).map((t) => t.id)).toEqual(["files", "details"]);
+    expect(recordTabs(got.objects[1], got.objects).map((t) => t.id)).toEqual(["details"]);
   });
   it("a package id that is no uuid makes no call", async () => {
     const { impl, spy } = fakeFetch();
@@ -388,6 +434,30 @@ describe("fix round 1: the body marker, the generic 500, the rule words, the kep
     expect(canRetryRead(mapAnswer(403, { detail: { code: "not_declared" } }).message)).toBe(false);
     expect(canRetryRead(mapAnswer(401, {}).message)).toBe(false);
     expect(canRetryRead(null)).toBe(true);
+  });
+  it("retries a request that did not arrive, in the words of each browser", () => {
+    for (const s of ["Failed to fetch", "Load failed", "NetworkError when attempting to fetch resource.",
+      "The network connection was lost.", "The request timed out.", busySentence(null), ACTION_FAILED]) {
+      expect(canRetryRead(s), s).toBe(true);
+    }
+  });
+  it("reads a 401 as sign-in and a 403 as forbidden, with no Retry for either", () => {
+    const m = (status: number, body: unknown = {}) => mapAnswer(status, body).message;
+    expect(refusalOf(m(401))).toBe("sign-in");
+    for (const s of [m(403), m(403, { detail: { code: "not_declared" } }), m(403, { detail: { code: "read_only" } })]) {
+      expect(refusalOf(s), String(s)).toBe("forbidden");
+    }
+    for (const s of [m(401), m(403)]) expect(canRetryRead(s)).toBe(false);
+    for (const s of [m(404), m(422, { detail: { message: "The filter field is not known." } }), m(500), m(503), null]) {
+      expect(refusalOf(s), String(s)).toBeNull();
+    }
+  });
+  it("offers no Retry on a refusal that would fail the same way", () => {
+    for (const s of [GONE_SENTENCE, NOT_DECLARED_SENTENCE, NOT_OPEN_SENTENCE, SIGN_IN_SENTENCE,
+      UNPUBLISHED_SENTENCE, "The filter field is not known.", "Refused by max_len.",
+      "Rule `r`: The upload failed to fetch a price."]) {
+      expect(canRetryRead(s), s).toBe(false);
+    }
   });
 });
 
@@ -586,5 +656,53 @@ describe("STU-D19a: the real door gives no file address", () => {
     const { impl } = fakeFetch();
     expect(createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl }).fileAddress).toBeUndefined();
     expect(createRealDoor({ packageId: PKG, actions: readActions(ACTIONS), fetchImpl: impl }).fileAddress).toBeUndefined();
+  });
+});
+
+describe("the history (STU-C4b)", () => {
+  const WITH_HISTORY = [...ACTIONS, { id: "past", uses: "object:visit.history" }];
+  const ANSWER = { history: [{ id: 7, op: "create", actor: "a@x.test", via_kind: null, via_id: null, changes: { title: { new: "A" } }, at: "2026-11-15T10:00:00Z" }], next: null };
+
+  it("a history reads one row, the answer of the door, from the declared id", async () => {
+    const { impl, calls } = fakeFetch(200, ANSWER);
+    const door = createRealDoor({ packageId: PKG, actions: WITH_HISTORY, fetchImpl: impl });
+    const rows = await door.read({ action: "object:visit.history", args: { id: "r1", after: 3 } });
+    expect(rows).toEqual([ANSWER]);
+    expect(calls[0]).toEqual({ url: `/api/studio/apps/${PKG}/actions/past`, body: { id: "r1", after: 3, limit: HISTORY_LIMIT } });
+  });
+  it("a history body holds only id, after and limit, and always a limit", async () => {
+    const { impl, calls } = fakeFetch(200, ANSWER);
+    const door = createRealDoor({ packageId: PKG, actions: WITH_HISTORY, fetchImpl: impl });
+    await door.read({ action: "object:visit.history", args: { id: "r1", data: { a: 1 }, read: true, after: null } });
+    expect(calls[0].body).toEqual({ id: "r1", limit: HISTORY_LIMIT });
+    expect(historyBody({ id: "r1", limit: 5 })).toEqual({ id: "r1", limit: 5 });
+    expect(Object.keys(historyBody(undefined))).toEqual(["limit"]);
+    expect([...HISTORY_KEYS]).toEqual(["id", "after", "limit"]);
+  });
+  it("the keys equal HISTORY_INPUT_KEYS of the gateway door", () => {
+    const src = readFileSync(new URL("../../../../../apps/services/gateway/gateway/routes/studio/invoke.py", import.meta.url), "utf8");
+    const m = /HISTORY_INPUT_KEYS[^=]*=\s*frozenset\(\{([^}]*)\}\)/.exec(src);
+    expect(m).not.toBeNull();
+    expect([...m![1].matchAll(/"([a-z_]+)"/g)].map((x) => x[1]).sort()).toEqual([...HISTORY_KEYS].sort());
+  });
+  it("a history the package does not declare makes no call", async () => {
+    const { impl, spy } = fakeFetch();
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: impl });
+    await expect(door.read({ action: "object:visit.history", args: { id: "r1" } })).rejects.toThrow(/does not declare/);
+    expect(spy).not.toHaveBeenCalled();
+  });
+  it("a viewer door keeps the history read and drops each write", () => {
+    expect(readActions(WITH_HISTORY).map((a) => a.id)).toContain("past");
+    expect(readActions(WITH_HISTORY).map((a) => a.id)).not.toContain("remove");
+  });
+  it("an answer that is no history fails with a plain sentence", async () => {
+    const { impl } = fakeFetch(200, { records: [] });
+    const door = createRealDoor({ packageId: PKG, actions: WITH_HISTORY, fetchImpl: impl });
+    await expect(door.read({ action: "object:visit.history", args: { id: "r1" } })).rejects.toThrow("That did not work. Try again.");
+  });
+  it("a 404 shows the gone sentence", async () => {
+    const { impl } = fakeFetch(404, { detail: { code: "not_found" } });
+    const door = createRealDoor({ packageId: PKG, actions: WITH_HISTORY, fetchImpl: impl });
+    await expect(door.read({ action: "object:visit.history", args: { id: "r1" } })).rejects.toThrow(/gone/);
   });
 });

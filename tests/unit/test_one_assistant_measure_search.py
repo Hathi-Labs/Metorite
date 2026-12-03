@@ -163,7 +163,9 @@ def test_the_studio_chats_run_on_pack_and_search_only(monkeypatch: pytest.Monkey
     assert run.arms_for(sc, run.ALL_ARMS) == ("pack", SEARCH)
     monkeypatch.setattr(run, "search_built", lambda: False)
     assert run.arms_for(sc, run.ALL_ARMS) == ("pack",)
-    assert run.arms_for(scenario("crm_pipeline"), run.ALL_ARMS) == ("delegation", "pack")
+    # RSA-2: a work chat runs on ``pack_retired`` too, a Studio chat does not (§10.6).
+    assert run.arms_for(scenario("crm_pipeline"), run.ALL_ARMS) == (
+        "delegation", "pack", run.RETIRED_ARM)
 
 
 # ── the scripted run ─────────────────────────────────────────────────────────
@@ -305,7 +307,20 @@ def test_a_studio_tool_belongs_to_the_studio_builder() -> None:
     assert "studio_skill_share" in names and "studio_skill_repair" in names
     # PAR-8a: seven more tools of the Workflows app in studio-workflows (28 to 35).
     assert "studio_workflow_run" in names
-    assert len(names) == 35
+    # PAR-9 (task 3950): six Custom Apps tools in studio-apps (35 to 41).
+    assert "custom_app_publish" in names
+    # STU-J2b-3a (task 3090): four approval tools in studio-approvals (41 to 45).
+    # The pack has the owner of studio, so its tools belong to the builder too.
+    assert "studio_approve" in names
+    # STU-AF10b-3 (task 3292): the one view tool in studio-views (45 to 46).
+    assert "studio_view_manage" in names
+    # PAR-9b (task 4816): the install tool joins studio-approvals (46 to 47).
+    assert "studio_install_package" in names
+    # STU-I8b-2 (task 3298): the ask of an admin to connect joins it (47 to 48).
+    assert "studio_connection_ask" in names
+    # WS-STU G16a (task 4787): the two code tools in studio-code (48 to 50).
+    assert "studio_files" in names and "studio_file_save" in names
+    assert len(names) == 50
     for name in names:
         assert run.owner_of_tool(name) == pack.STUDIO, name
     assert run.owner_of_tool("read_email") == pack.EA
@@ -322,6 +337,13 @@ def test_the_studio_names_come_from_the_skill_families() -> None:
         | frozenset(SKILL_FAMILIES["studio-workflows"]["tools"])
         | frozenset(SKILL_FAMILIES["studio-share"]["tools"])
         | frozenset(SKILL_FAMILIES["studio-repair"]["tools"])
+        | frozenset(SKILL_FAMILIES["studio-apps"]["tools"])
+        # STU-J2b-3a: the dark approval pack of the same owner.
+        | frozenset(SKILL_FAMILIES["studio-approvals"]["tools"])
+        # STU-AF10b-3: the dark view pack of the same owner.
+        | frozenset(SKILL_FAMILIES["studio-views"]["tools"])
+        # WS-STU G16a: the dark code pack of the same owner.
+        | frozenset(SKILL_FAMILIES["studio-code"]["tools"])
     )
     assert pack.STUDIO not in pack.OWNERS  # no specialist, no config.json
 
@@ -741,7 +763,9 @@ def test_stop_12_is_not_applicable_with_no_search_arm_or_no_app_turn() -> None:
         9,
         10,
         12,
-    ]  # the rest need the pack arm
+        13,
+        14,
+    ]  # the rest need the pack arm. 13 and 14 (STL-8) show n/a without the stl arm
 
 
 def test_stop_12_reports_false_searches_on_their_own() -> None:

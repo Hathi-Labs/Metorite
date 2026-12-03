@@ -34,8 +34,9 @@ op sends.
   whole space.
 * Import stays class X. Its routes need ``admin:access:manage``, the right
   of an admin (§19.11), and its upload is a file, not JSON.
-* Goals and teams have no route in the Projects router. A goal object is
-  later work (task 977), and a team is a filter (D87).
+* Goals have no route in the Projects router. A goal object is later work
+  (task 977). A team is a filter (D87). Its one read, ``GET /projects/teams``,
+  stays off the door until T-6 (task 2537).
 
 **What never gets an op (§19.11).** A grant or a pin that acts as one, the
 answer of a person, a bulk export, and an act that reaches another person.
@@ -87,6 +88,18 @@ DECISION = (
     "never answers for that person."
 )
 
+#: WS-MCP SW-18a: a person accepts agent work.
+AGENT_REVIEW = (
+    "SW-18a: a person accepts agent work in Projects. An agent never approves "
+    "agent work, its own or another agent's, so the door has no op for it."
+)
+
+#: WS-39 T-1: the read of the teams of a member waits for its own slice.
+TEAMS_READ = (
+    "T-6 (task 2537) builds the chat and MCP read of the teams of a member. It "
+    "decides the door op of this row."
+)
+
 #: The door never deletes a record for good.
 HARD_DELETE = (
     "This route deletes a record for good. The door never does that. A member "
@@ -113,6 +126,12 @@ STATUS_SET_GUARDS = (
     "that the member can see the copy_from project (skill_projects/guarded.py). "
     "This route does neither. The registration slice (MCP-G24b) adds both before "
     "the door opens it."
+)
+
+#: SF-7a (task 4380): the GitHub repository of a project.
+REPO_LINK = (
+    "A repository link changes what an integration does, and a write needs "
+    "integrations:manage. The chat sets it behind one card. No MCP tool does."
 )
 
 #: The status-set read names projects with no visibility check.
@@ -146,6 +165,14 @@ REACHES_PERSON = (
 EXPORT = (
     "§19.11: a bulk export is a file of the app. The typed tool list_tasks "
     "reads the tasks."
+)
+
+#: DOC-6: the Excel export of a task query. The platform tool, not a tool of
+#: this skill, calls it as the member.
+_SPREADSHEET = (
+    "The Excel file of a task query is for make_document (format spreadsheet, "
+    "chat_parity.md DOC-6), which calls it as the member. The tools of this "
+    "skill read the tasks through their own routes."
 )
 
 #: §19.3: a door read is a GET.
@@ -217,6 +244,35 @@ _CHILD_REPORT = (
     "signed agent starts or stops a child run, through its hook. MCP_ROUTES "
     "stays its allowlist."
 )
+_SESSION_RELEASE = (
+    "SW-62 item 4: a member releases the open runs of one session node of the "
+    "Agents map, in the map dock. SW-62 item 5 builds its chat tool. Until then "
+    "the typed tool release_agent_run releases one run at a time."
+)
+_PACKAGE_FIELDS = (
+    "WS-PKG PKG-14a: the dark door of the extension values of a package "
+    "(package_host.md §8.3). No chat tool reaches it yet. PKG-14b adds the "
+    "tool with the task panel, and the door adds nothing before then."
+)
+_FOCUS_LOG = (
+    "WS-MDC CC-5a: the dark focus-session log of the member "
+    "(my_day_command_centre.md §9.3). No chat tool reaches it yet. CC-10 adds "
+    "the tools, and the door adds nothing before then."
+)
+_JOB_REPORT = (
+    "The typed tool report_job of §9 serves this route (SW-116). Only a "
+    "signed agent reports an external job under its run, through its hook. "
+    "MCP_ROUTES stays its allowlist."
+)
+_DISPATCH_RECORD = (
+    "The typed tool dispatch_task of §9 serves this route (SW-108b). Only a "
+    "signed agent records a task that it gives out from its own open run. "
+    "MCP_ROUTES stays its allowlist."
+)
+_STAGE_TIMES = (
+    "The stage entry times of a project scope feed the flow figures of the Agents "
+    "map (SF-9, AMR-14). No door tool reads them yet."
+)
 _AGENT_DELETE = (
     "The typed tool delete_task of §9 serves this route, after the yes of the "
     "member (EA3-51). MCP_ROUTES stays its allowlist."
@@ -241,13 +297,16 @@ PROJECTS_DOOR = App(
     feature="projects",
     router="gateway.routes.projects",
     routes=(
+        # ── teams.py (WS-39 T-1, task 2532), dark behind TEAMS_ORGS ──
+        Route("GET", "/projects/teams", "list_teams", "A", off_door=TEAMS_READ),
         # ── tree.py ──
-        Route("GET", "/projects/tree", "projects_tree", "A", off_door=TYPED),
+        Route("GET", "/projects/tree", "projects_tree", "A", off_door=TYPED, sandbox=True),
         Route("GET", "/projects/nodes", "", "X", reason=_FLAT_TREE),
-        Route("GET", "/projects/nodes/{project_id}", "project_summary", "A", off_door=TYPED),
-        Route("GET", "/projects/summary", "project_summary", "A", off_door=LATER),
+        Route("GET", "/projects/nodes/{project_id}", "project_summary", "A", off_door=TYPED,
+              sandbox=True),
+        Route("GET", "/projects/summary", "project_summary", "A", off_door=LATER, sandbox=True),
         Route("GET", "/projects/nodes/{project_id}/summary", "project_summary", "A",
-              off_door=LATER),
+              off_door=LATER, sandbox=True),
         Route("POST", "/projects/nodes", "create_project", "B", off_door=TYPED),
         Route("PATCH", "/projects/nodes/{project_id}", "update_project", "B", off_door=TYPED),
         Route("POST", "/projects/nodes/{project_id}/move", "move_project", "C", off_door=LATER),
@@ -274,9 +333,9 @@ PROJECTS_DOOR = App(
         Route("DELETE", "/projects/nodes/{project_id}/authorities/{pin_id}", "unpin_authority",
               "C", off_door=GRANT),
         Route("GET", "/projects/nodes/{project_id}/updates", "list_project_updates", "A",
-              off_door=TYPED),
+              off_door=TYPED, sandbox=True),
         Route("POST", "/projects/nodes/{project_id}/updates", "post_project_update", "B",
-              off_door=TYPED),
+              off_door=TYPED, sandbox_write=True),
         Route("DELETE", "/projects/nodes/{project_id}/updates/{update_id}",
               "delete_project_update", "C", off_door=LATER),
         Route("GET", "/projects/decisions", "my_decisions", "A", off_door=LATER),
@@ -319,24 +378,33 @@ PROJECTS_DOOR = App(
               title="Close an active cycle, with a choice for each task that is not done.",
               plain=PLAIN),
         # ── tasks.py ──
-        Route("GET", "/projects/tasks", "list_tasks", "A", off_door=TYPED),
-        Route("GET", "/projects/tasks/stats", "board_stats", "A", off_door=TYPED),
-        Route("GET", "/projects/assignable-members", "assignable_members", "A", off_door=TYPED),
-        Route("GET", "/projects/tasks/{task_id}", "task_detail", "A", off_door=TYPED),
+        Route("GET", "/projects/tasks", "list_tasks", "A", off_door=TYPED, sandbox=True),
+        Route("GET", "/projects/tasks/stats", "board_stats", "A", off_door=TYPED, sandbox=True),
+        Route("GET", "/projects/assignable-members", "assignable_members", "A", off_door=TYPED,
+              sandbox=True),
+        Route("GET", "/projects/tasks/{task_id}", "task_detail", "A", off_door=TYPED, sandbox=True),
         Route("GET", "/projects/tasks/{task_id}/subtree", "delete_task", "C",
               off_door=TASK_DELETE),
-        Route("POST", "/projects/tasks", "create_task", "B", off_door=TYPED),
-        Route("PATCH", "/projects/tasks/{task_id}", "update_task", "B", off_door=TYPED),
-        Route("POST", "/projects/tasks/{task_id}/move", "move_task", "B", off_door=TYPED),
+        Route("POST", "/projects/tasks", "create_task", "B", off_door=TYPED,
+              sandbox_write=True),
+        Route("PATCH", "/projects/tasks/{task_id}", "update_task", "B", off_door=TYPED,
+              sandbox_write=True),
+        Route("POST", "/projects/tasks/{task_id}/move", "move_task", "B", off_door=TYPED,
+              sandbox_write=True),
         Route("DELETE", "/projects/tasks/{task_id}", "delete_task", "C", off_door=TASK_DELETE),
-        Route("POST", "/projects/tasks/{task_id}/archive", "archive_task", "C", off_door=LATER),
+        Route("POST", "/projects/tasks/{task_id}/archive", "archive_task", "C", off_door=LATER,
+              sandbox_write=True),
         Route("POST", "/projects/tasks/{task_id}/unarchive", "unarchive_task", "B",
               off_door=LATER),
-        Route("PUT", "/projects/tasks/{task_id}/assignees", "assign", "B", off_door=TYPED),
+        Route("PUT", "/projects/tasks/{task_id}/assignees", "assign", "B", off_door=TYPED,
+              sandbox_write=True),
         Route("POST", "/projects/tasks/{task_id}/claim", "claim_task", "B", off_door=TYPED),
         Route("POST", "/projects/tasks/{task_id}/check-result", "report_check", "B",
               off_door=TYPED),
-        Route("POST", "/projects/tasks/{task_id}/links", "link_tasks", "B", off_door=TYPED),
+        Route("POST", "/projects/tasks/{task_id}/agent-review", "approve_agent_work", "C",
+              off_door=AGENT_REVIEW),
+        Route("POST", "/projects/tasks/{task_id}/links", "link_tasks", "B", off_door=TYPED,
+              sandbox_write=True),
         Route("DELETE", "/projects/tasks/{task_id}/links/{link_id}", "unlink_tasks", "B",
               off_door=TYPED),
         Route("GET", "/projects/tasks/{task_id}/epic-contract", "set_epic_contract", "B",
@@ -349,8 +417,10 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/tasks/move", "move_task", "B", off_door=TYPED),
         Route("POST", "/projects/tasks/{task_id}/merge", "merge_tasks", "C", off_door=LATER),
         # ── activities.py ──
-        Route("GET", "/projects/tasks/{task_id}/timeline", "task_detail", "A", off_door=TYPED),
-        Route("POST", "/projects/tasks/{task_id}/comments", "comment", "B", off_door=TYPED),
+        Route("GET", "/projects/tasks/{task_id}/timeline", "task_detail", "A", off_door=TYPED,
+              sandbox=True),
+        Route("POST", "/projects/tasks/{task_id}/comments", "comment", "B", off_door=TYPED,
+              sandbox_write=True),
         Route("PATCH", "/projects/comments/{activity_id}", "edit_comment", "B", off_door=TYPED),
         Route("DELETE", "/projects/comments/{activity_id}", "delete_comment", "C",
               off_door=TYPED),
@@ -359,32 +429,41 @@ PROJECTS_DOOR = App(
         # ── admin.py: statuses and status sets (§19.16, act 4), and types. The
         # registration slice (MCP-G24b) moves the chat guards to the routes first.
         Route("GET", "/projects/nodes/{project_id}/statuses", "vocabulary", "A",
-              off_door=TYPED),
+              off_door=TYPED, sandbox=True),
         Route("POST", "/projects/nodes/{project_id}/statuses", "create_status", "B",
               off_door=STATUS_GUARD),
         Route("PATCH", "/projects/statuses/{status_id}", "update_status", "B",
               off_door=STATUS_GUARD),
         Route("DELETE", "/projects/statuses/{status_id}", "delete_status", "C",
               off_door=HARD_DELETE),
+        Route("GET", "/projects/nodes/{project_id}/github-repo",
+              "set_project_github_repo", "B", off_door=REPO_LINK),
+        Route("PUT", "/projects/nodes/{project_id}/github-repo",
+              "set_project_github_repo", "B", off_door=REPO_LINK),
+        Route("DELETE", "/projects/nodes/{project_id}/github-repo",
+              "set_project_github_repo", "B", off_door=REPO_LINK),
         Route("GET", "/projects/nodes/{project_id}/status-set", "vocabulary", "A",
               off_door=STATUS_SET_NAMES),
         Route("POST", "/projects/nodes/{project_id}/status-set/preview", "set_status_set", "C",
               off_door=PREVIEW_POST),
         Route("POST", "/projects/nodes/{project_id}/status-set", "set_status_set", "C",
               off_door=STATUS_SET_GUARDS),
-        Route("GET", "/projects/nodes/{project_id}/types", "vocabulary", "A", off_door=TYPED),
+        Route("GET", "/projects/nodes/{project_id}/types", "vocabulary", "A", off_door=TYPED,
+              sandbox=True),
         Route("POST", "/projects/nodes/{project_id}/types", "create_type", "B", off_door=LATER),
         Route("PATCH", "/projects/types/{type_id}", "update_type", "B", off_door=LATER),
         Route("DELETE", "/projects/types/{type_id}", "delete_type", "C", off_door=HARD_DELETE),
         # ── custom_fields.py ──
-        Route("GET", "/projects/nodes/{project_id}/fields", "vocabulary", "A", off_door=TYPED),
+        Route("GET", "/projects/nodes/{project_id}/fields", "vocabulary", "A", off_door=TYPED,
+              sandbox=True),
         Route("POST", "/projects/nodes/{project_id}/fields", "create_field", "B",
               off_door=LATER),
         Route("PATCH", "/projects/fields/{field_id}", "update_field", "B", off_door=LATER),
         Route("DELETE", "/projects/fields/{field_id}", "delete_field", "C",
               off_door=HARD_DELETE),
         # ── tags.py ──
-        Route("GET", "/projects/nodes/{project_id}/tags", "vocabulary", "A", off_door=TYPED),
+        Route("GET", "/projects/nodes/{project_id}/tags", "vocabulary", "A", off_door=TYPED,
+              sandbox=True),
         Route("POST", "/projects/nodes/{project_id}/tags", "create_tag", "B", off_door=LATER),
         Route("PATCH", "/projects/tags/{tag_id}", "update_tag", "B", off_door=LATER),
         Route("GET", "/projects/tags/{tag_id}/impact", "delete_tag", "C", off_door=DELETE_COUNT),
@@ -392,7 +471,8 @@ PROJECTS_DOOR = App(
         Route("DELETE", "/projects/tags/{tag_id}", "delete_tag", "C", off_door=HARD_DELETE),
         # ── views.py: saved views (§19.16, act 2) ──
         Route("GET", "/projects/nodes/{project_id}/views", "project_views", "A",
-              op="list_views", title="List the saved views of a project.", plain=PLAIN),
+              op="list_views", title="List the saved views of a project.", plain=PLAIN,
+              sandbox=True),
         Route("POST", "/projects/nodes/{project_id}/views", "save_view", "B",
               op="create_view", title="Save a new view on a project.", plain=PLAIN),
         Route("PATCH", "/projects/views/{view_id}", "save_view", "B",
@@ -404,15 +484,20 @@ PROJECTS_DOOR = App(
         Route("PUT", "/projects/views/{view_id}/positions", "", "X", reason=_SCREEN),
         # ── me.py · personal.py ──
         Route("GET", "/projects/assigned-to-me", "my_work", "A", off_door=LATER),
-        Route("GET", "/projects/plan/order", "my_work", "A", off_door=TYPED),
-        Route("GET", "/projects/my/project", "my_work", "A", off_door=LATER),
+        Route("GET", "/projects/plan/order", "my_work", "A", off_door=TYPED, sandbox=True),
+        # SW-45: the MCP `my_work` reads the free tasks of the own apps.
+        Route("GET", "/projects/my/own-app-free", "own_app_free", "A", off_door=TYPED),
+        # LBB-2: the MCP `my_work` reads the open PRs to land of an agent label.
+        Route("GET", "/projects/agent-work/landing", "land_your_pr", "A", off_door=TYPED),
+        Route("GET", "/projects/my/project", "my_work", "A", off_door=LATER, sandbox=True),
         Route("POST", "/projects/my/project", "", "X", reason=_MY_PROJECT),
-        Route("POST", "/projects/my/tasks", "create_personal_task", "B", off_door=LATER),
+        Route("POST", "/projects/my/tasks", "create_personal_task", "B", off_door=LATER,
+              sandbox_write=True),
         Route("POST", "/projects/my/tasks/batch", "", "X", reason=_MY_TASKS_STEP),
         Route("POST", "/projects/my/tasks/{task_id}/organize", "", "X", reason=_MY_TASKS_STEP),
         Route("POST", "/projects/my/tasks/{task_id}/subtasks", "", "X", reason=_MY_TASKS_STEP),
         Route("PATCH", "/projects/tasks/{task_id}/personal", "set_my_overlay", "B",
-              off_door=LATER),
+              off_door=LATER, sandbox_write=True),
         Route("GET", "/projects/my/inbox", "my_work", "A", off_door=LATER),
         Route("GET", "/projects/my/tasks/{task_id}", "my_task", "A", off_door=LATER),
         Route("GET", "/projects/my/summary", "", "X", reason=_MY_TASKS_STEP),
@@ -420,20 +505,22 @@ PROJECTS_DOOR = App(
         Route("GET", "/projects/my/tasks/{task_id}/lanes", "vocabulary", "A",
               off_door=LATER),
         Route("GET", "/projects/my/calendar", "calendar", "A", off_door=LATER),
-        Route("GET", "/projects/my/contexts", "my_contexts", "A", off_door=LATER),
-        Route("GET", "/projects/my/today", "my_work", "A", off_door=LATER),
+        Route("GET", "/projects/my/contexts", "my_contexts", "A", off_door=LATER, sandbox=True),
+        Route("GET", "/projects/my/today", "my_work", "A", off_door=LATER, sandbox=True),
         Route("GET", "/projects/my/led", "my_led_projects", "A", off_door=LATER),
-        Route("GET", "/projects/my/areas", "my_areas", "A", off_door=LATER),
+        Route("GET", "/projects/my/areas", "my_areas", "A", off_door=LATER, sandbox=True),
         Route("POST", "/projects/my/areas", "create_area", "B", off_door=LATER),
         Route("PATCH", "/projects/my/areas/{area_id}", "rename_area", "C", off_door=LATER),
         Route("DELETE", "/projects/my/areas/{area_id}", "delete_area", "C",
               off_door=HARD_DELETE),
-        Route("POST", "/projects/tasks/{task_id}/complete", "complete", "B", off_door=LATER),
-        Route("POST", "/projects/tasks/{task_id}/defer", "defer", "B", off_door=LATER),
+        Route("POST", "/projects/tasks/{task_id}/complete", "complete", "B", off_door=LATER,
+              sandbox_write=True),
+        Route("POST", "/projects/tasks/{task_id}/defer", "defer", "B", off_door=LATER,
+              sandbox_write=True),
         Route("POST", "/projects/tasks/{task_id}/nudge", "nudge_task", "C",
               off_door=REACHES_PERSON),
         # ── reminders.py ──
-        Route("GET", "/projects/my/reminders", "list_reminders", "A", off_door=LATER),
+        Route("GET", "/projects/my/reminders", "list_reminders", "A", off_door=LATER, sandbox=True),
         Route("POST", "/projects/my/reminders", "set_reminder", "B", off_door=LATER),
         Route("PATCH", "/projects/my/reminders/{reminder_id}", "update_reminder", "B",
               off_door=LATER),
@@ -452,11 +539,19 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/my/calendar/replan", "", "X", reason=_PLANNER),
         Route("POST", "/projects/my/calendar/rollover", "", "X", reason=_PLANNER),
         Route("GET", "/projects/my/calendar/estimate-stats", "", "X", reason=_PLANNER),
+        Route("POST", "/projects/my/focus-sessions", "", "X", reason=_FOCUS_LOG),
+        Route("PATCH", "/projects/my/focus-sessions/{session_id}", "", "X", reason=_FOCUS_LOG),
+        Route("GET", "/projects/my/focus-sessions", "", "X", reason=_FOCUS_LOG),
         # ── calendar.py · search.py · export.py · delta.py ──
-        Route("GET", "/projects/calendar", "calendar", "A", off_door=LATER),
-        Route("GET", "/projects/search", "find_tasks", "A", off_door=TYPED),
+        Route("GET", "/projects/calendar", "calendar", "A", off_door=LATER, sandbox=True),
+        Route("GET", "/projects/search", "find_tasks", "A", off_door=TYPED, sandbox=True),
+        # WS-SF SF-2: the typed tool find_similar_tasks serves it. Off the
+        # sandbox door, because a text search by a member makes an embed call.
+        Route("GET", "/projects/search/similar", "find_similar_tasks", "A", off_door=TYPED),
         Route("GET", "/projects/search/refs", "", "X", reason=_REFS),
         Route("GET", "/projects/export/tasks.csv", "export_tasks", "A", off_door=EXPORT),
+        Route("GET", "/projects/export/tasks.xlsx", "", "X", reason=_SPREADSHEET),
+        Route("GET", "/projects/export/workbook.xlsx", "", "X", reason=_SPREADSHEET),
         Route("GET", "/projects/delta/tasks", "", "X", reason=_DELTA),
         # ── imports.py (§19.16, act 3): class X by §19.11 ──
         Route("POST", "/projects/import/runs", "", "X", reason=_IMPORT),
@@ -476,11 +571,16 @@ PROJECTS_DOOR = App(
         Route("GET", "/projects/people/reach", "people_for", "A", off_door=LATER),
         Route("GET", "/projects/assignees", "people_for", "A", off_door=LATER),
         # ── analytics.py · reports.py ──
-        Route("GET", "/projects/analytics/stuck", "analytics_stuck", "A", off_door=LATER),
-        Route("GET", "/projects/analytics/load", "analytics_load", "A", off_door=LATER),
+        Route("GET", "/projects/analytics/stuck", "analytics_stuck", "A", off_door=LATER,
+              sandbox=True),
+        Route("GET", "/projects/analytics/load", "analytics_load", "A", off_door=LATER,
+              sandbox=True),
         Route("GET", "/projects/analytics/throughput", "analytics_throughput", "A",
-              off_door=LATER),
-        Route("GET", "/projects/analytics/finished", "analytics_finished", "A", off_door=LATER),
+              off_door=LATER, sandbox=True),
+        Route("GET", "/projects/analytics/finished", "analytics_finished", "A", off_door=LATER,
+              sandbox=True),
+        # WS-SF SF-9: the stage entry times of a project scope.
+        Route("GET", "/projects/analytics/stage-times", "", "X", reason=_STAGE_TIMES),
         Route("GET", "/projects/analytics/outlook", "analytics_outlook", "A", off_door=LATER),
         Route("GET", "/projects/analytics/capacity", "team_capacity", "A", off_door=LATER),
         Route("GET", "/projects/tasks/{task_id}/candidates", "fit_for_task", "A",
@@ -490,17 +590,25 @@ PROJECTS_DOOR = App(
         Route("GET", "/projects/analytics/conflicts", "find_conflicts", "A", off_door=LATER),
         Route("GET", "/projects/analytics/dataset", "task_dataset", "A", off_door=LATER),
         Route("POST", "/projects/plan/preview", "propose_plan", "B", off_door=LATER),
-        Route("GET", "/projects/plan/analysis", "get_plan", "A", off_door=TYPED),
-        Route("GET", "/projects/reports", "report_list", "A", off_door=LATER),
-        Route("GET", "/projects/reports/templates", "render_report", "A", off_door=LATER),
-        Route("GET", "/projects/reports/subjects", "render_report", "A", off_door=LATER),
+        Route("GET", "/projects/plan/analysis", "get_plan", "A", off_door=TYPED, sandbox=True),
+        # ── package_fields.py (WS-PKG PKG-14a, dark behind PACKAGE_HOST_ORGS) ──
+        Route("GET", "/projects/tasks/{task_id}/package-fields", "", "X",
+              reason=_PACKAGE_FIELDS),
+        Route("PUT", "/projects/tasks/{task_id}/package-fields/{install_id}/{field_key}", "",
+              "X", reason=_PACKAGE_FIELDS),
+        Route("GET", "/projects/reports", "report_list", "A", off_door=LATER, sandbox=True),
+        Route("GET", "/projects/reports/templates", "render_report", "A", off_door=LATER,
+              sandbox=True),
+        Route("GET", "/projects/reports/subjects", "render_report", "A", off_door=LATER,
+              sandbox=True),
         Route("POST", "/projects/reports", "report_save", "B", off_door=LATER),
-        Route("GET", "/projects/reports/{report_id}", "report_render", "A", off_door=LATER),
+        Route("GET", "/projects/reports/{report_id}", "report_render", "A", off_door=LATER,
+              sandbox=True),
         Route("PATCH", "/projects/reports/{report_id}", "report_save", "B", off_door=LATER),
         Route("DELETE", "/projects/reports/{report_id}", "report_delete", "C",
               off_door=HARD_DELETE),
         Route("GET", "/projects/reports/{report_id}/render", "report_render", "A",
-              off_door=LATER),
+              off_door=LATER, sandbox=True),
         Route("POST", "/projects/reports/preview", "render_report", "A", off_door=LATER),
         Route("GET", "/projects/reports/{report_id}/recipients", "report_recipients", "A",
               off_door=LATER),
@@ -516,18 +624,21 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/tasks/{task_id}/attachments", "attach_to_task", "C",
               off_door=TYPED),
         Route("GET", "/projects/tasks/{task_id}/attachments", "task_detail", "A",
-              off_door=TYPED),
+              off_door=TYPED, sandbox=True),
         Route("GET", "/projects/attachments/{attachment_id}/{filename}", "", "X",
               reason=_BYTES),
         Route("DELETE", "/projects/tasks/{task_id}/attachments/{attachment_id}",
               "delete_attachment", "C", off_door=HARD_DELETE),
         # ── recurrence.py · relations.py · watchers.py ──
-        Route("GET", "/projects/tasks/{task_id}/recurrence", "recurrence", "A", off_door=LATER),
+        Route("GET", "/projects/tasks/{task_id}/recurrence", "recurrence", "A", off_door=LATER,
+              sandbox=True),
         Route("PUT", "/projects/tasks/{task_id}/recurrence", "set_recurrence", "B",
-              off_door=LATER),
+              off_door=LATER, sandbox_write=True),
         Route("DELETE", "/projects/tasks/{task_id}/recurrence", "set_recurrence", "B",
               off_door=LATER),
-        Route("GET", "/projects/tasks/{task_id}/relations", "task_detail", "A", off_door=TYPED),
+        Route("GET", "/projects/tasks/{task_id}/relations", "task_detail", "A", off_door=TYPED,
+              sandbox=True),
+        Route("GET", "/projects/affects-notes", "my_work", "A", off_door=TYPED),
         # ── refs.py ──
         Route("GET", "/projects/tasks/{task_id}/refs", "task_detail", "A", off_door=TYPED),
         Route("POST", "/projects/tasks/{task_id}/refs", "add_task_ref", "B", off_door=TYPED),
@@ -537,6 +648,9 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/nodes/{project_id}/sequences/{name}/reserve", "", "X",
               reason="SW-27b (task 3893): the typed MCP tool reserve_number reaches this "
               "route, as delete_task reaches the agent-delete route. The door adds nothing."),
+        Route("POST", "/projects/reservations/{reservation_id}/mark", "", "X",
+              reason="SW-27c1 (task 3938): the typed MCP tool mark_number reaches this "
+              "route. Only the agent of the run marks its number. The door adds nothing."),
         # ── agent_runs.py ──
         Route("GET", "/projects/tasks/{task_id}/agent-runs", "agent_runs", "A", off_door=TYPED),
         Route("GET", "/projects/agent-runs", "waiting_agent_requests", "A", off_door=TYPED),
@@ -565,6 +679,11 @@ PROJECTS_DOOR = App(
               reason=_ARCHIVE_ANSWER),
         Route("GET", "/projects/agent-runs/{run_id}/children", "", "X", reason=_CHILD_RUN),
         Route("POST", "/projects/agent-runs/{run_id}/children", "", "X", reason=_CHILD_REPORT),
+        Route("POST", "/projects/agent-runs/{run_id}/jobs", "", "X", reason=_JOB_REPORT),
+        Route("POST", "/projects/agent-runs/{run_id}/dispatches", "", "X",
+              reason=_DISPATCH_RECORD),
+        Route("POST", "/projects/agents/sessions/{node_id}/release", "", "X",
+              reason=_SESSION_RELEASE),
         Route("POST", "/projects/tasks/{task_id}/agent-delete", "", "X", reason=_AGENT_DELETE),
         # ── agent_summary.py · needs_attention.py · agent_questions.py ──
         Route("GET", "/projects/{project_id}/agent-summary", "agent_summary", "A",
@@ -584,14 +703,19 @@ PROJECTS_DOOR = App(
         Route("GET", "/projects/nodes/{project_id}/watchers", "watchers", "A", off_door=LATER),
         # ── intake.py · notifications.py ──
         Route("POST", "/projects/intake", "capture_intake", "B", off_door=LATER),
-        Route("GET", "/projects/intake", "intake_queue", "A", off_door=LATER),
+        Route("GET", "/projects/intake", "intake_queue", "A", off_door=LATER, sandbox=True),
+        # WS-SF SF-5b (task 4385): the chat tool triage_verdict. Off the door
+        # until SF-5c: D11 keeps a task in triage from a connected agent.
+        Route("GET", "/projects/intake/verdicts", "triage_verdict", "A", off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/accept", "triage_intake", "B", off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/decline", "triage_intake", "B",
               off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/duplicate", "triage_intake", "B",
               off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/snooze", "triage_intake", "B", off_door=LATER),
-        Route("GET", "/projects/notifications", "notifications", "A", off_door=LATER),
+        Route("POST", "/projects/intake/{task_id}/undo-duplicate", "triage_intake", "B",
+              off_door=LATER),
+        Route("GET", "/projects/notifications", "notifications", "A", off_door=LATER, sandbox=True),
         Route("POST", "/projects/notifications/read", "mark_notifications_read", "B",
               off_door=LATER),
         # ── templates.py (§19.16, act 5). PROJECTS_TEMPLATES_ORGS keeps each route at 404.

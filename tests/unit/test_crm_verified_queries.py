@@ -234,6 +234,53 @@ async def test_save_writes_a_new_version_through_commit(monkeypatch) -> None:
 # ── 2. Match ─────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize(("asked", "keys"), [
+    ("\u092b\u0940\u0938 2026", ["fee"]),
+    ("\u0915\u093f\u0930\u093e\u092f\u093e 2026", ["rent"]),
+    ("\u092a\u093e\u0928\u0940 2026", []),
+])
+def test_a_question_of_another_script_matches_only_its_own_words(
+    asked: str, keys: list[str],
+) -> None:
+    """Task 4349: each question read as "2026" alone, so any of them matched."""
+    items = [{"key": "fee", "question": "\u092b\u0940\u0938 2026", "params": []},
+             {"key": "rent", "question": "\u0915\u093f\u0930\u093e\u092f\u093e 2026",
+              "params": []}]
+    assert [i["key"] for i in vq.match(asked, items)] == keys
+
+
+@pytest.mark.parametrize(("saved", "asked"), [
+    ("\u0906\u092f", "\u0906\u092f\u0915\u0930"),
+    ("\u0915\u092e", "\u0915\u092e\u0940"),
+    ("\u0915\u093e", "\u0915\u093e\u092e"),
+    ("\u5229\u6da6", "\u5229\u6da6\u7387"),
+    ("gst", "gst\u0915"),
+])
+def test_a_longer_word_of_another_script_is_another_word(saved: str, asked: str) -> None:
+    items = [{"key": "a", "question": f"{saved} report", "params": []}]
+    assert vq.match(f"{asked} report", items) == []
+    assert [i["key"] for i in vq.match(f"{saved} report", items)] == ["a"]
+
+
+@pytest.mark.parametrize(("asked", "found"), [
+    ("rent \u5e742026", True), ("rent 2026\u5e74", True), ("rent \u0968\u0966\u0968\u096c", False),
+    ("rent plan", False),
+])
+def test_a_period_needs_the_digits_of_before(asked: str, found: bool) -> None:
+    items = [{"key": "a", "question": "rent {p}", "params": [{"name": "p", "kind": "year"}]}]
+    assert bool(vq.match(asked, items)) is found
+
+
+@pytest.mark.parametrize("text", [
+    "What did we bill Acme-Traders in Sep 2026?", "GST on IPFCharges (u/s 194) is -5%",
+    "can't pay_the A+ #12 rent, 2026-q1", "  ", "+ # - &",
+])
+def test_an_ascii_question_reads_as_before(text: str) -> None:
+    from gateway.crm_sync import terms
+
+    assert vq.question_words(text) == terms.words(text)
+
+
 def test_match_by_words_and_parameter_kinds() -> None:
     other = {**INLINE, "key": "collected", "question": "Collected amount for {customer}"}
     asked = "What is the billed amount for Asha Rao in October 2026?"

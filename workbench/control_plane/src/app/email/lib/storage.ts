@@ -22,6 +22,7 @@
 
 import type { EmailAccount, OlderMailPreview, RemoveOlderResult } from "./types";
 import { shortDate } from "./utils";
+import { productName } from "@/lib/brand";
 
 /** One MB, as the gateway counts it: the setting in MB times 1,048,576. */
 export const BYTES_PER_MB = 1_048_576;
@@ -74,11 +75,11 @@ export function storageMark(account: MeterFields): "At the storage limit" | null
  * for one mailbox, which reads "This mailbox" (D3).
  */
 export const STORAGE_COPY = {
-  action: "Remove older mail from Metorite",
+  action: `Remove older mail from ${productName()}`,
   keep: "Keep it as it is",
   stepTitle: "Mailbox storage",
-  dialogTitle: "Remove older mail from Metorite",
-  metoriteOnly: "This removes mail from Metorite only.",
+  dialogTitle: `Remove older mail from ${productName()}`,
+  metoriteOnly: `This removes mail from ${productName()} only.`,
   kept: "Your rules, senders and unsent drafts stay.",
   loadOlderNote: "Load older can import this mail again, until the mailbox is at its limit.",
   keepNewest: "Keep the newest",
@@ -88,17 +89,17 @@ export const STORAGE_COPY = {
   chooseDay: "Choose a day.",
   dateInvalid: "Choose a day in the past.",
   counting: "Counting the mail…",
-  previewNone: "Metorite holds no mail from before this date.",
-  previewFailed: "Metorite could not count this mail. Try again.",
-  confirm: "Remove from Metorite",
+  previewNone: `${productName()} holds no mail from before this date.`,
+  previewFailed: `${productName()} could not count this mail. Try again.`,
+  confirm: `Remove from ${productName()}`,
   cancel: "Cancel",
   close: "Close",
   removing: "Removing the mail. This can take a minute or two.",
-  following: "The removal continues. Metorite checks it every 5 seconds.",
+  following: `The removal continues. ${productName()} checks it every 5 seconds.`,
   unconfirmed:
-    "Metorite cannot confirm the removal. Open this mailbox again later to see its storage.",
-  failed: "Metorite could not finish the removal. Try again.",
-  confirmedBefore: "Metorite removed the mail from before this date.",
+    `${productName()} cannot confirm the removal. Open this mailbox again later to see its storage.`,
+  failed: `${productName()} could not finish the removal. Try again.`,
+  confirmedBefore: `${productName()} removed the mail from before this date.`,
 } as const;
 
 /** The sentence that says which mailbox does NOT change (D-EM-14). */
@@ -132,7 +133,7 @@ export function meterSentence(
   opts: { now?: boolean; locale?: string } = {},
 ): string {
   const verb = opts.now ? "now uses" : "uses";
-  return `${subject(name)} ${verb} ${formatMb(stored, opts.locale)} of its ${formatMb(limit, opts.locale)} in Metorite.`;
+  return `${subject(name)} ${verb} ${formatMb(stored, opts.locale)} of its ${formatMb(limit, opts.locale)} in ${productName()}.`;
 }
 
 /** What a notice draws: the text, and the action for the `limit` kind. */
@@ -159,7 +160,7 @@ export function storageNotice(
       kind,
       text:
         meterSentence(account.storedBytes ?? 0, account.storageLimitBytes ?? 0, opts.name, { locale: opts.locale }) +
-        " Metorite stopped importing older mail.",
+        ` ${productName()} stopped importing older mail.`,
       action: STORAGE_COPY.action,
     };
   }
@@ -168,8 +169,8 @@ export function storageNotice(
     const reached = account.importReachedAt ? new Date(account.importReachedAt) : null;
     const text =
       reached && !Number.isNaN(reached.getTime())
-        ? `Metorite imported ${box} back to ${shortDate(reached, opts.now)}. It stopped there at the storage limit.`
-        : `Metorite stopped the import of ${box} at the storage limit.`;
+        ? `${productName()} imported ${box} back to ${shortDate(reached, opts.now)}. It stopped there at the storage limit.`
+        : `${productName()} stopped the import of ${box} at the storage limit.`;
     return { kind, text };
   }
   return null;
@@ -198,8 +199,8 @@ export function previewLine(preview: Pick<OlderMailPreview, "messages" | "bytes"
 /** "Metorite removed 12,400 messages." */
 export function removedLine(removed: number, locale?: string): string {
   return removed === 1
-    ? "Metorite removed 1 message."
-    : `Metorite removed ${new Intl.NumberFormat(locale).format(removed)} messages.`;
+    ? `${productName()} removed 1 message.`
+    : `${productName()} removed ${new Intl.NumberFormat(locale).format(removed)} messages.`;
 }
 
 // ── The choices of the dialog (scope item 6) ────────────────────────────────

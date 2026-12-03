@@ -43,7 +43,9 @@ import {
   type EmailOtpEnv,
   type ResendSender,
   emailOtpFrom,
+  isMailTransportConfigured,
 } from "@/lib/emailOtp";
+import { productName } from "@/lib/brand";
 
 /** Where the sign-in page lives when the deployment declares no public URL. */
 export const INVITE_SIGNIN_FALLBACK_ORIGIN = "https://app.metorite.com";
@@ -74,8 +76,8 @@ export interface InviteEmailEnv extends EmailOtpEnv {
  * Ships **DARK**, in `isEmailOtpConfigured`'s idiom rather than a new one: the
  * flag is compared to the exact string `"true"` — never truthiness, so an
  * operator who writes `MEMBER_INVITE_EMAIL_ENABLED=false` while debugging gets
- * OFF — and the Resend key must ALSO be present, or the gate would be open with
- * nothing to send through.
+ * OFF — and the chosen mail transport must ALSO be configured, or the gate
+ * would be open with nothing to send through.
  *
  * ⚠️ **This gates the EMAIL and nothing else.** CP-2f's Console member write is
  * the structural half of invites and ships ungated (dark by reach: it fires on
@@ -86,7 +88,7 @@ export interface InviteEmailEnv extends EmailOtpEnv {
  */
 export function isInviteEmailConfigured(env: InviteEmailEnv): boolean {
   return (
-    env.MEMBER_INVITE_EMAIL_ENABLED === "true" && Boolean(env.RESEND_API_KEY)
+    env.MEMBER_INVITE_EMAIL_ENABLED === "true" && isMailTransportConfigured(env)
   );
 }
 
@@ -129,9 +131,9 @@ export function inviteEmail(
   orgName: string,
   signInUrl: string,
 ): { subject: string; text: string; html: string } {
-  const subject = `You've been added to ${orgName} on Metorite`;
+  const subject = `You've been added to ${orgName} on ${productName()}`;
   const text =
-    `You've been added to ${orgName} on Metorite.\n\n` +
+    `You've been added to ${orgName} on ${productName()}.\n\n` +
     `Join ${orgName}: ${signInUrl}\n\n` +
     `Sign in with this email address. ` +
     `There is nothing to accept — your access is already set up. ` +
@@ -139,7 +141,7 @@ export function inviteEmail(
   const safeUrl = escapeHtml(signInUrl);
   const html =
     `<div><p>You've been added to <strong>${escapeHtml(orgName)}</strong> ` +
-    `on Metorite.</p>` +
+    `on ${productName()}.</p>` +
     `<p><a href="${safeUrl}" ` +
     `style="display:inline-block;padding:10px 20px;border:1px solid;` +
     `border-radius:6px;text-decoration:none;font-weight:600">` +

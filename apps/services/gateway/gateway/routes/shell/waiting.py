@@ -2,7 +2,8 @@
 
 Spec: ``project-docs/specs/waiting_on_me.md`` §7.3 and the row AP-1 of §8.
 The page "Waiting" (AP-2), My Day (AP-3) and the sidebar count read this one
-seam. AP-1a serves ``direction=for_you`` with four kinds:
+seam. AP-1a serves ``direction=for_you`` with four kinds. AP-1c adds the
+fifth, ``person_ask``, for its addressee:
 
 ===============  ======================  ======================================
 Kind             Gate                    The owning app's function
@@ -15,7 +16,9 @@ Kind             Gate                    The owning app's function
 ``app_request``  ``APP_REQUESTS_ORGS``   ``routes.agent_requests.
                  and agent access        list_app_requests``: the member's own.
 ``decision``     ``feature:projects``    ``routes.projects.decisions.
-                 and ``DECISIONS_ORGS``  list_decisions(task_id=None)``.
+                 and ``DECISIONS_ORGS``  open_decisions(source="not_person")``.
+``person_ask``   ``feature:projects``    ``routes.projects.decisions.
+                 and ``DECISIONS_ORGS``  open_decisions(source="person")``.
 ===============  ======================  ======================================
 
 The rules:
@@ -26,8 +29,11 @@ The rules:
 * **A person's list.** A signed agent gets 404. The member is ``user.email``.
 * **No new data path.** Each provider calls its app's own authorized read.
   This module writes no SQL, opens no session and builds no visibility
-  predicate. ``list_decisions`` keeps only the decisions on a task that the
-  member can open (V2). Every other kind of AP-1a has no task.
+  predicate. ``open_decisions`` keeps only the decisions on a task that the
+  member can open (V2). The other kinds have no task.
+* **A person ask lists once** (AP-1c). Its addressee (the decider) gets one
+  ``person_ask`` row. The ``decision`` read leaves out source ``person``.
+  The asker gets no row in "For you": the waiter half is AP-1d.
 * **The providers stay here.** They use ``Provider``, ``Found``,
   ``SourceAbsent`` and ``run_providers`` of ``needs.py``, and they do NOT
   register in ``needs.REGISTRY``. A provider there would change the bell
@@ -86,7 +92,7 @@ from gateway.routes.shell.search import router
 
 #: The kinds of AP-1a, in the order their providers run. ``held_write`` runs
 #: last, as approvals do in ``needs.py``.
-KINDS = ("decision", "chat_ask", "app_request", "held_write")
+KINDS = ("decision", "person_ask", "chat_ask", "app_request", "held_write")
 
 #: The longest title or waiter text, in characters.
 TEXT_MAX = 200
@@ -155,9 +161,10 @@ async def _decisions(user: UserContext) -> Found:
 
     if not decisions.decisions_allowed(getattr(user, "organization_id", None)):
         raise SourceAbsent("DECISIONS_ORGS does not hold the org")
-    # The decider's own open decisions. The app drops each one on a task
-    # that the decider cannot open (V2).
-    answer = await decisions.list_decisions(task_id=None, user=user)
+    # The decider's own open decisions, with no person ask (that is the kind
+    # ``person_ask``). The app drops each one on a task that the decider
+    # cannot open (V2).
+    answer = await decisions.open_decisions(user, source="not_person")
     rows = list(answer.get("decisions") or [])
     out = []
     for row in rows:
@@ -170,7 +177,29 @@ async def _decisions(user: UserContext) -> Found:
         out.append(_row(kind="decision", ref=str(row["id"]), title=row.get("question"),
                         waiter=waiter, href=href, since=row.get("created_at"),
                         acts=[link("answer", "Answer", href)]))
-    return _found(out, capped=len(rows) >= decisions.LIST_LIMIT)
+    return _found(out, capped=bool(answer.get("more")))
+
+
+# ── person_ask: a member asks the caller about a task (AP-1c) ──────────────
+
+
+async def _person_asks(user: UserContext) -> Found:
+    """The open person asks whose addressee is the caller. The asker gets no
+    row here. Each row has one act, a link to the task."""
+    from gateway.routes.projects import decisions
+
+    if not decisions.decisions_allowed(getattr(user, "organization_id", None)):
+        raise SourceAbsent("DECISIONS_ORGS does not hold the org")
+    answer = await decisions.open_decisions(user, source="person")
+    rows = list(answer.get("decisions") or [])
+    out = []
+    for row in rows:
+        href = task_href(str(row["subject_id"]))
+        waiter = row.get("asked_by_name") or _who(str(row.get("asked_by") or ""))
+        out.append(_row(kind="person_ask", ref=str(row["id"]), title=row.get("question"),
+                        waiter=waiter, href=href, since=row.get("created_at"),
+                        acts=[link("answer", "Answer", href)]))
+    return _found(out, capped=bool(answer.get("more")))
 
 
 # ── chat_ask: a chat card that waits on the member (``chat_pending_ask``) ──
@@ -262,9 +291,11 @@ async def _held_writes(user: UserContext) -> Found:
     return _found(out)
 
 
-#: The providers of AP-1a. They do NOT register in ``needs.REGISTRY``.
+#: The providers of AP-1a and AP-1c. They do NOT register in ``needs.REGISTRY``.
 PROVIDERS: tuple[Provider, ...] = (
     Provider("decision", ("projects",), _decisions, frozenset({"decision"}), needs=False),
+    Provider("person_ask", ("projects",), _person_asks, frozenset({"person_ask"}),
+             needs=False),
     Provider("chat_ask", ("chat",), _chat_asks, frozenset({"chat_ask"}), needs=False),
     # The app request routes need no feature. The flag and agent access are
     # the gate, inside the provider, and the list is the member's own.

@@ -322,6 +322,18 @@
           "default": null,
           "title": "Reset"
         },
+        "system": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "System"
+        },
         "to": {
           "anyOf": [
             {
@@ -358,7 +370,8 @@
             "quantity",
             "percent",
             "barcode",
-            "autonumber"
+            "autonumber",
+            "coded"
           ],
           "title": "Type",
           "type": "string"
@@ -384,6 +397,60 @@
         "type"
       ],
       "title": "FieldDef",
+      "type": "object"
+    },
+    "HeaderCount": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "anyOf": [
+            {
+              "maxLength": 40,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "object": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Object",
+          "type": "string"
+        }
+      },
+      "required": [
+        "object"
+      ],
+      "title": "HeaderCount",
+      "type": "object"
+    },
+    "HeaderDef": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HeaderCount"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "text": {
+          "maxLength": 160,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "HeaderDef",
       "type": "object"
     },
     "NavRow": {
@@ -527,6 +594,11 @@
           "default": null,
           "title": "Access"
         },
+        "append_only": {
+          "default": false,
+          "title": "Append Only",
+          "type": "boolean"
+        },
         "fields": {
           "items": {
             "$ref": "#/$defs/FieldDef"
@@ -552,6 +624,17 @@
           "title": "Name",
           "type": "string"
         },
+        "record": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecordDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "rules": {
           "items": {
             "additionalProperties": true,
@@ -559,6 +642,19 @@
           },
           "title": "Rules",
           "type": "array"
+        },
+        "writer": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_]{0,47}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Writer"
         }
       },
       "required": [
@@ -585,6 +681,17 @@
           "title": "Cols",
           "type": "integer"
         },
+        "header": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HeaderDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "id": {
           "pattern": "^[a-z][a-z0-9_-]{0,47}$",
           "title": "Id",
@@ -599,7 +706,8 @@
                 "board",
                 "dashboard",
                 "work_queue",
-                "approval_queue"
+                "approval_queue",
+                "app_home"
               ],
               "type": "string"
             },
@@ -617,9 +725,17 @@
             },
             "type": "array"
           },
-          "maxProperties": 6,
+          "maxProperties": 7,
           "title": "Regions",
           "type": "object"
+        },
+        "sections": {
+          "items": {
+            "$ref": "#/$defs/SectionDef"
+          },
+          "maxItems": 6,
+          "title": "Sections",
+          "type": "array"
         },
         "side": {
           "anyOf": [
@@ -659,6 +775,31 @@
       "title": "PageDef",
       "type": "object"
     },
+    "RecordDef": {
+      "additionalProperties": false,
+      "properties": {
+        "tabs": {
+          "items": {
+            "enum": [
+              "details",
+              "lines",
+              "related",
+              "files"
+            ],
+            "type": "string"
+          },
+          "maxItems": 6,
+          "minItems": 1,
+          "title": "Tabs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tabs"
+      ],
+      "title": "RecordDef",
+      "type": "object"
+    },
     "RuntimeDef": {
       "additionalProperties": false,
       "description": "Where member code runs (STU-B7a, ai_studio.md 19.3). Four kinds. It has no\n`hosts` key on purpose, so `_Strict` refuses one.",
@@ -684,6 +825,37 @@
         }
       },
       "title": "RuntimeDef",
+      "type": "object"
+    },
+    "SectionDef": {
+      "additionalProperties": false,
+      "properties": {
+        "cells": {
+          "items": {
+            "$ref": "#/$defs/CellDef"
+          },
+          "maxItems": 6,
+          "minItems": 1,
+          "title": "Cells",
+          "type": "array"
+        },
+        "id": {
+          "pattern": "^[a-z][a-z0-9_-]{0,47}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 60,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "cells"
+      ],
+      "title": "SectionDef",
       "type": "object"
     },
     "Shell": {
@@ -1059,6 +1231,62 @@
           "default": null,
           "title": "Group By"
         },
+        "icon": {
+          "anyOf": [
+            {
+              "enum": [
+                "Home",
+                "LayoutDashboard",
+                "LayoutGrid",
+                "List",
+                "ListChecks",
+                "Table",
+                "Kanban",
+                "Calendar",
+                "CalendarDays",
+                "Clock",
+                "Users",
+                "User",
+                "Briefcase",
+                "Handshake",
+                "Inbox",
+                "Mail",
+                "Phone",
+                "MessageCircle",
+                "FileText",
+                "Files",
+                "FolderOpen",
+                "Tag",
+                "Star",
+                "Flag",
+                "Bell",
+                "Bookmark",
+                "Wallet",
+                "Receipt",
+                "Package",
+                "Truck",
+                "MapPin",
+                "Wrench",
+                "Settings",
+                "ClipboardList",
+                "CheckSquare",
+                "Target",
+                "Trophy",
+                "Lightbulb",
+                "BookOpen",
+                "Layers",
+                "Activity",
+                "Sparkles"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Icon"
+        },
         "id": {
           "pattern": "^[a-z][a-z0-9_-]{0,47}$",
           "title": "Id",
@@ -1122,6 +1350,20 @@
           ],
           "default": null,
           "title": "Submit"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1000000000000,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target"
         },
         "text": {
           "anyOf": [

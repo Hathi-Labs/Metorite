@@ -323,8 +323,12 @@ class Client:
         schema = next(t["outputSchema"] for t in self.listed_tools if t["name"] == name)
         jsonschema.validate(structured, schema)
         self.tool_calls.append(name)
-        self.events.append({"t": self._now(), "kind": "tool", "name": name,
-                            "args": arguments, "actor": "coordinator"})
+        event = {"t": self._now(), "kind": "tool", "name": name,
+                 "args": arguments, "actor": "coordinator"}
+        if name == "set_task_status" and isinstance(structured.get("status"), dict):
+            # As the adapter does: the status only, so the scorer can read the lane name.
+            event["result"] = {"status": {k: structured["status"].get(k) for k in ("id", "name")}}
+        self.events.append(event)
         return structured
 
 
@@ -605,6 +609,31 @@ class TestTheInstructions:
         listed = (await client.rpc("tools/list"))["tools"]
         assert not {"claim_task", "create_task", "release_task"} & {t["name"] for t in listed}
         assert {"my_work", "get_task_context"} <= {t["name"] for t in listed}
+
+
+class TestTheDiscoverInstructions:
+    """EA-3c-1 (spec §5.3a P2, MCP-G16). With ``agent_mcp_2026_enabled`` on,
+    ``server/discover`` gives the text of ``initialize``, so each safety
+    sentence still ends before the cut of 4,096 characters."""
+
+    async def test_discover_keeps_the_safety_rules_before_the_cut(self, stack, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_mcp_2026_enabled", True)
+        client = Client(CLIENT_PROFILES["claude_code"])
+        await client.connect()
+        r = await client.send(
+            {"jsonrpc": "2.0", "id": 7, "method": "server/discover",
+             "params": {"_meta": {mcp.META_VERSION_KEY: mcp.STATELESS_VERSION,
+                                  "io.modelcontextprotocol/clientCapabilities": {}}}},
+            {"mcp-protocol-version": mcp.STATELESS_VERSION,
+             "mcp-method": "server/discover"})
+        assert r.status_code == 200, r.text
+        found = r.json()["result"]["instructions"]
+        assert found == client.instructions
+        assert len(found) > CUT
+        kept = found[:CUT]
+        for sentence in SAFETY_SENTENCES:
+            at = kept.find(sentence)
+            assert at != -1 and at + len(sentence) < CUT, sentence
 
 
 class TestThePinnedListCanFail:

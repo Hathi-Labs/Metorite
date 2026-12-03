@@ -15,6 +15,8 @@ SW-107 (472) then added a twentieth key, ``pm_agent_runs.dispatched_by_run_id``,
 and the file guards it too. SW-39 (475) added a twenty-first,
 ``pm_agent_runs.parent_run_id``: a child run names its parent run. A child has
 no task, so its probe row is ``kind = 'child'`` with no task and no app.
+WS-39 WM-5 (task 984) then added ``pm_tasks.goal_task_id``, and the file that
+adds the key attaches the same guard to it (``LATER_ATTACHMENTS``).
 
 **What this file proves, as a role that cannot bypass RLS, with two orgs.**
 
@@ -97,6 +99,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
 
 from tests.unit import _r8_lists as r8_lists
+from tests.unit._tenant_ladder import triggers_off
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     promoted,
@@ -153,6 +156,7 @@ def _message(table: str, column: str, parent: str) -> str:
 
 _P, _S, _T, _T2 = "{P}", "{S}", "{T}", "{T2}"
 _TY, _RC, _A, _CONN, _RUN, _RA = "{TY}", "{RC}", "{A}", "{CONN}", "{RUN}", "{RA}"
+_RUN2 = "{RUN2}"
 
 
 def _task(number: int, **extra: Any) -> dict[str, Any]:
@@ -175,6 +179,13 @@ def _run_act(**extra: Any) -> dict[str, Any]:
     return {"run_id": _RUN, "task_id": _T, "type": "thought", "actor": _ME, **extra}
 
 
+def _dispatch(**extra: Any) -> dict[str, Any]:
+    """SW-108b (559): one dispatch record. ``used_by_run_id`` must differ
+    from ``dispatcher_run_id`` (the CHECK ``pm_agent_dispatches_not_self``),
+    so its probe names the second run of the seed."""
+    return {"task_id": _T, "dispatcher_run_id": _RUN, "created_by": _ME, **extra}
+
+
 PROBES: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {
     ("pm_activities", "parent_id"): ("pm_activities", {
         "type": "comment", "created_by": _ME, "task_id": _T, "parent_id": _A}),
@@ -189,6 +200,10 @@ PROBES: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {
                                                     _run_act(pm_activity_id=_A)),
     ("pm_agent_run_activities", "run_id"): ("pm_agent_runs", _run_act()),
     ("pm_agent_run_activities", "task_id"): ("pm_tasks", _run_act()),
+    ("pm_agent_dispatches", "dispatcher_run_id"): ("pm_agent_runs", _dispatch()),
+    ("pm_agent_dispatches", "task_id"): ("pm_tasks", _dispatch()),
+    ("pm_agent_dispatches", "used_by_run_id"): ("pm_agent_runs",
+                                                _dispatch(used_by_run_id=_RUN2)),
     ("pm_agent_run_strands", "run_id"): ("pm_agent_runs", {
         "run_id": _RUN, "task_id": _T, "member_email": _ME, "reason": "agent_quiet",
         "seen_activity_at": _NOW}),
@@ -215,7 +230,21 @@ PROBES: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {
     ("pm_tasks", "recurrence_id"): ("pm_recurrences", _task(9105, recurrence_id=_RC)),
     ("pm_tasks", "status_id"): ("pm_task_statuses", _task(9103)),
     ("pm_tasks", "type_id"): ("pm_task_types", _task(9104, type_id=_TY)),
+    # WS-39 WM-5 (task 984): the Goal of an epic. The guard checks only the
+    # tenant, so a plain task of the seed serves as the Goal here.
+    ("pm_tasks", "goal_task_id"): ("pm_tasks", _task(9106, goal_task_id=_T)),
 }
+
+#: The attachments that a later migration makes, each for a key that it adds.
+#: The 491 file holds one block for each other probe.
+LATER_ATTACHMENTS = frozenset({
+    ("pm_tasks", "goal_task_id"),   # WM-5, the file that adds the key
+    # SW-108b (559, task 4152): the file that adds the table attaches its
+    # three keys.
+    ("pm_agent_dispatches", "dispatcher_run_id"),
+    ("pm_agent_dispatches", "task_id"),
+    ("pm_agent_dispatches", "used_by_run_id"),
+})
 
 # A NULL key makes a valid row here. `status_id` is NOT NULL. A run or a run
 # activity with no task needs an `app` (342). A project policy needs its
@@ -226,6 +255,7 @@ PROBES: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {
 # NOT NULL.
 NULLABLE = sorted([
     ("pm_activities", "parent_id"),
+    ("pm_agent_dispatches", "used_by_run_id"),
     ("pm_agent_guidance", "project_id"),
     ("pm_agent_run_activities", "in_reply_to"),
     ("pm_agent_run_activities", "pm_activity_id"),
@@ -233,6 +263,7 @@ NULLABLE = sorted([
     ("pm_agent_runs", "dispatched_by_run_id"),
     ("pm_notifications", "activity_id"),
     ("pm_projects", "archived_root_id"),
+    ("pm_tasks", "goal_task_id"),
     ("pm_tasks", "merged_into_task_id"),
     ("pm_tasks", "parent_task_id"),
     ("pm_tasks", "recurrence_id"),
@@ -254,6 +285,20 @@ NAMED_GUARDS: dict[tuple[str, str], str] = {
     ("pm_template_applies", "project_id"): "pm_template_applies_same_org",
     ("pm_template_applies", "template_id"): "pm_template_applies_same_org",
     ("pm_templates", "source_project_id"): "pm_templates_same_org",
+    # SF-1 (task 4307). The key of the table is its primary key, so no probe row fits.
+    ("pm_task_vectors", "task_id"): "pm_task_vectors_same_org",
+    # SF-7 (task 4314). A natural key, so no probe row fits. Their suite,
+    # `test_github_issues_r8.py`, proves the refusal of each key.
+    ("pm_github_repos", "intake_project_id"): "pm_github_repos_same_org",
+    ("pm_github_repos", "linked_project_id"): "pm_github_repos_same_org",
+    ("pm_github_issues", "task_id"): "pm_github_issues_same_org",
+    # SF-3b (task 4384). One named trigger guards each key of the findings store.
+    ("pm_alignment_findings", "project_id"): "pm_alignment_findings_same_org",
+    ("pm_alignment_findings", "rule_id"): "pm_alignment_findings_same_org",
+    ("pm_alignment_findings", "subject_id"): "pm_alignment_findings_same_org",
+    ("pm_alignment_findings", "suggested_epic_id"): "pm_alignment_findings_same_org",
+    ("pm_alignment_findings", "suggested_project_id"): "pm_alignment_findings_same_org",
+    ("pm_alignment_findings", "target_task_id"): "pm_alignment_findings_same_org",
 }
 
 
@@ -291,6 +336,12 @@ def _seed_org(conn, org: str) -> dict[str, uuid.UUID]:
         "INSERT INTO pm_agent_runs (organization_id, task_id, member_email, client_via, "
         "status, started_by) VALUES (CAST(:org AS uuid), :t, :me, 'mcp:probe', "
         "'completed', :me) RETURNING id", t=r[_T])
+    # SW-108b: a second run, on the second task, for the probe of
+    # `pm_agent_dispatches.used_by_run_id`.
+    r[_RUN2] = one(
+        "INSERT INTO pm_agent_runs (organization_id, task_id, member_email, client_via, "
+        "status, started_by) VALUES (CAST(:org AS uuid), :t, :me, 'mcp:probe', "
+        "'completed', :me) RETURNING id", t=r[_T2])
     r[_RA] = one(
         "INSERT INTO pm_agent_run_activities (organization_id, run_id, task_id, type, "
         "actor) VALUES (CAST(:org AS uuid), :run, :t, 'thought', :me) RETURNING id",
@@ -364,9 +415,13 @@ class TestTheMigration:
 
     def test_each_statement_runs_in_its_own_transaction(self) -> None:
         """No deadlock at deploy: the file holds the lock of one table at a
-        time. 22 blocks: the function, then one block for each attachment."""
+        time. 22 blocks: the function, then one block for each attachment.
+        A later file attaches its own new key (``LATER_ATTACHMENTS``)."""
         blocks = _sql_blocks()
-        assert len(blocks) == 1 + len(PROBES), len(blocks)
+        assert LATER_ATTACHMENTS <= set(PROBES)
+        assert len(blocks) == 1 + len(PROBES) - len(LATER_ATTACHMENTS), len(blocks)
+        for table, column in LATER_ATTACHMENTS:
+            assert f"trg_{table}_same_org_{column}" not in _sql_blocks_text()
         assert "CREATE OR REPLACE FUNCTION pm_same_org_ref()" in blocks[0]
         for block in blocks:
             assert block.startswith("SET LOCAL lock_timeout = '5s';\n"), block
@@ -699,11 +754,10 @@ class TestTheChildRun:
 def straddling(world):
     """Two rows of org A that already name a row of org B: the shape the gap
     left before 491. No write can make them now, so the admin writes them with
-    the triggers off (``session_replication_role = replica``). A task whose
+    the triggers off (``triggers_off``). A task whose
     type is of org B, and a ref whose task is of org B."""
     promoted_, _eng, a, b = world
-    with promoted_.admin_engine.begin() as c:
-        c.execute(text("SET LOCAL session_replication_role = replica"))
+    with promoted_.admin_engine.begin() as c, triggers_off(c, "pm_tasks", "pm_task_refs"):
         tid = c.execute(text(
             "INSERT INTO pm_tasks (project_id, root_project_id, task_number, status_id, "
             "title, created_by, organization_id, type_id) VALUES (:p, :p, 9301, :s, "

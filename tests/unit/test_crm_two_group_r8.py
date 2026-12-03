@@ -41,7 +41,8 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.engine import Engine
 
 from tests.unit.test_crm_aggregate_fields_r8 import (  # noqa: F401
     _admin,
@@ -359,6 +360,17 @@ async def test_a_statement_past_the_timeout_is_the_503(invoices, app_engine, mon
 
 
 async def test_thirty_thousand_records_in_two_hundred_groups(invoices, app_engine) -> None:
+    """The proof is the 200 and a count, not a clock of the runner.
+
+    The route sets its own ``STATEMENT_TIMEOUT_MS`` (10 s), and a statement
+    past it is the 503 of case 7. So the 200 itself says each statement
+    ended inside the timeout. The statement count says the groups come from
+    one grouped read and not one read for each group. Mutation: read each
+    group by its own statement → 200 statements or more → red. The time is
+    printed only."""
+    from gateway.routes.crm import aggregate as aggregate_route
+
+    assert aggregate_route.STATEMENT_TIMEOUT_MS == 10_000
     a = invoices.org_a
     with invoices.admin_engine.begin() as c:
         c.execute(text("DELETE FROM crm_module_records WHERE organization_id = "
@@ -366,13 +378,23 @@ async def test_thirty_thousand_records_in_two_hundred_groups(invoices, app_engin
         c.execute(text(_SEED_SQL), {"o": a, "n": 30_000, "sites": 50})
         c.execute(text("ANALYZE crm_module_records"))
     await _ok(invoices, a, entity="module:Invoices")  # warm the engine
-    start = time.perf_counter()
-    body = await _ok(invoices, a, **_TWO, group_page_size=200)
-    seconds = time.perf_counter() - start
-    print(f"\nCRM-Q34-10 30,000 rows, 200 groups: {seconds:.3f} s")
+    statements: list[str] = []
+
+    def seen(_conn: Any, _cursor: Any, sql: str, *_args: Any) -> None:
+        statements.append(sql)
+
+    event.listen(Engine, "before_cursor_execute", seen)
+    try:
+        start = time.perf_counter()
+        body = await _ok(invoices, a, **_TWO, group_page_size=200)
+        seconds = time.perf_counter() - start
+    finally:
+        event.remove(Engine, "before_cursor_execute", seen)
+    print(f"\nCRM-Q34-10 30,000 rows, 200 groups: {seconds:.3f} s, "
+          f"{len(statements)} statements")
     assert body["group_count"] == 200 and len(body["groups"]) == 200
     assert body["records"] == 30_000
-    assert seconds < 10.0
+    assert statements and len(statements) < 200, len(statements)
 
 
 # ── 9. A text field that holds numbers (CRM-Q34-11) ─────────────────────────

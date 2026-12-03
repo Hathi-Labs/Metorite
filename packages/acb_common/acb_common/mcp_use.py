@@ -12,6 +12,10 @@ Keys (each one starts with ``cc:<org>:``):
 * ``mcp-use-last:<server>``: the epoch seconds of the last chat call.
 * ``mcp-left-out:<server>:<reason>:<YYYY-MM-DD>``: the turns that left the
   server out, by reason (the closed list of ``server_brief.REASONS``).
+* ``api-use:<connection>:<YYYY-MM-DD>`` and ``api-use-last:<connection>``: the
+  same two counts of an API connection (API-4, ``api_connections.md`` §2.4).
+  Their own namespaces, so an MCP server and an API connection of one name
+  never share a count.
 
 A Redis fault never fails a call or a run. Each write logs the class of the
 fault and nothing else. The read answers zeros and ``available: false``.
@@ -32,6 +36,11 @@ _log = get_logger("acb_common.mcp_use")
 USE_NAMESPACE = "mcp-use"
 LAST_NAMESPACE = "mcp-use-last"
 LEFT_OUT_NAMESPACE = "mcp-left-out"
+#: API-4: the two namespaces of the chat calls of an API connection.
+API_USE_NAMESPACE = "api-use"
+API_LAST_NAMESPACE = "api-use-last"
+#: The kinds of a counted call: an MCP server or an API connection.
+KINDS = ("mcp", "api")
 DAYS = 7
 TTL_SECONDS = 8 * 24 * 3600
 #: A write that Redis does not answer in this time ends. The call goes on.
@@ -42,6 +51,8 @@ LEFT_OUT_REASONS = ("mail", "unreachable", "reconnect", "no_card", "asks_each_ca
 # The registry's own name rule (``gateway.connections.mcp.NAME_RE``).
 _SERVER_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,49}$")
 _REASON_RE = re.compile(r"^[a-z_]{1,24}$")
+# The template id rule of an API connection (``connections/api/template.py``).
+_CONNECTION_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 
 
 def _client() -> Any:
@@ -81,19 +92,28 @@ async def _bump(org: str, namespace: str, parts: tuple[str, ...], last: TenantKe
     return True
 
 
-async def count_call(org: str, server: str, *, now: datetime | None = None) -> bool:
+async def count_call(org: str, server: str, *, now: datetime | None = None,
+                     kind: str = "mcp") -> bool:
     """Add ONE to today's chat-call count of *server* in *org*, and keep the last call.
 
-    Call it AFTER the call ran. Returns True when the count is written, and False
-    when it is not (a bad name, no org, a fault). It never raises."""
-    if not org or not _SERVER_RE.match(server or ""):
+    *kind* ``api`` counts an API connection in :data:`API_USE_NAMESPACE`, with the
+    name rule of a template id (API-4). Call it AFTER the call ran. Returns True
+    when the count is written, and False when it is not (a bad name or kind, no
+    org, a fault). It never raises."""
+    if kind == "api":
+        rule, use_ns, last_ns = _CONNECTION_RE, API_USE_NAMESPACE, API_LAST_NAMESPACE
+    elif kind == "mcp":
+        rule, use_ns, last_ns = _SERVER_RE, USE_NAMESPACE, LAST_NAMESPACE
+    else:
+        return False
+    if not org or not rule.match(server or ""):
         return False
     at = _utc(now)
     try:
         with organization_scope(org):
-            last = TenantKey(org, LAST_NAMESPACE, (server,))
+            last = TenantKey(org, last_ns, (server,))
             return await asyncio.wait_for(
-                _bump(org, USE_NAMESPACE, (server, _day(at)), last, at),
+                _bump(org, use_ns, (server, _day(at)), last, at),
                 WRITE_DEADLINE_SECONDS)
     except asyncio.CancelledError:
         raise

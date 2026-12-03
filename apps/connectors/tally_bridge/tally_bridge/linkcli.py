@@ -21,6 +21,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from tally_bridge import __version__
+from tally_bridge.brand import product_name
 from tally_bridge.settings import Settings
 from tally_bridge.transport.link import protocol as p
 from tally_bridge.transport.link.api import LinkApi
@@ -56,7 +57,7 @@ def do_pair(
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> int:
     if not settings.link_url:
-        print("Set LINK_URL, the address of Metorite, first.", file=sys.stderr)
+        print(f"Set LINK_URL, the address of {product_name()}, first.", file=sys.stderr)
         return 2
     if store is None:
         print(
@@ -82,7 +83,7 @@ def do_pair(
         store.delete()
 
     def show(code: str) -> None:
-        print("Give this code to an admin of your company. They type it in Metorite:")
+        print(f"Give this code to an admin of your company. They type it in {product_name()}:")
         print(f"    {code}")
         print("The code ends in 10 minutes. This window waits for the approval.")
         sys.stdout.flush()
@@ -116,9 +117,15 @@ def do_confirm(args: argparse.Namespace, store: LinkStore | None) -> int:
     return 0
 
 
-def do_unlink(settings: Settings, store: LinkStore | None, api: LinkApi | None = None) -> int:
-    """Revoke the credential at Metorite, then delete it here. The local
-    delete happens even when Metorite cannot be reached."""
+def do_unlink(
+    settings: Settings,
+    store: LinkStore | None,
+    api: LinkApi | None = None,
+    delete_copy: Any = None,
+) -> int:
+    """Revoke the credential at Metorite, then delete it here, and the local
+    copy of the books with it (TLY-4, §3.8.13 point 6). The local delete
+    happens even when Metorite cannot be reached."""
     state = store.load() if store else None
     if state is None:
         print("This machine has no link.")
@@ -130,12 +137,21 @@ def do_unlink(settings: Settings, store: LinkStore | None, api: LinkApi | None =
         except Exception as exc:
             revoked = False
             print(
-                f"Metorite could not be reached ({type(exc).__name__}). An admin can "
+                f"{product_name()} could not be reached ({type(exc).__name__}). An admin can "
                 "disconnect the connector there.",
                 file=sys.stderr,
             )
     store.delete()  # type: ignore[union-attr]
-    print("Unlinked. The credential is deleted on this machine.")
+    if delete_copy is not None:
+        try:
+            delete_copy()
+        except Exception as exc:
+            print(
+                f"The local copy could not be deleted ({type(exc).__name__}). Run delete-copy.",
+                file=sys.stderr,
+            )
+            revoked = False
+    print("Unlinked. The credential and the local copy are deleted on this machine.")
     return 0 if revoked else 1
 
 
@@ -161,4 +177,5 @@ def link_controller(args: argparse.Namespace, live: Any, reader: Any, copy: Any)
         __version__,
         platform.node(),
         copy_at=copy_at,
+        on_disconnect=copy.delete_all if copy is not None else None,
     )

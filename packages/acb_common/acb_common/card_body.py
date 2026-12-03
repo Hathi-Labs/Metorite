@@ -24,6 +24,7 @@ hidden is not consent. Fence: ``tests/unit/test_card_body.py``.
 """
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Iterable
 from typing import Any
 
@@ -39,6 +40,7 @@ __all__ = [
     "cut_refusal",
     "is_cut",
     "one_line",
+    "unseen_escaped",
 ]
 
 #: ``request_confirmation`` clips ``context`` at this many characters.
@@ -74,6 +76,48 @@ class CardBody(str):
 def one_line(value: Any) -> str:
     """*value* as one line of a card: each run of white space is one space."""
     return " ".join(str(value).split())
+
+
+#: Characters that draw as nothing, or as a blank, but that no Unicode
+#: category marks as a control or a space (task 2126, F2). The variation
+#: selectors and the combining grapheme joiner are combining marks (Mn) that
+#: change no glyph. The fillers and the blank braille cell are letters or
+#: symbols that draw as an empty cell.
+_BLANK_MARKS: frozenset[int] = frozenset({
+    0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F,
+    0x2800, 0x3164, 0xFFA0,
+    *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0),
+})
+
+
+def _unseen(ch: str) -> bool:
+    return unicodedata.category(ch)[0] in "CZ" or ord(ch) in _BLANK_MARKS
+
+
+def unseen_escaped(text: str, *, keep: str = " ", backslash: bool = False) -> str:
+    """*text* with each character that a person cannot see written as an escape.
+
+    The ONE rule of a card that must show every character (task 2126, F2):
+    each control, format, private, surrogate, unassigned, separator and
+    space character (Unicode categories C and Z), and each mark of
+    :data:`_BLANK_MARKS`, is written as ``\\uXXXX``, or ``\\UXXXXXXXX``
+    past U+FFFF. The characters of *keep* stay, by default the plain space.
+    So a bidi override, a zero-width space, a tag character or a variation
+    selector cannot hide text or move it. Other combining marks (Mn) stay:
+    each one draws as a visible mark on its letter. With *backslash* a
+    backslash is written as ``\\u005c`` too, so an escape in the text and an
+    escape of this function never read the same. JSON text needs no
+    *backslash*, because JSON already escapes it."""
+    out: list[str] = []
+    for ch in text:
+        if ch in keep:
+            out.append(ch)
+        elif (backslash and ch == "\\") or _unseen(ch):
+            code = ord(ch)
+            out.append(f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def _cut_line(line: str, size: int) -> str:

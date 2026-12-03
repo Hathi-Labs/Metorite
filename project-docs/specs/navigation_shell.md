@@ -1012,7 +1012,7 @@ manifest" section, and the spec-auditor refuses one without it.
 | My Tasks | personal | New task | `GET /projects/search` (`routes/projects/search.py:221`). `app/tasks/lib/searchHit.ts` decides where a hit opens | due today, overdue | Next actions | `task-manager` | Stop mounting the Projects palette and bell |
 | Calendar | personal | Plan my day (built). Block focus time is a target | — | — | Today | `task-manager` | Done 2026-10-10: its name, its day arrows and its tools are in its `AppTopBar` |
 | Email | personal | Write an email | email search | needs reply | Needs reply | `email-assistant` | Its palette commands become jobs. Its ⌘K handler goes. Its heading drift closed on 2026-10-10, when it took `AppTopBar` |
-| My WhatsApp | personal | Reply on WhatsApp (a link) | — | — | — | — | None beyond the manifest |
+| My WhatsApp (`preview` since 2026-11-30, QW-4) | personal | Reply on WhatsApp (a link). The bar and the coordinator row draw it only with the pane | — | — | — | — | None beyond the manifest |
 | Projects | across | New space | projects search | `pm_notifications` | Team pulse, At-risk work | `projects-assistant` | Its palette and bell move to the shell. `lib/chatDock.ts` becomes the dock's rule. Its tree groups by team (D22) |
 | People | people | Find a colleague (built). Request leave is a target | the directory | — | Out today | — | None beyond the manifest |
 | Knowledge | across | Find in Knowledge (a link) and Write a page (built 2026-10-18, WS-61 KB-12) | the Knowledge search, lexical only (`knowledge_base.md` §20.3) | — | — | — | None beyond the manifest. `knowledge_base.md` §11 owns the rest |
@@ -1279,6 +1279,11 @@ a specialist opens with that specialist. The app's own agent is a tool of
 the general agent, and the manifest's `agent` names the specialist that
 knows the app best.
 
+**RSA (owner, 2026-11-30).** The specialists of CRM, Email and Projects
+retire, so their apps have no agent of their own as a tool
+(`one_assistant_context.md` §10). Question RSA-Q2 there decides what an old
+chat with one of them does.
+
 **The context.** Each turn carries the app the member is in, and the facts
 that the app publishes through `useAssistantContext`. The facts are data.
 They name the open record and the view, and they never instruct.
@@ -1523,10 +1528,11 @@ display order stays as below.
   and `act_ref`.
 - `id` is `tasks:<task id>`, `approvals:<pending action id>`,
   `projects:<notification id>`, `email:<account id>:<thread id>`,
-  `reminders:<reminder id>` or `providers:<vendor>` (AO-2).
+  `reminders:<reminder id>`, `providers:<vendor>` (AO-2) or
+  `integrations:ask:<provider>` (WS-STU I8b-1b).
 - `kind` is `overdue`, `approval`, `due_today`, `notification`,
   `needs_reply`, `reminder_due`, `reminder_check`, `reminder_unconfirmed` or
-  `provider_alert` (AO-2).
+  `provider_alert` (AO-2) or `connection_ask` (WS-STU I8b-1b).
   The three reminder kinds come last in `KIND_ORDER`, in that order.
 - `act` is `done`, `read` or null. `done` runs
   `POST /projects/tasks/{act_ref}/complete`. `read` runs
@@ -1578,6 +1584,28 @@ is out of credit, is low, or serves again (`customer_console.md` §6A.17b).
 - The row is a link only, to the provider page of the Operator Console. It
   has no act, no feed signal and no sidebar count. Its app id is `providers`,
   and the client has no app entry for it, as for `studio`.
+
+**The connection ask source (WS-STU I8b-1b, task 3276, amended 2026-12-01).**
+This amendment adds the `integrations` source, the
+`integrations:ask:<provider>` item id and the kind `connection_ask`. It tells
+the admins of an org that members asked them to connect a provider
+(`ai_studio.md` §8.2).
+
+- The gate is `feature:integrations` and the right `integrations:manage`. A
+  member without the right gets the source `absent`.
+- Two flags gate it: `STUDIO_ORGS` and `STUDIO_CONNECTION_GATE_ORGS`. With
+  either flag off, the source reads `absent` and sends no SQL.
+- The rows come from `attention.open_asks`, the one reader of
+  `integration_attention`. The source writes no SQL.
+- The source gives one row for each provider, not one for each asker. The
+  detail gives the count of the askers and names no member. `at` is the
+  oldest ask of the provider.
+- The kind sorts right after `approval`, the oldest first. It yields to the
+  member's own work, as an approval does.
+- The row is a link only, to the connect flow of the owning app
+  (`setup_href_for`). It has no act, no feed signal and no sidebar count.
+  Its Reach class is `none`. The client has no app entry for it yet, so the
+  client drops the row until I8b-2 (see the I8b-1b row, trap 1).
 
 **The order.** Overdue rows come first, the oldest first. Then approvals,
 with the action that waited longest first, because the work of an agent
@@ -1760,7 +1788,7 @@ not hold, or for an app that is not live yet, does not render.
 | Preset | Pinned apps | My Day card order | "New" jobs first |
 |---|---|---|---|
 | Founder | Projects, Approvals, My Email, Chat | Needs you, Today, Team pulse (NS-5) | new-project ("New space"), invite, capture |
-| Sales manager | My Email, My WhatsApp, Projects, CRM (preview, renders when live) | Needs you (needs_reply first), Today, Next actions | compose, whatsapp-reply, capture |
+| Sales manager | My Email, My WhatsApp (preview since QW-4, renders when live), Projects, CRM (preview, renders when live) | Needs you (needs_reply first), Today, Next actions | compose, whatsapp-reply, capture |
 | Marketing lead | Projects, My Email, Chat | Needs you, Next actions, Today | capture, new-chat, compose |
 | Finance manager | Approvals, My Email, Projects, Invoices (preview, renders when live). ⚠️ NS-7 does not pin Invoices yet, because `nav.ts` has no Invoices pane | Needs you (approval first), Today | review-approvals, compose |
 | Operations manager | Projects, People, Calendar | Needs you, Today, Next actions, Out today (NS-5) | new-project, capture, find-person |
@@ -2570,8 +2598,8 @@ that kills each check) and `tests/unit/test_delegated_confirmation_card.py`
 
 Findings, not fixed here:
 
-- **No live pane names `whatsapp-assistant`.** My WhatsApp is live, and its
-  pane has no `agent`, so a delegation to it does not move the page.
+- **No live pane names `whatsapp-assistant`.** My WhatsApp is a `preview` pane
+  since 2026-11-30 (D241.14, QW-4), so a delegation to it does not move the page.
 - **FIXED by #978: `_PULL_INSTRUCTIONS` named one customer.** No shared
   prompt names a tenant now. Fence:
   `tests/unit/test_no_tenant_name_in_prompts.py`.

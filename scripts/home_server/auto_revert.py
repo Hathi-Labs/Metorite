@@ -135,6 +135,13 @@ Commands, for a test or another setup:
       gets no VERIFY: PASS line and no hand-over: a person acts. The parent
       of a culprit that ADDED the test, or that moved or renamed it, is such
       a case. PROBE_PYTEST_CMD sets the pytest command of the helper.
+      CIV-31h: the helper reads the outcome of each node id of its run, from
+      a pytest plugin. A failed test that ran with no pass (a skip, an xfail,
+      or no run) gives absent too, through its NOT_PASSED note. When pytest
+      exits 0 and that record is not there, the helper exits 3: "cannot judge".
+      CIV-31g: the helper runs pytest in a private network namespace with
+      lo up, and with Python 3.12, as CI does. When the namespace does not
+      start, it exits 3: "cannot judge", and no test runs on the box network.
   AUTO_REVERT_TIMEOUT_S [1800]   the limit of one probe
   GH_CMD [gh]
   AUTO_REVERT_CLAUDE_CMD [claude]   the headless session that opens the task
@@ -182,10 +189,16 @@ DEFAULT_TEST_CMD = f'bash {shlex.quote(PROBE_HELPER.as_posix())} "$@"'
 #: Fence: test_civ31f_the_absent_notes_are_one_contract.
 PROBE_ABSENT_NOTE = "probe_present_tests: these ids are absent from this tree, so they do not run:"
 PROBE_ALL_ABSENT = "probe_present_tests: ALL_ABSENT:"
+#: CIV-31h: the third note of PROBE_HELPER (NOT_PASSED_NOTE there). pytest
+#: exited 0, and the run record shows no pass for each id after it: a skip, an
+#: xfail, or no run. The ids follow it as they follow PROBE_ABSENT_NOTE.
+PROBE_NOT_PASSED_NOTE = "probe_present_tests: NOT_PASSED: these ids ran with no pass (a skip, an xfail, or no run), so they are no proof:"
 #: CIV-31f: the answer of a probe that exits 0 and left out at least one failed
 #: test, because it is not in the probed tree. No test ran for that id, so the
 #: answer is never a pass. A check that wants a fail calls it unknown. A check
 #: that wants a pass takes it, and marks the case vacuous (Case.vacuous).
+#: CIV-31h: a failed test that ran with no pass (PROBE_NOT_PASSED_NOTE) gives
+#: this answer too. A skip is no proof.
 ABSENT = "absent"
 BRANCH_PREFIX = "auto-revert/"
 #: The merge bot refuses HIGH. A revert goes in as STANDARD.
@@ -651,21 +664,25 @@ def probe_ids(cfg: Config, sha: str, ids: list[str]) -> tuple[str, list[str]]:
 
 
 def absent_ids(text: str) -> list[str] | None:
-    """The ids after the absent note of PROBE_HELPER, or None when no note is there.
+    """The ids after the notes of PROBE_HELPER, or None when no note is there.
 
-    Either note means absent. A wrapper can send stderr to stdout, so the
-    caller gives both. Fence: test_civ31f_the_absent_notes_are_one_contract.
+    Each note means absent. CIV-31h: so does PROBE_NOT_PASSED_NOTE, and its ids
+    join the list. A wrapper can send stderr to stdout, so the caller gives
+    both. Fence: test_civ31f_the_absent_notes_are_one_contract.
     """
+    notes = (PROBE_ABSENT_NOTE, PROBE_ALL_ABSENT, PROBE_NOT_PASSED_NOTE)
     lines = text.splitlines()
-    if not any(PROBE_ABSENT_NOTE in ln or PROBE_ALL_ABSENT in ln for ln in lines):
+    if not any(note in ln for ln in lines for note in notes):
         return None
     found: list[str] = []
     reading = False
     for ln in lines:
-        if PROBE_ABSENT_NOTE in ln:
+        if PROBE_ABSENT_NOTE in ln or PROBE_NOT_PASSED_NOTE in ln:
             reading = True
         elif reading and ln.startswith("  ") and ln.strip():
-            found.append(ln[2:].rstrip("\r"))
+            got = ln[2:].rstrip("\r")
+            if got not in found:
+                found.append(got)
         else:
             reading = False
     return found
@@ -1108,8 +1125,8 @@ def recheck_main(cfg: Config, ledger: Ledger, pr: str, data: dict[str, Any]) -> 
         f"{head} The failed tests give {', '.join(answers)} on the new tip {tip[:12]} of main. "
         "A flake, a fix in part, or a probe that cannot start. Or absent: a later commit "
         "moved, renamed or deleted a failed test, so no test ran for it, and it can still "
-        "fail under a new name. The revert PR stays open, and the merge bot holds it. A "
-        "person merges it or closes it.",
+        "fail under a new name. Or the test skips there (CIV-31h). The revert PR stays "
+        "open, and the merge bot holds it. A person merges it or closes it.",
     )
     data["person"] = tip
     write_open(cfg, pr, data)
@@ -1868,6 +1885,7 @@ class Case:
     proof_runs: int = 0
     #: CIV-31f: a check that wants a pass (the parent, a revert tree) got
     #: ABSENT. Some failed tests are not in that tree, so no test ran for them.
+    #: CIV-31h: or they ran with no pass there (a skip, an xfail).
     #: Set once and never cleared. Such a case gets no VERIFY: PASS line and no
     #: hand-over (verify_line).
     vacuous: bool = False
@@ -2192,7 +2210,10 @@ VACUOUS_REVERT = "revert"
 def doubt(got: str) -> str:
     """Why an answer that is not the wanted one stops the revert."""
     if got == ABSENT:
-        return "A failed test is not in that tree, so no test ran for it, and the pass cannot judge it."
+        return (
+            "A failed test is not in that tree, or it ran with no pass there (a skip, an "
+            "xfail), so the pass cannot judge it."
+        )
     if got.startswith("unknown"):
         return "The pass cannot judge it."
     return "A flake, or a later commit fixed it."
@@ -2217,9 +2238,10 @@ def mark_vacuous(case: Case, rep: Report, tree: str, where: str, left_out: list[
     known += [i for i in left_out if i not in known]
     if first:
         rep.fact(
-            f"vacuous=yes: these failed tests are not in {where}, so no test ran for them "
-            f"there: {', '.join(left_out) or 'the probe named no id'}. The pass counts the run "
-            "as a pass, and the revert PR gets no verify line and no hand-over (CIV-31f)."
+            f"vacuous=yes: these failed tests are not in {where}, or they ran with no pass "
+            f"there (a skip, an xfail): {', '.join(left_out) or 'the probe named no id'}. The "
+            "pass counts the run as a pass, and the revert PR gets no verify line and no "
+            "hand-over (CIV-31f, CIV-31h)."
         )
 
 
@@ -2334,19 +2356,25 @@ def fixed_on_new_tip(cfg: Config, case: Case, rep: Report) -> bool:
 
 
 def revert_message(case: Case) -> str:
-    # CIV-31f: the parent check runs first. When it ran no test, the message
-    # makes no claim that the failed tests pass.
-    proof = (
-        "The pass ran no test for some failed tests on the parent, because they are\n"
-        "not in that tree. A person verifies this revert (CIV-31f).\n\n"
-        if case.vacuous
-        else "The failed tests pass on this revert tree (CIV-31).\n\n"
+    """The message of the revert commit. It states only what the checks proved.
+
+    CIV-31h: build_and_prove makes the commit BEFORE the proof runs on it, so
+    the message says nothing of the revert tree. The PR body holds that proof.
+    CIV-31f: the parent check runs first. When it has no pass on the parent,
+    the message says so.
+    """
+    parent = (
+        "The pass has no pass of some failed tests on the parent. They are not in\n"
+        "that tree, or they ran with no pass there. A person verifies this revert\n"
+        "(CIV-31f).\n\n"
+        if VACUOUS_PARENT in case.absent
+        else ""
     )
     return (
         f'Revert "{case.subject}"\n\n'
         f"This reverts commit {case.culprit}.\n\n"
         f"The push batch run {case.run_id} of main is red. The bisect names this commit as the\n"
-        f"first bad commit. {proof}"
+        f"first bad commit.\n\n{parent}"
         f"Failed tests:\n{case.tests()}\n"
         f"Auto-Revert: {case.culprit}\n"
     )
@@ -2367,8 +2395,9 @@ def vacuous_text(case: Case) -> str:
     names = absent_list(case)
     listed = "".join(f"- `{i}`\n" for i in names) if names else "- (the probe named no id)\n"
     return (
-        "Vacuous proof (vacuous=yes): the proof ran no test on the parent or on the revert "
-        "tree for these failed tests, because they are not in those trees:\n"
+        "Vacuous proof (vacuous=yes): the proof has no pass on the parent or on the revert "
+        "tree for these failed tests. They are not in those trees, or they ran with no pass "
+        "there (a skip, an xfail):\n"
         f"{listed}"
         "So the checks do not prove that this revert fixes main. The bisect can name the "
         "wrong commit, such as one that moved or renamed a test. A person verifies the "
@@ -2380,14 +2409,14 @@ def pr_body(case: Case) -> str:
     c, p, r, tip = case.culprit[:12], case.parent[:12], case.revert_sha[:12], case.tip[:12]
     # CIV-31f: a check that left out a failed test does not say "pass".
     parent_line = (
-        f"- They fail on {c}. On its parent {p}, no test ran for the failed tests in the "
-        "list below, because they are not in that tree.\n"
+        f"- They fail on {c}. On its parent {p}, the failed tests in the list below have "
+        "no pass. They are not in that tree, or they ran with no pass there.\n"
         if VACUOUS_PARENT in case.absent
         else f"- They fail on {c}, and pass on its parent {p}.\n"
     )
     revert_line = (
-        f"- On this revert tree {r}, on {tip}, no test ran for the failed tests in the list "
-        "below, because they are not in that tree.\n\n"
+        f"- On this revert tree {r}, on {tip}, the failed tests in the list below have no "
+        "pass. They are not in that tree, or they ran with no pass there.\n\n"
         if VACUOUS_REVERT in case.absent
         else f"- They pass on this revert tree {r}, on {tip}, in {case.proof_runs} of "
         f"{FLAKE_RUNS} runs.\n\n"
@@ -2427,8 +2456,8 @@ def unverified(case: Case) -> list[str]:
         )
     if case.vacuous:
         why.append(
-            "the proof ran no test for a failed test on the parent or on the revert tree, "
-            "because that test is not in those trees (vacuous=yes)"
+            "the proof has no pass for a failed test on the parent or on the revert tree, "
+            "because that test is not in those trees or ran with no pass there (vacuous=yes)"
         )
     if case.proof_runs != FLAKE_RUNS:
         why.append(
@@ -2501,14 +2530,26 @@ def decide(cfg: Config, ledger: Ledger, result: dict[str, Any], rep: Report) -> 
             f"vacuous={'yes' if case.vacuous else 'no'} "
             f"task_id={case.task_id or case.task_why} Task: {case.task_ref}.",
         )
+        # CIV-31h: `on` posts the comment only after the hand-over, only for a
+        # verified revert PR, and only on a culprit PR (open_revert). So dry
+        # prints it only then.
+        verified = verify_line(case).startswith("VERIFY: PASS")
+        if not verified:
+            rep.fact(
+                "`on` would post no comment on the culprit's PR: the revert PR is not "
+                "verified, so `on` stops before the hand-over, and a person acts."
+            )
+        elif not case.pr:
+            rep.fact("`on` would post no comment: the culprit has no PR.")
         rep.block(
             "The PR that `on` would open",
             f'Branch: {case.branch}\n\nTitle: Revert "{case.subject}"\n\n{pr_body(case)}',
         )
-        rep.block(
-            "The comment that `on` would post",
-            f"On PR {case.pr or 'none'}:\n\n{pr_comment(case, '(the new PR)')}",
-        )
+        if verified and case.pr:
+            rep.block(
+                "The comment that `on` would post",
+                f"On PR {case.pr}:\n\n{pr_comment(case, '(the new PR)')}",
+            )
         rep.block("The task that `on` opens again after the merge", reopen_preview(cfg, case))
         return f"WOULD REVERT {case.culprit[:12]} (dry: nothing written to GitHub or main)."
     return open_revert(cfg, ledger, rep, case)

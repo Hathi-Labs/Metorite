@@ -11,6 +11,7 @@
 // records, and a start over that removes them after a download.
 
 import type { ConnectionInfo, CrmMode } from "./connect";
+import { productName } from "@/lib/brand";
 
 export const SETUP_ANCHOR = "crm-setup";
 
@@ -55,18 +56,18 @@ export type HubAction = {
 export const ACTIONS: Record<HubActionId, HubAction> = {
   "use-metorite": {
     id: "use-metorite",
-    label: "Use Metorite",
-    explain: "Metorite becomes your CRM, with pipeline stages that you can change.",
+    label: `Use ${productName()}`,
+    explain: `${productName()} becomes your CRM, with pipeline stages that you can change.`,
   },
   "connect-zoho": {
     id: "connect-zoho",
     label: "Connect Zoho",
-    explain: "Metorite shows your Zoho CRM records here and keeps them up to date.",
+    explain: `${productName()} shows your Zoho CRM records here and keeps them up to date.`,
   },
   "sync-now": {
     id: "sync-now",
     label: "Sync now",
-    explain: "Metorite reads the latest changes from Zoho now.",
+    explain: `${productName()} reads the latest changes from Zoho now.`,
   },
   disconnect: {
     id: "disconnect",
@@ -83,9 +84,9 @@ export const ACTIONS: Record<HubActionId, HubAction> = {
   // each name says what happens to the records. This one removes them.
   "switch-to-metorite": {
     id: "switch-to-metorite",
-    label: "Switch to Metorite, start empty",
-    explain: "Every record goes, and Metorite becomes your CRM with new pipeline stages.",
-    dialog: { then: "native", title: "Switch to Metorite, start empty" },
+    label: `Switch to ${productName()}, start empty`,
+    explain: `Every record goes, and ${productName()} becomes your CRM with new pipeline stages.`,
+    dialog: { then: "native", title: `Switch to ${productName()}, start empty` },
   },
   "start-over": {
     id: "start-over",
@@ -110,7 +111,7 @@ export const ACTIONS: Record<HubActionId, HubAction> = {
  * hub's files name one. The label is also the title of the dialog.
  */
 export const KEEP_RECORDS_SWITCH = {
-  label: "Switch to Metorite, keep the Zoho records",
+  label: `Switch to ${productName()}, keep the Zoho records`,
   explain: "Every Zoho record stays and you can edit it here, and Zoho stops syncing.",
 } as const;
 
@@ -119,7 +120,7 @@ export const CONNECT_FROM_NATIVE: HubAction = {
   id: "connect-zoho",
   label: "Connect Zoho",
   explain:
-    "Every record goes, then Zoho asks you to connect, and Metorite imports your Zoho records.",
+    `Every record goes, then Zoho asks you to connect, and ${productName()} imports your Zoho records.`,
   dialog: { then: "mirror", title: "Connect Zoho" },
 };
 
@@ -177,7 +178,7 @@ export function hubActions(state: HubState, mirrorOn: boolean, switchInCard = fa
 
 /** The mode, as the hub says it. */
 export function modeLabel(mode: CrmMode): string {
-  if (mode === "native") return "Metorite is your CRM";
+  if (mode === "native") return `${productName()} is your CRM`;
   if (mode === "mirror") return "Synced from Zoho";
   return "Not set up";
 }
@@ -205,7 +206,7 @@ export function hubNote(state: HubState): string {
     case "mirror-needs-reset":
       return "The new Zoho account is not the one these records came from. The two accounts never mix.";
     case "mirror-connected":
-      return "Zoho owns these records. Metorite keeps them up to date.";
+      return `Zoho owns these records. ${productName()} keeps them up to date.`;
     case "native":
       return "Your team keeps its leads, deals and contacts here.";
     default:
@@ -218,6 +219,8 @@ export function hubNote(state: HubState): string {
 export type RecordCounts = {
   counts: Record<string, number>;
   total: number;
+  /** The Salesforce copy. Apart from `counts` and `total` (MIR-1b). */
+  salesforce_records?: number;
 };
 
 /** The entities, in the order the hub and the dialog list them. */
@@ -230,10 +233,35 @@ export const COUNT_LABELS: ReadonlyArray<readonly [string, string]> = [
   ["module_records", "Other Zoho records"],
 ];
 
+export const SALESFORCE_KEY = "salesforce_records";
+
+/**
+ * One line for each entity. A Salesforce copy adds one more line at the end.
+ * It shows only when `salesforce` is above zero, so the dialog of an org with
+ * no copy is as it was. The hub passes no `salesforce` and gets no line.
+ */
 export function countLines(
   counts: Record<string, number> | null | undefined,
+  salesforce = 0,
 ): { key: string; label: string; count: number }[] {
-  return COUNT_LABELS.map(([key, label]) => ({ key, label, count: counts?.[key] ?? 0 }));
+  const lines = COUNT_LABELS.map(([key, label]) => ({ key, label, count: counts?.[key] ?? 0 }));
+  return salesforce > 0
+    ? [...lines, { key: SALESFORCE_KEY, label: "Salesforce records (the copy)", count: salesforce }]
+    : lines;
+}
+
+/**
+ * The lines of the dialog table. `own` goes above "In all" and sums to it.
+ * `copy` is the Salesforce line, or null. It goes BELOW "In all", because the
+ * total leaves the copy out.
+ */
+export function countRows(
+  counts: Record<string, number> | null | undefined,
+  salesforce = 0,
+): { own: ReturnType<typeof countLines>; copy: ReturnType<typeof countLines>[number] | null } {
+  const lines = countLines(counts, salesforce);
+  const copy = lines.find((l) => l.key === SALESFORCE_KEY) ?? null;
+  return { own: lines.filter((l) => l.key !== SALESFORCE_KEY), copy };
 }
 
 /** "1,234", with the grouping that the import progress uses. */

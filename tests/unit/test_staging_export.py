@@ -138,6 +138,17 @@ def test_the_minimise_step_blanks_push_keys_plugin_auth_and_code_hashes() -> Non
         assert part in parts, part
 
 
+def test_the_minimise_step_deletes_the_pairing_rows_and_link_credentials() -> None:
+    """WS-LNK LNK-2 (migration 582): a pairing row holds two code hashes, and
+    a credential row holds the hash of a link credential. Step 6 refuses a
+    value in a `code_hash` or `credential` column, so both deletes come
+    BEFORE it. The behaviour is proven in ``test_staging_minimise_r8.py``."""
+    sql = (_ROOT / "infra/staging/minimise.sql").read_text(encoding="utf-8")
+    body = sql.split("-- 6. Nothing credential-shaped is left.", 1)[0]
+    assert "DELETE FROM public.connector_pairing;" in body
+    assert "DELETE FROM public.connector_link_credential;" in body
+
+
 def test_the_credential_names_match_any_token_and_key() -> None:
     """LD-8c, review finding 4: a part list of four token names let
     `access_token`, `auth_token`, `id_token` and `bot_token` through. `token`

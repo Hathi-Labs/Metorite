@@ -747,3 +747,59 @@ def test_the_rate_card_still_ships_unpriced() -> None:
     suite = (_ROOT / "tests" / "unit"
              / "test_customer_console_sql.py").read_text(encoding="utf-8")
     assert "def test_the_rate_card_ships_unpriced" in suite
+
+
+# ── AROH-4: an organization's own Vertex row stops the machine identity ─────
+
+
+def test_an_own_vertex_row_skips_the_machine_identity(eng, monkeypatch) -> None:
+    """Review P2 of AROH-4, against a real table (R8).
+
+    While Vertex is on, the machine's Google identity signs a ``vertex_ai``
+    call, and the account is ours. An organization with a live row of its
+    own chose to pay Google itself. Its step is skipped (None), so its calls
+    never bill our project. A platform row stays ignored. A revoked row is
+    not live, so that organization gets the machine identity.
+    """
+    from customer_console import vertex_identity
+    from customer_console.router import Credential, provider_credential
+
+    monkeypatch.setenv(vertex_identity.PROJECT_ENV, "aroh-test-project")
+    machine = Credential("", None, False)
+    own, revoked, plain = (_org(eng) for _ in range(3))
+    planted: list[str] = []
+    try:
+        with eng.begin() as conn:
+            ids = {
+                slug: str(conn.execute(
+                    text("SELECT id FROM organization WHERE slug = :s"), {"s": slug},
+                ).scalar())
+                for slug in (own, revoked, plain)
+            }
+            # ⚠️ Ciphertext nothing decrypts: no Vertex read may decrypt.
+            # ON CONFLICT: a live platform row from another run may sit here.
+            for org, gone in ((None, False), (ids[own], False), (ids[revoked], True)):
+                row = conn.execute(
+                    text(
+                        "INSERT INTO provider_credential (provider, organization_id, "
+                        "secret_enc, revoked_at) VALUES ('vertex_ai', CAST(:o AS uuid), "
+                        "'not-a-real-secret', CASE WHEN :g THEN now() END) "
+                        "ON CONFLICT DO NOTHING RETURNING id"
+                    ),
+                    {"o": org, "g": gone},
+                ).scalar()
+                if row is not None:
+                    planted.append(str(row))
+        with eng.begin() as conn:
+            assert provider_credential(conn, provider="vertex_ai", org_id=ids[own]) is None
+            for slug in (revoked, plain):
+                found = provider_credential(conn, provider="vertex_ai", org_id=ids[slug])
+                assert found == machine, slug
+            assert provider_credential(conn, provider="vertex_ai", org_id=None) == machine
+    finally:
+        with eng.begin() as conn:
+            for row_id in planted:
+                conn.execute(
+                    text("DELETE FROM provider_credential WHERE id = CAST(:i AS uuid)"),
+                    {"i": row_id},
+                )

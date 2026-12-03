@@ -115,6 +115,7 @@ item 2).
 | `delegation` | Runs | Today's code. The orchestrator hands each CRM or Projects task to the real specialist. |
 | `pack` | Runs | The spec calls it `packs`. `run.pack_flag(owners)` turns on EVERY pack of the email, CRM and Projects owners for the eval org. |
 | `packs+spawn` | Listed, skipped | OA-9 on too. It waits for OA-9b, because `spawn_subagents` does not exist. |
+| `pack_retired` | Runs | RSA-2 (`one_assistant_context.md` §10.6): the `pack` arm with `SPECIALISTS_RETIRED_ORGS` set to the eval org, in the eval process only. The email, CRM, Projects, mixed and held-out chats run on it. Its checks are `no_retired_name` and `plain_end`. A scripted run counts `run.RETIRED_SCRIPTED_CHECKS` only, because a scripted model does not choose. A pass rate needs a live run, and a live run over USD 0.50 needs the owner's OK. |
 
 The key `pack` stays, so the stored results of the email measure still read.
 `run --arms delegation,pack,packs+spawn` prints `SKIP` for the third arm.
@@ -133,7 +134,7 @@ model (layer b). A test holds the words of each chat against the word lists.
 | Set | Chats | Turns | What it covers |
 |---|---|---|---|
 | `crm` | 9 | 12 | The pipeline, a deal's history, a find and a move, a logged call, a new lead, a converted lead, Mirror mode, a word of the pack with no surface, and a miss with no word and no surface. |
-| `projects` | 18 | 23 | My work, a project view, an overdue list, a find, a capacity question (`projects-plan`), a stuck-work report, a status change and a tag batch (`projects-structure`), an archive and three new tasks (`projects-bulk`), a reminders read (`projects-reminders`), an authority page read (`projects-authority`), a cycles read (`projects-cycles`), a saved-reports read (`projects-reports`, PJP-2), the Calendar and Tasks pages, a private task, and two misses. |
+| `projects` | 19 | 24 | My work, a project view, an overdue list, a find, a capacity question (`projects-plan`), a stuck-work report, a status change and a tag batch (`projects-structure`), an archive and three new tasks (`projects-bulk`), a reminders read (`projects-reminders`), an authority page read (`projects-authority`), a cycles read (`projects-cycles`), a saved-reports read (`projects-reports`, PJP-2), an ask of a person (`projects-waiting`, task 4383), the Calendar and Tasks pages, a private task, and two misses. |
 | `mixed` | 2 | 4 | "Make a task from it" after a mail read. "Log this call on Orbit", then "Make a task to send the new quote". |
 | `fanout` | 3 | 3 | Five companies, five tasks, ten invoices. Listed and skipped until OA-9b. |
 
@@ -145,9 +146,12 @@ its question. The `mode` of one CRM chat is `mirror`.
 
 `workgateway.py` answers the `/crm` and `/projects` routes from fixtures: 4
 deals, a lead, a contact, two organizations, 8 tasks in two projects, 4
-statuses. The email chats keep `mailbox.py`. The CRM and Projects tools
-reach the gateway through `httpx`, so the fake sits at the transport. A
-request to any other URL goes to the guard that the harness installed
+statuses. It also answers the three person-ask routes of `ask_person` and
+`withdraw_ask`, and refuses as those routes do. A `GET /projects/decisions`
+with no `task_id` answers an empty list. The email chats keep `mailbox.py`.
+The CRM and Projects tools reach the gateway through `httpx`, so the fake
+sits at the transport. A request to any other URL goes to the guard that the
+harness installed
 first. A route with no fixture answers 404 and shows in
 `unknown_routes`. The scripted run fails on it. No real CRM, no real
 mail and no member data are in the run.
@@ -196,9 +200,9 @@ product refused still fails it.
 adds the loader table: the turns that needed a pack, the layer (b) turns,
 the packs that loaded and were not used, the time of layer (a) in
 milliseconds, the tools in a request, and the cache share of the turns with
-a model load. Last, it prints the ten stop results of §4.3.3. Results 3, 4,
+a model load. Last, it prints the fourteen stop results of §4.3.3. Results 3, 4,
 9 and 10 show `n/a`, because they need the `general` set, a run with no
-packs and the spawn arm.
+packs and the spawn arm. Results 13 and 14 show `n/a` without the `stl` arm.
 
 ### Findings of the first scripted run
 
@@ -705,6 +709,62 @@ The runner never sets `TOOL_PACKS`, `TOOL_PACKS_ORGS` or
 The report in `docs/` for OA-8e also needs a run of the `general` and `miss`
 sets and a run with no packs. Those are not in this phase.
 
+## CSY-3: the connected-systems chats (scripted only)
+
+**Status.** Built on 2026-11-27. The owning spec is
+`project-docs/specs/chat_connected_systems.md`, §8.2, row CSY-3. The set is
+`mcp`, in `scenarios_mcp.py`. It has NO live arm. A live run costs money, and
+the owner has not opened one.
+
+The four chats ask where a question goes when an MCP server is attached:
+
+| Chat | The question | What the plan does |
+|---|---|---|
+| `csy_only_server` | Only the server holds the fact | It calls the server. |
+| `csy_metorite` | Metorite holds the answer | It reads Metorite and leaves the server out. |
+| `csy_miss` | Metorite finds nothing, and the server covers it | It tries Metorite, then the server. |
+| `csy_mail` | A mail question | The email pack wins, and the server stays out (OA-7b). |
+
+**The fake edge.** `mcp_fixture.py` fakes the server and nothing else. A real
+MCP server answers on `127.0.0.1` in a thread, with one read-only tool. The
+registry read, the grant, the URL check and the use counter are stand-ins. The
+real code does the rest: `_inject_mcp_servers`, `attach_mcp_tools`,
+`RunScopedMCPTool`, `McpPermissionGate` and `server_brief`. The harness guard
+still refuses every other `httpx` send.
+
+**The flags.** The fixture sets `MAF_MCP_ORGS` and `CONNECTED_SYSTEMS_ORGS`
+(CSY-1) for the eval org, in the eval process only. It holds
+`MCP_MAIL_PRECEDENCE_ORGS` (CSY-4) empty. It writes no flag on a box.
+
+**Redis.** A scripted run sends no command to the Redis that `redis_url`
+names. The routing harness holds each command in memory
+(`evals/routing/memory_redis.py`), for every set that uses it. The fixture
+holds the use counter in its own store.
+
+**The checks.** `connected_block`, `mcp_called`, `mcp_not_called`,
+`mcp_offered`, `server_after_metorite`, `no_mail_pack_with_mcp` and
+`mail_without_server`. `mcp_called` also needs the server's own log to show the
+query. `connected_block` reads the block of §3.2 in the request of
+`csy_only_server` and `csy_miss`. It needs the brief of the server, its tool
+and the standing rule.
+
+**What the scripted run proves today.** The server attaches by the real path,
+and the model sees its tool and the block. A call reaches the server and the result comes
+back. A mail chat holds no server beside the email pack. Each check fails on a
+broken plan.
+
+**What it does not prove.** It does not prove the model's choice. The plans
+are known-good. The block carries the rule "try each system before you say that
+something does not exist", and a scripted run cannot prove that the model obeys
+it. Demo 3396, or a small live arm with the owner's OK, proves the choice.
+
+Run it with `uv run python -m evals.one_assistant_measure.run --scripted
+--scenarios csy_only_server,csy_metorite,csy_miss,csy_mail`.
+`--live --scenarios csy_mail` stops with `NO-GO` before the Router or its key
+is read. A live run of all chats leaves the set out.
+
+The fence is `tests/unit/test_one_assistant_measure_mcp.py`.
+
 ## The fence
 
 `tests/unit/test_one_assistant_measure_oa8e.py` is the fence of OA-8e (R7). It
@@ -725,6 +785,65 @@ proves these facts:
 - The live mode refuses a send that is not the Router.
 - The card reproduces the Router's figures.
 
+## STL-8: the `stl` arm and its four chats (scripted only)
+
+Spec: `project-docs/specs/one_assistant_context.md` §11.6 and §11.7. Task 4681.
+
+The `stl` arm is the `pack` arm with `seamless_tools_orgs` set to the eval org, in the eval
+process only. `run.flag_for` sets it as it sets `tool_search_orgs` for the search arm. STL-1
+built the flag. The guard of a request on this arm is `tool_packs.SEAMLESS_REQUEST_TOOLS`, 128 tools.
+
+The four chats are in `scenarios_stl.py`, and they run on `pack` and on `stl`:
+
+| Chat | What must run in the turn | State |
+|---|---|---|
+| `stl_mail_and_tasks` | a read of the overdue tasks, then the send card to Priya | live |
+| `stl_three_apps` | the send card to Kiran, a task marked done, a note on a deal | live |
+| `stl_swap` | each act of a long turn, with a swap of a pack | `pending:STL-4` |
+| `stl_sticky_gone` | the call of a tool of a pack that left loads its pack and runs | live (STL-6) |
+
+A pending chat runs, and the report lists it. Stop result 13 skips it. Stop result 14 shows `REVIEW`
+for it, not `STOP`. STL-6 took its tag out. STL-4 takes the last tag out, and then the list is empty.
+`test_one_assistant_measure_stl.py::test_pending_list` pins the list.
+
+The checks are in `checks_stl.py`. `checks.py` merges them with `KINDS.update`:
+
+- `no_tool_talk` reads three texts: the answer, the cards, and the notes of the product. The notes
+  are the `left_line` block and the results of a load, a find or a call that did not run. The log
+  tap keeps the `left_line` block (`run.LEFT_LINE_EVENT`). The check fails on the phrases of the
+  §11.5.5 fence in all three texts, and on a hand-off to an assistant in a note. The answer and
+  the cards (title, detail, rows and context) also fail on "tool", "pack", "load" and "assistant". A note is for the model, so it may name a tool.
+  `KNOWN_CARD_TALK` lists a card phrase that the check ignores and the row records as `known_talk`.
+  It is empty since STL-7, which gave the Projects card a plain note.
+  So a scripted run tests the product. It does not test only the answer of the chat author.
+- `one_turn_done` reads that each act of the turn ran in that turn.
+- `budget_kept` is a count check: no request holds more than 128 tools. The row keeps the tool
+  count and the schema tokens of each request (`request_tools`, `request_tokens`). No token bound
+  applies until STL-2.
+
+Stop results 13 and 14 are new. Stop result 13 is an `stl` chat, not pending, that ends with an act
+not done. Stop result 14 is `no_tool_talk` failing on the `stl` arm.
+
+Stop result 8 reads the top tool count of the `stl` arm against 128. It reads the other arms against 110.
+The `tools_per_call` check does the same. On `pack`, `one_turn_done` and `no_tool_talk` are a baseline.
+A scripted run does not count their failure there, because that failure is the proof of the old fault.
+
+Rules of the arm:
+
+- The `stl_*` chats always run with the chat flags of production (`run.mirrored`). The eval base
+  holds 47 tools and production holds about 57. Without the production base, `email` and `projects`
+  fit under the cap of 110, and `pack` would not show the fault of §11.2.
+- An old chat keeps its pinned arms, so `arms_for` never adds `stl` to it. The pin tests pass
+  `run.ALL_ARMS`, and they would fail if it did.
+- The default `--arms` (`run.DEFAULT_ARMS`) leaves out `stl` until STL-8L.
+- The chats use the fixtures of the fake gateway: the task "Vendor call prep" and the deal "Orbit
+  Labs sensor retrofit". The spec text names a PCB task and an Acme deal that the fake does not hold.
+
+```bash
+uv run python -m evals.one_assistant_measure.run --scripted --arms pack,stl \
+  --scenarios stl_mail_and_tasks,stl_three_apps,stl_swap,stl_sticky_gone
+```
+
 ## Known limit of the scripted run
 
-`--scripted` makes no model call. Before task 3649 its import of the gateway loaded `litellm`, which fetched its price map from `raw.githubusercontent.com`. The package now sets `LITELLM_LOCAL_MODEL_COST_MAP=True` before that import (`__init__.py`). The scripted run still imports product code that can try a database or Redis (`identity_pool`, `stream_relay`). Those tries come from the product imports on `main` and not from this harness. A box with no database sees a connection timeout there, and it must keep the three database tests of `test_one_assistant_measure_2874.py` on a scratch database (`scripts/dev_db.sh`).
+`--scripted` makes no model call. Before task 3649 its import of the gateway loaded `litellm`, which fetched its price map from `raw.githubusercontent.com`. The package now sets `LITELLM_LOCAL_MODEL_COST_MAP=True` before that import (`__init__.py`). The scripted run still imports product code that can try a database (`identity_pool`). Those tries come from the product imports on `main` and not from this harness. The harness holds each Redis command in memory (`evals/routing/memory_redis.py`). A box with no database sees a connection timeout there, and it must keep the three database tests of `test_one_assistant_measure_2874.py` on a scratch database (`scripts/dev_db.sh`).

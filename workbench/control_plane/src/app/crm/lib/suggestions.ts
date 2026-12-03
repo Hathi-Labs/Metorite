@@ -13,6 +13,7 @@
 import { CrmError, type CrmModeBody } from "./api";
 import { humanizeKey } from "./connect";
 import type { EntitySlug } from "./types";
+import { productName } from "@/lib/brand";
 
 /** A core list, as the gateway's items name it. */
 export type SlotWord = "company" | "contact" | "lead" | "deal";
@@ -186,7 +187,7 @@ export const DISMISS_LABEL = "Dismiss";
 export const UNDO_LABEL = "Undo";
 export const SUGGESTIONS_TITLE = "Suggestions";
 export const SUGGESTIONS_NOTE =
-  "Metorite reads your Zoho and suggests where an empty list can find its records. Nothing changes until you choose.";
+  `${productName()} reads your Zoho and suggests where an empty list can find its records. Nothing changes until you choose.`;
 export const NO_SUGGESTIONS = "No suggestion waits for you.";
 export const PREVIEW_UNREAD = "The records did not load. Try again.";
 /** A 409 `plan_moved`: the field map changed after the admin opened the suggestion. */
@@ -217,7 +218,7 @@ export function undoneLine(listLabel: string): string {
 }
 
 export function dismissedLine(s: Suggestion, listLabel: string): string {
-  return `Metorite will not suggest ${s.label} for ${listLabel} again, unless your Zoho changes.`;
+  return `${productName()} will not suggest ${s.label} for ${listLabel} again, unless your Zoho changes.`;
 }
 
 /** The line of a list in use, in CRM settings. */

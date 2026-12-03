@@ -74,8 +74,12 @@ OFF. PK-2 (email) and PK-3 (reminders) are not built.
 feed reads the kind mutes (§6.6) and the affinity of each kind (§7). It is
 dark behind `MY_DAY_LEARN_ORGS`, default empty, so the answer keeps its
 bytes. The reach loop and the briefs read the same feed, so a mute reaches
-them too. `proactive_loop.md` §7.2 holds the pins. The rest of MD-9 is not
-built.
+them too. `proactive_loop.md` §7.2 holds the pins.
+
+**MD-9, "Why am I seeing this", is BUILT, 2026-11-26** (LOOP-4b, task 4006,
+no migration). Each card of a listed org holds `why_seen`, and the card menu
+shows it in a box. It is dark behind the same flag. The rest of MD-9 is not
+built. That includes the judged group and weight in words.
 
 The rest of this file is not built. The open AGENT-SAFE tickets are MD-4,
 MD-6b, MD-6c (the build only), MD-7, MD-8, MD-9 and MD-12.
@@ -395,6 +399,7 @@ sets the group. A ticket that adds a kind adds its row in the same PR.
 | `colleague_out` | For your information |
 | `agent_asks` | Needs you |
 | `agent_questions` | Needs you |
+| `idle_work` | Needs you |
 | `digest_ready` | For your information (WS-53 CRM-Q28) |
 | `crm_open_questions` | Needs you while a money question is open, else For your information (WS-53 CRM-Q32, specified 2026-10-17) |
 
@@ -576,6 +581,7 @@ nothing (`navigation_shell.md` §4.5, "No second arithmetic").
 | `agent_done` | A chat run that I started finished while I was away | Template from the run | Open chat | None | MD-3. It reads WS-51's run state |
 | `agent_asks` | A run waits for my answer (`chat_pending_ask`) | Template | Open chat | None | MD-3. Feed only, until a §7.2 amendment. BUILT in MD-3f, source `chat` (§5.9 item 14) |
 | `agent_questions` | An agent question waits on me: I created the task, I am an assignee, or my agent asked (`GET /projects/agent-questions?scope=mine`) | Template: the project path, the oldest question, its options and how many more wait | Answer (opens the list in Projects) | None | WS-55 EA-18c. One card, source `agent_questions`, dark behind `AGENT_QUESTIONS_ORGS`. BUILT 2026-11-11, not merged (task 1808). Dark behind `AGENT_QUESTIONS_ORGS` and `MY_DAY_PROVIDERS`. A member with no open question sees no card |
+| `idle_work` | The machines that I may see hold idle work: M, the sum of `would` over S1 to S7 and UNKNOWN in the rows that are not offline (`GET /agent-machines`, `agent_coordination.md` §3.12.21) | Template: how many machines hold how many items | Open the Agents map | None. The card shows no text of a box | IDLE-6d (task 4498). One card, source `idle_work`. BUILT 2026-12-02. Dark behind `AGENT_BOX_HEALTH_ORGS` and `MY_DAY_PROVIDERS`. With no count, no card |
 | `whatsapp_waiting` | A WhatsApp thread waits for me | Template | Open thread | None | MD-9 |
 
 ### 5.7 The cards about the day itself
@@ -756,6 +762,7 @@ needs kind still starts above it.
 | `needs_reply` | 44 |
 | `agent_asks` | 43 |
 | `agent_questions` | 43 (WS-55 EA-18c, ties with `decision`) |
+| `idle_work` | 42 (IDLE-6d, below `agent_questions`, ties with `promise_due`) |
 | `promise_due` | 42 |
 | `crm_followup_due` | 41 |
 | `block_overlap` | 40 |
@@ -794,6 +801,7 @@ These rows join the table of §4.3 and `feed_rank.group`.
 | `colleague_out` | For your information |
 | `agent_asks` | Needs you |
 | `agent_questions` | Needs you |
+| `idle_work` | Needs you |
 | `digest_ready` | For your information (WS-53 CRM-Q28) |
 | `crm_open_questions` | Needs you while a money question is open, else For your information (WS-53 CRM-Q32, specified 2026-10-17) |
 
@@ -819,6 +827,7 @@ note is a change of the task. The fence covers every kind of `BASE`
 | `deal_close_passed` | `due_at`, the close date at 00:00 in the zone of the member |
 | `agent_asks` | `waiting_since`, the newest `asked_at` on the thread |
 | `agent_questions` | `waiting_since`, the NEWEST `asked_at` of the whole "mine" list, so a new question brings a dismissed card back |
+| `idle_work` | None. The id is the UTC date of the newest report, so a dismiss holds for that day (IDLE-6d) |
 | `colleague_out` | None. The id is the day, so a dismiss holds for that day |
 | `digest_ready` | None. The id is the week, so a dismiss holds for that week (WS-53 CRM-Q28) |
 | `crm_open_questions` | None. The id is the UTC date of `new_at`, so a dismiss holds for that day (WS-53 CRM-Q32) |
@@ -855,6 +864,7 @@ Two names are not allowed:
 | `colleague_out` | Colleague away |
 | `agent_asks` | Waiting for your answer |
 | `agent_questions` | Waiting for your answer |
+| `idle_work` | Idle work |
 
 #### 7. The budget, and the rule for the flip
 
@@ -1011,6 +1021,7 @@ slice gives these facts and no others:
 | `colleague_out` | `out`, a list of names, and `task`, a title |
 | `agent_asks` | `waiting_since` |
 | `agent_questions` | `waiting_since` |
+| `idle_work` | `total` (M) and `machines` |
 
 ⚠️ **No task kind of MD-3c carries a state fact, also not `due_at`.** A
 notification card has no `due_at`. A task kind that carried one would change
@@ -2400,6 +2411,9 @@ and is off by default (`packages/acb_memory`).
 
 `GET /shell/feed?limit=` gives 40 cards by default, and 80 at most.
 
+**LOOP-4b adds one card field.** `why_seen` is a list of sentences, only for an
+org in `MY_DAY_LEARN_ORGS`. `proactive_loop.md` §7.2 holds its rules.
+
 ```json
 {
   "cards": [
@@ -2529,7 +2543,8 @@ this spec disagree, this spec wins.
 
 1. **"Why am I seeing this".** The card menu shows the score terms in words:
    "Due in 2 hours. You act on most overdue cards." It builds trust, and it
-   is the first thing a member asks of a chief of staff.
+   is the first thing a member asks of a chief of staff. LOOP-4b uses the
+   sentences of `proactive_loop.md` §7.2, and it shows no score.
 2. **Ask about this card.** One menu row opens the assistant dock with the
    card as context. The dock owns the talk (`navigation_shell.md` §7.1).
 3. **Teach My Day.** "Not useful" and its one line are the training. No
@@ -4157,7 +4172,11 @@ that the learner lowers. This spec stays the owner of the feed parts.
 `MY_DAY_LEARN_ORGS`. For a listed org, the state join drops a muted kind
 before the order, and a needs card goes to Later at worst. The join adds the
 affinity of the main kind. `feed_decide._habits` is the one count read.
-"Why am I seeing this" is LOOP-4b, and it waits for a spec edit.
+
+**LOOP-4b is BUILT, 2026-11-26, dark** (task 4006). It is "Why am I seeing
+this", and `proactive_loop.md` §7.2 holds its pins W1 to W5. The words about
+the judged group and weight above are not built, because the judged path
+changes no live card (pin W5).
 
 The affinity of a needs card never goes below 0 in the score, so the
 per-app cut cannot drop it. The reach loop, the briefs and the chat brief read

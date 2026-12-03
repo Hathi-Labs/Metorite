@@ -45,7 +45,12 @@ and takes no ambient tenant, so a worker thread could not resolve it.
    ``TokenBudgetComposedStrategy`` runs over ``ToolResultCompactionStrategy``
    and then ``SlidingWindowStrategy``. ``SummarizationStrategy`` is excluded,
    because it calls a model. A ``session_json`` above
-   ``maf_session_max_bytes`` is refused.
+   ``maf_session_max_bytes`` is refused. The tool result strategy is
+   :class:`FramedToolResultCompactionStrategy` (task 3849). When MAF's fold
+   cuts its text at 4,096 characters, each block of ``acb_skills.untrusted``
+   in it stays whole or goes. A load sends each cut fold of the stored
+   session through the same repair first (:func:`repair_stored_folds`, task
+   4423), so a fold that a save before task 3849 cut gives no open block.
 8. **One outcome line per load**: ``hit``, ``no_row``, ``digest_drop`` or
    ``fingerprint_drop``. A load that fails falls back to the text history and
    never fails the run.
@@ -73,8 +78,11 @@ from acb_common import get_logger, get_settings  # type: ignore[import-untyped, 
 from acb_common.pg_text import storable  # type: ignore[import-untyped, unused-ignore]
 from acb_common.setup_markers import redact_tree  # type: ignore[import-untyped, unused-ignore]
 from agent_framework import (
+    GROUP_ANNOTATION_KEY,
+    SUMMARY_OF_GROUP_IDS_KEY,
     AgentSession,
     CharacterEstimatorTokenizer,
+    Content,
     InMemoryHistoryProvider,
     Message,
     SlidingWindowStrategy,
@@ -599,13 +607,178 @@ async def mark_stale(*, organization_id: str, thread_id: str) -> str:
 # ── The compaction ──────────────────────────────────────────────────────────
 
 
+class FramedToolResultCompactionStrategy(ToolResultCompactionStrategy):
+    """MAF's ``ToolResultCompactionStrategy``, with whole frames in a cut fold
+    (task 3849, ``chat_connected_systems.md`` §3.5).
+
+    MAF folds an older tool group into one assistant message. It cuts that
+    text at ``_SUMMARY_MAX_CHARS`` and ends it with ``... [truncated]``. A
+    cut can drop the END line of an untrusted frame, and the next turn then
+    reads an open block. This class changes only the cut text, through
+    ``acb_skills.untrusted.close_cut_blocks``:
+
+    * A split marker at the end goes: ``<<<`` with a part of a marker of a
+      label of ``untrusted.FRAME_LABELS``.
+    * Each open block gets its END line inside the cap.
+
+    A fold that fits stays as MAF writes it. So does a cut fold with no open
+    block and no such split marker, byte for byte. Any other ``<`` tail stays
+    too: a bare ``<<<``, ``<<<EOF``, a label that no frame writes, or a git
+    conflict line. A fault gives MAF's form with no text, never the raw cut.
+    """
+
+    @classmethod
+    def _summary_text(cls, tool_results: list[str]) -> str:
+        text = super()._summary_text(tool_results)
+        try:
+            label = "; ".join(tool_results) if tool_results else "no results"
+            if len(f"{cls._SUMMARY_PREFIX}{label}{cls._SUMMARY_SUFFIX}") <= cls._SUMMARY_MAX_CHARS:
+                return text
+            from acb_skills.untrusted import close_cut_blocks
+
+            allowed = (cls._SUMMARY_MAX_CHARS - len(cls._SUMMARY_PREFIX)
+                       - len(cls._SUMMARY_TRUNCATION_MARKER) - len(cls._SUMMARY_SUFFIX))
+            head = label[:max(0, allowed)].rstrip()
+            whole = close_cut_blocks(head, allowed)
+            if whole == head:
+                return text
+        except Exception as exc:  # the class only: no text of a result
+            _log.warning("native_session.fold_frame_failed", error=type(exc).__name__)
+            whole = ""
+        return (f"{cls._SUMMARY_PREFIX}{whole}"
+                f"{cls._SUMMARY_TRUNCATION_MARKER}{cls._SUMMARY_SUFFIX}")
+
+    @classmethod
+    def _cut_head(cls, text: str) -> str | None:
+        """The head of a cut fold *text*, or None when *text* is no cut fold.
+
+        A cut fold starts with ``[Tool results: ``, ends with
+        ``... [truncated]]`` and holds at most ``_SUMMARY_MAX_CHARS``
+        characters. The head is the text between the two."""
+        start, end = cls._SUMMARY_PREFIX, f"{cls._SUMMARY_TRUNCATION_MARKER}{cls._SUMMARY_SUFFIX}"
+        if (len(text) > cls._SUMMARY_MAX_CHARS or len(text) < len(start) + len(end)
+                or not text.startswith(start) or not text.endswith(end)):
+            return None
+        return text[len(start):len(text) - len(end)]
+
+    @classmethod
+    def repair_cut_summary(cls, text: str) -> str:
+        """*text*, a stored cut fold, as :meth:`_summary_text` writes it now
+        (task 4423).
+
+        A fold that the store saved before task 3849 can hold an open block
+        or a split marker. The head goes through ``close_cut_blocks`` with the
+        same limit as a new fold. The result is a head of the old head and
+        then END lines, inside ``_SUMMARY_MAX_CHARS``. So a second repair
+        changes nothing, and a fold of task 3849 stays byte for byte. A text
+        that is no cut fold stays as it is. A fault gives the fold with no
+        text, never the open block."""
+        head = cls._cut_head(text)
+        if head is None:
+            return text
+        try:
+            from acb_skills.untrusted import close_cut_blocks
+
+            allowed = (cls._SUMMARY_MAX_CHARS - len(cls._SUMMARY_PREFIX)
+                       - len(cls._SUMMARY_TRUNCATION_MARKER) - len(cls._SUMMARY_SUFFIX))
+            whole = close_cut_blocks(head, allowed)
+            if whole == head:
+                return text
+        except Exception as exc:  # the class only: no text of a result
+            _log.warning("native_session.fold_repair_failed", error=type(exc).__name__)
+            whole = ""
+        return (f"{cls._SUMMARY_PREFIX}{whole}"
+                f"{cls._SUMMARY_TRUNCATION_MARKER}{cls._SUMMARY_SUFFIX}")
+
+
+#: The message id of each fold of ``ToolResultCompactionStrategy`` (MAF 1.19,
+#: ``_compaction.py``): ``tool_summary_<group id>``.
+_FOLD_ID_PREFIX = "tool_summary_"
+
+
+def _stored_fold(message: Any) -> Content | None:
+    """The one text part of *message* when it is a cut fold of MAF, else None.
+
+    MAF 1.19 marks its fold in four ways, and each must hold:
+
+    * The role is ``assistant``.
+    * ``message_id`` is ``tool_summary_<group id>``.
+    * ``additional_properties["_group"]["_summary_of_group_ids"]`` is a list
+      that holds that ONE group id.
+    * The message has one part, a text, and that text is a cut fold
+      (``FramedToolResultCompactionStrategy._cut_head``).
+
+    A user turn never matches, and a tool result is never a message of its
+    own. A model answer gets its id and its properties from MAF, never from
+    the model's text."""
+    role = getattr(message, "role", None)
+    if str(getattr(role, "value", role)) != "assistant":
+        return None
+    message_id = getattr(message, "message_id", None)
+    if not isinstance(message_id, str) or not message_id.startswith(_FOLD_ID_PREFIX):
+        return None
+    props = getattr(message, "additional_properties", None)
+    group = props.get(GROUP_ANNOTATION_KEY) if isinstance(props, Mapping) else None
+    groups = group.get(SUMMARY_OF_GROUP_IDS_KEY) if isinstance(group, Mapping) else None
+    if (not isinstance(groups, list) or len(groups) != 1 or not isinstance(groups[0], str)
+            or message_id != f"{_FOLD_ID_PREFIX}{groups[0]}"):
+        return None
+    contents = getattr(message, "contents", None)
+    if not isinstance(contents, list) or len(contents) != 1:
+        return None
+    part = contents[0]
+    text = getattr(part, "text", None)
+    if getattr(part, "type", None) != "text" or not isinstance(text, str):
+        return None
+    if FramedToolResultCompactionStrategy._cut_head(text) is None:
+        return None
+    return part
+
+
+def repair_stored_folds(messages: Sequence[Any]) -> int:
+    """Close each open block of each cut fold in a stored history (task 4423).
+
+    MAF folds a tool group only once. A session that the store saved before
+    task 3849 can hold a fold that MAF cut through a block, and each load
+    would give that open block to the model again. So the load sends each
+    cut fold (:func:`_stored_fold`) through
+    :meth:`FramedToolResultCompactionStrategy.repair_cut_summary`. Only the
+    text of that one part changes. The message, its id and its properties
+    stay. Returns the count of folds that changed. Never raises: a fault
+    gives the fold with no text."""
+    changed = 0
+    for message in messages:
+        try:
+            part = _stored_fold(message)
+            if part is None:
+                continue
+        except Exception as exc:  # an odd shape is no fold of MAF
+            _log.warning("native_session.fold_repair_failed", error=type(exc).__name__)
+            continue
+        strategy = FramedToolResultCompactionStrategy
+        try:
+            repaired = strategy.repair_cut_summary(part.text)
+        except Exception as exc:  # repair_cut_summary catches its own: a last guard
+            _log.warning("native_session.fold_repair_failed", error=type(exc).__name__)
+            repaired = (f"{strategy._SUMMARY_PREFIX}"
+                        f"{strategy._SUMMARY_TRUNCATION_MARKER}{strategy._SUMMARY_SUFFIX}")
+        if repaired != part.text:
+            part.text = repaired
+            changed += 1
+    if changed:
+        _log.info("native_session.folds_repaired", count=changed)
+    return changed
+
+
 async def compact_history(messages: Sequence[Message], token_budget: int) -> list[Message]:
     """Hold *messages* inside *token_budget* with the compaction of §15.9.6.
 
     ``TokenBudgetComposedStrategy`` over ``ToolResultCompactionStrategy`` and
     then ``SlidingWindowStrategy``. No ``SummarizationStrategy``: it calls a
     model, and no run pays for that call. The newest tool call group stays
-    whole, so a confirm turn keeps the proposal it confirms.
+    whole, so a confirm turn keeps the proposal it confirms. The tool result
+    strategy is :class:`FramedToolResultCompactionStrategy`, so a cut fold
+    keeps each untrusted frame whole (task 3849).
     """
     working = list(messages)
     if not working:
@@ -614,7 +787,7 @@ async def compact_history(messages: Sequence[Message], token_budget: int) -> lis
         token_budget=max(1, int(token_budget)),
         tokenizer=CharacterEstimatorTokenizer(),
         strategies=[
-            ToolResultCompactionStrategy(keep_last_tool_call_groups=1),
+            FramedToolResultCompactionStrategy(keep_last_tool_call_groups=1),
             SlidingWindowStrategy(keep_last_groups=_SLIDING_WINDOW_GROUPS),
         ],
     )
@@ -737,7 +910,10 @@ async def begin_turn(
     if outcome == HIT and state.stored is not None:
         try:
             session = _restore(state.stored)
-            messages = await compact_history(_history(session), token_budget)
+            history = _history(session)
+            # Task 4423: a fold that a save before task 3849 cut through a block.
+            repair_stored_folds(history)
+            messages = await compact_history(history, token_budget)
             session.state[HISTORY_SOURCE_ID] = {"messages": messages}
         except Exception as exc:
             outcome, reason = NO_ROW, "restore_failed"
@@ -804,8 +980,6 @@ def add_closing_line(turn: SessionTurn, line: str) -> bool:
     if not line or not turn.usable:
         return False
     try:
-        from agent_framework import Content
-
         state = turn.session.state.get(HISTORY_SOURCE_ID)
         messages = state.get("messages") if isinstance(state, dict) else None
         if not isinstance(messages, list):
