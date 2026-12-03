@@ -133,6 +133,17 @@ def test_a_big_meeting_keeps_the_member_and_a_lookalike_host_is_no_call_link() -
         assert parse_invite(ics(extra=f"LOCATION:https://{host}/l/x")).conference_url is None
 
 
+@pytest.mark.parametrize("name", ["X-GOOGLE-CONFERENCE", "X-MICROSOFT-SKYPETEAMSMEETINGURL"])
+def test_a_named_call_link_must_be_a_known_service(name: str) -> None:
+    good = "https://meet.google.com/abc-defg-hij"
+    assert parse_invite(ics(extra=f"{name}:{good}")).conference_url == good
+    for bad in ("http://evil.test/login", "https://evil.test/x",
+                "http://meet.google.com/abc", "https://zoom.us.evil.test/j/1",
+                "https://teams.m\u0131crosoft.com/l/x", good + "\x01",
+                good + '"><script>', "https://zoom.us/" + "a" * 1600):
+        assert parse_invite(ics(extra=f"{name}:{bad}")).conference_url is None, bad
+
+
 def test_each_provider_gives_the_organizer() -> None:
     assert "organizer(email)" in google.EVENT_FIELDS
     times = {"start": {"dateTime": "2026-11-20T09:00:00Z"},

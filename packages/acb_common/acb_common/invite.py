@@ -34,11 +34,11 @@ RULE_MAX = 500
 _SEQUENCE_MAX = 2**31 - 1
 
 _ADDRESS = re.compile(r"[^\s@<>,;\"]{1,64}@[^\s@<>,;\"]{1,190}\Z")
-#: A join link of a known meeting service, in a place or in notes.
+#: A join link of a known meeting service. No other link is a call link.
 _CALL = re.compile(
     r"https://(?:[a-z0-9-]{1,63}\.){0,4}"
     r"(?:zoom\.us|meet\.google\.com|teams\.microsoft\.com|teams\.live\.com)"
-    r"/[^\s<>\"']{0,1500}", re.IGNORECASE)
+    r"/[^\s<>\"'\x00-\x1f\x7f]{0,1500}", re.IGNORECASE)
 _DURATION = re.compile(
     r"\+?P(?:(\d{1,4})W)?(?:(\d{1,5})D)?(?:T(?:(\d{1,5})H)?(?:(\d{1,6})M)?(?:(\d{1,7})S)?)?\Z")
 
@@ -204,20 +204,24 @@ def _times(first: dict[str, _Prop]) -> dict[str, object] | None:
 
 
 def _call_url(first: dict[str, _Prop]) -> str | None:
-    """The join link. A named property first, then a known service in the
-    place or the notes. Only ``https`` or ``http``."""
+    """The join link of a known service. A named property first, where the
+    whole value is the link. Then a link in the place, the URL or the notes."""
     for name in ("X-GOOGLE-CONFERENCE", "X-MICROSOFT-SKYPETEAMSMEETINGURL"):
         prop = first.get(name)
-        value = prop.value.strip() if prop else ""
-        if value.lower().startswith(("https://", "http://")) and len(value) <= URL_MAX:
-            return str(storable(value))
+        found = _CALL.fullmatch(prop.value.strip()) if prop else None
+        if found and _ascii_host(found.group(0)):
+            return str(storable(found.group(0)[:URL_MAX]))
     for name in ("LOCATION", "URL", "DESCRIPTION"):
         prop = first.get(name)
         found = _CALL.search(_unescape(prop.value)) if prop else None
-        # Ignore-case lets a dotless i pass as i, so a lookalike host is not ASCII.
-        if found and found.group(0).split("/")[2].isascii():
+        if found and _ascii_host(found.group(0)):
             return str(storable(found.group(0)[:URL_MAX]))
     return None
+
+
+def _ascii_host(link: str) -> bool:
+    """Ignore-case lets a dotless i pass as i, so a lookalike host is not ASCII."""
+    return link.split("/")[2].isascii()
 
 
 def parse_invite(data: str | bytes) -> Invite | None:

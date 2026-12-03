@@ -1902,6 +1902,7 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 **What CE-16a builds (2026-12-03).** No mail path calls the writer yet.
 
 - `acb_common.invite` reads an `.ics` file or a `text/calendar` part. It is bounded, and it never raises. `gateway.calendar_sync.invites.apply_invite` writes the entry.
+- A call link is `https` on Zoom, Meet or Teams only. A named conference property follows the same rule.
 - The owner, the address and the shared mark come from the mailbox row. Mail in `SENT`, `DRAFTS`, `TRASH`, `JUNK` or `SPAM` makes no invite.
 - A higher `SEQUENCE` wins. In one `SEQUENCE`, a newer `DTSTAMP` wins. A cancel of a whole series takes each date.
 - An entry belongs to the address that sent it (`invite_sender`). Only that sender changes or cancels it. Another sender with the same UID makes a second entry, so it never blocks the first. A change that a delegate sends makes a second entry too.
@@ -1922,6 +1923,9 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - What a disconnect of the mailbox does to its invites.
 - The actions of the "New invites" list (CE-16d), and a real Graph invite reply (CE-16c).
 - A repeating invite shows only its first start until CE-8.
+- The known-address read has no folder index on `email_messages`. So each invite from a stranger reads all the sent mail of the owner.
+- A title keeps the escape and the right-to-left override characters. CE-16d must clean them before the screen draws them.
+- CE-16b and CE-16c must send a folder name in the list above. `outbox`, `junkemail`, `deleteditems` and `bin` are not in that list.
 
 **The demo of this rung (task 3775).** A member gets a Zoom invite by mail. It shows on the calendar, light, within 2 minutes, with **Join**. The member accepts it in Gmail. At the next sync it draws solid, and it shows once. The demo needs CE-10 live, so the owner gates of §8.3 come first.
 
