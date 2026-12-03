@@ -109,6 +109,10 @@ class RemoteEvent:
     original_start_date: date | None = None
     deleted: bool = False
     updated: datetime | None = None  # provider last-change instant, UTC aware
+    #: CE-17: the iCalendar UID and, for an instance of a series, its original
+    #: start, both in the normal form of ``acb_common.ical``.
+    ical_uid: str | None = None
+    recurrence_id: str | None = None
 
 
 @dataclass(frozen=True)

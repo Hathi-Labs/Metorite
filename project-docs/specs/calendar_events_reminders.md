@@ -1879,6 +1879,14 @@ that that is an event that is not confirmed yet.
 8. **Invites from strangers.** Anyone can send an invite, and calendar spam is a known attack. Some senders are strangers: not in the org, not in the contacts, and never mailed by the member. Their invites go to a "New invites" list, not onto the grid. Its call link shows its host, and it opens only after a click on **Open link**. The title, the place and the notes are untrusted text. The chat reads them framed (§6.7), and they never become an instruction.
 9. **Two-way sync stays as planned.** CE-10 reads Google and Outlook, CE-13 writes task blocks out, and CE-11 writes events out. The owner gates of §8.3 bind each live flip.
 
+**How the match works (CE-17, built 2026-12-03).** `acb_common.ical` holds the one normal form of a UID and of a `RECURRENCE-ID`. The match is a rule of the read, and it deletes nothing.
+
+- A single event matches a single event. An instance matches only its instance. An instance whose original start is unknown matches nothing.
+- An invite for a whole series hides when the member has any synced copy with its UID.
+- A cancelled synced copy hides the invite too. A disconnect brings the invite back.
+- A delete at the provider marks the matched invite `cancelled`, when no other synced copy is left. A disconnect and the prune of a full read do not.
+- When Google and Outlook both hold one meeting, one copy shows. A live copy wins over a cancelled one. After that the order is fixed, and it does not follow the newest read.
+
 **The demo of this rung (task 3775).** A member gets a Zoom invite by mail. It shows on the calendar, light, within 2 minutes, with **Join**. The member accepts it in Gmail. At the next sync it draws solid, and it shows once. The demo needs CE-10 live, so the owner gates of §8.3 come first.
 
 ## 9. Flags
@@ -1898,6 +1906,12 @@ Every flag is OFF by default. Off gives today's behaviour.
 | `CALENDAR_SYNC_WRITE` | Gateway | CE-11 | No write-out. 🔴 Owner flip |
 | `CALENDAR_INVITES_ORGS` | Gateway, a per-org list, or `*` | CE-16, CE-17 | No invite is read from a mailbox, and no UID match runs |
 | `CALENDAR_RSVP_ORGS` | Gateway, a per-org list | CE-19 | The sheet shows no Accept, Maybe or Decline. 🔴 Owner flip: a reply reaches a real person |
+
+**The UID needs no invites flag (CE-17).** The sync of CE-10 stores the UID and
+the `RECURRENCE-ID` of each copy under `CALENDAR_SYNC_READ`. Nothing that a
+member sees changes. A copy that was left empty would miss the match at the
+flip. The match, the link to the mail and the cancel of a deleted invite need
+`CALENDAR_INVITES_ORGS`.
 
 ## 10. Tickets
 
