@@ -2957,6 +2957,43 @@ async def _take_over(db: Any, holder: Any, *, me: str, via: str | None) -> bool:
     return True
 
 
+#: Task 4996. The caller's own connection as a row of the bound org, so
+#: ``filters.connection_gone_sql`` reads it as it reads the connection of a
+#: run. ONE text for the gate check (:data:`_OWN_CONNECTION_GONE_SQL`) and
+#: the live arm of :data:`_INSERT_RUN_SQL`. ``:own`` is NULL for a person.
+_OWN_CONNECTION_ROW = (
+    f"(SELECT CAST(:own AS uuid) AS connection_id, {BOUND_ORG_SQL} AS organization_id)"
+    " own_conn"
+)
+
+_OWN_CONNECTION_GONE_SQL = (
+    f"SELECT {connection_gone_sql('own_conn')} FROM {_OWN_CONNECTION_ROW}"
+)
+
+#: The detail of the default deny. Branch 0 answers it for a revoked or an
+#: expired connection (``deps._agent_user`` step 4), so the gate answers the
+#: same 401 when the connection dies after the sign-in.
+_SIGNED_OUT = "Authentication required"
+
+
+async def _refuse_dead_connection(db: Any, connection: str | None) -> None:
+    """Task 4996. Raise the 401 of branch 0 when the AGENT caller's own
+    *connection* is revoked or expired. A person passes ``None``, and the
+    check does nothing.
+
+    Branch 0 read the connection live, but a revoke can commit after that
+    read. Then a takeover or a new run would act for a connection that the
+    member already ended. The gate calls this before each step that lets the
+    caller write. The insert has the same arm, for a revoke that commits
+    after this check."""
+    if connection is None:
+        return
+    gone = (await db.execute(text(_OWN_CONNECTION_GONE_SQL), {"own": connection})).scalar()
+    if gone is True:
+        _log.warning("agent_runs.connection_gone", connection_id=connection)
+        raise HTTPException(status_code=401, detail=_SIGNED_OUT)
+
+
 def _free(holder: Any) -> bool:
     """True when *holder*, an open run of :data:`_HOLDER_SQL`, keeps its task
     no longer: its lease ended, or its connection is revoked or expired
@@ -3015,6 +3052,14 @@ async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
       read and the read of the holder, because each statement sees new
       commits. Then the holder is the caller's own run, and the gate returns
       it.
+    * Task 4996: an AGENT caller whose own connection is revoked or expired
+      gets the 401 of branch 0 (:func:`_refuse_dead_connection`). The gate
+      checks right before a takeover and right before it returns None. The
+      own-run read skips a run of a dead connection, so the caller's own run
+      reads as a free holder. Without the check, the gate took that run
+      over. :data:`_INSERT_RUN_SQL` reads the connection too, so a revoke
+      that commits after the check writes no run. The caller then runs this
+      gate again and gets the 401, and the 401 rolls back the takeover.
 
     There is no task row lock. The arbiter is the partial unique index
     ``pm_agent_runs_one_open_per_task``: two callers that both read "free"
@@ -3033,6 +3078,7 @@ async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
             text(_HOLDER_SQL), {"tid": task_id, "open": list(AGENT_RUN_OPEN_STATUSES)},
         )).fetchone()
         if holder is None:
+            await _refuse_dead_connection(db, connection)  # task 4996
             return None
         if not _free(holder):
             own = await _own_run(db, args, session)  # task 4994
@@ -3040,6 +3086,7 @@ async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
                 return own
             raise _task_held(holder, me=me, via=via, connection=connection,
                              session=session)
+        await _refuse_dead_connection(db, connection)  # task 4996
         if await _take_over(db, holder, me=me, via=via):
             return None
     raise HTTPException(status_code=409, detail="Try the call again.")
@@ -3062,16 +3109,28 @@ async def _clear_for_reopen(db: Any, run: Any, user: UserContext) -> None:
                          session=_agent_session(user))
 
 
+#: Task 4996: the live arm. ``:own`` is the AGENT caller's own connection,
+#: and the insert writes no row when that connection is revoked or expired
+#: (:data:`_OWN_CONNECTION_ROW`). So a revoke that commits after the gate's
+#: check still opens no run. The caller reads "no row" as it reads a lost
+#: race, runs the gate again, and the gate answers the 401. A person binds
+#: NULL, and the arm holds. A SELECT gives no column type to its binds, so
+#: each value has its own CAST.
 _INSERT_RUN_SQL = (
     "INSERT INTO pm_agent_runs "
     "(task_id, member_email, connection_id, client_via, status, started_by, "
     " started_at, external_link, last_activity_at, last_agent_activity_at, "
     " idempotency_key, session_key, agent_label, agent_host, agent_model, "
     " agent_host_kind, role) "
-    "VALUES (CAST(:tid AS uuid), :me, CAST(:cid AS uuid), :via, :status, :by, "
-    "        :started, :link, :ts, :agent_ts, :key, CAST(:sk AS text), "
-    "        CAST(:label AS text), CAST(:host AS text), CAST(:model AS text), "
-    "        CAST(:kind AS text), CAST(:role AS text)) "
+    "SELECT CAST(:tid AS uuid), CAST(:me AS text), CAST(:cid AS uuid), "
+    "       CAST(:via AS text), CAST(:status AS text), CAST(:by AS text), "
+    "       CAST(:started AS timestamptz), CAST(:link AS text), "
+    "       CAST(:ts AS timestamptz), CAST(:agent_ts AS timestamptz), "
+    "       CAST(:key AS text), CAST(:sk AS text), "
+    "       CAST(:label AS text), CAST(:host AS text), CAST(:model AS text), "
+    "       CAST(:kind AS text), CAST(:role AS text) "
+    f"  FROM {_OWN_CONNECTION_ROW} "
+    f" WHERE own_conn.connection_id IS NULL OR NOT {connection_gone_sql('own_conn')} "
     "ON CONFLICT DO NOTHING RETURNING id"
 )
 
@@ -3619,9 +3678,11 @@ async def start_agent_run(
                 "started": ts if via is not None else None,
                 "link": link, "ts": ts, "agent_ts": ts if via is not None else None,
                 "key": payload.idempotency_key, "sk": own_session, "label": label,
-                **_place_binds(place),
+                "own": own_connection, **_place_binds(place),
             })).fetchone()
-            if made is None:  # a concurrent start won the open-run or the key index
+            # A concurrent start won the open-run or the key index, or (task
+            # 4996) the agent's own connection died after the gate.
+            if made is None:
                 # A retry with the same key that lost the race replays the
                 # winner, as the key read above would have, and writes nothing.
                 replay = await _replay_start(db, me, payload.idempotency_key, task_id)
@@ -6846,12 +6907,15 @@ async def _agent_open_run(db: Any, user: UserContext, task_id: str, me: str,
         "tid": task_id, "me": me, "cid": str(user.agent.connection_id),  # type: ignore[union-attr]
         "via": via, "status": "in_progress", "by": via, "started": ts,
         "link": link, "ts": ts, "agent_ts": ts, "key": None,
-        "sk": _agent_session(user), "label": label, **_place_binds(place),
+        "sk": _agent_session(user), "label": label,
+        "own": _agent_connection(user), **_place_binds(place),
     })).fetchone()
     if made is not None:
         return str(made.id), True
     # A concurrent start won the open-run index. Its run is the answer when it
-    # is this caller's own. Another member's run is `task_held`.
+    # is this caller's own. Another member's run is `task_held`. Task 4996:
+    # or the caller's own connection died after the gate, and the gate now
+    # answers the 401.
     existing = await _gate_task(db, task_id, me, via=via,
                                 connection=_agent_connection(user),
                                 session=_agent_session(user))
