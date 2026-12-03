@@ -12,7 +12,7 @@ mail goes out.
 
 * M1. ``invites.py``: drop ``box.shared``.
   ``test_r8_a_shared_mailbox_and_a_mail_that_does_not_name_me_add_nothing``.
-* M2. ``invites.py``: drop ``organizer_email = :sender`` from ``_FIND_SQL``.
+* M2. ``invites.py``: drop ``invite_sender = :sender`` from ``_FIND_SQL``.
   ``test_r8_only_the_sender_changes_or_cancels``.
 * M3. ``entries.py``: drop ``_ON_THE_GRID``.
   ``test_r8_a_strangers_invite_is_stored_as_new_and_stays_off_the_grid``.
@@ -200,7 +200,7 @@ def _stored(w: Any, owner: str = ANA) -> list[Any]:
     with w.p.admin_engine.connect() as c:
         return c.execute(text(
             "SELECT id, kind, source, title, status, starts_at, invite_list, conference_url, "
-            "organizer_email, ical_sequence, cancelled_at, mail_message_id "
+            "organizer_email, invite_sender, ical_sequence, cancelled_at, mail_message_id "
             "FROM calendar_entries WHERE owner_email = :m AND kind = 'invite' "
             "ORDER BY created_at, id"), {"m": owner}).fetchall()
 
@@ -298,10 +298,10 @@ async def test_r8_a_cancel_first_leaves_a_cancelled_entry_and_a_series_cancel_ta
 @_DB_GATE
 async def test_r8_only_the_sender_changes_or_cancels(mail) -> None:
     await _apply(mail, ics())
-    assert await _apply(mail, ics(method="CANCEL", seq=5), sender=STRANGER) == "refused"
-    assert await _apply(mail, ics(seq=5, host=STRANGER, title="Evil"),
-                        sender=STRANGER) == "added"
-    real = [r for r in _stored(mail) if r.organizer_email == HOST]
+    assert await _apply(mail, ics(method="CANCEL", seq=5), sender=STRANGER) == "cancelled"
+    assert await _apply(mail, ics(seq=6, host=STRANGER, title="Evil"),
+                        sender=STRANGER) == "updated"
+    real = [r for r in _stored(mail) if r.invite_list == "grid"]
     assert [(r.title, r.status) for r in real] == [("Review", "confirmed")]
     assert [r["title"] for r in await _read(mail, ANA)] == ["Review"]
 
@@ -330,6 +330,8 @@ async def test_r8_a_series_cancel_takes_a_date_with_a_higher_number(mail) -> Non
     assert sorted((r.status, r.ical_sequence) for r in _stored(mail)) == [
         ("cancelled", 1), ("cancelled", 3)]
     # An old mail brings nothing back, as a changed date or as a new one.
+    late = "RECURRENCE-ID:20261205T090000Z"
+    assert await _apply(mail, ics(seq=9, extra=late)) == "unchanged"
     assert await _apply(mail, ics(seq=3, extra=one)) == "unchanged"
     assert await _apply(mail, ics(extra="RECURRENCE-ID:20261128T090000Z")) == "unchanged"
     assert await _apply(mail, ics(method="CANCEL", seq=1)) == "unchanged"
@@ -402,6 +404,41 @@ async def test_r8_a_strangers_copy_neither_hides_nor_cancels_a_real_invite(mail)
     await _write(mail, cid, RemoteEvent(external_id="real", deleted=True))
     [row] = _stored(mail)
     assert row.status == "cancelled" and row.cancelled_at is not None
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_an_invite_that_a_delegate_mails_still_matches_the_synced_copy(mail) -> None:
+    cid = await _connect(mail, ANA)
+    assert await _apply(mail, ics(), sender=BOB) == "added"
+    start = datetime(2026, 11, 20, 9, tzinfo=UTC)
+    await _write(mail, cid, _event(external_id="real", ical_uid=UID, organizer_email=HOST,
+                                   starts_at=start, ends_at=start + timedelta(hours=1)))
+    [seen] = await _read(mail, ANA)
+    assert seen["title"] == "Synced" and seen["mail_message_id"]
+    await _write(mail, cid, RemoteEvent(external_id="real", deleted=True))
+    assert [r.status for r in _stored(mail)] == ["cancelled"]
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_stranger_who_names_the_host_links_no_mail_to_the_real_event(mail) -> None:
+    cid = await _connect(mail, ANA)
+    await _apply(mail, ics(title="Fake"), sender=STRANGER)
+    await _write(mail, cid, _event(external_id="real", ical_uid=UID, organizer_email=HOST))
+    [seen] = await _read(mail, ANA)
+    assert (seen["title"], seen["mail_message_id"]) == ("Synced", None)
+    await _write(mail, cid, RemoteEvent(external_id="real", deleted=True))
+    assert [r.status for r in _stored(mail)] == ["confirmed"]
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_cancel_that_comes_first_counts_beside_another_senders_entry(mail) -> None:
+    await _apply(mail, ics(title="Fake"), sender=STRANGER)
+    assert await _apply(mail, ics(method="CANCEL", seq=1)) == "cancelled"
+    assert await _apply(mail, ics()) == "unchanged"
+    assert [r["status"] for r in await _read(mail, ANA)] == ["cancelled"]
 
 
 @pytest.mark.asyncio

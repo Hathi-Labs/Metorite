@@ -11,7 +11,9 @@ id of the mailbox. The owner, the address and the shared mark come from the
 names the owner.
 
 **Who may change an invite.** An entry belongs to the address that sent it,
-and ``organizer_email`` keeps that address. The key of an entry holds it too.
+and ``invite_sender`` keeps that address. The key of an entry holds it too.
+``organizer_email`` keeps the ``ORGANIZER`` that the mail claims, and the match
+with a synced copy uses it.
 So mail from another sender never changes, cancels or blocks an entry, even
 with the same UID and the same ``ORGANIZER`` line. A sender can forge a From
 line, and Metorite reads no ``Authentication-Results`` yet, so the flip waits
@@ -75,14 +77,7 @@ _FIND_SQL = (
     "SELECT id, ical_sequence, ical_dtstamp, recurrence_id, status "
     "FROM calendar_entries WHERE organization_id = CAST(:org AS uuid) "
     "AND owner_email = :owner AND kind = 'invite' AND ical_uid = :uid "
-    "AND organizer_email = :sender ORDER BY id FOR UPDATE")
-
-#: True when another sender has an entry of this UID.
-_OTHER_SQL = (
-    "SELECT EXISTS (SELECT 1 FROM calendar_entries "
-    "WHERE organization_id = CAST(:org AS uuid) AND owner_email = :owner "
-    "AND kind = 'invite' AND ical_uid = :uid "
-    "AND organizer_email IS DISTINCT FROM :sender) AS other")
+    "AND invite_sender = :sender ORDER BY id FOR UPDATE")
 
 _FIELDS = ("title", "notes", "location", "starts_at", "ends_at", "start_date",
            "end_date", "tz", "recurrence", "conference_url")
@@ -90,12 +85,12 @@ _FIELDS = ("title", "notes", "location", "starts_at", "ends_at", "start_date",
 _INSERT_SQL = (
     "INSERT INTO calendar_entries (organization_id, owner_email, kind, source, "
     f"{', '.join(_FIELDS)}, status, cancelled_at, ical_uid, recurrence_id, "
-    "organizer_email, ical_sequence, ical_dtstamp, invite_list, "
+    "organizer_email, invite_sender, ical_sequence, ical_dtstamp, invite_list, "
     "mail_message_id, mail_account_id) "
     "VALUES (CAST(:org AS uuid), :owner, 'invite', 'email', "
     f"{', '.join(':' + f for f in _FIELDS)}, :status, "
     "CASE WHEN :status = 'cancelled' THEN now() END, :uid, :rid, :organizer, "
-    ":sequence, :stamp, :list, CAST(:message AS uuid), CAST(:account AS uuid)) "
+    ":sender, :sequence, :stamp, :list, CAST(:message AS uuid), CAST(:account AS uuid)) "
     "ON CONFLICT DO NOTHING RETURNING id")
 
 _UPDATE_SQL = (
@@ -144,7 +139,7 @@ async def apply_invite(
     message_id: str | None, from_email: str | None, folder: str,
 ) -> str:
     """Write *invite*, which came in one mail of one mailbox. The answer is a
-    word for the log: ``off``, ``skipped``, ``refused``, ``unchanged``,
+    word for the log: ``off``, ``skipped``, ``unchanged``,
     ``added``, ``updated`` or ``cancelled``. The caller commits."""
     if not invites_allowed(org):
         return "off"
@@ -175,8 +170,6 @@ async def _write(
     who = {"org": org, "owner": box.owner, "uid": invite.uid, "sender": sender}
     rows = (await db.execute(text(_FIND_SQL), who)).fetchall()
     exact = next((r for r in rows if r.recurrence_id == invite.recurrence_id), None)
-    if cancel and not rows and bool((await db.execute(text(_OTHER_SQL), who)).one().other):
-        return "refused"  # only the sender of an invite cancels it
     if exact is not None:
         if not _newer(invite, exact):
             return "unchanged"
@@ -187,8 +180,9 @@ async def _write(
             return "updated"
     elif not cancel and invite.recurrence_id is not None:
         series = next((r for r in rows if r.recurrence_id is None), None)
-        if series is not None and series.status == "cancelled" and not _newer(invite, series):
-            return "unchanged"  # an old mail of a date of a cancelled series
+        if series is not None and series.status == "cancelled" and not (
+                invite.stamp and series.ical_dtstamp and invite.stamp > series.ical_dtstamp):
+            return "unchanged"  # a mail from before the cancel of the series
     if cancel:
         # A cancel of a whole series takes each date, whatever its number is.
         hit = [r for r in rows if invite.recurrence_id in (None, r.recurrence_id)]
@@ -210,12 +204,14 @@ async def _insert(
     message_id: str | None,
 ) -> Any:
     cancel = invite.method == "CANCEL"
+    organizer = invite.organizer or sender
     known = await _known(db, org, box.owner, box.address, sender)
-    if known and invite.organizer not in (None, sender):
-        known = await _known(db, org, box.owner, box.address, invite.organizer)
+    if known and organizer != sender:
+        known = await _known(db, org, box.owner, box.address, organizer)
     made = (await db.execute(text(_INSERT_SQL), _values(invite) | {
         "org": org, "owner": box.owner, "status": "cancelled" if cancel else "confirmed",
-        "uid": invite.uid, "rid": invite.recurrence_id, "organizer": sender,
+        "uid": invite.uid, "rid": invite.recurrence_id, "organizer": organizer,
+        "sender": sender,
         "sequence": invite.sequence, "stamp": invite.stamp,
         "list": "grid" if known else "new",
         "message": message_id, "account": account_id})).first()
@@ -223,9 +219,9 @@ async def _insert(
         return None
     await db.execute(text(_ATTENDEE_SQL), {
         "org": org, "entry": made.id, "member": box.owner, "email": None, "role": "attendee"})
-    if sender not in (box.owner, box.address):
+    if organizer not in (box.owner, box.address):
         await db.execute(text(_ATTENDEE_SQL), {
-            "org": org, "entry": made.id, "member": None, "email": sender,
+            "org": org, "entry": made.id, "member": None, "email": organizer,
             "role": "organizer"})
     return made
 

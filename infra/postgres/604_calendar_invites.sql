@@ -1,7 +1,7 @@
 -- ============================================================================
 -- 604_calendar_invites.sql — a mailed invite as an entry (WS-CAL CE-16a).
 --
--- What: six nullable columns on `calendar_entries`, one CHECK for the new list
+-- What: seven nullable columns on `calendar_entries`, one CHECK for the new list
 --       column, and one partial unique index over the invites.
 -- Why:  spec project-docs/specs/calendar_events_reminders.md §8.4 rules 1, 2,
 --       4 and 8 (owner, 2026-11-18). A later invite changes the entry by
@@ -25,6 +25,7 @@ BEGIN;
 
 ALTER TABLE calendar_entries
     ADD COLUMN IF NOT EXISTS organizer_email  TEXT NULL,
+    ADD COLUMN IF NOT EXISTS invite_sender    TEXT NULL,
     ADD COLUMN IF NOT EXISTS ical_sequence    INTEGER NULL,
     ADD COLUMN IF NOT EXISTS ical_dtstamp     TIMESTAMPTZ NULL,
     ADD COLUMN IF NOT EXISTS invite_list      TEXT NULL,
@@ -41,11 +42,13 @@ ALTER TABLE calendar_entries
 -- blocks the first.
 CREATE UNIQUE INDEX IF NOT EXISTS calendar_entries_invite_uq
     ON calendar_entries (organization_id, owner_email, ical_uid,
-                         (COALESCE(recurrence_id, '')), organizer_email)
+                         (COALESCE(recurrence_id, '')), invite_sender)
     WHERE kind = 'invite' AND ical_uid IS NOT NULL;
 
 COMMENT ON COLUMN calendar_entries.organizer_email IS
-    'Synced copy: the organizer from the provider. Mailed invite: the sender, who alone changes it (CE-16a).';
+    'The organizer of the event, lower case, from the invite or the provider (CE-16a).';
+COMMENT ON COLUMN calendar_entries.invite_sender IS
+    'The address that mailed the invite. It alone changes the entry.';
 COMMENT ON COLUMN calendar_entries.ical_sequence IS
     'The SEQUENCE of the mailed invite. A higher one changes the entry.';
 COMMENT ON COLUMN calendar_entries.ical_dtstamp IS

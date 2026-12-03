@@ -504,15 +504,26 @@ def _same_event(a: str, b: str) -> str:
     )
 
 
+def trusted_invite(invite: str) -> str:
+    """True when the organizer that *invite* claims may be believed: its sender
+    is known, or the organizer mailed it. ``writer._CANCEL_INVITE_SQL`` holds
+    the same rule."""
+    return (f"(COALESCE({invite}.invite_list, 'grid') = 'grid' "
+            f"OR {invite}.invite_sender = {invite}.organizer_email)")
+
+
 def _invite_of(invite: str, synced: str) -> str:
     """True when the synced row *synced* is the event of the invite *invite*.
     Both name the same organizer (CE-16a). A stranger who knows a UID can put
     an event with it in an account, but then the organizer differs, and both
-    show.
+    show. An invite of the list ``new`` matches only when its organizer mailed
+    it. So a stranger who names the real organizer never links their mail to
+    the real event.
     An invite for a whole series (a rule and no RECURRENCE-ID) is the event of
     every synced instance with its UID."""
     return (
         f"{invite}.organizer_email = {synced}.organizer_email AND "
+        f"{trusted_invite(invite)} AND "
         f"(({invite}.recurrence IS NOT NULL AND {invite}.recurrence_id IS NULL "
         f"AND {invite}.ical_uid = {synced}.ical_uid) "
         f"OR (({invite}.recurrence IS NULL OR {invite}.recurrence_id IS NOT NULL) "

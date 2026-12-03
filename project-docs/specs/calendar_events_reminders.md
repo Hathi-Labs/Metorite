@@ -1893,13 +1893,16 @@ that that is an event that is not confirmed yet.
 - `acb_common.invite` reads an `.ics` file or a `text/calendar` part. It is bounded, and it never raises. `gateway.calendar_sync.invites.apply_invite` writes the entry.
 - The owner, the address and the shared mark come from the mailbox row. Mail in `SENT`, `DRAFTS`, `TRASH`, `JUNK` or `SPAM` makes no invite.
 - A higher `SEQUENCE` wins. In one `SEQUENCE`, a newer `DTSTAMP` wins. A cancel of a whole series takes each date.
-- An entry belongs to the address that sent it. Only that sender changes or cancels it. Another sender with the same UID makes a second entry, so it never blocks the first. A change that a delegate sends makes a second entry too.
+- An entry belongs to the address that sent it (`invite_sender`). Only that sender changes or cancels it. Another sender with the same UID makes a second entry, so it never blocks the first. A change that a delegate sends makes a second entry too.
+- The match with a synced copy uses the `ORGANIZER` of the invite. An invite in the list `new` matches only when its organizer mailed it.
 - A known address is a member of the org, a contact that a person added, or an address that the member wrote to. When the sender or the organizer is not known, the entry goes to the list `new`. The `entries` key leaves it out.
-- A synced copy hides, links or cancels an invite only when both name the same organizer. So a stranger's copy with a known UID shows beside the invite, and it changes nothing.
+- A synced copy hides, links or cancels an invite only when both name the same organizer, under that rule. So a stranger's copy with a known UID shows beside the invite, and it changes nothing.
 - No `GET /tasks/calendar/entries/{id}` route exists. `PATCH` and `DELETE` answer 404 for an invite.
 
 **Open before any flip of `CALENDAR_INVITES_ORGS`.**
 
+- A cancel with no time and no row of its own date leaves no memory. So an old mail can bring that date back.
+- A mail service that is not known, and that mails for a host, goes to `new` and matches no synced copy.
 - A synced copy that a read stored before CE-16a has no organizer, so its invite shows beside it. A full read of the connection repairs it.
 - A sender can forge a From line. Metorite reads no `Authentication-Results` yet.
 - A stranger who copies the UID, the organizer and the start of a meeting can still put a copy that passes the match.
