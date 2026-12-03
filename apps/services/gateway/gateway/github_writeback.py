@@ -289,11 +289,13 @@ async def enqueue_step(db: Any, org: str, *, repo_id: int, full_name: str,
                        writeback_enabled: bool, issue_number: int, step: str,
                        verdict: str | None = None, duplicate_of: str | None = None,
                        live_at: datetime | None = None, pr_ref: str | None = None,
-                       now: datetime | None = None) -> queue.Enqueued | None:
+                       now: datetime | None = None,
+                       run_at: datetime | None = None) -> queue.Enqueued | None:
     """Queue the job of one step in the tenant transaction of *db*, or ``None``.
 
     *org* is the bound tenant of *db*, never request input. Nothing is queued
     when the gate is off or the repo did not opt in. SF-8b calls this.
+    *run_at* is the earliest run, *now* when it is None.
     """
     if writeback_enabled is not True or not writeback_allowed(org):
         return None
@@ -301,7 +303,7 @@ async def enqueue_step(db: Any, org: str, *, repo_id: int, full_name: str,
         repo_id=repo_id, full_name=full_name, writeback_enabled=writeback_enabled,
         issue_number=issue_number, step=step, verdict=verdict,
         duplicate_of=duplicate_of, live_at=live_at, pr_ref=pr_ref)
-    return await queue.enqueue(db, KIND, payload,
+    return await queue.enqueue(db, KIND, payload, run_at=run_at,
                                dedupe_key=dedupe_key(repo_id, issue_number, step), now=now)
 
 
@@ -519,8 +521,11 @@ async def send_step(org: str, payload: dict[str, Any], claim: queue.Claim) -> No
 
 # ── The hooks (SF-8b) ───────────────────────────────────────────────────────
 
-#: The Live jobs of one release record, at most (decision D).
+#: The Live jobs of one release record that come due together (decision D).
 MAX_LIVE_JOBS = 100
+#: The wait between two such batches (SF-8d). 100 comments each 15 minutes
+#: stay under GitHub's hourly limit on new content.
+LIVE_BATCH_GAP = timedelta(minutes=15)
 
 #: The issue links of the tasks: the ``pm_github_issues`` join (SF-7), never
 #: ``pm_intake.source``. ``enabled`` is the repo opt-in AND the issues switch.
@@ -624,8 +629,10 @@ async def on_triaged(db: Any, org: str | None, task_id: str, *,
 
 async def on_release(db: Any, org: str | None, pr_refs: list[str],
                      live_at: datetime | None) -> int:
-    """The Live hook of the release record: the issues of the tasks of
-    *pr_refs*, for repos that opted in, at most :data:`MAX_LIVE_JOBS`."""
+    """The Live hook of the release record: one job for each issue of the
+    tasks of *pr_refs*, for repos that opted in. At most
+    :data:`MAX_LIVE_JOBS` of them come due together. Each next batch waits
+    :data:`LIVE_BATCH_GAP` more, so no issue loses its comment (SF-8d)."""
     if not org or not writeback_allowed(org) or live_at is None or not pr_refs:
         return 0
     try:
@@ -641,16 +648,18 @@ async def on_release(db: Any, org: str | None, pr_refs: list[str],
     links = [x for x in await _links(db, sorted(by_task), STEP_LIVE)
              if x["writeback_enabled"]]
     if len(links) > MAX_LIVE_JOBS:
-        _log.warning("github_writeback.live_capped", found=len(links), cap=MAX_LIVE_JOBS)
-        links = links[:MAX_LIVE_JOBS]
+        _log.info("github_writeback.live_spread", found=len(links), cap=MAX_LIVE_JOBS)
+    start = datetime.now(UTC)
     count = 0
-    for link in links:
+    for index, link in enumerate(links):
+        batch = index // MAX_LIVE_JOBS
         task_refs = by_task.get(link["task_id"], [])
         prefix = link["full_name"].lower() + "#"
         pr_ref = next((x for x in task_refs if x.lower().startswith(prefix)
                        and _REF_RE.match(x)), None)
-        count += await _enqueue_safe(db, org, link, STEP_LIVE, live_at=live_at,
-                                     pr_ref=pr_ref)
+        count += await _enqueue_safe(
+            db, org, link, STEP_LIVE, live_at=live_at, pr_ref=pr_ref,
+            run_at=start + batch * LIVE_BATCH_GAP if batch else None)
     return count
 
 

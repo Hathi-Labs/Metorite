@@ -1729,8 +1729,11 @@ PROPOSED.
 - **C.** A person's duplicate ruling (`duplicate_intake`) posts Triaged with
   the duplicate words. The words name the issue of the original only when it
   is in the same repo.
-- **D.** One release record queues 100 Live jobs at most. A cut writes the
-  log line `github_writeback.live_capped` with the counts only.
+- **D.** One release record queues one Live job for each issue. At most 100
+  come due together, and each next batch waits 15 minutes more. A record with
+  more than 100 writes the log line `github_writeback.live_spread` with the
+  counts only. SF-8d (task 4873) replaced a hard cut at 100, which lost the
+  comment of each cut issue for good.
 
 **Not as the audit said.** The accept posts "planned" and does not read the
 verdict row. The words of a related and a new verdict are the same. A person
