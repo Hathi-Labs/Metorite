@@ -243,7 +243,8 @@ One pure function, `server_brief(server)`, in a new neutral module
 - **In.** The server's label and name, the admin's description, the server's
   own instructions (§3.5), and the remote names of its tools.
 - **Out.** A short text: the label, what the server holds, and how to use it.
-- **The cap.** 400 characters of the admin's description. 600 characters of
+- **The cap.** 400 characters of the admin's description. 300 characters of
+  the model summary (SEM-14, `semantic_model.md` §5 step 1). 600 characters of
   the server's instructions. A longer text is cut, and the cut ends in "…".
 - **The frame.** The admin's text and the server's text are data. Each one
   sits under a header that says who wrote it, as the guidance blocks of
@@ -600,7 +601,7 @@ side panel (`ConnectionSheet.tsx`) and Add form (`AddMcpModal.tsx`):
 
 ## 5. Cost and speed
 
-- The block costs about 60 words for the rule, plus at most 1,000 characters
+- The block costs about 60 words for the rule, plus at most 1,300 characters
   for each server. It exists only in a run with a server.
 - The lookahead of CSY-4 is one `enabled_meta` read, only with the flag on
   and a sticky mail pack in the turn. `_mcp_may_attach` can read the rows
