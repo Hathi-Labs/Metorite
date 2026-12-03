@@ -506,8 +506,8 @@ UNSAFE = {
 async def test_ot34_an_unsafe_document_is_refused_fast(monkeypatch, name) -> None:
     """OT34: each answers 422 ``document_unsafe`` through the whole route. The
     spec says under 2 seconds. No test holds that number: a clock measures the
-    runner. A scan that lets one through spends the child's caps, and then
-    the code is ``document_too_costly``."""
+    runner. A document whose work passes the caps of the child answers
+    ``document_too_costly``, so that fails here."""
     world, fetch = _world(monkeypatch, _answer(UNSAFE[name], media="application/yaml"))
     r = await _draft_in_time()
     assert r.status_code == 422 and r.json()["detail"] == {"code": "document_unsafe"}, r.text
@@ -1875,8 +1875,9 @@ async def test_r3_4_the_parent_kills_a_child_at_its_wall_clock(monkeypatch) -> N
     monkeypatch.setattr(disc, "DRAFT_WALL_S", 1.0)
     monkeypatch.setattr(disc, "_child_argv", lambda: _test_argv("sleep"))
     with structlog.testing.capture_logs() as events:
-        # A parent with no limit waits for the child, and this wait ends first.
-        r = await asyncio.wait_for(_draft(), 30)
+        # A parent with no limit, or with another one, waits past this guard of
+        # ten times the limit that the test sets.
+        r = await asyncio.wait_for(_draft(), 10)
     assert r.status_code == 422 and r.json()["detail"] == {"code": "document_too_costly"}
     assert _child_faults(events) == ["timeout"], events
 
