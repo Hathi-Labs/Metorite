@@ -320,7 +320,7 @@ def test_a_uniform_xdist_slowdown_flags_no_scanner() -> None:
 
 
 def test_a_real_slow_scanner_is_still_flagged_under_xdist() -> None:
-    # The case of CIV-4e-1: a new scanner of 60 s (test_auto_revert.py, 61 s serial).
+    # The case of CIV-4e-1: a new slow scanner (test_auto_revert.py, 61 s serial).
     # It has no anchor cost, so it does not move the basis.
     true = _true_costs()
     anchor = _anchor(true)
@@ -346,6 +346,15 @@ def test_the_basis_is_never_under_one() -> None:
     true = _true_costs()
     run = _noisy_run(true, 0.8, seed=4)
     assert durations_basis(run, _anchor(true)) == 1.0
+
+
+def test_a_serial_run_passes_the_band_and_a_halved_file_does_not() -> None:
+    # CIV-4e-1d. Against the xdist anchor a serial run reads about 0.6. A hand
+    # edit that halves the file reads 0.5, and it must never be a quiet green.
+    anchor = _anchor(_true_costs())
+    assert durations_basis({f"{f}::t": 0.6 * c for f, c in anchor.items()}, anchor) == 1.0
+    with pytest.raises(BasisError, match="outside"):
+        durations_basis({f"{f}::t": 0.5 * c for f, c in anchor.items()}, anchor)
 
 
 def test_a_basis_outside_the_band_fails_loud() -> None:

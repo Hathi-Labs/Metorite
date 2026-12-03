@@ -62,19 +62,18 @@ AUDIT_PATHS = frozenset({TEST_FILE, "scripts/scanner_budget.py", ANCHOR_FILE})
 REFRESH_TASK = "task 4495"
 
 _LIST_START = "OVER_BUDGET: dict[str, str] = {"
-#: CIV-4e-1c. A file is in the anchor when its anchor cost is at least this.
-#: The anchor cost selects it, never the new cost. On 2026-12-01 the files of
-#: 20 s to 60 s ran 1.32 times slower under xdist -n 4, and the files of 5 s to
-#: 20 s 1.34 times. Smaller files slow down more (1.59 under 1 s), so they would
-#: set the budget too high.
+#: CIV-4e-1c. A file is in the anchor when its anchor cost is at least this, in
+#: xdist seconds. The anchor cost selects it, never the new cost. Small files
+#: slow down more than large ones, so they would set the budget too high.
 PROBE_MIN_S = 5.0
 #: With fewer anchor files than this in the durations, the anchor is too old.
-#: The anchor of 2026-12-01 holds 387 files.
+#: The anchor of 2026-12-03 holds 593 files.
 PROBE_MIN_FILES = 100
 #: A raw median outside this band is not a run speed. It is a broken run, a
 #: broken hand edit or an old anchor. On 2026-12-02 five xdist runs read 0.88 to
-#: 1.00 against the xdist anchor. A serial run reads about 0.6.
-BASIS_BAND = (0.5, 3.0)
+#: 1.00 against the xdist anchor. A serial run reads about 0.6, and a 0.5x hand
+#: edit of ``.test_durations`` reads 0.5. So the low end sits between the two.
+BASIS_BAND = (0.55, 3.0)
 #: ADVISORY (R7: the refresh prints a line, and nothing fails). The basis
 #: follows the growth of the suite as well as the run speed. So the refresh PR
 #: body says ``RE-ANCHOR DUE`` when the raw basis leaves this band, or when
