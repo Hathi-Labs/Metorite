@@ -30,6 +30,7 @@
 
 import { PANES } from "@/lib/nav";
 
+import { GITHUB_REPO_LABEL } from "./githubRepo";
 import { type PanelMode, narrowerPanel, widerPanel } from "./panelMode";
 import type { Hit } from "./search";
 import { SPACE_DEFAULT_STATUSES } from "./statusSetCopy";
@@ -171,6 +172,11 @@ export interface CommandContext {
   filtered: boolean;
   /** A task panel is open, so the panel-width commands mean something. */
   panelOpen: boolean;
+  /**
+   * WS-AP AP-9a. The person ask is on for the org, so `W` can open "Wait on
+   * someone" on the open task. Absent means off.
+   */
+  canWaitOnSomeone?: boolean;
   panelMode: PanelMode;
   /** Desktop only — a phone reaches the tree through the drawer. */
   canToggleRail: boolean;
@@ -181,6 +187,8 @@ export interface CommandContext {
   modes?: readonly ViewMode[];
   /** SW-112: the agent map answers for this project, so "Agents view" is offered. Absent = dark. */
   agentsOn?: boolean;
+  /** SF-7a: the selected project takes a repository and the feature is on. Absent = dark. */
+  githubRepo?: boolean;
 }
 
 /** What a command is allowed to do. The page supplies every one of these. */
@@ -190,13 +198,15 @@ export interface CommandActions {
   setPanelMode(mode: PanelMode): void;
   clearFilters(): void;
   toggleRail(): void;
-  manage(what: "fields" | "tags" | "statuses" | "lifecycle"): void;
+  manage(what: "fields" | "tags" | "statuses" | "lifecycle" | "github"): void;
   /**
    * WS-42 — open Projects settings, at the selected project's space. With a
    * section (PST-1), it opens at that section.
    */
   openSettings(section?: "statuses"): void;
   showShortcuts(): void;
+  /** WS-AP AP-9a — open "Wait on someone" on the open task. */
+  waitOnSomeone?(): void;
 }
 
 /** The sections, in the order the palette and the sheet print them. */
@@ -296,6 +306,18 @@ const PANEL_COMMANDS: Command[] = [
     run: (actions, ctx) => actions.setPanelMode(widerPanel(ctx.panelMode)),
   },
   {
+    // WS-AP AP-9a: the key `W`. It acts on the open task, so it is offered
+    // only while a task card is open and the person ask is on for the org.
+    id: "panel.waitOnSomeone",
+    label: "Wait on someone",
+    section: "Panel",
+    keywords: ["ask", "person", "need", "reply", "waiting", "question"],
+    icon: "Hourglass",
+    sequence: ["w"],
+    when: (ctx) => ctx.panelOpen && Boolean(ctx.canWaitOnSomeone),
+    run: (actions) => actions.waitOnSomeone?.(),
+  },
+  {
     id: "panel.backToSide",
     label: "Back to the side panel",
     section: "Panel",
@@ -382,6 +404,16 @@ const PROJECT_COMMANDS: Command[] = [
     // subtree inherits, so offering it on a subproject would offer a refusal.
     when: (ctx) => ctx.hasProject && ctx.isRoot,
     run: (actions) => actions.manage("lifecycle"),
+  },
+  {
+    id: "project.github",
+    label: GITHUB_REPO_LABEL,
+    section: "Project",
+    keywords: ["github", "repo", "repository", "issues", "link"],
+    icon: "GitBranch",
+    // Dark means absent: the page sets this only while the link read answers.
+    when: (ctx) => ctx.hasProject && ctx.githubRepo === true,
+    run: (actions) => actions.manage("github"),
   },
 ];
 

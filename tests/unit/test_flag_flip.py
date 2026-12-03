@@ -323,14 +323,94 @@ def test_a_key_in_a_console_env_file_is_refused(box):
     assert box.root.read_bytes() == before
 
 
+def _edge_acb_auth_uses() -> set[tuple[str, str]]:
+    """``(module, function)`` of each ``acb_auth`` function that an edge file
+    names as ``<alias>.<function>`` or imports by name."""
+    import ast
+
+    edge_dir = REPO / "apps/services/agent_edge/agent_edge"
+    trees = [ast.parse(p.read_text(encoding="utf-8")) for p in edge_dir.rglob("*.py")]
+    aliases: dict[str, str] = {}
+    used: set[tuple[str, str]] = set()
+    for node in (n for tree in trees for n in ast.walk(tree)):
+        if isinstance(node, ast.ImportFrom) and node.module == "acb_auth":
+            aliases.update({a.asname or a.name: a.name for a in node.names})
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("acb_auth."):
+            used |= {(node.module.split(".")[1], a.name) for a in node.names}
+    for node in (n for tree in trees for n in ast.walk(tree)):
+        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id in aliases):
+            used.add((aliases[node.value.id], node.attr))
+    return used
+
+
+def _function_reads(path: Path, flags: set[str]) -> dict[str, set[str]]:
+    """``{function: flags}`` of one module. A function also carries the flags
+    of each function of its own module that it calls."""
+    import ast
+
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)}
+    reads = {f: {x for x in flags if re.search(rf"\b{x}\b", ast.unparse(fn))}
+             for f, fn in funcs.items()}
+    calls = {f: {c.func.id for c in ast.walk(fn) if isinstance(c, ast.Call)
+                 and isinstance(c.func, ast.Name) and c.func.id in funcs}
+             for f, fn in funcs.items()}
+    changed = True
+    while changed:
+        changed = False
+        for f in funcs:
+            for c in calls[f]:
+                if not reads[c] <= reads[f]:
+                    reads[f] |= reads[c]
+                    changed = True
+    return reads
+
+
+def _edge_package_reads(flags: set[str]) -> dict[str, set[str]]:
+    """``{FLAG: {"module.function", ...}}`` for each registry flag that a
+    function of ``acb_auth`` names, when the edge calls that function.
+
+    LNK-2 review (P1): ``acb_auth.connector_pairing.link_connector_any`` reads
+    ``LINK_CONNECTOR_ORGS`` for the edge, and the edge source never names the
+    flag. So the scan follows each ``acb_auth`` module that an edge file uses.
+    """
+    used = _edge_acb_auth_uses()
+    out: dict[str, set[str]] = {}
+    for module in {m for m, _ in used}:
+        path = REPO / "packages/acb_auth/acb_auth" / f"{module}.py"
+        if not path.is_file():
+            continue
+        reads = _function_reads(path, flags)
+        for m, f in used:
+            if m == module:
+                for flag in reads.get(f, set()):
+                    out.setdefault(flag.upper(), set()).add(f"{m}.{f}")
+    return out
+
+
 def test_edge_flags_holds_each_registry_flag_that_the_edge_reads():
     from acb_common import flag_registry as fr
 
     src = "\n".join(p.read_text(encoding="utf-8") for p in (REPO / "apps/services/agent_edge/agent_edge").rglob("*.py"))
     read = {n.upper() for n in fr.FlagRegistry.model_fields if re.search(rf"\b{n}\b", src)}
     assert read, "the scan found no flag: the edge path moved"
-    assert read <= ff.EDGE_FLAGS, f"the edge reads {sorted(read - ff.EDGE_FLAGS)}: add them to EDGE_FLAGS"
+    through = _edge_package_reads(set(fr.FlagRegistry.model_fields))
+    assert "AGENT_ACCESS_ORGS" in through, "the package scan found no flag: the edge path moved"
+    read |= set(through)
+    assert read <= ff.EDGE_FLAGS, (
+        f"the edge reads {sorted(read - ff.EDGE_FLAGS)} ({through}): add them to EDGE_FLAGS")
     assert {n.lower() for n in ff.EDGE_FLAGS} <= set(fr.FlagRegistry.model_fields)
+
+
+def test_the_edge_reads_the_link_connector_flag_through_acb_auth():
+    """LNK-2: the edge answers 404 on /connectors/pair/* until its own env
+    holds LINK_CONNECTOR_ORGS. A flip must write the edge env and restart it."""
+    from acb_common import flag_registry as fr
+
+    through = _edge_package_reads(set(fr.FlagRegistry.model_fields))
+    assert "connector_pairing.link_connector_any" in through.get("LINK_CONNECTOR_ORGS", set())
+    assert "LINK_CONNECTOR_ORGS" in ff.EDGE_FLAGS
 
 
 OWNER_MARK = re.compile(

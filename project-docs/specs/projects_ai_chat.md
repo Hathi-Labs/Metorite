@@ -42,7 +42,10 @@ card of questions says why Submit is off) was built 2026-10-17, on a
 branch. §26 (a plan row with no owner is an unassigned task, and one card
 approves many tasks) was built 2026-10-17, on a branch. §20.9 (a reply
 never draws above its prompt, task 4146) was built 2026-11-28, on a
-branch.** §10 says which
+branch. §21.19 (a member of one org cannot control a live run of another
+org, task 4831) was built 2026-12-01, on a branch. §21.19 "The read door"
+(a member of one org cannot replay the stream of a run of another org, task
+4838) was built 2026-12-01, on a branch.** §10 says which
 slice each part belongs to. §4.4 lists what the chat reuses, file by file.
 
 The design was verified against the tree on 2026-09-22. Every "already
@@ -208,7 +211,7 @@ loses the description again.
 | "Note to self: renew the domain" | `create_personal_task` | `POST /projects/my/tasks` | Archive. Nobody else sees it |
 | "File this as Someday for me" | `set_my_overlay` | `PATCH /projects/tasks/{id}/personal` | Per-member overlay, mine |
 | "Capture this into intake for Ops" | `capture_intake` | `POST /projects/intake` | Decline it. No project named means the member's own personal project, or a refusal |
-| "Accept the vendor task" | `triage_intake` | `POST /projects/intake/{id}/accept`, `decline`, `duplicate`, `snooze` | Decline and duplicate archive, and the card says so. `unarchive_task` restores |
+| "Accept the vendor task" | `triage_intake` | `POST /projects/intake/{id}/accept`, `decline`, `duplicate`, `snooze`, `undo-duplicate` | Decline and duplicate archive, and the card says so. `unarchive_task` restores a decline. `undo_duplicate` puts a duplicate back in the queue |
 | "Save this as a view called Mine" | `save_view` | `POST /projects/nodes/{id}/views`, `PATCH /projects/views/{id}` | Rename back. Delete is guarded |
 | "Clear my notifications" | `mark_notifications_read` | `POST /projects/notifications/read` | The bell refills |
 
@@ -5116,6 +5119,195 @@ the 23 cases failed. The R8 fold case logged the exact error of the incident.
 Fix round 1 added 14 cases. On the code of the first round, 12 of them failed,
 and the other 2 are cases that must stay refused. The file now has 37 cases.
 
+### 21.19 A live run of another org is not yours (task 4831)
+
+**The defect.** `rooms._unsaved_thread` gives a thread with no
+`chat_session` row to the caller. §21.11 refuses a SAVED thread of another
+org. But a run can be live on a thread with no row anywhere, for example an
+automation run.
+
+The run keys of `stream_relay` (`cc:active`, `cc:runowner`, `cc:runactor`,
+the stream) carry no tenant. So a member of org B could control such a run
+of org A, if the member knew its thread id. The member could stop it, steer
+it, answer its question, edit over it, or start a run that superseded it.
+The 409 of `_refuse_if_another_run_is_active` and of an edit also named the
+member of org A.
+
+**The rule.** "No row is yours" holds only in two cases. The thread has no
+live run, or the run record of the live run names the caller's org.
+
+1. `run_liveness.run_control_verdict(thread_id, organization_id)` reads the
+   org of a live run from its run record (`cc:instance-runs:{owner}`).
+   `start_detached` writes the `"org"` of that record from the session.
+   Nothing refreshes `cc:runowner` on a long run, so a record can be
+   missing. Then the run is the caller's only when the caller's own
+   live-run index (`cc:<org>:liveruns`) lists the thread. The answer is
+   `idle`, `own`, `foreign` or `unknown`. It adds no store.
+2. `gateway/rooms.py` `refuse_run_of_another_org` is the ONE guard. It acts
+   only for a room with `unknown_session` and no `resolve_failed`. A saved
+   room keeps the room check of §21.11.
+3. The guard answers 404 "Session not found" for `foreign`. That is the
+   answer of a session of another tenant. It answers 503 for `unknown` (Redis did not
+   answer) on a thread with no row, at every door. This fails closed, and
+   it has a cost. During a Redis outage, a member's first message in a new
+   chat gets 503. `/agent/run` on a new thread gets 503 too. Before this
+   change, the stream door fell back to the direct stream. The member can
+   send again when Redis is back.
+4. Five doors call it after their room check and before they act:
+   - the cancel route (`POST /agent/run/{thread_id}/cancel`),
+   - the stream door (`POST /agent/run/stream`), before the mint and the
+     turn route,
+   - `_guard_run_thread` (`POST /agent/run`, `POST /agent/run/async`),
+   - `POST /agent/respond-input`,
+   - the edit route (`POST /chat/sessions/{id}/supersede`).
+5. `stream_relay.cancel_run(thread_id, organization_id=...)` checks the org
+   again, and does not touch a `foreign` run. The cancel route and
+   `chat_supersede.settle_active_run` give it the session's org.
+   `settle_active_run` asks the verdict first. A `foreign` run refuses the
+   edit at once with a 409 that names nobody, and no cancel or wait runs.
+   `cancel_run` does
+   not refuse `unknown`. The guard refuses `unknown` first for a thread
+   with no row. The database names the members of a saved room. So when
+   Redis is down, a Stop there still cancels the local task. A call that gives
+   no org runs no check, as before. This holds only for the default
+   `_ORG_UNCHECKED`, and since task 4348 that call writes no Stop mark. An
+   explicit `None` runs the check, and a live run then reads `foreign`. Item 7
+   holds the full rule.
+6. The org always comes from `UserContext.organization_id` (R5).
+7. The Stop mark uses the same org (task 4348 slice 2a,
+   `saas_multitenancy.md` MT-1e). `cancel_run` writes the mark as
+   `cc:<org>:steer-stopped:<thread>`. One argument has two jobs. Every value
+   except the default `_ORG_UNCHECKED` runs the check of item 5, and `None`
+   runs it too. The mark and the terminal give-back take the org only
+   when it is a string. The default and `None` write no mark, and `steer`
+   logs `steer.no_org`. A `foreign` run gets no mark, no cancel and no
+   terminal event. Each gateway caller gives the session's org. The callers
+   are the cancel route, the edit (`settle_active_run`) and a bare "stop"
+   (`_apply_turn_decision`, ABORT). Fence:
+   `tests/unit/test_run_control_tenant.py` (`test_cancel_run_union_*`).
+
+**Fence (R7).** The R8 fence is `tests/unit/test_run_control_tenant_r8.py`.
+It runs the real room check as the app role. The hermetic fence is
+`tests/unit/test_run_control_tenant.py`. Before the fix, the R8 case of the
+cancel route failed. Org B stopped the live run of org A.
+
+Before fix round 1, the R8 case of the edit route failed. With no `cc:runactor`, the
+edit stopped the run of org A. With a `cc:runactor`, the 409 named the
+member of org A.
+
+**The read door (task 4838).**
+
+The reconnect route is `GET /agent/run/{thread_id}/reconnect`. It
+replayed the stream of a thread with no row to any caller. So a member of
+org B with the thread id read the transcript of an org A run. That was true
+during the run and for one hour after it. After the run, no run record and no
+live-run entry is left. So `run_control_verdict` answers `idle`.
+
+1. The drain task of `start_detached` marks the stream with its org. It
+   writes the mark while the run streams, and again as it ends. The key is
+   `cc:<org>:runstream:<thread>`, through the tenant-prefix wrapper. The
+   org is the server-side org of the run. The value is the id (ms) of the
+   head entry of the stream. The mark lives 60 seconds longer than the
+   stream, and a parked stream lives 24 hours. The end write comes before
+   `mark_inactive`.
+2. A drain marks only the head that it marked first. It marks only while
+   it still holds the thread (`stream_relay._StreamOrgMark`). A start puts
+   a new token in `_RUN_TOKENS` before it cancels the last run. So a
+   drain that outlives a reset never marks the stream of the next run. This
+   is true also while the start waits for the last run to stop.
+   The cost: a trim of `STREAM_MAXLEN` (50000 events) also moves the head.
+   A run that long keeps its first mark. After it ends, its stream fails
+   closed on a thread with no row.
+3. `run_liveness.stream_read_check` asks `run_control_verdict` first. A
+   live run decides as it does for a control. With no live run, the mark
+   decides. The caller's org must have marked the stream. The mark must
+   name the head entry that the stream holds now. So a mark never covers a
+   newer run that reset the stream. No stream answers `idle`. The check
+   also gives the head that its verdict covers. For a live run, it runs
+   the verdict again after it reads the head. A run of another org that
+   took the thread in between gives `foreign`. A run that ended in between
+   leaves the mark to decide.
+4. `gateway/rooms.py` `refuse_stream_of_another_org` is the read door's
+   form of the ONE guard. It shares the room test and the answer of
+   `refuse_run_of_another_org`: 404 "Session not found" for `foreign`, 503
+   for `unknown`. The reconnect route calls it after its room check. The
+   call comes before the response starts, so no event leaves.
+5. The replay holds to the verdict of the check (`_StreamBinding` in
+   `routes/agent.py`). For `idle` it reads no stream and sends only the end
+   frame. A run that starts after the check is not covered by it. For
+   `own`, the replay reads the stream head again after each read. When the
+   head is another run's, it stops with the end frame and sends no event
+   of that run. The check can give no head, for a live run with no entry
+   yet. Then the replay takes the first head that it reads. It takes it
+   only when the check gives `own` with that head again.
+6. The replay accepts a moved head only when it moved to an entry that
+   this reader has read. That is a trim behind the reader. The `since` of
+   the request never counts. A reset inside the same millisecond as the
+   last entry read is not seen. Task 4348 slice 2b closes it.
+   The cost: a trim before the first read moves the head past the head
+   that the check saw. On a live run of more than 50000 events, an own
+   reconnect can then get the end frame early. This fails closed.
+7. A stream with no mark of the caller's org fails closed (404), for a
+   member of every org. The cost at the deploy: a stream of a run that
+   ended before the deploy has no mark. A reconnect to such a stream on a
+   thread with no row answers 404. This lasts up to one hour after the
+   deploy, or 24 hours after a park. A thread with a row is not touched.
+   The fold of a chat run writes the row, so most chats keep their replay.
+8. `run_liveness.interrupt_run` marks the stream of a dead run. It uses
+   the org of the run record, while the run is still marked active. A dead
+   run with no record that names an org leaves an unmarked stream. Its
+   reconnect on a thread with no row answers 404.
+
+A thread whose row is in another org gets the room answer of §21.11 before
+the guard runs. That answer is 403 "Not your conversation". The race of item
+5 is real for a thread with no row at the check. An automation run, and a
+run before its first fold, are such threads.
+
+**Fence (R7), the read door.** The R8 cases are in
+`tests/unit/test_run_control_tenant_r8.py`. Org B gets 404 and no event,
+during the run and after it. Org A still replays. A thread with no stream
+answers as before. A stream with no mark fails closed.
+
+The R8 cases of item 5 are there too. A reconnect that passed on `idle`
+reads no later run. An own reconnect stops when a run of another org
+resets the stream, before it and during the live tail.
+
+Before the fix, the R8 cases of org B failed in both windows. The three
+cases of item 5 failed on the code of the first round. With the guard
+made a no-op, six cases fail.
+
+The hermetic cases of `tests/unit/test_run_control_tenant.py` fence the
+verdict: own, foreign, no mark, a mark of an older head, and unknown. They
+also fence the binding of items 5 and 6, the second verdict of item 3, and
+the marks of items 2 and 8.
+
+**The other read doors (task 4838).** These read the stream or the run
+state of a thread, and none leaks another org's run:
+
+- The repeat of a send (`_send_once_answer`) replays only when the
+  send-once key of the caller's org and member names the run that the
+  stream holds.
+- `GET /chat/active-sessions` and its step read the caller's own
+  `cc:<org>:liveruns`.
+- The room stream (`routes/rooms.py`) reads `cc:<org>:room:<thread>` of the
+  session's org.
+- `GET /agent/run/{run_id}/status` reads `audit_event` under RLS.
+
+**Not in this slice.**
+
+- Task 4348 slice 2b moves the relay keys (`cc:stream`, `cc:active`,
+  `cc:runactor` and the rest) under the tenant prefix. Then the org mark of
+  task 4838 can go.
+- `/copilot/chat` (`gateway/main.py`) has no room check, so the guard has
+  no room to read. It starts `run_detached` on a thread id from the
+  request. With no Redis, the start-time guard of `start_detached` fails
+  open, and the start cancels a local task of the same thread.
+- A race in `start_detached`. It calls `mark_active` before
+  `register_live_run` and `record_instance_run`. In that short window a
+  live run has no record and no index entry, so the verdict is `foreign`.
+  A Stop of the member's own run then answers `cancelled: false`, or 404
+  on a thread with no row. This slice does not change the order.
+
 ## 22. Chat attachments, read on the platform (H-229)
 
 **Status: BUILT 2026-10-04.** HANDOFF H-229. D85 (`maf_coding_engine.md`
@@ -6427,6 +6619,8 @@ The check at 390 × 844 is advisory, so review holds it.
 
 ### 24.11 The waiting dock (owner, 2026-11-27)
 
+**Withdrawn by the owner, 2026-11-28 05:40 UTC (answer 5c1ff833, task 4087):** "Close the dock; keep the AskPin, and make it easier to see". PR 2922 is closed. WD-1 to WD-3 do not build. Task 4130 makes the AskPin stronger. §24.10 binds again.
+
 **Status.** SPECIFIED 2026-11-27 (task 4088, D234), verified against code on
 2026-11-27 at `79e0e12278`. Epic: task 4087. Each slice ships dark behind
 `WAITING_DOCK_ORGS`. With the flag off, §24.2 and §24.10 hold as written, and
@@ -7481,6 +7675,12 @@ first live run (task 2265).
 **VOX-7 status.** BUILT 2026-11-09 on branch `mt-ae7b5305-wave`. It waits for
 its pull request.
 
+**VLANG status.** VLANG-1 to VLANG-3 (tasks 4553 to 4555, epic 4548) BUILT
+2026-11-30 on branch `vlang-mt-ecbb1321`. No flag hides the row or the tool key:
+it is live for every member when the branch ships. The default `auto` leaves
+every vendor call as on main. They wait for their pull request
+(see "VLANG, the voice input language" below).
+
 Epic: Metorite task 2240. The owner decided the four calls of §31.6 on
 2026-11-08. No migration.
 VOX-3 takes over IMG-4 (§30.4, task 1598).
@@ -7984,6 +8184,47 @@ only when Sarvam, now first on `tier-stt`, shows a wrong-language guess.
   id that wins, and equal usage rows. `tests/unit/test_chat_transcribe_hints.py`
   pins that the gateway reads the profile and ignores the client.
 
+**VLANG (tasks 4553 to 4555, epic 4548). The voice input language.** STANDARD.
+The owner said on 2026-11-30 that one account spoke Hindi, and the mic did not
+detect it. No hint went to the speech service, and nothing logged the language.
+This is not VOX-8: VOX-8 reads the answer languages of the profile, and it
+stays deferred. VLANG adds its own member preference.
+
+- **VLANG-1, the preference.** `apps.chat.voice_language` in
+  `APP_PREFERENCES`. A closed list: `auto` (default), `en-IN`, `hi-IN`,
+  `hinglish`, `ta-IN`, `te-IN`, `bn-IN`, `mr-IN`, `kn-IN`, `ml-IN`, `gu-IN`
+  and `pa-IN`. The PUT answers 422 for any other value. Settings, Assistant,
+  "How the assistant answers", has the row "Voice input language". The chat
+  sets it with `profile_set` (key `voice_language`, value
+  `{"language": "hi-IN"}`). A chat write may set this one key of `apps`. It
+  may not set `summaries` or `brief`. The chat write records its own
+  `last_change` with the prior value, so "undo that" restores the old voice
+  language and leaves an earlier change alone. The key is additive, so an old
+  client works (R6).
+- **VLANG-2, the hint.** `chat_transcribe.py` reads the preference from the
+  member's own profile, and sends it as the form field `language`. A client
+  field changes nothing (R11). The Console door ignores a value off the list.
+  Sarvam: `auto` keeps the model id mode with no `language_code`, `hi-IN`
+  sends `language_code=hi-IN` with `mode=transcribe`, `hinglish` sends
+  `language_code=hi-IN` with `mode=translit`, `en-IN` sends
+  `language_code=en-IN` with the model id mode, and every Indic code sends
+  `language_code=<code>` with `mode=transcribe` (a `translit` id would give
+  Roman letters). AssemblyAI: `config.language_codes` for `en`, `hi` and
+  `mr`, and no change for the other codes and for `hinglish`. litellm:
+  `language` (`hi`), and none for `hinglish`. Only Sarvam has a Roman-script
+  mode. A production try on 2026-11-09 showed `hi,en` and Whisper `hi` write
+  English speech in Devanagari. No binding row changes.
+- **VLANG-3, the log.** The gateway logs one line for each clip:
+  `chat.transcribe.clip lang_hint lang_detected vendor seconds`. It holds no
+  transcript. A request that carries `language` gets the extra answer keys
+  `language` (the detected code) and `vendor` (the credential prefix). A
+  request with no `language` field gets `{"text": ...}` as before. The Console
+  also logs `console.transcribe.language`. No migration.
+- **Fence (R7):** `tests/unit/test_voice_language.py`,
+  `tests/unit/test_chat_transcribe.py` (the VLANG cases),
+  `tests/unit/test_profile_write_tools.py` (`TestVoiceLanguage`) and
+  `tests/unit/test_assistant_profile_r8.py`.
+
 ### 31.6 Owner calls
 
 **The owner accepted all four recommendations on 2026-11-08 at 08:42 UTC**, on
@@ -8031,6 +8272,9 @@ its tier and its flag turns on.
 VOX-4 adds the two operator tries, `POST /catalog/transcribe/try` and
 `POST /catalog/vision/try`. They follow CP-13b: the platform key only, one
 audit row, and no usage row (§31.5 VOX-4, `customer_console.md` §6A.14).
+Task 2428 closed the two vendor-text items of its re-verify. The scrub now
+removes a form-encoded key and a base64 key. A short key no longer breaks an
+unrelated word. `customer_console.md` §6A.14 names the forms.
 
 VOX-5 adds `evals/image_need/`. Its 12 cases go through the real one-assistant
 run. `--scripted` runs in CI, and `--live` is a manual run with a budget of
@@ -8087,7 +8331,6 @@ The code is the fact. The build differs from §31.5 in these places.
 - Before either flag turns on, one live clip and one live image analysis on
   production, each with its `usage_event` row.
 - The first live run of VOX-5 (task 2265). It costs about USD 0.25.
-- Two small fixes to the vendor text of the VOX-4 tries (task 2428).
 
 ## 32. Editable approval cards (task 2493)
 

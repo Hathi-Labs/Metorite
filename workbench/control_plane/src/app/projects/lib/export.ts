@@ -16,6 +16,7 @@
  * fetching rather than navigating.
  */
 
+import type { ExportFormat } from "@/lib/export";
 import { type Filters, type SubtaskMode, toQuery } from "./grouping";
 import type { AnyAgentFocus } from "./agentRuns";
 import { agentReadParams } from "./paging";
@@ -73,10 +74,26 @@ export function exportQuery(request: ExportRequest): Record<string, string> {
   return params;
 }
 
-/** `exportQuery` as the path the BFF proxy serves. */
-export function exportPath(request: ExportRequest): string {
-  const qs = new URLSearchParams(exportQuery(request));
-  return `/api/projects/export/tasks.csv?${qs.toString()}`;
+/**
+ * `exportQuery` as the path of the CSV export. A read of the chat tool
+ * `export_tasks` too, so the parity fence F3 maps it to that tool.
+ */
+export function exportCsvPath(request: ExportRequest): string {
+  return `/api/projects/export/tasks.csv?${new URLSearchParams(exportQuery(request)).toString()}`;
+}
+
+/**
+ * Task 4139: `exportQuery` as the path of the Excel twin. The route is class X
+ * (the chat makes Excel with make_document), so F3 holds it in UI_EXEMPT. It
+ * is a function of its own so that each path has exactly one decision.
+ */
+export function exportXlsxPath(request: ExportRequest): string {
+  return `/api/projects/export/tasks.xlsx?${new URLSearchParams(exportQuery(request)).toString()}`;
+}
+
+/** The path of one export in `format`, for the Export menu. */
+export function exportPath(request: ExportRequest, format: ExportFormat = "csv"): string {
+  return format === "xlsx" ? exportXlsxPath(request) : exportCsvPath(request);
 }
 
 /**
@@ -86,6 +103,11 @@ export function exportPath(request: ExportRequest): string {
  * uses when there is nothing to read.
  */
 export const EXPORT_FILENAME = "projects-tasks.csv";
+
+/** `EXPORT_FILENAME` for a format (task 4139). */
+export function exportFilename(format: ExportFormat = "csv"): string {
+  return `projects-tasks.${format}`;
+}
 
 /**
  * Whether the Export button does anything.

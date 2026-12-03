@@ -22,6 +22,7 @@ import {
   normalizeRunDetail,
   stampStrands,
 } from "./agentRuns";
+import { type AskBody } from "./askPerson";
 import { type TaskDecisions, answerBody, readTaskDecisions } from "./decisions";
 import {
   type QuestionScope,
@@ -182,11 +183,21 @@ export interface MoveResult extends CascadeReport {
   dropped_fields: string[];
 }
 
+/** SF-7a: the repository that links to one project (`ProjectRepoOut`). */
+export interface ProjectGitHubRepo {
+  project_id: string;
+  /** The org has a live installation of the GitHub App. */
+  connected: boolean;
+  repository: { repo_id: number; full_name: string; issues_enabled: boolean } | null;
+}
+
 export interface ProjectRow {
   id: string;
   name: string;
   description?: string | null;
   parent_project_id?: string | null;
+  /** Task 3852. The parent is hidden from the member. Read a root through `tree.isTrueRoot`. */
+  parent_hidden?: boolean | null;
   /**
    * WS-64 OP-8 (D-OP-12). False when the server will refuse this member's
    * delete. `/tree` and `/nodes/{id}` carry it, from `authority.py`, the
@@ -2455,6 +2466,18 @@ export function isReadOnlyPost(method: string, path: string): boolean {
 export { call as projectsCall };
 
 export const projectsApi = {
+  // ── SF-7a (task 4380): the GitHub repository of a project ────────────────
+  // Dark behind GITHUB_APP_ENABLED and GITHUB_APP_ORGS: the read answers 404.
+  githubRepo: (projectId: string) =>
+    call<ProjectGitHubRepo>(`nodes/${projectId}/github-repo`),
+  linkGithubRepo: (projectId: string, repoId: number) =>
+    call<ProjectGitHubRepo>(`nodes/${projectId}/github-repo`, {
+      method: "PUT",
+      body: JSON.stringify({ repo_id: repoId }),
+    }),
+  unlinkGithubRepo: (projectId: string) =>
+    call<ProjectGitHubRepo>(`nodes/${projectId}/github-repo`, { method: "DELETE" }),
+
   tree: () =>
     call<{
       rows: ProjectRow[];
@@ -2466,6 +2489,9 @@ export const projectsApi = {
   /** The subtree roll-up behind every dashboard and every aggregate view. */
   summary: (nodeId: string) =>
     call<NodeSummary>(`nodes/${nodeId}/summary`),
+
+  /** One node the caller can see, or a 404. SF-4 reads a suggested project's name. */
+  node: (nodeId: string) => call<ProjectRow>(`nodes/${nodeId}`),
 
   /** The same shape one level up — every space the caller can see. */
   portfolio: () => call<NodeSummary>("summary"),
@@ -3459,12 +3485,32 @@ export const decisionsApi = {
       method: "POST",
       body: JSON.stringify(answerBody(key, reason)),
     }),
+
+  /** WS-AP AP-9a — "Wait on someone". The asker is the session. */
+  askPerson: (taskId: string, body: AskBody) =>
+    call<{ decision: unknown }>(`tasks/${encodeURIComponent(taskId)}/asks`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  /** WS-AP AP-9a — the asker withdraws an open ask. */
+  withdrawAsk: (askId: string) =>
+    call<{ decision: unknown }>(`asks/${encodeURIComponent(askId)}/withdraw`, {
+      method: "POST",
+    }),
 };
 
 /**
  * WS-55 EA-12c — agent runs on a task (`external_agent_access.md` §12.1).
  * The wire types and the pure rules are in `agentRuns.ts`.
  */
+/** SW-62 item 4: what the release of a session did. */
+export interface SessionReleaseResult {
+  released: number;
+  skipped: number;
+  waiting: number;
+}
+
 export const agentRunsApi = {
   /**
    * The runs of a task, newest first. `null` means the routes are OFF: the
@@ -3515,6 +3561,25 @@ export const agentRunsApi = {
     call<{ run: AgentRun; released: boolean }>(
       `agent-runs/${encodeURIComponent(runId)}/release`,
       { method: "POST", body: JSON.stringify({}) },
+    ),
+
+  /**
+   * SW-62 item 4 (task 4137). Release each open run of one session node of the
+   * Agents map. A run that the caller may not end, and a working run, are
+   * skipped. Without `confirm`, a run that waits on a person or on a wait
+   * makes it answer 409 with `detail.waiting`, and it releases nothing. 404
+   * while `AGENT_BULK_RELEASE_ORGS` is off. `projectId` keeps the scope of the map.
+   */
+  releaseSession: (nodeId: string, opts: { confirm?: boolean; projectId?: string } = {}) =>
+    call<SessionReleaseResult>(
+      `agents/sessions/${encodeURIComponent(nodeId)}/release`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          confirm: opts.confirm === true,
+          ...(opts.projectId ? { project_id: opts.projectId } : {}),
+        }),
+      },
     ),
 
   /**
@@ -3626,6 +3691,8 @@ export interface AgentMapQuery {
   summary?: boolean;
   /** AMR-4: the runs and the sub-agents of one session node. */
   session?: string;
+  /** AMR-7: the summary and the sub-agent rows of each session (`detail=tree`). */
+  tree?: boolean;
 }
 
 /** The query string of one map read. `project_id` is present only for a project. */
@@ -3633,9 +3700,29 @@ export function agentMapQuery(opts: AgentMapQuery = {}): string {
   let query = "shape=map";
   if (opts.projectId) query += `&project_id=${encodeURIComponent(opts.projectId)}`;
   if (opts.session) return `${query}&session=${encodeURIComponent(opts.session)}`;
+  if (opts.tree) return `${query}&detail=tree`;
   if (opts.summary) return `${query}&detail=summary`;
   if (opts.showQuiet) query += "&show_quiet=true";
   return query;
+}
+
+/** Which map read one refresh makes: the plain map, the summary (Active) or the tree (All). */
+export type MapDetail = "plain" | "summary" | "tree";
+
+/**
+ * AMR-7 and AMR-23. The one read of a refresh of the Agents canvas. With the
+ * lenses on, Active and All both read the tree, because both draw the whole
+ * map. The tree holds the whole summary, so no refresh reads the summary too.
+ */
+export function mapDetail(lenses: boolean): MapDetail {
+  return lenses ? "tree" : "plain";
+}
+
+/** The query of one read of `detail`. Exactly one query, so one call for each refresh. */
+export function mapReadQuery(detail: MapDetail, opts: { showQuiet?: boolean; projectId?: string } = {}): AgentMapQuery {
+  if (detail === "tree") return { projectId: opts.projectId, tree: true };
+  if (detail === "summary") return { projectId: opts.projectId, summary: true };
+  return { projectId: opts.projectId, showQuiet: opts.showQuiet };
 }
 
 /**
@@ -3882,14 +3969,40 @@ export const intakeApi = {
       { method: "POST", body: "{}" }
     ),
 
-  /** Duplicate: records WHICH task this repeats, then archives the capture. */
-  duplicate: (taskId: string, duplicateOfTaskId: string) =>
-    call<{ task: TaskRow; intake: import("./intake").IntakeInfo }>(
-      `intake/${taskId}/duplicate`,
-      {
-        method: "POST",
-        body: JSON.stringify({ duplicate_of_task_id: duplicateOfTaskId }),
-      }
+  /**
+   * Duplicate: records WHICH task this repeats, then archives the capture.
+   * SF-4: `attach` also writes the `duplicates` link to the known bug and
+   * answers its report count. Without it the body is the old one.
+   */
+  duplicate: (taskId: string, duplicateOfTaskId: string, attach = false) =>
+    call<{
+      task: TaskRow;
+      intake: import("./intake").IntakeInfo;
+      report_count?: number;
+      link_id?: string;
+    }>(`intake/${taskId}/duplicate`, {
+      method: "POST",
+      body: JSON.stringify(
+        attach
+          ? { duplicate_of_task_id: duplicateOfTaskId, attach: true }
+          : { duplicate_of_task_id: duplicateOfTaskId }
+      ),
+    }),
+
+  /** SF-4: undo a duplicate ruling. The link goes, and the item is back in the queue. */
+  undoDuplicate: (taskId: string) =>
+    call<{ task: TaskRow; intake: import("./intake").IntakeInfo; link_removed: boolean }>(
+      `intake/${taskId}/undo-duplicate`,
+      { method: "POST", body: "{}" }
+    ),
+
+  /**
+   * SF-4d (task 4649): the stored triage verdicts of the queue of one
+   * project. With `TRIAGE_VERDICT_ORGS` off, the gateway answers no rows.
+   */
+  verdicts: (projectId: string) =>
+    call<{ rows: import("./triageVerdict").TriageVerdictRow[] }>(
+      `intake/verdicts?${new URLSearchParams({ project_id: projectId }).toString()}`
     ),
 
   /** Snooze: hidden from the queue until `until`, then reappears on its own. */

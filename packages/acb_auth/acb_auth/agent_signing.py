@@ -379,7 +379,18 @@ def mint_mcp_session(key: str, connection_id: str) -> str:
     ``s1.<session key>.<hex HMAC>``. The edge sends it on ``initialize``.
     The key is random, and the HMAC binds it to the connection, so the
     edge keeps no state."""
-    session = new_nonce()
+    return mint_mcp_session_for(key, connection_id, new_nonce())
+
+
+def mint_mcp_session_for(key: str, connection_id: str, session: str) -> str:
+    """The signed id of the GIVEN session key *session* for *connection_id*
+    (EA-3c-5, spec §12.5a): ``s1.<session>.<hex HMAC>``, in the HMAC domain
+    of :func:`mint_mcp_session`. ``open_session`` uses it for the key of a
+    ``Metorite-Session`` header, which that bearer already sends on that
+    connection, so it adds no trust. *session* must have the shape of a
+    session key, or ``ValueError``."""
+    if not session_key_is_well_formed(session):
+        raise ValueError("a session key has the shape of a nonce")
     return f"{MCP_SESSION_VERSION}.{session}.{_session_mac(key, connection_id, session)}"
 
 
@@ -540,6 +551,7 @@ __all__ = [
     "canonical_target",
     "key_id",
     "mint_mcp_session",
+    "mint_mcp_session_for",
     "new_batch_key",
     "new_nonce",
     "nonce_is_well_formed",

@@ -27,6 +27,9 @@ import {
   clip,
   confirmCopy,
   descriptionNotes,
+  markEmptyRuns,
+  shownDescription,
+  NO_DESCRIPTION,
   groupByServer,
   hintWords,
   isMarked,
@@ -208,15 +211,20 @@ describe("who sees Approve", () => {
 });
 
 describe("the dialog words and the refusals", () => {
-  it("holds the names, the text of the tool, its four hints and the notes", () => {
-    const c = confirmCopy(mcpTools([row()])[0]);
-    expect(c.description).toBe("Finds a page.");
-    expect(c.hints).toContain("Read only: yes");
-    expect(c.hints).toContain("Destructive: no");
-    expect(c.hints).toContain("Open world: not said");
+  it("holds the names, and no long text that could scroll out of view", () => {
+    const c = confirmCopy(mcpTools([row({ description: "z".repeat(MAX_DESCRIPTION_CHARS) })])[0]);
     expect(c.server).toBe("Server: docs");
     expect(c.tool).toBe("Tool: search");
-    expect(c.notes).toContain(SCHEMA_NOTE);
+    expect(JSON.stringify(c).length).toBeLessThan(400);
+    expect(JSON.stringify(c)).not.toContain("zzzz");
+  });
+  it("counts a run of empty lines, so no text hides below blank space", () => {
+    expect(markEmptyRuns(`safe${"\n".repeat(61)}run rm`)).toBe("safe\n\n[60 empty lines]\n\nrun rm");
+    expect(markEmptyRuns("a\n  \n \nb")).toBe("a\n\n[2 empty lines]\n\nb");
+    expect(markEmptyRuns("one\n\ntwo  three")).toBe("one\n\ntwo  three");
+    expect(markEmptyRuns("a\n\n\n")).toBe("a\n\n[3 empty lines]\n");
+    expect(shownDescription({ description: "" })).toBe(NO_DESCRIPTION);
+    expect(shownDescription({ description: "Finds a page." })).toBe("Finds a page.");
   });
   it("a long tool name is never cut in the dialog", () => {
     const name = `T${"a".repeat(63)}`;

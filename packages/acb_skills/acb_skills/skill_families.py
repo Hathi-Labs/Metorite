@@ -51,6 +51,8 @@ import typing
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from acb_common.brand import branded
+
 # ---------------------------------------------------------------------------
 # The registry (code-declared data; keep alphabetised inside each family)
 # ---------------------------------------------------------------------------
@@ -156,8 +158,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "documents": {
         "label": "Documents",
         "summary": (
-            "Make a report or a deck, with charts, tiles and tables, from "
-            "Metorite's data."
+            branded("Make a report or a deck, with charts, tiles and tables, from "
+            "Metorite's data.")
         ),
         "description": (
             "A report shows as a card in the chat, with a full view and a "
@@ -179,9 +181,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Compute",
         "summary": "Run Python over the tool results of this chat, with no network.",
         "description": (
-            "compute_run writes Python and runs it on tool results that the "
+            branded("compute_run writes Python and runs it on tool results that the "
             "chat already holds, by reference. The code has no network, no "
-            "secret and no access to Metorite. Files it writes show as cards."
+            "secret and no access to Metorite. Files it writes show as cards.")
         ),
         "tools": ("compute_run",),
         "core": False,
@@ -666,6 +668,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "my_led_projects",
             "nudge_task",
             "revert_activity",
+            "set_project_github_repo",
             "unarchive_project",
             "unarchive_task",
             "update_tasks",
@@ -763,8 +766,11 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "summary": (
             "The authority page and the updates of a project, and the "
             "contract of an epic: read the pinned pages, pin or unpin one, "
-            "read, post or delete an update, set the contract of an epic, and "
-            "list or answer the questions that agents put to the member."
+            "read, post or delete an update, set the contract of an epic, "
+            "list or answer the questions that agents put to the member, "
+            "find the tasks most like a report, read or act on the triage "
+            "verdict of an intake item, and list the agents at work and the "
+            "recent runs of one agent."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools for the "
@@ -774,20 +780,55 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "remove a pin. It also holds the tools to read the updates of a "
             "project, to post one with the health that the member picks, and "
             "to delete one, and the tool that sets the contract of an epic. "
+            "It also holds the read that finds the known tasks most like a "
+            "report (\"is this a known bug?\"), the read of the stored triage "
+            "verdicts, and the card that acts on the verdict of one item. "
+            "It also holds the reads of the agents that the member can see "
+            "and of the recent runs of one agent. "
             "Each change asks the member first. A run loads a pack only "
             "where tool packs are on, so until then this switch has no "
             "effect."
         ),
         "tools": (
             "agent_questions",
+            "agent_recent_runs",
+            "agents_list",
             "answer_agent_question",
+            "check_known_bug",
             "delete_project_update",
+            "find_similar_tasks",
             "list_project_updates",
             "pin_authority",
             "post_project_update",
             "project_authorities",
             "set_epic_contract",
+            "triage_verdict",
             "unpin_authority",
+        ),
+        "owner": "projects-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # WS-AP AP-10a: the two tools that ask a member about a task. The pack has
+    # its own slug, because the reminders pack is at its budget in its measured
+    # turns. It follows `projects` (tool_packs.FOLLOWS).
+    "projects-waiting": {
+        "label": "Projects waiting asks",
+        "summary": (
+            "Ask a member a question about a task, and withdraw the ask."
+        ),
+        "description": (
+            "A tool pack: the Projects Assistant's own tools to ask one "
+            "member a question about one task, and to withdraw an open ask, "
+            "for the main assistant to load when a turn says to wait for "
+            "someone or to ask a person. Each change asks the member first. "
+            "A run loads a pack only where tool packs are on, so until then "
+            "this switch has no effect."
+        ),
+        "tools": (
+            "ask_person",
+            "withdraw_ask",
         ),
         "owner": "projects-assistant",
         "core": False,
@@ -870,6 +911,33 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # CAL-6a (task 1680): the saved day and the roll-over log, for the main chat.
+    # Two My Tasks reads, built by the Projects assistant in `_agent_tools()` only.
+    # A pack of their own, so `calendar-day` keeps its size and no turn changes
+    # (owner, 2026-11-28). The pack follows `projects` (tool_packs.FOLLOWS).
+    "calendar-day-state": {
+        "label": "Calendar day state",
+        "summary": (
+            "Read the saved day (the One Thing and the seeded tasks) and the "
+            "roll-over log."
+        ),
+        "description": (
+            "A tool pack: two reads of the member's day, for the main assistant "
+            "to load when a turn says \"my day state\" or \"what did I roll "
+            "over\". One tool reads the One Thing and the seeded tasks that the "
+            "member saved for one day. One tool reads what the roll-over moved "
+            "and when. Both change nothing. A run loads a pack only where tool "
+            "packs are on, so until then this switch has no effect."
+        ),
+        "tools": (
+            "my_tasks_get_day_state",
+            "my_tasks_rollover_log",
+        ),
+        "owner": "projects-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # WS-39 SP-5a (task 964): the cycles (sprints) of a project. Own pack, because
     # the other Projects packs are full in their measured turns.
     "projects-cycles": {
@@ -901,6 +969,48 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # PAR-5 (task 3108, chat_parity.md §6.3 rung 3): the member's settings from the
+    # chat. The owner is the pack-only owner `settings-keeper`. The pack has no
+    # surface and is NOT in FOLLOWS: only the owner's pack list turns it on.
+    # Task 4662: settings_read reads my access and the AI tiers too (the parts
+    # access and models). Fence: test_settings_access_read.py.
+    "settings": {
+        "label": "Settings",
+        "summary": (
+            "Read and change your look, time zone, starred apps and number system, "
+            "read your assistant profile, your access and the AI tiers, change the "
+            "default look and the logo, and read or change the agent guidance."
+        ),
+        "description": (
+            "A tool pack: the tools that read the member's settings and assistant "
+            "profile, for the main assistant to load when a turn asks about a "
+            "setting. A change to the member's own setting acts at once and says "
+            "how to undo it. A change to an organization default or to the logo "
+            "shows one card first, and only an admin can make it. The pack also "
+            "reads the agent guidance nearest first, and saves a new version of one "
+            "scope after one card. A run loads a "
+            "pack only where tool packs are on, so until then this switch has no "
+            "effect."
+        ),
+        "tools": (
+            "settings_read",
+            "profile_read",
+            "settings_set_appearance",
+            "settings_set_time_zone",
+            "settings_star_app",
+            "settings_set_number_system",
+            "settings_set_org_appearance",
+            "settings_set_logo_style",
+            "settings_remove_logo",
+            # SW-31c (task 1531): the agent guidance of Settings, Agents.
+            "agent_guidance",
+            "set_agent_guidance",
+        ),
+        "owner": "settings-keeper",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # STU-G1 (ai_studio.md section 6.2): the AI Studio builder tools, for the
     # one assistant to hold in a Studio turn. The owner is `studio-builder`,
     # which is NOT a second assistant. The history of the tools, now in two packs: eight
@@ -913,6 +1023,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # holds the other 13, and it follows ``studio`` (tool_packs.FOLLOWS). A Studio turn takes
     # both by its surface. Beside the email pack that is 110 tools (MAX_REQUEST_TOOLS).
     # STB-6b put its writes in studio-workflows.
+    # STU-J2b-3a put the approval tools in `studio-approvals` below, a dark pack of the same owner.
     # A run loads a pack only where tool packs are on, and the pack builds nothing for an org that
     # STUDIO_ORGS does not hold.
     "studio": {
@@ -962,7 +1073,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "A tool pack: the other tools of AI Studio, for the main assistant "
             "to load in a Studio turn. It holds the skill tools: save, publish, "
             "pause and list the skills of a member. It holds the tools to delete "
-            "an app after one card, and to list the ready apps and make one. Two "
+            "an app after one card, to keep or restore an app of the member, and "
+            "to list the ready apps and make one. Two "
             "read tools list the packages of a member and read the records of an "
             "object. Three write tools add, change and delete a record, and each "
             "asks the member first. One read tool reads from another app through "
@@ -985,6 +1097,44 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "studio_record_delete",
             "studio_app_read",
             "studio_workflow_read",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # STU-J2b-3a (task 3090): the four approval tools of the org share, as a dark pack of
+    # the studio owner. The studio family is at its room limit (23 tools, STB-6a), so the
+    # approval tools live in their own pack. It is NOT in tool_packs.FOLLOWS, so it is off
+    # until the owner names it in the pack list of the box. It loads by its own words only, never by the
+    # Studio surface, so a Studio turn that also loads the email pack keeps its room.
+    # PAR-9b (task 4816): the install for the org or a group joins this dark pack. In studio-more it
+    # would go live at the next release, and studio with studio-more is at its room limit.
+    # STU-I8b-2 (task 3298): the ask of an admin to connect joins it for the same reason.
+    "studio-approvals": {
+        "label": "AI Studio approvals",
+        "summary": (
+            "Ask for the approval of an app version for the organization, list the versions "
+            "that wait, approve or reject one, install an app for the organization or a group, "
+            "and ask an admin to connect what an app needs."
+        ),
+        "description": (
+            "A tool pack: the approval and install tools of AI Studio, for the main assistant "
+            "to load when a turn names an approval or an install for the organization. The "
+            "owner of an app asks for the approval of one version. A holder of studio:publish "
+            "lists the versions that wait, and approves or rejects one after one card. The "
+            "owner installs the app for the organization or a group after one card with its "
+            "terms. The owner of an app asks the admins to connect a connection that the app "
+            "needs, or withdraws that ask. A run loads a pack only where tool packs are on, so "
+            "until then this switch has no effect."
+        ),
+        "tools": (
+            "studio_request_approval",
+            "studio_list_approvals",
+            "studio_approve",
+            "studio_reject",
+            "studio_install_package",
+            "studio_connection_ask",
         ),
         "owner": "studio-builder",
         "core": False,
@@ -1084,6 +1234,59 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # STU-AF10b-3 (ai_studio.md AF-10b, task 3292): the one tool of the saved views of
+    # an app, to list, save, change, share and delete a view as the member. It forms a
+    # one-tool pack of the same owner, before studio-share, so the share pack stays the
+    # last Studio pack. It has no surface, and it is NOT in tool_packs.FOLLOWS: it ships
+    # dark, and only the owner's pack list turns it on. Fence: test_studio_view_tool.py.
+    "studio-views": {
+        "label": "AI Studio saved views",
+        "summary": (
+            "List, save, change, share and delete the saved views of a Studio app."
+        ),
+        "description": (
+            "A tool pack: the one tool that manages the saved views of an app, for "
+            "the main assistant to load when a turn asks to save, share, change or "
+            "delete a view of a Studio app. A share, an unshare, and a change or a "
+            "delete of a shared view always show one card. A write of a private view "
+            "shows a card only in a chat that read outside mail. A run loads a pack "
+            "only where tool packs are on, so until then this switch has no effect."
+        ),
+        "tools": (
+            "studio_view_manage",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # WS-STU G16a (ai_studio_rows/G16.md, task 4787): the two tools that read and
+    # change the code files of the draft of an app. A pack of the same owner, before
+    # studio-share. It has no surface, and it is NOT in tool_packs.FOLLOWS: it ships
+    # dark, and only the owner's pack list turns it on. The orchestrator also drops
+    # both tools for a member without the code right (J7). Fence:
+    # test_studio_code_tools.py.
+    "studio-code": {
+        "label": "AI Studio code files",
+        "summary": (
+            "Read and change the TS and TSX code files of the draft of a Studio app."
+        ),
+        "description": (
+            "A tool pack: the two tools that read and change the code files of the draft "
+            "of an app, for the main assistant to load when a turn asks to write or fix "
+            "a custom screen. Only a member with the code right gets them. A save in a "
+            "chat that read outside mail shows one card first. A run loads a pack only "
+            "where tool packs are on, so until then this switch has no effect."
+        ),
+        "tools": (
+            "studio_files",
+            "studio_file_save",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # WS-STU J2d (TOF-4b): the share of a skill with the org is one tool, in a
     # small pack of the same owner. It has no surface, so a plain Studio turn
     # holds no new tool. It is not in FOLLOWS: only the owner's pack list turns it
@@ -1168,6 +1371,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "revoke_agent_connection",
             "disconnect_integration",
             "set_mcp_server",
+            "set_github_repo_issues",
         ),
         "owner": "org-admin",
         "core": False,
@@ -1177,7 +1381,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # P-5b-1 (chat_parity.md section 6.4, task 3114, owner answer OD4 A of
     # 2026-11-25): four reads of the People app and of the Reach preview. Each
     # tool calls a route as the member, and the route projects each field by
-    # the right of the member (D-PC-10). The owner is org-admin, which never
+    # the right of the member (D-PC-10). P-5b-5 (task 3946, OD7 A) adds one
+    # send: reach_send_brief sends the member's own brief to the member's own
+    # WhatsApp, after one card each time. The owner is org-admin, which never
     # runs as an agent. It is NOT in FOLLOWS: only the owner's pack list turns
     # it on (tool_packs.packs_on). Fence: test_people_tools.py.
     # P-5b-2 (task 3943, owner answer OD1 B): five writes of the member's own
@@ -1186,18 +1392,21 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "People directory",
         "summary": (
             "Read the people directory, your own row, the open work of a person and "
-            "what Reach would send you now, and change your own row after one card."
+            "what Reach would send you now, change your own row, and send your own "
+            "brief to your WhatsApp, each write after one card."
         ),
         "description": (
             "A tool pack: four reads of the People app and of the Reach preview, for the "
             "main assistant to load when a turn asks about the people of the "
-            "organization. Each tool calls the routes as the member, so the member sees "
-            "only the fields that the People app shows to that member. Five writes change "
-            "only the member's own record: the profile, the skills, the credentials and "
-            "the absences. Each write shows one card first, and no write changes the "
-            "email address. One more write changes the work schedule of the company, for an "
-            "admin, after one card. A run loads a pack only where tool packs are on, so "
-            "until then this switch has no effect."
+            "organization or about the brief. Each tool calls the routes as the member, "
+            "so the member sees only the fields that the People app shows to that "
+            "member. Five writes change only the member's own record: the profile, the "
+            "skills, the credentials and the absences. Each write shows one card first, "
+            "and no write changes the email address. One more write changes the work "
+            "schedule of the company, for an admin, after one card. One send sends the "
+            "member's own brief only to the member's own WhatsApp, and it shows one card "
+            "first, each time. A run loads a pack only where tool packs are on, so until "
+            "then this switch has no effect."
         ),
         "tools": (
             "people_directory",
@@ -1210,6 +1419,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "add_my_absence",
             "remove_my_absence",
             "set_work_schedule",
+            "reach_send_brief",
         ),
         "owner": "org-admin",
         "core": False,
@@ -1246,23 +1456,46 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     },
     # Task 3963 (chat_parity.md section 6.4, P-4d): six reads of the Notes app,
     # the notes read tools. Each calls GET routes as the member. Each route checks
-    # the owner of a meeting or reads the rows of the member only. Thirteen
-    # reads wait for task 3966. The pack follows the example of "people": owned by
+    # the owner of a meeting or reads the rows of the member only. Task 4271 adds
+    # eight reads of one meeting and of the live state. Five reads stay out for
+    # their side effects (chat_parity.DEBT). Task 4117 adds four writes of the member's own
+    # settings, copilot instructions and glossary, each after one card
+    # (notes_write_tools). Task 4345 adds seven writes of one meeting of the
+    # member, each after one card (notes_meeting_write_tools). Task 4645 adds
+    # the create and the delete of one meeting and the approve and reject of one
+    # action item, each after one card (notes_meeting_lifecycle_tools). Task 4727
+    # adds one question about one meeting, which the AI answers from the
+    # transcript and which spends AI credits, after one card (notes_ai_tools,
+    # owner answer 1c674848 of 2026-12-01). The pack
+    # follows the example of "people": owned by
     # org-admin, which never runs as an agent, and NOT in FOLLOWS. A run loads it
     # where the owner lists it in the pack list of the box, or where the list is
-    # "*" (tool_packs.packs_on). Fence: test_notes_read_tools.py.
+    # "*" (tool_packs.packs_on). Fences: test_notes_read_tools.py and
+    # test_notes_write_tools.py.
     "notes": {
         "label": "Meeting notes",
         "summary": (
-            "Read your meetings, one meeting with its transcript, "
-            "the Note Taker settings, the templates, your glossary and your copilot "
-            "instructions."
+            "Read your meetings, their transcripts, notes, actions and agenda, the live "
+            "state, the notetaker and your Note Taker setup, and change your settings, "
+            "copilot instructions, glossary and own meetings after one card."
         ),
         "description": (
-            "A tool pack: six reads of the Notes app, for the main assistant to "
-            "load when a turn asks about your meetings or the Note Taker settings. "
-            "Each tool calls the routes as the member. No tool writes, joins a "
-            "meeting or starts a bot. A run loads a pack only where tool packs are "
+            "A tool pack: fourteen reads of the Notes app, for the main assistant to "
+            "load when a turn asks about your meetings, their notes, actions and "
+            "agenda, the live meetings, the notetaker or the Note Taker settings. "
+            "Each tool calls the routes as the member. Four writes change only your "
+            "own Note Taker settings, your copilot instructions and your glossary. "
+            "Seven writes change one of your own meetings: the details, the note, the "
+            "rough notes, the brief, the agenda, the attendees and the speaker names. "
+            "Four writes create or delete one of your own meetings, and approve or "
+            "reject one of its action items. An approved item becomes a task in your "
+            "own task list. Each write shows one card first. One more tool asks the AI "
+            "one question about one of your meetings, and the AI answers from the "
+            "transcript. It shows one card first, uses AI credits and changes nothing. "
+            "No tool shares a "
+            "meeting, sends an action, joins a meeting or starts a bot. A run loads a "
+            "pack only "
+            "where tool packs are "
             "on, so until then this switch has no effect."
         ),
         "tools": (
@@ -1272,6 +1505,30 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "notes_templates",
             "notes_glossary",
             "notes_copilot_instructions",
+            "notes_meeting_note",
+            "notes_meeting_actions",
+            "notes_meeting_agenda",
+            "notes_agenda_progress",
+            "notes_bot_diagnostics",
+            "notes_live_session",
+            "notes_live_sessions",
+            "notes_bot_status",
+            "notes_update_settings",
+            "notes_set_copilot_instructions",
+            "notes_add_glossary_term",
+            "notes_delete_glossary_term",
+            "notes_update_meeting",
+            "notes_set_meeting_note",
+            "notes_set_meeting_scratch",
+            "notes_set_meeting_brief",
+            "notes_set_meeting_agenda",
+            "notes_set_meeting_attendees",
+            "notes_name_meeting_speakers",
+            "notes_create_meeting",
+            "notes_delete_meeting",
+            "notes_approve_action",
+            "notes_reject_action",
+            "notes_ask_meeting",
         ),
         "owner": "org-admin",
         "core": False,
@@ -1283,23 +1540,110 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # topic. A delete always shows one card. The owner is org-admin, which never
     # runs as an agent. It is NOT in FOLLOWS: only the owner's pack list turns it
     # on (tool_packs.packs_on). Fence: test_chat_thread_tools.py.
+    # PAR-11 part b (task 4013): eight tools of who is in a chat join the same
+    # pack (chat_room_tools.py). Each write shows one card. Fence:
+    # test_chat_room_tools.py.
     "chat-threads": {
         "label": "Chat list",
         "summary": (
             "List your chats and topics, rename, archive, restore, delete or move a chat, "
-            "or make a topic."
+            "make a topic, and see or change who is in a chat."
         ),
         "description": (
             "A tool pack: the chat list of the member, for the main assistant to load when "
-            "a turn asks to list, rename, archive, restore, delete or move a chat, or to "
-            "make a topic. A delete always shows one card, and the route acts as the "
-            "member. A run loads a pack only where tool packs are on, so until then this "
-            "switch has no effect."
+            "a turn asks to list, rename, archive, restore, delete or move a chat, to "
+            "make a topic, or to see or change who is in a chat. A delete and each change "
+            "of who is in a chat always show one card, and the route acts as the member. "
+            "A run loads a pack only where tool packs are on, so until then this switch "
+            "has no effect."
         ),
         "tools": (
             "list_chats",
             "edit_chat",
             "delete_chat",
+            "chat_room",
+            "share_directory",
+            "share_chat",
+            "change_chat_role",
+            "remove_from_chat",
+            "set_chat_history",
+            "add_chat_agent",
+            "remove_chat_agent",
+        ),
+        "owner": "org-admin",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # PAR-11 part c (chat_parity.md wave P-7, task 4014): the files of this chat.
+    # List the files and the history of a file, save the text of a file, move an
+    # upload into Agent Data, and delete a file. Each write ALWAYS shows one card.
+    # The owner is org-admin, which never runs as an agent. It is NOT in FOLLOWS:
+    # only the owner's pack list turns it on (tool_packs.packs_on). Fence:
+    # test_chat_workspace_tools.py.
+    "chat-files": {
+        "label": "Chat files",
+        "summary": (
+            "List the files of this chat and the history of a file, save the text of a "
+            "file, move an upload into Agent Data, or delete a file."
+        ),
+        "description": (
+            "A tool pack: the files of this chat, for the main assistant to load when a "
+            "turn asks to list, read the history of, save, move into Agent Data or delete "
+            "a file of the chat. Each write shows one card, and the routes act as the "
+            "member. A run loads a pack only where tool packs are on, so until then this "
+            "switch has no effect."
+        ),
+        "tools": (
+            "list_chat_files",
+            "edit_chat_file",
+            "promote_chat_file",
+            "delete_chat_file",
+        ),
+        "owner": "org-admin",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # Task 3970 (chat_parity.md wave P-6, PAR-10 part a): the Agent Registry
+    # and its office view, the agent registry tools. Each calls the route of
+    # the UI as the member, so the gate of each route decides. Six tools read.
+    # One gives an agent a character of the avatar library. PAR-10b-1 (task
+    # 4018) adds two writes: the skill switches and the display name. The pack follows
+    # the example of "notes": owned by org-admin, which never runs as an
+    # agent, and NOT in FOLLOWS. A run loads it where the owner lists it in the
+    # pack list of the box, or where the list is "*" (tool_packs.packs_on).
+    # Fence: test_agent_registry_read_tools.py.
+    "agent-registry": {
+        "label": "Agent Registry",
+        "summary": (
+            "Read the agents, their skill switches, an agent repository's config, the "
+            "self-mutation queue, the office roster, the AI cost, the activity and the run "
+            "history, and give an agent an avatar, turn its skill families off or on, set "
+            "its display name, or register, pull or remove an agent."
+        ),
+        "description": (
+            "A tool pack: the Agent Registry and its office view, for the main assistant "
+            "to load when a turn asks about the agents of the organization. Each tool "
+            "calls the routes as the member. The tools change the skills, the display "
+            "name and the avatar of an agent, and register, pull or remove an agent, each "
+            "on one card. No tool reviews a commit. A run loads a pack only where tool "
+            "packs are on, "
+            "so until then this switch has no effect."
+        ),
+        "tools": (
+            "agent_registry_list",
+            "agent_registry_skills",
+            "agent_registry_config",
+            "agent_registry_mutations",
+            "agent_registry_office",
+            "agent_registry_runs",
+            "agent_registry_set_avatar",
+            "agent_registry_set_skills",
+            "agent_registry_rename",
+            "agent_registry_register",
+            "agent_registry_pull",
+            "agent_registry_remove",
         ),
         "owner": "org-admin",
         "core": False,

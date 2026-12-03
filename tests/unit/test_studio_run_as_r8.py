@@ -108,6 +108,7 @@ from gateway.studio import objects_store
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from tests.unit._install_consent import with_consent
 from tests.unit._studio_approval import approve_live
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -178,6 +179,9 @@ async def _call(route: str, org: str, email: str, pid: str | None = None,
                 payload: Any = None, grants: tuple[str, ...] = STUDIO) -> tuple[int, Any]:
     """Call the real package handler *route* with *org* bound."""
     handler = getattr(packages, route)
+    if route == "install_package":
+        # J6b-1: the hash of the live consent, as a client that read it sends.
+        payload = await with_consent(org, email, pid, payload)
     kwargs: dict[str, Any] = {"user": _user(org, email, grants)}
     if pid is not None:
         kwargs["package_id"] = pid
@@ -396,7 +400,7 @@ def test_r8_a_member_of_the_group_reads_and_the_row_names_both(world) -> None:
 # ── b, c. Who cannot be the member, and who cannot name one ────────────────
 
 
-@pytest.mark.parametrize("who", [NED, ZED, NOBODY])
+@pytest.mark.parametrize("who", [NED, ZED, NOBODY], ids=["ned", "zed", "nobody"])
 def test_r8_a_member_who_cannot_run_the_install_gets_one_422(world, who: str) -> None:
     status, got = _run(world, lambda: _set(world, OPS, who))
     assert (status, got) == (422, {"code": packages.RUN_AS_REFUSED,
@@ -831,7 +835,9 @@ def test_r8_the_migration_adds_three_nullable_columns_with_no_default(world) -> 
 
 @pytest.mark.parametrize(("run_as", "set_by"), [
     ("system:package:x@b6a.test", OWEN), ("Mia@b6a.test", OWEN), ("group:ops@b6a.test", OWEN),
-    ("no-at-sign", OWEN), ("mia@b6a.test", None), ("mia@b6a.test", "Owen@b6a.test")])
+    ("no-at-sign", OWEN), ("mia@b6a.test", None), ("mia@b6a.test", "Owen@b6a.test")],
+    ids=["system-member", "upper-case-member", "group-member", "no-at-sign",
+         "no-stamp", "upper-case-stamp"])
 def test_r8_the_checks_refuse_a_bad_member_or_stamp(world, run_as: str, set_by: Any) -> None:
     with pytest.raises(IntegrityError):
         _admin(world, "UPDATE package_install SET run_as = :r, run_as_set_by = :b, "

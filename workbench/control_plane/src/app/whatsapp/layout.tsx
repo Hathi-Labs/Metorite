@@ -77,7 +77,7 @@ function SectionNavDrawer({
         <Link
           href="/whatsapp/connect"
           onClick={onNavigate}
-          className="flex items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-2.5 text-sm font-semibold text-primary-foreground hover:opacity-90"
+          className="flex items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-2.5 text-sm font-semibold text-primary-foreground hover:bg-primary-hover"
         >
           <AppIcon name="Plus" className="h-4 w-4 shrink-0" />
           Connect a number
@@ -163,7 +163,7 @@ export default function WhatsAppLayout({ children }: { children: React.ReactNode
           <Link
             href="/whatsapp/connect"
             title="Connect a number"
-            className="flex items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-[12px] font-semibold text-primary-foreground hover:opacity-90"
+            className="flex items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-[12px] font-semibold text-primary-foreground hover:bg-primary-hover"
           >
             <AppIcon name="Plus" className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden md:inline">Connect</span>

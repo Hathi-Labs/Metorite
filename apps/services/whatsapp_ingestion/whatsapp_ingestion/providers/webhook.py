@@ -191,9 +191,15 @@ def _parse_message(
     msg: dict[str, Any],
     contacts_by_wa_id: dict[str, WhatsAppContact],
 ) -> WhatsAppMessage:
-    """Parse one inbound message object into a normalized message."""
+    """Parse one inbound message object into a normalized message.
+
+    The sender's name comes from the contact with its phone number. A sender
+    with no phone number (``from`` absent) takes the contact with its
+    business-scoped user id (``from_user_id``). An empty key matches no
+    contact, so two senders with no phone never share a name (WS-WB WB-1b).
+    """
     sender_wa_id = msg.get("from", "") or ""
-    contact = contacts_by_wa_id.get(sender_wa_id)
+    contact = _sender_contact(msg, sender_wa_id, contacts_by_wa_id)
 
     # Group vs DM: Meta marks group traffic with a group id under metadata/context
     # in the coexistence payloads. Absent that, a message is a DM keyed on the
@@ -213,6 +219,24 @@ def _parse_message(
         sender_wa_id=sender_wa_id,
         sender_name=contact.name if contact else "",
     )
+
+
+#: The prefix of a user-id key in the contact map of one change. A phone
+#: number is digits, so it never starts with it.
+_USER_KEY = "user:"
+
+
+def _sender_contact(
+    msg: dict[str, Any], sender_wa_id: str,
+    contacts: dict[str, WhatsAppContact],
+) -> WhatsAppContact | None:
+    """The contact of a message's sender, or None. Never an empty key."""
+    if sender_wa_id:
+        return contacts.get(sender_wa_id)
+    user_id = msg.get("from_user_id")
+    if isinstance(user_id, str) and user_id.strip():
+        return contacts.get(_USER_KEY + user_id.strip())
+    return None
 
 
 def _parse_status(st: dict[str, Any]) -> WhatsAppStatus:
@@ -252,12 +276,21 @@ def _parse_messages_change(value: dict[str, Any], result: SyncResult) -> None:
     contacts_by_wa_id: dict[str, WhatsAppContact] = {}
     for c in value.get("contacts", []) or []:
         wa_id = c.get("wa_id", "") or ""
+        user_id = c.get("user_id")
+        user_id = user_id.strip() if isinstance(user_id, str) else ""
         contact = WhatsAppContact(
             wa_id=wa_id,
             phone_number=wa_id,
             name=(c.get("profile") or {}).get("name", "") or "",
+            provider_user_id=user_id,
         )
-        contacts_by_wa_id[wa_id] = contact
+        # WS-WB WB-1b: a contact with no phone number had the key "", so the
+        # last one named every sender with no phone. Key on the phone, and on
+        # the user id, and never on "".
+        if wa_id:
+            contacts_by_wa_id[wa_id] = contact
+        if user_id:
+            contacts_by_wa_id[_USER_KEY + user_id] = contact
         result.contacts.append(contact)
 
     for msg in value.get("messages", []) or []:

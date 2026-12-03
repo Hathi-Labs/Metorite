@@ -81,11 +81,29 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
   "crm_decide_suggestion", "crm_rerun_analysis",
   "crm_update_record", "crm_update_task", "crm_create_pipeline",
   "crm_edit_status", "crm_edit_lost_reason",
+  // Task 3994: a delete of a stage or a lost reason, and a new stage order.
+  "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
+  // Task 3952: a field, a section, the order of a form, and the lead conversion map.
+  "crm_edit_field", "crm_retire_field", "crm_edit_field_section",
+  "crm_delete_field_section", "crm_order_fields", "crm_map_conversion_field",
   "crm_edit_field_rule", "crm_draft_mapping_plan", "crm_approve_mapping_plan",
   "crm_restore_mapping_plan",
   "crm_answer_setup_question",
   "crm_dismiss_question",
   "crm_accept_best_guesses",
+  // P-3e (task 3955): the Undo of a dismissal, the clear of a pick, a change of an answer.
+  "crm_undo_dismissal",
+  "crm_clear_my_question_pick",
+  "crm_change_setup_answer",
+  // P-3f (task 3956): a business rule, and a saved view of a list.
+  "crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view",
+  // P-3g (task 3957): a record delete, a module record edit, and a deal contact.
+  "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
+  "crm_remove_deal_contact",
+  // P-3h (task 3958): Sync now, and the hold of one module of the Zoho sync.
+  "crm_sync_now", "crm_set_module_sync",
+  // P-3i (task 3959): the rename of a record type.
+  "crm_rename_records",
 ]);
 
 /** Knowledge write tools: a proposal lands in the review queue. */
@@ -103,18 +121,23 @@ const ARTIFACT_WRITES: ReadonlySet<string> = new Set([
  * when a resend runs the approved change, so an open app re-reads. A first
  * call only asks, and its re-read finds nothing new. The delete of a package
  * (STU-A5c-2) takes an app out of the library, so the library re-reads. The
+ * ask, the approve and the reject of an approval for the org (STU-J2b-3a)
+ * change the review state of a version, so the library re-reads. The
  * two workflow writes (STB-6b, the `studio-workflows` pack) publish, roll back,
  * pause and turn on a workflow of the Studio library, so the library re-reads.
  * The four workflow writes of PAR-8a (run, save, build, module) do the same.
  * The five Custom Apps writes of PAR-9 (the `studio-apps` pack) change an app
  * of the Apps view of the library, so the library re-reads.
+ * The view tool (STU-AF10b-3, the `studio-views` pack) saves, shares and deletes a
+ * saved view of an app. One tool has one name, so its list op fires the refresh too.
  * The read tools (draft, validate, patch, outline, plan, describe, list_actions,
- * package_get, record_list, skill_list, interview, workflow_read) change nothing
- * stored.
+ * package_get, record_list, skill_list, interview, workflow_read,
+ * list_approvals) change nothing stored.
  */
 const STUDIO_WRITES: ReadonlySet<string> = new Set([
   "studio_save", "studio_publish", "studio_delete_package", "studio_create_from_template", "studio_skill_save",
   "studio_skill_state", "studio_record_create", "studio_record_update", "studio_record_delete",
+  "studio_request_approval", "studio_approve", "studio_reject",
   "studio_workflow_publish", "studio_workflow_live",
   // PAR-8a: a run, a make, a rename, a copy, a delete, a change of the draft and a
   // code module change what the Workflows view of the library shows.
@@ -122,6 +145,8 @@ const STUDIO_WRITES: ReadonlySet<string> = new Set([
   // PAR-9 (task 3950): a rename, a copy, a pin, a file, a publish, a share and a stored
   // value change what the Apps view of the library shows.
   "custom_app_save", "custom_app_files", "custom_app_publish", "custom_app_share", "custom_app_data",
+  // STU-AF10b-3: studio_view_manage saves, shares and deletes a saved view (the `studio-views` pack).
+  "studio_view_manage",
 ]);
 
 /**

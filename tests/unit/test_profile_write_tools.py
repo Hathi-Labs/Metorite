@@ -544,6 +544,50 @@ class TestSet:
 
 # ── 5. profile_alias ───────────────────────────────────────────────────────
 
+class TestVoiceLanguage:
+    """VLANG-1 (task 4553): "set my voice language to Hindi" through profile_set."""
+
+    def test_it_stores_the_one_key_of_apps(self, own_chat) -> None:
+        out = _run(pt.profile_set("voice_language", {"language": "hi-IN"}))
+        assert _status_of(out) == {"v": 1, "status": "saved"}
+        [put] = own_chat.writes()
+        assert json.loads(put.content) == {
+            "key": "apps", "value": {"chat": {"voice_language": "hi-IN"}}}
+        assert put.headers["X-Profile-Via"] == "chat"
+
+    @pytest.mark.parametrize("bad", ["fr-FR", "Hindi", "", None, 3])
+    def test_a_value_off_the_list_saves_nothing(self, own_chat, bad) -> None:
+        out = _run(pt.profile_set("voice_language", {"language": bad}))
+        assert _status_of(out)["status"] == "refused"
+        assert own_chat.writes() == []
+
+    def test_a_missing_language_saves_nothing(self, own_chat) -> None:
+        out = _run(pt.profile_set("voice_language", {"other": "hi-IN"}))
+        assert _status_of(out)["status"] == "refused"
+        assert own_chat.writes() == []
+
+    def test_the_same_value_is_already_set(self, own_chat) -> None:
+        own_chat.profile["apps"] = {"chat": {"voice_language": "hi-IN"}}
+        out = _run(pt.profile_set("voice_language", {"language": "hi-IN"}))
+        assert _refused(out, "duplicate") == "Already set."
+        assert own_chat.writes() == []
+
+    def test_a_shared_room_or_a_marked_run_cannot_write_it(self, own_chat, monkeypatch) -> None:
+        """The same gate as every other key: a run that is not the member's own chat."""
+        token = ap.bind_writes(False)
+        try:
+            out = _run(pt.profile_set("voice_language", {"language": "hi-IN"}))
+        finally:
+            ap.release_writes(token)
+        assert _status_of(out)["status"] == "refused"
+        assert own_chat.writes() == []
+
+    def test_a_profile_with_learning_off_saves_nothing(self, own_chat) -> None:
+        own_chat.profile["learning"] = False
+        out = _run(pt.profile_set("voice_language", {"language": "hi-IN"}))
+        assert _refused(out, "learning_off")
+        assert own_chat.writes() == []
+
 
 class TestAlias:
     def test_add_and_undo(self, own_chat) -> None:

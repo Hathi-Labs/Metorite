@@ -1031,6 +1031,19 @@ That role holds 628 grants of its own and belongs to no other role. No file in
 this repo imports `@supabase/supabase-js` or calls `/rest/v1`. The Data API
 gives us nothing, and it re-exposes 157 tables.
 
+📌 **A second project, 2026-12-02 (SEC-ANON, task 4935).** The Supabase project
+`wbjpwtxigkileyjsgahk` still gives table grants to `anon` and `authenticated`.
+Its Data API answers 503 today, so the risk is latent. On 14 tables without RLS
+both roles hold grants, among them provider_keys, agent_token and org_membership.
+
+Migration 599 revokes the table, sequence and function grants of both roles in
+`public`, and their default privileges. It removes only grants that the runner
+made. A grant of another grantor makes the file fail and name it. The fence is
+`tests/unit/test_revoke_anon_grants_r8.py`. Turning the Data API off stays an
+owner step.
+
+The release slot after the merge applies 599 on the application project. Before that, read the grantors there with the query on task 4935.
+
 📌 **This closed a hole. It did not build the tenancy mechanism.** RLS stays
 the real answer (D15, R5). `04_policies.sql` stays the staged half. H3 on the
 board stays the cutover. What changed is the schedule: that cutover can now
@@ -2171,7 +2184,7 @@ constructed without one **refuses to run** rather than defaulting.
 > belongs to WS-29's H4 slice, not to Projects. Fence:
 > `tests/unit/test_workflows_lifecycle_rls_r8.py`.
 
-#### MT-1e · Redis: prefixes enforced by the client · ◐ **WRAPPER BUILT, ONE CALL SITE CONVERTED (EM-T2b, BUILT, not merged)**
+#### MT-1e · Redis: prefixes enforced by the client · ◐ **WRAPPER BUILT, SITES CONVERTING: task 570 slice 1 MERGED (8d79884d2, PR 3075). Slice 2a (task 4348, steer) BUILT, not merged. 107 raw sites left (the ratchet's baseline)**
 
 > **Built:** `acb_common/tenant_redis.py` — a client that *cannot* express an unprefixed key,
 > plus two AST ratchets (a direct `redis` import, and a hand-written `cc:` literal).
@@ -2191,13 +2204,100 @@ constructed without one **refuses to run** rather than defaulting.
 > There is no dual read of the old `cc:cost:{day}`. `activity.py` stays on the import
 > allow-list for its one-shot no-loop clients, and on the literal allow-list for the
 > unattributed key only. Fence: `tests/unit/test_cost_rollup_tenant.py`.
+>
+> **Converted (task 570, slice 1, 2026-11-29, MERGED as 8d79884d2, PR 3075):** the room layer and the
+> session memory cache. The room stream is `cc:<org>:room:<thread>`. The presence hash is
+> `cc:<org>:presence:<thread>`, and the memory block is
+> `cc:<org>:session-mem:<thread>[:<clearance>]`. Each caller passes the org of the session.
+> With no org, the code touches no key, and the memory block builds each turn.
+>
+> **The deploy (R6).** There is no dual read of the old keys, as the rule below says. The
+> release costs one rebuild of each open memory block (a cache of 600 s). A presence rail
+> fills again at the next heartbeat (15 s). The rail's list of recent room events starts
+> empty, because the release reads no old stream. Postgres keeps the room state and the
+> transcript. No lock, claim, rate limit or queue moved.
+>
+> **The ratchet.** `tests/unit/test_redis_key_sites.py` scans the tree with an AST taint
+> pass (`tests/unit/_redis_key_sites.py`). A raw site is one of three things. A module
+> builds a raw client, or it sends a command on one, or it gives one to a third party. Main held 131 raw
+> sites on 2026-11-29. Slice 1 moved 12, and slice 2a moved the 12 of `steer.py`, so 107
+> are left. `BASELINE_SITES` holds the figure, and it only goes down. A new site fails
+> with its file, its line and the wrapper.
+>
+> Each left site has a class. Class `a` holds tenant data, and it names slice 2 or a
+> decision. Class `b` is global on purpose. Class `c` is dead code or a manual script.
+> Real Redis fence: `tests/unit/test_tenant_keys_real_redis.py`.
+>
+> **Converted (task 4348, slice 2a, BUILT, not merged):** the steer store and the Stop mark
+> of `orchestrator/steer.py`. They are `cc:<org>:steer:<thread>` and
+> `cc:<org>:steer-stopped:<thread>`, through the wrapper. The wrapper got `rename`,
+> `ltrim` and `lrem`. `rename` refuses two keys of two orgs, so the temporary key of
+> `take_pending_steers` stays in the org. Each function takes `organization_id`, and the
+> caller reads it from the server side:
+>
+> | Caller | Source of the org |
+> |---|---|
+> | Gateway run route, follow-up gate, cancel route, edit | `user.organization_id` of the session |
+> | `start_detached` (`clear_stopped`), its drain (`end_of_run`) | the run's server argument |
+> | `cancel_run` (`mark_stopped`) | a new keyword, which each gateway caller fills from the session |
+> | `push_event` at a terminal event (`return_unconsumed`) | a new keyword, else the bound tenant of the run |
+> | The model call (`take_steer_turns`, the discard callback) | `executor._current_run_org()`, read on the call's frame and passed by value |
+> | The sweep (`run_liveness.interrupt_run`) | `record["org"]` of the dead process's record |
+> | `send_once.was_stopped` | the org that `send_once` already binds |
+>
+> With no org, a function touches no key, logs `steer.no_org`, and returns its empty
+> answer. It never raises. A terminal event with no org keeps the unread notes in the
+> buffer (`steer.give_back_no_org`), and `end_of_run` gives them back with the run's org.
+>
+> **`cancel_run` with the run check of task 4831.** One `organization_id` keyword has two
+> jobs. Task 4831 (`projects_ai_chat.md` §21.19) uses it as the caller's org of the run
+> check. Its default `_ORG_UNCHECKED` runs no run check and writes no Stop mark. No
+> production caller passes it. Every
+> other value runs the check, `None` too, and the check refuses a `foreign` run. A refused run
+> gets no Stop mark, no cancel and no terminal event.
+>
+> The Stop mark and the terminal
+> give-back take the org only when it is a string. The default and `None` write no mark,
+> and `steer` logs `steer.no_org`. Each gateway caller gives the session's org. The callers
+> are the cancel route, the edit (`settle_active_run`) and a bare "stop" (`_apply_turn_decision`,
+> ABORT).
+> Fence: `tests/unit/test_run_control_tenant.py` (`test_cancel_run_union_*`).
+>
+> **The deploy of slice 2a (R6).** There is no dual read. The pending steers (TTL 1800 s)
+> and the Stop marks at the restart are lost once. A lost steer is still in the transcript,
+> but no follow-up answers it. Owner accepted the one-release loss, task 4348, answer
+> 58a4f05b, 2026-12-01. There is no rename hook and no flag: the release is the cutover.
+>
+> **Verify slice 2a.** Acceptance, with the commands:
+>
+> 1. `steer.py` builds no raw key, and `BASELINE_SITES = 107`:
+>    `uv run pytest tests/unit/test_redis_key_sites.py tests/unit/test_tenant_redis.py -q`.
+> 2. The wrapper `rename` refuses two keys of two orgs:
+>    `test_tenant_redis.py::test_rename_refuses_two_keys_of_different_orgs`.
+> 3. With no org, a steer writes nothing and the run does not raise:
+>    `uv run pytest tests/unit/test_steer_tenant.py -q`.
+> 4. On a real Redis, org B's steer and Stop never reach org A, and B cannot discard A's
+>    steer: `TENANT_KEYS_REDIS_URL=... uv run pytest tests/unit/test_tenant_keys_real_redis.py -v -rs`.
+>    It is advisory (R7), because no CI lane sets the URL yet.
+> 5. The steer suites pass: `test_steer_routing.py`, `test_steer_follow_up.py`,
+>    `test_steer_user_turn.py`, `test_steer_unsent_card.py`, `test_card_closes_on_steer.py`,
+>    `test_chat_deploy_recovery.py`.
+>
+> **Next: slice 2b (class a).** `stream_relay.py` holds the run stream, `cc:active`,
+> `cc:runactor`, `cc:runsource`, `cc:runfloor` and `cc:control`. `run_liveness.py` holds
+> `cc:run-owner` and `cc:recover`, which sit beside `cc:active`. The two modules share
+> `cc:active`, so slice 2b moves them together. These hold claims, so slice 2b needs a
+> deploy plan for each key. The ingestion streams wait for a decision: no code maps a
+> webhook to an org.
+>
 > **NOT converted:** the other key sites, across 9 clients. Deliberately separate — the docstring
 > carries the migration path, including *not* writing a dual-read shim (every key is cache,
 > presence or a bounded stream, so conversion is a cache-cold event, not a data migration).
 >
 > ⚠️ **Three things no ratchet can catch, all verified against the tree:**
-> 1. `routes/chat.py:707` — `SCAN match="cc:active:*"` **enumerates every tenant's sessions**
->    the moment a second exists. Highest severity in the inventory.
+> 1. ~~`routes/chat.py:707` — `SCAN match="cc:active:*"` **enumerates every tenant's sessions**
+>    the moment a second exists.~~ Fixed: `/chat/active-sessions` reads the per-org
+>    `liveruns` hash. Fence: `tests/unit/test_active_sessions_tenant.py`.
 > 2. `ingestion/consumer.py:95` — `_GROUP = "cc-ingest"` is **one consumer group shared by all
 >    tenants**; §1.9 requires one per tenant.
 > 3. **Untenanted non-`cc:` namespaces** invisible to the `cc:` ratchet:
@@ -3341,6 +3441,18 @@ ratchet's cadence; each PR banks its progress.
 > | `gateway/main.py` lifespan (2 store calls) | startup: no request, no session, no tenant. |
 > | `routes/settings.py::_inject_env_into_litellm`'s `os.environ` half | same class, and it is a **cross-tenant write**: org #2 saving its key overwrites the process-wide env var for everyone. Marked, not fixed. |
 >
+> 🆕 **2026-11-22 (task 625, D58.2):** the latch now only seeds the store on first boot, and
+> task 625 removed `configure_litellm`. Each direct call takes its key per call
+> (`acb_llm.client.call_credentials`). With BYOK off (the default), that is the platform
+> key, and no row is read. With BYOK on, the bound organization's stored key wins. Task
+> 625 also removed `_inject_env_into_litellm`. A BYOK save writes only the caller's store,
+> and never `os.environ` or the env file.
+>
+> 🆕 **2026-11-30 (task 4382, H-43b):** the first-boot seed is gone from the latch and from
+> the lifespan. The four H4 key_store sites were the seed, so the walker-visible remainder
+> is now zero. A platform key lives in the env only. Fence:
+> `tests/unit/test_credential_tenant_threading.py`.
+>
 > **What a real fix needs:** a **tenant-scoped API key** (`user_management_contract.md`
 > R11's second admitted identity source) plus per-request provider credentials instead of
 > per-process ones. Widening `LITELLM_MASTER_KEY`'s scope is a **credential-scope change —
@@ -3424,6 +3536,9 @@ ratchet's cadence; each PR banks its progress.
 > | `key_store.py:420` (`configure_integrations`) | `self.get(provider)` | `_resolve_org` returns `""` → the read yields `""`, so no stored integration credential reaches `os.environ` |
 > | `key_store.py:433` (`configure_integrations`) | `self.put(...)` — the env→store auto-migration | **RAISES** (`put` fails closed on a write), aborting the loop mid-way; its one caller wraps the whole block in `try/except` → `gateway.key_store_skipped`, so every integration after the raising one is silently left unconfigured rather than the process failing |
 > | `key_store.py:472` (`configure_litellm`) | `self.get_all()` | returns `{}` → no provider key is loaded into `litellm`'s module config |
+>
+> 🆕 **2026-11-22 (task 625):** the `:472` row went with `configure_litellm`. The two
+> `configure_integrations` rows stay, and their scope is task 3176.
 >
 > **Same class as H4, not a separate ticket.** The two methods holding them are called
 > from exactly the places the H4 tables already name: `configure_integrations` only from

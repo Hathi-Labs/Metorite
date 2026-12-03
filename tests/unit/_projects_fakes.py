@@ -704,6 +704,31 @@ class FakeProjectsDB:
             return None
         return self.organization_id
 
+    def _dispatch_ledger(self, statement: str, args: dict[str, Any]) -> _Result:
+        """The three statements of the dispatch cap on `pm_agent_dispatch_runs`."""
+        rows = self.tables.setdefault("pm_agent_dispatch_runs", [])
+        if "AS open_dispatch_runs" in statement:
+            return _Result([], scalar=sum(
+                1 for r in rows
+                if str(r["organization_id"]) == str(args.get("org"))
+                and r["member"] == args.get("member") and r["closed_at"] is None
+            ))
+        if statement.startswith("INSERT"):
+            rows.append({
+                "run_id": str(args["run_id"]), "organization_id": args["org"],
+                "member": args["member"], "agent": args["agent"],
+                "task_id": str(args["task_id"]), "started_at": _now(),
+                "closed_at": None, "close_state": None,
+            })
+            return _Result([])
+        if statement.startswith("UPDATE"):
+            hit = [r for r in rows
+                   if r["run_id"] == str(args["run_id"]) and r["closed_at"] is None]
+            for r in hit:
+                r.update(closed_at=_now(), close_state=args["state"])
+            return _Result([], rowcount=len(hit))
+        raise AssertionError(f"the fake does not know this ledger statement: {statement}")
+
     def statements_touching(self, needle: str) -> list[str]:
         return [s for s in self.statements if needle in s]
 
@@ -824,12 +849,24 @@ class FakeProjectsDB:
         # A lock returns nothing that a route reads, and one process holds it.
         if "pg_advisory_xact_lock" in statement:
             return _Result([])
+        # H-444 gap 1: the ledger of the dispatch cap (migration 575,
+        # `agent_dispatch._OPEN_RUNS_SQL`, `_INSERT_RUN_SQL` and
+        # `_CLOSE_RUN_SQL`). The fake skips the time window.
+        # `test_projects_agent_dispatch_cap_r8.py` runs the real statements
+        # on Postgres (R8).
+        if "pm_agent_dispatch_runs" in statement:
+            return self._dispatch_ledger(statement, args)
         # WS-39 SP-1: the cycle rows that a move can break
         # (`cycles.detach_moved_tasks`). A JOIN over three tables, and the
         # node form adds two walks. The fake holds no cycle, so no row. The
         # real queries run in `test_sprint_store_r8.py` (R8).
         if "AS cycle_node" in statement:
             return _Result([])
+        # WS-SF SF-4b: the one report count (`relations.report_counts_sql`).
+        # A recursive walk over three kinds of edge, which the generic WHERE
+        # reader cannot parse. Fingerprinted on its own alias.
+        if "AS report_root" in statement:
+            return _Result(self._report_counts(statement, args))
         # WS-27aa's tenant source for the scheduled lifecycle sweep:
         # `workflows.owner_email` → `app_user.organization_id`
         # (`routes/workflows/service._workflow_organization`). Taught
@@ -1403,6 +1440,80 @@ class FakeProjectsDB:
                 intake_created_at=wrap.get("created_at"),
             ))
         out.sort(key=lambda r: (_sortable(r.intake_created_at), str(r.id)))
+        return out
+
+    def _report_counts(self, statement: str, args: dict) -> list[Any]:
+        """SF-4b: for each root, itself and each task that reaches it.
+
+        The edges are the merges, the duplicate rulings and the `duplicates`
+        links, each arm only when the statement carries it. The visibility
+        of the reader is applied to the root and to each step only when the
+        statement carries the closure, so a count that drops the clause on a
+        step counts the hidden report here too, and its test goes red."""
+        org = str(args.get("vis_org"))
+        me = str(args.get("vis_email") or "").lower()
+        scoped = "pm_project_grants" in statement
+        visible = self.visible_project_ids(
+            me, list(args.get("vis_groups") or []),
+            organization_id=(
+                org if _CLOSURE_IS_TENANTED.search(statement) else None
+            ),
+            descendant_organization_id=(
+                org if _DESCENT_IS_TENANTED.search(statement) else None
+            ),
+        ) if scoped else set()
+        assignee_escape = (
+            "pm_task_assignees" in statement and "vis_email" in statement
+        )
+        tenant_only = bool(_TENANT_PROJECTS.search(statement))
+        tenant_projects = (
+            self.tenant_project_ids(org, _personal_me(statement, args))
+            if tenant_only else set()
+        )
+        tasks = {str(t.get("id")): t for t in self.rows("pm_tasks")}
+
+        def same_org(row: dict) -> bool:
+            return str(row.get("organization_id")) == org
+
+        def opens(tid: str) -> bool:
+            task = tasks.get(tid)
+            if task is None or not same_org(task):
+                return False
+            project = str(task.get("project_id"))
+            by_project = (
+                (not tenant_only or project in tenant_projects)
+                and (not scoped or project in visible)
+            )
+            return by_project or (assignee_escape and me in self._assignees_of(tid))
+
+        edges: set[tuple[str, str]] = set()
+        if "m.merged_into_task_id = v.id" in statement:
+            edges |= {(tid, str(t["merged_into_task_id"])) for tid, t in tasks.items()
+                      if t.get("merged_into_task_id") is not None and same_org(t)}
+        if "i.status = 'duplicate'" in statement:
+            for wrap in self.rows("pm_intake"):
+                task = tasks.get(str(wrap.get("task_id")))
+                if (task is not None and same_org(task)
+                        and wrap.get("status") == "duplicate"
+                        and wrap.get("duplicate_of_task_id") is not None
+                        and task.get("archived_at") is not None
+                        and task.get("merged_into_task_id") is None):
+                    edges.add((str(wrap["task_id"]), str(wrap["duplicate_of_task_id"])))
+        if "l.target_task_id = v.id AND l.link_type = 'duplicates'" in statement:
+            for link in self.rows("pm_task_links"):
+                if link.get("link_type") == "duplicates" and same_org(link):
+                    edges.add((str(link["source_task_id"]), str(link["target_task_id"])))
+
+        hops = int(args.get("report_hops") or 0)
+        out: list[Any] = []
+        for root in [str(i) for i in (args.get("report_ids") or [])]:
+            if not opens(root):
+                continue
+            counted, frontier = {root}, {root}
+            for _ in range(hops):
+                frontier = {c for c, p in edges if p in frontier and opens(c)} - counted
+                counted |= frontier
+            out.append(SimpleNamespace(report_root=root, reports=len(counted)))
         return out
 
     def _blocker_counts(self, statement: str, args: dict) -> list[Any]:

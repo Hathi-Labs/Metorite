@@ -22,6 +22,7 @@ import { safeLocalPath } from "@/lib/orgLink";
 
 import { buildHref } from "./packageDraft";
 import { RETURN_PARAM, STUDIO_PREFIX, safeStudioReturn } from "./returnPath";
+import { productName } from "@/lib/brand";
 
 export { RETURN_PARAM, STUDIO_PREFIX, safeStudioReturn };
 
@@ -50,6 +51,8 @@ export interface ConnectionRow {
   reason?: ConnectReason;
   /** The account of the need (`org` or `member`). An older gateway sends none: it reads as `member`. */
   as?: "org" | "member";
+  /** The caller has a live ask of an admin for this name (WS-STU I8b-2). An older gateway sends none: false. */
+  asked?: boolean;
 }
 
 /** The reasons that a row is not met, as the gateway answers them (`ok` for a met row). */
@@ -59,7 +62,7 @@ export type ConnectReason = "ok" | "missing" | "reconnect" | "org_approval";
 export type ConnectLine =
   | { kind: "met"; row: ConnectionRow; text: string }
   | { kind: "connect"; row: ConnectionRow; text: string; href: string | null }
-  | { kind: "ask"; row: ConnectionRow; text: string }
+  | { kind: "ask"; row: ConnectionRow; text: string; pkg: string; asked: boolean }
   | { kind: "blocked"; row: ConnectionRow; text: string };
 
 /** The prefix of an MCP server in a draft (the I1a grammar). */
@@ -72,7 +75,7 @@ export const ORG_APPROVAL_LINE = "An admin must approve this app before it can u
 
 /** The words of the read that failed. They say what happened and the next step. */
 export const CONNECTIONS_READ_FAILED =
-  "Metorite could not check the connections of this app. Try again in a moment.";
+  `${productName()} could not check the connections of this app. Try again in a moment.`;
 
 /** The header of the panel while the read failed and it holds no answer. */
 export const CONNECTIONS_NOT_CHECKED = "connections not checked";
@@ -112,6 +115,20 @@ export function subject(row: Pick<ConnectionRow, "name" | "label">): string {
 
 const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
+/** What an ask says to the admins. It is the one sentence of the sheet of the ask (`ai_studio.md` §8.2). */
+export const ASK_PRIVACY = "Admins see your name and the name of this app.";
+
+/** The line of a member who asked: it names the connection and offers Withdraw. */
+export function askedText(row: Pick<ConnectionRow, "name" | "label">): string {
+  return `You asked an admin to connect ${subject(row)}.`;
+}
+
+/** An ask line. `asked` is the read of the gateway: the line then reads `askedText` and offers Withdraw. */
+function askLine(row: ConnectionRow, pkg: string, text: string): ConnectLine {
+  const asked = row.asked === true;
+  return { kind: "ask", row, pkg, asked, text };
+}
+
 /** The line of each row, in the order of the draft. */
 export function connectLines(rows: readonly ConnectionRow[], pkg: string, returnTo?: string): ConnectLine[] {
   return rows.map((row): ConnectLine => {
@@ -119,7 +136,7 @@ export function connectLines(rows: readonly ConnectionRow[], pkg: string, return
     if (row.met) return { kind: "met", row, text: `${capital(what)} is connected.` };
     if (!row.checkable) {
       // The bare id `mcp` names the family. A server is `mcp:<server>`, so that is the next step.
-      const next = row.name === BARE_MCP ? "Name the server, as mcp:<server>." : "Remove the name until Metorite can check it.";
+      const next = row.name === BARE_MCP ? "Name the server, as mcp:<server>." : `Remove the name until ${productName()} can check it.`;
       return {
         kind: "blocked",
         row,
@@ -127,20 +144,20 @@ export function connectLines(rows: readonly ConnectionRow[], pkg: string, return
       };
     }
     if (row.reason === "org_approval") {
-      return { kind: "ask", row, text: ORG_APPROVAL_LINE };
+      return askLine(row, pkg, ORG_APPROVAL_LINE);
     }
     if (row.reason === "reconnect") {
       // An `org` need: the viewer does not own the org row, so no Connect can widen it. Ask an admin.
       if (row.as === "org") {
-        return { kind: "ask", row, text: `Ask an admin to reconnect ${what} with the scopes this app needs.` };
+        return askLine(row, pkg, `Ask an admin to reconnect ${what} with the scopes this app needs.`);
       }
       const text = `Reconnect ${what}: your connection does not grant what this app needs.`;
       return row.canConnect
         ? { kind: "connect", row, text, href: connectHref(row, pkg, returnTo) }
-        : { kind: "ask", row, text };
+        : askLine(row, pkg, text);
     }
     if (!row.canConnect) {
-      return { kind: "ask", row, text: `An admin must connect ${what}. Ask one, then come back.` };
+      return askLine(row, pkg, `An admin must connect ${what}. Ask one, then come back.`);
     }
     return { kind: "connect", row, text: `This app needs ${what}.`, href: connectHref(row, pkg, returnTo) };
   });
@@ -194,14 +211,14 @@ export function sheetCopy(row: ConnectionRow): { title: string; body: string; ac
     return {
       title: `Connect ${row.label}`,
       body:
-        `Metorite opens Integrations with the server name ${row.label} filled in. ` +
-        "Add the address of the server there, and Metorite brings you back to this app.",
+        `${productName()} opens Integrations with the server name ${row.label} filled in. ` +
+        `Add the address of the server there, and ${productName()} brings you back to this app.`,
       action: "Open Integrations",
     };
   }
   return {
     title: `Connect ${row.label}`,
-    body: `Metorite opens the page where ${row.label} connects. When you finish there, come back to this app.`,
+    body: `${productName()} opens the page where ${row.label} connects. When you finish there, come back to this app.`,
     action: "Open the connect page",
   };
 }
@@ -224,6 +241,7 @@ export function parseConnections(body: unknown): ConnectionRow[] {
       setupHref: safeLocalPath(item.setup_href),
       canConnect: item.can_connect === true,
       as: item.as === "org" ? "org" : "member",
+      asked: item.asked === true,
       // An older gateway sends no key: a met row is ok, any other row is missing.
       reason: item.reason === "reconnect" || item.reason === "org_approval" || item.reason === "ok"
         ? item.reason
@@ -247,4 +265,47 @@ export async function getConnections(pkg: string, fetchImpl: typeof fetch = fetc
   if (res.status === 404) return [];
   if (!res.ok) throw new Error(CONNECTIONS_READ_FAILED);
   return parseConnections(await res.json().catch(() => ({})));
+}
+
+/** The result of an ask or a withdraw: `ok`, or the words that the gateway gave for the refusal. */
+export type AskResult = { ok: true } | { ok: false; message: string };
+
+/** The words when the gateway gave none. */
+export const ASK_FAILED = `${productName()} could not send the ask. Try again in a moment.`;
+
+/** The answer of an ask or a withdraw. The gateway's own words win when it sends them. */
+async function askResult(res: Response): Promise<AskResult> {
+  if (res.ok) return { ok: true };
+  const body: unknown = await res.json().catch(() => null);
+  const detail = isObject(body) && isObject(body.detail) ? body.detail : null;
+  const message = detail && typeof detail.message === "string" && detail.message ? detail.message : ASK_FAILED;
+  return { ok: false, message };
+}
+
+/**
+ * Ask the admins to connect one name of the draft. The gateway decides if the caller may ask. The path
+ * and the verb are literals, so the chat parity fence can read them.
+ */
+export async function askAdmin(pkg: string, name: string, fetchImpl: typeof fetch = fetch): Promise<AskResult> {
+  try {
+    const res = await fetchImpl(`/api/studio/packages/${encodeURIComponent(pkg)}/connections/ask`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
+    });
+    return await askResult(res);
+  } catch {
+    return { ok: false, message: ASK_FAILED };
+  }
+}
+
+/** Withdraw the ask of the caller for one name. The path and the verb are literals. */
+export async function withdrawAsk(pkg: string, name: string, fetchImpl: typeof fetch = fetch): Promise<AskResult> {
+  try {
+    const res = await fetchImpl(
+      `/api/studio/packages/${encodeURIComponent(pkg)}/connections/ask?name=${encodeURIComponent(name)}`,
+      { method: "DELETE" },
+    );
+    return await askResult(res);
+  } catch {
+    return { ok: false, message: ASK_FAILED };
+  }
 }

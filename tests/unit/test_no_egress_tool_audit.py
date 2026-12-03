@@ -88,8 +88,35 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         # Task 3953: the approve of a mapping plan is class C and approves the
         # field map of the whole org. No owner decision keeps it in a held run.
         "crm_approve_mapping_plan",
+        # Task 4001: a new AI analysis spends AI credits that nothing can undo
+        # (D169). It stays class B, but a held run drops it.
+        "crm_rerun_analysis",
         # Task 3955: the batch of best guesses is a bulk act (D169.3).
         "crm_accept_best_guesses",
+        # Task 3994: a delete of a stage or a lost reason is class C, and the
+        # order acts on every row of a kind. No owner decision keeps them.
+        "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
+        # P-3e (task 3955): two deletes (class C) and an org-wide PUT. No owner
+        # decision keeps them.
+        "crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer",
+        # Task 3952: the retire of a field and the delete of a section are
+        # class C, and the order of a form and the lead conversion map act on a
+        # whole form or on the whole map. No owner decision keeps them.
+        "crm_retire_field", "crm_delete_field_section", "crm_order_fields",
+        "crm_map_conversion_field",
+        # P-3f (task 3956): a business rule steers each later answer of the AI,
+        # a view can be shared with each member, and a delete is class C. No
+        # owner decision keeps them.
+        "crm_edit_rule", "crm_delete_rule", "crm_edit_view", "crm_delete_view",
+        # P-3g (task 3957): a record delete queues a Zoho delete, the removal of a
+        # deal contact is a DELETE, and no owner decision keeps the other two.
+        "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
+        "crm_remove_deal_contact",
+        # P-3h (task 3958): Sync now spends the Zoho API credits of the org,
+        # and no owner decision keeps the hold of a module.
+        "crm_sync_now", "crm_set_module_sync",
+        # P-3i (task 3959): no owner decision keeps the rename of a record type.
+        "crm_rename_records",
     }),
     "projects-assistant": frozenset({
         "web_search", "fetch_page", "save_memory", "save_note",
@@ -116,6 +143,8 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         # SW-43c: a change of the member's answer to an agent is class C, so a
         # held run gets no card.
         "change_agent_answer",
+        # WS-AP AP-10a: an ask reaches a person, so a held run gets no card.
+        "ask_person", "withdraw_ask",
     }),
     "whatsapp-assistant": frozenset({
         # D129 (task 808): an open run no longer holds code_task or run_script.

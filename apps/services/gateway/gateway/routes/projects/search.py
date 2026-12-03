@@ -64,8 +64,10 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from acb_auth import UserContext, get_current_user
+from acb_auth import UserContext, agent_oauth, get_current_user
 from fastapi import Depends, HTTPException
+from gateway.db import current_tenant
+from gateway.routes.projects import similar
 from gateway.routes.projects.core import (
     MAX_DEPTH,
     _tenant_session,
@@ -85,8 +87,10 @@ from gateway.routes.projects.filters import (
     short_query_message,
     short_text_query,
     task_number,
+    task_short_id,
     text_match_clause,
 )
+from gateway.routes.projects.flags import similar_tasks_allowed
 from gateway.routes.projects.team_scope import check_team_value, resolve_team_scope
 from sqlalchemy import text
 
@@ -157,6 +161,8 @@ SELECT t.id, t.title, t.task_number, t.project_id, t.status_id, t.due_at,
        CASE
          WHEN CAST(:number AS bigint) IS NOT NULL
               AND t.task_number = CAST(:number AS bigint) THEN 0
+         WHEN CAST(:id_prefix AS text) IS NOT NULL
+              AND CAST(t.id AS text) LIKE CAST(:id_prefix AS text) THEN 0
          WHEN t.title ILIKE :prefix THEN 1
          WHEN t.title ILIKE :term THEN 2
          WHEN {title_words} THEN 3
@@ -242,6 +248,12 @@ SELECT h.id, h.title, h.task_number, h.project_id, h.status_id, h.due_at,
 #: A text query's arm is ``filters.text_match_clause``: every word, in the
 #: title or the description, the same predicate the list endpoint runs.
 _NUMBER_MATCH = "t.task_number = CAST(:number AS bigint)"
+
+#: The arm of a short id (``mt-`` and 8 hex digits, IDLE-1b, task 4234): the
+#: task id starts with those digits. It runs inside the same visibility,
+#: triage and archive clauses as every other arm, so it opens no new door.
+#: The prefix is 8 hex digits that the parser checked, never raw input.
+_SHORT_ID_MATCH = "CAST(t.id AS text) LIKE CAST(:id_prefix AS text)"
 
 #: The first rank that is a description match. Below it the title explains
 #: the hit, so no snippet is cut.
@@ -443,6 +455,7 @@ async def search_tasks(
     if short_text_query(term):
         raise HTTPException(status_code=422, detail=short_query_message(term))
     number = task_number(term)
+    short_id = task_short_id(term)
 
     cap = max(1, min(int(limit), MAX_HITS))
     escaped = like_escape(term)
@@ -476,7 +489,8 @@ async def search_tasks(
                 visible=visible,
                 triage="TRUE" if include_triage else triage_exclusion_clause(),
                 exclude=exclude_sql,
-                match=text_match if number is None else _NUMBER_MATCH,
+                match=(_SHORT_ID_MATCH if short_id is not None
+                       else text_match if number is None else _NUMBER_MATCH),
                 title_words=_title_words_clause(words),
             )),
             {
@@ -487,6 +501,7 @@ async def search_tasks(
                 "term": f"%{escaped}%",
                 "prefix": f"{escaped}%",
                 "number": number,
+                "id_prefix": f"{short_id}%" if short_id is not None else None,
                 # The whole query first, then each word: the snippet centres
                 # on the first of them the description holds.
                 "needles": list(dict.fromkeys([term, *words])),
@@ -502,7 +517,7 @@ async def search_tasks(
 
         # HRD-4: no task holds every word. Rank by how many words each holds.
         partial = False
-        if most_words and not rows and number is None and len(words) >= 2:
+        if most_words and not rows and number is None and short_id is None and len(words) >= 2:
             held, any_word = _partial_clauses(words)
             rows = (await db.execute(
                 text(_PARTIAL_SQL.format(
@@ -570,6 +585,97 @@ async def search_tasks(
         return answer
 
 
+# ── Similar tasks (WS-SF SF-2, software_factory.md §3.2) ───────────────────
+#
+# "Is this report a known task?" The read is `similar.find_similar_tasks`, in
+# three layers: the same capture source, the SF-1 vector and the plain-text
+# search. This route is its door for the app, the chat tool and the MCP tool
+# `find_similar_tasks`.
+#
+# **The flag comes first.** An org outside `SIMILAR_TASKS_ORGS` gets 404 with
+# `agent_oauth.SIMILAR_TASKS_OFF`, before any SQL and any embed call. The
+# handler checks its inputs itself, after the flag, so a bad mix of inputs
+# gets that 404 too.
+#
+# **The vector comes before the session.** For a text search,
+# `similar.query_vector` makes the vector with no session open, because no
+# session may stay open across a call of the embed door. It makes no call for
+# an outside agent (AD-11) or an org off `TASK_VECTORS_ORGS`. A search by a
+# task reads the stored vector of that task, so it makes no call either.
+
+#: The most characters of `q` that the route reads. It clips a longer text.
+SIMILAR_QUERY_CHARS = similar.QUERY_CHARS
+
+#: The 422 of a request that names no text and no task, or both.
+SIMILAR_ONE_INPUT = "Give q or task_id, and not both."
+
+#: The 422 of a search by a task that names a source too.
+SIMILAR_SOURCE_WITH_TASK = (
+    "A search by task_id takes the source of its own capture. Leave out source "
+    "and source_ref."
+)
+
+#: The 422 of a task id that is not an id.
+SIMILAR_BAD_TASK = "task_id is not a task id."
+
+#: The 422 of an input that holds a NUL byte. Postgres text cannot hold one,
+#: so without this check the read would answer 500.
+SIMILAR_NUL = "An input holds a NUL byte. Send the text without it."
+
+
+@router.get("/search/similar")
+async def search_similar(
+    q: str = "",
+    task_id: str = "",
+    source: str = "",
+    source_ref: str = "",
+    limit: int = similar.DEFAULT_LIMIT,
+    user: UserContext = Depends(get_current_user),
+) -> dict:
+    """The tasks most like ``q`` or the task ``task_id``, best first.
+
+    Each row is ``{task_id, number, title, project: {id, name}, status: {id,
+    name, category}, reporters, match, score}``. ``match`` is ``exact``,
+    ``similar`` or ``lexical``, and ``score`` runs from 0 to 1. ``limit``
+    is held to 1 to ``similar.MAX_LIMIT``."""
+    # The org of the session (R5), never a value of the request. The flag
+    # FIRST: an org outside it costs no SQL and no embed call.
+    org = current_tenant()
+    if not similar_tasks_allowed(org):
+        raise HTTPException(status_code=404, detail=agent_oauth.SIMILAR_TASKS_OFF)
+    if any(chr(0) in (value or "") for value in (q, task_id, source, source_ref)):
+        raise HTTPException(status_code=422, detail=SIMILAR_NUL)
+    term = clean_query(q).strip()[:SIMILAR_QUERY_CHARS]
+    seed = clean_query(task_id)
+    # The source and the reference are clipped at their maxima, as `q` is.
+    source = clean_query(source)[:similar.SOURCE_CHARS]
+    source_ref = clean_query(source_ref)[:similar.SOURCE_REF_CHARS]
+    if bool(term) == bool(seed):
+        raise HTTPException(status_code=422, detail=SIMILAR_ONE_INPUT)
+    if seed:
+        if source or source_ref:
+            raise HTTPException(status_code=422, detail=SIMILAR_SOURCE_WITH_TASK)
+        try:
+            seed = str(uuid.UUID(seed))
+        except ValueError:
+            raise HTTPException(status_code=422, detail=SIMILAR_BAD_TASK) from None
+    cap = max(1, min(int(limit), similar.MAX_LIMIT))
+
+    # No session is open here. The read below opens the one session.
+    vector = await similar.query_vector(org, user, term) if term else None
+    async with _tenant_session() as db:
+        vis = await resolve_visibility(db, user)
+        try:
+            rows = await similar.find_similar_tasks(
+                db, vis, text=term or None, task_id=seed or None,
+                source=source or None, source_ref=source_ref or None,
+                limit=cap, vector=vector,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {"rows": rows}
+
+
 # ── The read by id of company retrieval (CI-R1b) ───────────────────────────
 #
 # The graph neighbours of `GET /search/company` are opened through this read, as
@@ -619,6 +725,45 @@ async def open_tasks(user: UserContext, ids: list[str]) -> list[dict[str, Any]]:
         }
         for r in rows
     ]
+
+
+# The names of projects by id (WS-STU REL-R4c-2). A Studio cell that names a
+# project shows its name to a member who can see the project. The rule is
+# `Visibility.project_clause`, the rule of `load_visible_project`. So it keeps
+# the tenant, the grants, the groups, the seal (D63), the personal space of
+# each member and the narrowing of an outside agent. It has no archived
+# filter, because `load_visible_project` has none: a member who can open an
+# archived project reads its name. A project has no assignee arm. So a member
+# who sees a task only as its assignee does not see the name of its project.
+
+_OPEN_PROJECTS_SQL = """
+SELECT id, name
+  FROM pm_projects
+ WHERE {visible}
+   AND id = ANY(CAST(:ids AS uuid[]))
+"""
+
+
+async def open_projects(user: UserContext, ids: list[str]) -> list[dict[str, Any]]:
+    """The projects of *ids* that *user* may see, as ``{id, name}``. A bad id
+    or a hidden project is left out. It reads at most :data:`MAX_OPEN` ids, in
+    one session at the seam."""
+    wanted: list[str] = []
+    for raw in ids or []:
+        try:
+            wanted.append(str(uuid.UUID(str(raw))))
+        except (ValueError, TypeError):
+            continue
+    wanted = list(dict.fromkeys(wanted))[:MAX_OPEN]
+    if not wanted:
+        return []
+    async with _tenant_session() as db:
+        vis = await resolve_visibility(db, user)
+        rows = (await db.execute(
+            text(_OPEN_PROJECTS_SQL.format(visible=vis.project_clause())),
+            {**vis.params, "ids": wanted},
+        )).fetchall()
+    return [{"id": str(r.id), "name": r.name} for r in rows]
 
 
 # ── Task references: `#171` in a chat answer (owner report, 2026-10-13) ──────
@@ -770,6 +915,6 @@ async def task_refs(
 
 __all__ = [
     "DESCRIPTION_RANK", "MAX_HITS", "MAX_REFS", "MIN_QUERY", "REF_HITS_PER_NUMBER",
-    "SNIPPET_CHARS", "lookup_task_refs", "ref_numbers", "ref_root", "relative_task_ids",
-    "snippet_of", "task_number",
+    "SIMILAR_QUERY_CHARS", "SNIPPET_CHARS", "lookup_task_refs", "ref_numbers", "ref_root",
+    "relative_task_ids", "snippet_of", "task_number",
 ]

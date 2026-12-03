@@ -28,7 +28,7 @@
  * (`mcp_actions.DESCRIPTION_CHARS`), and it counts code points, not UTF-16 units.
  */
 export const MAX_DESCRIPTION_CHARS = 1_000;
-/** The most code points of the short text of a list row. The dialog shows the whole text. */
+/** The most code points of the short text of a list row. The detail of the tool shows the whole text. */
 export const PREVIEW_CHARS = 280;
 /** The most characters of one name. */
 export const MAX_NAME_CHARS = 120;
@@ -85,7 +85,7 @@ export interface McpTool {
   textHash: string;
   /** The whole description, with each hidden character as a visible mark. Never cut, unless `whole` is false. */
   description: string;
-  /** The short text of the list row. It is cut, and the dialog never shows it. */
+  /** The short text of the list row. It is cut, and no Approve sits beside it. */
   preview: string;
   /** The code points of the description that the server sent. */
   chars: number;
@@ -270,20 +270,49 @@ export function canApprove(
   );
 }
 
+/** The words of a description that is empty. */
+export const NO_DESCRIPTION = "The tool has no description.";
+
 /**
- * The words of the confirm dialog. The server key, the tool name, the four
- * hints, the whole description and its notes are in them. The names are
+ * A run of two or more empty lines as one counted mark: `[5 empty lines]`. An
+ * empty line holds nothing or only spaces. A long run could push the rest of a
+ * text out of view, so the reader sees how long it is. Nothing else changes.
+ */
+export function markEmptyRuns(text: string): string {
+  const out: string[] = [];
+  let run: string[] = [];
+  const flush = () => {
+    if (run.length >= 2) out.push("", `[${run.length} empty lines]`, "");
+    else out.push(...run);
+    run = [];
+  };
+  for (const line of text.split("\n")) {
+    if (/^ *$/.test(line)) run.push(line);
+    else {
+      flush();
+      out.push(line);
+    }
+  }
+  flush();
+  return out.join("\n");
+}
+
+/** The whole description as the detail of a tool draws it. */
+export const shownDescription = (t: Pick<McpTool, "description">): string =>
+  t.description ? markEmptyRuns(t.description) : NO_DESCRIPTION;
+
+/**
+ * The words of the confirm dialog. It is short on purpose: the member read the
+ * whole text on the page, and Approve there sits below that text. A long text
+ * in a small dialog scrolls out of view with Approve in focus. The names are
  * never cut: the grammar bounds them, and the page wraps them.
  */
 export function confirmCopy(tool: McpTool) {
   return {
     title: "Approve this tool?",
-    body: "This approves the name, the hints and the text below. An app or a workflow may then run the tool.",
+    body: "This approves the name, the hints and the text that you read. An app or a workflow may then run the tool.",
     server: `Server: ${tool.server}`,
     tool: `Tool: ${tool.tool}`,
-    hints: `${hintWords(tool.hints).join(". ")}.`,
-    notes: descriptionNotes(tool),
-    description: tool.description || "The tool has no description.",
     confirmLabel: "Approve",
   };
 }

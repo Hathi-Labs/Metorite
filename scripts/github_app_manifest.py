@@ -62,18 +62,22 @@ GITHUB_WEB = "https://github.com"
 #: write the PEM file here.
 BOX_KEY_PATH = "/opt/acb/github-app.pem"
 
-#: §13.2: the least privilege. No permission is `write`.
+#: §13.2: the least privilege. One permission is `write`: Issues. SF-8 posts one
+#: status comment for each step and closes the issue on Live (D237, task 4313).
+#: `vulnerability_alerts` is GitHub's key for Dependabot alerts (read).
 PERMISSIONS: dict[str, str] = {
     "metadata": "read",
     "pull_requests": "read",
     "checks": "read",
     "statuses": "read",
     "members": "read",
+    "issues": "write",
+    "vulnerability_alerts": "read",
 }
 
 #: §13.2: the events. `installation` and `installation_repositories` come to
 #: every App by default, so they are not listed.
-EVENTS: tuple[str, ...] = ("pull_request", "check_suite", "check_run", "status")
+EVENTS: tuple[str, ...] = ("pull_request", "check_suite", "check_run", "status", "issues")
 
 
 @dataclass(frozen=True)

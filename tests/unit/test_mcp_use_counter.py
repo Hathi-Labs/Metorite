@@ -144,6 +144,28 @@ async def test_a_clock_with_a_zone_other_than_utc_still_counts_in_utc(redis: Fak
     assert "cc:org-a-csy8:mcp-use:shop:2026-11-20" in redis.data
 
 
+async def test_an_api_call_counts_in_its_own_namespace(redis: FakeRedis) -> None:
+    """API-4 (``api_connections.md`` §2.4): an MCP server and an API connection
+    of one name never share a count. The API count takes a template id."""
+    assert await mcp_use.count_call(ORG_A, "books", now=NOON) is True
+    assert await mcp_use.count_call(ORG_A, "books", now=NOON, kind="api") is True
+    assert await mcp_use.count_call(ORG_A, "zoho_books", now=NOON, kind="api") is True
+    assert redis.data["cc:org-a-csy8:mcp-use:books:2026-11-20"] == 1
+    assert redis.data["cc:org-a-csy8:api-use:books:2026-11-20"] == 1
+    assert redis.data["cc:org-a-csy8:api-use:zoho_books:2026-11-20"] == 1
+    assert "cc:org-a-csy8:api-use-last:books" in redis.data
+    # The read of the MCP panel sees the MCP count only.
+    out = await mcp_use.read_use(ORG_A, "books", (), now=NOON)
+    assert out["calls_7d"] == 1
+
+
+async def test_an_api_call_with_a_bad_name_or_kind_counts_nothing(redis: FakeRedis) -> None:
+    for bad in ("", "(unknown connection)", "Zoho", "a-b", "x" * 40):
+        assert await mcp_use.count_call(ORG_A, bad, now=NOON, kind="api") is False
+    assert await mcp_use.count_call(ORG_A, "shop", now=NOON, kind="other") is False
+    assert redis.data == {}
+
+
 async def test_a_name_that_is_not_a_server_name_counts_nothing(redis: FakeRedis) -> None:
     for bad in ("", "(unknown server)", "Shop", "a:b", "x" * 80):
         assert await mcp_use.count_call(ORG_A, bad, now=NOON) is False

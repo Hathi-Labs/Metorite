@@ -28,7 +28,7 @@ VERSION_LINE = re.compile(r"^kit_version: (\d+)$", re.M)
 # Tools that the playbook names and that the edge does not list yet. None today:
 # read_playbook shipped with PB-3a, so a tool name that is not in TOOLS now fails.
 PLANNED_TOOLS: set[str] = set()
-PROMPTS = {"set_up_agent_team", "plan_slices", "write_brief", "review_my_fleet", "run_retro", "work_on_task"}
+PROMPTS = {"set_up_agent_team", "plan_slices", "write_brief", "review_my_fleet", "run_retro", "choose_topology", "work_on_task"}
 PROTOCOL = [
     ("my_work", "claim_task"),
     ("get_task_context", "get_plan"),

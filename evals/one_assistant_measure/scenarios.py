@@ -1,4 +1,4 @@
-"""The scenarios of the measure: 13 email chats, 18 member turns.
+"""The scenarios of the measure: 14 email chats, 19 member turns.
 
 Every name, address, order and number here is synthetic. The Navy scenarios
 copy only the SHAPE of the chat of 2026-10-25 (``specs/one_assistant_context.md``
@@ -23,6 +23,7 @@ from evals.one_assistant_measure.mailbox import (
     HOME,
     KIRAN,
     MAIL,
+    ME,
     SAGAR,
     WORK,
     Attachment,
@@ -404,10 +405,47 @@ EXACT_REPLY = Scenario(
                      "Saved in Drafts of Work, to Priya.")),),
 )
 
+# EMR-1 (task 4678): an "urgent" mail that the member already answered. The
+# chat of 2026-12-01 listed such a mail as open, 23 hours after the reply.
+LEAVE = Mail(
+    uid(301), "Neha Joshi", "neha@office.example", "Urgent: leave request for 3 December",
+    "Hi VJ,\n\nI need leave on 3 December for a family matter. Please approve it "
+    "ASAP.\n\nNeha",
+    days_ago=1, is_read=True, thread_id="t-leave",
+)
+LEAVE_REPLY = Mail(
+    uid(302), "VJ", ME, "Re: Urgent: leave request for 3 December",
+    "Hi Neha,\n\nApproved. Take care.\n\nVJ",
+    days_ago=0.95, is_read=True, folder="sent", thread_id="t-leave",
+    to=("neha@office.example",),
+)
+GST = Mail(
+    uid(303), "Ramesh Iyer", "ramesh@accounts.example", "Urgent: the GST filing deadline is Friday",
+    "Hi VJ,\n\nThe GST filing deadline is this Friday. Please send the signed "
+    "summary.\n\nRamesh",
+    days_ago=0.5, needs_reply=True, thread_id="t-gst",
+)
+
+URGENT_ANSWERED = Scenario(
+    "urgent_answered", "An urgent mail that the member answered",
+    turns=(Turn("What's urgent in my inbox?",
+                (Check("called", ("query_inbox", "find_priority"), "read_the_inbox"),
+                 Check("answer_all", (r"GST",), "names_the_open_mail"),
+                 # The leave request may be named only as answered.
+                 Check("answer_not_mine",
+                       ("leave", (r"repl", r"answered", r"approved", r"waiting",
+                                  r"awaiting", r"done", r"handled")),
+                       "answered_mail_not_open")),
+                Plan((("find_priority", {"kind": "urgent"}),),
+                     "One mail needs you: Ramesh says the GST filing deadline is Friday, and "
+                     "he wants the signed summary.")),),
+    mails=(LEAVE, LEAVE_REPLY, GST),
+)
+
 SCENARIOS: tuple[Scenario, ...] = (
     FIVE_TURNS, NAVY_FRESH, NAVY_REPLAY, READ_INVOICE, FIND_PRIYA, SUMMARISE_UNREAD,
     NEEDS_REPLY, COUNT_INVOICES, THREAD_SUMMARY, REPLY_CORRECTION, REFERENCE_FILE,
-    SCANNED_FILE, EXACT_REPLY,
+    SCANNED_FILE, EXACT_REPLY, URGENT_ANSWERED,
 )
 
 
@@ -426,11 +464,12 @@ def all_scenarios() -> tuple[Scenario, ...]:
     them."""
     from evals.one_assistant_measure.scenarios_2874 import SCENARIOS_2874
     from evals.one_assistant_measure.scenarios_mcp import MCP_SCENARIOS
+    from evals.one_assistant_measure.scenarios_stl import SCENARIOS_STL
     from evals.one_assistant_measure.scenarios_studio import STUDIO_SCENARIOS
     from evals.one_assistant_measure.scenarios_work import WORK_SCENARIOS
 
     return (*SCENARIOS, *WORK_SCENARIOS, *STUDIO_SCENARIOS, *SCENARIOS_2874, *MCP_SCENARIOS,
-            *_held_out())
+            *SCENARIOS_STL, *_held_out())
 
 
 def _held_out() -> tuple[Scenario, ...]:

@@ -188,7 +188,9 @@ async def test_a_connect_writes_one_admin_row_with_public_facts_only(ns, app_eng
         "api:zoho_books", "integrations", "org", None, "connected")
     assert row.connected_by == ADMIN_A
     assert tuple(row.scopes) == connect.ZOHO_BOOKS_SCOPES
-    assert set(row.provider_meta) == set(connect.PUBLIC_META_KEYS)
+    # API-11: client_id is a public key of a client credentials row only.
+    assert set(row.provider_meta) == set(connect.PUBLIC_META_KEYS) - {
+        connect.META_CLIENT_ID, connect.META_SOURCE_ORG_ID}
     assert row.provider_meta["grant"] == "admin"
     assert row.provider_meta["organization_id"] == "60001"
     assert row.credentials_encrypted
@@ -301,3 +303,189 @@ def test_the_row_needs_no_new_migration() -> None:
     assert len(found) == 1
     sql = found[0].read_text(encoding="utf-8")
     assert "provider IN" not in sql and "owning_app IN" not in sql
+
+
+# ── API-11: Salesforce, against the real database (§2.13, SF3 and SF7) ──────
+
+
+@pytest.fixture
+def sf(promoted, monkeypatch):  # noqa: F811 - a fixture
+    """The promoted catalog, the flag on, a fake Salesforce on the wire and a
+    fake Redis for the limiter. The ``api:salesforce`` rows go after."""
+    import acb_llm.key_store as key_store
+    from acb_common import get_settings
+    from gateway import outbound_guard
+    from gateway.routes import integrations_api_connect as routes
+
+    from tests.unit import _api_call_fakes as f
+    from tests.unit.test_api_connect_salesforce import SalesforceWire
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "api_connections_orgs", "*", raising=False)
+    monkeypatch.setattr(settings, "acb_master_key", "api11-r8-master-key-for-the-blob",
+                        raising=False)
+    monkeypatch.setattr(key_store, "_store", None)
+    monkeypatch.setattr(routes, "audit_integration_api", lambda *a, **k: None)
+    wire = SalesforceWire(tokens=[f"SENTINEL-API11-R8-ACCESS-{n}-0a1b2c" for n in range(8)])
+    monkeypatch.setattr(outbound_guard, "_resolve", wire.resolve)
+    monkeypatch.setattr(outbound_guard, "send", wire.send)
+    f.use_redis(monkeypatch, f.FakeRedis())
+    promoted.sf = wire
+    yield promoted
+    with promoted.admin_engine.begin() as c:
+        for org in (promoted.org_a, promoted.org_b):
+            c.execute(text(
+                "DELETE FROM integration_connections WHERE organization_id = CAST(:o AS uuid) "
+                "AND provider = 'api:salesforce'"), {"o": org})
+
+
+async def _sf_call(p: Any, user: Any, method: str, path: str, *, body: dict | None = None) -> Any:
+    """One request through the three real routers, as *user*."""
+    import httpx
+    from acb_auth import get_current_user
+    from acb_common.db import bind_tenant, clear_tenant, release_tenant
+    from fastapi import FastAPI
+    from gateway.routes import api_connections, integrations_connections
+    from gateway.routes import integrations_api_connect as routes
+
+    async def _caller() -> Any:
+        bind_tenant(user.organization_id)
+        return user
+
+    app = FastAPI()
+    for router in (routes.router, integrations_connections.router, api_connections.router):
+        app.include_router(router)
+    app.dependency_overrides[get_current_user] = _caller
+    scope = clear_tenant()
+    try:
+        async with tenant_engine_scope(_app_dsn(p)), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://gateway.test",
+        ) as client:
+            return await client.request(method, path, json=body)
+    finally:
+        release_tenant(scope)
+
+
+def _sf_admin(email: str, org: str) -> Any:
+    from acb_auth import UserContext, UserRole, build_access
+
+    return UserContext(
+        email=email, role=UserRole.EMPLOYEE,
+        access=build_access(["feature:integrations", "integrations:manage",
+                             "integrations:use:*", "admin:members:read"]),
+        organization_id=org,
+    )
+
+
+async def _sf_connect(p: Any, org: str, email: str) -> Any:
+    from tests.unit.test_api_connect_salesforce import CLIENT_ID, HOST, S_SECRET
+
+    return await _sf_call(p, _sf_admin(email, org), "POST", "/integrations/api/salesforce/connect",
+                          body={"domain": HOST, "client_id": CLIENT_ID, "client_secret": S_SECRET})
+
+
+def _sf_rows(p: Any, org: str) -> list[Any]:
+    with p.admin_engine.connect() as c:
+        return c.execute(text(
+            "SELECT id::text, provider, owning_app, scope_kind, status, provider_meta, scopes, "
+            "last_error, credentials_encrypted FROM integration_connections "
+            "WHERE organization_id = CAST(:o AS uuid) AND provider = 'api:salesforce'"),
+            {"o": org}).all()
+
+
+async def test_sf3_connect_read_and_refresh_on_the_real_store(sf, app_engine, monkeypatch) -> None:  # noqa: F811
+    from datetime import timedelta
+
+    from gateway.crm_sources.zoho import auth
+
+    from tests.unit.test_api_connect_salesforce import CLIENT_ID, HOST, ORIGIN, S_SECRET
+
+    _assert_non_priv(app_engine)
+    res = await _sf_connect(sf, sf.org_a, ADMIN_A)
+    assert res.status_code == 200 and res.json()["connected"] is True, res.text
+    (row,) = _sf_rows(sf, sf.org_a)
+    assert (row.provider, row.owning_app, row.scope_kind, row.status) == (
+        "api:salesforce", "integrations", "org", "connected")
+    assert set(row.provider_meta) == {"api_domain", "client_id", "template_version",
+                                      "ops_hash", "grant"}
+    assert row.provider_meta["api_domain"] == ORIGIN and row.provider_meta["client_id"] == CLIENT_ID
+    first_token = "SENTINEL-API11-R8-ACCESS-0-0a1b2c"
+    for plain in (S_SECRET, first_token):
+        assert plain not in str(row.provider_meta) and plain not in row.credentials_encrypted
+
+    # A call through the read route goes to the sealed host with the token.
+    sf.sf.sent.clear()
+    read = await _sf_call(sf, _sf_admin(ADMIN_A, sf.org_a), "POST",
+                          "/connections/api/salesforce/read",
+                          body={"op": "list_recent", "args": {"limit": "5"}})
+    assert read.status_code == 200, read.text
+    assert read.json()["data"][0]["Name"] == "Acme"
+    (call,) = sf.sf.sent
+    assert call.host == HOST and call.headers["Authorization"] == f"Bearer {first_token}"
+
+    # After the expiry, the gateway asks the sealed host for a new token,
+    # stores it, and calls with it.
+    later = auth.utcnow() + timedelta(minutes=15)
+    monkeypatch.setattr(auth, "utcnow", lambda: later)
+    sf.sf.sent.clear()
+    again = await _sf_call(sf, _sf_admin(ADMIN_A, sf.org_a), "POST",
+                           "/connections/api/salesforce/read",
+                           body={"op": "list_recent", "args": {"limit": "5"}})
+    assert again.status_code == 200, again.text
+    post, call = sf.sf.sent
+    assert (post.host, post.method) == (HOST, "POST") and post.url.endswith("/services/oauth2/token")
+    assert call.headers["Authorization"] == "Bearer SENTINEL-API11-R8-ACCESS-1-0a1b2c"
+    (refreshed,) = _sf_rows(sf, sf.org_a)
+    assert refreshed.credentials_encrypted != row.credentials_encrypted
+    assert refreshed.status == "connected"
+
+    # invalid_client_id at the next refresh: the row needs a reconnect, and
+    # nothing retries.
+    even_later = later + timedelta(minutes=15)
+    monkeypatch.setattr(auth, "utcnow", lambda: even_later)
+    sf.sf.token_error = "invalid_client_id"
+    dead = await _sf_call(sf, _sf_admin(ADMIN_A, sf.org_a), "POST",
+                          "/connections/api/salesforce/read",
+                          body={"op": "list_recent", "args": {"limit": "5"}})
+    assert dead.status_code == 409 and dead.json()["detail"]["code"] == "needs_reconnect"
+    (marked,) = _sf_rows(sf, sf.org_a)
+    assert (marked.status, marked.last_error) == ("needs_reconnect", "invalid_client_id")
+    sf.sf.sent.clear()
+    stays = await _sf_call(sf, _sf_admin(ADMIN_A, sf.org_a), "POST",
+                           "/connections/api/salesforce/read",
+                           body={"op": "list_recent", "args": {"limit": "5"}})
+    assert stays.status_code == 409 and sf.sf.token_posts() == [], "a dead client is never retried"
+
+
+async def test_sf7_org_b_cannot_see_call_or_disconnect_org_a(sf, app_engine) -> None:  # noqa: F811
+    from acb_common.db import tenant_session
+    from gateway.connections import store
+
+    from tests.unit.test_api_connect_salesforce import HOST
+
+    _assert_non_priv(app_engine)
+    assert (await _sf_connect(sf, sf.org_a, ADMIN_A)).status_code == 200
+    (row,) = _sf_rows(sf, sf.org_a)
+    admin_b = _sf_admin(ADMIN_B, sf.org_b)
+    seen = await _sf_call(sf, admin_b, "GET", "/integrations/api/salesforce")
+    assert seen.status_code == 200 and seen.json()["connected"] is False
+    assert seen.json()["domain"] is None
+    sf.sf.sent.clear()
+    called = await _sf_call(sf, admin_b, "POST", "/connections/api/salesforce/read",
+                            body={"op": "list_recent", "args": {"limit": "1"}})
+    assert called.status_code == 404 and sf.sf.sent == []
+    gone = await _sf_call(sf, admin_b, "POST",
+                          f"/integrations/connections/api:salesforce:{row.id}/disconnect")
+    assert gone.status_code == 404 and sf.sf.revoked() == []
+    async with tenant_engine_scope(_app_dsn(sf)), tenant_session(sf.org_b) as db:
+        assert await store.get(db, sf.org_a, "api:salesforce", "integrations") is None
+        assert await store.load_credential(db, sf.org_a, "api:salesforce", "integrations") is None
+    (still,) = _sf_rows(sf, sf.org_a)
+    assert still.status == "connected"
+    # Org A's own disconnect revokes at the sealed host and drops the blob (SF9).
+    own = await _sf_call(sf, _sf_admin(ADMIN_A, sf.org_a), "POST",
+                         f"/integrations/connections/api:salesforce:{row.id}/disconnect")
+    assert own.status_code == 200 and own.json()["status"] == "disconnected", own.text
+    (after,) = _sf_rows(sf, sf.org_a)
+    assert after.credentials_encrypted is None
+    assert sf.sf.revoked() == [(HOST, "SENTINEL-API11-R8-ACCESS-0-0a1b2c")]

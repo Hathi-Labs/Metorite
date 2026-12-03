@@ -53,15 +53,19 @@ Do the steps in this order. Each step names who does it.
 
 1. **Ishaan:** sign gcloud in on `aroh-dev-1` as a person. Then run
    `bash deploy/gcp/infra.sh check`. It must print `gcloud can read the project. OK.`
-2. **AROH-1 (task 4238):** make `aroh-sql-test`, with a private IP and no
-   public IP. Make the user `acb`, and put its password in the secret
-   `aroh-test-db-owner-password`. Use only the characters `A-Z a-z 0-9 . _ ~ -`,
-   because the password goes into a URL. Set `--ssl-mode=ENCRYPTED_ONLY`.
+2. **AROH-1 (task 4238):** make `aroh-sql-test`, with no public IP and
+   `--ssl-mode=ENCRYPTED_ONLY`. With `--psc`, the address is the endpoint
+   `aroh-sql-test-psc` (10.41.0.10), and `infra.sh` reads it there.
 3. **Ishaan:** run `bash deploy/gcp/infra.sh apply`. It makes the subnet
-   `aroh-prod`, the firewall rule and the service account `sa-aroh-app-test`.
-   The account has no role.
+   `aroh-test` (10.40.48.0/20), the firewall rule and the service account
+   `sa-aroh-app-test`. The account has no role. The subnet `aroh-prod` is for
+   production only (AROH-7, task 4257).
 4. **Ishaan:** run `bash deploy/gcp/infra.sh secrets`. It makes each missing
    secret with a random value, and it prints no value.
+4b. **Ishaan:** run `bash deploy/gcp/infra.sh dbuser`. It makes the Cloud SQL
+   user `acb` with the password of `aroh-test-db-owner-password`. The stack
+   uses this user and its own databases, `acb` and `customer_console`. It
+   never uses the user `postgres` or the databases of AROH-1.
 5. **The Google admin:** give the VM's account the role to read each secret.
    We do not give a role ourselves. The command, for each secret of §4:
 
@@ -96,7 +100,7 @@ secret. Each name starts with `aroh-test-`. No value is in git.
 
 | Secret | Kind | Used by |
 |---|---|---|
-| `db-owner-password` | operator (AROH-1) | The migrations, the Console |
+| `db-owner-password` | gen, then `infra.sh dbuser` | The migrations, the Console |
 | `db-app-password` | gen | The gateway, as `acb_app` |
 | `acb-master-key` | gen | The provider key store |
 | `gateway-internal-token` | gen | The gateway and the app |
@@ -138,6 +142,11 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 To change one: `gcloud compute instances add-metadata aroh-app-test --zone=asia-south1-a
 --project=metorite-513907 --metadata=<key>=<value>`. Then run `infra.sh redeploy`.
 
+**The brand.** `AROH_BRAND` in `gcp.conf` is the one setting. The render
+writes it as `BRAND` into each env file, and `deploy.sh` gives it to each
+Next.js build, which inlines it as `NEXT_PUBLIC_BRAND`. A change of brand
+builds both apps again. Metorite's own deploy sets no `BRAND`.
+
 ## 6. How to open the stack
 
 **The operator console:** open `https://operator.<base>/`. Sign in with the
@@ -160,7 +169,10 @@ AROH-5 (task 4242) owns Google sign-in for real members.
 ## 7. Security on the VM
 
 - **Two firewall layers.** The VPC rule `aroh-vpc-allow-web-app` opens TCP 80
-  and 443 only. `ufw` on the VM opens the same, and TCP 22 from Google IAP only.
+  and 443 only. A source of `0.0.0.0/0` also admits the internal ranges of the
+  VPC. So the rule `aroh-vpc-deny-internal-to-app` (priority 900) refuses every
+  other aroh range on the internal path, `aroh-sandbox-1` included. The sandbox
+  can still reach ports 80 and 443 through the internet, as any host can. `ufw` on the VM opens the same, and TCP 22 from Google IAP only.
   The gateway listens on `0.0.0.0:8080`, and both layers close that port.
 - **No SSH by default.** `startup.sh` deploys at boot, so nobody needs a shell.
   `infra.sh apply --with-iap-ssh` adds a rule for IAP, which needs the IAP role (H-446).
@@ -183,7 +195,7 @@ AROH-5 (task 4242) owns Google sign-in for real members.
 | # | Blocker | Owner | What clears it |
 |---|---|---|---|
 | B1 | gcloud on `aroh-dev-1` runs as `sa-aroh-dev`, which has no roles | Ishaan | Sign gcloud in as a person. `infra.sh check` passes |
-| B2 | `aroh-sql-test` does not exist | AROH-1, task 4238 | The private IP shows in `gcloud sql instances describe` |
+| B2 | `aroh-sql-test` is not reachable | AROH-1, task 4238 | The endpoint `aroh-sql-test-psc` is ACCEPTED (`gcloud compute forwarding-rules describe`). With PSC, the instance shows no private IP |
 | B3 | The VM's account cannot read its secrets | The Google admin, through Vijay | Step 5 of §3 is done. The render stops with HTTP 403 until then |
 | B4 | The owner role on Cloud SQL may not have `BYPASSRLS` | AROH-1, task 4238 | `db_init.sh` prints `bypassrls=` for the owner. AROH-1 records the fix |
 | B5 | The app answers 503 until it has a sign-in provider, so the app demo waits | Ishaan (a test OAuth client), or AROH-5, task 4242 | The two `auth-google-*` secrets |
@@ -216,3 +228,62 @@ gcloud compute firewall-rules delete aroh-vpc-allow-web-app --project=metorite-5
 ```
 
 Keep the subnet, the service account and the secrets for the next stack.
+
+## 12. Production: `aroh-prod-1` in the project `aroh-prod` (AROH-7)
+
+Production has its own project, `aroh-prod`. The settings are in
+`gcp.prod.conf`. Put `AROH_CONF=gcp.prod.conf` before each `infra.sh` command.
+Task 4257 holds the describe output of each resource.
+
+**What is different from the test stack:**
+
+| Setting | Production |
+|---|---|
+| Hosts | `app.aroh.si`, `api.aroh.si`, `operator.aroh.si`, on the static IP `aroh-prod-ip` |
+| Network | `aroh-prod-vpc`, subnet `aroh-prod` (`10.44.0.0/20`), Cloud NAT `aroh-prod-nat` |
+| Database | `aroh-sql-prod`, through the PSC endpoint `aroh-sql-prod-psc` (`10.44.0.10`) |
+| Secrets | `aroh-prod-*` in `aroh-prod`. `sa-aroh-prod` reads them through its project role |
+| Seed | `aroh-seed=none`: no demo organization. The ladder still makes its own org `default` ("Fracktal Works", migration 130). The owner decides what happens to it |
+| Executive email | Not set. The production admin is not decided yet |
+| Operator Google sign-in | The client is in the env, but `OPERATOR_TOKEN_SOURCE` is unset, so it stays off |
+
+**The steps, in order.** Each step is safe to run again.
+
+1. `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh apply`. It keeps the
+   subnet, the web rule and the service account. It adds the deny rule. The IAP
+   SSH rule exists already. `--with-iap-ssh` only checks it.
+2. `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh secrets`. It keeps each
+   secret that has a value, and it names each one that a person must add.
+3. `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh psc`. It makes the private
+   endpoint of `aroh-sql-prod`. It needs `servicedirectory` rights in `aroh-prod`.
+4. `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh dbuser`. It makes the
+   Cloud SQL user `acb`.
+5. `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure [REF]`. It
+   writes the metadata of `aroh-prod-1` and attaches `aroh-prod-ip`. It does
+   not start the VM. REF is `main` by default. On production, `configure` and
+   `redeploy` write the commit SHA of REF, never a branch name. So a reboot
+   deploys the same commit again, and never a newer one.
+6. Check that the three host names resolve to the static IP:
+   `getent hosts app.aroh.si api.aroh.si operator.aroh.si`. Caddy needs this
+   for its certificates.
+7. Start the VM on purpose:
+   `gcloud compute instances start aroh-prod-1 --zone=asia-south1-a --project=aroh-prod`.
+   The first boot deploys. A later deploy is
+   `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh redeploy <ref>`.
+
+**The evidence** is in the serial port:
+`gcloud compute instances get-serial-port-output aroh-prod-1 --zone=asia-south1-a --project=aroh-prod | grep -a -E 'AROH-(DEPLOYED|PROBE)'`.
+
+- `AROH-DEPLOYED` gives the commit and the HTTP code of each host.
+- `AROH-PROBE` gives the database read: `ssl=t`, the count of migrations,
+  `orgs` (each organization except the ladder's `default`) and `default_org`.
+  With `aroh-seed=none`, a new database reads `orgs=0 default_org=1`.
+
+**The seed fails closed.** The demo seed runs only in the project
+`metorite-513907`. A VM elsewhere that reads no `aroh-seed` key, or that gets an
+error from the metadata server, stops the boot. It never seeds.
+
+**Not done by these steps:** the first organization and its admin, operator
+Google sign-in, and customer go-live. Each one waits on a decision of the owner.
+Before "New customer" works in the operator console, the Console needs a
+`deployment` row with the label `aroh-prod`. Without it, the console answers 404.

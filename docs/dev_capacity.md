@@ -57,6 +57,14 @@ you buy a machine.
    §3 lists the cost of each part.
 5. **Disk.** Each worktree takes disk, and so do Docker images.
 
+**An idle lane uses limits 4 and 5 and adds no throughput.** A lane that
+wrote FREE still holds its session, its worktrees, its dev stack and its
+scratch set. On 2026-11-30, four idle lanes held about 2 GB while the box had
+271 MB free. A lane must give back its resources when its work ends. A free
+lane must then take the next task with no person. `docs/home_box.md` §3.11
+(LANE-LIFE, task 4589) holds the design: the states, the release, the queue
+and the stop.
+
 ---
 
 ## 3. What each part costs
@@ -65,6 +73,7 @@ you buy a machine.
 |---|---|---|---|
 | Idle background session | about 0.35 GB | — | Box audit by the orchestrator, 2026-11-07 |
 | Lane that builds and runs unit tests | 2 GB (**estimate**) | 3.4 GB per worktree | Disk: `du` of a box worktree, 2026-11-10 |
+| Lane container, one R8 file and `uv sync` | 2.5 GB peak sample, 4.3 GB with page cache, 1.3 CPUs | 1.2 GB `.venv` per worktree, 1.6 GB image per user of a machine | `docs/lane_containers.md` §6, pilot on `aroh-dev-1`, 2026-11-30 |
 | Local dev stack (`scripts/dev_up.sh`) | 3 GB (**estimate**) | — | Measure with `docker stats` |
 | Browser suite run | up to 8.5 GB for one `next-server` | — | Box, two browser runs at once, 2026-11-07 |
 | Local CI run, selected tests (1 shard) | reserves 8 GB | one worktree | `slots.sh`: `CI_FIXED_GB=5` plus `CI_SHARD_GB=3` per shard |
@@ -153,6 +162,28 @@ The machine needs Ubuntu 24.04 LTS, the release that production runs.
    Check with `claude mcp list`. Allow the project MCP servers in
    `~/.claude/settings.json`, as on the box (`docs/home_box.md` §8).
 6. Add an SSH alias for the machine to `~/.ssh/config` on the owner's PC.
+7. **Declare the machine to Metorite** (task 4594). Each user that runs agent
+   sessions writes `~/.config/metorite/machine.env`:
+
+       METORITE_HOST=metorite-vps1
+       METORITE_HOST_KIND=server
+
+   The kind is `computer` for a PC or a laptop, `server` for a VPS or a box,
+   and `cloud` for a hosted agent sandbox. Use one name for one
+   machine, for each user on it. The SessionStart hook
+   `.claude/hooks/machine-notice.mjs` reads the file and tells each session
+   its machine. The session then sends `host` and `host_kind` on each
+   `claim_task`, `start_agent_run` and `ask_on_task`, and the Agents map
+   names the machine. With no file, the hook uses the hostname. Check it: a
+   new session shows "Your machine is metorite-vps1 (kind server)".
+
+The declared machines today:
+
+| Machine | Kind | Users |
+|---|---|---|
+| `Ingenuity` | computer | the owner's PC |
+| `metorite-home` | server | `dev` (the lanes), `acb` |
+| `aroh-dev-1` | server | `vj` (the owner's lanes), `dev` (a second member) |
 
 ### 5.2 Give it work
 

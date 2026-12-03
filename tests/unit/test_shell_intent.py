@@ -284,6 +284,8 @@ class TestTheAnswer:
 class TestOneJobList:
     def _ts_jobs(self) -> dict[str, tuple[str, str]]:
         src = REGISTRY_TS.read_text(encoding="utf-8")
+        # AROH-3b: a branded label is a template. The pin reads the default brand.
+        src = re.sub(r"label: `([^`]*)`", lambda m: 'label: "' + m.group(1).replace("${productName()}", "Metorite") + '"', src)
         block = src[src.index("export const GENERATED_JOBS"):src.index("];", src.index("export const GENERATED_JOBS"))]
         out = {}
         for m in re.finditer(

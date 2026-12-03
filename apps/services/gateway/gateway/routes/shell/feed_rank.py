@@ -41,6 +41,15 @@ every kind folded into it (``most_urgent``). Two of the four rules of §7 apply 
 Rule 2 (a ``drop`` answer never hides a needs card) has no subject until
 MD-6a, and rule 4 (the order holds while the member reads) is the client's
 (MD-1b). Fence: ``tests/unit/test_feed_rank.py``.
+
+**A concern moves a card up** (PZ-57, ``personalization.md`` §20.1 item 3).
+:func:`by_concern` runs after :func:`order`, so the cut is already made and
+the set of cards stays the same. Inside its group and its seen band, a card
+whose title or why line holds a word of one of the member's concerns comes
+first. The rest keep their order. Code matches the words, and no model runs.
+The concerns come from ``assistant_profile.member_concerns``, the one reader.
+With no concern, the list is the list of :func:`order`. Fence:
+``tests/unit/test_concern_reads_no_access.py``.
 """
 
 from __future__ import annotations
@@ -49,6 +58,7 @@ from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from acb_common.name_match import same_word, words
 from acb_common.priority import CELL_META
 from gateway.routes.shell.needs import (
     ASKING_NOTIFICATIONS,
@@ -71,6 +81,10 @@ BASE: dict[str, int] = {
     "provider_alert": 66,
     "overdue": 63,
     "approval": 59,
+    # WS-STU I8b-1b: a member asks an admin to connect a provider. It sits
+    # between `approval` and `due_today`, as in KIND_ORDER. It gives no feed
+    # signal, so no card holds it today.
+    "connection_ask": 57,
     "due_today": 55,
     "notification": 51,
     "needs_reply": 47,
@@ -91,6 +105,10 @@ BASE: dict[str, int] = {
     # WS-55 EA-18c: the agent questions that wait on the member (the "For me"
     # list of Projects). It ties with `decision`, which also waits on an answer.
     "agent_questions": 43,
+    # IDLE-6d (agent_coordination.md §3.12.21): the idle work of the machines.
+    # It waits on a person but asks for no answer now, so it sits below
+    # `agent_questions` and ties with `promise_due`.
+    "idle_work": 42,
     "promise_due": 42,
     "crm_followup_due": 41,
     "block_overlap": 40,
@@ -256,9 +274,11 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
     if kind in ("overdue", "due_today", "approval", "needs_reply", "no_plan_yet",
                 "waiting_quiet", "source_sync_failed", "absent_on_due", "no_answer",
                 "deal_close_passed", "agent_asks", "decision", "agent_questions",
-                "provider_alert"):
+                "provider_alert", "connection_ask", "idle_work"):
         # A due date is a day, so no hour moves a due task into Now (RX-5).
         # AO-2: an AI vendor alert waits on an admin of the operator org.
+        # WS-STU I8b-1b: a connection ask waits on an admin of the org.
+        # IDLE-6d: the idle work of the machines waits on a person.
         return "needs_you"
     if kind == "unblocked":
         return "ready"
@@ -322,3 +342,58 @@ def order(cards: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
                   key=_sort_key)[:max(0, limit - len(own))]
     return sorted(own + rest, key=_sort_key)
 
+
+
+#: A word of a concern counts for a match only with this many letters or
+#: more (PZ-57). A shorter word ("of", "the", "due") matches too many cards.
+CONCERN_MIN_LETTERS = 4
+#: Common words of four letters or more that name no topic. A concern such
+#: as "watch the invoices from Acme" matches on "invoices" and "acme" only.
+CONCERN_STOP_WORDS = frozenset({
+    "about", "after", "again", "also", "always", "been", "before", "being", "does",
+    "from", "have", "into", "just", "keep", "like", "make", "more", "much", "need",
+    "only", "over", "some", "such", "than", "that", "their", "them", "then", "there",
+    "these", "they", "this", "those", "very", "want", "watch", "what", "when", "where",
+    "which", "while", "will", "with", "worry", "would", "your",
+})
+
+
+def concern_words(concerns: Iterable[str]) -> frozenset[str]:
+    """The words of *concerns* that may match a card (PZ-57): each word of
+    ``name_match.words`` with :data:`CONCERN_MIN_LETTERS` letters or more,
+    and not in :data:`CONCERN_STOP_WORDS`."""
+    out: set[str] = set()
+    for concern in concerns:
+        out.update(w for w in words(concern)
+                   if sum(ch.isalpha() for ch in w) >= CONCERN_MIN_LETTERS
+                   and w not in CONCERN_STOP_WORDS)
+    return frozenset(out)
+
+
+def matches_concern(card: Mapping[str, Any], topics: frozenset[str]) -> bool:
+    """True when a word of the card's title or why line is one of *topics*,
+    or its plural (``name_match.same_word``). A plain code match."""
+    if not topics:
+        return False
+    found = words(card.get("title")) + words(card.get("why"))
+    return any(same_word(topic, word) for topic in topics for word in found)
+
+
+def by_concern(cards: list[dict[str, Any]], concerns: Iterable[str]) -> list[dict[str, Any]]:
+    """The cards of :func:`order`, with each card that matches a concern
+    first inside its group and its seen band (PZ-57).
+
+    The same cards in, the same cards out: no card is added or removed, and
+    no card changes. The sort is stable, so the order of :func:`order` holds
+    among the matched cards and among the rest. With no concern word, the
+    answer is *cards* itself, so the bytes of the feed do not change."""
+    topics = concern_words(concerns)
+    if not topics:
+        return cards
+
+    def _key(card: dict[str, Any]) -> tuple[int, int, int]:
+        unseen = 0 if card.get("state", "new") == "new" else 1
+        return (GROUPS.index(card["group"]), unseen,
+                0 if matches_concern(card, topics) else 1)
+
+    return sorted(cards, key=_key)

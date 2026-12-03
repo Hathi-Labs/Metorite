@@ -31,6 +31,7 @@
  */
 
 import { cardKey } from "@/lib/cardFields";
+import { productName } from "@/lib/brand";
 
 /** The prefix of an Approve with a body (`task_card.EDIT_ANSWER_PREFIX`). */
 export const TASK_EDIT_PREFIX = "APPROVE ";
@@ -354,10 +355,10 @@ export function problemOf(edits: TaskCardEdits): string {
   if (!isIsoDate(edits.due)) return "Pick a due date as day, month and year, or clear it.";
   if (!isIsoDate(edits.start)) return "Pick a start date as day, month and year, or clear it.";
   if (edits.assignees.length > MAX_ASSIGNEES) return fullLine(MAX_ASSIGNEES);
-  if (statusProblem(edits.status)) return "The status is not a lane name that Metorite can read. Pick a lane from the list.";
+  if (statusProblem(edits.status)) return `The status is not a lane name that ${productName()} can read. Pick a lane from the list.`;
   const text = descriptionProblem(edits.description);
   if (text === "long") return `The description is too long. A task takes at most ${DESCRIPTION_MAX.toLocaleString("en-US")} characters.`;
-  if (text === "control") return "The description holds a character that Metorite cannot save. Remove it.";
+  if (text === "control") return `The description holds a character that ${productName()} cannot save. Remove it.`;
   return "";
 }
 
@@ -368,7 +369,7 @@ export function problemOf(edits: TaskCardEdits): string {
  */
 export function dateOrderLine(edits: TaskCardEdits): string {
   if (!edits.start || !edits.due || !isIsoDate(edits.start) || !isIsoDate(edits.due)) return "";
-  return edits.start > edits.due ? "The start date is after the due date. Metorite saves both dates as you set them." : "";
+  return edits.start > edits.due ? `The start date is after the due date. ${productName()} saves both dates as you set them.` : "";
 }
 
 // -- The lanes and the priority -----------------------------------------------

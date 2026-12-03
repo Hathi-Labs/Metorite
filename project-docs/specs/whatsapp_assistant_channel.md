@@ -1968,11 +1968,12 @@ act, and the member's Confirm button answers it.
    The member's summary comes from `egress.egress_call_view` (review P1-1).
    It shows the tool name first. Then it shows each recipient field (`to`,
    `cc`, `bcc`, `reply_to`), the subject and each attachment name, in full.
-   Then it shows the other arguments, cut with "…". Code sets this order,
-   and the order of the model's arguments changes nothing. When the key
-   fields do not fit in the body limit of an interactive message (1024
-   characters), nothing parks. The tool then tells the model to send the
-   member to the web app.
+   Then it shows the other arguments, whole. Code sets this order, and the
+   order of the model's arguments changes nothing. The view sits in one
+   monospace block, and the block holds at most 1024 characters. When the
+   whole call does not fit, nothing parks. Task 2126 (owner decision,
+   2026-11-30): the view never cuts. The tool then tells the model to make
+   a shorter call (`egress.EGRESS_CALL_TOO_LONG_TEXT`).
 2. **The record.** The act is a row of `whatsapp_pending_acts`. Its tool name
    is `egress__<tool>`, and its card text is the JSON of the tool and ALL its
    arguments. The change adds no migration.
@@ -1999,8 +2000,8 @@ for each egress call, and the call still works through the Confirm above.
 
 **The web card uses the same view.** `_tool_injection._untrusted_answer_card`
 builds its context with `egress.egress_call_view`, with the card's limit of
-4000 characters. A call whose key fields do not fit gets no card, and so a
-no.
+4000 characters. A call that does not fit whole gets no card, and it does not
+run (task 2126).
 
 **The CRM routing line, and the number system.**
 
@@ -2068,6 +2069,9 @@ with writes off. That run has no reply path.
    Migration 298 adds `confirm_code_hash` and `wrong_codes`. The first holds
    an HMAC-SHA256 of the code, keyed with `gateway_session_secret`, and never
    the code. NULL is a Confirm-button act, so §14 does not change.
+   An empty or public secret makes no code and matches no code (task 3854).
+   The member then reads `REPLY_CODE_NOT_MADE` when no code is made, or
+   `REPLY_CODE_KEY` when Metorite cannot check a reply code.
 3. **The summary.** `bot_run` sends one text with no buttons. It holds all
    that the card shows: the act, the mailbox and each person with a number.
    Each person has its class mark and its look-alike warning, if any. It also
@@ -2183,6 +2187,19 @@ with no text does not park.
 ---
 
 ## 19. Amendment of 2026-11-09: Mira in team channels (CH-TEAM)
+
+> **Amended 2026-11-30 by D241.5, D241.6, D241.11, D241.13 and D241.15 (owner).** Teams is planned beside Slack, and that supersedes the answer to Q-CHT-6. The admin's channel policy decides what Mira posts in a group. Among mapped members, it replaces the participant test of CH-TEAM-1 for posts.
+
+> - The policy names only what the bound `group:<slug>` can read. A part that goes 1:1 passes the asker's own read.
+> - The named tool list of CH-TEAM-1 and its rule against aggregates, snippets and search stay.
+> - A participant who maps to no member pauses the posts until an admin acts. So CH-TEAM-1 done-when 2 stays true.
+> - A write still runs with the asker's own rights, and a restricted field never posts.
+
+> - D241.11 amends CH-TEAM-4 items 4 and 5. The bot keeps the messages of a bound group as channel events, for a period that the admin sets.
+> - D241.15 adds one internal trial of an unofficial client, as a transport into this seam, for the team of Hathi Labs only. It reuses nothing of the retired whatsmeow bridge.
+> - An "Amended by D241" line under the done-whens of CH-TEAM-1, CH-TEAM-2, CH-TEAM-4 and CH-TEAM-6 names each change.
+
+> `front_office_apps.md` §2.7 holds the rules and their tests. FO-43 rewrites this section, and it brings §19.2 fact 6 up to date.
 
 **Status: SPEC, nothing built.** The owner chose this theme on 2026-11-08 on task 2348: "Plan 4 and 2 first, then 6 and 8". It is theme 2 of the coverage check of the user stories under task 2258. Metorite: epic task 2431 in the WhatsApp project. Verified against code on 2026-11-09 at `main` `0c5118d4c`.
 
@@ -2309,6 +2326,13 @@ A participant maps to a member through the link table (a phone or a `from_user_i
 9. A participant joins while a run works. The send check uses the new list, and a record that the new participant cannot open comes out.
 10. A channel run holds no line of the asker's 1:1 thread with the bot.
 
+**Amended by D241.6 (2026-11-30).** Among mapped members, the admin's channel policy replaces the participant test for a post (`front_office_apps.md` §2.7).
+
+- Done-when 1: Atlas goes out when the policy allows it. Else Asha's own 1:1 run reads Atlas with her rights, and she gets it in a private reply. The channel run never reads it.
+- Done-when 4: a tool result in a channel run holds no record outside the policy of the channel.
+- Done-when 9: the send check uses the new list. A new participant who maps to no member pauses the post.
+- Done-when 2 stays unchanged.
+
 **Fence.** `tests/unit/test_team_channel_audience.py` (planned), R8, with two members and an outsider. The structural test is in the same file.
 
 #### CH-TEAM-2. Post to a team channel (task 2443)
@@ -2335,6 +2359,8 @@ A participant maps to a member through the link table (a phone or a `from_user_i
 4. A post to a channel that the workflow does not name asks.
 5. The 11th post of the day stops, and the run console says why.
 6. A paused org sends nothing.
+
+**Amended by D241.6 (2026-11-30).** Done-when 2 reads: a record outside the policy of the channel comes out of the post (`front_office_apps.md` §2.7).
 
 **Fence.** `tests/unit/test_workflow_channel_post.py` (planned).
 
@@ -2402,6 +2428,21 @@ A participant maps to a member through the link table (a phone or a `from_user_i
 7. A structural test fails when a writer of memory, Knowledge or a profile reads the group table.
 8. A structural test fails when a gateway route reads the group table. An R8 test with a second org reads zero rows of it.
 
+**Amended by D241.6 and D241.11 (2026-11-30).** `front_office_apps.md` §2.7 holds the rules.
+
+- Item 4 (D241.11): the window is the retention period that the admin sets, not 24 hours. The rows are O7 channel events that the bound `group:<slug>` reads. The audit still checks `whatsapp_bot_messages` (migration 238) first, and FO-46 adds no table.
+- Item 5 (D241.11): a task or a decision from the group is a suggestion that a member accepts (C21). Memory, Knowledge, a profile and a summary still keep no group message.
+- Item 6 (D241.6, D241.11): the notice says that Metorite keeps the messages of the group for the period that the admin sets. It shares what the admin's policy for the group allows. It no longer says "the last 24 hours" or "only what everyone here can open".
+- Item 7 (D241.6): the answer stays inside the policy. A part outside it goes to the asker's own 1:1 run.
+- Done-when 4 (D241.6): a record outside the policy never reaches the group.
+- Done-when 5 (D241.11): a message older than the admin's period is gone.
+- Done-when 7 (D241.11): the structural test lets the suggestion path of C21 read the events. It still fails for a writer of memory, Knowledge or a profile.
+- Done-when 8 (D241.11): a route reads the events only through the bound `group:<slug>`. The R8 test with a second org still reads zero rows.
+
+**Amended by WB-0 (2026-11-30).** Done-when 1 moves to WB-45 (`whatsapp_bots.md` §14, task 4559), which builds it first. This slice keeps half B and done-when 6, and it gains done-when 9. A task that a member asks from a forwarded message in the 1:1 chat parks for the member. The card says that it comes from a forward.
+
+**WB-45 and done-when 9.** WB-45 runs a forwarded turn with writes off and no egress, so it parks no act (`whatsapp_bots.md` §14.3). Done-when 9 (task 4468) relaxes that zero-proposal rule for its own card only. The card parks for the member, and nothing writes before the member confirms. Every other write and each egress call stay off on a forwarded turn.
+
 **Fence.** `tests/unit/test_wac_group_tag.py` (planned), R8 for the group table and the link lookup.
 
 #### CH-TEAM-5. Metorite's own number and Mira's email address (task 2446)
@@ -2450,6 +2491,8 @@ A participant maps to a member through the link table (a phone or a `from_user_i
 3. The audience check removes a record that one channel member cannot open.
 4. `channel.post` posts one message to a test channel.
 5. In a shared channel, a mention from a user of another Slack workspace gets no answer.
+
+**Amended by D241.6 (2026-11-30).** Done-when 3 reads: the policy check removes a record outside the policy of the channel. A Slack Connect user in the channel pauses the posts (`front_office_apps.md` §2.7 rule 7).
 
 **Fence.** `tests/unit/test_slack_connector.py` (planned).
 

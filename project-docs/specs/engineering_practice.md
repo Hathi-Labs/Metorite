@@ -98,8 +98,8 @@ carries no `psql`, and `scripts/apply_customer_console_migrations.sh` needs
 one. On the main development machine that script cannot run at all.
 
 **Slots: two or more R8 runs at once (task 4105).** Set
-`METORITE_SCRATCH_SLOT` to one digit from 1 to 9. Each slot has its own two
-containers, ports, DSNs and logs. With no slot, nothing changes.
+`METORITE_SCRATCH_SLOT` to a number from 1 to 19 (task 4699). Each slot has its
+own two containers, ports, DSNs and logs. With no slot, nothing changes.
 
 ```sh
 export METORITE_SCRATCH_SLOT=2
@@ -774,7 +774,7 @@ LBB-2, the claim gate, dark (task 4041, both flags empty, no flip); LBB-4
 (task 4042); LBB-3a (task 4043); LBB-1a (task 4044); LBB-6a (task 4045). LBB-2b (task 4056)
 merged as 021ea5cd55, live at the next release. LBB-5a (task 4046)
 merged as 07960d5b5d, and the premerge default is unchanged. LBB-2c (task 4064) is built
-(§7b.10). IDLE-0 (task 4204, §7b.11) is a proposed spec. Not built: LBB-1b, LBB-3b, LBB-6b.** Each slice ships dark when it is built. Epic: WS-CIV task 1628.
+(§7b.10). IDLE-1 to IDLE-5 (§7b.11) are built and dark, and IDLE-6 is open. LBB-3b (task 4410) is built, and `on` stays off. Not built: LBB-1b, LBB-6b.** Each slice ships dark when it is built. Epic: WS-CIV task 1628.
 Spec task: 4040 (LBB-0). Part A, the backlog itself, is task 4019 (lane-land)
 and task 4039 (pc-land-core). `ci_velocity.md` points here.
 
@@ -895,7 +895,7 @@ opens a fix task.
 - My Day shows a "Built, not live" row in its "Needs you" list for a member
   whose lanes hold such PRs, from `pm_task_refs`. Flag:
   `BUILT_NOT_LIVE_ORGS`.
-- Fences: `tests/unit/test_delivery_review.py` (the metric and its two
+- Fences: `tests/unit/test_delivery_metrics.py` (the metric and its two
   thresholds) and `tests/unit/test_built_not_live_r8.py` (the My Day row).
 
 ### 7b.2 The claim gate (rule 2)
@@ -1104,7 +1104,7 @@ each slice. Each flip or `on` mode is OWNER-GATE.
 | 1c | 1 | LBB-2c the claim gate before `CLAIM_GATE_ORGS` (§7b.10) | 4064 | HIGH | none: it acts under the LBB-2 flags | `claim_gate.py` `_counted_sql`, `tasks.py` `AssigneesIn`, the edge tool `set_assignees` | build AGENT-SAFE. On main before `CLAIM_GATE_ORGS` |
 | 2 | 1 | LBB-4 zero orphans at a stop | 4042 | STANDARD | `STOP_DISPOSITION_PRS` | `.claude/hooks/stop-disposition.mjs`, `~/lanes/winddown.sh` | build AGENT-SAFE, `block` by the owner |
 | 3 | 1 | LBB-3a the landing sweeper, a dry report (§7b.5) | 4043 | STANDARD | `LANDING_SWEEPER_MODE=dry` | `scripts/home_server/merge_bot.sh`, `scripts/hand_over.sh`, `scripts/release_freeze.sh` | build AGENT-SAFE, the timer and `dry` are `deploy` |
-| 3b | 1 | LBB-3b the sweeper's actions | (to make) | HIGH (merge path) | `LANDING_SWEEPER_MODE=on` | §7b.5 rules | NO-GO until metorite-78 takes the two decisions of §7b.5 |
+| 3b | 1 | LBB-3b the sweeper's actions | 4410 | HIGH (merge path) | `LANDING_SWEEPER_MODE=on` | §7b.5 rules | build AGENT-SAFE (the owner took the two decisions of §7b.5 on 2026-11-30), `on` is `deploy` |
 | 4 | 2 | LBB-1 done means live | 4044 | STANDARD | `LIVE_CHECK_MODE` | `GET /version`, the merger steps of `lane-merge.md` | build AGENT-SAFE, `on` is `deploy` |
 | 5 | 2 | LBB-6 built, not live, in My Day and the review | 4045 | STANDARD, UI | `BUILT_NOT_LIVE_ORGS` | `.claude/commands/delivery-review.md`, My Day "Needs you" (WS-58) | build AGENT-SAFE, D145 preview before the flip |
 | 6 | 2 | LBB-5a the merge test runs only where the merge adds the most risk (§7b.9) | 4046 | HIGH (merge path) | `PREMERGE_MERGE_TEST=auto` | `scripts/premerge.sh` step 4 | build AGENT-SAFE (owner, task 4046, 2026-11-27), the default flip is the owner's |
@@ -1223,19 +1223,24 @@ then `block` after one day with no false block.
 
 ### 7b.5 LBB-3: the landing sweeper (task 4043)
 
-**Status: LBB-3a built (dry only).** LBB-3b is not built. The audit of 2026-11-27 found that the sweeper's
-actions are unsafe until two decisions are taken, so LBB-3 has two parts.
-- **LBB-3a (this build): a dry report.** The sweeper reads every open PR and
+**Status: LBB-3a, LBB-3b and LBB-3c built. The box runs `dry`. `on` stays off until a `deploy` grant covers it.** The audit of 2026-11-27 found that the sweeper's
+actions were unsafe until someone took two decisions, so LBB-3 has two parts.
+- **LBB-3a: a dry report.** The sweeper reads every open PR and
   writes what it WOULD do to its own file. It calls no GitHub write, writes
   no queue line, and hands nothing over. Tier STANDARD.
-- **LBB-3b (later, HIGH): the actions.** It waits on two decisions by
-  metorite-78 or the owner:
-  1. Whether `~/lanes/merge-queue.tsv` is the HIGH queue again. The box
-     merger lane reads it today (its lane notes), but `lane-merge.md`,
-     `lane_handover.sh`, `merge_bot.sh` and `docs/home_box.md` say nothing
-     reads it.
-  2. A limit on the GitHub runs that updates may spend.
-  The rules below are the rules that LBB-3b will act on. LBB-3a reports them,
+- **LBB-3b (task 4410, HIGH): the actions of `on`.** The owner took its two
+  decisions on 2026-11-30 (task 4407):
+  1. **`~/lanes/merge-queue.tsv` is the HIGH queue.** The box merger lane
+     reads it (the REQUEUE lines of 2026-11-29 and 2026-11-30).
+     `lane-merge.md`, `lane_handover.sh`, `merge_bot.sh` and
+     `docs/home_box.md` each say so in one line. The merge bot itself still
+     never reads it.
+  2. **The update budget.** The sweeper makes at most 4 branch updates in
+     each 2-hour run. So it starts at most 48 GitHub CI runs in a day. That
+     count holds only when two runs never overlap, and the run lock makes
+     sure of it. Only an update call that worked counts. It makes no update,
+     and no act at all, while `release_freeze.sh` exits 75.
+  The rules below are the rules that LBB-3b acts on. LBB-3a reports them,
   so one day of its report shows what LBB-3b would do.
 
 **What runs.** `scripts/home_server/landing_sweeper.py` (Python standard
@@ -1251,14 +1256,18 @@ runs `gh` from that clone.
 
 **The mode.** `LANDING_SWEEPER_MODE` from the env file. A missing file or
 `off` (the default): the script exits 0 and calls nothing. `dry`: it writes
-its report. LBB-3a has no `on`: any other value is read as `off`, and logs
-one line that says so.
+its report. `on` (LBB-3b): it writes its report and does the acts below. Any
+other value is read as `off`, and logs one line that says so.
 
 **The report.** One line for each open PR in each run, appended to
 `~/lanes/landing-sweeper.tsv` (only the sweeper writes this file, and
 lane-land reads it):
 `<UTC time><TAB><N><TAB><head sha><TAB><would><TAB><reason>`.
-`would` is one of `SKIP`, `UPDATE`, `HANDOVER`, `REQUEUE`, `LAND` or `WAIT`.
+`would` is one of `SKIP`, `UPDATE`, `HANDOVER`, `REQUEUE`, `LAND`, `WAIT`, `ASK` or
+`CLOSE`. In `on`, the reason of an act ends with `(done: <what>)` or
+`(not done: <why>)`. The sweeper cuts the reason at 500 characters first, so
+the result always stays on the line. In `on`, the sweeper appends each line
+right after its act.
 
 **What it reads.**
 - `gh pr list --state open --limit 300 --json number,author,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,mergeable,title,body,createdAt`.
@@ -1266,6 +1275,16 @@ lane-land reads it):
   commit (`gh pr view N --json commits`), and its checks (`gh pr checks N`),
   read with the newest-row rule of `PY_CHECKS` in `merge_bot.sh` and its
   list of required checks.
+- For each PR that the list gives as `mergeable` `UNKNOWN` (LBB-3a2, task
+  4408): `gh pr view N --json mergeable`, at most two reads, 5 s apart
+  (`LANDING_SWEEPER_UNKNOWN_WAIT_S`). GitHub computes the state lazily, so the
+  list says `UNKNOWN` for a PR that nobody opened. A failed read counts as
+  `UNKNOWN`.
+- For a PR with an owner-wait line (rule 7, LBB-3c, task 4409): the MCP tool
+  `get_task`, one read for each such PR. The sweeper reuses `token_from_helper`,
+  `open_session`, `_rpc` and `_payload` of `answer_watcher.py`. It reads the
+  token once for each run, on the first such PR. It never logs the token and
+  calls no MCP write tool.
 - The box queues: `~/lanes/merge-bot-queue.tsv`, its result log
   `~/lanes/merge-bot.log`, and `~/lanes/merge-queue.tsv`.
 - Its clone: each run fetches `main` and `refs/pull/N/head` for each PR that
@@ -1274,11 +1293,15 @@ lane-land reads it):
 - `scripts/release_freeze.sh` (exit 75 means a freeze window).
 
 **The rules, first match wins.**
-1. `SKIP`: the author is `ishaanpilar`; the head branch starts with `ishaan-`
-   or `auto-revert/`, or matches `PROTECTED_HEAD_RE` of `merge_bot.sh`; a
-   draft; a base other than `main`; a fork; the head is the base of another
-   open PR; `mergeable` is `UNKNOWN`; or the last commit is less than 24 hours
-   old ("pushed" in rule 3 means the `committedDate` of the last commit).
+1. `SKIP`, when one of these is true:
+   - The author is `ishaanpilar`.
+   - The head branch starts with `ishaan-` or `auto-revert/`, or matches
+     `PROTECTED_HEAD_RE` of `merge_bot.sh`.
+   - The PR is a draft, has a base other than `main`, or comes from a fork.
+   - The head is the base of another open PR.
+   - `mergeable` is still `UNKNOWN` after the two reads above.
+   - The last commit is less than 24 hours old. "Pushed" in rule 3 means the
+     `committedDate` of the last commit.
 2. `WAIT`: the PR is held by a merger. That is one of these:
    - its hand-overs in `~/lanes/merge-bot-queue.tsv` outnumber its DONE and
      BACK lines in `~/lanes/merge-bot.log`, and it has no DONE (the count rule
@@ -1290,11 +1313,16 @@ lane-land reads it):
    (a freeze, or an answer it cannot read).
 3. `LAND`: `mergeable` is `CONFLICTING`, or a required check is red, and the
    PR is older than 48 hours. The reason names the conflict or the red checks.
-4. `UPDATE`: the head does not hold main
-   (`git merge-base --is-ancestor origin/main <head>` fails in the clone),
-   and no required check is green on the head. A head that is green but
-   behind is not updated: the merger merges it (lane-merge.md "do not merge
-   main into a green branch").
+   A `CONFLICTING` PR that is younger gets `WAIT`, with reason
+   `merge conflict, PR younger than 48 hours`. An update cannot fix a conflict.
+4. `UPDATE`: the head does not hold main, and `mergeable` is `MERGEABLE`.
+   Also, no required check is green on the head. "Does not hold main" means
+   that `git merge-base --is-ancestor origin/main <head>` fails in the clone.
+   The sweeper does not update a green head that is behind. The merger merges
+   it (lane-merge.md "do not merge main into a green branch").
+   - When a required check is pending (queued or in progress), the PR gets
+     `WAIT` with reason `a required check is pending`. pr-check cancels a run
+     in progress, so an update then wastes that run.
 5. `HANDOVER` or `REQUEUE`: every required check is green, the body has the
    line `VERIFY: PASS <sha>` (regex `^VERIFY: PASS ([0-9a-f]{7,40})`, the last
    such line wins), and the own diff of the head has the same
@@ -1308,13 +1336,75 @@ lane-land reads it):
      the title (`(HIGH`, `(STANDARD` or `(LOW`). With neither, the tier is
      HIGH, on purpose: most PRs name no tier, and HIGH goes to a person.
      HIGH is always `REQUEUE`.
+   - For LOW and STANDARD: when the newest hand-over row of N has the current head, and the bot
+     sent it back, a new hand-over loops. Then the PR gets `LAND` with reason
+     `the bot sent this head back: <reason>`. Two BACK reasons are transient,
+     and the PR can get `HANDOVER` again: `main moved during premerge` and
+     `cancelled`.
 6. `LAND` with reason `no verify sha`: green, older than 48 hours, and no
    `VERIFY: PASS` line.
-7. Else `SKIP` with reason `nothing to do`.
+7. `ASK` (LBB-3c): rules 1 to 6 did not decide, and the body has an owner-wait
+   line. The match ignores case. The lines are `Owner preview first`,
+   `owner must approve`, `owner answers` and `Hold the merge until the owner`.
+   - The task is the `task=<uuid>` of the `Task:` URL in the body. With no
+     such URL the reason is `owner wait, no Task line`, so a person finds the task.
+   - The task has an open question when `work_stage.waiting_on_person` (or
+     `task.waiting_on_person`) is true, or an entry of `agent_runs` has an
+     `open_question`. Then the PR is not `ASK`. It goes on to rule 8.
+   - With no token or a failed read, the PR gets `SKIP` with reason
+     `owner wait, question unknown`. The sweeper never asks on a guess.
+   - In `dry`, the report names the task. In `on` (LBB-3b), the sweeper
+     appends a NOTE FOR metorite-78 to `~/lanes/merge-queue.log`, as for
+     `LAND` (the acts below). It never posts on a task.
+8. `CLOSE` (LBB-3c): the head branch matches `durations-refresh-YYYY-MM-DD`,
+   and an open PR has the same prefix and a later date. The reason is
+   `replaced by PR M`, with M the newest twin. The sweeper decides from the PR
+   list it already has. Each date must parse as a calendar date
+   (`datetime.date.fromisoformat`), and the dates compare as dates. A date
+   that does not parse, such as `9999-99-99`, gives no `CLOSE`. In `on`
+   (LBB-3b), `CLOSE` only reports. Its line ends with
+   `(not done: report only, LBB-3d)`.
+9. Else `SKIP` with reason `nothing to do`.
 
-**Test seams.** `LANDING_SWEEPER_GH` (the `gh` command), `LANDING_SWEEPER_FREEZE_CMD`
+**The acts of `on` (LBB-3b, task 4410).** Only `Sweeper.act` writes. Each
+act appends its line to `~/lanes/landing-sweeper.tsv`. The sweeper never
+pushes, never force-pushes, never merges and never edits a PR.
+
+| `would` | The one call or line |
+|---|---|
+| `UPDATE` | `gh api -X PUT repos/{owner}/{repo}/pulls/N/update-branch -f expected_head_sha=<head>`. The head is the one that the sweeper read, so GitHub refuses a head that moved. GitHub merges main into the head. At most 4 calls in a run (decision 2). The fifth gets no call, and its reason says that the budget is used |
+| `REQUEUE` | One line in `~/lanes/merge-queue.tsv`: `REQUEUE<TAB>N<TAB><task><TAB>landing-sweeper<TAB><reason>`. The format of rule 2. The task is the task of the newest hand-over row of N, else `task <number>` in the title or the body, else `-` |
+| `HANDOVER` | `bash scripts/hand_over.sh N <task> <tier> "landing sweeper: <reason>"`, with `HAND_OVER_LANE=landing-sweeper`. The task comes from the earlier hand-over row of rule 5. Right before the call, one read, `gh pr view N --json headRefOid,commits`, checks the head again. A head that moved, or a last commit younger than 24 hours, gives no call. This makes the window small, but it is not a pin. A push in the next few seconds still reaches `lane_handover.sh`. A real pin needs an expected-sha argument in `lane_handover.sh --pr`, a later slice. `hand_over.sh` and `lane_handover.sh` make every other check. The sweeper copies none of them |
+| `LAND` | One NOTE in `~/lanes/merge-queue.log`: `NOTE<TAB>landing-sweeper<TAB><HH:MM> UTC: FOR metorite-78: LAND PR N (<title>): <reason>`. The form of `lane-orch.md` |
+| `ASK` | One NOTE in `~/lanes/merge-queue.log`: `NOTE<TAB>landing-sweeper<TAB><HH:MM> UTC: FOR metorite-78: ASK PR N (<title>): <reason>` |
+| `CLOSE` | No call. The line ends with `(not done: report only, LBB-3d)` |
+
+- **CLOSE acting is a later slice, LBB-3d.** It needs an owner yes, because a
+  close is an outward act that the owner did not name.
+- **The run time budget.** After 600 s of run time, no new `UPDATE` or
+  `HANDOVER` starts. Their reason says that the budget is used. The budget
+  does not stop an act that already started. A hand-over waits 300 s at most,
+  so the run ends inside `TimeoutStartSec=900` of the unit.
+- **The run lock.** Each run holds `flock` on `~/lanes/landing-sweeper.lock`
+  with no wait. When another run holds it, the run logs one line and exits 0.
+- **No act in a freeze.** Right before each act, the sweeper runs
+  `release_freeze.sh` again. Any exit other than 0 gives no act. A run that
+  reaches a window part way acts no more.
+- **One NOTE for each head.** A `LAND` or `ASK` NOTE for a head goes out at
+  most once in 24 hours. The sweeper reads its own report for the last one.
+- **Untrusted text.** A PR title, a branch name and a reason lose each tab,
+  newline and control character before they go into a line.
+- **The exclusions stay.** An act reaches only a verdict of the rules above.
+  Right before a write, the sweeper checks the branch names of rule 1 again.
+
+**Test seams.** `LANDING_SWEEPER_MCP_DISABLE=1` (no MCP read) and
+`LANDING_SWEEPER_QUESTIONS` (a JSON file of task id to bool, for the `get_task`
+read). Also `LANDING_SWEEPER_GH` (the `gh` command), `LANDING_SWEEPER_FREEZE_CMD`
 (the freeze check), `LANDING_SWEEPER_LANES` (the folder of the queue files and
-the report) and `LANDING_SWEEPER_SRC` (the clone).
+the report) and `LANDING_SWEEPER_SRC` (the clone). LBB-3b adds
+`LANDING_SWEEPER_HANDOVER_CMD`, the hand-over command. Its default is
+`bash <clone>/scripts/hand_over.sh`.
+`env_guard.PLATFORM_ENV_NAMES` holds each name, so a tenant cannot save one.
 
 **Fails safe.** A `gh` or `git` call that fails gives that PR a `SKIP` line with
 reason `error <step>`. An answer that does not parse ends the run with exit 0
@@ -1334,6 +1424,24 @@ patch-ids, and temp queue files):
 5. A different patch-id gives no `HANDOVER` or `REQUEUE`.
 6. The units: the timer runs every 2 hours, the service reads the env file
    with a `-`, and holds no secret.
+7. LBB-3b, with a fake `gh` and a fake hand-over that record each call:
+   - `on` makes exactly the calls and lines of the table above, and no other.
+   - The update budget stops the fifth update in a run.
+   - A freeze (exit 75 or 1) gives no act. So does a freeze that starts part
+     way through the run.
+   - `off` and `dry` make no write call, call no hand-over and write no queue
+     line.
+   - A refresh date that does not parse gives no `CLOSE`.
+   - `on` with a `CLOSE` verdict makes no `gh` call.
+   - After 600 s of run time, `UPDATE` and `HANDOVER` make no call.
+   - A BACK at the current head gives `LAND`, and no hand-over in three runs.
+     `main moved during premerge` hands over again.
+   - `ASK` writes a NOTE FOR metorite-78 in `~/lanes/merge-queue.log`.
+   - A conflict or a pending check gives `WAIT`, not `UPDATE`. A conflict
+     does not use the budget, and only an update call that worked counts.
+   - A head that moved before the hand-over gives no hand-over call.
+   - A held run lock ends the run with no call.
+   - A tab or a newline in a title cannot break a line.
 
 **Verify with.**
 
@@ -1345,7 +1453,8 @@ uv run ruff check scripts/home_server/landing_sweeper.py tests/unit/test_landing
 
 **Rollout (not in the build).** Install the units on the box and set
 `LANDING_SWEEPER_MODE=dry`: gate `deploy`. Read one day of
-`~/lanes/landing-sweeper.tsv`, then take the two decisions above for LBB-3b.
+`~/lanes/landing-sweeper.tsv`. Then copy the LBB-3b script to the box and set
+`LANDING_SWEEPER_MODE=on`: gate `deploy`.
 
 ### 7b.6 LBB-1: done means live (task 4044)
 
@@ -1459,8 +1568,9 @@ one day, metorite-78 changes lane-merge.md step f (LBB-1b).
 
 ### 7b.7 LBB-6: visibility (task 4045)
 
-**Status: LBB-6a built (the review metric). LBB-6b not built: the My Day row,
-dark behind `BUILT_NOT_LIVE_ORGS`, with a D145 owner preview before the flip.**
+**Status: LBB-6a built (the review metric). LBB-6b has a spec (below): the
+My Day row, dark behind `BUILT_NOT_LIVE_ORGS`, with a D145 owner preview
+before the flip.**
 
 **Done when** (LBB-6a):
 1. `scripts/delivery_metrics.py` gives the key `built_not_live`: `open_prs`
@@ -1482,6 +1592,136 @@ dark behind `BUILT_NOT_LIVE_ORGS`, with a D145 owner preview before the flip.**
 
 ```
 PYTEST_ADDOPTS="-o timeout_method=thread" uv run pytest -p no:cacheprovider   tests/unit/test_delivery_metrics.py
+```
+
+#### LBB-6b: the "Built, not live" row in My Day (task 4045)
+
+**Status.** Spec, 2026-11-27, after an Opus audit (NO-GO, seven doc
+blockers, answered here). Not built. Two PRs:
+- **6b-1:** the flag, the reader, its session wrapper, the provider, the kind
+  rows and the label. The card is the generic card: a why line and one act.
+- **6b-2:** a body of up to five lines in `FeedCard.tsx`, after the owner sees
+  6b-1 on the local stack. Tier STANDARD (client only). Done when: the card
+  shows one line for each PR, oldest first, at most 5, with "and N more".
+  Verify with `npx tsc --noEmit && npx vitest run` in
+  `workbench/control_plane`, and a `Visual review:` line in the PR body.
+
+Both ship dark behind `BUILT_NOT_LIVE_ORGS`. The slice merges on green, and the
+owner preview gates the flip (D145, D218). **One owner decision is open:** the
+reach class of the kind (`reach/classes.py`). The recommendation is `brief`.
+`agent_questions` and `decision` use `interrupt`.
+
+**What a member sees.** One card in the "Needs you" group, titled "Built, not
+live". Its why line says how many of the member's PRs are open and over 24
+hours old, and how old the oldest is. Its one act opens the task of the oldest
+PR. 6b-2 adds one line for each PR, oldest first, at most 5, with "and N more".
+
+**Which PRs.** A reference `f` of `pm_task_refs` counts when each of these is
+true:
+- Its kind is `pull_request`, its `state` is NULL or `open`, and its
+  `merged_at` is NULL. A draft does not count, as in the LBB-6a metric.
+- Its `landing_state` is not `gone`. A lane or a merger sets `gone` when the
+  PR is merged or closed.
+- It is older than 24 hours from `created_at` (`LIST_AGE_HOURS`).
+- Its task is visible to the member (`task_visibility_clause`). The task is
+  not archived and not in a done or cancelled status. Its project is open.
+- Its owner run (§7b.8) has the member's member, in any label. A run with no
+  label counts too.
+
+A `queued` or `parked` mark, or an `awaiting` run, does not remove the PR,
+because it is still not live. The line names the mark.
+
+**What it leaves out, said to the owner.** A PR with no owner run shows for
+nobody (§7b.8 case 4). So the row can show fewer PRs than the LBB-6a metric,
+which counts every open PR in the repo.
+
+**The seams (6b-1).** The precedent is EA-18c, the `agent_questions` card
+(commit 4b00f346da).
+- **The owner rule, extracted.** The owner-run LATERAL of `_counted_sql`
+  becomes one module constant in `claim_gate.py`, and both readers use it. So
+  the two owner rules cannot drift. The text of `_counted_sql` changes, and its
+  meaning does not: every `test_claim_gate_r8.py` test passes unchanged. That
+  makes 6b-1 HIGH for its `claim_gate.py` part, with an Opus review.
+- **The reader.** `built_not_live_prs(db, user, vis, *, limit)` in
+  `claim_gate.py`. It reads no `agent_label`, so `test_agent_label_fence.py`
+  stays green with no change. The module docstring says that the gate shows
+  nothing, and that the module also holds this read for My Day.
+- **The session wrapper.** `read_built_not_live_mine(user)` opens one session,
+  as `agent_questions.read_mine` does. `feed.py` opens none.
+- **The flag.** `built_not_live_orgs: str = ""` in `acb_common/flag_registry.py`,
+  at its sorted place. One reader, `built_not_live_on(org)`. Entries in
+  `docs/flag_reload.md` and `env_guard.py`. The flip also needs the source id
+  in `MY_DAY_PROVIDERS` and a restart (`needs.py`), and the p95 measure of
+  `my_day_feed.md` §5.9 item 7.
+- **The provider.** `_built_not_live(user)` in `routes/shell/feed.py`, as
+  `_agent_questions` is: `Provider("built_not_live", ("projects",), ...,
+  needs=False, gated=True, app="projects")`. It raises `needs.SourceAbsent`
+  while the flag does not hold the org.
+- **The card.** `signal_id` `built_not_live:mine`, one card per member. Facts:
+  `{"prs": [{"number", "task_id", "task_number", "title", "age_days",
+  "landing"}], "total": N}`. The state facts are `total` and the PR numbers.
+  `age_days` stays out of `STABLE_FACTS` (`feed.py`), so the fold fingerprint
+  does not move each day.
+- **The kind rows.** `built_not_live` in `feed_rank.BASE` at 43, as
+  `agent_questions`. It joins the `needs_you` arm of `feed_rank.group`. It gets
+  a why template in `feed.py`, because an unknown kind raises there. It gets a
+  row in `reach/classes.py` (the owner decision above). Its prefix joins the
+  `SOURCE_APPS` of the brief. `prefs.MAX_KINDS` goes from 32 to 33. The
+  pin is `test_my_day_prefs.py` (`MAX_KINDS == 32`). Search the tests for
+  `32` before the build, because a count can pin it too.
+- **The golden.** `tests/unit/fixtures/my_day_feed_golden.json` stays
+  byte-equal. EA-18c did not change it either.
+- **The UI.** "Built, not live" in `FEED_KIND_LABELS` (`lib/shell/feed.ts`).
+- **The feed spec.** `my_day_feed.md` §4.3, and items 2, 3, 4 and 6 of §5.9,
+  gain the kind in the same PR. `my_day_feed.md` owns the kinds.
+
+**Not in this slice.** A write act on the card. A row for another member. The
+bell (the card is feed-only). The flag flip.
+
+**Fences (6b-1).**
+- `tests/unit/test_built_not_live_r8.py` (R8, real database):
+  - The member's PR over 24 hours shows.
+  - These do not show: a PR under 24 hours, another member's PR, a draft, a
+    merged PR, a `gone` PR, a PR on a done task, a PR on a task the member
+    cannot see, and a PR with no owner run.
+  - A `queued` PR shows with its mark. So does a PR whose task has an
+    `awaiting` run.
+  - With the flag off, the provider gives `SourceAbsent`.
+- `tests/unit/test_claim_gate_r8.py`: unchanged, and it passes on the
+  extracted owner rule.
+- `test_shell_feed.py` (the provider list and its order), `test_feed_rank.py`
+  (the base and the group), `test_reach_plan.py` (the class),
+  `test_feed_fold_fingerprint.py` (the age is not stable),
+  `test_brief_run.py` (`SOURCE_APPS`) and `test_my_day_prefs.py`
+  (`MAX_KINDS`). `test_kb_my_day.py` reads the kinds of My Day.
+- `test_flag_reload.py` and `test_flag_registry.py`: the flag and its one
+  reader.
+- `test_agent_label_fence.py`: unchanged, and green.
+- `feed.test.ts` (vitest): the label.
+
+**Done when (6b-1).**
+1. Each fence above passes, and the golden fixture is byte-equal.
+2. Turn the flag on, on the local stack (`scripts/dev_up.sh`). The card shows
+   in My Day for a seeded member who has an old open PR. The PR body holds a
+   `Visual review:` line. It has captures in light mode, at compact density,
+   under a changed accent and at phone width (the visual-review skill). It
+   also has one sentence on what the act of the card does.
+3. With the flag off, My Day is the same as before.
+
+**Verify with (6b-1).**
+
+```
+eval "$(bash scripts/dev_db.sh --export)"
+PYTEST_ADDOPTS="-o timeout_method=thread" uv run pytest -p no:cacheprovider \
+  tests/unit/test_built_not_live_r8.py tests/unit/test_claim_gate_r8.py \
+  tests/unit/test_shell_feed.py tests/unit/test_feed_agent_questions.py \
+  tests/unit/test_feed_rank.py tests/unit/test_reach_plan.py \
+  tests/unit/test_feed_fold_fingerprint.py tests/unit/test_brief_run.py \
+  tests/unit/test_my_day_prefs.py tests/unit/test_kb_my_day.py \
+  tests/unit/test_flag_reload.py tests/unit/test_flag_registry.py \
+  tests/unit/test_agent_label_fence.py tests/unit/test_my_day_cache.py \
+  tests/unit/test_feed_task_kinds.py
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/shell
 ```
 
 ### 7b.8 LBB-2b: the owner run of a PR (task 4056)
@@ -1932,7 +2172,10 @@ independent verifier, an Opus diff-review and R8 tests on a real database.
 
 ### 7b.11 IDLE-0: one loop for idle work on every machine (task 4204)
 
-**Status: PROPOSED spec (IDLE-0). Nothing is built.** Each slice below ships
+**Status: ACTIVE (metorite-78 approved IDLE-0 on 2026-11-28). IDLE-1 to IDLE-5
+are built and dark (PRs 2975, 2999, 2981, 3014, 3018, 3030), with
+`IDLE_WORK_MODE=off`. IDLE-6 is open: its spec is §3.12.21 of
+`agent_coordination.md`.** Each slice below ships
 dark, and its actions start in dry mode. Tier HIGH: the loop can stop sessions
 and write branches. Each slice gets an Opus builder, an independent verifier
 and an Opus diff-review.
@@ -1993,6 +2236,24 @@ The task of a branch comes from the `mt-<8 hex>` short id in its name. With no
 short id, it comes from a `Task:` line of its PR body. With neither, it comes
 from its latest commit message. With no task, S3, S6 and S7 report it and do
 nothing.
+
+**How IDLE-5 routes S6 and S7** (metorite-78, 2026-11-29). It reads the task of
+each rescue ref and each IDLE-3 draft, and takes the first rule that fits:
+
+1. **S7 by assignee.** The task has an `agent:<lane>` assignee. That lane gets
+   one NOTE in `~/lanes/merge-queue.log`, and the task gets one comment.
+2. **S7 by project.** `~/lanes/lane-projects.tsv` maps the task's project to a
+   lane (`project_id`, a TAB, the lane). The file is box-local, and lane-devx
+   owns it. A lane that is not on `keeper-lanes.txt` is ignored, and the report
+   says so.
+3. **S6.** An assignee is a person who is not the box member. That person gets
+   ONE digest a day, a task comment that names them and lists all their items.
+   A second digest never goes out on the same day. `ask_on_task` asks only the
+   member of the connection, so it cannot reach another person.
+4. **The digest of the report.** An item with no lane and no other person gets
+   a `DIGEST` line in the report, and nobody gets a question.
+
+Each item goes out once. `~/lanes/idle-routed.json` keeps what was sent.
 
 #### 7b.11.3 The rescue ref
 
@@ -2070,7 +2331,7 @@ S4 limit on a person's machine and the retention rule. Each rule has a fence (R7
 | IDLE-3 (task 4218) | S3: the draft PR | HIGH | A draft PR with `Task:` and `Rescue: no review` lines. Rule 3 of 7b.11.4 skips a person's branch |
 | IDLE-4 (task 4219) | S4 and S5: stop a session, release its runs | HIGH | Rules 2, 4 and 7 of 7b.11.4 each have a test. A test holds a keep-listed session and a PC host, and nothing stops. A run is released only with a handoff |
 | IDLE-5 (task 4220) | S6 and S7: a question to the person, or a NOTE to the landing lane | STANDARD | One question per task, never a second while one is open |
-| IDLE-6 (task 4221) | The "Idle work" view: a My Day card for the owner and a section of the Agents map | STANDARD, UI | Written in `agent_coordination.md` with lane-mcp. It reads the report, and adds no second store |
+| IDLE-6 (task 4221) | The "Idle work" view: a My Day card for the owner, and the pill "Idle work (M)" beside "Ended (N)" on the Agents map. The spec, the decisions and the split into IDLE-6a to IDLE-6d are §3.12.21 of `agent_coordination.md` | STANDARD, UI (IDLE-6b is HIGH) | It reads the idle counts from the machine record of SW-77 (task 1923), the one channel for box health, and adds no second store. The report on the box keeps the item detail |
 
 **First real inputs.** The 8 rescue refs of the laptop (the comment on task
 4204) and the 12 box rescue refs of 2026-11-28. IDLE-1 reports them as S6 or

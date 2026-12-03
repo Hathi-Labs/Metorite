@@ -54,6 +54,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.brand import branded
 from gateway.db import bind_tenant, get_db, release_tenant, tenant_session
 from gateway.routes.whatsapp_channel import bot_run, flags
 from gateway.routes.whatsapp_channel.link import CODE_ALPHABET, CODE_LENGTH, code_hash
@@ -64,11 +65,11 @@ _log = get_logger(__name__)
 # ── The fixed replies (§5.4) ────────────────────────────────────────────────
 
 REPLY_UNKNOWN = (
-    "Hi, this is Metorite. To chat with your workspace, open My Profile in "
-    "Metorite and select Chat on WhatsApp."
+    branded("Hi, this is Metorite. To chat with your workspace, open My Profile in "
+    "Metorite and select Chat on WhatsApp.")
 )
 REPLY_FAILED = (
-    "That link code did not work. Open My Profile in Metorite and get a new link."
+    branded("That link code did not work. Open My Profile in Metorite and get a new link.")
 )
 #: H-391: a forwarded message that holds an answer to a reply code. Only the
 #: member's own typed reply approves an email act, so a forward does nothing.
@@ -77,8 +78,8 @@ REPLY_FORWARDED = (
     "changed. Type YES and the code as a new message."
 )
 REPLY_OTHER_PERSON = (
-    "This phone is already linked to another Metorite account. Unlink it "
-    "there first."
+    branded("This phone is already linked to another Metorite account. Unlink it "
+    "there first.")
 )
 _REPLY_LINKED = (
     "Linked to {org} as {member}. Ask me about your tasks, projects or calendar."
@@ -105,14 +106,6 @@ _NO_ACTION_TYPES = frozenset({
 
 #: The longest tap text kept. A real title is at most 24 + 72 characters.
 _TAP_MAX = 200
-
-
-def is_forwarded(raw: Any) -> bool:
-    """True when Meta marks the message as forwarded (``context.forwarded`` or
-    ``context.frequently_forwarded``)."""
-    context = (raw or {}).get("context") if isinstance(raw, dict) else None
-    return isinstance(context, dict) and bool(
-        context.get("forwarded") or context.get("frequently_forwarded"))
 
 
 def tap_text(raw: Any) -> str | None:
@@ -474,7 +467,11 @@ async def _redeem_once(wa_id: str, rest: str) -> Reply:
 def is_forwarded(raw: Any) -> bool:
     """True when Meta marks the message forwarded (``context.forwarded`` or
     ``context.frequently_forwarded``). Another person wrote a forwarded
-    text, so it grounds no profile write (WS-63 PZ-6a fix round 2)."""
+    text, so it grounds no profile write (WS-63 PZ-6a fix round 2).
+
+    The one definition (WB-45, M12). Only the JSON value ``true`` counts, so
+    a malformed value reads as not forwarded. The HMAC check of the route
+    limits the sender of that value to Meta."""
     context = raw.get("context") if isinstance(raw, dict) else None
     if not isinstance(context, dict):
         return False

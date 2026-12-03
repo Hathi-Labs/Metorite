@@ -88,6 +88,12 @@ DECISION = (
     "never answers for that person."
 )
 
+#: WS-MCP SW-18a: a person accepts agent work.
+AGENT_REVIEW = (
+    "SW-18a: a person accepts agent work in Projects. An agent never approves "
+    "agent work, its own or another agent's, so the door has no op for it."
+)
+
 #: WS-39 T-1: the read of the teams of a member waits for its own slice.
 TEAMS_READ = (
     "T-6 (task 2537) builds the chat and MCP read of the teams of a member. It "
@@ -120,6 +126,12 @@ STATUS_SET_GUARDS = (
     "that the member can see the copy_from project (skill_projects/guarded.py). "
     "This route does neither. The registration slice (MCP-G24b) adds both before "
     "the door opens it."
+)
+
+#: SF-7a (task 4380): the GitHub repository of a project.
+REPO_LINK = (
+    "A repository link changes what an integration does, and a write needs "
+    "integrations:manage. The chat sets it behind one card. No MCP tool does."
 )
 
 #: The status-set read names projects with no visibility check.
@@ -232,6 +244,11 @@ _CHILD_REPORT = (
     "signed agent starts or stops a child run, through its hook. MCP_ROUTES "
     "stays its allowlist."
 )
+_SESSION_RELEASE = (
+    "SW-62 item 4: a member releases the open runs of one session node of the "
+    "Agents map, in the map dock. SW-62 item 5 builds its chat tool. Until then "
+    "the typed tool release_agent_run releases one run at a time."
+)
 _PACKAGE_FIELDS = (
     "WS-PKG PKG-14a: the dark door of the extension values of a package "
     "(package_host.md §8.3). No chat tool reaches it yet. PKG-14b adds the "
@@ -246,6 +263,15 @@ _JOB_REPORT = (
     "The typed tool report_job of §9 serves this route (SW-116). Only a "
     "signed agent reports an external job under its run, through its hook. "
     "MCP_ROUTES stays its allowlist."
+)
+_DISPATCH_RECORD = (
+    "The typed tool dispatch_task of §9 serves this route (SW-108b). Only a "
+    "signed agent records a task that it gives out from its own open run. "
+    "MCP_ROUTES stays its allowlist."
+)
+_STAGE_TIMES = (
+    "The stage entry times of a project scope feed the flow figures of the Agents "
+    "map (SF-9, AMR-14). No door tool reads them yet."
 )
 _AGENT_DELETE = (
     "The typed tool delete_task of §9 serves this route, after the yes of the "
@@ -375,6 +401,8 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/tasks/{task_id}/claim", "claim_task", "B", off_door=TYPED),
         Route("POST", "/projects/tasks/{task_id}/check-result", "report_check", "B",
               off_door=TYPED),
+        Route("POST", "/projects/tasks/{task_id}/agent-review", "approve_agent_work", "C",
+              off_door=AGENT_REVIEW),
         Route("POST", "/projects/tasks/{task_id}/links", "link_tasks", "B", off_door=TYPED,
               sandbox_write=True),
         Route("DELETE", "/projects/tasks/{task_id}/links/{link_id}", "unlink_tasks", "B",
@@ -408,6 +436,12 @@ PROJECTS_DOOR = App(
               off_door=STATUS_GUARD),
         Route("DELETE", "/projects/statuses/{status_id}", "delete_status", "C",
               off_door=HARD_DELETE),
+        Route("GET", "/projects/nodes/{project_id}/github-repo",
+              "set_project_github_repo", "B", off_door=REPO_LINK),
+        Route("PUT", "/projects/nodes/{project_id}/github-repo",
+              "set_project_github_repo", "B", off_door=REPO_LINK),
+        Route("DELETE", "/projects/nodes/{project_id}/github-repo",
+              "set_project_github_repo", "B", off_door=REPO_LINK),
         Route("GET", "/projects/nodes/{project_id}/status-set", "vocabulary", "A",
               off_door=STATUS_SET_NAMES),
         Route("POST", "/projects/nodes/{project_id}/status-set/preview", "set_status_set", "C",
@@ -511,8 +545,12 @@ PROJECTS_DOOR = App(
         # ── calendar.py · search.py · export.py · delta.py ──
         Route("GET", "/projects/calendar", "calendar", "A", off_door=LATER, sandbox=True),
         Route("GET", "/projects/search", "find_tasks", "A", off_door=TYPED, sandbox=True),
+        # WS-SF SF-2: the typed tool find_similar_tasks serves it. Off the
+        # sandbox door, because a text search by a member makes an embed call.
+        Route("GET", "/projects/search/similar", "find_similar_tasks", "A", off_door=TYPED),
         Route("GET", "/projects/search/refs", "", "X", reason=_REFS),
         Route("GET", "/projects/export/tasks.csv", "export_tasks", "A", off_door=EXPORT),
+        Route("GET", "/projects/export/tasks.xlsx", "", "X", reason=_SPREADSHEET),
         Route("GET", "/projects/export/workbook.xlsx", "", "X", reason=_SPREADSHEET),
         Route("GET", "/projects/delta/tasks", "", "X", reason=_DELTA),
         # ── imports.py (§19.16, act 3): class X by §19.11 ──
@@ -541,6 +579,8 @@ PROJECTS_DOOR = App(
               off_door=LATER, sandbox=True),
         Route("GET", "/projects/analytics/finished", "analytics_finished", "A", off_door=LATER,
               sandbox=True),
+        # WS-SF SF-9: the stage entry times of a project scope.
+        Route("GET", "/projects/analytics/stage-times", "", "X", reason=_STAGE_TIMES),
         Route("GET", "/projects/analytics/outlook", "analytics_outlook", "A", off_door=LATER),
         Route("GET", "/projects/analytics/capacity", "team_capacity", "A", off_door=LATER),
         Route("GET", "/projects/tasks/{task_id}/candidates", "fit_for_task", "A",
@@ -598,6 +638,7 @@ PROJECTS_DOOR = App(
               off_door=LATER),
         Route("GET", "/projects/tasks/{task_id}/relations", "task_detail", "A", off_door=TYPED,
               sandbox=True),
+        Route("GET", "/projects/affects-notes", "my_work", "A", off_door=TYPED),
         # ── refs.py ──
         Route("GET", "/projects/tasks/{task_id}/refs", "task_detail", "A", off_door=TYPED),
         Route("POST", "/projects/tasks/{task_id}/refs", "add_task_ref", "B", off_door=TYPED),
@@ -639,6 +680,10 @@ PROJECTS_DOOR = App(
         Route("GET", "/projects/agent-runs/{run_id}/children", "", "X", reason=_CHILD_RUN),
         Route("POST", "/projects/agent-runs/{run_id}/children", "", "X", reason=_CHILD_REPORT),
         Route("POST", "/projects/agent-runs/{run_id}/jobs", "", "X", reason=_JOB_REPORT),
+        Route("POST", "/projects/agent-runs/{run_id}/dispatches", "", "X",
+              reason=_DISPATCH_RECORD),
+        Route("POST", "/projects/agents/sessions/{node_id}/release", "", "X",
+              reason=_SESSION_RELEASE),
         Route("POST", "/projects/tasks/{task_id}/agent-delete", "", "X", reason=_AGENT_DELETE),
         # ── agent_summary.py · needs_attention.py · agent_questions.py ──
         Route("GET", "/projects/{project_id}/agent-summary", "agent_summary", "A",
@@ -659,12 +704,17 @@ PROJECTS_DOOR = App(
         # ── intake.py · notifications.py ──
         Route("POST", "/projects/intake", "capture_intake", "B", off_door=LATER),
         Route("GET", "/projects/intake", "intake_queue", "A", off_door=LATER, sandbox=True),
+        # WS-SF SF-5b (task 4385): the chat tool triage_verdict. Off the door
+        # until SF-5c: D11 keeps a task in triage from a connected agent.
+        Route("GET", "/projects/intake/verdicts", "triage_verdict", "A", off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/accept", "triage_intake", "B", off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/decline", "triage_intake", "B",
               off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/duplicate", "triage_intake", "B",
               off_door=LATER),
         Route("POST", "/projects/intake/{task_id}/snooze", "triage_intake", "B", off_door=LATER),
+        Route("POST", "/projects/intake/{task_id}/undo-duplicate", "triage_intake", "B",
+              off_door=LATER),
         Route("GET", "/projects/notifications", "notifications", "A", off_door=LATER, sandbox=True),
         Route("POST", "/projects/notifications/read", "mark_notifications_read", "B",
               off_door=LATER),

@@ -19,7 +19,7 @@ import re
 import unicodedata
 import uuid
 from collections.abc import Awaitable
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from email.utils import parseaddr
 from pathlib import Path
 from typing import Any
@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from acb_common import get_logger, get_settings
+from acb_common.brand import branded, product_name
 from acb_common.paging import bounds, page_line, paged, prefix_limit, prefix_page
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
@@ -334,7 +335,7 @@ def _unapproved_line() -> str | None:
 
 _INSTRUCTIONS_FILE = Path(__file__).parent / "instructions.md"
 _INSTRUCTIONS_TEXT = (
-    _INSTRUCTIONS_FILE.read_text(encoding="utf-8")
+    branded(_INSTRUCTIONS_FILE.read_text(encoding="utf-8"))
     if _INSTRUCTIONS_FILE.exists()
     else "You are the Email Assistant. Help the user check, categorize, and "
     "reply to their email using the provided tools."
@@ -1142,15 +1143,21 @@ async def update_account(
     in_all_inboxes: bool | None = None,
     make_default: bool = False,
     disconnect: bool = False,
+    remove_before: str | None = None,
 ) -> str:
-    """Change a connected mailbox: its ``name`` ("" gives back the default
-    name), its colour ``color_slot`` (1 to 12), whether it is in All inboxes
-    (``in_all_inboxes=false`` keeps it separate), or ``make_default=true`` to
-    open the Email app on it.
+    """Change a mailbox: ``name`` ("" restores the default), ``color_slot``
+    (1 to 12), ``in_all_inboxes``, or ``make_default=true`` to open the Email
+    app on it. ``disconnect=true`` removes the mailbox and its synced mail from
+    Metorite. Each change shows a card.
 
-    ``disconnect=true`` removes the mailbox and all its synced mail from
-    Metorite, and nothing else may change in that call. The mail at the
-    provider stays. Each change shows the user a card first."""
+    ``remove_before`` (a past date, YYYY-MM-DD) removes older mail from
+    Metorite only. The card shows the count. The provider keeps the mail.
+    ``disconnect`` and ``remove_before`` each go alone. ``remove_before`` acts
+    only in the main chat, before it reads any email."""
+    if remove_before is not None:
+        alone = all(v is None for v in (name, color_slot, in_all_inboxes)) \
+            and not (make_default or disconnect)
+        return await _remove_older_mail(account_id, remove_before, alone=alone)
     where = await _mailbox_name(account_id)
     if where is None:
         return (f"Nothing changed. No connected mailbox has the id {account_id}. "
@@ -1161,9 +1168,9 @@ async def update_account(
             return "Nothing changed. A disconnect changes nothing else. Ask for it alone."
         refusal = await _card_refusal(
             f"Disconnect {where}?",
-            "It removes the mailbox and all its synced mail, rules and settings from "
+            branded("It removes the mailbox and all its synced mail, rules and settings from "
             "Metorite. The mail at the provider stays. To use it again, connect it "
-            "again in the Email app.",
+            "again in the Email app."),
             "The mailbox stays connected.",
         )
         if refusal:
@@ -1203,6 +1210,407 @@ async def update_account(
     if make_default:
         await _post(f"/email/accounts/{account_id}/default", {})
     return f"Changed the mailbox {await _named(account_id)}:\n" + "\n".join(lines)
+
+
+# ── Older mail: remove it from Metorite, or load it (P-2b, task 3918) ────────
+#
+# ``chat_parity.md`` §6.4, "P-2b". The owner approved the five decisions on
+# 2026-11-28 (answer 6e45d0eb, "Approve all five, removal included"):
+#
+# 1. The chat may run the removal of older mail, on one card that the member
+#    approves. This narrows the rule of ``email_app_master_plan.md`` §10.4.7
+#    for an agent on a production mailbox.
+# 2. A chat that read mail, and a no-egress run, removes and loads nothing.
+#    The trash of one mail keeps its card (``manage_inbox``).
+# 3. A trash promises no undo. Its card says that the mail goes to Trash in
+#    Metorite and at the provider, and that Gmail deletes a draft for good.
+# 4. The chat does not remove the older mail of a SHARED mailbox.
+# 5. A load from the chat reads at most 3 pages (300 mails) for each card.
+#
+# The two writes act only in a pack call of the main chat whose session reads
+# clear (:func:`_older_mail_held`). The chat of the Email app, a run of the
+# email agent itself, never removes or loads.
+#
+# The email tools are not in ``egress.HELD_WRITE_OWNERS``, so a chat that read
+# hostile mail keeps them. Each of the two writes so refuses at CALL time
+# (:func:`_older_mail_held`), before any read and any card. Each card shows
+# what the server read back, never a text that the model chose. Fence:
+# ``tests/unit/test_email_p2b_writes.py``.
+
+#: The most pages of 100 mails that one load from the chat reads (decision 5).
+_LOAD_PAGES_MAX = 3
+#: The ceiling of each sync, in days. The one owner is
+#: ``email_ingestion.import_window.CEILING_DAYS``. The agent cannot import the
+#: ingestion package, so ``test_email_p2b_writes.py`` holds the two equal.
+_IMPORT_CEILING_DAYS = 180
+#: The budget of the removal request. The proxy of the Email app gives the
+#: same route 120 seconds (``email_app_master_plan.md`` §10.4.7, D1).
+_REMOVAL_TIMEOUT_S = 120.0
+
+#: Where the member does each act in the Email app, for a refusal.
+_OLDER_WHERE = {
+    "remove older mail": branded('Use "Remove older mail from Metorite" in the Email app.'),
+    "load older mail": ('Use "Load older messages from server" at the end of the '
+                        "folder in the Email app."),
+}
+_OLDER_HELD = (
+    branded("Nothing changed. The chat does this only in the main chat of Metorite, "
+    "before that chat reads any email, and never in the chat of the Email app. "
+    "This chat cannot {act}. {where}"))
+_OLDER_SHARED = (
+    "Nothing removed. {box} is a shared mailbox, and the chat does not remove "
+    "the older mail of a shared mailbox. A member with the right to manage it "
+    "removes it in the Email app.")
+_OLDER_NO_LIST = (
+    "Nothing changed. I could not read your mailboxes, so I do not act on one. "
+    "Try again.")
+_OLDER_NO_COUNT = (
+    branded("Nothing removed. Metorite could not count the older mail of this mailbox, "
+    "so it removed nothing. Try again."))
+_OLDER_BUSY = (
+    branded("Nothing removed. A sync of this mailbox is running now, so Metorite did not "
+    "start the removal. Ask again when the sync ends."))
+_OLDER_LATE = (
+    branded("The removal did not answer in time. It can still run in Metorite. Read the "
+    "count again with get_account_overview and older_than={before} before you "
+    "say what it removed."))
+
+
+async def _older_mail_held() -> bool:
+    """True when this run may not remove or load older mail (decision 2).
+
+    STRICT: the two writes act ONLY in a pack call of the main chat whose
+    session reads clear. Each other run refuses, and any fault refuses.
+
+    1. The run must be a pack call: ``egress.PACK_CALL_KEY`` is True, and
+       ``tool_packs.PACK_RUN_KEY`` names a run key. Only
+       ``tool_packs.owner_scope`` sets the first, inside the pack tool of
+       ``orchestrator._tool_injection``. That tool first checks that the run
+       key is the one that the executor minted for this run. Packs load only
+       in the stream run of the orchestrator, in the member's own web chat
+       (``executor._start_pack_turn``). So no run of the email agent itself
+       passes: not the chat of the Email app, not a sub-run, not a batch run.
+       The executor binds its context with ``bind_artifact_context``, which
+       holds no such key. No tool argument reaches the context.
+    2. The run may send (``egress.no_egress_for_this_run``).
+    3. This process did not see the session marked
+       (``egress.read_untrusted_answer``).
+    4. The frame names a tenant and a session.
+    5. The mark of the session is clear. ``session_mark_state`` with
+       ``fail_closed=True`` reads a fault of Redis as unknown. A pack call of a
+       tool that reads mail marks the session before its body runs
+       (``tool_packs.marks_chat``), and a hand-off to the email agent marks it
+       before the sub-run starts.
+
+    It does not read ``HELD_CARD_WRITES_ORGS``, so the refusal holds with the
+    switch empty and with the switch set. ``egress.write_must_show_card`` is
+    not the reader: inside a pack call ``agent_name`` is ``email-assistant``,
+    and ``run_holds_mail`` is always true for that agent."""
+    try:
+        from acb_common.db import current_tenant
+        from acb_skills import egress
+        from acb_skills.tool_packs import PACK_RUN_KEY
+        from acb_skills.write_artifact import artifact_context
+    except ImportError:
+        return True
+    try:
+        ctx = artifact_context() or {}
+        if ctx.get(egress.PACK_CALL_KEY) is not True or not str(ctx.get(PACK_RUN_KEY) or ""):
+            return True
+        if egress.no_egress_for_this_run() or egress.read_untrusted_answer():
+            return True
+        if not str(ctx.get("session_id") or "") or not str(current_tenant() or ""):
+            return True
+        state = await egress.session_mark_state(fail_closed=True)
+        return state != egress.MARK_CLEAR
+    except Exception:  # fail closed: the write refuses
+        return True
+
+
+async def _own_mailbox_row(account_id: str | None, tool: str) -> tuple[dict[str, Any] | None, str]:
+    """``(row, "")`` for the one mailbox of the member's own list that
+    *account_id* names, else ``(None, refusal)``.
+
+    STRICT, for a write that removes or loads mail. The list is
+    ``GET /email/accounts`` of the member of the run, and no argument names a
+    member or an organization (R5). A failed read, an empty list, or a value
+    that names no mailbox of the list refuses. No id goes on to the gateway
+    unchecked, as it does in :func:`_named_mailbox`."""
+    raw = str(account_id or "").strip()
+    if not raw:
+        return None, (f"Nothing changed. Name the mailbox with account_id. Call "
+                      f"list_accounts for the ids, then call {tool} again.")
+    try:
+        accounts = await _accounts()
+    except Exception:  # a failed read acts on no mailbox
+        return None, _OLDER_NO_LIST
+    if not accounts:
+        return None, "Nothing changed. No email accounts are connected."
+    hit = _match_mailbox(raw, accounts)
+    if len(hit) == 1:
+        return hit[0], ""
+    word = _one_line(raw, 60)
+    then = f"Ask the user, then call {tool} again with the account_id of that mailbox."
+    if hit:
+        return None, _mailbox_choices(
+            f"Which mailbox? \"{word}\" matches more than one, so nothing changed "
+            "yet.", hit, then)
+    return None, _mailbox_choices(
+        f"Nothing changed. No mailbox of yours is \"{word}\".", accounts, then)
+
+
+def _mailbox_is_shared(row: dict[str, Any]) -> bool:
+    """True when the mailbox *row* is shared (decision 4).
+
+    ``GET /email/accounts`` has no field for a shared mailbox today, and no
+    route makes a mailbox shared: slice SM-3 builds the share route, and
+    slice SM-7 adds ``shared`` to the list (``shared_mailbox.md`` §9). So any
+    truthy ``shared`` or ``shared_since`` of the row refuses. The tool does not
+    read ``EMAIL_SHARED_MAILBOX``: ``mailbox_access.py`` is its one reader.
+    ``test_email_p2b_writes.py`` fails when a share route exists while the
+    list has no ``shared`` field, so a shared mailbox never reaches this
+    test unseen."""
+    return bool(row.get("shared_since")) or row.get("shared") not in (None, False)
+
+
+def _past_day(value: Any) -> bool:
+    """True when *value* starts with a date ``YYYY-MM-DD``. The gateway parses
+    it and refuses a date that is not in the past."""
+    day = re.match(r"\d{4}-\d{2}-\d{2}", str(value or "").strip())
+    try:
+        date.fromisoformat(day.group(0) if day else "")
+    except ValueError:
+        return False
+    return True
+
+
+def _count(value: Any) -> int | None:
+    """A whole number of the server, or None for any other value."""
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _utc_parts(iso: str) -> tuple[str, str] | None:
+    """``("2025-01-01", "2025-01-01 00:00 UTC")`` of an ISO time of the
+    server, or None when the text is no time with a zone."""
+    try:
+        when = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        return None
+    when = when.astimezone(UTC)
+    return when.date().isoformat(), when.strftime("%Y-%m-%d %H:%M UTC")
+
+
+async def _older_preview(box: str, remove_before: str) -> tuple[dict[str, Any] | None, str]:
+    """``(preview, "")`` of ``GET .../storage/older``, else ``(None, refusal)``.
+
+    The preview gives the cutoff in UTC, the count and the bytes. A failed read,
+    or an answer with no cutoff in the past or no whole count, removes
+    nothing. A 400 gives the words of the server."""
+    try:
+        preview = await _get(f"/email/accounts/{box}/storage/older",
+                             {"before": str(remove_before).strip()})
+    except GatewayError as exc:
+        if exc.status == 400 and exc.detail:
+            return None, f"Nothing removed. {exc.detail}"
+        return None, _OLDER_NO_COUNT
+    except httpx.HTTPError:
+        return None, _OLDER_NO_COUNT
+    preview = preview if isinstance(preview, dict) else {}
+    cutoff = preview.get("before")
+    shown, size = _count(preview.get("messages")), _count(preview.get("bytes"))
+    parts = _utc_parts(cutoff) if isinstance(cutoff, str) else None
+    if parts is None or shown is None or size is None:
+        return None, _OLDER_NO_COUNT
+    return {"before": cutoff, "day": parts[0], "when": parts[1],
+            "messages": shown, "bytes": size}, ""
+
+
+async def _send_removal(box: str, cutoff: str, day: str) -> tuple[int | None, str]:
+    """``(removed, "")`` of ``POST .../storage/remove-older`` with *cutoff*,
+    once. ``(None, answer)`` for a 409 or a late answer. ``(None, "")`` when
+    the route gave no count."""
+    try:
+        resp = await _request(
+            "POST", f"/email/accounts/{box}/storage/remove-older",
+            timeout=_REMOVAL_TIMEOUT_S, json={"before": cutoff})
+    except GatewayError as exc:
+        if exc.status == 409:
+            return None, _OLDER_BUSY
+        raise
+    except httpx.TimeoutException:
+        return None, _OLDER_LATE.format(before=day)
+    try:
+        done = resp.json() if resp.content else {}
+    except ValueError:
+        done = {}
+    return (_count(done.get("removed")) if isinstance(done, dict) else None), ""
+
+
+async def _remove_older_mail(account_id: str, remove_before: str, *, alone: bool) -> str:
+    """``update_account(remove_before=...)``: remove the older mail of one
+    mailbox from Metorite, after ONE card (P-2b, decisions 1, 2 and 4).
+
+    1. A held run refuses before any read (:func:`_older_mail_held`).
+    2. The mailbox must be in the member's own list, and not shared.
+    3. The preview ``GET .../storage/older`` counts the mail. The route uses
+       the filter of the removal, and both need the right to manage the
+       mailbox. A failed preview removes nothing.
+    4. The card shows the mailbox, the cutoff in UTC, the count and the size
+       of the preview, and what else goes. Each value comes from the server.
+    5. After an approve, ``POST .../storage/remove-older`` gets exactly the
+       ``before`` of the preview, once. The answer gives the count that the
+       route removed, and names a difference from the card."""
+    act = "remove older mail"
+    if not alone:
+        return ("Nothing changed. A removal of older mail changes nothing else. "
+                "Ask for it alone.")
+    if not _past_day(remove_before):
+        return ("Nothing changed. Give remove_before as a date in the past, for "
+                "example 2025-01-01.")
+    if await _older_mail_held():
+        return _OLDER_HELD.format(act=act, where=_OLDER_WHERE[act])
+    row, refusal = await _own_mailbox_row(account_id, "update_account")
+    if row is None:
+        return refusal
+    box, label = str(row["id"]), _mailbox_text(row)
+    if _mailbox_is_shared(row):
+        return _OLDER_SHARED.format(box=label)
+    preview, refusal = await _older_preview(box, remove_before)
+    if preview is None:
+        return refusal
+    cutoff, shown, size = preview["before"], preview["messages"], preview["bytes"]
+    day, when = preview["day"], preview["when"]
+    if shown == 0:
+        return (f"Nothing to remove. {product_name()} keeps no mail of {label} received "
+                f"before {when}, drafts aside.")
+    noun = "email" if shown == 1 else "emails"
+    refusal = await _card_refusal(
+        f"Remove {shown} older {noun} of {label} from {product_name()}?",
+        branded("Only Metorite's copy goes. The provider keeps the mail. There is no undo."),
+        "No mail was removed.",
+        "\n".join([
+            f"Mailbox: {label}",
+            f"Mail received before: {when}",
+            f"About {shown} {noun}, {_size_text(size) or '0 KB'}, counted now. "
+            "Drafts stay.",
+            "Also goes: the rule history of this mail, its insights, its entries "
+            "in the search index, and the AI drafts of each thread that the "
+            "removal empties.",
+            "A task link to one of these emails stops opening.",
+            "A normal sync does not load this mail again.",
+        ]),
+    )
+    if refusal:
+        return refusal
+    removed, said = await _send_removal(box, cutoff, day)
+    if said:
+        return said
+    if removed is None:
+        return (f"{product_name()} took the removal of the mail of {label} received before "
+                f"{when}, and gave no count. Read the count again with "
+                f"get_account_overview and older_than={day}.")
+    lines = [
+        f"Removed {removed} email(s) of {label} received before {when} from "
+        f"{product_name()}. The provider keeps them.",
+    ]
+    if removed != shown:
+        lines.append(
+            f"The card counted {shown}. The difference is mail that a sync, a "
+            "move or a delete changed after the count.")
+    return "\n".join(lines)
+
+
+def _folder_name(row: dict[str, Any]) -> str:
+    """The name of one folder of ``GET .../folders``, as the server gave it."""
+    return str(row.get("name") or row.get("provider_folder_id") or "").strip()
+
+
+async def _load_older_mail(account_id: str, folder: str | None, pages: Any) -> str:
+    """``sync_account(load_older=true)``: read the newest mail of one folder
+    again from the provider, and keep each mail that Metorite does not hold,
+    after ONE card (P-2b, decisions 2 and 5).
+
+    1. A held run refuses before any read (:func:`_older_mail_held`).
+    2. The mailbox must be in the member's own list.
+    3. ``GET .../folders`` reads the folders of the mailbox. The folder must be
+       one of them, and the card and the request use the name of the server.
+    4. After an approve, ``POST .../backfill`` goes once with ``max_pages``
+       1 to 3 and NO page token. The route then reads the NEWEST N x 100 mails
+       of the folder at the provider, and writes each one again. It reaches
+       no mail older than those. The first click of "Load older messages from
+       server" in the Email app sends the same request, and only the app keeps
+       the page token of the next click. The model gives no token, because a
+       token is no bounded value.
+    The answer says how many mails the route read, and that the count holds
+    mail that Metorite already kept. It names no folder that the server gave,
+    so it holds only the model's words and counts."""
+    act = "load older mail"
+    if isinstance(pages, bool) or not isinstance(pages, int) \
+            or not 1 <= pages <= _LOAD_PAGES_MAX:
+        return (f"Nothing loaded. pages is a whole number from 1 to "
+                f"{_LOAD_PAGES_MAX}. Each page is up to 100 mails.")
+    if await _older_mail_held():
+        return _OLDER_HELD.format(act=act, where=_OLDER_WHERE[act])
+    row, refusal = await _own_mailbox_row(account_id, "sync_account")
+    if row is None:
+        return refusal
+    box, label = str(row["id"]), _mailbox_text(row)
+    want = str(folder or "inbox").strip().lower()
+    try:
+        listed = await _get(f"/email/accounts/{box}/folders")
+    except (GatewayError, httpx.HTTPError):
+        return (branded("Nothing loaded. Metorite could not read the folders of this "
+                "mailbox, so it loaded nothing. Try again."))
+    names = [_folder_name(f) for f in (listed or []) if isinstance(f, dict)]
+    found = [n for n in names if n and n.lower() == want]
+    if len(found) != 1:
+        return ("Nothing loaded. No one folder of this mailbox has that name. Ask "
+                "the member for the name of the folder as the Email app shows it, "
+                "then call sync_account again with that name.")
+    name = found[0]
+    most = pages * 100
+    refusal = await _card_refusal(
+        f"Read the newest {most} mails of a folder of {label} again?",
+        f"{product_name()} reads the newest {most} mails of this folder at the provider "
+        "again, and keeps a copy of each one that it does not hold. It does not "
+        "reach mail older than those. The provider is not changed.",
+        "No mail was read.",
+        "\n".join([
+            f"Mailbox: {label}",
+            f'Folder: "{_card_name(name)}"',
+            f"Up to {pages} x 100 of the newest mails of the folder, back to "
+            f"{_IMPORT_CEILING_DAYS} days at most.",
+            'To go further back, use "Load older messages from server" in the '
+            "Email app.",
+            "At the storage limit of the mailbox, nothing is kept.",
+        ]),
+    )
+    if refusal:
+        return refusal
+    res = await _post(f"/email/accounts/{box}/backfill",
+                      {"folder": name, "max_pages": pages})
+    res = res if isinstance(res, dict) else {}
+    synced = _count(res.get("synced")) or 0
+    lines = [f"{product_name()} read {synced} mail(s) of that folder of {label} at the "
+             "provider again, and kept a copy of each one that it did not hold. "
+             f"The count holds mail that {product_name()} already kept. The provider is "
+             "not changed."]
+    if res.get("exhausted") is True:
+        lines.append(
+            f"The folder has no more mail inside {_IMPORT_CEILING_DAYS} days, or "
+            "the mailbox is at its storage limit.")
+    else:
+        lines.append('Older mail of the folder stays at the provider. The chat '
+                     'cannot reach it. Use "Load older messages from server" in '
+                     "the Email app.")
+    return "\n".join(lines)
 
 
 async def search_emails(
@@ -1792,13 +2200,42 @@ def _page_start(offset: Any, size: int) -> tuple[int, int]:
     return start // size * size, size
 
 
+#: EMR-1 (task 4678): the words of the stored Reply Zero status of a thread.
+#: The chat reads them on each mail line, so it never calls a mail open that
+#: the member already answered.
+_REPLY_STATE_WORDS = {
+    "NEEDS_REPLY": "needs reply",
+    "AWAITING": "awaiting their reply",
+    "DONE": "done",
+    "FYI": "FYI, no reply needed",
+}
+
+
+def _reply_state(e: dict[str, Any]) -> str:
+    """The thread state of one mail row, as words, or "". A later message of
+    the member in the thread is a fact, and it wins over the stored status."""
+    if e.get("answered_later"):
+        return "you replied after this"
+    status = str(e.get("reply_status") or "")
+    sent = str(e.get("folder") or "").lower() == "sent"
+    # AWAITING is true only of a mail that the member sent. On an inbound
+    # mail with no later reply it is a wrong label (task 4678, side note).
+    # NEEDS_REPLY is never true of a mail that the member sent.
+    if (status == "AWAITING" and not sent) or (status == "NEEDS_REPLY" and sent):
+        return ""
+    return _REPLY_STATE_WORDS.get(status, "")
+
+
 @_annotate_risk(open_world=False)
 async def find_urgent(account_id: str | None = None, offset: int = 0) -> str:
-    """Find emails that look urgent / need attention soon."""
+    """Find emails that look urgent / need attention soon. A mail that the
+    member answered later in its thread is left out."""
     start, size = _page_start(offset, _URGENT_PAGE)
     params: dict[str, Any] = {
         "query": "urgent OR deadline OR ASAP OR action required OR by EOD",
         "page_size": str(size), "page": str(start // size + 1),
+        # EMR-1: the list holds open mail only.
+        "unanswered": "true",
     }
     if account_id:
         params["account_id"] = account_id
@@ -1815,9 +2252,11 @@ async def find_urgent(account_id: str | None = None, offset: int = 0) -> str:
     for e in emails:
         frm = e.get("from_address", {}) or {}
         acct = f" [{labels.get(str(e.get('account_id')), '?')}]" if multi else ""
+        state = _reply_state(e)
         lines.append(
             f"• id={e.get('id')}{acct}{_link_field(e.get('id'), e.get('subject'))} | "
             f"{frm.get('name') or frm.get('email')}: {e.get('subject', '(no subject)')}"
+            + (f" [{state}]" if state else "")
         )
     if line := page_line(total, start, len(emails)):
         lines.append(line)
@@ -1907,10 +2346,10 @@ async def _older_mail(account_id: str, before: str) -> str:
     return "\n".join([
         await _mailbox_line(box),
         f"Mail received before {when}: {data.get('messages', 0)} email(s), "
-        f"{size or '0 KB'} in Metorite. Drafts do not count.",
-        "A removal takes this mail out of Metorite only. The mailbox at the "
+        f"{size or '0 KB'} in {product_name()}. Drafts do not count.",
+        branded("A removal takes this mail out of Metorite only. The mailbox at the "
         "provider keeps it. The member removes it in the mailbox settings of "
-        "the Email app.",
+        "the Email app."),
     ])
 
 
@@ -2258,6 +2697,8 @@ async def query_inbox(
             flags.append("star")
         if e.get("has_attachments"):
             flags.append("attachment")
+        if state := _reply_state(e):
+            flags.append(state)
         flag = f" [{', '.join(flags)}]" if flags else ""
         lines.append(
             f"• id={e.get('id')}{acct}{_link_field(e.get('id'), e.get('subject'))} | "
@@ -2472,6 +2913,19 @@ async def get_important_emails(account_id: str | None = None, days: int = 30,
         account_id, lambda aid: _important_one(aid, days, offset))
 
 
+def _important_reason(e: dict[str, Any]) -> str:
+    """The reason of one ``/email/priority`` row, with the thread state
+    (EMR-1, F2)."""
+    reason = str(e.get("reason") or "recent")
+    status = str(e.get("reply_status") or "")
+    # Each row of the route is an inbound mail. AWAITING on an inbound mail
+    # can be a wrong label (task 4678, side note), so this list never says
+    # "awaiting their reply". "needs reply" is in the reason already.
+    if status in ("DONE", "FYI"):
+        return f"{reason}; {_REPLY_STATE_WORDS[status]}"
+    return reason
+
+
 async def _important_one(account_id: str, days: int = 30, offset: int = 0) -> str:
     # `/email/priority` ranks with a LIMIT (at most 100) and no OFFSET.
     start, size, ask = prefix_limit(offset, 20, default=20, cap=100)
@@ -2488,7 +2942,7 @@ async def _important_one(account_id: str, days: int = 30, offset: int = 0) -> st
         lines.append(
             f"• id={e.get('message_id')}{_link_field(e.get('message_id'), e.get('subject'))} | "
             f"{e.get('from')}: "
-            f"{e.get('subject')} — ({e.get('reason')})"
+            f"{e.get('subject')} — ({_important_reason(e)})"
         )
     if page.line:
         lines.append(page.line)
@@ -2670,8 +3124,11 @@ async def _inbox_card(
     unchanged = "Nothing changed in the mailbox."
     if action == "trash":
         # The trash card of before EM-G11c1, with the mailbox and the list.
+        # P-2b decision 3 (task 3918): the card says where the mail goes, at
+        # Metorite and at the provider, and it promises no undo.
         title = f"Move {n} {noun} to Trash?"
-        detail = f"They leave the inbox and go to the Trash folder. {where}"
+        detail = (f"They go to Trash, in {product_name()} and in the mailbox at the "
+                  f"provider. Gmail deletes a draft for good. {where}")
         unchanged = "Nothing was moved to Trash."
     elif action == "spam":
         title = f"Move {n} {noun}{in_box} to Spam?"
@@ -2860,8 +3317,8 @@ async def _trash_drafts(rule: Any, message_ids: list[str]) -> str | None:
     try:
         read = await _summaries_for_trash(ids)
     except _CALL_ERRORS:
-        return ("Nothing changed. Metorite could not read the messages that you "
-                "named, so it trashed none of them. Try again.")
+        return (branded("Nothing changed. Metorite could not read the messages that you "
+                "named, so it trashed none of them. Try again."))
     if not any(rule.is_draft(m) or rule.is_trashed(m) for m in read.values()):
         return None
     try:
@@ -2874,12 +3331,12 @@ async def _trash_drafts(rule: Any, message_ids: list[str]) -> str | None:
     try:
         matches, plan.cut = await _matching_drafts(rule, plan.anchors)
     except _CALL_ERRORS:
-        return ("Nothing changed. Metorite could not read Drafts, so it trashed "
-                "nothing. Try again.")
+        return (branded("Nothing changed. Metorite could not read Drafts, so it trashed "
+                "nothing. Try again."))
     plan.ordered = rule.first_named(plan.named, matches)
     if not plan.ordered and not plan.others:
-        return ("Nothing changed. Each message that you named is already in Trash, "
-                "and no matching draft is in Drafts, as Metorite last synced it.")
+        return (branded("Nothing changed. Each message that you named is already in Trash, "
+                "and no matching draft is in Drafts, as Metorite last synced it."))
     named_ids = {str(m["id"]) for m in plan.named}
     from acb_skills import ask_tools
 
@@ -2968,7 +3425,7 @@ def _plain_card_context(
 
 
 #: The last line of a plain draft card with no draft that stays (task 4026).
-_NONE_STAYS = "No other matching draft is in Drafts, as Metorite last synced it."
+_NONE_STAYS = branded("No other matching draft is in Drafts, as Metorite last synced it.")
 _MORE_CAN_EXIST = "The Drafts list is longer than one page, so more matching drafts can exist."
 
 
@@ -6862,7 +7319,7 @@ async def rule_guidance(
             prov = [r for r in data.get("provider_rules") or [] if isinstance(r, dict)]
             lines.append(f"- The provider's own inbox rules: {len(prov)}.")
             lines += [f"  - {_one_line(r.get('name') or r.get('id') or '?', 120)}"
-                      + (" (made by Metorite)" if r.get("managed") else "")
+                      + (branded(" (made by Metorite)") if r.get("managed") else "")
                       for r in prov]
         else:
             lines.append("- The provider's own inbox rules cannot be read for this mailbox.")
@@ -7278,7 +7735,7 @@ def _not_attachable(paths: list[str], why: str = "") -> str:
 #: chat file (``send._artifact_refused``), a Metorite file that the member
 #: cannot see, files over the cap, and a reference of no known form.
 _FILE_REFUSAL_HEADS = (
-    "The attachment '", "A named Metorite file", "The files are larger than",
+    "The attachment '", branded("A named Metorite file"), "The files are larger than",
     "A task file is too large", "Name at most", "A file of a mail goes on",
 )
 
@@ -8346,8 +8803,8 @@ _NOT_DELETED_CHANGED = ("The draft was not deleted, because it changed after thi
                         "saved it. It is still in Drafts.")
 _NOT_DELETED_UNCHECKED = ("The draft was not deleted, because this chat could not check "
                           "it. Look in Drafts for it.")
-_NOT_DELETED_LIVE = ("The draft was not deleted, because it changed at the mailbox, or "
-                     "Metorite could not read it there. Look in Drafts for it.")
+_NOT_DELETED_LIVE = (branded("The draft was not deleted, because it changed at the mailbox, or "
+                     "Metorite could not read it there. Look in Drafts for it."))
 _NOT_CONFIRMED_DELETE = ("This chat could not confirm that the draft was deleted. Look in "
                          "Drafts for it.")
 
@@ -8377,7 +8834,7 @@ async def _delete_earlier(earlier: _Earlier) -> tuple[str, str]:
     if outcomes.get(did) == _LIVE_REFUSED:
         return _NOT_DELETED_LIVE, (
             f"The live draft at the mailbox is not the text that this chat saved, or "
-            f"Metorite could not read it there, so nothing was deleted (draft_id {did}). "
+            f"{product_name()} could not read it there, so nothing was deleted (draft_id {did}). "
             "Do not say that it was deleted.")
     head, data, tail = earlier.rule.report(tally, _card_text)
     report = _framed_drafts(head, data, tail)
@@ -11033,7 +11490,7 @@ async def _held_unsubscribe_many(account_id: str, emails: list[str]) -> str:
     for r in res.get("results") or []:
         shown = _card_text(r.get("sender"), 200)
         if r.get("action") == "block":
-            lines.append(f"- {shown}: blocked inside the mailbox, no request left Metorite")
+            lines.append(f"- {shown}: blocked inside the mailbox, no request left {product_name()}")
         elif r.get("unsubscribed"):
             lines.append(f"- {shown}: unsubscribed through host {r.get('host')}")
         else:
@@ -11087,7 +11544,7 @@ async def unsubscribe_sender(
         archived = int(res.get("archived") or 0)
         if res.get("action") == "block":
             return (f"Blocked {shown}: future mail is archived, and {archived} existing "
-                    "message(s) were archived. No request left Metorite.")
+                    f"message(s) were archived. No request left {product_name()}.")
         if res.get("unsubscribed"):
             return (f"Unsubscribed from {shown} through host {res.get('host')}; archived "
                     f"{archived} existing message(s).")
@@ -11604,14 +12061,22 @@ async def digest(account_id: str, period: str = "day", send: bool = False) -> st
 
 @_annotate_risk(destructive=True, open_world=False)
 async def sync_account(
-    account_id: str, full: bool = False, purge: bool = False
+    account_id: str, full: bool = False, purge: bool = False,
+    load_older: bool = False, folder: str | None = None, pages: int = 1,
 ) -> str:
-    """Pull mail for the account from the provider now.
+    """Sync the account with the provider now, incrementally. ``full=true``
+    re-syncs all. ``purge=true`` (implies full) first deletes local mail,
+    after a card.
 
-    Default (``full=false``) is a fast incremental sync. ``full=true`` forces a
-    COMPLETE re-sync; add ``purge=true`` to delete local mail first (for
-    stale/corrupt local data). A purge shows a card first. ``purge`` implies a
-    full re-sync."""
+    ``load_older=true`` reads the NEWEST mail of one ``folder`` (default
+    "inbox") again: ``pages`` 1 to 3 of 100, 180 days back at most. It reaches
+    nothing older: for that, use "Load older messages from server" in the
+    Email app. It shows a card, goes alone, and acts only in the main chat,
+    before it reads any email."""
+    if load_older:
+        if full or purge:
+            return "Nothing changed. A load of older mail is its own call. Ask for it alone."
+        return await _load_older_mail(account_id, folder, pages)
     if purge:
         refusal = await _card_refusal(
             "Purge and re-download this mailbox?",

@@ -116,7 +116,8 @@ def _via() -> str:
     value = ACTOR_VIA.get("")
     if value.startswith("mcp:") and len(value) > 4:
         return value
-    if value.startswith("chat"):
+    # H-444 gap 5: a dispatched run is the assistant at work, as a chat is.
+    if value.startswith(("chat", "dispatch:")):
         return "chat"
     return "ui"
 

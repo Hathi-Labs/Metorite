@@ -22,6 +22,30 @@
 # status always lands, and the release reads it first. A slot run picks at
 # its slot, not before. Fence: tests/unit/test_green_slot.py.
 #
+# ⚠️ CIV-30b (task 3079), 2026-12-01: ON A SLOT RUN, THE STEPS AND THE
+# SCRIPTS COME FROM TWO COMMITS. GitHub runs this file and unit-batch.yml
+# from the tip of main. The jobs below check out the release commit
+# (`green/main`) and run the scripts of that tree. So a PR that changes a
+# step and the interface of its script together fails each slot. It fails
+# until `green/main` holds that PR. This fails closed: no release ships, and
+# production stays on its current release. To change both at once, first
+# land a script that takes the old call and the new call. The jobs that this
+# skew reaches, with what each one runs from the release tree:
+#   test             (unit-batch.yml) scripts/fences.py, scripts/affected_tests.py
+#                    and scripts/ci_unit_guard.py
+#   r8-suite         scripts/affected_tests.py
+#   r8-gate          scripts/ci_unit_guard.py. Its R8 lists come from the
+#                    release commit too (CIV-33c-2).
+#   deploy           scripts/ci_deploy_reach.sh, and scripts/vps_apply.sh on
+#                    the box
+#   pull-delivery    scripts/ci_deploy_reach.sh
+#   chat-smoke       scripts/ci_deploy_reach.sh, and deploy/smoke_chat.sh on
+#                    the box
+#   release-record   scripts/post_release_record.sh. A missing script gives
+#                    a notice.
+# A push and a plain dispatch check out their own commit, so they have no
+# skew. Fence: tests/unit/test_green_pointer.py.
+#
 # ⚠️ WS-38 (project-docs/specs/staging_and_daily_release.md), 2026-10-16.
 # Until then every merge deployed to production: 36 gateway starts in one
 # day, each one ending every live agent run. Production now moves THREE TIMES
@@ -460,8 +484,8 @@ jobs:
   # ⚠️ GitHub does not promise the ORDER of pending jobs. Its docs say they
   # wait in FIFO order of the time each one started to wait, and "ordering is
   # not guaranteed". So the pending job that survives can be an OLDER merge
-  # than the tip. The step "Test the tip of main" moves a batch job to the tip
-  # when the job starts. A batch then tests every merge up to that moment.
+  # than the tip. The step "Test the tip of main" (unit-batch.yml) moves a
+  # batch to the tip when the batch starts. A batch then tests every merge up to that moment.
   #
   # ⚠️ A CANCELLED `test` JOB ON A PUSH THAT NEVER STARTED IS THE DESIGN, not
   # a fault. Another run took it into its batch. That run can be OLDER or
@@ -484,14 +508,26 @@ jobs:
   # `cancel-in-progress: false`: a merge must not kill a RUNNING batch. With
   # `true`, a busy day would start a batch at each merge and finish none.
   #
-  # `timeout-minutes: 90`: without it, GitHub stops a hung job after 360 min,
-  # and a hung batch holds the push group that long. The last four batches
-  # took 35 to 37 min (2026-11-04).
+  # ── CIV-4d (task 4065): the batch runs in 8 SHARDS ─────────────────────
+  # The single job took 64 and 78 min on 2026-11-29, against a limit of 120.
+  # So `test` is now a CALLER job. It runs .github/workflows/unit-batch.yml:
+  # one tip job (the tip step and the range step), 8 shard jobs with
+  # pr-check's split, and one aggregate job that runs `always()`. The
+  # aggregate fails unless each shard passed, runs the R8 check over the 8
+  # reports and uploads them as `unit-junit`. The group stays HERE, on the
+  # caller, so the whole set folds or runs as one. A matrix on this job
+  # would put 8 jobs in one group, and they would cancel each other.
+  # The jobs API names the inner jobs "<this name> / <inner name>".
+  #
+  # The timeouts are inside unit-batch.yml, because a caller job takes no
+  # `timeout-minutes`: 15 min for the tip job, 45 for each shard and 15 for
+  # the aggregate. Without them, GitHub stops a hung job after 360 min, and
+  # a hung batch holds the push group that long.
   # ⚠️ GitHub gives a job that it stops at the timeout the conclusion
-  # `cancelled`, the same as a fold. The job ran for 90 min, and it carries
-  # the annotation "The job has exceeded the maximum execution time". That is
-  # a HUNG batch, and it is red. On a release, `publish-release` then reads
-  # `cancelled` and skips, so production stays on its current release.
+  # `cancelled`, the same as a fold. That shard carries the annotation "The
+  # job has exceeded the maximum execution time". The aggregate then fails,
+  # so the batch is red. On a release, `publish-release` reads `failure` and
+  # skips, so production stays on its current release.
   #
   # ── CIV-30: a green push batch marks its tested commit ─────────────────
   # The output `tested` names the commit that the job tested: the tip on a
@@ -505,241 +541,24 @@ jobs:
   # Fence: tests/unit/test_deploy_pipeline.py, tests/unit/test_green_pointer.py.
   test:
     name: "Unit tests (a signal on a push, a gate on a release)"
-    runs-on: ubuntu-latest
     needs: [lint, release-commit]
     if: ${{ !inputs.skip_tests }}
-    timeout-minutes: 90
     concurrency:
       group: ${{ github.event_name == 'push' && github.run_attempt == 1 && 'main-full-suite' || format('release-{0}', github.run_id) }}
       cancel-in-progress: false
     # Read only. The range step reads the Actions API (`actions: read`) and
     # the notice of the last green batch (`checks: read`). A job-level block
-    # replaces the workflow's, so `contents` comes again.
+    # replaces the workflow's, so `contents` comes again. It caps the token
+    # of each job in unit-batch.yml.
     permissions:
       contents: read
       actions: read
       checks: read
-    outputs:
-      # The tip on a push batch. Else the checkout: GITHUB_SHA on a rerun of
-      # a push (release-commit gives GITHUB_SHA on every push), the release
-      # commit on a release run.
-      tested: ${{ steps.tip.outputs.sha || needs.release-commit.outputs.sha }}
-    steps:
-      # A release run and a dispatch test the release commit (CIV-30). A
-      # push keeps the default checkout, GITHUB_SHA on local `main`, which
-      # the batch then moves to the tip. A rerun of a push tests GITHUB_SHA.
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ github.event_name != 'push' && needs.release-commit.outputs.sha || '' }}
-
-      # ── A push batch tests the TIP of main (CIV-4) ─────────────────────
-      # The condition is the push term of the group, so only a job in the
-      # batch group moves. The release, a dispatch and a rerun keep their
-      # checkout, because they ship it or check it again. The step leaves
-      # the state that actions/checkout leaves on a push: local `main` at
-      # `origin/main`, both at the tested commit. Its notice names that
-      # commit, and the next batch reads it as the start of its range. If the
-      # fetch fails, the job tests GITHUB_SHA and says so. A failed checkout
-      # fails the job, because a half-moved tree must not run the suite.
-      - name: Test the tip of main
-        id: tip
-        if: ${{ github.event_name == 'push' && github.run_attempt == 1 }}
-        run: |
-          set -euo pipefail
-          tested="$GITHUB_SHA"
-          if git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main; then
-            tested="$(git rev-parse refs/remotes/origin/main)"
-            git checkout -q -B main refs/remotes/origin/main
-          else
-            echo "::warning title=Tip of main unknown::The fetch of main failed, so this batch tests its own commit ${GITHUB_SHA:0:12}."
-          fi
-          echo "sha=${tested}" >> "$GITHUB_OUTPUT"
-          echo "::notice title=Tested commit::${tested}"
-
-      # ── The tested range of a push batch (CIV-4) ──────────────────────
-      # From what the last green push batch of THIS job tested, to what this
-      # job tests, with the PR of each commit between them. A batch names its
-      # tested commit in its "Tested commit" notice. An older batch has no
-      # notice, and the step then takes its push commit: an ancestor of what
-      # it tested, so the range can hold more commits, never fewer. It reads
-      # the JOB, not the run: a run is red when only `publish-staging` failed.
-      # With no answer, it writes "unknown". It writes nothing but the
-      # summary, and it runs before the suite, so a red batch still names its
-      # PRs. A failure here never fails `test` (`continue-on-error`).
-      - name: Name the tested range
-        if: ${{ github.event_name == 'push' }}
-        continue-on-error: true
-        timeout-minutes: 3
-        env:
-          GH_TOKEN: ${{ github.token }}
-          # The job's own `name:`. The jobs API names a job by it.
-          SUITE_JOB: "Unit tests (a signal on a push, a gate on a release)"
-          # The tip on a batch. GITHUB_SHA on a rerun, which skips the tip step.
-          TESTED_SHA: ${{ steps.tip.outputs.sha || github.sha }}
-        run: |
-          set +e
-          set -uo pipefail
-          tmp="$(mktemp -d)"
-          api="repos/${GITHUB_REPOSITORY}"
-          cat > "$tmp/range.py" <<'PY'
-          import json, re, sys
-
-          def load(path):
-              try:
-                  with open(path, encoding="utf-8") as fh:
-                      return json.load(fh)
-              except (OSError, ValueError):
-                  return None
-
-          mode = sys.argv[1]
-          if mode == "runs":
-              # Newest first. This run is in the list too, so skip it.
-              runs = (load(sys.argv[2]) or {}).get("workflow_runs")
-              if not isinstance(runs, list):
-                  sys.exit(1)
-              for run in runs:
-                  if str(run.get("id")) != sys.argv[3]:
-                      print(run.get("id"), run.get("head_sha"))
-          elif mode == "green":
-              # Print the id of the suite job when it passed. The id is also
-              # the id of its check run, which holds its notices.
-              jobs = (load(sys.argv[2]) or {}).get("jobs") or []
-              ids = [j.get("id") for j in jobs
-                     if j.get("name") == sys.argv[3] and j.get("conclusion") == "success"]
-              if not ids:
-                  sys.exit(1)
-              print(ids[0])
-          elif mode == "tested":
-              notes = load(sys.argv[2])
-              shas = [str(n.get("message", "")).strip()
-                      for n in (notes if isinstance(notes, list) else [])
-                      if isinstance(n, dict) and n.get("title") == "Tested commit"]
-              shas = [s for s in shas if re.fullmatch(r"[0-9a-f]{40}", s)]
-              if not shas:
-                  sys.exit(1)
-              print(shas[0])
-          elif mode == "summary":
-              path, head, own, base, run_url, why = sys.argv[2:8]
-              out = ["### Tested range", "",
-                     "- To: `" + head[:12] + "`, the commit that this job tested."]
-              if head != own:
-                  out.append("- This run's push was `" + own[:12] + "`. The job tested the"
-                             " tip of main when it started, which holds that push.")
-              doc = load(path) if base else None
-              doc = doc if isinstance(doc, dict) else None
-              status = doc.get("status") if doc else None
-              if base and doc is None:
-                  why = "the compare API gave no answer"
-              elif status == "behind":
-                  why = ("the last green batch tested `" + base[:12]
-                         + "`, which is newer than this commit")
-              elif status == "diverged":
-                  why = "`" + base[:12] + "` and this commit have diverged"
-              elif doc is not None and status not in ("ahead", "identical"):
-                  why = "the compare API gave the status " + str(status)
-              if doc is None or status not in ("ahead", "identical"):
-                  out.append("- From: unknown (" + why + ").")
-              else:
-                  commits = doc.get("commits") or []
-                  total = doc.get("total_commits", len(commits))
-                  out.append("- From: `" + base[:12] + "`, what the last green batch tested: " + run_url)
-                  prs, rows = [], []
-                  for c in commits:
-                      msg = (c.get("commit") or {}).get("message") or ""
-                      subject = msg.partition("\n")[0].strip()
-                      m = (re.search(r"\(#(\d+)\)$", subject)
-                           or re.match(r"Merge pull request #(\d+)", subject))
-                      if m:
-                          prs.append("#" + m.group(1))
-                      rows.append("  - `" + str(c.get("sha", ""))[:12] + "` " + subject)
-                  out.append("- " + str(total) + " new commit(s). PRs: "
-                             + (", ".join(prs) or "none named") + ".")
-                  out += rows
-                  if total > len(commits):
-                      out.append("- The API listed " + str(len(commits)) + " of " + str(total) + " commits.")
-              print("\n".join(out))
-          PY
-          from=""
-          from_run=""
-          why="no push run of this job passed in the last 40 runs"
-          if gh api "${api}/actions/workflows/deploy.yml/runs?branch=main&event=push&per_page=40" > "$tmp/runs.json" \
-             && python3 "$tmp/range.py" runs "$tmp/runs.json" "$GITHUB_RUN_ID" > "$tmp/ids.txt"; then
-            while read -r id sha; do
-              if [ "$SECONDS" -ge 90 ]; then
-                why="the search for a green run took over 90 s"
-                break
-              fi
-              # stdin from /dev/null, so no call can eat the list of runs.
-              if gh api "${api}/actions/runs/${id}/jobs?per_page=100" > "$tmp/jobs.json" < /dev/null \
-                 && job="$(python3 "$tmp/range.py" green "$tmp/jobs.json" "$SUITE_JOB" < /dev/null)"; then
-                from="$sha"
-                from_run="$id"
-                if gh api "${api}/check-runs/${job}/annotations?per_page=100" > "$tmp/notes.json" < /dev/null \
-                   && noted="$(python3 "$tmp/range.py" tested "$tmp/notes.json" < /dev/null)"; then
-                  from="$noted"
-                fi
-                break
-              fi
-            done < "$tmp/ids.txt"
-          else
-            why="the Actions API gave no list of runs"
-          fi
-          # `gh api` prints an error body on stdout. A failed call leaves no file.
-          if [ -n "$from" ]; then
-            gh api "${api}/compare/${from}...${TESTED_SHA}" > "$tmp/compare.json" || rm -f "$tmp/compare.json"
-          fi
-          python3 "$tmp/range.py" summary "$tmp/compare.json" "$TESTED_SHA" "$GITHUB_SHA" "$from" \
-            "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${from_run}" "$why" \
-            >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v8.3.0
-        with:
-          enable-cache: true
-
-      - name: Install Python
-        run: uv python install 3.12
-
-      - name: Sync deps
-        run: uv sync
-
-      # Two-speed CI (2026-10-19), the same rules as pr-check: the process
-      # fences are advisory, so they must not hold the nightly release, and a
-      # timing flake gets one rerun. The safety fences still gate here.
-      - name: Run unit tests
-        run: uv run python -m pytest tests/unit/ -x -v --reruns 1 $(python3 scripts/fences.py pytest-ignore) --junitxml=junit/test.xml -o junit_family=xunit1
-
-      # ── Every R8 skip here runs in the R8 gate (CIV-4c) ─────────────────
-      # This job has no database, so each R8 suite skips here. The R8 gate
-      # runs only the `affected_tests.py --r8` list. A file that skips for an
-      # R8 reason and is not in the list runs nowhere, so this step fails.
-      # No `if:`: it runs only after a green unit run, and a red one stays
-      # red. An empty list or a report with no test fails it too.
-      - name: Every R8 skip is in the release gate's R8 list
-        run: |
-          set -euo pipefail
-          python3 scripts/affected_tests.py --r8 > r8_files.txt
-          if ! grep -q . r8_files.txt; then
-            echo "::error title=R8 list empty::affected_tests.py --r8 found no file. The check stops."
-            exit 1
-          fi
-          python3 scripts/ci_unit_guard.py r8-covered --junit junit --list r8_files.txt
-
-      # CIV-5b (task 1633). The bisect poller on the home box reads this report
-      # when a push batch of `main` goes red, and it needs the failed test ids.
-      # `always()` so a RED run keeps its report: that is the run it reads.
-      # The artifact name is also the default of scripts/home_server/bisect_poll.sh.
-      - name: Keep the unit report for the bisect poller
-        if: always()
-        # An upload error must never turn the release gate red.
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: unit-junit
-          path: junit/test.xml
-          if-no-files-found: ignore
-          overwrite: true
-          retention-days: 7
+    # CIV-4d: the tip job, the 8 shards and the aggregate. No secret: the
+    # jobs use the GITHUB_TOKEN only. The output `tested` is the tip job's.
+    uses: ./.github/workflows/unit-batch.yml
+    with:
+      release_sha: ${{ needs.release-commit.outputs.sha }}
 
   # ── The R8 gate of a release (CIV-4b, spec ci_velocity.md §5) ──────────
   #
@@ -750,7 +569,8 @@ jobs:
   #
   # Why a job of its own, and not two services on `test`: with both
   # databases set, the full suite takes 128 to 132 min of test time on one
-  # runner (two pr-check runs, 2026-11-05). `test` stops at 90 min. The R8
+  # runner (two pr-check runs, 2026-11-05). `test` stopped at 90 min then
+  # (120 since 2026-11-27, task 4065, and CIV-4d shards it). The R8
   # files take about 103 min of that, so six shards take about 20 min each,
   # beside `test`. CIV-9 makes the R8 files fast. Then R8 moves into the
   # push batch.
@@ -1605,8 +1425,11 @@ jobs:
       RELEASE_SHA: ${{ needs.release-commit.outputs.sha }}
     # `reach=unreachable` when ssh never connected from this runner (H-142).
     # The `pull-delivery` job reads it. Empty on every other path.
+    # SW-72: `stale` is true when this run skipped a commit that `release`
+    # already passed. The `release-record` job reads it.
     outputs:
       reach: ${{ steps.deploy.outputs.reach }}
+      stale: ${{ steps.stale.outputs.stale }}
     steps:
       # ── OUTCOME-VERIFIED DEPLOY ──────────────────────────────────────────
       # Why this shape: the remote deploy script runs to "Deployment complete"
@@ -2349,3 +2172,72 @@ jobs:
           done
           echo "Health check failed after 30 attempts (~5min)"
           exit 1
+
+  # ── SW-72: the release record (agent_coordination.md row SW-72) ─────────
+  #
+  # After the release is live, post ONE signed record to POST /releases. The
+  # gateway stores it, and the read of the stages (`work_stage`) then shows
+  # `release` and `live` as passed for each task whose merged pull request
+  # the record lists. `scripts/post_release_record.sh` holds the steps.
+  #
+  # ⚠️ IT NEVER TURNS A RELEASE RED. `continue-on-error: true`, the script
+  # exits 0 on every fault, and NO job needs this one.
+  #
+  # A release that stores no record keeps its pull requests. The script
+  # takes the base of the pull request window from the newest STORED record
+  # (the signed `POST /releases/last`), not from what the box served before
+  # the apply. So the next stored record also lists the pull requests of each
+  # release before it that stored none, up to the cap of 500. With no stored
+  # record, no answer, or a base that is not an ancestor, the window is the
+  # last 72 hours. The gateway merges a second post of one served commit (the
+  # union of `pr_refs`), so a re-run never meets a short list that blocks it.
+  #
+  # It runs only when the release is proved live: the deploy passed, the run
+  # was not stale, and either the push path reached the box or `pull-delivery`
+  # proved the delivery. The script also requires /version `sha` and
+  # `applied_sha` to contain the release commit before it posts.
+  #
+  # The commit is `needs.release-commit.outputs.sha`, never `github.sha`: on a
+  # slot run they differ (CIV-30). No concurrency group: it does not touch the
+  # box. The key and the org are the owner's: the secret METORITE_RELEASE_KEY
+  # and the variable METORITE_RELEASE_ORG. With either one empty, the script
+  # prints a notice and posts nothing.
+  release-record:
+    name: "Release record (SW-72)"
+    runs-on: ubuntu-latest
+    needs: [deploy, pull-delivery, release-commit]
+    if: >-
+      ${{ always()
+      && needs.deploy.result == 'success'
+      && needs.deploy.outputs.stale != 'true'
+      && (needs.deploy.outputs.reach != 'unreachable' || needs.pull-delivery.result == 'success') }}
+    continue-on-error: true
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # FULL history, for the first-parent log and `commit_contains`. The
+      # release commit, like every release job (CIV-30, test_green_pointer.py).
+      # The step below fetches main, so a served commit that is newer than
+      # the release commit is in the clone too.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-commit.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Post the release record
+        shell: bash
+        env:
+          METORITE_RELEASE_KEY: ${{ secrets.METORITE_RELEASE_KEY }}
+          METORITE_RELEASE_ORG: ${{ vars.METORITE_RELEASE_ORG }}
+          RELEASE_SHA: ${{ needs.release-commit.outputs.sha }}
+          GATEWAY_URL: https://api.metorite.com
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          timeout 30 git fetch -q --no-tags origin main || true
+          # A release commit from before SW-72 has no script. Say so, stay green.
+          if [ ! -f scripts/post_release_record.sh ]; then
+            echo "::notice title=Release record::The release commit has no scripts/post_release_record.sh, so no record is posted."
+            exit 0
+          fi
+          bash scripts/post_release_record.sh

@@ -22,7 +22,8 @@
 
 import { OFFLINE_ACCESS, READ_SCOPE, scopeRows, type ScopeRow } from "@/app/connect/authorize/consent";
 
-import type { AgentConnection } from "./agents";
+import { MCP_URL, type AgentConnection } from "./agents";
+import { brand, DEFAULT_BRAND, productName, type Brand } from "@/lib/brand";
 
 /** The default and the largest lifetime of a box token, in days (§10.9 q. 4). */
 export const BOX_DAYS_DEFAULT = 90;
@@ -32,10 +33,109 @@ export const BOX_NAME_MAX = 100;
 /** The line the page shows when the flag is off (the 404 of check or mint). */
 export const BOX_OFF_MESSAGE = "Box tokens are not turned on for your organization.";
 
-/** The connect command. EA-19e builds the script. It asks for the token in a hidden prompt. */
-export const BOX_CONNECT_COMMAND = "bash scripts/box_connect.sh";
-export const BOX_CONNECT_HINT = "The script asks for the token in a hidden prompt. Paste the token there.";
 export const BOX_TOKEN_WARNING = "Copy the token now. It cannot be shown again.";
+export const BOX_TOKEN_CARE = "Do not paste the token into a chat or a screenshot.";
+/**
+ * Step 4. On a box with no Claude Code the script asks to install it BEFORE it
+ * asks for the token, and that answer is hidden too. A member who pastes the
+ * token at the first question loses it, so the step says where to paste.
+ */
+export const BOX_PASTE_NOTE =
+  "Nothing shows while you paste. On a box with no Claude Code, the script first asks to install it. " +
+  "Type y there. Paste the token only at the second prompt.";
+export const BOX_NAME_HINT = "This name is the machine name on the Agents map.";
+
+// ── The steps for a fresh box (BOX-ON-0, task 4779) ────────────────────────
+
+/** The path that serves the connect script (`app/connect-box.sh/route.ts`). */
+export const BOX_SCRIPT_PATH = "/connect-box.sh";
+
+/**
+ * The MCP address that the connect script of brand `b` writes, or `null`.
+ *
+ * ⚠️ The brand table holds no MCP host. The app knows one MCP address,
+ * `MCP_URL`, and it is the address of the default brand. So another brand has
+ * no connect script until somebody gives it an MCP host. Do not guess one: a
+ * member of another brand must never connect an agent to our server.
+ */
+export function boxMcpUrl(b: Brand = brand()): string | null {
+  return b.key === DEFAULT_BRAND && b.app_host ? MCP_URL : null;
+}
+
+/**
+ * The one command of a box, from the host of the BUILD brand. A rotation needs
+ * `--replace`, because the box holds an entry already.
+ *
+ * ⚠️ IT HOLDS NO BOX NAME AND NO TOKEN. A member runs this text in a shell, and
+ * a name is free text. `bash <(curl …)` and not a pipe: the input of the script
+ * stays the terminal.
+ */
+export function boxConnectCommand(host: string, rotate: boolean = false): string {
+  return `bash <(curl -fsSL https://${host}${BOX_SCRIPT_PATH})${rotate ? " --replace" : ""}`;
+}
+
+/** The command of this build, or `null` when the brand has no connect script. */
+export function buildBoxCommand(rotate: boolean = false, b: Brand = brand()): string | null {
+  return boxMcpUrl(b) ? boxConnectCommand(b.app_host, rotate) : null;
+}
+
+/** One command of a step, with the name that its copy button reads out. */
+export interface BoxStepCommand {
+  command: string;
+  label: string;
+}
+
+/** One step of the connect list. The token is never part of a command. */
+export interface BoxStep {
+  id: "sign-in" | "tools" | "connect" | "paste" | "check";
+  title: string;
+  commands: readonly BoxStepCommand[];
+  note?: string;
+}
+
+/** The five steps. `command` is `null` while the brand has no connect script. */
+export function boxSteps(command: string | null, rotate: boolean = false): readonly BoxStep[] {
+  return [
+    {
+      id: "sign-in",
+      title: "Sign in to the box as the user who runs the agents.",
+      commands: [{ command: "ssh you@your-box", label: "Copy the sign-in command" }],
+      note: "Put your user name and the address of your box in place of the example.",
+    },
+    {
+      id: "tools",
+      title: "Install Claude Code if it is missing, and check Python 3.",
+      commands: [
+        { command: "curl -fsSL https://claude.ai/install.sh | bash", label: "Copy the install command" },
+        { command: "python3 --version", label: "Copy the Python check" },
+      ],
+    },
+    {
+      id: "connect",
+      title: "Run the connect command.",
+      commands: command ? [{ command, label: "Copy the connect command" }] : [],
+      note: !command
+        ? `This ${productName()} address has no connect command yet. Ask your administrator.`
+        : rotate
+          ? "--replace puts the new token in place of the old one."
+          : "Add --replace if this box signed in before.",
+    },
+    {
+      id: "paste",
+      title: "Paste the token at the hidden prompt.",
+      commands: [],
+      note: BOX_PASTE_NOTE,
+    },
+    {
+      id: "check",
+      title: "Check the result.",
+      commands: [],
+      note:
+        "The script ends with Connected. The box shows on the Agents map under its name " +
+        "when its first agent starts work.",
+    },
+  ];
+}
 
 export const WRITE_SCOPE = "projects:write";
 
@@ -204,7 +304,7 @@ const FAILED = "The token was not made. Try again.";
 /** Which act asked. A 404 means "flag off" for a mint only. */
 export type BoxOp = "mint" | "rotate" | "revoke";
 
-export const BOX_UNREACHABLE = "Metorite could not reach its server. Nothing changed. Try again in a minute.";
+export const BOX_UNREACHABLE = `${productName()} could not reach its server. Nothing changed. Try again in a minute.`;
 export const BOX_SIGNED_OUT = "Your session ended. Sign in again, then retry.";
 export const BOX_GONE = "This connection no longer exists. Refresh the list.";
 export const BOX_CROSS_SITE = "The request was refused as unsafe. Reload the page, then retry.";

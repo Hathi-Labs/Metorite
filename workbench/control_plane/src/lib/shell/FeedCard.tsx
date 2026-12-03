@@ -35,8 +35,9 @@
  *
  * **Why am I seeing this** (WS-58 MD-9, LOOP-4b, `proactive_loop.md` §7.2
  * W4). A card with `why_seen` has that item last in its menu. It opens
- * `WhyBox`, one sentence of the server on each line, and "Hide" gives the
- * focus back to the control that opened the menu. The item calls no server,
+ * `WhyBox`, one sentence of the server on each line. The box takes the focus
+ * when it opens, and "Hide" gives the focus back to the control that opened
+ * the menu. The item calls no server,
  * and a card with no `why_seen` has no item. The box follows the why line of a
  * card, and it closes the section of a row.
  *
@@ -949,14 +950,25 @@ export function cardMenuItems(onMenu: (choice: MenuChoice) => void, onWhy?: () =
  * The box of "Why am I seeing this" (LOOP-4b, W4): one sentence of the server
  * on each line, and "Hide". It draws the words it gets and calls no server.
  * `className` is for layout only.
+ *
+ * The box takes the focus when it opens, so a screen reader says it. The menu
+ * gives the focus back to the "···" in a frame of its own (`closeMenu`). The
+ * box asks for its frame later, so it takes the focus last.
  */
 export function WhyBox({ lines, onHide, className = "" }: { lines: readonly string[]; onHide: () => void; className?: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => box.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, []);
   return (
     <div
+      ref={box}
       role="region"
       aria-label={WHY_LABEL}
       data-feed-why-box=""
-      className={`flex min-w-0 items-start gap-2 rounded-lg border border-border bg-secondary/50 py-2 pr-2 pl-3 ${className}`}
+      tabIndex={-1}
+      className={`flex min-w-0 items-start gap-2 rounded-lg border border-border bg-secondary/50 py-2 pr-2 pl-3 outline-none focus-visible:ring-2 focus-visible:ring-ring ${className}`}
     >
       <ul className="flex min-w-0 flex-1 flex-col gap-1 py-1 text-xs text-foreground">
         {lines.map((line) => (

@@ -49,11 +49,14 @@ import os
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+
+from tests.unit.test_box_connect_served import _on_tty
 
 _ROOT = Path(__file__).resolve().parents[2]
 _SCRIPT = _ROOT / "scripts" / "box_connect.sh"
@@ -283,9 +286,30 @@ def _run_script(home: Path, token: str, *args: str) -> subprocess.CompletedProce
     )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX pty")
+def test_box_connect_on_a_terminal_with_the_real_client(home: Path) -> None:
+    """A member pastes the token at the prompt of a terminal (task 4779).
+
+    With the terminal as its input, ``claude mcp get`` under ``timeout`` did
+    nothing for 60 seconds, so the script never connected. Each other case
+    here gives the token on a pipe, so none of them saw it. Mutation: the
+    ``</dev/null`` of ``claude mcp get`` or ``claude mcp list`` removed."""
+    good = _sample_token()
+    with _Server(good) as server:
+        rc, out = _on_tty(
+            ["bash", str(_SCRIPT), "--home", str(home), "--config-dir", str(home / "cfg"),
+             "--url", server.url], _env(home, TERM="xterm"), home, good)
+        assert rc == 0, out
+        assert good not in out
+        assert "'metorite' is connected" in out
+        inits = [r for r in server.requests if r["method"] == "initialize"]
+        assert inits and all(r["auth"] == f"Bearer {good}" for r in inits)
+        assert _oauth_requests(server) == []
+
+
 def test_box_connect_script_end_to_end_with_the_real_client(home: Path) -> None:
     good = _sample_token()
-    helper = home / ".local" / "bin" / "metorite-box-headers"
+    helper = home / ".local" / "bin" / "mcp-box-headers"
     env_file = home / ".config" / "metorite" / "box.env"
     with _Server(good) as server:
         run = _run_script(home, good, "--url", server.url)

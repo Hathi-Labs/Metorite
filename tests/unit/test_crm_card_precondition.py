@@ -236,7 +236,7 @@ async def test_on_a_deal_patch_carries_the_version_of_the_read(monkeypatch) -> N
     ("leads", LEAD, {"phone": "99"}),
     ("contacts", CONTACT, {"title": "CTO"}),
     ("organizations", COMPANY, {"industry": "Pumps"}),
-])
+], ids=["leads", "contacts", "organizations"])
 async def test_a_lead_a_contact_and_a_company_send_the_patch_of_before(
     slug: str, record: str, fields: dict, monkeypatch,
 ) -> None:

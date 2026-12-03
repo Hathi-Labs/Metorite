@@ -118,7 +118,34 @@ NAMED_EXCEPTIONS: dict[tuple[str, str], str] = {
         "MCP-P1b-2. `app_write` waits for the member. The route gives an agent"
         " only a request of its own connection (spec §19.5, AD-16)."
     ),
+    # WS-MCP SW-77a (agent_coordination.md SW-77a): the heartbeat of a box. It
+    # is not a Projects route, and the chat never reaches it.
+    ("POST", "/agent-box-health"): (
+        "SW-77a. `report_box_health` posts the health of a box. Only a box"
+        " token with box:runner reaches it. It is not a Projects route."
+    ),
+    # WS-MCP SW-77b (agent_coordination.md SW-77b): the read of the machine
+    # record. It is not a Projects route, and the chat never reaches it.
+    ("GET", "/agent-machines"): (
+        "SW-77b. `list_agent_machines` reads the health of the boxes that the"
+        " member may see. It is not a Projects route."
+    ),
+    # WS-KG KG-8 (knowledge_graph.md §9 and §11 Q3): two named platform
+    # tools. Neither route is a Projects route, and no manifest carries it.
+    ("GET", "/search/company"): (
+        "KG-8. `search_company` asks every app as the member. The edge keeps the"
+        " records of the apps that the connection's scopes open (MCP-Q7, spec §9.1)."
+    ),
+    ("GET", "/search/names"): (
+        "KG-8. `get_entity` reads the card mode of `resolve_name` (D-FIND-3). The"
+        " edge asks only for the kinds of the apps that the scopes open (spec §9.1)."
+    ),
 }
+
+#: SW-77a. The tools whose scope is a box scope (``agent_oauth.BOX_SCOPES``),
+#: each with that scope. Rule 3 reads the scope from here, not from
+#: ``RESOURCE_SCOPES``. A new entry needs a spec amendment.
+BOX_TOOLS: dict[str, str] = {"report_box_health": "box:runner"}
 
 #: The tools of the app door whose route is the route of the op in each call
 #: (MCP-P1a, spec §19.4). Rules 3 and 4 cannot read a fixed route for them,
@@ -131,6 +158,12 @@ DOOR_ROUTED_TOOLS = frozenset({"app_read", "app_write"})
 #: no gateway request, so it has no route. Each such tool leaves rules 3 and 4
 #: by its name here, and :func:`test_only_read_playbook_has_no_route` pins it.
 PLAYBOOK_TOOLS = frozenset({"read_playbook"})
+
+#: EA-3c-5 (spec §12.5a). ``open_session`` mints a signed handle with the
+#: signing key of the edge and makes no gateway request, so it has no route
+#: and holds no pair of ``MCP_ROUTES``. It leaves rules 3 and 4 by its name
+#: here, and :func:`test_open_session_has_no_route_and_no_pair` pins it.
+SESSION_TOOLS = frozenset({"open_session"})
 
 #: The pairs of ``MCP_WRITE_ROUTES`` that are class X in the manifest, each
 #: with its reason. The chat never reaches them. A new entry needs a spec
@@ -161,6 +194,12 @@ CLASS_X_WRITES: dict[tuple[str, str], str] = {
         "SW-116. The MCP door only: a lane hook reports an external job"
         " through report_job, under an open run of the same member and"
         " connection. The chat runs no job, and a person gets 422."
+    ),
+    # WS-MCP SW-108b-1 (agent_coordination.md SW-108b-1, §3.12.10).
+    ("POST", "/projects/agent-runs/{run_id}/dispatches"): (
+        "SW-108b-1. The MCP door only: an orchestrator records a task that it"
+        " gives out through dispatch_task, from its own open run. The chat gives"
+        " out no task, and a person gets 403."
     ),
 }
 
@@ -275,6 +314,8 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         ("POST", "/projects/agent-runs/{run_id}/children"),
         # WS-MCP SW-116: `report_job` (agent_coordination.md SW-116).
         ("POST", "/projects/agent-runs/{run_id}/jobs"),
+        # WS-MCP SW-108b-1: `dispatch_task` (agent_coordination.md SW-108b-1).
+        ("POST", "/projects/agent-runs/{run_id}/dispatches"),
         # WS-MCP SW-32: `set_run_plan` (agent_coordination.md SW-32). It
         # replaces the plan of the agent's own run.
         ("PUT", "/projects/agent-runs/{run_id}/plan"),
@@ -283,6 +324,8 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         ("POST", "/projects/nodes/{project_id}/sequences/{name}/reserve"),
         # WS-MCP SW-27c1: `mark_number`, dark behind `sequence_marks_orgs`.
         ("POST", "/projects/reservations/{reservation_id}/mark"),
+        # WS-MCP SW-77a: `report_box_health`, for a box token with box:runner.
+        ("POST", "/agent-box-health"),
     }
     assert expected == set(MCP_WRITE_ROUTES)
 
@@ -311,6 +354,11 @@ NEVER_ON_THE_EDGE = (
     # WS-39 LP-1a (project_management_app.md §14.2a): the delete of a project
     # update stays a member's act in this slice.
     ("DELETE", "/projects/nodes/{project_id}/updates/{update_id}"),
+    # WS-MCP SW-18a (agent_coordination.md SW-18a): a person accepts agent
+    # work. An agent never reaches the approve, so it cannot approve its own
+    # work. The setting is a key of `POST /agent-policies`, which refuses a
+    # signed agent (SW-94).
+    ("POST", "/projects/tasks/{task_id}/agent-review"),
 )
 
 
@@ -517,7 +565,8 @@ def _tools() -> list:
 
     assert TOOLS, "an empty tool list would make rules 3 and 4 vacuous"
     return [t for t in TOOLS.values()
-            if t.name not in DOOR_ROUTED_TOOLS and t.name not in PLAYBOOK_TOOLS]
+            if t.name not in DOOR_ROUTED_TOOLS and t.name not in PLAYBOOK_TOOLS
+            and t.name not in SESSION_TOOLS]
 
 
 def test_only_the_two_door_tools_leave_rules_3_and_4():
@@ -546,7 +595,7 @@ def test_only_read_playbook_has_no_route():
 
     no_route = {name for name, tool in TOOLS.items()
                 if not tool.route and name not in DOOR_ROUTED_TOOLS}
-    assert no_route == PLAYBOOK_TOOLS
+    assert no_route == PLAYBOOK_TOOLS | SESSION_TOOLS
     for name in PLAYBOOK_TOOLS:
         tool = TOOLS[name]
         assert tool.playbook and not tool.door and not tool.app_scope, name
@@ -554,6 +603,25 @@ def test_only_read_playbook_has_no_route():
         assert tool.method == "GET" and not tool.routes and not tool.params, name
         assert dict(tool.annotations) == dict(READ_ANNOTATIONS), name
     assert {n for n, t in TOOLS.items() if t.playbook} == PLAYBOOK_TOOLS
+
+
+def test_open_session_has_no_route_and_no_pair():
+    """EA-3c-5. ``open_session`` is the one tool of :data:`SESSION_TOOLS`. It
+    is a read for any live token, with the hints of a read, no input, no
+    route and no pair. Mutation: give it a route, or drop its
+    ``session_handle`` flag, and this test fails."""
+    from agent_edge.tools import READ_ANNOTATIONS, TOOLS
+
+    assert {n for n, t in TOOLS.items() if t.session_handle} == SESSION_TOOLS
+    for name in SESSION_TOOLS:
+        tool = TOOLS[name]
+        assert tool.required_scope is None, name
+        assert tool.method == "GET" and not tool.route and not tool.routes, name
+        assert not tool.params and not tool.edge_inputs, name
+        assert not tool.input_schema["properties"], name
+        assert dict(tool.annotations) == dict(READ_ANNOTATIONS), name
+        assert not (tool.door or tool.playbook or tool.app_scope or tool.runs), name
+        assert not any(route == "" for _, route in MCP_ROUTES), name
 
 
 def _body_fields(dependant) -> set[str]:
@@ -596,15 +664,31 @@ def _route_parameters() -> dict[tuple[str, str], set[str]]:
     return out
 
 
+def _scope_faults(tool, box_scope: str | None, resource_scopes) -> list[str]:
+    """The scope faults of one tool record (rule 3). SW-77a: a box tool needs
+    its box scope of :data:`BOX_TOOLS` and the mark ``box``. Any other tool
+    needs a resource scope, or ``None``."""
+    if box_scope is not None:
+        if tool.required_scope != box_scope or not tool.box:
+            return [f"{tool.name}: a box tool needs {box_scope}"]
+        return []
+    if tool.box:
+        return [f"{tool.name}: a box tool that BOX_TOOLS does not name"]
+    if tool.required_scope is not None and tool.required_scope not in resource_scopes:
+        return [f"{tool.name}: required_scope {tool.required_scope!r}"]
+    return []
+
+
 def test_rule_3_each_tool_declares_its_scope_hints_and_schemas():
     from acb_auth.agent_oauth import PROJECTS_WRITE, RESOURCE_SCOPES
 
     wrong: list[str] = []
     for tool in _tools():
+        box_scope = BOX_TOOLS.get(tool.name)
         if not hasattr(tool, "required_scope"):
             wrong.append(f"{tool.name}: no required_scope")
-        elif tool.required_scope is not None and tool.required_scope not in RESOURCE_SCOPES:
-            wrong.append(f"{tool.name}: required_scope {tool.required_scope!r}")
+        else:
+            wrong.extend(_scope_faults(tool, box_scope, RESOURCE_SCOPES))
         write = tool.method != "GET"
         hints = WRITE_HINTS if write else READ_HINTS
         if write and tool.name in NON_IDEMPOTENT_WRITES:
@@ -619,7 +703,7 @@ def test_rule_3_each_tool_declares_its_scope_hints_and_schemas():
             wrong.append(f"{tool.name}: destructive, and not a named exception")
         if dict(tool.annotations) != hints:
             wrong.append(f"{tool.name}: annotations {dict(tool.annotations)}")
-        if write and tool.required_scope != PROJECTS_WRITE:
+        if write and box_scope is None and tool.required_scope != PROJECTS_WRITE:
             wrong.append(f"{tool.name}: a write needs {PROJECTS_WRITE}")
         for name in ("input_schema", "output_schema"):
             schema = getattr(tool, name, None)
@@ -630,6 +714,34 @@ def test_rule_3_each_tool_declares_its_scope_hints_and_schemas():
             if not listed.get(key):
                 wrong.append(f"{tool.name}: tools/list shows no {key}")
     assert not wrong, "\n  ".join(["A tool record breaks §9.5 rule 3:", *wrong])
+
+
+def test_the_box_runner_scope_covers_only_its_named_pairs():
+    """SW-77a (``agent_coordination.md`` SW-77a, Q18). ``box:runner`` is a box
+    scope that consent never grants, and only the box tools of
+    :data:`BOX_TOOLS` need it. Each one sends a pair of ``BOX_WRITE_ROUTES``
+    that needs the scope at branch 0. Mutation: give ``get_task`` the scope
+    ``box:runner``, drop the pair from ``BOX_WRITE_ROUTES``, or let
+    ``parse_scope`` keep ``box:runner``, and this test fails."""
+    from acb_auth import agent_oauth
+    from agent_edge.tools import TOOLS
+
+    assert agent_oauth.BOX_SCOPES == ("box:runner",)
+    for scope in agent_oauth.BOX_SCOPES:
+        assert scope not in agent_oauth.SUPPORTED_SCOPES
+        assert scope not in agent_oauth.RESOURCE_SCOPES
+        assert agent_oauth.parse_scope(scope) == ()
+        assert agent_oauth.parse_scope(f"projects:read {scope}") == ("projects:read",)
+    boxed = {t.name for t in TOOLS.values()
+             if t.box or t.required_scope in agent_oauth.BOX_SCOPES}
+    assert boxed == set(BOX_TOOLS)
+    for name in boxed:
+        tool = TOOLS[name]
+        pair = (tool.method, tool.route)
+        assert pair in MCP_WRITE_ROUTES, pair
+        assert agent_oauth.BOX_WRITE_ROUTES[pair] == tool.required_scope, pair
+        assert not tool.routes and not tool.prior_writes and not tool.alt_writes, name
+    assert set(agent_oauth.BOX_WRITE_ROUTES) <= set(MCP_WRITE_ROUTES)
 
 
 #: The inputs that the edge applies itself, because the route takes no such
@@ -772,6 +884,32 @@ def test_sw113_the_agent_map_is_a_read_of_the_one_overview_route():
     assert classes[pair] == "A"
 
 
+def test_kg8_company_search_and_the_card_are_reads_of_the_two_search_routes():
+    """WS-KG KG-8 (``knowledge_graph.md`` §9). ``search_company`` reads
+    ``GET /search/company`` and ``get_entity`` reads ``GET /search/names``,
+    and no other route. Each needs ``projects:read``, has the hints of a read,
+    shows with every flag off, and has no edge input. Both pairs are named
+    exceptions of rule 2, because no manifest carries them. Mutation: drop a
+    pair from ``MCP_ROUTES``, and this test and rule 4 fail."""
+    from acb_auth.agent_oauth import PROJECTS_READ
+    from agent_edge.tools import TOOLS
+
+    for name, route, params in (
+            ("search_company", "/search/company", {"query": "q", "per_app": "k"}),
+            ("get_entity", "/search/names", {"name": "name"})):
+        tool = TOOLS[name]
+        pair = ("GET", route)
+        assert (tool.method, tool.route) == pair and tool.routes == (route,), name
+        assert pair in MCP_ROUTES and pair in NAMED_EXCEPTIONS, name
+        assert pair not in MCP_WRITE_ROUTES, name
+        assert tool.required_scope == PROJECTS_READ, name
+        assert dict(tool.annotations) == READ_HINTS, name
+        assert dict(tool.params) == params, name
+        assert not tool.edge_inputs and not tool.prior_writes and not tool.alt_writes
+        assert not (tool.runs or tool.door or tool.playbook or tool.resources
+                    or tool.checks or tool.images or tool.marks or tool.switch), name
+
+
 def test_sw114_report_subagent_is_the_one_write_of_the_children_route():
     """WS-MCP SW-114 (``agent_coordination.md`` §3.12.7 rule 11). The tool
     writes the POST of the children of a run, and no other route. It needs
@@ -799,6 +937,12 @@ def test_sw114_report_subagent_is_the_one_write_of_the_children_route():
     assert classes[pair] == "X" and classes[("GET", pair[1])] == "X"
     reached = _reached(TOOLS)
     assert ("GET", pair[1]) not in reached
+    # SW-114c: run_id is optional. With none, the edge sends the path word
+    # `session`, and the pair's path shape takes only an id or that word.
+    from acb_auth.agent_oauth import CHILD_RUN_PATH_PATTERN, path_shapes
+
+    assert "run_id" not in tool.input_schema["required"]
+    assert dict(path_shapes(*pair)) == {"run_id": CHILD_RUN_PATH_PATTERN}
 
 
 def test_sw116_report_job_is_the_one_write_of_the_jobs_route():
@@ -822,7 +966,35 @@ def test_sw116_report_job_is_the_one_write_of_the_jobs_route():
     assert tool.runs is True and not tool.edge_inputs and not tool.prior_writes
     assert not tool.alt_writes
     assert dict(tool.params) == {"run_id": "run_id", "job_id": "job_id", "kind": "kind",
-                                 "name": "name", "state": "state", "link": "link"}
+                                 "name": "name", "state": "state", "link": "link",
+                                 "verdict": "verdict", "round": "round", "pr": "pr"}
+    classes = {(r.method, r.path): r.cls for r in m.MANIFEST}
+    assert classes[pair] == "X"
+    assert ("GET", pair[1]) not in classes
+
+
+def test_sw108b_dispatch_task_is_the_one_write_of_the_dispatches_route():
+    """WS-MCP SW-108b-1 (``agent_coordination.md`` §3.12.10). The tool writes
+    the POST of the dispatch record of a run, and no other route. It needs
+    ``projects:write``, it has the hints of a write, and it shows only while
+    the runs flag is on. The pair is class X in the chat manifest, so it is a
+    named entry of :data:`CLASS_X_WRITES`. No GET of the dispatch records
+    exists. Mutation: drop the pair from ``MCP_WRITE_ROUTES``, and this test
+    and rule 4 fail."""
+    from acb_auth.agent_oauth import PROJECTS_WRITE
+    from agent_edge.tools import TOOLS, WRITE_ANNOTATIONS
+
+    tool = TOOLS["dispatch_task"]
+    pair = ("POST", "/projects/agent-runs/{run_id}/dispatches")
+    assert (tool.method, tool.route) == pair and tool.routes == ()
+    assert pair in MCP_WRITE_ROUTES and pair in CLASS_X_WRITES
+    assert ("GET", pair[1]) not in MCP_ROUTES
+    assert tool.required_scope == PROJECTS_WRITE
+    assert dict(tool.annotations) == dict(WRITE_ANNOTATIONS)
+    assert tool.runs is True and not tool.edge_inputs and not tool.prior_writes
+    assert not tool.alt_writes
+    assert dict(tool.params) == {"run_id": "run_id", "task_id": "task_id",
+                                 "agent_label": "agent_label"}
     classes = {(r.method, r.path): r.cls for r in m.MANIFEST}
     assert classes[pair] == "X"
     assert ("GET", pair[1]) not in classes

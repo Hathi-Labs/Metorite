@@ -439,11 +439,12 @@ def test_the_manifest_ships_the_entries() -> None:
     # (2026-10-19) added GITHUB_TOKEN, the gateway's token for repo agents and
     # skill clones, because the box value had become invalid. WS-66 PN-1
     # (2026-10-25) added the web push key pair, its contact and its switch.
+    # WS-MCP SW-72 (2026-11-29) added the HMAC key and the org of POST /releases.
     assert app["allowed_keys"] == [
         "WHATSAPP_ASSISTANT_ACCESS_TOKEN", "CRM_ZOHO_CLIENT_ID", "CRM_ZOHO_CLIENT_SECRET",
         "GMAIL_OAUTH_CLIENT_ID", "GMAIL_OAUTH_CLIENT_SECRET", "EMAIL_GMAIL_CONNECT",
         "GITHUB_TOKEN", "VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT",
-        "WEB_PUSH_ENABLED",
+        "WEB_PUSH_ENABLED", "RELEASE_RECORD_SECRET", "RELEASE_RECORD_ORG",
     ], (
         "app-env holds only reviewed keys, so it cannot be used by accident"
     )
@@ -459,6 +460,8 @@ def test_the_manifest_ships_the_entries() -> None:
         "VAPID_PRIVATE_KEY": ["non_empty"],
         "VAPID_SUBJECT": ["non_empty"],
         "WEB_PUSH_ENABLED": ["non_empty"],
+        "RELEASE_RECORD_SECRET": ["non_empty"],
+        "RELEASE_RECORD_ORG": ["non_empty"],
     }
     # A BACKUP_ line in the app env is an ERROR of the backup (H-123, BH-6a),
     # and the gateway's Copilot CLI inherits that env (H-270).

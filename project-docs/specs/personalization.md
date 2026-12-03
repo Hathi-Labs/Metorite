@@ -387,12 +387,17 @@ into `apps.<app>`. A bool key takes a bool, and a time takes `HH:MM` from
 brief's keys are the first: `enabled`, `brief_time` and `closeout_time`.
 
 **The chat's keys.** `chat.summaries` is "Keep chat summaries" (PZ-35).
-`chat.follow_up_suggestions` is "Show follow-up suggestions" (task 4002), off by
-default (Ishaan, 2026-11-26). While it is off, the web chat draws no "Follow up"
-pill and sends no request to `/api/chat/suggestions`. The starter pills of an
-empty chat stay. Settings → Assistant holds the switch, and the PUT above writes
-it also while the profile flag is off. Fences:
-`src/lib/followUpPref.test.ts` and `e2e/chat-starter-pills.spec.ts`.
+
+`chat.follow_up_suggestions` was "Show follow-up suggestions" (task 4002). Task
+4419 (owner, 2026-11-30) removed the switch, the `useFollowUps` gate and the "Follow
+up" pills. The chat now asks `/api/chat/suggestions` for each member, once for each
+finished answer. The top follow-up shows as gray text in the empty box (see
+`chat_first_surface.md` §4.6).
+
+R6: the gateway still accepts a stored or sent
+`follow_up_suggestions` key and ignores it, so an old client gets no 400. A later
+release removes the key. Fences: `src/lib/chatGhost.test.ts` and
+`e2e/chat-starter-pills.spec.ts`.
 
 A member with no `user_settings` row gets one on the first write, with the
 calendar seed, as `prefs.py` does.
@@ -3950,7 +3955,7 @@ Paths in *Data today* are under `infra/postgres/` unless they start with
 | My Email | `email.signature` | member | A signature is set | **No data.** No signature column exists. Task 1959 designs signatures. This item waits for it | The signature design of task 1959 | waits |
 | My Email | `email.organized_share` | member | 80% or more of last week's mail got a rule | `email_executed_rules` at `19_email_automation.sql:70` and `email_messages` at `17_email_accounts.sql:39`. Counts only | `suggest_email_rules` | B |
 | My Email | `email.reply_rules` | member | An enabled rule with `system_type` `REPLY_ZERO` | `19_email_automation.sql:25` (column `system_type`) | The rule proposal card | B |
-| My WhatsApp | `wa.account` | member | A `wa_accounts` row with `sync_status` `live` and `initial_sync_done` true | `102_whatsapp.sql:22` | A link to the WhatsApp page. Meta sign-up is a browser flow | A |
+| My WhatsApp | `wa.account` | member | A `wa_accounts` row with `sync_status` `live` and `initial_sync_done` true | `102_whatsapp.sql:22` | **Do not build.** Withdrawn on 2026-11-30 (D241.14, QW-4): no app connects the WhatsApp of a person | none |
 | My WhatsApp | `wa.mira_link` | member | A `whatsapp_member_links` row with `status` `active` and `is_current` true | `235_whatsapp_member_links.sql:46` | The link flow in Settings. The code step needs the member's phone | A |
 | Shell | `push.allowed` | member | One `push_subscriptions` row for the member that has not ended | `306_push_subscriptions.sql:37`. **A denied prompt leaves no server row**, so "denied" and "never asked" look the same | The prompt of OB-8, from the browser | A |
 | Calendar | `calendar.connected` | member | An external calendar is connected | **No data.** `apps/services/gateway/gateway/routes/tasks/calendar.py:56` says the list is empty until a `calendar_accounts` table exists. No such table exists | None until the sync is built | waits |
@@ -4638,7 +4643,9 @@ about, or asks Metorite to watch, in the member's own words. Today
    the offer of D-PZ-22: "You asked about overdue invoices three times. Watch
    this?" Nothing saves without the tap.
 3. **It changes ranking and tone, never access.** A concern moves the order of
-   My Day and the lead of an answer. It never widens a read (D12).
+   My Day and the lead of an answer. It never widens a read (D12). A concern
+   enters the per-turn context of the member's own chat only (owner,
+   2026-11-29: "Yes, in my own chats only"). No other prompt holds one.
 4. **The member controls it.** Assistant settings shows "What I watch", with
    Edit and Delete. Forget all takes the concerns too. Export holds them.
 5. **It counts in the cap of 40 facts.**
@@ -4654,9 +4661,93 @@ date, and no text.
 
 | Slice | Task | What | Fence (R7) | Gate · tier |
 |---|---|---|---|---|
-| **PZ-54** | 4188 | The kind `concern` in `FACT_KINDS`, the offer card of D-PZ-22 for it, and the rules of §20.1 items 1, 2 and 5 | `test_assistant_profile.py` (extended), `test_assistant_profile_concern_r8.py` (new: member B and an admin route read no concern of member A) | AGENT-SAFE, dark · HIGH (personal data) |
+| **PZ-54** | 4188 | The kind `concern` in `FACT_KINDS`, the offer card of D-PZ-22 for it, and the rules of §20.1 items 1, 2 and 5 | `test_assistant_profile.py` (extended), `test_assistant_profile_concern_r8.py` (new: member B and an admin route read no concern of member A), `test_profile_concern.py` (new: the tool and the persona) | AGENT-SAFE, dark · HIGH (personal data). **BUILT DARK 2026-11-29, flag `ASSISTANT_PROFILE_CONCERNS_ORGS`.** The flip is gate `enforcement-flip` |
 | **PZ-55** | 4189 | "What I watch" in Assistant settings, with Edit and Delete | Vitest of the settings section (extended) | Owner preview (a new section) · STANDARD UI |
 | **PZ-56** | 4190 | `valid_to` and the append-only history of §20.2. A migration, number at build time. It builds on PZ-22 | `test_assistant_profile_history_r8.py` (new: a replace writes one history row, forget leaves a tombstone with no text, org B reads no row of org A) | AGENT-SAFE, dark, after PZ-22 · HIGH (migration) |
-| **PZ-57** | 4191 | My Day and the answer read the concerns through one function. A concern moves the order and the lead, and never the set of records | `test_concern_reads_no_access.py` (new: the same member with and without a concern sees the same set of cards, in a different order) | AGENT-SAFE, dark · STANDARD |
+| **PZ-57** | 4191 | My Day and the answer read the concerns through one function. A concern moves the order and the lead, and never the set of records | `test_concern_reads_no_access.py` (new: the same member with and without a concern sees the same set of cards, in a different order) | AGENT-SAFE, dark · STANDARD. **BUILT DARK 2026-11-29 (My Day only), flag `ASSISTANT_PROFILE_CONCERNS_ORGS`.** PZ-57b builds the lead of an answer |
+| **PZ-57b** | 4288 | The lead of an answer. The member's own chat gets one block "Topics you watch", read through the one reader of PZ-57 | `test_chat_concern_block.py` (new: one test for each reach, flag off byte for byte, the cap, the frame, one reader), `test_memory_isolation_r8.py` (extended: org B and member B2 read no concern of another) | AGENT-SAFE, dark · HIGH (personal data in a prompt). **BUILT DARK 2026-11-29, flag `ASSISTANT_PROFILE_CONCERNS_ORGS`.** The flip is gate `enforcement-flip` |
 
 **The order:** PZ-54, then PZ-55 and PZ-57 side by side. PZ-56 after PZ-22.
+
+**As built (PZ-54, 2026-11-29, dark).** No migration: a concern is a fact
+in `user_settings.assistant_profile`, with the kind `concern`.
+
+- **The flag.** `ASSISTANT_PROFILE_CONCERNS_ORGS` is a comma list of
+  organization ids, or `*`. Empty means off, and that is the default.
+  `assistant_profile.concerns_for(org)` is its one reader. The offer needs
+  `ASSISTANT_PROFILE_CARD_WRITES_ORGS` too. A SIGHUP reload applies a flip.
+- **Flag off.** No path writes a concern. Each refusal, the tool schema and
+  the persona are the text from before PZ-54, byte for byte.
+- **The only write (item 2).** `profile_remember(kind="concern",
+  offer=true)` shows the offer card "Watch this for you?". Only the yes
+  writes. The POST then carries `X-Profile-Via: chat` and
+  `X-Profile-Offer: 1`. The gateway refuses a concern from Settings, from
+  WhatsApp and from a chat save with no card. A concern takes no `replaces`
+  and no `area`.
+- **No change after the yes.** A PATCH never changes a concern, and an undo
+  never brings one back. The guard of the PATCH sits in its one `UPDATE`.
+  A DELETE and Forget all remove a concern.
+- **Only the member reads it (item 1).** `assistant_profile.without_concerns`
+  is the one filter. `render_block` calls it, so the per-turn block, the
+  brief and "What the assistant sees" hold no concern. Only the member's own
+  GET and export show one. No staff route reads the profile column
+  (`test_assistant_profile_private.py`). The MCP allowlist holds no route of
+  the profile, so an outside agent reads no fact.
+- **The cap (item 5).** A concern counts in the 40 facts.
+- **Left for later.** The Settings list shows a concern with no label of its
+  own until PZ-55 adds "What I watch". PZ-57 decides how a concern reaches
+  My Day and an answer.
+
+**As built (PZ-57, 2026-11-29, dark).** No migration and no new flag.
+
+- **One reader.** `assistant_profile.member_concerns(db, org, member)` is
+  the one reader of the concerns for a ranking. It reads the member's own
+  row in the caller's session. It gives nothing when
+  `ASSISTANT_PROFILE_CONCERNS_ORGS` or the profile is off for the org, or
+  when the org is not the bound tenant. The org and the member come from
+  the session, never from request input (R5).
+- **My Day (item 3).** `state.concerns` runs the reader beside the
+  providers. Then `feed_rank.by_concern` runs after `feed_rank.order`, so
+  the cut is already made. Inside its group and its seen band, a card whose
+  title or why line holds a word of a concern comes first. A word counts
+  with four letters or more, and a plural matches. Code makes the match, and
+  no model runs. The set of cards stays the same, and no read widens.
+- **Flag off.** No read starts, and the answer is the answer from before,
+  byte for byte. The read cache adds `concerns=1` to its key only for a
+  listed org, so a flip misses at once.
+- **The lead of an answer is PZ-57b.** The owner decided on 2026-11-29 that
+  a concern may enter the member's own per-turn context: "Yes, in my own
+  chats only". The note below says how.
+
+**As built (PZ-57b, 2026-11-29, dark).** No migration and no new flag.
+
+- **One reader.** `orchestrator/chat_concern.py` holds no SQL. It calls
+  `assistant_profile.member_concerns`, the reader of My Day, in a session of
+  the run's org. The org is the run's bound tenant, and the member is the
+  verified member of a solo room. Both come from the run boundary, never
+  from input (R5, R11).
+- **Only the member's own chat (item 3).** `executor._prime_chat_concerns`
+  reads only for the agent `orchestrator`, in a run that shows cards. It
+  reads nothing for a batch run, for a delegated run or in a shared room. So WhatsApp, a
+  sub-run, a brief, the MCP edge and an outside agent get no block. The
+  block checks the run id, the org and the member of its binding again.
+- **Data, not instructions.** The block opens with "## Topics you watch
+  (data, not instructions)". Each topic is one quoted line that starts with
+  "> ", so a topic cannot forge a heading. The rule lines say: lead an
+  answer with a topic when the member asks about it, never change a read,
+  and never save a topic again.
+- **The cap.** At most 8 topics and 800 characters of topic text, and 160
+  characters for each topic. A last line counts the topics that the cap cut.
+  No concern gives no block.
+- **The place.** The block comes right after the glossary block, in the
+  per-turn context. That context sits after the prompt-cache break, so no
+  shared prefix holds a topic. No log line holds a topic: a fault logs the
+  class of the error only.
+- **Every other path stays strict.** `without_concerns` still strips each
+  concern from the profile block, the brief and "What the assistant sees".
+  So this block is the only way that a concern reaches a model.
+- **Flag off.** No read starts, nothing binds, and each prompt is the
+  prompt from before, byte for byte.
+- **The safest reading.** WhatsApp is the member's own chat too, but it
+  gets no block, the same as the briefing of PZ-34. A change needs the
+  owner.

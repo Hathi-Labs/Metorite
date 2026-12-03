@@ -804,8 +804,25 @@ _STORE_DIGESTS: dict[tuple[int, int], str] = {
     # sandbox_capabilities.py approved by this review"), held at 44d12c5cb0.
     # Verified: the independent Opus ws-verifier PASS of 44d12c5cb0, which
     # recomputed all four values. Task 3802, 2026-11-27.
-    (3, 12): "51e708c7d277f902287a16e210ac612a6c4339083af88f6dccc95c01bb9fecc5",
-    (3, 13): "665a61291b760d4facd9cb52615a3c9eb8862668875d43520c69b34269f14a45",
+    # SBX-5b1 (task 4231, 2026-11-29, agent_sandbox.md §12.6 decision 10):
+    # the mark of a lost refusal count (`_mark_lost_count`, called in the
+    # `except` of `count_refusal`) and its reader `refusal_marked`. The pins
+    # before it were 3.12 ``51e708c7…bb9fecc5`` and 3.13 ``665a6129…69f14a45``.
+    # CPython 3.12.16 and 3.13.18 gave the new pins.
+    # Reviewed: the Opus diff-reviewer APPROVE of a8c1a070f6 wrote "Digest
+    # d7d4aa08… (py3.12) and 6593a2bf… (py3.13) of sandbox_capabilities.py
+    # approved by this review". Verified: the independent Opus ws-verifier
+    # PASS of a8c1a070f6, which recomputed both values. Task 4231, 2026-11-29.
+    # H-444 gap 4, fix round 3 (task 4692, 2026-12-01): `mint` raises
+    # ValueError while a dispatched run is bound (`acb_common.settings`
+    # `RUN_AGENT`). A sandbox calls the gateway with its own capability and
+    # not with the run's signal, so the run gate would not see it. The pins
+    # before it were 3.12 ``d7d4aa08…b10dcd5a`` and 3.13 ``6593a2bf…e854cb20``.
+    # CPython 3.12.16 and 3.13.18 gave the new pins with `_store_digest`.
+    # This pin needs the diff-reviewer review and the independent
+    # verification.
+    (3, 12): "60aa34bec7016ba32cdbd162b70a5012fa27fc926f29b1a4de1d08799f26e9b0",
+    (3, 13): "3c0b2df37812050faf51005d6afd4b3e17c3111e003111edc675eaa9403b780f",
 }
 
 

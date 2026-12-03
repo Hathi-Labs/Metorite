@@ -80,8 +80,8 @@ class NotesSettings(BaseModel):
     default_template: str | None = None
     bot_name: str | None = None
     # Auto-dispatch of confident action items after notes generation (per
-    # kind). Emails are additionally recipient-gated at dispatch time: an
-    # unresolvable recipient always downgrades a send to a provider draft.
+    # kind). An auto-dispatched email is only a provider draft in the
+    # member's mailbox, for every provider. It never sends (task 4728).
     auto_dispatch_tasks: bool = True
     auto_dispatch_emails: bool = True
     auto_dispatch_docs: bool = True
@@ -200,6 +200,22 @@ async def load(owner_email: str, db: Any = None) -> NotesSettings:
     except Exception as exc:
         _log.warning("notes.settings_load_failed", error=str(exc)[:200])
         return NotesSettings()
+
+
+async def load_strict(owner_email: str, db: Any) -> NotesSettings:
+    """Settings for a user, for a path that acts on them (task 4778 B2).
+
+    The defaults come back ONLY when the member has no row. That is the
+    product choice for a member who never saved settings. Any read or
+    mapping error RAISES, and so does an empty owner. ``load`` turns an
+    error into the defaults, and the defaults turn every auto-dispatch kind
+    on. So ``auto_dispatch`` reads through this function, and a failed read
+    dispatches nothing. ``db`` is the bound session of the caller.
+    """
+    if not str(owner_email or "").strip():
+        raise ValueError("no owner to read the notes settings of")
+    row = (await db.execute(text(_SETTINGS_SQL), {"e": owner_email})).fetchone()
+    return _row_to_settings(row) if row is not None else NotesSettings()
 
 
 async def load_for_meeting(

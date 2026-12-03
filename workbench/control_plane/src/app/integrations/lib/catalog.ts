@@ -1,0 +1,464 @@
+// ── The catalog console (INT-UX, task 4698) ───────────────────────────────
+//
+// Spec: project-docs/specs/integrations_console.md §3.10.
+//
+// One card for one provider, over the one connector list (IN-11): its `rows`
+// and its `mcp_catalog`. This file holds every decision and every word of the
+// cards, so `catalog.test.ts` holds each rule. The components only draw.
+//
+// ⚠️ A card says "Connected" only when the gateway's answer proves it. An
+// enabled MCP row reads `connected` before any consent, so the status alone
+// never says it (§3.10.2).
+
+import { connectorRows, mcpCatalog, type Connector, type McpCatalogEntry, type McpVariant } from "@/lib/connectors";
+import { productName } from "@/lib/brand";
+
+import { BOOKS_PROVIDER, SALESFORCE_PROVIDER } from "./apiConnect";
+import {
+  APP_LABEL,
+  EMPTY_MCP_FORM,
+  mcpName,
+  testMessage,
+  type Connection,
+  type McpForm,
+  type OwningApp,
+} from "./connections";
+import { viewHref } from "./views";
+
+// ── The cards ─────────────────────────────────────────────────────────────
+
+export type CardKind = "apps" | "mcp" | "apis" | "plugins";
+
+export const KIND_LABEL: Record<CardKind, string> = {
+  apps: "Apps",
+  mcp: "MCP servers",
+  apis: "APIs",
+  plugins: "Plugins",
+};
+
+/** One installed plugin, as `GET /api/integrations/plugins` answers it. */
+export interface PluginRow {
+  id: string;
+  name?: string;
+  label?: string;
+  description?: string;
+}
+
+export interface CatalogCard {
+  key: string;
+  label: string;
+  line: string;
+  /** The vendor domain for the logo, or "" for the generic icon. */
+  domain: string;
+  aliases: readonly string[];
+  kinds: CardKind[];
+  mcp: McpCatalogEntry | null;
+  /** The `api:` row of the connector list, for "Connect by API". */
+  api: Connector | null;
+  /** A row whose connect flow an app owns, such as a mailbox. */
+  app: Connector | null;
+  /** A row whose key the API keys view takes, such as Apollo.io. */
+  key_row: Connector | null;
+  plugin: PluginRow | null;
+}
+
+/** The generic "Another system" row. The custom server card stands for it. */
+const GENERIC_MCP_ROW = "mcp";
+
+/** The logo domain of a `rows` entry that has no catalog entry. */
+const ROW_DOMAIN: Record<string, string> = {
+  whatsapp: "whatsapp.com",
+  zoho: "zoho.com",
+  github: "github.com",
+  "api:zoho_books": "zoho.com",
+  "api:salesforce": "salesforce.com",
+  google_calendar: "calendar.google.com",
+  outlook_calendar: "outlook.office.com",
+  google_drive: "drive.google.com",
+  apollo: "apollo.io",
+  google_maps: "google.com",
+  instantly: "instantly.ai",
+  serpapi: "serpapi.com",
+  apify: "apify.com",
+  anymailfinder: "anymailfinder.com",
+  google_sheets: "sheets.google.com",
+};
+
+function isApiRow(row: Connector): boolean {
+  return row.id.startsWith("api:");
+}
+
+/** A key that the console itself stores, in the API keys view. */
+function isKeyRow(row: Connector): boolean {
+  return row.signin === "key" && row.owning_app === "console";
+}
+
+function emptyCard(key: string, label: string, line: string, domain: string): CatalogCard {
+  return {
+    key,
+    label,
+    line,
+    domain,
+    aliases: [],
+    kinds: [],
+    mcp: null,
+    api: null,
+    app: null,
+    key_row: null,
+    plugin: null,
+  };
+}
+
+function addKind(card: CatalogCard, kind: CardKind): void {
+  if (!card.kinds.includes(kind)) card.kinds.push(kind);
+}
+
+/**
+ * Every card, one for one provider. A catalog entry with a `connector` joins
+ * the row of that provider, so Salesforce shows one card with both ways
+ * (task 4670). A card that holds an MCP entry takes its name and its line.
+ */
+export function buildCards(
+  plugins: readonly PluginRow[] = [],
+  rows: readonly Connector[] = connectorRows(),
+  catalog: readonly McpCatalogEntry[] = mcpCatalog(),
+): CatalogCard[] {
+  const cards: CatalogCard[] = [];
+  const byRow = new Map<string, CatalogCard>();
+  for (const entry of catalog) {
+    const card = emptyCard(`mcp:${entry.id}`, entry.label, entry.line, entry.domain);
+    card.mcp = entry;
+    card.aliases = entry.aliases;
+    addKind(card, "mcp");
+    cards.push(card);
+    if (entry.connector) byRow.set(entry.connector, card);
+  }
+  for (const row of rows) {
+    if (row.id === GENERIC_MCP_ROW) continue;
+    let card = byRow.get(row.id);
+    if (!card) {
+      card = emptyCard(row.id, row.label, row.unlocks, ROW_DOMAIN[row.id] ?? "");
+      cards.push(card);
+    }
+    if (isApiRow(row)) {
+      card.api = row;
+      addKind(card, "apis");
+    } else if (isKeyRow(row)) {
+      card.key_row = row;
+      addKind(card, "apis");
+    } else {
+      card.app = row;
+      addKind(card, "apps");
+    }
+  }
+  for (const plugin of plugins) {
+    const label = plugin.label || plugin.name || plugin.id;
+    const card = emptyCard(`plugin:${plugin.id}`, label, plugin.description || "An installed plugin.", "");
+    card.plugin = plugin;
+    addKind(card, "plugins");
+    cards.push(card);
+  }
+  return cards.sort((a, b) => a.label.localeCompare(b.label));
+}
+
+// ── The search ────────────────────────────────────────────────────────────
+
+const fold = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** 0 for no match. A name match ranks over an alias, and an alias over the line. */
+export function matchRank(card: CatalogCard, query: string): number {
+  const q = fold(query);
+  if (!q) return 1;
+  const compact = squash(q);
+  const names = [card.label, ...card.aliases];
+  for (const [i, name] of names.entries()) {
+    if (fold(name).includes(q) || (compact && squash(name).includes(compact))) return i === 0 ? 3 : 2;
+  }
+  return fold(card.line).includes(q) ? 1 : 0;
+}
+
+/** The cards that match, best first, then by name. */
+export function searchCards(cards: readonly CatalogCard[], query: string): CatalogCard[] {
+  return cards
+    .map((card) => ({ card, rank: matchRank(card, query) }))
+    .filter((x) => x.rank > 0)
+    .sort((a, b) => b.rank - a.rank || a.card.label.localeCompare(b.card.label))
+    .map((x) => x.card);
+}
+
+/**
+ * The card on one page. The MCP servers page shows only the MCP way, and the
+ * API connections page only the API way, each with the line of that way. Browse
+ * shows one card with each way (§3.10.2).
+ */
+export function narrowCard(card: CatalogCard, mode: "browse" | "mcp" | "apis"): CatalogCard {
+  if (mode === "mcp") return { ...card, api: null, app: null, key_row: null };
+  if (mode === "apis") return { ...card, mcp: null, app: null, key_row: null, line: card.api?.unlocks ?? card.line };
+  return card;
+}
+
+export type KindFilter = "all" | CardKind;
+
+export function filterKind(cards: readonly CatalogCard[], kind: KindFilter): CatalogCard[] {
+  return kind === "all" ? [...cards] : cards.filter((c) => c.kinds.includes(kind));
+}
+
+/** The pills, each with its count over the searched cards. An empty kind hides. */
+export function kindPills(cards: readonly CatalogCard[]): { id: KindFilter; label: string; count: number }[] {
+  const kinds: CardKind[] = ["apps", "mcp", "apis", "plugins"];
+  return [
+    { id: "all", label: "All", count: cards.length },
+    ...kinds
+      .map((k) => ({ id: k, label: KIND_LABEL[k], count: filterKind(cards, k).length }))
+      .filter((p) => p.count > 0),
+  ];
+}
+
+// ── The server names of a catalog entry ───────────────────────────────────
+
+/** The server name that one variant fills in (§3.10.3). */
+export function serverName(entry: McpCatalogEntry, variant: McpVariant): string {
+  return variant.id === entry.variants[0].id ? entry.id : `${entry.id}-${variant.id}`;
+}
+
+export function serverNames(entry: McpCatalogEntry): string[] {
+  return entry.variants.map((v) => serverName(entry, v));
+}
+
+// ── The state of a card ───────────────────────────────────────────────────
+
+export type CardState = "connected" | "needs_reconnect" | "added";
+
+export const ADDED_LABEL = "Added";
+
+/**
+ * A server that asks for a sign-in and never had one. It is added, and not
+ * "reconnect": the sheet of Connected offers Connect for it too (`mcpConnect`).
+ */
+function neverSignedIn(row: Connection): boolean {
+  return row.last_error === "needs_signin" && !(row.acts_as ?? "").trim();
+}
+
+/**
+ * One MCP row of an entry. `oauth` kinds are connected only with `acts_as`. A
+ * key server is connected only after a Test that passed on this page.
+ */
+export function mcpRowState(entry: McpCatalogEntry, row: Connection, tested: ReadonlySet<string>): CardState {
+  if (row.status === "needs_reconnect") return neverSignedIn(row) ? "added" : "needs_reconnect";
+  if (entry.signin === "key") {
+    return row.status === "connected" && tested.has(mcpName(row) ?? "") ? "connected" : "added";
+  }
+  return row.status === "connected" && (row.acts_as ?? "").trim() ? "connected" : "added";
+}
+
+/**
+ * The state of a server in "Your servers". The status alone never says
+ * Connected: a consent does, or a Test that passed on this page.
+ */
+export function serverState(row: Connection, tested: ReadonlySet<string> = new Set()): CardState | "disconnected" {
+  if (row.status === "needs_reconnect") return neverSignedIn(row) ? "added" : "needs_reconnect";
+  if (row.status === "disconnected") return "disconnected";
+  if (row.status !== "connected") return "added";
+  return (row.acts_as ?? "").trim() || tested.has(mcpName(row) ?? "") ? "connected" : "added";
+}
+
+/**
+ * A server whose sign-in waits. It can connect, nobody signed in yet, and
+ * something says that it needs a sign-in: its own answer, or an OAuth card. A
+ * custom server with no key may need no sign-in at all.
+ */
+export function waitsForSignin(
+  row: Connection,
+  tested: ReadonlySet<string> = new Set(),
+  catalog: readonly McpCatalogEntry[] = mcpCatalog(),
+): boolean {
+  if (!row.can_connect || serverState(row, tested) === "connected") return false;
+  if (row.status === "needs_reconnect" || row.last_error === "needs_signin") return true;
+  const name = mcpName(row) ?? "";
+  return catalog.some((e) => e.signin !== "key" && serverNames(e).includes(name));
+}
+
+/** True for a server of a card whose sign-in takes the company's own app. */
+export function usesOwnApp(name: string, catalog: readonly McpCatalogEntry[] = mcpCatalog()): boolean {
+  return catalog.some((e) => e.signin === "oauth_own_app" && serverNames(e).includes(name));
+}
+
+/**
+ * The Tests that passed on this page. An add or a failed Test drops the name,
+ * so an old pass never proves a new token (verify of task 4698).
+ */
+export function withTest(prev: ReadonlySet<string>, name: string, passed: boolean): ReadonlySet<string> {
+  const next = new Set(prev);
+  if (passed) next.add(name);
+  else next.delete(name);
+  return next;
+}
+
+/** The first variant whose server name the org does not use yet, else the first. */
+export function freeVariant(entry: McpCatalogEntry, existing: readonly string[]): McpVariant {
+  return entry.variants.find((v) => !existing.includes(serverName(entry, v))) ?? entry.variants[0];
+}
+
+/** The MCP rows of the org that belong to an entry. */
+export function entryRows(entry: McpCatalogEntry, rows: readonly Connection[]): Connection[] {
+  const names = new Set(serverNames(entry));
+  return rows.filter((r) => r.kind === "mcp" && names.has(mcpName(r) ?? ""));
+}
+
+/** The rows of an app or an API connector of the connector list. */
+function connectorRowsOf(row: Connector, rows: readonly Connection[]): Connection[] {
+  if (row.id === "mailbox") return rows.filter((r) => r.kind === "mailbox");
+  if (row.id === "whatsapp") return rows.filter((r) => r.kind === "whatsapp");
+  return rows.filter((r) => r.kind !== "mcp" && r.provider === row.id);
+}
+
+function appRowState(row: Connection): CardState {
+  if (row.status === "connected") return "connected";
+  return row.status === "needs_reconnect" ? "needs_reconnect" : "added";
+}
+
+/**
+ * The state chip of a card, or null for none. `rows` is null for a member who
+ * cannot read the org rows (`admin:members:read`), and then no card shows one.
+ */
+export function cardState(
+  card: CatalogCard,
+  rows: readonly Connection[] | null,
+  tested: ReadonlySet<string> = new Set(),
+): CardState | null {
+  if (rows === null) return null;
+  const states: CardState[] = [];
+  if (card.mcp) states.push(...entryRows(card.mcp, rows).map((r) => mcpRowState(card.mcp!, r, tested)));
+  for (const c of [card.api, card.app]) {
+    if (c) states.push(...connectorRowsOf(c, rows).map(appRowState));
+  }
+  for (const s of ["connected", "needs_reconnect", "added"] as const) {
+    if (states.includes(s)) return s;
+  }
+  return null;
+}
+
+// ── The ways of a card ────────────────────────────────────────────────────
+
+export type ApiWay = "open" | "off" | "waiting" | "unknown";
+
+/**
+ * The way from one read of an API status route: `status` is undefined while it
+ * loads, and null for a 404 or a 403, which means off. A failed read means
+ * unknown, so the card never calls a broken read "not on".
+ */
+export function apiWay(status: unknown, failed: boolean = false): ApiWay {
+  if (status === undefined) return failed ? "unknown" : "waiting";
+  return status === null ? "off" : "open";
+}
+
+export const MCP_BUTTON = "Connect";
+export const MCP_BESIDE_API_BUTTON = "Connect by MCP";
+export const MCP_BESIDE_API_LINE = "The chat can use it.";
+export const API_BUTTON = "Connect by API";
+export const WAY_OFF_LINE = "Connecting by API is not on yet for your company.";
+export const WAY_UNKNOWN_LINE = "The API sign-in cannot be checked now. Reload the page to try again.";
+
+/** The way of a row that an app or the API keys view owns. */
+export function appLink(row: Connector): { label: string; href: string } {
+  if (row.id === "mailbox") return { label: "Connect in Email", href: "/email?connect=1" };
+  if (row.id === "zoho") return { label: "Connect in CRM", href: "/crm?tab=settings&section=setup" };
+  // No page sends a member into the WhatsApp app (D241.18).
+  if (row.id === "whatsapp") return { label: "Open in Keys", href: viewHref("keys", { service: "whatsapp" }, true) };
+  if (row.id === "github") return { label: "Set up in Keys", href: viewHref("keys", { service: "github" }, true) };
+  if (row.owning_app === "calendar") return { label: "Connect in Calendar", href: "/calendar?settings=1" };
+  if (row.owning_app === "knowledge") return { label: "Connect in Knowledge", href: "/knowledge/sources" };
+  const app = APP_LABEL[row.owning_app as OwningApp] ?? "Integrations";
+  return { label: `Open in ${app}`, href: viewHref("connections", {}, true) };
+}
+
+/** The API keys tile of a key row. The tile ids use hyphens. */
+export function keyLink(row: Connector): { label: string; href: string } {
+  return { label: "Add a key", href: viewHref("keys", { service: row.id.replace(/_/g, "-") }, true) };
+}
+
+export function apiProviders(card: CatalogCard): "salesforce" | "zoho_books" | null {
+  if (card.api?.id === SALESFORCE_PROVIDER) return "salesforce";
+  if (card.api?.id === BOOKS_PROVIDER) return "zoho_books";
+  return null;
+}
+
+// ── The connect panel of an MCP card (§3.10.4) ────────────────────────────
+
+export const SIGNIN_LINE: Record<McpCatalogEntry["signin"], string> = {
+  oauth: "You sign in with your own account after the add. The agents of your company then act as you.",
+  oauth_own_app:
+    "Your company makes its own app at the provider. The next step takes the client ID and the secret of that app.",
+  key: "You paste a token from your account. It is stored encrypted and never shown again.",
+};
+
+export const SIGNIN_OFF = (label: string) =>
+  `Signing in to ${label} is not on yet for your company. Ask your ${productName()} contact.`;
+
+export const NOT_CONNECTED_YET =
+  "The server is added, but its sign-in is not on yet for your company. You can remove it.";
+
+export const REPLACED_NOT_CONNECTED =
+  "The server is replaced, but its sign-in is not on yet for your company. Open Connected to manage it.";
+
+/** The words of the confirm before the panel removes the server that it added. */
+export function removeCopy(name: string): { title: string; body: string; confirmLabel: string } {
+  return {
+    title: `Remove the server ${name}?`,
+    body: "Agents lose its tools. Its address and its saved header are deleted.",
+    confirmLabel: "Remove the server",
+  };
+}
+
+/** The form that a card fills in. The member types only the token. */
+export function cardForm(entry: McpCatalogEntry, variant: McpVariant, token: string): McpForm {
+  const clean = token.trim();
+  const prefix = entry.header?.prefix ?? "";
+  // A pasted value that already holds the prefix keeps one copy of it.
+  const value = clean && prefix && !clean.toLowerCase().startsWith(prefix.trim().toLowerCase() + " ")
+    ? `${prefix}${clean}`
+    : clean;
+  return {
+    ...EMPTY_MCP_FORM,
+    name: serverName(entry, variant),
+    label: entry.variants.length > 1 && variant.id !== entry.variants[0].id
+      ? `${entry.label} (${variant.label})`
+      : entry.label,
+    description: entry.line,
+    url: variant.url,
+    headerName: entry.signin === "key" ? (entry.header?.name ?? "") : "",
+    headerValue: entry.signin === "key" ? value : "",
+  };
+}
+
+/** The next step after a Test that failed, by its code. */
+const NEXT_STEP: Record<string, string> = {
+  unauthorized: "Check the token and its rights. Then change it.",
+  token_expired: "Connect it again.",
+  url_refused: "Use the address of the vendor page.",
+  connect_failed: "Try again. If it fails again, check the vendor status page.",
+  timeout: "Try again in a minute.",
+  server_error: "Try again later.",
+  not_mcp: "Check the address on the vendor page.",
+  redirect: "Use the final address of the server.",
+  too_large: "Ask the vendor for a smaller tool list.",
+};
+
+/** The result line of a Test: what happened, then what to do next. */
+export function testOutcome(r: { ok: boolean; error: string | null; tools?: number | null }): string {
+  if (r.ok) {
+    return typeof r.tools === "number"
+      ? `Connected. The server answered with ${r.tools} tool${r.tools === 1 ? "" : "s"}.`
+      : "Connected. The server answered.";
+  }
+  return `${testMessage(r)} ${NEXT_STEP[r.error ?? ""] ?? "Check the settings, then try again."}`;
+}
+
+/** The address of Connected that opens one server, and its sign-in when asked. */
+export function serverHref(name: string, signin: boolean, ownApp: boolean = false): string {
+  const extra: Record<string, string> = { server: name };
+  if (signin) extra.signin = "1";
+  if (signin && ownApp) extra.own = "1";
+  return viewHref("connections", extra, true);
+}

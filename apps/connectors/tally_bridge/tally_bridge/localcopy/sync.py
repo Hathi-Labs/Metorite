@@ -18,10 +18,13 @@ Writes never use the copy (writes are rung 3).
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, date, datetime, timedelta
 
 from tally_bridge.localcopy.store import CopyStore, Snapshot
 from tally_bridge.reader import TallyReader, envelope, records
+
+log = logging.getLogger(__name__)
 
 
 def fy_start(d: date) -> date:
@@ -68,17 +71,30 @@ async def sync_company(
     old = None if full else store.load(company)
 
     ledgers = records.ledgers(
-        await reader.post(envelope.collection("BridgeLedgers", company=company))
+        await reader.post(envelope.ledgers_to_date(fy_start(today), today, company=company))
     )
 
     vouchers = dict(old.vouchers) if old else {}
     after = old.max_alter_id if old else 0
     ranges = [(first, last)] if old else months(first, last)
+    held = 0
     for start, end in ranges:
         root = await reader.post(envelope.vouchers_since(after, start, end, company=company))
+        held = max(held, records.object_count(root, "VOUCHER") or 0)
         for v in records.vouchers(root):
             if v.guid:
                 vouchers[v.guid] = v
+    if old is None and not vouchers and held > 0:
+        # A first copy read no voucher, while CMPINFO counts some. R13 did
+        # this on a real Tally (TLR-4). The count is for the whole company,
+        # not the window: a company of an old financial year has vouchers,
+        # all before the window. So this is a warning, not a failure. The
+        # next run asks again from AlterID 0, so a repaired request heals it.
+        log.warning(
+            "The first copy read no vouchers, and Tally counts %d in the company. "
+            "If the company has vouchers in the copy window, the request is wrong.",
+            held,
+        )
     # A new financial year moves the window: drop what fell out of it.
     vouchers = {g: v for g, v in vouchers.items() if v.on is None or v.on >= first}
     top = max((v.alter_id for v in vouchers.values()), default=0)

@@ -58,6 +58,8 @@ import {
   cardQuestion,
   type AgentActivity,
   type AgentRun,
+  mergeRun,
+  pausedLimitOf,
   type AgentStartResult,
   type AgentState,
   ARE_YOU_SURE,
@@ -98,9 +100,11 @@ import {
 } from "../lib/agentRuns";
 import { newestHandoff } from "../lib/agentHandoff";
 import { agentPlaceLine } from "../lib/agentCardLook";
+import { type VerifiedBy, keepVerifiedBy, verifiedByOf, verifiedByText } from "../lib/runRole";
 import { ASK_COPY, hasOpenRunOf } from "../lib/askAgent";
 import { AgentImageStrip } from "./AgentImageStrip";
 import { AgentPill } from "./AgentPill";
+import { PausedLimitChip } from "./AgentSessionCard";
 import { AGENT_SUBMIT_HINT, AgentQuestionCard } from "./AgentQuestionCard";
 import AgentRunPlan from "./AgentRunPlan";
 import { AskAgentDialog } from "./AskAgentDialog";
@@ -144,6 +148,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
   /** `null` until the first read. `false` when the routes are off. */
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [run, setRun] = useState<AgentRun | null>(null);
+  /** SW-59b. The newest verifier run of the task, kept across a reopen that clears its role. */
+  const [verifiedBy, setVerifiedBy] = useState<VerifiedBy | null>(null);
   const [activities, setActivities] = useState<AgentActivity[]>([]);
   /** The state the panel shows between a write and the re-read. */
   const [optimistic, setOptimistic] = useState<AgentState | null>(null);
@@ -186,7 +192,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
   const refresh = useCallback(async (runId: string) => {
     const detail = await agentRunsApi.get(runId, lastSeq(activitiesRef.current));
     if (runRef.current?.id !== runId) return;
-    setRun((current) => ({ ...(current ?? detail.run), ...detail.run }));
+    setRun((current) => mergeRun(current ?? detail.run, detail.run));
     setActivities((held) => mergeActivities(held, detail.activities));
     setOptimistic(null);
   }, []);
@@ -197,6 +203,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
     // Reset FIRST, so the next task never shows the last task's run.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setRun(null);
+    setVerifiedBy(null);
     setActivities([]);
     setOptimistic(null);
     setSent(null);
@@ -216,6 +223,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
           return;
         }
         setEnabled(true);
+        const verifier = verifiedByOf(runs);
+        setVerifiedBy((held) => keepVerifiedBy(held, verifier));
         const shown = runToShow(runs);
         setOtherOpenMine(hasOpenRunOf(runs.filter((r) => r.id !== shown?.id), meRef.current));
         if (!shown) {
@@ -231,7 +240,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
         setRun(shown);
         const detail = await agentRunsApi.get(shown.id);
         if (!live) return;
-        setRun({ ...shown, ...detail.run });
+        setRun(mergeRun(shown, detail.run));
         setActivities(mergeActivities([], detail.activities));
       } catch {
         // A failed read must not blank the task. The panel stays away.
@@ -344,10 +353,24 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
     <HandoffCard activity={noteActivity} labels={personLabels} />
   ) : null;
 
+  // SW-59b. The verifier run is another run than the one that shows.
+  const verifiedLine =
+    verifiedBy && verifiedBy.runId !== run?.id ? (
+      <p
+        className="mb-3 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+        data-agent-verified-by=""
+        title="The agent chose its own role. It is evidence for a reviewer and no gate."
+      >
+        <Icon name="ShieldCheck" size={12} className="shrink-0" aria-hidden />
+        <span className="min-w-0 truncate">{verifiedByText(verifiedBy)}</span>
+      </p>
+    ) : null;
+
   if (!run) {
-    if (!canAsk && !noteCard) return null;
+    if (!canAsk && !noteCard && !verifiedLine) return null;
     return (
       <>
+        {verifiedLine}
         {noteCard}
         {canAsk ? (
           <div className="mb-3 flex items-center" data-ask-agent-row="">
@@ -614,6 +637,14 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
         ) : null}
       </div>
 
+      {/* LIMIT-1c: a run that waits on the Claude limit of its machine. Its
+          own row, so the narrow panel clips neither the name nor the pill. */}
+      {pausedLimitOf(run.paused_limit) ? (
+        <div className="flex" data-agent-run-paused="">
+          <PausedLimitChip limit={pausedLimitOf(run.paused_limit)} />
+        </div>
+      ) : null}
+
       {/* EA-14a: who holds the task, and the Release control. The holder
           wraps and never truncates. A strand takes a second row, and Release
           sits at its end, so the narrow panel clips nothing (task 1045c). */}
@@ -648,6 +679,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity }:
           ) : null}
         </div>
       ) : null}
+
+      {verifiedLine}
 
       {/* SW-106: where the session runs, and on which model. It shows only when
           the session reported a machine, a kind or a model, so a run with none

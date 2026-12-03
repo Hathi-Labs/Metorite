@@ -129,6 +129,62 @@ export function filterTimeline(entries: TimelineEntry[], kind: TimelineFilter): 
   return entries.filter((entry) => entryKind(entry) === kind);
 }
 
+// ── The task state filter (CRM-UI-5, crm_platform.md section 21.3) ─────────
+
+/** The states of a task a member can narrow the Tasks filter to. */
+export const TASK_STATES = [
+  { id: "any", label: "Any state" },
+  { id: "open", label: "Open" },
+  { id: "done", label: "Done" },
+] as const;
+
+export type TaskState = (typeof TASK_STATES)[number]["id"];
+
+/** True for a task entry with a completion time. Any other entry is false. */
+function isDoneTask(entry: TimelineEntry): boolean {
+  return entryKind(entry) === "task" && Boolean(entry.activity?.completed_at);
+}
+
+/**
+ * The entries that the type filter and the task state filter keep.
+ *
+ * The task state applies to the Tasks filter only. A note has no state, so
+ * "Open" beside "All" would hide nothing true. `hidden` counts the entries
+ * that the filters drop, so the screen can say what it hides.
+ */
+export function narrowTimeline(
+  entries: TimelineEntry[],
+  kind: TimelineFilter,
+  taskState: TaskState,
+): { shown: TimelineEntry[]; hidden: number } {
+  const byKind = filterTimeline(entries, kind);
+  const shown =
+    kind !== "task" || taskState === "any"
+      ? byKind
+      : byKind.filter((entry) => isDoneTask(entry) === (taskState === "done"));
+  return { shown, hidden: entries.length - shown.length };
+}
+
+/** The tasks in each state, for the counts on the state pills. */
+export function taskStateCounts(entries: TimelineEntry[]): Record<TaskState, number> {
+  const tasks = filterTimeline(entries, "task");
+  const done = tasks.filter(isDoneTask).length;
+  return { any: tasks.length, open: tasks.length - done, done };
+}
+
+/** "9 of 12 entries hidden by the filter", or null when nothing is hidden. */
+export function hiddenLine(hidden: number, total: number): string | null {
+  if (hidden <= 0) return null;
+  return `${hidden} of ${total} ${total === 1 ? "entry" : "entries"} hidden by the filter`;
+}
+
+/** The empty line of a filtered stream, which never reads as "nothing logged". */
+export function filteredEmptyLine(kind: TimelineFilter, taskState: TaskState): string {
+  const label = (TIMELINE_FILTERS.find((f) => f.id === kind)?.label ?? "").toLowerCase();
+  if (kind === "task" && taskState !== "any") return `No ${taskState} tasks on this record.`;
+  return `No ${label} on this record.`;
+}
+
 /** An instant as milliseconds, or NaN for no date and for a bad one. */
 function ms(value: string | null | undefined): number {
   return value ? Date.parse(value) : Number.NaN;

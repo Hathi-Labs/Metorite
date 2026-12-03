@@ -35,15 +35,15 @@ import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearAll, invalidate, read as cacheRead } from "@/lib/dataCache";
-import { sourceKey } from "./dataDoor";
+import { recordTabs } from "./recordPageModel";
 import {
-  AGGREGATE_KEYS, HISTORY_KEYS, HISTORY_LIMIT, historyBody, TREE_KEYS, TREE_LEVEL, TREE_PARENT, treeBody, flattenTree, aggregateBody, APPROVAL_SENTENCE, WAITING_SENTENCE, DoorReadError, STUDIO_OFF, createRealDoor, flattenRecords, getPackage, isReadSource,
+  AGGREGATE_KEYS, HISTORY_KEYS, HISTORY_LIMIT, historyBody, TREE_KEYS, TREE_LEVEL, TREE_PARENT, treeBody, flattenTree, aggregateBody, APPROVAL_SENTENCE, WAITING_SENTENCE, DoorReadError, STUDIO_OFF, createRealDoor, flattenRecords, getPackage, isReadSource, answerNames,
   listOrgPackages, listPackages, mapAnswer, ownMessage, createDoorKeeper, verbMap,
   NOT_OPEN_SENTENCE, READ_ONLY_SENTENCE, packageAccess, readActions,
   GONE_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
 } from "./realDoor";
 import { ACTION_FAILED } from "./TypedActionButton";
-import { canRetryRead, rowsMeta } from "./dataDoor";
+import { canRetryRead, rowsMeta, sourceKey } from "./dataDoor";
 import { readRefusal } from "./formModel";
 
 beforeEach(() => clearAll());
@@ -161,6 +161,27 @@ describe("the rows", () => {
   it("gives null for an answer with no records list", () => {
     expect(flattenRecords({})).toBeNull();
     expect(flattenRecords("x")).toBeNull();
+  });
+  it("REL-R1: a list and a get carry the names of the answer through unchanged", async () => {
+    const names = { "id-1": "Plant 4", "id-2": null };
+    const list = fakeFetch(200, { records: [{ id: "r1", data: { team: { id: "id-1" } } }], total: 1, names });
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: list.impl });
+    const rows = await door.read({ action: "object:visit.list" });
+    expect(rowsMeta(rows)?.names).toEqual(names);
+    expect(rows).toEqual([{ id: "r1", team: { id: "id-1" } }]);
+    const get = fakeFetch(200, { record: { id: "r1", data: {} }, names });
+    const one = await createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: get.impl })
+      .read({ action: "object:visit.get", args: { id: "r1" } });
+    expect(rowsMeta(one)?.names).toEqual(names);
+  });
+  it("REL-R1: an answer with no names, or a wrong type, gives no names", async () => {
+    expect(answerNames({ records: [] })).toBeUndefined();
+    expect(answerNames({ names: ["a"] })).toBeUndefined();
+    expect(answerNames({ names: { a: 3, b: "ok", c: null, d: { x: 1 } } })).toEqual({ b: "ok", c: null });
+    const plain = fakeFetch(200, { records: [], total: 0 });
+    const rows = await createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: plain.impl })
+      .read({ action: "object:visit.list" });
+    expect(rowsMeta(rows)?.names).toBeUndefined();
   });
   it("a read of a bad answer fails with a plain sentence", async () => {
     const { impl } = fakeFetch(200, { oops: 1 });
@@ -308,6 +329,16 @@ describe("the package routes", () => {
     const got = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Visits", manifest }, objects: [] }).impl);
     expect(got.objectAccess).toEqual({ pay: access, note: null });
   });
+  it("getPackage names ALL the objects of the manifest, not the published rows (REL-R4c-3)", async () => {
+    // The twin of `_declared_objects` in invoke.py: each object entry of the manifest with a text name.
+    // A `task` with no list verb still counts, and a published row that the manifest dropped does not.
+    const manifest = { actions: ACTIONS, objects: [{ name: "visit" }, { name: "task" }, { label: "No name" }, "x", ["y"]] };
+    const rows = [{ id: "o", name: "project", label: "Project", fields: [], rules: [] }];
+    const got = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Visits", access: "viewer", manifest }, objects: rows }).impl);
+    expect(got.objectNames).toEqual(["visit", "task"]);
+    const none = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Visits", manifest: {} }, objects: rows }).impl);
+    expect(none.objectNames).toEqual([]);
+  });
   it("getPackage keeps the nav of the manifest, and gives an empty list when it has none (AF-2a)", async () => {
     const nav = [{ title: "Work", rows: [{ page: "main", icon: "Home" }] }];
     const full = fakeFetch(200, { package: { id: PKG, name: "Visits", manifest: { actions: ACTIONS, nav } }, objects: [] });
@@ -317,6 +348,15 @@ describe("the package routes", () => {
     const counted = [{ title: "Work", rows: [{ page: "main", count: true }] }];
     const withCount = fakeFetch(200, { package: { id: PKG, name: "Visits", manifest: { actions: ACTIONS, nav: counted } }, objects: [] });
     expect((await getPackage(PKG, withCount.impl)).nav).toEqual(counted);
+  });
+  it("getPackage copies the record of a manifest object onto its row, by name (AF-5c)", async () => {
+    const manifest = { actions: ACTIONS, objects: [{ name: "visit", record: { tabs: ["files", "details"] } }, { name: "note" }, { name: "odd", record: "tabs" }] };
+    const objects = ["visit", "note", "odd"].map((name) => ({ id: name, name, label: name, fields: [], rules: [] }));
+    const got = await getPackage(PKG, fakeFetch(200, { package: { id: PKG, name: "Visits", manifest }, objects }).impl);
+    expect(got.objects.map((o) => o.record)).toEqual([{ tabs: ["files", "details"] }, undefined, undefined]);
+    // The record page then draws the declared tabs, and a row with no record keeps the defaults.
+    expect(recordTabs(got.objects[0], got.objects).map((t) => t.id)).toEqual(["files", "details"]);
+    expect(recordTabs(got.objects[1], got.objects).map((t) => t.id)).toEqual(["details"]);
   });
   it("a package id that is no uuid makes no call", async () => {
     const { impl, spy } = fakeFetch();

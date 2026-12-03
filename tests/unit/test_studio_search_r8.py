@@ -46,6 +46,7 @@ from gateway.routes.studio import packages
 from gateway.studio import objects_store, search
 from sqlalchemy import text
 
+from tests.unit._install_consent import with_consent
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -112,6 +113,9 @@ def _manifest(mid: str, extra_field: bool = False, ledger_read: bool = False) ->
 async def _call(route: str, org: str, email: str, pid: str | None = None,
                 payload: Any = None, grants: tuple[str, ...] = STUDIO) -> tuple[int, Any]:
     handler = getattr(packages, route)
+    if route == "install_package":
+        # J6b-1: the hash of the live consent, as a client that read it sends.
+        payload = await with_consent(org, email, pid, payload)
     kwargs: dict[str, Any] = {"user": _user(org, email, grants)}
     if pid is not None:
         kwargs["package_id"] = pid
@@ -374,34 +378,53 @@ def test_r8_a_viewer_finds_an_object_only_with_a_declared_read_action(world) -> 
 def test_r8_a_slow_or_failing_package_keeps_the_hits_and_the_session(
         world, monkeypatch, failure) -> None:
     """The statement runs inside the store, as the verifier's spy did. The
-    earlier package's hit comes back, nothing raises and the session commits."""
+    earlier package's hit comes back, nothing raises and the session commits.
+
+    An event, not a budget: the spy reads the time that is left when the bad
+    statement starts, which is its ``statement_timeout``, and the error that
+    stops it. Mutation: pass no ``budget_s`` to the store, and the slow
+    statement gets the 5 s of the store, not the budget of the search."""
+    from sqlalchemy.exc import DBAPIError
+
     real = objects_store._read_page
     slow: list[str] = []
+    seen: list[list[Any]] = []
 
     async def spy(timed: Any, oid: str, pid: str, *a: Any, **kw: Any) -> Any:
         if pid == slow[0]:
-            await timed.execute(text(failure), {})
+            seen.append([timed._deadline - objects_store._clock(), "ran"])
+            try:
+                await timed.execute(text(failure), {})
+            except DBAPIError as exc:
+                seen[-1][1] = "timeout" if objects_store._is_timeout(exc) else "error"
+                raise
+            except objects_store.QueryError:
+                seen[-1][1] = "refused"  # no time was left to start it
+                raise
         return await real(timed, oid, pid, *a, **kw)
 
     async def go() -> Any:
-        import time
-
         bad = await _live(world.a, OWEN)
         good = await _live(world.a, OWEN)  # the newest package is read first
         slow.append(bad)
         rid = await _write(world.a, OWEN, good, "note", {"title": f"Fast {WORD}"})
         await _write(world.a, OWEN, bad, "note", {"title": f"Slow {WORD}"})
+        # A warm search first: the first search of a process pays its cold
+        # start (imports, a cache connect), and that is not the budget under test.
+        await _search(world.a, OWEN)
         monkeypatch.setattr(objects_store, "_read_page", spy)
         monkeypatch.setattr(search, "BUDGET_S", 0.8)
-        started = time.monotonic()
         hits = await _search(world.a, OWEN)
-        took = time.monotonic() - started
         monkeypatch.setattr(objects_store, "_read_page", real)
         monkeypatch.setattr(search, "BUDGET_S", 1.2)
-        return good, rid, hits, took, await _search(world.a, OWEN)
+        return good, rid, hits, await _search(world.a, OWEN)
 
-    good, rid, hits, took, after = _run(world, go)
+    good, rid, hits, after = _run(world, go)
     assert [h.id for h in hits] == [f"{good}/note/{rid}"]
-    assert took < 3.0
+    assert seen, "the bad package was not read"
+    assert all(left <= 0.8 for left, _ in seen), f"a read got more than the budget: {seen}"
+    # The slow statement ends on its timeout, never by its end of 5 s.
+    ends = {"SELECT pg_sleep(5)": {"timeout", "refused"}, "SELECT 1/0": {"error", "refused"}}
+    assert {end for _, end in seen} <= ends[failure], seen
     assert len(after) == 2  # the session pool is healthy, and both packages answer
 

@@ -81,6 +81,7 @@ from sqlalchemy.engine import make_url
 
 from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database  # noqa: E402
 from tests.unit._tenant_ladder import apply_ladder, tenant_engine_scope
+from tests.unit.r8_roles import alter_role
 
 _ROOT = Path(__file__).resolve().parents[2]
 _LADDER = _ROOT / "infra" / "postgres"
@@ -1366,17 +1367,21 @@ class TestTheStructuralFences:
         ``mcp.py`` verified from ``Mcp-Session-Id``, still no request.
         MCP-G28a adds the batch key, a string that the edge mints itself for
         one call of ``update_tasks`` (``gateway_client.new_batch_key``). No
-        request and no tool input sets it."""
+        request and no tool input sets it. EA-3c-5 adds ``handles``, a bool
+        that ``mcp.py`` sets from the revision and two flags, still no
+        request."""
         import dataclasses
         import inspect
 
         from agent_edge import tools
 
         fields = {f.name: f.type for f in dataclasses.fields(tools.Context)}
-        assert list(fields) == ["caller", "key", "session", "batch"]
+        assert list(fields) == ["caller", "key", "session", "batch", "handles"]
         assert fields["session"] in ("str | None", str | None)
         assert fields["batch"] in ("str | None", str | None)
+        assert fields["handles"] in ("bool", bool)
         assert tools.Context.__dataclass_fields__["batch"].default is None
+        assert tools.Context.__dataclass_fields__["handles"].default is False
         assert list(inspect.signature(tools.call).parameters) == [
             "tool", "ctx", "arguments"]
         assert list(inspect.signature(tools.Tool).parameters).count("request") == 0
@@ -1530,9 +1535,8 @@ def promoted():
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
             f"rolname='{_APP_ROLE}') THEN CREATE ROLE {_APP_ROLE} LOGIN; "
             f"END IF; END $$;"))
-        c.execute(text(
-            f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+            f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "

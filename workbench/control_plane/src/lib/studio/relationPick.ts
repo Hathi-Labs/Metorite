@@ -1,0 +1,165 @@
+/**
+ * REL-R3. The record picker of a Studio relation field, apart from React.
+ *
+ * A relation whose target is an object of this app picks its record by name. The picker reads
+ * `object:<to>.list` through the page's data door, so the viewer sees only what the door gives
+ * them. The search is `contains` on the title field of the target (`titleKeyOf`, the REL-R1
+ * rule that `studio_fields.title_key_of` twins). A title field that is not text takes no
+ * `contains` (`studio_query.OPS_BY_TYPE`), so the picker then reads the first page and keeps the
+ * records whose name holds the words.
+ *
+ * The door lists only the objects of its own app (`READ_SOURCE` of `realDoor.ts`). So a CRM core
+ * target and its alias `crm.account` search the CRM list instead (`corePick.ts`, REL-R4b-2). A bare
+ * `task`, `person` or `project` that the app declares as no object searches Projects or People
+ * (`relatedPick.ts`, REL-R4c-3). Each other dotted target, as `crm.product` or a held target, keeps
+ * the plain control of REL-R2.
+ *
+ * Fence: `components/studio/relationPick.test.ts`.
+ */
+import { LINKED_RECORD } from "./blocks";
+import { type CorePickTarget, corePickFailed, corePickTarget, searchCore } from "./corePick";
+import { coreKindOf } from "./coreTargets";
+import { type Row, type StudioDataDoor, type StudioSource, rowsMeta } from "./dataDoor";
+import type { FieldSpec } from "./fieldCheck";
+import { fieldSpecs, recordTitle, titleKeyOf } from "./packagePreview";
+import { type DeclaredAction, DoorReadError, type ObjectRow, verbMap } from "./realDoor";
+import { type RelatedPickTarget, relatedPickTarget, relatedPicker } from "./relatedPick";
+
+/** One object that a relation can pick from: its label and its fields. */
+export interface RelationTarget {
+  label: string;
+  fields: readonly FieldSpec[];
+}
+
+/** The objects of an app, by name, that a relation field can pick from. */
+export type RelationTargets = Readonly<Record<string, RelationTarget>>;
+
+/** The hits of one typed search. */
+export const PICK_PAGE = 10;
+/** The records that a search with no text field reads, and then filters by name. */
+export const PICK_SCAN = 50;
+
+/** The words of a search that failed with no sentence of the door. */
+export const PICK_FAILED = "The search failed. Try again.";
+
+/**
+ * The pick targets of the objects of an app. Only an object whose list the app declares is a
+ * target: the picker reads `object:<to>.list`. Another relation keeps the id box of REL-R2.
+ */
+export function relationTargets(objects: readonly ObjectRow[], actions: readonly DeclaredAction[] | undefined): RelationTargets {
+  const verbs = verbMap(actions);
+  const out: Record<string, RelationTarget> = {};
+  for (const o of objects) {
+    if (verbs[`object:${o.name}.list`] === undefined) continue;
+    out[o.name] = { label: o.label ?? o.name, fields: fieldSpecs(o) };
+  }
+  return out;
+}
+
+/** One target that a relation field picks from: an object of this app, a CRM core target, or a bare core name. */
+export type PickTarget = RelationTarget | CorePickTarget | RelatedPickTarget;
+
+/**
+ * The target that a relation field picks from. A CRM core target gives its CRM pick target
+ * (REL-R4b-2). REL-R4c-3: a bare `task`, `person` or `project` gives its related pick target when
+ * `declared` holds no object of that name. `declared` holds the names of ALL the objects that the
+ * manifest declares, the rule of `_declared_objects` in `invoke.py`. With no `declared`, a bare name
+ * is read as an object of this app, so the form keeps its id box and never guesses. The result is
+ * null for each other dotted target, for an object the caller did not give, and for a form with no
+ * `targets`.
+ */
+export function pickTarget(f: FieldSpec, targets?: RelationTargets, declared?: readonly string[]): PickTarget | null {
+  if (f.type !== "relation" || !f.to || !targets) return null;
+  const core = corePickTarget(f.to);
+  if (core) return core;
+  if (f.to.includes(".")) return null;
+  const related = declared ? relatedPickTarget(coreKindOf(f.to, declared)) : null;
+  if (related) return related;
+  return Object.hasOwn(targets, f.to) ? targets[f.to] : null;
+}
+
+/** True when a pick target is a CRM core target. */
+export const isCorePick = (t: PickTarget): t is CorePickTarget => "core" in t;
+
+/** True when a pick target is a bare core name (REL-R4c-3). */
+export const isRelatedPick = (t: PickTarget): t is RelatedPickTarget => "related" in t;
+
+/** What the one picker control needs: the label of a pick, the search, and the words of a failure. */
+export interface Picker {
+  label: string;
+  search: (query: string, exclude: readonly string[]) => Promise<{ id: string; name: string }[]>;
+  failed: (error: unknown) => string;
+}
+
+/**
+ * The picker of a target: the door for an object of this app, the CRM list for a CRM core target,
+ * and Projects or People for a bare core name. Make it once for each control: the picker of a
+ * project keeps the tree that it read.
+ */
+export function pickerOf(door: StudioDataDoor, to: string, target: PickTarget): Picker {
+  if (isCorePick(target)) {
+    return { label: target.label, search: (q, exclude) => searchCore(target, q, exclude), failed: corePickFailed };
+  }
+  if (isRelatedPick(target)) return relatedPicker(target);
+  return { label: target.label, search: (q, exclude) => searchRecords(door, to, target, q, exclude), failed: pickFailed };
+}
+
+/** True when the title field of the target takes `contains`. */
+function searchable(target: RelationTarget): string | null {
+  const key = titleKeyOf(target.fields);
+  const f = target.fields.find((x) => x.key === key);
+  return f && (f.type === "text" || f.type === "email") && !f.many ? f.key : null;
+}
+
+/** The list read of one search. An empty query reads the first records. */
+export function pickSource(to: string, target: RelationTarget, query: string): StudioSource {
+  const q = query.trim();
+  const key = searchable(target);
+  if (key && q) return { action: `object:${to}.list`, args: { filter: [{ field: key, op: "contains", value: q }], limit: PICK_PAGE } };
+  return { action: `object:${to}.list`, args: { limit: key ? PICK_PAGE : PICK_SCAN } };
+}
+
+/** The name of one listed record, and never its id. */
+export function hitName(target: RelationTarget, row: Row, rows: readonly Row[]): string {
+  const id = String(row.id ?? "");
+  const words = recordTitle(target.fields, row, rowsMeta(rows)?.names);
+  return words && words !== id ? words : LINKED_RECORD;
+}
+
+/**
+ * The hits of one search, through the door. `exclude` drops the records that the field holds
+ * already. A failed read throws, and `pickFailed` gives its words.
+ */
+export async function searchRecords(
+  door: StudioDataDoor, to: string, target: RelationTarget, query: string, exclude: readonly string[] = [],
+): Promise<{ id: string; name: string }[]> {
+  const rows = await door.read(pickSource(to, target, query));
+  const q = query.trim().toLowerCase();
+  const local = !searchable(target) && q !== "";
+  const skip = new Set(exclude);
+  const out: { id: string; name: string }[] = [];
+  for (const row of rows) {
+    const id = typeof row.id === "string" ? row.id : "";
+    if (!id || skip.has(id)) continue;
+    const name = hitName(target, row, rows);
+    if (local && !name.toLowerCase().includes(q)) continue;
+    out.push({ id, name });
+    if (out.length >= PICK_PAGE) break;
+  }
+  return out;
+}
+
+/** The words of a failed search: the sentence of the door, never raw error text. */
+export function pickFailed(error: unknown): string {
+  return error instanceof DoorReadError && error.message ? error.message : PICK_FAILED;
+}
+
+/** The ids of a picked relation draft, one on each line. */
+export function draftIds(draft: string): string[] {
+  return draft.split("\n").map((s) => s.trim()).filter(Boolean);
+}
+
+/** The draft of a list of ids. */
+export function idsDraft(ids: readonly string[]): string {
+  return [...new Set(ids)].join("\n");
+}

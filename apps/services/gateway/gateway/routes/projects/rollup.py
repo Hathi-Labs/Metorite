@@ -145,7 +145,7 @@ def _wire(value: Any) -> Any:
 
 
 async def _waits(db: Any, vis: Any, root_id: str) -> dict[str, Any]:
-    from gateway.routes.projects.agent_runs import _OPEN_ELICITATIONS_SQL
+    from gateway.routes.projects.agent_runs import _OPEN_ELICITATIONS_SQL, ASK_FOR_KEY
 
     runs = (await db.execute(
         text(_waits_sql(vis)), {"root": root_id, **vis.params},
@@ -155,7 +155,10 @@ async def _waits(db: Any, vis: Any, root_id: str) -> dict[str, Any]:
     heads = {
         str(q.run_id): q
         for q in (await db.execute(
-            text(f"SELECT q.run_id, q.created_at FROM ({_OPEN_ELICITATIONS_SQL}) q"),
+            # AP-16: `asked` is the person that the open question names. The
+            # newest open question is the one that `asked_you_sql` reads.
+            text(f"SELECT q.run_id, q.created_at, q.content ->> '{ASK_FOR_KEY}' AS asked"
+                 f" FROM ({_OPEN_ELICITATIONS_SQL}) q"),
             {"ids": [str(r.run_id) for r in runs]},
         )).fetchall()
     }
@@ -163,8 +166,10 @@ async def _waits(db: Any, vis: Any, root_id: str) -> dict[str, Any]:
     for r in runs:
         head = heads.get(str(r.run_id))
         # Who may answer, in the order of `agent_runs.answer_reason_sql`: the
+        # person that the open question names (AP-16, `asked_you`), the
         # creator of the task, an assignee, then the member of the run.
-        person = r.created_by or r.assignee or r.member_email
+        asked = getattr(head, "asked", None) if head is not None else None
+        person = asked or r.created_by or r.assignee or r.member_email
         items.append({
             "run_id": str(r.run_id),
             "task_id": str(r.task_id),

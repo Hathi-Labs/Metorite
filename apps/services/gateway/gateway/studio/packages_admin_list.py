@@ -61,6 +61,9 @@ MAX_COUNT = 10_000
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
 #: ``:cap`` is :data:`MAX_PACKAGES` + 1, so one extra row says "truncated".
+#: The anchor row of a system package (owner ``system:<id>``, OPM-1b) is not
+#: a package of a member, so the list leaves it out. The filter is
+#: ``packages_store.SYSTEM_OWNER_FILTER`` on the alias ``a``.
 _SQL = (
     "SELECT a.id::text, a.slug, a.name, a.description, a.owner_email, a.status, "
     "a.live_version, a.created_at, a.updated_at, a.manifest->>'id', "
@@ -77,6 +80,7 @@ _SQL = (
     "WHERE w.detail->>'outcome' IN ('failed', 'refused') "
     "ORDER BY w.at DESC, w.id DESC LIMIT 1) e ON true "
     f"WHERE a.organization_id = {_BOUND_ORG} AND a.format = 'manifest' "
+    "AND a.owner_email NOT LIKE 'system:%' "
     "ORDER BY a.updated_at DESC, a.id LIMIT :cap"
 )
 

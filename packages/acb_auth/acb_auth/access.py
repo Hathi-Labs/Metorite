@@ -1673,10 +1673,21 @@ async def resolve_access_in_org(
     ), key, rules)
 
 
+#: The id of the organization with a given slug. ``organization`` carries no
+#: RLS policy (it is the tenant registry itself), so this read needs no bind.
+#: It finds the tenant that :data:`_ORG_OWNER_SQL` must then be bound to.
+_ORG_ID_BY_SLUG_SQL = """
+    SELECT o.id::text AS id FROM organization o WHERE o.slug = :slug LIMIT 1
+"""
+
 #: The address that holds ``owner`` in the organization with a given slug. Joins
 #: user_role → org_role('owner') → app_user, scoped to the org by slug. One row
 #: is returned because an org has one owner in practice; ``LIMIT 1`` makes the
 #: read total even if a historical co-owner exists.
+#:
+#: ⚠️ ``user_role`` and ``app_user`` are FORCE-RLS'd (``generated/04_policies.sql``).
+#: This statement must run on a session BOUND to the org (``tenant_session(org)``);
+#: unbound it returns no row for every org (task 4174).
 _ORG_OWNER_SQL = """
     SELECT au.email AS email
       FROM organization o
@@ -1711,8 +1722,20 @@ async def org_owner_of(slug: str | None) -> str | None:
     try:
         from sqlalchemy import text
 
+        # Step 1, unbound: the slug → the org id. ``organization`` has no policy.
         factory = _get_session_factory()
         async with factory() as session:
+            org_id = (
+                await session.execute(text(_ORG_ID_BY_SLUG_SQL), {"slug": slug})
+            ).scalar()
+        if org_id is None:
+            return None
+        # Step 2, BOUND to that org (task 4174). ``user_role`` and ``app_user``
+        # are FORCE-RLS'd, so an unbound read saw no owner for ANY org, and
+        # ``reconcile_console_mirror`` skipped every tenant-born org as "no
+        # owner". The ONE GUC seam (``tenant_session`` → SET LOCAL, R5); the
+        # org comes from the registry row above, never from request input.
+        async with tenant_session(str(org_id)) as session:
             row = (
                 await session.execute(text(_ORG_OWNER_SQL), {"slug": slug})
             ).mappings().first()

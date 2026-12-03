@@ -143,7 +143,10 @@ steps, and it wins over the theme.
   `--cc-primary` + `--cc-primary-fg` (the interactive colour and the ink that
   goes ON it), `--cc-accent`, and the four states `--cc-success`,
   `--cc-warning`, `--cc-danger` each with an ink pair `--cc-success-fg`,
-  `--cc-warning-fg`, `--cc-danger-fg`.
+  `--cc-warning-fg`, `--cc-danger-fg`. Two more status hues are
+  `--cc-info` and `--cc-violet`, with the ink pairs `--cc-info-fg` and
+  `--cc-violet-fg`. A status never uses `--cc-primary`, because a member can
+  change that colour.
   **Always use the `-fg` partner for text on a coloured fill.** White is not
   safe: some themes ship a pale warning colour, and white-on-pale is invisible.
 - **Type** — `--cc-font` (UI stack), `--cc-mono` (figures, code, anything that

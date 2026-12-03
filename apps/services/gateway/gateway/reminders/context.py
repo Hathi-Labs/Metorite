@@ -35,6 +35,8 @@ from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from acb_common.brand import product_name
+
 #: How many ledger rows the facts carry: the newest ones, oldest first.
 LEDGER_TAIL = 8
 #: The longest notes text that reaches the facts, in characters.
@@ -249,7 +251,7 @@ def context_facts(
         )
     facts.append(
         f"Moves: the member moved it {int(row.snoozes or 0)} times, "
-        f"and Metorite moved it {int(row.cycles or 0)} times."
+        f"and {product_name()} moved it {int(row.cycles or 0)} times."
     )
     link = _subject_fact(subject)
     if link:

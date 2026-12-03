@@ -11,6 +11,8 @@
  *   region is named in `PRESET_DROPS_NOTE`.
  * - `setRegionViews` sets the views of one region, checked against the cap and the block type.
  * - A change that breaks a rail count row that held is refused (`keepCounts`).
+ * - A page with `sections` takes no change of layout (STU-AF7b). A preset holds no section, and a move
+ *   of the views would lose the groups and their titles. `SECTIONS_NOTE` says so in the editor.
  */
 import { isObj } from "./frameEdit";
 import { LAYOUTS, PRESET_REGIONS, type LayoutName } from "./manifest";
@@ -31,6 +33,7 @@ export const PRESET_LABELS: Readonly<Record<LayoutName, string>> = {
   dashboard: "Dashboard",
   work_queue: "Work queue",
   approval_queue: "Approval queue",
+  app_home: "App Home",
 };
 
 export const GRID_BACK_WHY = "A page needs a view. Put a view in a region before you go back to the free grid.";
@@ -49,6 +52,10 @@ function pageAt(m: unknown, id: string): { m: Obj; i: number; page: Obj } | null
 const withPage = (at: { m: Obj; i: number }, page: Obj): Obj => ({
   ...at.m, pages: (at.m.pages as unknown[]).map((p, i) => (i === at.i ? page : p)),
 });
+
+/** True for a page that holds sections (STU-AF7). `sections: []` holds none, as A2 reads it. */
+export const hasSections = (page: Record<string, unknown>): boolean =>
+  Array.isArray(page.sections) && page.sections.length > 0;
 
 /** The view ids that a grid page holds, in screen order: its cells, then each tab, then the side view. */
 function gridViews(page: Obj): string[] {
@@ -88,10 +95,11 @@ export function fillRegions(
  *   preset that is not in the closed list.
  * - Back to the grid: the views of the regions become the cells, one column wide each. Refused when the page
  *   holds no view, because a page needs tabs or cells.
+ * - A page with sections: refused in each direction.
  */
 export function setPageLayout(m: unknown, pageId: string, layout: LayoutName | null): unknown {
   const at = pageAt(m, pageId);
-  if (!at) return m;
+  if (!at || hasSections(at.page)) return m;
   const current = str(at.page.layout);
   if (layout === null) {
     if (!current) return m;
@@ -121,11 +129,11 @@ function presetSource(page: Obj, current: string): string[] {
 /**
  * How many views a switch of this page to `layout` leaves out, because they fit no region.
  * The picker shows `PRESET_DROPS_NOTE` with this count, so nothing goes silently. 0 for the
- * free grid, an unknown preset, the current preset or an unknown page.
+ * free grid, an unknown preset, the current preset, an unknown page or a page with sections.
  */
 export function presetDrops(m: unknown, pageId: string, layout: LayoutName | null): number {
   const at = pageAt(m, pageId);
-  if (!at || layout === null || !(LAYOUTS as readonly string[]).includes(layout)) return 0;
+  if (!at || hasSections(at.page) || layout === null || !(LAYOUTS as readonly string[]).includes(layout)) return 0;
   const current = str(at.page.layout);
   if (current === layout) return 0;
   return fillRegions(layout, presetSource(at.page, current), blocksOf(at.m)).dropped;

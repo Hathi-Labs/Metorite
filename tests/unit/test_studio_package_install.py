@@ -31,6 +31,11 @@ The checks here:
    in the bound org. ``group_exists`` reads the group list of the bound org,
    and reads nothing for a value that is not a group.
 7. The R8 twin is in the ``--must-run`` lists of both workflows.
+8. WS-STU J6b-1, the consent. A first install and a move that widens need
+   the ``consent_hash`` of the live consent. A missing or another hash is
+   409 ``consent_changed`` before the approval ask, and nothing is written.
+   A move that adds nothing needs no hash. The audit row holds the hash.
+   ``GET .../install/consent`` keeps the checks of the install.
 
 **R7.** The build report of task 1963 holds the result of each mutation.
 M1: drop the ``studio:publish`` check of a group install. Check 3 goes red.
@@ -57,6 +62,7 @@ pytest.importorskip("sqlalchemy")
 from acb_auth import UserContext, UserRole, build_access, get_current_user
 from acb_common import get_settings
 from acb_common.db import TenantUnbound
+from acb_common.studio_consent import consent, consent_hash, widens
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from gateway.package_host import store as host_store
@@ -72,6 +78,10 @@ PID = str(uuid.uuid4())
 STUDIO = ["feature:studio"]
 PUBLISHER = ["feature:studio", "studio:publish"]
 NOT_FOUND = {"detail": "Not found"}
+#: The live manifest of the fake world, and the hash of its consent (J6b-1).
+LIVE = {"name": "Visits"}
+WIDER = {"name": "Visits", "actions": [{"id": "drop", "uses": "object:visit.delete"}]}
+HASH = consent_hash(LIVE)
 
 
 # ── The fake world ─────────────────────────────────────────────────────────
@@ -95,6 +105,11 @@ class _World:
         #: J2b-1: the review state of the live version, and the pause.
         self.review = "approved"
         self.paused = False
+        #: J6b-1: the version of the install at the scope (None: no install),
+        #: the manifest of each version, and the run_as of the install.
+        self.installed: int | None = None
+        self.manifests: dict[int, dict[str, Any]] = {}
+        self.run_as: str | None = None
 
 
 @pytest.fixture
@@ -108,7 +123,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def get_package(db: Any, member: str, pid: str, **_: Any) -> Any:
         w.calls.append("owner")
-        return object() if w.owned and member == OWEN and pid == PID else None
+        if not (w.owned and member == OWEN and pid == PID):
+            return None
+        return SimpleNamespace(live_version=w.live)
 
     async def group_exists(db: Any, *, group: str) -> bool:
         w.calls.append(f"group_exists:{group}")
@@ -121,8 +138,23 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def get_version(db: Any, member: str, pid: str, version: int) -> Any:
         w.calls.append(f"version:{version}")
         return store.PackageVersion(
-            package_id=pid, version=version, manifest={"name": "Visits"}, bundle_sha256="0",
-            release_notes="", published_by=member, published_at=None, review_status=w.review)
+            package_id=pid, version=version, manifest=w.manifests.get(version, LIVE),
+            bundle_sha256="0", release_notes="", published_by=member, published_at=None,
+            review_status=w.review)
+
+    async def install_at_scope(db: Any, *, app_id: str, scope_kind: str,
+                               scope_subject: str) -> Any:
+        w.calls.append("at_scope")
+        if w.installed is None:
+            return None
+        return host_store.Install(
+            id="install-1", app_id=app_id, version=w.installed, scope_kind=scope_kind,
+            scope_subject=scope_subject, installed_by=OWEN, ends_at=None, contributions=())
+
+    async def read_run_as(db: Any, *, install_id: str) -> Any:
+        w.calls.append("run_as")
+        return host_store.RunAs(install_id=install_id, app_id=PID, run_as=w.run_as,
+                                state="active")
 
     async def request_org_approval(db: Any, member: str, pid: str, version: int) -> Any:
         w.calls.append(f"ask:{version}")
@@ -154,6 +186,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(store, "get_version", get_version)
     monkeypatch.setattr(store, "request_org_approval", request_org_approval)
     monkeypatch.setattr(host_store, "group_exists", group_exists)
+    monkeypatch.setattr(host_store, "install_at_scope", install_at_scope)
+    monkeypatch.setattr(host_store, "read_run_as", read_run_as)
     monkeypatch.setattr(studio_app, "keep_scope_install", keep)
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
     monkeypatch.setattr(get_settings(), "package_host_orgs", "*")
@@ -168,7 +202,12 @@ def _client(grants: list[str], email: str = OWEN) -> TestClient:
     return TestClient(app)
 
 
-def _install(grants: list[str], body: Any, email: str = OWEN, pid: str = PID) -> Any:
+def _install(grants: list[str], body: Any, email: str = OWEN, pid: str = PID,
+             agree: bool = True) -> Any:
+    """POST the install. With *agree*, a dict body takes the hash of the live
+    consent when it holds none, as a client that read the GET sends."""
+    if agree and isinstance(body, dict) and "consent_hash" not in body:
+        body = {**body, "consent_hash": HASH}
     return _client(grants, email).post(f"/studio/packages/{pid}/install", json=body)
 
 
@@ -287,7 +326,7 @@ def test_a_holder_of_the_verb_installs_for_a_group(world: _World) -> None:
     r = _install(PUBLISHER, {"scope": "Group:OPS"})
     assert r.status_code == 201, r.text
     assert world.calls == ["owner", "group_exists:group:ops", "lock", "version:3",
-                           "keep:group:group:ops:3", "audit"]
+                           "at_scope", "keep:group:group:ops:3", "audit"]
     source = ast.unparse(_handler())
     assert "in_group" not in source and "my_groups" not in source
 
@@ -295,7 +334,8 @@ def test_a_holder_of_the_verb_installs_for_a_group(world: _World) -> None:
 def test_an_org_install_reads_no_group(world: _World) -> None:
     r = _install(PUBLISHER, {"scope": "org"})
     assert r.status_code == 201, r.text
-    assert world.calls == ["owner", "lock", "version:3", "keep:org:org:3", "audit"]
+    assert world.calls == ["owner", "lock", "version:3", "at_scope", "keep:org:org:3",
+                           "audit"]
 
 
 # ── 4. One session, in order ───────────────────────────────────────────────
@@ -343,7 +383,7 @@ def test_a_new_install_is_201_and_a_move_is_200(world: _World) -> None:
     assert first.json() == {"created": True, "install": {
         "id": "install-1", "app_id": PID, "version": 3, "scope_kind": "org",
         "scope_subject": "org"}}
-    world.moved = True
+    world.moved, world.installed = True, 3
     again = _install(PUBLISHER, {"scope": "org"})
     assert again.status_code == 200
     assert again.json()["created"] is False
@@ -355,7 +395,8 @@ def test_the_audit_row_names_who_the_scope_and_the_version(world: _World) -> Non
     [row] = world.audits
     assert row == {"app_id": PID, "user_email": OWEN, "kind": "action", "app_version": 3,
                    "detail": {"op": "package.install", "scope_kind": "group",
-                              "scope": "group:ops", "version": 3, "created": True}}
+                              "scope": "group:ops", "version": 3, "created": True,
+                              "consent_hash": HASH}}
 
 
 def test_a_store_refusal_is_its_detail_for_the_member(world: _World) -> None:
@@ -387,7 +428,7 @@ def test_an_org_install_without_an_approval_asks_and_installs_nothing(
     assert r.status_code == 202, r.text
     assert r.json() == {"install": None, "created": False, "review_status": "pending",
                         "version": 3}
-    assert world.calls == ["owner", "lock", "version:3", "ask:3"]
+    assert world.calls == ["owner", "lock", "version:3", "at_scope", "ask:3"]
     assert world.audits == []
 
 
@@ -397,7 +438,7 @@ def test_a_rejected_live_version_is_409_and_installs_nothing(world: _World) -> N
     assert r.status_code == 409, r.text
     assert r.json()["detail"]["code"] == "review_conflict"
     assert r.json()["detail"]["review_status"] == "rejected"
-    assert world.calls == ["owner", "lock", "version:3", "ask:3"]
+    assert world.calls == ["owner", "lock", "version:3", "at_scope", "ask:3"]
     assert world.audits == []
 
 
@@ -409,7 +450,7 @@ def test_a_paused_package_is_423_for_an_org_install(world: _World, review: str) 
     r = _install(PUBLISHER, {"scope": "org"})
     assert r.status_code == 423, r.text
     assert r.json()["detail"] == {"code": "package_paused", "message": packages.PAUSED_TEXT}
-    assert world.calls == ["owner", "lock", "version:3"]
+    assert world.calls == ["owner", "lock", "version:3", "at_scope"]
     assert world.audits == []
 
 
@@ -429,11 +470,18 @@ def test_the_lock_reads_the_pause() -> None:
 
 
 def test_the_lock_is_key_share_on_a_live_package_of_the_member() -> None:
+    """SBX-6c reads the live version in a second statement, so the lock
+    reads ``apps`` only and joins nothing (the race of the SBX-6c review)."""
     sql = store._INSTALL_LOCK_SQL
     assert sql.endswith("FOR KEY SHARE"), sql
+    assert "JOIN" not in sql.upper() and "app_versions" not in sql
     for part in (f"organization_id = {store._BOUND_ORG}", "format = 'manifest'",
                  "owner_email = :m", "id = CAST(:id AS uuid)", "status <> 'archived'"):
         assert part in sql, part
+    state = store._LIVE_STATE_SQL
+    for part in (f"v.organization_id = {store._BOUND_ORG}", "v.app_id = CAST(:id AS uuid)",
+                 "v.version = :v"):
+        assert part in state, part
 
 
 class _NoDb:
@@ -531,6 +579,122 @@ def test_set_version_checks_the_overlap_of_new_keys_only() -> None:
     sql = host_store._KEPT_KEYS_SQL
     assert f"organization_id = {host_store._BOUND_ORG}" in sql
     assert "install_id = CAST(:install AS uuid)" in sql
+
+
+# ── 8. The consent (WS-STU J6b-1) ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize("scope", ["org", "group:ops"])
+def test_a_first_install_with_no_hash_is_409_and_writes_nothing(
+    world: _World, scope: str,
+) -> None:
+    """A first install needs the consent hash. The 409 comes before the
+    approval ask, so the store asks for nothing and the route writes no
+    audit row."""
+    world.review = "auto"
+    r = _install(PUBLISHER, {"scope": scope}, agree=False)
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == {"code": "consent_changed", "message": packages.CONSENT_MOVED,
+                                  "widens": None, "installed_version": None}
+    assert world.calls[-1] == "at_scope"
+    assert world.audits == []
+
+
+def test_another_hash_is_409_even_on_a_move_that_adds_nothing(world: _World) -> None:
+    world.installed, world.moved = 3, True
+    r = _install(PUBLISHER, {"scope": "org", "consent_hash": "0" * 64})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "consent_changed"
+    assert r.json()["detail"]["widens"] == []
+    assert world.audits == []
+
+
+def test_a_move_that_widens_needs_the_hash(world: _World) -> None:
+    """The install holds version 2, and the live version 3 adds a delete.
+    With no hash the move is 409 with the lines. With the hash it is 200."""
+    world.installed, world.moved = 2, True
+    world.manifests = {3: WIDER}
+    lines = widens(LIVE, WIDER)
+    assert lines
+    r = _install(PUBLISHER, {"scope": "org"}, agree=False)
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["widens"] == lines
+    assert r.json()["detail"]["installed_version"] == 2
+    assert "keep:org:org:3" not in world.calls and world.audits == []
+    ok = _install(PUBLISHER, {"scope": "org", "consent_hash": consent_hash(WIDER).upper()})
+    assert ok.status_code == 200, ok.text
+    assert world.audits[-1]["detail"]["consent_hash"] == consent_hash(WIDER)
+
+
+def test_a_move_that_adds_nothing_needs_no_hash(world: _World) -> None:
+    world.installed, world.moved = 2, True
+    r = _install(PUBLISHER, {"scope": "group:ops"}, agree=False)
+    assert r.status_code == 200, r.text
+    assert world.audits[-1]["detail"]["consent_hash"] == HASH
+
+
+@pytest.mark.parametrize("bad", ["", "abc", "g" * 64, 7, ["x"], True])
+def test_a_bad_consent_hash_is_422_and_locks_nothing(world: _World, bad: Any) -> None:
+    r = _install(PUBLISHER, {"scope": "org", "consent_hash": bad})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["errors"][0]["path"] == "$.consent_hash"
+    assert world.calls == ["owner"]
+
+
+def test_the_consent_check_comes_before_the_approval_ask_in_the_source() -> None:
+    lines = {ast.unparse(c.func): c.lineno for c in ast.walk(_handler())
+             if isinstance(c, ast.Call)}
+    assert lines["store.get_version"] < lines["_check_consent"] < lines["_org_gate"]
+
+
+def _consent(grants: list[str], scope: str | None = "org", email: str = OWEN) -> Any:
+    url = f"/studio/packages/{PID}/install/consent"
+    return _client(grants, email).get(url, params={} if scope is None else {"scope": scope})
+
+
+def test_the_consent_read_answers_the_consent_the_hash_and_the_run_as(world: _World) -> None:
+    world.installed, world.run_as = 2, "sam@pkg8b.test"
+    world.manifests = {3: WIDER}
+    r = _consent(PUBLISHER)
+    assert r.status_code == 200, r.text
+    assert r.json() == {
+        "scope_kind": "org", "scope": "org", "version": 3, "installed_version": 2,
+        "consent": consent(WIDER, run_as="sam@pkg8b.test"),
+        "consent_hash": consent_hash(WIDER), "widens": widens(LIVE, WIDER)}
+    assert world.audits == []
+
+
+def test_the_consent_read_of_a_first_install_has_no_widens(world: _World) -> None:
+    r = _consent(PUBLISHER, "Group:Ops")
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert (got["installed_version"], got["widens"], got["consent"]["run_as"]) == (
+        None, None, None)
+    assert got["consent_hash"] == HASH
+    assert world.calls == ["owner", "group_exists:group:ops", "owner", "version:3", "at_scope"]
+
+
+@pytest.mark.parametrize("off", ["studio_orgs", "package_host_orgs"])
+def test_the_consent_read_switch_off_is_404_and_opens_no_session(
+    world: _World, monkeypatch: pytest.MonkeyPatch, off: str,
+) -> None:
+    monkeypatch.setattr(get_settings(), off, "")
+    r = _consent(PUBLISHER)
+    assert (r.status_code, r.json()) == (404, NOT_FOUND)
+    assert world.sessions == 0
+
+
+def test_the_consent_read_keeps_the_checks_of_the_install(world: _World) -> None:
+    assert _consent(STUDIO).json()["detail"] == {"code": "forbidden",
+                                                 "message": packages.NO_SHARE_RIGHT}
+    assert _consent(PUBLISHER, "group:eng").json()["detail"]["code"] == "unknown_group"
+    assert _consent(PUBLISHER, None).json()["detail"]["code"] == "bad_scope"
+    assert _consent(PUBLISHER, "ben@pkg8b.test").status_code == 422
+    world.owned = False
+    assert _consent(PUBLISHER).status_code == 404
+    world.owned, world.live = True, None
+    assert _consent(PUBLISHER).json()["detail"]["code"] == "not_published"
+    assert world.audits == []
 
 
 # ── 7. The R8 twin runs in CI ──────────────────────────────────────────────

@@ -71,6 +71,7 @@ import {
   type TaskCardEdits,
   type TaskEditForm,
 } from "@/lib/taskEditCard";
+import { productName } from "@/lib/brand";
 
 /**
  * The card's edits and the text of the person field. A change of tab unmounts
@@ -202,7 +203,7 @@ export default function TaskCardForm({ form, edits, onChange, typed, onTyped, di
     try {
       rows = rowsOf(await projectsApi.suggestAssignees(typed.trim()));
     } catch {
-      setLine("Metorite could not reach the directory. Type the address, then press Enter.");
+      setLine(`${productName()} could not reach the directory. Type the address, then press Enter.`);
       return;
     }
     const found = matchTyped(typed, rows);
@@ -318,7 +319,7 @@ export default function TaskCardForm({ form, edits, onChange, typed, onTyped, di
             </span>
             <p className="break-words text-[11px] text-muted-foreground" data-task-edit-lanes-note="">
               {lanes === "failed"
-                ? "Metorite could not load the lanes of this project, so the status stays as the card shows it."
+                ? `${productName()} could not load the lanes of this project, so the status stays as the card shows it.`
                 : "Loading the lanes of this project."}
             </p>
           </div>
@@ -368,7 +369,7 @@ export default function TaskCardForm({ form, edits, onChange, typed, onTyped, di
         )}
         {textProblem === "control" && (
           <p className="break-words text-[11px] text-foreground" role="status" data-task-edit-line="">
-            The description holds a character that Metorite cannot save. Remove it.
+            The description holds a character that {productName()} cannot save. Remove it.
           </p>
         )}
       </div>
@@ -404,7 +405,7 @@ export default function TaskCardForm({ form, edits, onChange, typed, onTyped, di
         )}
         {lookupFailed && !warning && (
           <p className="break-words text-[11px] text-muted-foreground" data-task-edit-lookup-failed="">
-            Metorite could not check these addresses against the directory.
+            {productName()} could not check these addresses against the directory.
           </p>
         )}
       </div>

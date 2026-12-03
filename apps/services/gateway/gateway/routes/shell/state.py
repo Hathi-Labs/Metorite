@@ -77,6 +77,14 @@ empty set. ``Applied.lowered`` carries it to ``reach.loop.Snapshot``, and
 ``reach.plan.interrupt_candidates`` lowers the class of each kind of the set
 by one step. The join reads none of it, so the feed answer keeps its bytes.
 
+**The member's concerns** (PZ-57, ``personalization.md`` §20.1 item 3).
+:func:`concerns` reads the member's own concerns through
+``assistant_profile.member_concerns``, the one reader, in a session of the
+seam. ``feed.feed_answer`` starts it beside the providers, and
+``feed_rank.by_concern`` moves a matched card up after the cut. With
+``ASSISTANT_PROFILE_CONCERNS_ORGS`` off for the org, :func:`concerns_on` is
+False, and no read starts. Fence: ``tests/unit/test_concern_reads_no_access.py``.
+
 Fences: ``tests/unit/test_my_day_state.py`` (each rule, their order, the
 POST contract, the learned join) and ``tests/unit/test_my_day_state_r8.py``
 (a real Postgres, FORCE RLS, two organizations).
@@ -1010,6 +1018,53 @@ async def learned(user: UserContext, now: datetime, day: Day) -> Learned | None:
     except Exception as exc:  # a timeout too: the same fallback
         logger.warning("shell.feed learn read failed", extra={"error": type(exc).__name__})
         return Learned(ok=False)
+
+
+#: Seconds the concern read of My Day may take (PZ-57). The read runs beside
+#: the providers (``feed.feed_answer``), so it adds nothing to the worst case.
+CONCERN_TIMEOUT_S = 1.0
+
+
+def concerns_on(user: UserContext) -> bool:
+    """True when the concerns of the profile are on for the session's org
+    (``assistant_profile.concerns_for``). It reads settings only, so the
+    feed starts no read and opens no session with the flag off."""
+    from acb_common.assistant_profile import concerns_for
+
+    return concerns_for(getattr(user, "organization_id", None))
+
+
+async def concern_read(user: UserContext) -> tuple[list[str], bool]:
+    """:func:`concerns`, and True when the read worked (PZ-57 review P2).
+
+    A failed or slow read gives ``([], False)``, so ``feed.feed_answer``
+    serves its answer and does not store it. Then one short fault never keeps
+    the order without the concerns in the My Day cache."""
+    from acb_common.assistant_profile import member_concerns
+
+    async def _read() -> list[str]:
+        async with _tenant_session() as db:
+            return await member_concerns(db, user.organization_id, user.email)
+
+    try:
+        return await asyncio.wait_for(_read(), CONCERN_TIMEOUT_S), True
+    except Exception as exc:  # a timeout too: the same fallback
+        logger.warning("shell.feed concern read failed", extra={"error": type(exc).__name__})
+        return [], False
+
+
+async def concerns(user: UserContext) -> list[str]:
+    """The session member's own concerns, for the order of My Day (PZ-57,
+    ``personalization.md`` §20.1 item 3).
+
+    The read is ``assistant_profile.member_concerns``, the one reader, in a
+    session of the seam. The org and the member come from the session's
+    ``UserContext``, never from request input (R5). It fails open to no
+    concern: a failed or slow read keeps the order of ``feed_rank.order``.
+    ``feed_rank.by_concern`` uses the texts, and no text leaves the gateway.
+    """
+    found, _ok = await concern_read(user)
+    return found
 
 
 async def apply_state(user: UserContext, cards: list[dict[str, Any]],

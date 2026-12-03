@@ -34,10 +34,11 @@ import os
 from pathlib import Path
 from typing import Any
 
+from acb_common.brand import branded
 from agent_framework_github_copilot import GitHubCopilotAgent
 
 _INSTRUCTIONS_FILE = Path(__file__).parent / "instructions.md"
-INSTRUCTIONS = _INSTRUCTIONS_FILE.read_text(encoding="utf-8") if _INSTRUCTIONS_FILE.exists() else (
+INSTRUCTIONS = branded(_INSTRUCTIONS_FILE.read_text(encoding="utf-8")) if _INSTRUCTIONS_FILE.exists() else (
     "You are the task-manager agent. Answer questions about tasks and projects "
     "using the provided tools. Always cite the task URL when available."
 )

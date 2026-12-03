@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * The rules of the chat's voice input (`projects_ai_chat.md` §31, VOX-1).
  *
@@ -115,7 +117,7 @@ export function insertAtCaret(
 
 export const NO_ANSWER = "The speech service did not answer. Try again.";
 export const TOO_LONG = "The clip is too long.";
-export const NO_WORDS = "Metorite heard no words in the clip. Try again, closer to the mic.";
+export const NO_WORDS = `${productName()} heard no words in the clip. Try again, closer to the mic.`;
 export const NO_CLIP = "The clip did not arrive. Record it again.";
 
 /** The one sentence of a refused mic, by the browser's error name. Each says
@@ -128,10 +130,10 @@ export function micRefusalSentence(err: unknown): string {
     case "NotAllowedError":
     case "SecurityError":
     case "PermissionDeniedError":
-      return "Metorite cannot use the microphone. Allow the microphone for this site in the browser's address bar, then press the mic again.";
+      return `${productName()} cannot use the microphone. Allow the microphone for this site in the browser's address bar, then press the mic again.`;
     case "NotFoundError":
     case "OverconstrainedError":
-      return "Metorite found no microphone. Connect one, then press the mic again.";
+      return `${productName()} found no microphone. Connect one, then press the mic again.`;
     case "NotReadableError":
     case "AbortError":
       return "Another app is using the microphone. Close that app, then press the mic again.";

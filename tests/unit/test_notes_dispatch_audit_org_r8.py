@@ -88,6 +88,12 @@ def task_rig(monkeypatch):
     """A ``task`` dispatch that reaches no database but the audit."""
 
     class _Db:
+        async def execute(self, *_a, **_k):
+            # Task 4778: the claim of `_dispatch` finds a free row.
+            # Task 4829: the meeting has no acted row.
+            return SimpleNamespace(fetchone=lambda: SimpleNamespace(id="a"),
+                                   fetchall=lambda: [])
+
         async def commit(self):
             return None
 

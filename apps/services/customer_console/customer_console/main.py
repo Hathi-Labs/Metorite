@@ -101,8 +101,10 @@ from customer_console import (
     provider_balance,
     provider_keys,
     provider_registry,
+    schema_budget,
     store,
     try_media,
+    vertex_identity,
 )
 from customer_console import router as router_mod
 from customer_console.auth import (
@@ -195,9 +197,20 @@ from customer_console.router import (
     usage_from_response,
 )
 from customer_console.seats import CORE_PLAN_SLUG, decide_assignment, seat_counts
+from customer_console.voice_language import (
+    clean_hint,
+    detected_code,
+    whisper_language,
+    whisper_name_code,
+)
 from customer_console.wav import wav_seconds
 
 _log = logging.getLogger("platform.router")
+
+# 🔴 Task 4367. Every litellm expansion of a `$ref` runs with a byte budget and
+# is measured, so no schema past the cap leaves this process. This is the
+# guarantee. The count in `_refuse_a_schema_past_the_budget` is the early 400.
+schema_budget.install_litellm_bound()
 
 
 # ── The feed's clock (owner directive, 2026-08-30) ──────────────────────────
@@ -1799,7 +1812,13 @@ class ElevateRequest(BaseModel):
 
 
 class SigninRequest(BaseModel):
-    """The Supabase access token the operator's browser just obtained."""
+    """The sign-in token of the operator.
+
+    A Supabase access token by default. With ``OPERATOR_TOKEN_SOURCE=google``
+    (AROH-5) it is a Google ID token, which the console's server got from
+    Google. ``operator_signin.verify_signin_token`` reads the setting. The
+    field keeps its name, so the console's BFF posts one shape either way.
+    """
 
     access_token: str = Field(min_length=1)
 
@@ -1810,9 +1829,10 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
 
     ⚠️ **This route is deliberately UNAUTHENTICATED.** It is the only door
     into the identity system, so it cannot require the identity it issues.
-    What guards it is the token: `operator_signin.introspect` asks Supabase
-    who the bearer is, and `operators.admit` then runs all three checks of
-    §4.1 against the answer.
+    What guards it is the token: `operator_signin.verify_signin_token` asks
+    Supabase who the bearer is, or checks a Google ID token against Google's
+    keys when `OPERATOR_TOKEN_SOURCE=google` (AROH-5). `operators.admit` then
+    runs all three checks of §4.1 against the answer.
 
     Every refusal carries the same MINIMAL body. The status is split on
     purpose — 401 when the TOKEN was not trusted (fix the sign-in), 403
@@ -1823,7 +1843,7 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
     only what the signed-in human is told anyway.
     """
     try:
-        identity = operator_signin.introspect(req.access_token)
+        identity = operator_signin.verify_signin_token(req.access_token)
     except operator_signin.SigninUnconfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except operators.OperatorUnconfigured as exc:
@@ -2862,6 +2882,13 @@ def catalog_models(staff: Operator) -> dict[str, Any]:
                 )
             )
         ]
+        # AROH-4c (task 4812): a vendor that signs with the machine's identity
+        # holds no key row, and it can serve. Empty while the setting is off,
+        # and then nothing below runs, so the read is the same as before.
+        signed = vertex_identity.machine_identity_vendors()
+        if signed:
+            feed_available = _with_signed_offers(conn, feed_available, signed, _FEED_COLS,
+                                                 _PROFILED, _feed_wire)
 
     cap_pairs = [(c["model"], c["task"]) for c in caps]
     bind_pairs = [(b["model"], b["task"]) for b in bindings]
@@ -2921,7 +2948,67 @@ def catalog_models(staff: Operator) -> dict[str, Any]:
             "rows": feed_rows,
             "available": feed_available,
         },
+        # AROH-4c: the key is absent while the setting is off, so Metorite
+        # reads the same bytes as before.
+        **({"machine_identity_vendors": sorted(signed)} if signed else {}),
     }
+
+
+def _with_signed_offers(
+    conn: Any,
+    available: list[dict[str, Any]],
+    signed: frozenset[str],
+    cols: str,
+    profiled: str,
+    wire: Callable[[Any], dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The offer list, with the models that the machine's identity serves.
+
+    AROH-4c (task 4812). A vendor in *signed* holds no key row, so the offer
+    query above skips it. Its feed rows are read here, and only a row that
+    ``vertex_identity.serves`` passes is offered: chat on ``vertex_ai/gemini-*``.
+    A partner model or a speech model on Vertex is not offered, because the
+    Router refuses it. A row of the same vendor that a stale platform key let
+    in is held to the same rule.
+
+    ⚠️ **litellm files the GA models under a second provider** (review P2-b).
+    ``gemini-2.5-flash`` is a ``vertex_ai-language-models`` row. So both
+    providers are read, each row gets its Router id from
+    ``vertex_identity.feed_router_model``, and one row stays for each id. A
+    ``vertex_ai`` row wins over its twin, because its id is already the
+    Router's.
+    """
+    sources = list(vertex_identity.FEED_PROVIDERS)
+    declared = {r[0] for r in conn.execute(text("SELECT model FROM model_capability"))}
+    with_profile = {r[0] for r in conn.execute(text("SELECT model FROM model_profile"))}
+    offers: dict[str, dict[str, Any]] = {}
+    for r in conn.execute(
+        text(
+            f"SELECT {cols}{profiled} FROM vendor_price_feed "
+            "WHERE provider = ANY(:sources) "
+            "ORDER BY provider, mode, model LIMIT 2000"
+        ),
+        {"sources": sources},
+    ):
+        row = wire(r)
+        model = vertex_identity.feed_router_model(row["model"])
+        if model is None or model in declared:
+            continue
+        if not vertex_identity.serves(model, row["invocation"] or ""):
+            continue
+        native = row["model"] == model
+        if model in offers and not native:
+            continue
+        offers[model] = {
+            **row,
+            "model": model,
+            "provider": "vertex_ai",
+            "profiled": model in with_profile,
+        }
+    served = [offers[m] for m in sorted(offers)]
+    # The other rows keep the order of the database. The served rows go last,
+    # and the console groups the list by vendor.
+    return [r for r in available if r["provider"] not in signed] + served
 
 
 @app.post("/catalog/feed/sync")
@@ -3465,6 +3552,13 @@ def catalog_providers(staff: Operator) -> dict[str, Any]:
     }
 
 
+def _serving_vendors(conn) -> frozenset[str]:
+    """The vendors that the platform can call: each live PLATFORM key, and each
+    vendor that the machine's identity signs (AROH-4, empty while it is off)."""
+    labels = store.platform_credential_labels(conn)
+    return frozenset(labels) | vertex_identity.machine_identity_vendors()
+
+
 def _health_report(
     conn,
     chains: dict[tuple[str, str], list[str]],
@@ -3475,7 +3569,7 @@ def _health_report(
     customers use) and today's date (rule H7).
     """
     caps = store.capability_rows(conn)
-    keys = frozenset(store.platform_credential_labels(conn))
+    keys = _serving_vendors(conn)
     verbs = {pair: row[0] for pair, row in caps.items()}
     report = catalog_health.assess(
         chains, verbs, keys,
@@ -3817,7 +3911,7 @@ def _working_window(conn, *, tier: str, task: str, models: list[str]) -> tuple[s
     """The steps of one chain that work, and the steps the door tries."""
     report, caps = _health_report(conn, {(tier, task): models})
     broken = {e.model for e in report.entries if not e.works}
-    keys = frozenset(store.platform_credential_labels(conn))
+    keys = _serving_vendors(conn)
     capable = {m for m in models if (m, task) in caps}
     return (
         {m for m in models if m not in broken},
@@ -5304,7 +5398,11 @@ def list_provider_credentials(staff: Operator, include_revoked: bool = False) ->
     """
     with get_engine().begin() as conn:
         rows = store.provider_credential_list(conn, include_revoked=include_revoked)
+    # AROH-4c (review P1): a vendor that signs with the machine's identity is
+    # armed with no row. The key is absent while the setting is off.
+    signed = vertex_identity.machine_identity_vendors()
     return {
+        **({"machine_identity_vendors": sorted(signed)} if signed else {}),
         "credentials": [
             {
                 "id": str(r["id"]),
@@ -9800,9 +9898,17 @@ def _upstream_refusal(failed: router_mod.UpstreamFailed) -> HTTPException:
     answers 503 `unavailable` (:func:`_stream_unavailable`), whatever the
     vendor status was. A native handler raises an error that carries `status_code`, so
     a TypeSafe 429 stays a 429 and its 529 becomes a 502 (§6A.14 clause 12).
+
+    ⚠️ **One refusal says its rule (AROH-4b, task 4376).** A Vertex step that
+    the shared Google identity does not send answers 400 with the rule, such
+    as "media must be inline base64 data". The rule is OUR text and quotes
+    nothing from the request (:func:`vertex_identity.public_refusal`).
     """
     status = failed.status
     _log_refusal("router.provider_error", failed)
+    rule = vertex_identity.public_refusal(failed.__cause__)
+    if status == 400 and rule is not None:
+        return HTTPException(status_code=400, detail=rule)
     if isinstance(status, int) and 400 <= status < 600:
         return HTTPException(
             status_code=(502 if status >= 500 or status in (401, 402, 403) else status),
@@ -10354,6 +10460,37 @@ def _dsml_policy(req: CompletionRequest) -> DsmlPolicy:
     )
 
 
+def _refuse_a_schema_past_the_budget(
+    req: CompletionRequest, org_id: Any, request_id: str
+) -> None:
+    """Raise 400 when the schemas of *req* pass the budget (task 4367).
+
+    litellm copies each `$ref` of a tool schema with no size limit on the
+    Gemini, Vertex and Bedrock paths, so a 3 KB request can fill the memory of
+    the serving loop that every tenant shares. `schema_budget` holds the count
+    and the cap.
+
+    🔴 **The ONE count, after the gates and before any provider work.** An
+    org that a gate refuses costs no count. The route is a `def`, so the count
+    runs on a worker thread of the pool and never on the event loop. No other
+    place counts: `vertex_identity.signed_call` runs on the loop for a stream.
+    The fence is `test_router_schema_budget.py::TestTheCountRunsOnce`.
+
+    The 400 quotes nothing from the request. It writes no usage row. It gives
+    the call's credit hold back, as the 503 below does.
+    """
+    try:
+        rule = schema_budget.budget_rule(req.tools, req.response_format)
+    except BaseException:
+        # A count that crashes must not keep the hold until the sweeper runs.
+        _release_call_hold(org_id, request_id)
+        raise
+    if rule is not None:
+        _release_call_hold(org_id, request_id)
+        _log.warning("router.schema_budget", extra={"sb_org": str(org_id)})
+        raise HTTPException(status_code=400, detail=rule)
+
+
 @app.post("/v1/chat/completions")
 def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
     """Proxy one completion, gate it, and charge it.
@@ -10455,6 +10592,10 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
             client_ref=req.client_ref,
         )
 
+    # 🔴 **Task 4367. The schema budget, after the gates and before any
+    # provider work.** The helper says why, and gives the hold back.
+    _refuse_a_schema_past_the_budget(req, org_id, request_id)
+
     # ⚠️ **A step we hold no key for is not a step.** It cannot be tried at all,
     # so it is dropped here rather than attempted and counted as a failure —
     # otherwise one unconfigured vendor in the middle of a chain would burn an
@@ -10470,7 +10611,7 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
         _release_call_hold(org_id, request_id)
         raise HTTPException(
             status_code=503,
-            detail=f"no provider credential configured for {provider!r}",
+            detail=vertex_identity.no_credential_detail(provider),
         )
 
     def _kwargs_for(step: ResolvedTier) -> dict[str, Any]:
@@ -10793,7 +10934,7 @@ def _nothing_to_try(
     """
     if primary.model in invocations:
         provider = primary.model.split("/", 1)[0]
-        detail = f"no provider credential configured for {provider!r}"
+        detail = vertex_identity.no_credential_detail(provider)
     else:
         detail = f"no capability declares how to serve {primary.model!r} for task {task!r}"
     return HTTPException(status_code=503, detail=detail)
@@ -10864,6 +11005,7 @@ def _transcribe_kwargs(
     filename: str,
     org_id: str | None,
     request_id: str,
+    language: str | None = None,
 ) -> dict[str, Any]:
     """The outgoing call for one transcribe step. ALLOWLIST.
 
@@ -10889,6 +11031,7 @@ def _transcribe_kwargs(
                 # Log context for the handler's alarms. Never sent.
                 organization_id=org_id,
                 request_id=request_id,
+                language=language,
             ),
         }
     out: dict[str, Any] = {
@@ -10909,6 +11052,11 @@ def _transcribe_kwargs(
     }
     if cred.api_base:
         out["api_base"] = cred.api_base
+    # VLANG-2: a litellm or Whisper step takes ``language`` (``hi``). The hint
+    # was checked against the closed list, so the vendor never sees free text.
+    whisper = whisper_language(language)
+    if whisper:
+        out["language"] = whisper
     return out
 
 
@@ -10952,6 +11100,7 @@ def audio_transcriptions(
     model: Annotated[str, Form()],
     stream: Annotated[str | None, Form()] = None,
     client_ref: Annotated[str | None, Form()] = None,
+    language: Annotated[str | None, Form()] = None,
 ) -> dict[str, Any]:
     """Transcribe one audio file, gate it, and charge it per minute.
 
@@ -10990,11 +11139,20 @@ def audio_transcriptions(
     step gets a typed payload and calls Sarvam. A clip that is not WAV skips
     that step, and with no step left the door answers 415 with no usage row.
 
+    🔴 **VLANG-2 and VLANG-3 (task 4554, 4555).** The optional form field
+    ``language`` holds the member's voice language (``voice_language``). A
+    value off the closed list is ignored. Each vendor maps it to its own
+    parameters (``voice_language.py``). A request that carries the field gets
+    the extra answer keys ``language`` (the code that the vendor detected) and
+    ``vendor`` (the credential prefix of the step that served), each only when
+    known. A request with no field gets ``{"text": ...}`` and nothing else.
+
     Declared ``def`` for the reason the module docstring gives — the engine is
     synchronous, and the provider coroutine is driven with ``asyncio.run``
     inside the threadpool worker.
     """
     org_id = caller.organization_id
+    hint = clean_hint(language)
 
     # Read once. Every failover step re-sends the same bytes, and a file
     # object is consumed by the first attempt that reads it.
@@ -11103,6 +11261,7 @@ def audio_transcriptions(
             filename=filename,
             org_id=org_id,
             request_id=request_id,
+            language=hint,
         )
 
     def _byok_served(step: ResolvedTier) -> bool:
@@ -11156,7 +11315,32 @@ def audio_transcriptions(
     # 📌 The caller reads a transcript, never the verbose body the meter
     # asked for. One field, so the meter's choice of `response_format` stays
     # invisible from outside (clause 3).
-    return {"text": _transcript_of(response)}
+    answer: dict[str, Any] = {"text": _transcript_of(response)}
+    if language is None:
+        return answer
+    # VLANG-3: the caller that sent the hint also gets the detected code and
+    # the vendor. No transcript text goes in the log line.
+    said = (response.get("language") if isinstance(response, dict)
+            else getattr(response, "language", None))
+    # A native handler gives a code. Whisper's verbose_json gives a name
+    # ("hindi"), so a closed table maps it, and any other name is dropped.
+    detected = detected_code(said) or whisper_name_code(said)
+    vendor = resolved.model.split("/", 1)[0]
+    _log.info(
+        "console.transcribe.language",
+        extra={
+            # The checked value only: never the raw field (log injection).
+            "lang_hint": hint or ("auto" if language.strip() in ("", "auto") else "invalid"),
+            "lang_detected": detected,
+            "vendor": vendor,
+            "router_org": org_id,
+            "router_request": request_id,
+        },
+    )
+    if detected:
+        answer["language"] = detected
+    answer["vendor"] = vendor
+    return answer
 
 
 # ── H-46: the image endpoint and the speak endpoint (§6A.10c) ───────────────
@@ -12321,31 +12505,96 @@ def _try_provider_text(
     """
     cause = failed.__cause__
     raw = str(cause) if cause is not None else ""
+    secrets = [c.secret for c in credentials.values() if c is not None and c.secret]
     # A vendor can echo the key, the base URL (a token can sit in its query),
-    # or the key URL-encoded or JSON-escaped. Remove each form.
+    # or the key URL-encoded, form-encoded or JSON-escaped. Remove each form.
     needles: list[str] = []
-    for cred in credentials.values():
-        if cred is None:
-            continue
-        if cred.secret:
-            needles += [
-                cred.secret,
-                urllib.parse.quote(cred.secret, safe=""),
-                json.dumps(cred.secret)[1:-1],
-            ]
-        if cred.api_base:
-            needles.append(cred.api_base)
-    # Longest first, so a base URL that holds the key goes whole.
+    for secret in secrets:
+        needles += [
+            secret,
+            urllib.parse.quote(secret, safe=""),
+            urllib.parse.quote(secret),
+            urllib.parse.quote_plus(secret),
+            json.dumps(secret)[1:-1],
+            json.dumps(secret, ensure_ascii=False)[1:-1],
+        ]
+    needles += [c.api_base for c in credentials.values() if c is not None and c.api_base]
+    # Longest first, so a base URL that holds the key goes whole. A NUL marks
+    # each removal until the loop ends, so a short needle cannot eat a marker.
     for needle in sorted({n for n in needles if n}, key=len, reverse=True):
-        raw = raw.replace(needle, "[key]")
+        raw = _remove_needle(raw, needle)
+    raw = raw.replace("\0", "[key]")
+    # Task 2428: the key in base64, as in a Basic header with any user name.
+    raw = _scrub_base64(raw, secrets)
     # MS-2: a PARTIAL echo. A vendor can mask the middle of the key
     # ("sk-proj-****abcd") or quote a part of it. Both forms go.
     raw = _MASKED_KEY.sub("[key]", raw)
-    raw = _scrub_fragments(
-        raw, [c.secret for c in credentials.values() if c is not None and c.secret]
-    )
+    raw = _scrub_fragments(raw, secrets)
     raw = _KEY_SHAPE.sub("[key]", raw)
     return " ".join(raw.split())[:_TRY_ERROR_MAX]
+
+
+def _remove_needle(raw: str, needle: str) -> str:
+    """Replace each echo of one needle with the NUL marker (task 2428).
+
+    ⚠️ A short needle of letters only can sit inside an ordinary word
+    ("abcde" in "tabcdef"). Such a match stays when a letter touches BOTH of
+    its ends. Every other match goes, as before task 2428, so an echo glued
+    to a digit, a "_" or a "=" on one side still goes. Since CP-10 slice 1,
+    ``provider_keys.check_secret`` refuses a key shorter than 16 characters,
+    so only an older row or a hand-made row reaches this branch.
+    """
+    if len(needle) >= _FRAGMENT_MIN or not needle.isalpha():
+        return raw.replace(needle, "\0")
+    # ``str.isalpha`` and not a regex class: "\w" without digits also holds
+    # number signs such as "²" and "½", and those are no letters.
+    out: list[str] = []
+    done = 0
+    start = raw.find(needle)
+    while start != -1:
+        end = start + len(needle)
+        if raw[start - 1 : start].isalpha() and raw[end : end + 1].isalpha():
+            start = raw.find(needle, start + 1)
+            continue
+        out += [raw[done:start], "\0"]
+        done = end
+        start = raw.find(needle, end)
+    return "".join(out) + raw[done:]
+
+
+#: A run of base64 text, standard or URL-safe, with its padding.
+_B64_RUN = re.compile(r"[A-Za-z0-9+/_\-]{8,}=*")
+
+
+def _base64_cores(secret: str) -> list[str]:
+    """The base64 characters that only the key decides, at each of 3 offsets.
+
+    Base64 takes 3 bytes at a time, so text before the key ("user:" in a
+    Basic header) moves the key to one of 3 offsets. The first and last
+    characters of the key's part mix in the bytes around it. The core leaves
+    them out, so it matches whatever sits before or after the key.
+    """
+    data = secret.encode("utf-8")
+    cores: list[str] = []
+    for offset in range(3):
+        encoded = base64.b64encode(b"\0" * offset + data + b"\0\0").decode("ascii")
+        core = encoded[-(-8 * offset // 6) : (8 * (offset + len(data))) // 6]
+        if len(core) >= _FRAGMENT_MIN:
+            cores += [core, core.translate(_URLSAFE)]
+    return cores
+
+
+_URLSAFE = str.maketrans("+/", "-_")
+
+
+def _scrub_base64(raw: str, secrets: list[str]) -> str:
+    """Replace each base64 run that holds a key core, with the text around it."""
+    cores = [core for secret in secrets for core in _base64_cores(secret)]
+    if not cores:
+        return raw
+    return _B64_RUN.sub(
+        lambda m: "[key]" if any(c in m.group(0) for c in cores) else m.group(0), raw
+    )
 
 
 #: A key with its middle masked, as vendors echo it: "sk-proj-****abcd".

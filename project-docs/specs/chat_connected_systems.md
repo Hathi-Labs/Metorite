@@ -64,6 +64,16 @@ failed step. The call goes through the same gate, so the card, the grant and
 the error text do not change. A name that no server of the run lists keeps the
 unknown-tool answer. Fence: `test_mcp_tool_autoload.py`.
 
+**Task 3849 is BUILT, 2026-11-30, with no flag.** A cut fold of the native
+session keeps each untrusted frame whole. The exact spill footer of the ref of
+the call sits after the END line (§3.5). Fences: `test_fold_keeps_frames_whole.py`,
+`test_mcp_result_untrusted_frame.py`.
+
+**Task 4423 is BUILT, 2026-11-30, with no flag.** A load closes each open
+block of a fold that a save before task 3849 stored. When the END lines need
+more room than the cap, the cut moves back to the last point that fits.
+Fence: `test_fold_keeps_frames_whole.py`.
+
 **CSY-8 (task 3408) is BUILT, 2026-11-20, with no flag.** Each chat call of
 `McpPermissionGate` adds one to `mcp-use:<server>:<date>`, with a TTL of 8
 days. Each left-out turn adds one to `mcp-left-out:<server>:<reason>:<date>`, for an org with
@@ -292,6 +302,10 @@ path: the read-only pass, the card, and a refusal.
   value reads `job`. CSY-8 counts `source=chat` only.
 - **The outcome** comes from a closed list: `ok`, `error`, `timeout`,
   `refused`, `card_approved`, `card_denied`, `card_refused`.
+- **The kind** comes from a closed list: `mcp` for a tool of an MCP server,
+  and `api` for a call of `api_read` (API-4, `api_connections.md` §2.4). For
+  `kind=api`, `server` is the connection name and `tool` is the op name, each
+  only when the run knows it. CSY-8 counts an API call under its own key.
 - **Never logged.** An argument, a result, a header, a URL path.
 
 The line gives the evidence that §1 could not get: whether the chat calls a
@@ -439,10 +453,56 @@ then call it". The chat needs that recipe.
   Function failed.". The map of `failure_log.mcp_error_code` decides this. The connect
   path of rule 9 (`_watch_status` and the two marks) does not change. Fence:
   `test_mcp_tool_error_text.py`.
-- **What sits after the END line.** Of the lines after a server's answer,
-  only the compute marker, in its exact shape, sits after the END line. With
-  `TOOL_RESULT_SPILL` `on`, the spill footer sits inside the frame. This is a
-  known limit, and task 3849 follows it up.
+- **What sits after the END line** (task 3849). Two lines of Metorite can
+  sit after the END line: the spill footer, then the compute marker in its
+  exact shape. `SpillToolResults` records the ref that it wrote for the call
+  (`tool_result_spill.recording_spill`). The frame lifts a last line only when
+  it is exactly the footer of that ref, with ASCII numbers of at most 15
+  digits (`is_spill_footer`). Any other line that looks like a footer stays
+  inside. The error text of task 3896 has its own `Next:` line after the END
+  line, and the gate writes it. Fence: `test_mcp_result_untrusted_frame.py`.
+- **A fold keeps each frame whole** (task 3849). With `MAF_NATIVE_SESSIONS`
+  on, MAF folds an older tool group into one message and cuts it at 4,096
+  characters. `native_session_store.FramedToolResultCompactionStrategy`
+  closes each block that the cut leaves open, inside the cap. If no room is
+  left, it cuts back to the last point where the text and its END lines fit.
+  So many open markers in a result do not empty the fold (task 4423). This
+  covers each frame kind of `acb_skills.untrusted`, not only the MCP frame.
+  Fence: `test_fold_keeps_frames_whole.py`.
+- **The load closes a stored fold** (task 4423). MAF folds a tool group
+  only once. So a session that a save before task 3849 stored can hold a fold
+  with an open block. Each load sends each cut fold of the stored session
+  through the same close, before the compaction
+  (`native_session_store.repair_stored_folds`). A fault gives the fold with
+  no text, and the load still succeeds. Fence: `test_fold_keeps_frames_whole.py`.
+- **What the load repair changes** (task 4423). It changes only a message
+  with all four marks of a MAF 1.19 fold. The role is `assistant`, and the id
+  is `tool_summary_<group>`. `_group._summary_of_group_ids` holds that one
+  group, and the one text part is a cut fold. A user turn or a model answer
+  never changes. The new text is a head of the old text and then END lines.
+  So a result that an attacker shaped can close a block, but it cannot open
+  one or close one early.
+- **The load repair keeps the session** (task 4423). A second load changes
+  nothing, and the message id stays. The room fingerprint does not read the
+  text. The repaired fold fits the cap, and MAF never folds a fold, so the
+  budget never cuts it again.
+- **The rule of a split marker** (task 3849). A cut that ends in `<<<` and a
+  part of a marker of a label of `untrusted.FRAME_LABELS` loses that part.
+  Any other tail stays as MAF cut it, such as a bare `<<<`, `<<<EOF` or a git
+  conflict line. A bare `<<<` opens no block. So a cut fold with no open
+  block and no such split marker is MAF's fold, byte for byte. A fold that
+  differs from MAF's never ends in `<`, also after the cut moves back.
+- **A new frame label** (task 3849, fix round). A new label joins
+  `FRAME_LABELS`, and the static fence fails in CI until it does. The fence
+  follows a helper that passes a label from its caller, also from another
+  module, such as `chat_thread_tools._block` in `chat_room_tools`. A label
+  that is not a literal fails the fence, unless one entry of `_DYNAMIC` lists
+  each value that it can take. At run time, `untrusted._label` never stops a
+  tool for its label. A label outside the set becomes `TOOL DATA`, which is in
+  the set, so a fold still closes the block. The log line holds only the
+  length of the label. A label with a bad shape still raises, as before task 3849.
+  On 2026-11-30 the set holds 127 labels. Task 4517 added `PASTED MAIL`, the carry
+  frame of WT-1b, and `ITEM`, `CANDIDATE`, `PROJECT` and `EPIC` of `align/verdict.py`.
 - **What the frame does not cover.** A Copilot agent's repo `.mcp.json`
   server and the gateway's Studio preview client (`connections/mcp_tools.py`)
   get no frame.

@@ -79,6 +79,7 @@ from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_settings
+from acb_common.brand import branded, product_name
 from fastapi import Depends, Header, HTTPException
 from gateway.routes.projects.core import (
     TaskModel,
@@ -225,7 +226,7 @@ def _text(value: str | None, name: str, cap: int) -> str | None:
     if value is None:
         return None
     if "\x00" in value:
-        raise _refuse(f"The {name} holds a character that Metorite cannot store.")
+        raise _refuse(f"The {name} holds a character that {product_name()} cannot store.")
     out = value.strip()
     if len(out) > cap:
         raise _refuse(f"The {name} is longer than {cap} characters. Nothing changed.")
@@ -263,8 +264,8 @@ def clean_contract(payload: EpicContractIn) -> dict[str, Any]:
         given = (item.id or "").strip()
         if given and not _CHECK_ID_RE.fullmatch(given):
             raise _refuse(
-                "A check id holds letters, digits, '-' and '_', at most 40. "
-                "Nothing changed. Leave the id out and Metorite makes one.")
+                branded("A check id holds letters, digits, '-' and '_', at most 40. "
+                "Nothing changed. Leave the id out and Metorite makes one."))
         checks.append({
             "id": given or check_id(body),
             "text": body,

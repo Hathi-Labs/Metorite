@@ -10,13 +10,25 @@
 #
 # The batch run (CIV-4) is a `push` run of .github/workflows/deploy.yml on
 # main. The job "Unit tests (a signal on a push, a gate on a release)" is its
-# suite.
+# suite. Since CIV-4d it calls unit-batch.yml, which runs the suite in 8
+# shards. The jobs API names them "<that name> / Unit batch (shard N/8)".
 #
-# The JUnit report: the batch job runs pytest with --junitxml=junit/test.xml
-# and uploads it as `unit-junit`, also on a red run (CIV-5b, deploy.yml).
+# The JUnit report: each shard writes junit/shard-N.xml. The job "Unit batch
+# (every shard)" uploads the 8 reports as ONE artifact `unit-junit`, also on
+# a red run (CIV-5b, CIV-4d, unit-batch.yml). junit_failed_ids.py reads each
+# report in the folder.
 # This script downloads the artifact named in BISECT_ARTIFACT (default
 # `unit-junit`). When a run has no such artifact, or the report names no
 # failed test, the run is recorded with the message "no failed test id".
+#
+# CIV-30b: the verdict of a run is its unit batch JOB, not the run. A run is
+# red when `mark-green` fails after a green batch, and that red says nothing
+# about the tests. scripts/batch_verdict.py holds the rule: the job "Unit
+# batch (every shard)", or the single suite job of a run from before CIV-4d.
+# scripts/home_server/batch_verdict.sh is the shell helper of that rule.
+# A run with no such verdict (a fold, a missing job) is not red and not
+# green. The poller skips it. When gh cannot read the jobs of a run, the
+# pass stops with an error and records nothing, so the next pass tries again.
 #
 # CIV-31: scripts/home_server/auto_revert.py runs this poller and acts on
 # its BISECT_RESULT line. Install metorite-auto-revert OR this unit, not both.
@@ -38,6 +50,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 STATE_DIR="${BISECT_STATE_DIR:-$HOME/.cache/metorite-bisect}"
 ARTIFACT="${BISECT_ARTIFACT:-unit-junit}"
+# How many completed push runs each search lists. Folds (run conclusion
+# `cancelled`) are most of them: 141 of 200 on 2026-12-01, and the last green
+# run of a red stretch was 20 runs deep (run 46291992305). completed_runs
+# drops the folds before any jobs read, so a long list costs one call.
+RED_LIST_LIMIT=50
+GREEN_LIST_LIMIT=200
 
 # Every gh call goes through here. Tests replace this function.
 gh_cmd() {
@@ -57,32 +75,9 @@ run_bisect_script() {
 
 log() { echo "bisect_poll: $*" >&2; }
 
-# pick_red <handled file>: reads the run list on stdin. It prints "<id> <sha>"
-# when the newest completed run is red and new.
-pick_red() {
-  python3 -I -c '
-import json, sys
-handled = set(open(sys.argv[1]).read().split()) if len(sys.argv) > 1 else set()
-runs = [r for r in json.load(sys.stdin) if r.get("status") == "completed"]
-runs.sort(key=lambda r: r["databaseId"], reverse=True)
-if runs and runs[0].get("conclusion") == "failure" and str(runs[0]["databaseId"]) not in handled:
-    print(runs[0]["databaseId"], runs[0]["headSha"])
-' "$@"
-}
-
-# pick_green <red id>: reads the green list on stdin. It prints the head sha
-# of the newest green run older than the red run.
-pick_green() {
-  python3 -I -c '
-import json, sys
-red = int(sys.argv[1])
-runs = [r for r in json.load(sys.stdin)
-        if r.get("conclusion") == "success" and r["databaseId"] < red]
-runs.sort(key=lambda r: r["databaseId"], reverse=True)
-if runs:
-    print(runs[0]["headSha"])
-' "$@"
-}
+# completed_runs and batch_verdict (CIV-30b). They call gh_cmd above.
+# shellcheck source=scripts/home_server/batch_verdict.sh
+. "$ROOT/scripts/home_server/batch_verdict.sh"
 
 record() {
   mkdir -p "$STATE_DIR"
@@ -104,20 +99,50 @@ main() {
   mkdir -p "$STATE_DIR"
   touch "$STATE_DIR/handled"
 
-  local list red run_id bad good tmp ids_text result code
-  list="$(gh_cmd run list --workflow deploy.yml --branch main --event push --limit 5 \
-    --json databaseId,conclusion,headSha,status)"
-  red="$(printf '%s' "$list" | pick_red "$STATE_DIR/handled")"
-  if [ -z "$red" ]; then
+  local list runs older id sha verdict run_id="" bad="" good="" tmp ids_text result code
+  list="$(gh_cmd run list --workflow deploy.yml --branch main --event push --status completed \
+    --limit "$RED_LIST_LIMIT" --json databaseId,conclusion,headSha,status)"
+  runs="$(printf '%s' "$list" | completed_runs)"
+  # The newest completed run with a batch verdict decides. A handled run was
+  # red when the poller recorded it, so it needs no second read. A red run
+  # with no suite verdict (a failed lint skips the suite) has no failed test
+  # id, so the poller looks past it. stop_the_line.sh stops on such a run.
+  while read -r id sha _; do
+    [ -n "$id" ] || continue
+    if grep -qxF "$id" "$STATE_DIR/handled"; then
+      break
+    fi
+    verdict="$(batch_verdict "$id")" || {
+      log "gh cannot read the jobs of run ${id}. This pass stops, and the next one reads it again."
+      return 1
+    }
+    case "$verdict" in
+      success) break ;;
+      failure) run_id="$id"; bad="$sha"; break ;;
+      *) log "run ${id} has no unit batch verdict (no suite job, or a skipped one). It names no failed test." ;;
+    esac
+  done <<<"$runs"
+  if [ -z "$run_id" ]; then
     log "no new red batch run."
     return 0
   fi
-  run_id="${red%% *}"
-  bad="${red##* }"
   log "red batch run ${run_id} at ${bad:0:12}."
 
-  good="$(gh_cmd run list --workflow deploy.yml --branch main --event push --status success \
-    --limit 20 --json databaseId,conclusion,headSha,status | pick_green "$run_id")"
+  # The newest run older than the red one whose unit batch passed. Its run
+  # can be red, for example when only `mark-green` failed (CIV-30b).
+  older="$(gh_cmd run list --workflow deploy.yml --branch main --event push --status completed \
+    --limit "$GREEN_LIST_LIMIT" --json databaseId,conclusion,headSha,status | completed_runs "$run_id")"
+  while read -r id sha _; do
+    [ -n "$id" ] || continue
+    verdict="$(batch_verdict "$id")" || {
+      log "gh cannot read the jobs of run ${id}. This pass stops, and the next one reads it again."
+      return 1
+    }
+    if [ "$verdict" = success ]; then
+      good="$sha"
+      break
+    fi
+  done <<<"$older"
   if [ -z "$good" ]; then
     log "no earlier green batch run is known, so there is no range."
     emit "$run_id" "" "$bad" 3 "no earlier green batch run"

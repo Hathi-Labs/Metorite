@@ -3,7 +3,10 @@
 # that is green on GitHub and whose trial merge with today's main is clean.
 # A timer calls it every 2 minutes (systemd/metorite-merge-bot.timer).
 #
-# It uses no model and no Metorite credential. It pushes only two things: the
+# It uses no model and holds no Metorite credential of its own. SW-116b: when a
+# queue line carries a run (below), it reports the end of that job through
+# scripts/report_job.mjs, with the MCP header helper of the box user. That is
+# display data, best effort, and it never changes a result. It pushes only two things: the
 # merge commit of a resolved conflict (CIV-34a), and the commit of a migration
 # renumber (CIV-RN, the --renumber sub-command that lane-merge runs). Both go
 # through push_head, with no force, to the head branch of a PR of this repo
@@ -17,8 +20,14 @@
 #   PR  task  worktree  lane  head_sha  tier  note
 # The bot does not read the worktree field. A hand-over by PR number
 # (lane_handover.sh --pr, CIV-28c) writes "-" there.
+# SW-116b (task 4223): the lane field may end in " run=<run id> job=<job id>"
+# (scripts/hand_over.sh puts it there). Then the DONE line of that hand-over
+# reports the merge_queue job `passed`, and its BACK line reports it `failed`.
+# The reason stays in the log line and the PR comment. A line with no run=
+# reports nothing. With no job=, the job id is merge_queue:<pr>:<n>.
 # The bot NEVER reads ~/lanes/merge-queue.tsv. That file holds the history of
 # the lane-merge session, with HOLD, RED and NOTE lines that people wrote.
+# It is also the HIGH queue: the merger lane reads its REQUEUE lines (section 7b.5).
 # The bot writes one result line per hand-over to ~/lanes/merge-bot.log, and
 # nothing else writes that file. Each BACK line, except "BACK <pr> closed",
 # also goes to the PR as a comment (CIV-28c, tell_back below).
@@ -77,6 +86,8 @@
 #   MERGE_BOT_SECRET_SHAPES [$ROOT/packages/acb_common/acb_common/secret_shapes.py]
 #     the one credential list. The BACK comment drops each shape of it.
 #   MERGE_BASE_RETRY_WAIT [20]  seconds between the in-pass merge retries
+#   REPORT_JOB_CMD, REPORT_JOB_TIMEOUT [8], REPORT_JOB=off  read by
+#     scripts/report_job_lib.sh, the end report of a merge_queue job (SW-116b)
 #   CONFLICT_RULES [1]  0 turns the CIV-34a conflict rules off: a conflict is a BACK
 #   CONFLICT_TEST_CMD [uv run --no-sync pytest -q -p no:cacheprovider]  gets the test
 #     files that the resolution reaches (merge_conflict_rules.py tests). The full
@@ -109,6 +120,9 @@ CONFLICT_TEST_CMD="${CONFLICT_TEST_CMD:-uv run --no-sync pytest -q -p no:cachepr
 CONFLICT_TEST_TIMEOUT="${CONFLICT_TEST_TIMEOUT:-900}"
 BACK_COMMENT="${MERGE_BOT_BACK_COMMENT:-1}"
 CUR_TASK=""; CUR_SHA=""; CUR_TIER=""  # the queue line in work, for the BACK comment
+CUR_RUN=""; CUR_JOB=""  # SW-116b: the run and the job of the queue line in work
+# shellcheck source=../report_job_lib.sh
+. "$ROOT/scripts/report_job_lib.sh" 2>/dev/null || report_job() { :; }
 # CIV-31b: the state of the auto-revert pass. open/<pr>.json holds the last tip
 # of main on which the pass tested the failed tests of that revert PR.
 AUTO_REVERT_STATE="${AUTO_REVERT_STATE:-$HOME/.cache/metorite-auto-revert}"
@@ -230,6 +244,34 @@ fi
 record() {  # record <line>: one result line in the log. A dry run only prints it.
   if [ "$DRY" = 1 ]; then say "DRY RUN would log: $*"; else printf '%s\n' "$*" >> "$LOG"; fi
   case "$*" in "BACK "*) tell_back "$*" ;; esac
+  end_job "$*"
+}
+# end_job <result line>: SW-116b. The end of the merge_queue job of the queue
+# line in work, after its log line. Best effort: no output, no exit code, a
+# short time limit, and the lock fd stays closed for it. A dry run reports nothing.
+end_job() {
+  [ -n "$CUR_RUN" ] && [ -n "$CUR_JOB" ] && [ "$DRY" != 1 ] || return 0
+  case "$1" in
+    "DONE "*) report_job --run "$CUR_RUN" merge_queue "$CUR_JOB" passed "merge queue" 9>&- ;;
+    "BACK "*) report_job --run "$CUR_RUN" merge_queue "$CUR_JOB" failed "merge queue" 9>&- ;;
+  esac
+  CUR_RUN=""; CUR_JOB=""  # one end per hand-over
+  return 0
+}
+# line_job <lane field> <pr> <n>: SW-116b. Sets CUR_RUN and CUR_JOB from
+# " run=<uuid> job=<id>" in the lane field, or clears both.
+line_job() {
+  local w run="" job="" words=()
+  read -ra words <<< "$1"  # split on spaces, with no glob
+  for w in "${words[@]}"; do
+    case "$w" in
+      run=*) [[ "${w#run=}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] && run="${w#run=}" ;;
+      job=*) [[ "${w#job=}" =~ ^[A-Za-z0-9._:-]{1,64}$ ]] && job="${w#job=}" ;;
+    esac
+  done
+  CUR_RUN="$run"; CUR_JOB=""
+  [ -n "$run" ] && CUR_JOB="${job:-merge_queue:$2:$3}"
+  return 0
 }
 # tell_back <BACK line>: CIV-28c. The session that handed over reads the log line
 # (hand_over.sh --wait). The reason also goes to the PR as a comment, so a person
@@ -887,6 +929,7 @@ while IFS= read -r line <&3; do
   [ "${nth[$pr]}" -eq "$(( $(results "$pr") + 1 ))" ] || continue
   seen="$seen $pr"
   CUR_TASK="$task"; CUR_SHA="$sha"; CUR_TIER="$tier"
+  line_job "$lane" "$pr" "${nth[$pr]}"
   say "PR $pr at ${sha:0:9} (task $task, $lane, $tier)"
   handle "$pr" "$sha" "$tier"
 done 3< "$QUEUE"

@@ -235,8 +235,13 @@ member.
 - Cloud SQL gives no true superuser. The `postgres` user has no `SUPERUSER`
   attribute. It has `CREATEROLE`, `CREATEDB` and `LOGIN` (Google page "About
   PostgreSQL users").
-- No numbered migration needs a superuser. No migration has `CREATE ROLE`,
-  `ALTER ROLE`, `ALTER SYSTEM`, an event trigger or `COPY ... FROM PROGRAM`.
+- No numbered migration needs a superuser. No migration has `ALTER ROLE`,
+  `ALTER SYSTEM`, an event trigger or `COPY ... FROM PROGRAM`.
+- One migration has `CREATE ROLE`: `550_acb_definer_lookups.sql` (AROH-1c,
+  task 4416) makes the NOLOGIN role `acb_definer`. A `CREATEROLE` owner can
+  run it. The role is cluster-wide. On a server with two owners, the first
+  owner that runs 550 makes the role. The second owner then needs a grant
+  from the first one, and 550 stops with that statement. §4.3 gives the reason.
 - The three `CREATE EXTENSION` lines of the tenant ladder run in
   `scripts/bootstrap_external_db.sh`. `apply_migrations.sh` skips the `00_`
   and `01_` files.
@@ -250,6 +255,20 @@ security on each tenant table. FORCE binds the table owner too. A role with
 `SUPERUSER` or `BYPASSRLS` still passes it. Some functions are `SECURITY
 DEFINER` (for example `infra/postgres/222_chat_session_exists.sql`). Their
 comments (222:33-68) require an owner with no bypass.
+
+**Measured on `aroh-sql-test` (task 4238):** no role has `BYPASSRLS`, so 9
+lookups that must see every tenant saw no row. Migration 550 (task 4416)
+fixes them:
+
+- The NOLOGIN role `acb_definer` owns the 9 lookups. It has no bypass.
+- Each table that they read has one SELECT policy `TO acb_definer USING (true)`.
+- The owner joins the role with SET and without INHERIT. So FORCE RLS still
+  binds a session of the owner.
+- `infra/postgres/README.md` gives the rule for a later migration.
+
+The app sign-in needs `IDENTITY_CUTOVER=true` and `ACB_GRAPH_TENANT_BIND=true`
+as well (`docs/EXTERNAL_POSTGRES.md` §3.1). Without them, the access lookup
+reads `app_user` with no tenant bound.
 
 ### 4.4 What AROH-1 must test
 

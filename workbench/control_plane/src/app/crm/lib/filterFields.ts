@@ -19,7 +19,14 @@ import {
 } from "./filterBar";
 import { fillLabel, fillOf, type FieldDef } from "./fields";
 import type { EntitySlug } from "./types";
-import type { CrmView, RangeKey } from "./urlState";
+import {
+  LINKED_PARAMS,
+  hasLinked,
+  type CrmView,
+  type Linked,
+  type LinkedParam,
+  type RangeKey,
+} from "./urlState";
 
 export type FilterGroup = "Dates" | "Choices" | "Numbers" | "Other";
 
@@ -155,12 +162,28 @@ export function rangeText(
 }
 
 /** One chip of row 2: a filter in force that the member can reopen or remove. */
-export type FilterChip = { id: string; label: string };
+export type FilterChip = {
+  id: string;
+  label: string;
+  /** The chip has no editor: the member can only remove it (CRM-UI-4). */
+  fixed?: boolean;
+};
+
+/** The chip id of a relation filter, before the parameter name. */
+const LINKED_CHIP = "linked:";
+
+/** What a relation chip says before the name of its record is read. */
+const LINKED_WAIT: Record<LinkedParam, string> = {
+  company_id: "Company: …",
+  contact_id: "Contact: …",
+};
 
 /**
- * The chips for the filters in force, in panel order: the date ranges, the
- * source, Converted, then the custom fields. Owner and stage have their own
- * controls and the search has its box, so they make no chip.
+ * The chips for the filters in force: the relation filters (CRM-UI-4), then,
+ * in panel order, the date ranges, the source, Converted and the custom
+ * fields. Owner and stage have their own controls and the search has its box,
+ * so they make no chip. *linkedWords* holds the words of each relation chip,
+ * with the name of its record.
  *
  * ⚠️ A range shows even when the entity does not offer it (a link can carry
  * `close_from` on leads), so a narrowed list never hides why.
@@ -169,8 +192,17 @@ export function activeFilterChips(
   view: CrmView,
   fields: readonly FilterField[],
   thisYear = new Date().getFullYear(),
+  linkedWords: Linked = {},
 ): FilterChip[] {
   const chips: FilterChip[] = [];
+  for (const key of LINKED_PARAMS) {
+    if (!view.linked?.[key]) continue;
+    chips.push({
+      id: `${LINKED_CHIP}${key}`,
+      label: linkedWords[key] ?? LINKED_WAIT[key],
+      fixed: true,
+    });
+  }
   for (const [label, id, from, to] of RANGE_PAIRS) {
     if (view.ranges[from] || view.ranges[to]) {
       chips.push({
@@ -198,6 +230,12 @@ export function activeFilterChips(
 
 /** The view without the filter that a chip names. */
 export function removeFilter(view: CrmView, chipId: string): CrmView {
+  const linkedKey = LINKED_PARAMS.find((key) => chipId === `${LINKED_CHIP}${key}`);
+  if (linkedKey) {
+    const linked = { ...view.linked };
+    delete linked[linkedKey];
+    return { ...view, linked };
+  }
   const pair = RANGE_PAIRS.find(([, id]) => id === chipId);
   if (pair) {
     const ranges = { ...view.ranges };
@@ -217,7 +255,8 @@ export function anyFilter(view: CrmView): boolean {
     activeCount(view) > 0 ||
     Boolean(view.statusId) ||
     Boolean(view.q.trim()) ||
-    view.includeConverted
+    view.includeConverted ||
+    hasLinked(view)
   );
 }
 

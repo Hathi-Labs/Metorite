@@ -608,7 +608,7 @@ class TenantRedis:
     async def decrby(self, k: TenantKey, amount: int = 1) -> Any:
         return await self._client.decrby(self._raw(k), amount)
 
-    # -- lists (steer signals are a durable list today) ---------------------
+    # -- lists (the steer store of ``orchestrator.steer``, task 4348) ----------
 
     async def rpush(self, k: TenantKey, *values: Any) -> Any:
         return await self._client.rpush(self._raw(k), *values)
@@ -618,6 +618,34 @@ class TenantRedis:
 
     async def llen(self, k: TenantKey) -> Any:
         return await self._client.llen(self._raw(k))
+
+    async def ltrim(self, k: TenantKey, start: int, end: int) -> Any:
+        """``LTRIM``: keep only the items from *start* to *end* (task 4348)."""
+        return await self._client.ltrim(self._raw(k), start, end)
+
+    async def lrem(self, k: TenantKey, count: int, value: Any) -> Any:
+        """``LREM``: remove up to *count* items equal to *value* (task 4348)."""
+        return await self._client.lrem(self._raw(k), count, value)
+
+    # -- generic keys, two at once -----------------------------------------
+
+    async def rename(self, src: TenantKey, dst: TenantKey) -> Any:
+        """``RENAME`` *src* to *dst*. Both keys must belong to ONE org.
+
+        A rename moves a whole value. Across two orgs it would move the data
+        of one tenant into the key space of another, so the wrapper refuses
+        it with :class:`TenantMismatch` before it sends a command. Redis
+        raises when *src* does not exist (``orchestrator.steer``, task 4348).
+        """
+        if (
+            isinstance(src, TenantKey) and isinstance(dst, TenantKey)
+            and src.organization_id != dst.organization_id
+        ):
+            raise TenantMismatch(
+                f"Cannot rename {src.value!r} to {dst.value!r}: the keys belong to "
+                f"two organizations ({src.organization_id!r}, {dst.organization_id!r})."
+            )
+        return await self._client.rename(self._raw(src), self._raw(dst))
 
     # -- hashes (cost rollups, room presence) -------------------------------
 
@@ -832,7 +860,9 @@ BINARY_POOL_MAX_CONNECTIONS = 4
 _BLOCKING_POOL: Any = None
 
 #: Connection ceiling of the blocking pool. One connection for each open feed.
-BLOCKING_POOL_MAX_CONNECTIONS = 16
+#: Task 570 moved the live room tail (``gateway.room_stream``) here from its
+#: own pool of 16, so the ceiling is the two ceilings of before: 16 + 16.
+BLOCKING_POOL_MAX_CONNECTIONS = 32
 
 
 def get_tenant_redis(*, binary: bool = False, blocking: bool = False) -> TenantRedis:

@@ -127,7 +127,9 @@ def test_box_health_writes_one_line_with_slots_and_queue(env, tmp_path):
     time.sleep(0.8)
     subprocess.run(["bash", str(HEALTH)], check=True, timeout=60, env={
         **e, "BOX_HEALTH_OUT": str(out), "BOX_HEALTH_PRESSURE": str(pressure),
-        "BOX_HEALTH_CLAUDE": str(claude), "BOX_HEALTH_KEEPER_LOG": str(keeper)})
+        "BOX_HEALTH_CLAUDE": str(claude), "BOX_HEALTH_KEEPER_LOG": str(keeper),
+        # A temp HOME holds no runner token, so the run sends no record (IDLE-6b).
+        "HOME": str(tmp_path)})
     held.wait(timeout=30)
     [row] = [ln.split("\t") for ln in out.read_text(encoding="utf-8").splitlines()]
     assert len(row) == 15
@@ -155,7 +157,7 @@ def _fake_docker(tmp_path: Path, names: list[str]) -> dict:
         "esac\n", encoding="utf-8")
     (bin_ / "docker").chmod(0o755)
     return {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "METORITE_BOX_LIMITS": "1",
-            "METORITE_SCRATCH_LOG_DIR": str(tmp_path)}
+            "METORITE_SCRATCH_LOG_DIR": str(tmp_path), "METORITE_SCRATCH_LEASE_DIR": str(tmp_path / "lease")}
 
 
 SETS = ["metorite-scratch-console", "metorite-scratch-tenant",
@@ -179,3 +181,18 @@ def test_dev_db_cap_is_off_away_from_the_box_and_counts_no_own_set(tmp_path):
         res = subprocess.run(["bash", str(REPO / "scripts" / "dev_db.sh")], capture_output=True, text=True,
                              timeout=60, env={**env, **extra})
         assert "scratch sets run on this box already" not in res.stdout + res.stderr, extra
+
+
+def test_dev_db_cap_counts_a_two_digit_slot_and_no_own_one(tmp_path):
+    """Task 4699: a -s10 or -s11 set counts toward the cap, and the own slot does not."""
+    sets = ["metorite-scratch-console-s10", "metorite-scratch-tenant-s10",
+            "metorite-scratch-console-s11", "metorite-scratch-tenant-s11",
+            "metorite-scratch-console-s3", "metorite-scratch-tenant-s3"]
+    env = _fake_docker(tmp_path, sets)
+    res = subprocess.run(["bash", str(REPO / "scripts" / "dev_db.sh")], capture_output=True, text=True,
+                         timeout=60, env={**env, "METORITE_SCRATCH_SLOT": "12"})
+    assert res.returncode == 1
+    assert "3 scratch sets run on this box already" in res.stdout + res.stderr
+    res = subprocess.run(["bash", str(REPO / "scripts" / "dev_db.sh")], capture_output=True, text=True,
+                         timeout=60, env={**env, "METORITE_SCRATCH_SLOT": "10"})
+    assert "scratch sets run on this box already" not in res.stdout + res.stderr

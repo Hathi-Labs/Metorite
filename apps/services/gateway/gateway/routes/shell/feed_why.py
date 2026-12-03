@@ -8,6 +8,12 @@ holds no title, no name and no other text from a record. The one value it
 takes from a card is a count or the label of a priority cell. Each sentence
 shows only when its rule is true.
 
+**Row 7, the lowered kind** (LOOP-4c). The classes come from
+``reach.classes.reach_class``, so this module holds no copy of the rules of
+LOOP-5. Two limits keep the sentence true. The main kind alone must reach,
+because the sentence names "this kind". A card with ``block_soon`` says
+nothing, because the feed answer does not hold ``facts.notify_me``.
+
 **One caller.** ``feed.feed_answer`` adds ``why_seen`` to each card of its
 answer, after the order and the cut, and only for an org in
 ``MY_DAY_LEARN_ORGS`` whose state read and learned read both succeeded (W1).
@@ -15,7 +21,8 @@ answer, after the order and the cut, and only for an org in
 brief see none.
 
 The order of the list is the order of the table: the group, the time, the
-priority, the promise, what the feed learned, then the visits of the day.
+priority, the promise, what the feed learned, the visits of the day, then the
+lowered kind.
 
 Fence: ``tests/unit/test_feed_why.py`` holds one pass case and one fail case
 for each row of W3.
@@ -28,6 +35,7 @@ from datetime import datetime
 from typing import Any
 
 from acb_common.priority import CELL_META
+from gateway.reach import classes
 from gateway.routes.shell import feed_rank, state
 from gateway.routes.shell.needs import _instant
 
@@ -60,6 +68,9 @@ RANKS_LOWER = ('In today\'s count of the last 30 days, you marked this kind "Not
                'than you acted on it, so it ranks lower.')
 NOT_LOWERED = ('In today\'s count, your "Not useful" marks on this kind outnumber your acts. '
                'This card needs you, so they do not lower it.')
+#: Row 7. The count is the one of the learner, so the two never differ.
+HELD_BACK = (f'In today\'s count, you marked this kind "Not useful" {state.LOWER_AFTER} times '
+             "or more, so it is not sent to you as an interrupt. It stays here.")
 
 
 def _kinds(card: Mapping[str, Any]) -> set[Any]:
@@ -129,6 +140,26 @@ def _visits_line(card: Mapping[str, Any], acted: Set[str]) -> str | None:
             "a little lower.")
 
 
+def _held_line(card: Mapping[str, Any], taught: state.Learned) -> str | None:
+    """Row 7: the learner holds this card back (``proactive_loop.md`` §7.3).
+
+    The main kind alone must reach, and the whole card with the lowered set
+    must not. So the main kind is in the set: any other main kind would still
+    reach. A folded mention that is not lowered still interrupts.
+
+    A ``block_soon`` card says nothing. With ``BRIEF_EXCEPTIONS`` on, the
+    reach loop sets ``facts.notify_me`` for a member with ``block_notify``,
+    and then the class stays. The feed answer does not hold that fact."""
+    if classes.BLOCK_SOON in _kinds(card):
+        return None
+    alone = classes.reach_class({**card, "folded": []})
+    if alone not in classes.REACHING:
+        return None
+    if classes.reach_class(dict(card), taught.lowered) in classes.REACHING:
+        return None
+    return HELD_BACK
+
+
 def explain(card: Mapping[str, Any], taught: state.Learned, acted: Set[str],
             now: datetime) -> list[str]:
     """Why one card of the answer is where it is, as the sentences of W3.
@@ -145,5 +176,6 @@ def explain(card: Mapping[str, Any], taught: state.Learned, acted: Set[str],
         PROMISE if "promise_due" in _kinds(card) else None,
         _learned_line(card, taught),
         _visits_line(card, acted),
+        _held_line(card, taught),
     )
     return [line for line in lines if line]

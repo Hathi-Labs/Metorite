@@ -63,6 +63,7 @@ from typing import Any
 from urllib.parse import quote
 
 from acb_common import get_logger
+from acb_common.brand import branded
 from acb_common.card_body import one_line
 from acb_common.paging import paged
 
@@ -101,10 +102,10 @@ MAX_ID_CHARS = 200
 _WHAT = ("chats", "topics")
 _ACTS = ("rename", "archive", "restore", "move", "new_topic")
 
-_ON_WHATSAPP = ("Nothing was done. Your chat list belongs to the Metorite web app. Open the "
-                "assistant there to change it.")
-_NO_MEMBER = ("Nothing was done. Metorite could not confirm who asked in this chat. Use your "
-              "chat list in the assistant.")
+_ON_WHATSAPP = (branded("Nothing was done. Your chat list belongs to the Metorite web app. Open the "
+                "assistant there to change it."))
+_NO_MEMBER = (branded("Nothing was done. Metorite could not confirm who asked in this chat. Use your "
+              "chat list in the assistant."))
 _SHARED_ROOM = ("Nothing was done. Each person in a shared chat sees the answer, and your chat "
                 "list is your own. Ask in your own chat.")
 _BAD_WHAT = "what is chats or topics. Nothing was read."

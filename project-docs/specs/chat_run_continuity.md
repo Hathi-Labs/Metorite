@@ -1480,6 +1480,19 @@ slice, a slow tool ran with no word, or it failed at its cap.
    body, for example a Projects, CRM or email write (`request_confirmation`,
    `ask_questions`). Such a tool stops its timer at the card. Its line goes,
    and the call gets no second line after the answer.
+5. **A quiet step sends no second line** (SBX-21a, task 3982,
+   `agent_sandbox.md` §12.11 decision 4). An inline `build_tool` or `run_tool`
+   call wraps its body in `progress_notice.quiet_step()`. The step puts the
+   closed event `quiet_step` with the value `{"on": true}` or
+   `{"on": false}`, and no other key. Inside the step, the timer of the call
+   stops, as at a card. The step takes the "showing" place of rule 3 and sends
+   no `progress` event. So a parallel slow call gets its line only after
+   "off". The event marks the run. The first overlapping step sends "on",
+   and the last one sends "off". So a client with one boolean stays right.
+   The step sends "off" on each exit path. Only
+   `user_tool_build.inline_on` opens it, so with `USER_TOOL_INLINE_ORGS`
+   empty no run sends it. The fold and `executor._is_answer_event` drop it.
+   Fence: `tests/unit/test_user_tool_progress_line.py`.
 
 **The event.** The line is one `CUSTOM` event on the run's own queue, the
 channel of `navigate`:
@@ -1539,6 +1552,7 @@ names (`bot_run.long_reads_on`). Every other org keeps 240 s and 300 s.
 | Native idle watchdog, a tool open | `orchestrator/watchdog.py:46` | 600 s | Holds |
 | Idle watchdog, a card waits | `orchestrator/watchdog.py:47` | 3600 s | Holds |
 | One tool call, Tier 1.5 and Tier 2 shim | `orchestrator/watchdog.py:49` | 300 s | Holds |
+| A `build_tool` or `run_tool` call (SBX-20a, task 3981, 2026-12-01) | `progress_notice.hold_alive`, `executor._HOLD_BEATS`, `executor._SHIM_LONG_TOOLS` | One `user_tool.held` beat each 60 s resets the native idle watchdog, and no relay keeps it. The shim does not cut the call. The beats stop after the step budgets plus 120 s, so a stuck await then trips the watchdog again. Fence: `tests/unit/test_long_tool_liveness.py` | Holds |
 | A delegated run | `acb_skills/agent_tools.py:65` | 900 s | Holds |
 | The relay subscriber read | `orchestrator/stream_relay.py:283` | 30 s, then it reads again | Holds |
 | The relay stream and the active flag | `orchestrator/stream_relay.py:86` | 3600 s, renewed on each event | Holds |

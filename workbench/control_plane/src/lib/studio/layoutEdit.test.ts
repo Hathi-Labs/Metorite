@@ -5,6 +5,8 @@
  * Mutation 1: drop the block check in `setRegionViews`. "refuses a view of another block" turns red.
  * Mutation 2: let `setPageLayout` keep `cells` on a preset page. "leaves no grid on a preset page" turns red.
  * Mutation 3: drop the `keepCounts` call. "refuses a change that breaks a counted rail row" turns red.
+ * Mutation 4 (STU-AF7b): drop the `hasSections` test of `setPageLayout`. "refuses each layout for a page with
+ * sections" turns red.
  */
 import { describe, expect, it } from "vitest";
 
@@ -85,6 +87,27 @@ describe("setPageLayout", () => {
     for (const j of [null, undefined, 5, "x", [], {}, { pages: 5 }, { pages: [null] }]) {
       expect(setPageLayout(j, "p", "board")).toBe(j);
     }
+  });
+});
+
+describe("a page with sections (STU-AF7b: a change of layout loses nothing)", () => {
+  const sections = [{ id: "open", title: "Open", cells: [{ view: "t1" }] }, { id: "done", title: "Done", cells: [{ view: "d1" }] }];
+  const sectioned = (patch: Record<string, unknown> = {}) =>
+    deepFreeze({ studio: 1, views, pages: [{ id: "p", sections, side: { view: "d1" }, ...patch }] });
+
+  it("refuses each layout for a page with sections, and the free grid too", () => {
+    const m = sectioned();
+    for (const layout of [...LAYOUTS, null]) expect(setPageLayout(m, "p", layout), String(layout)).toBe(m);
+    // An invalid draft with a preset AND sections stays as it is too: each switch of it keeps the sections.
+    const both = sectioned({ side: undefined, layout: "list_detail", regions: { list: ["t1"] } });
+    for (const layout of [...LAYOUTS, null]) expect(setPageLayout(both, "p", layout), String(layout)).toBe(both);
+  });
+  it("counts no left-out view for a change that it refuses", () => {
+    expect(presetDrops(sectioned(), "p", "board")).toBe(0);
+  });
+  it("still changes a page whose sections list is empty", () => {
+    const m = deepFreeze({ studio: 1, views, pages: [{ id: "p", cells: [{ view: "t1" }], sections: [] }] });
+    expect(setPageLayout(m, "p", "table_workspace")).not.toBe(m);
   });
 });
 

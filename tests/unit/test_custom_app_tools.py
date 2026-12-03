@@ -424,6 +424,12 @@ async def test_each_part_reads_its_own_route(gw: Gateway, part: str, handler: st
     assert gw.handlers() == [handler]
     if "rows" in out:
         assert PLANTED not in _outside(out, "rows")
+        # Task 3849: the f-string label of each part. These four labels are
+        # the _DYNAMIC entry of test_fold_keeps_frames_whole.py, and each is
+        # in FRAME_LABELS, so no part takes the generic label.
+        _token, label, _body = _block(out["rows"])
+        assert label == f"APP {part.upper()}"
+        assert part in ("versions", "grants", "checkpoints", "files")
 
 
 async def test_a_file_read_is_framed_and_a_long_file_says_it_is_cut(gw: Gateway) -> None:

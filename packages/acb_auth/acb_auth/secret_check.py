@@ -122,8 +122,10 @@ REQUIRED: tuple[Need, ...] = (
 
 #: Each secret-like setting that no service needs at start, and why.
 OPTIONAL: MappingProxyType[str, str] = MappingProxyType({
-    # Provider keys: deprecated, the key store holds them (acb_llm.key_store).
-    **{name: "deprecated bootstrap key; the key store holds provider keys"
+    # Provider keys: the operator's PLATFORM keys. With BYOK off, every direct
+    # call sends the env key. With BYOK on, an organization's stored key wins
+    # (acb_llm.key_store.provider_key). Not needed at start.
+    **{name: "platform provider key; a model call needs it unless the org brings its own (BYOK)"
        for name in ("gemini_api_key", "openai_api_key", "anthropic_api_key",
                     "openrouter_api_key", "deepseek_api_key", "groq_api_key",
                     "mistral_api_key", "together_api_key")},
@@ -141,6 +143,7 @@ OPTIONAL: MappingProxyType[str, str] = MappingProxyType({
     "crm_zoho_client_secret": "CRM connect; the start route answers 503 when empty",
     "github_app_client_secret": "GitHub App; empty means the App is not set up",
     "github_app_webhook_secret": "its reader refuses: the GitHub webhook answers 503",
+    "release_record_secret": "its reader refuses: POST /releases answers 404 when empty",
     "mutation_pr_token": "self-mutation PRs; falls back to github_token, gated",
     "object_store_secret_access_key": "object store; a call with no key fails at use",
     "object_store_auth_password": "object store; a call with no password fails at use",

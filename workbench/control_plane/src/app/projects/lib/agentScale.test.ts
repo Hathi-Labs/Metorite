@@ -15,6 +15,10 @@ import {
 import { BEN, fleet, mapOf, run, session } from "./agentLensesFixtures";
 import { parseAgentMap } from "./agentMap";
 import {
+  ENDED_AFTER_MS,
+  endedIds,
+  idleWorkText,
+  idleWorkTotal,
   questionStops,
   stepStop,
 } from "./agentScale";
@@ -129,5 +133,51 @@ describe("the windowed list", () => {
   it("holds the whole height whatever the scroll", () => {
     const end = windowRange(heights, 1e9, 400);
     expect(end.before + end.after + (end.end - end.start) * 40).toBe(500 * 40);
+  });
+});
+
+describe("SW-107d: a dispatcher of an open lane does not fold", () => {
+  const NOW = Date.parse("2026-11-26T12:00:00Z");
+  const old = new Date(NOW - ENDED_AFTER_MS - 1000).toISOString();
+  const ids = (sessions: unknown[], lines: unknown[]) =>
+    [...endedIds(buildLensModel(mapOf(sessions, [], lines)).sessions, NOW)].sort();
+  const boss = (state: string) => session("boss", { state, run_count: 0 });
+  const line = [{ from: "boss", to: "lane" }];
+
+  it("keeps a done dispatcher with a line to a working lane", () => {
+    expect(ids([boss("done"), session("lane", { state: "working" })], line)).toEqual([]);
+  });
+  it("keeps a failed dispatcher with a line to a working lane", () => {
+    expect(ids([boss("failed"), session("lane", { state: "working" })], line)).toEqual([]);
+  });
+  it("folds a done dispatcher whose only lane ended", () => {
+    expect(ids([boss("done"), session("lane", { state: "done" })], line)).toEqual(["boss", "lane"]);
+  });
+  it("folds a done session with no line as before", () => {
+    expect(ids([boss("done"), session("lane", { state: "working" })], [])).toEqual(["boss"]);
+  });
+  it("does not keep a dispatcher for a lane that folded as quiet for a day", () => {
+    const lane = session("lane", { state: "quiet", last_at: old });
+    expect(ids([boss("done"), lane], line)).toContain("boss");
+  });
+});
+
+describe("idle work (IDLE-6c)", () => {
+  const row = (offline: boolean, idle_counts: Record<string, unknown>) => ({ offline, idle_counts });
+  it("sums would over S1 to S7 and UNKNOWN, and skips did", () => {
+    const m = [row(false, { S1: { did: 9, would: 2 }, S7: { did: 0, would: 3 }, UNKNOWN: { did: 1, would: 1 }, RESCUE: { did: 0, would: 50 } })];
+    expect(idleWorkTotal(m)).toBe(6);
+    expect(idleWorkText(6)).toBe("Idle work (6)");
+  });
+  it("skips offline rows and adds the rest", () => {
+    const m = [row(true, { S1: { did: 0, would: 40 } }), row(false, { S2: { did: 0, would: 4 } }), row(false, { S3: { did: 0, would: 1 } })];
+    expect(idleWorkTotal(m)).toBe(5);
+  });
+  it("gives null, never 0, for no read, an empty read, all offline, or no would", () => {
+    expect(idleWorkTotal(null)).toBeNull();
+    expect(idleWorkTotal([])).toBeNull();
+    expect(idleWorkTotal([row(false, {})])).toBeNull();
+    expect(idleWorkTotal([row(true, { S1: { did: 0, would: 5 } })])).toBeNull();
+    expect(idleWorkTotal([row(false, { S1: { did: 3, would: 0 }, S2: "x", S3: { would: "7" } })])).toBeNull();
   });
 });

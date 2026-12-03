@@ -21,13 +21,14 @@ import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 
 import * as api from "../lib/api";
-import { countLines, formatCount, type RecordCounts, type ResetThen } from "../lib/setup";
+import { countRows, formatCount, type RecordCounts, type ResetThen } from "../lib/setup";
 import {
   CONFIRM_WORD,
   INITIAL,
   STEPS,
   canConfirm,
   confirmLabel,
+  COPY_NOT_IN_ZIP,
   countsSentence,
   runDownload,
   runStartOver,
@@ -36,6 +37,7 @@ import {
   type StartOverState,
 } from "../lib/startOver";
 import { invalidateCrmMode } from "../lib/useCrmMode";
+import { productName } from "@/lib/brand";
 
 const STEP_TITLES = ["Records", "Copy", "Confirm"] as const;
 
@@ -58,6 +60,8 @@ export function StartOverBody({
   onCancel: () => void;
 }) {
   const total = counts?.total ?? 0;
+  const salesforce = counts?.salesforce_records ?? 0;
+  const copyRow = countRows(counts?.counts, salesforce).copy;
   const at = STEPS.indexOf(state.step);
   return (
     <div className="flex flex-col gap-4 px-5 pb-5">
@@ -77,9 +81,9 @@ export function StartOverBody({
 
       {state.step === "counts" && (
         <>
-          <p className="text-xs text-muted-foreground">{countsSentence(total)}</p>
+          <p className="text-xs text-muted-foreground">{countsSentence(total, salesforce)}</p>
           <dl className="divide-y divide-border/60 rounded-lg border border-border">
-            {countLines(counts?.counts).map((line) => (
+            {countRows(counts?.counts, salesforce).own.map((line) => (
               <div key={line.key} className="flex items-center gap-3 px-3 py-1.5 text-xs">
                 <dt className="flex-1 text-muted-foreground">{line.label}</dt>
                 <dd className="tabular-nums text-foreground">{formatCount(line.count)}</dd>
@@ -89,6 +93,12 @@ export function StartOverBody({
               <dt className="flex-1 text-foreground">In all</dt>
               <dd className="tabular-nums text-foreground">{formatCount(total)}</dd>
             </div>
+            {copyRow && (
+              <div className="flex items-center gap-3 px-3 py-1.5 text-xs">
+                <dt className="flex-1 text-muted-foreground">{copyRow.label}</dt>
+                <dd className="tabular-nums text-foreground">{formatCount(copyRow.count)}</dd>
+              </div>
+            )}
           </dl>
         </>
       )}
@@ -97,7 +107,8 @@ export function StartOverBody({
         <div className="flex flex-col items-start gap-2">
           <p className="text-xs text-muted-foreground">
             Download a copy first. The ZIP holds one CSV file for each kind of record, with every
-            row. Metorite cannot give the records back after the change.
+            row. {productName()} cannot give the records back after the change.
+            {salesforce > 0 && ` ${COPY_NOT_IN_ZIP}`}
           </p>
           <Button
             variant="secondary"
@@ -167,7 +178,7 @@ export function StartOverBody({
             disabled={!canConfirm(state)}
             onClick={onConfirm}
           >
-            {confirmLabel(total)}
+            {confirmLabel(total, salesforce)}
           </Button>
         ) : (
           <Button

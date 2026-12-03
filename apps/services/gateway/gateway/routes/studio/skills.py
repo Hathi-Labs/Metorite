@@ -75,6 +75,22 @@ the two matchers of the turn, and it reads no body. Fence:
 move waits for the first to commit, then reads the new state, and
 :data:`TRANSITIONS` decides on that state.
 
+**The stop by a holder (STU-J3c-2, ``ai_studio_rows/J3c.md`` decision 6C).**
+With the org on ``WORKFLOW_STOP_ORGS``, ``PATCH /skills/{id}/state`` reads
+the skill through ``store.get_skill_to_stop``. The owner moves the own skill
+as before. Another member needs ``studio:publish``, checked before the read.
+Without it, the answer is the 404 of a skill that is not yours. A holder
+reaches only an ``org`` skill. A ``private`` or a ``group`` skill of another
+member is 404. A holder moves only ``published`` to ``paused`` and
+``paused`` to ``published`` (:data:`HOLDER_MOVES`). Each other legal move,
+such as an archive, is 403 :data:`OWNER_ONLY`. An illegal move stays 409. A
+resume runs the publish checks on the newest version of the owner. Each
+pause and each resume writes one ``app_audit`` row in the transaction of the
+move: ``kind='action'``, ``detail.op`` ``skill.pause`` or ``skill.resume``,
+``detail.subject`` ``skill`` and ``app_id`` the skill id. A no-op writes no
+row, and a failed insert rolls the move back. With the org off the flag, the
+route reads and writes as before J3c-2.
+
 **The test run (TOF-3b F4b).** ``POST /studio/skills/{id}/tests/run`` runs
 the tests of a skill on real turns, each in a dry run
 (``gateway.studio.skill_tests.run_suite``). Each test spends credits. The
@@ -105,6 +121,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
+from acb_common.brand import branded
 from acb_common.studio_manifest import MAX_DEPTH
 from acb_skills import skill_packs, tool_search
 from acb_skills.hidden_text import body_hidden_problem, hidden_problem
@@ -112,9 +129,11 @@ from acb_skills.skill_slug import slug_from_name  # the one shared slug (STU-F8a
 from acb_skills.tool_packs import MAX_PACK_TOOLS
 from fastapi import Body, Depends, HTTPException, Query
 from gateway.db import tenant_session as _tenant_session
+from gateway.routes.apps._common import record_app_audit_in
 from gateway.routes.studio import actions, flags
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.packages import SHARE_RIGHT
+from gateway.routes.workflows import stop_flag
 from gateway.studio import skill_tests
 from gateway.studio import skills_store as store
 from pydantic import BaseModel, StrictInt, ValidationError
@@ -138,6 +157,19 @@ TRANSITIONS: dict[str, frozenset[str]] = {
 #: The most characters of the words that the match reads. A turn reads the
 #: words that the member typed, and the matcher cuts them the same way.
 _MATCH_WORDS_MAX = 4000
+
+#: The moves that a holder of ``studio:publish`` may make on an ``org`` skill
+#: of another member (STU-J3c-2). Archive and the rest stay with the owner.
+HOLDER_MOVES: frozenset[tuple[str, str]] = frozenset({
+    ("published", "paused"), ("paused", "published"),
+})
+#: The ``detail.op`` of the audit row of each stop move (STU-J3c-2).
+STOP_OPS: dict[tuple[str, str], str] = {
+    ("published", "paused"): "skill.pause",
+    ("paused", "published"): "skill.resume",
+}
+OWNER_ONLY = ("Only the owner of this skill can make this move. A holder of "
+              "studio:publish can only pause it or resume it.")
 
 ADD_A_VERSION = "Add a version first"
 CHANGED = "The skill changed while it moved. Load it again, then try again."
@@ -554,9 +586,12 @@ async def set_skill_state(
     payload: Any = Body(None),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Move a skill of the caller along :data:`TRANSITIONS`."""
+    """Move a skill of the caller along :data:`TRANSITIONS`. With the org on
+    ``WORKFLOW_STOP_ORGS``, a holder of ``studio:publish`` pauses and resumes
+    an ``org`` skill of another member too (STU-J3c-2)."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
+    stop_on = stop_flag.stop_on(user.organization_id)
     sid = _skill_id(skill_id)
     target = _parse(_NewState, payload).state
     if target not in store.STATES:
@@ -569,17 +604,27 @@ async def set_skill_state(
             # The row lock holds until the commit. A second move waits here,
             # then reads the state that this move wrote, so two moves at
             # once cannot both pass TRANSITIONS.
-            skill = await store.get_skill(db, user.email, sid, for_update=True)
+            if stop_on:
+                skill = await store.get_skill_to_stop(
+                    db, user.email, sid, can_publish=user.has_permission(SHARE_RIGHT))
+            else:
+                skill = await store.get_skill(db, user.email, sid, for_update=True)
             if skill is None:
                 raise HTTPException(status_code=404, detail=NOT_FOUND)
+            # The owner of the row. For a holder it is another member, and
+            # each store call below names the owner, as the row holds it.
+            owner = skill.owner_email
             if skill.state == target:
                 return {"skill": _skill_out(skill)}
             if target not in TRANSITIONS.get(skill.state, frozenset()):
                 raise _refuse(409, _cannot_move(skill.state, target))
+            move = (skill.state, target)
+            if owner != user.email.strip().lower() and move not in HOLDER_MOVES:
+                raise _refuse(403, OWNER_ONLY)
             if target == "published":
                 newest = None
                 if skill.current_version:
-                    newest = await store.get_version(db, user.email, sid)
+                    newest = await store.get_version(db, owner, sid)
                 if newest is None:
                     raise _refuse(409, ADD_A_VERSION)
                 ids = _actions_of(newest.body)
@@ -592,13 +637,21 @@ async def set_skill_state(
                            or hidden_problem(skill.description, "description"))
                 if problem is not None:
                     raise _refuse(422, problem)
-            await store.set_state(db, user.email, sid, target)
+            await store.set_state(db, owner, sid, target)
             # The first read holds the row lock, so no version can come in
             # before the commit. This check is a second guard: a version that
             # came in after the first read is not the version this move checked.
-            after = await store.get_skill(db, user.email, sid)
+            after = await store.get_skill(db, owner, sid)
             if after is None or after.current_version != skill.current_version:
                 raise _refuse(409, CHANGED)
+            op = STOP_OPS.get(move)
+            if stop_on and op is not None:
+                # In the transaction of the move. A failed insert raises out
+                # of the session, and the move rolls back.
+                await record_app_audit_in(
+                    db, app_id=sid, user_email=user.email, kind="action",
+                    detail={"op": op, "subject": "skill"},
+                    app_version=skill.current_version)
     return {"skill": _skill_out(after)}
 
 
@@ -610,7 +663,7 @@ MAX_TEST_INPUTS = 1
 _CAP_TEXT = re.compile(r"[0-9]{1,9}(\.[0-9]{1,4})?")
 CAP_UNSET = "Skill tests have no credit cap yet. An owner must set the cap first."
 SUITE_RUNNING = "Your skill tests are running. Wait for them to end, then try again."
-SLOT_UNAVAILABLE = "Metorite cannot start skill tests now. Try again soon."
+SLOT_UNAVAILABLE = branded("Metorite cannot start skill tests now. Try again soon.")
 
 
 class _RunTests(BaseModel):

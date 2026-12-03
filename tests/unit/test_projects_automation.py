@@ -354,14 +354,33 @@ def test_a_ref_that_resolves_to_nothing_fails_the_node_rather_than_patching_noth
 @pytest.fixture(autouse=True)
 def _dispatch_on(monkeypatch):
     """The run is dark by default (`PROJECTS_AGENT_DISPATCH`). The tests of
-    the run need it ON. The OFF tests below take it away again."""
+    the run need it ON. The OFF tests below take it away again.
+
+    H-444 gap 4: the sink checks the member's ``agents:run:<name>`` before
+    the cap. The hermetic fake has no access tables, so the check passes
+    here. ``test_projects_agent_dispatch_reach_r8.py`` runs the real check."""
     monkeypatch.setenv(agent_dispatch.DISPATCH_FLAG, "1")
 
+    async def may_run(*_a: object) -> str:
+        return agent_dispatch.RUN_CHECK_OK
 
-def _assigned(task_id, assignees, org: str | None = DEFAULT_ORGANIZATION):
+    monkeypatch.setattr(agent_dispatch, "run_check", may_run)
+
+
+#: The member the emitter names on the event (H-240). The cap of H-444 gap 1
+#: refuses an event that names nobody, so the helper names one by default.
+ASSIGNER = "priya@fracktal.in"
+
+
+def _assigned(
+    task_id, assignees, org: str | None = DEFAULT_ORGANIZATION,
+    member: str | None = ASSIGNER,
+):
     payload = {"task_id": str(task_id), "assignees": assignees}
     if org is not None:
         payload["organization_id"] = org
+    if member is not None:
+        payload[agent_dispatch.MEMBER_KEY] = member
     return payload
 
 
@@ -446,7 +465,9 @@ def test_assigning_an_agent_records_the_handoff_BEFORE_the_run(monkeypatch, db, 
     bind_db(monkeypatch, db, (agent_dispatch,))
     seen_at_dispatch: list[int] = []
 
-    async def _fake_run(agent, message, task_id, organization_id, member="") -> None:
+    async def _fake_run(
+        agent, message, task_id, organization_id, member="", run_id="",
+    ) -> None:
         seen_at_dispatch.append(len(db.activities("agent_run")))
 
     monkeypatch.setattr(agent_dispatch, "_run_and_record", _fake_run)
@@ -475,7 +496,9 @@ def test_two_agents_on_one_assignment_each_get_a_run(monkeypatch, db, project):
     bind_db(monkeypatch, db, (agent_dispatch,))
     dispatched: list[str] = []
 
-    async def _fake_run(agent, message, task_id, organization_id, member="") -> None:
+    async def _fake_run(
+        agent, message, task_id, organization_id, member="", run_id="",
+    ) -> None:
         dispatched.append(agent)
 
     monkeypatch.setattr(agent_dispatch, "_run_and_record", _fake_run)
@@ -520,7 +543,9 @@ def test_the_sink_binds_the_events_tenant_explicitly(monkeypatch, db, project):
     """`[None]` here would mean the ambient form — the inheritance H4 forbids."""
     bind_db(monkeypatch, db, (agent_dispatch,))
 
-    async def _fake_run(agent, message, task_id, organization_id, member="") -> None:
+    async def _fake_run(
+        agent, message, task_id, organization_id, member="", run_id="",
+    ) -> None:
         return None
 
     monkeypatch.setattr(agent_dispatch, "_run_and_record", _fake_run)
@@ -560,7 +585,9 @@ def test_the_dispatch_loop_hands_the_events_tenant_to_every_run(
     bind_db(monkeypatch, db, (agent_dispatch,))
     seen: list[tuple] = []
 
-    async def _fake_run(agent, message, task_id, organization_id, member="") -> None:
+    async def _fake_run(
+        agent, message, task_id, organization_id, member="", run_id="",
+    ) -> None:
         seen.append((agent, task_id, organization_id))
 
     monkeypatch.setattr(agent_dispatch, "_run_and_record", _fake_run)
@@ -618,13 +645,12 @@ def test_the_run_is_handed_a_dict_payload_and_the_tenant_as_a_keyword(
     # The tenant is a keyword. The payload is agent-visible (R5, R11). The
     # run is never solo: its reply goes on the task timeline (WS-63 PZ-2,
     # personalization.md §5.1).
-    # H-240: an event with no member starts a run with no member, as before.
+    # H-240: the run acts for the member the event names.
     assert kwargs == {
-        "organization_id": DEFAULT_ORGANIZATION, "session_user": None,
+        "organization_id": DEFAULT_ORGANIZATION, "session_user": ASSIGNER,
         "solo_room": False,
     }
     assert "organization_id" not in payload
-    assert "user_email" not in payload
 
 
 # ── H-240: the run acts for the member who assigned the task ────────────────
@@ -651,6 +677,7 @@ def test_the_events_member_is_the_runs_session_user(monkeypatch, db, project):
     member from ``run_payload``, and this fails."""
     bind_db(monkeypatch, db, (agent_dispatch,))
     calls = _record_runs(monkeypatch)
+
     payload = _assigned(project.task.id, ["agent:researcher"])
     payload[agent_dispatch.MEMBER_KEY] = "priya@fracktal.in"
     run(_dispatch(payload))
@@ -660,20 +687,23 @@ def test_the_events_member_is_the_runs_session_user(monkeypatch, db, project):
     assert set(sent) == {"message", "mode", "source", "user_email"}
 
 
-@pytest.mark.parametrize("named", ["", "agent:researcher", "nobody", " "])
-def test_a_member_that_is_not_an_address_starts_a_run_with_no_member(
+@pytest.mark.parametrize("named", [None, "", "agent:researcher", "nobody", " "])
+def test_a_member_that_is_not_an_address_starts_no_run(
     monkeypatch, db, project, named,
 ):
     """H-240. Only a plain address names a member. An agent key never
-    becomes the run's member, so a run cannot act as an agent."""
+    becomes the run's member, so a run cannot act as an agent. H-444 gap 1:
+    an event that names nobody starts no run. The member reads one
+    ``capped`` row. The R8 fence is `test_projects_agent_dispatch_cap_r8.py`."""
     bind_db(monkeypatch, db, (agent_dispatch,))
     calls = _record_runs(monkeypatch)
-    payload = _assigned(project.task.id, ["agent:researcher"])
-    payload[agent_dispatch.MEMBER_KEY] = named
+    payload = _assigned(project.task.id, ["agent:researcher"], member=named)
     run(_dispatch(payload))
-    [(_agent, sent, kwargs)] = calls
-    assert kwargs["session_user"] is None
-    assert "user_email" not in sent
+    assert calls == []
+    rows = db.activities("agent_run")
+    assert [(r["body"], r["meta"]["state"], r["meta"]["reason"]) for r in rows] == [
+        (agent_dispatch.NO_MEMBER_BODY, "capped", "no_member"),
+    ]
 
 
 def test_an_agent_with_a_live_run_on_the_task_gets_no_second_run(
@@ -907,6 +937,11 @@ def test_the_sink_returns_while_the_run_is_still_running(monkeypatch, db, projec
         "started", "finished",
     ]
     assert not agent_dispatch._RUNS, "a finished run stayed in the set"
+    # H-444 gap 1: the ledger row of the run closes by its run id.
+    [ledger] = db.rows("pm_agent_dispatch_runs")
+    started = db.activities("agent_run")[0]["meta"]
+    assert ledger["run_id"] == started["run_id"]
+    assert (ledger["member"], ledger["close_state"]) == (ASSIGNER, "finished")
 
 
 # ── Dark by default: `PROJECTS_AGENT_DISPATCH` ──────────────────────────────

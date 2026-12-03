@@ -16,12 +16,14 @@ import { useState } from "react";
 
 import Icon from "@/components/Icon";
 import { ModeSwitch, type ModeOption } from "@/components/ModeSwitch";
+import ExportMenu from "@/components/ExportMenu";
 import Button from "@/components/ui/Button";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Input } from "@/components/ui/Input";
 import SelectButton, { OFF_DEFAULT } from "@/components/ui/SelectButton";
 
 import { type ViewMode, honoursGroupBy, honoursLanes } from "../lib/commands";
+import { exportNote } from "../lib/githubRepo";
 import {
   DEFAULT_GROUP_BY,
   GROUP_OPTIONS,
@@ -74,6 +76,7 @@ export type ViewSheetProps = Pick<
   | "onUpdateView"
   | "canSave"
   | "onExport"
+  | "fromIssues"
 > & {
   modes: readonly ModeOption<ViewMode>[];
   onMode: (next: ViewMode) => void;
@@ -128,6 +131,7 @@ export function ViewSheetBody({
   onUpdateView,
   canSave,
   onExport,
+  fromIssues = false,
   lenses,
   savedViews = true,
   tabs = true,
@@ -136,7 +140,6 @@ export function ViewSheetBody({
   const [naming, setNaming] = useState(false);
   const [viewName, setViewName] = useState("");
   const [pickingFields, setPickingFields] = useState(false);
-  const [exporting, setExporting] = useState(false);
 
   const axisOffered = (option: GroupBy, current: GroupBy): boolean =>
     (option !== "project" || spansProjects || current === "project") &&
@@ -268,23 +271,13 @@ export function ViewSheetBody({
         ) : null}
       </div>
 
-      <Button
+      <ExportMenu
         variant="secondary"
         size="sm"
-        icon="Download"
-        disabled={exporting}
-        title="Export these filters and columns as a CSV"
-        onClick={async () => {
-          setExporting(true);
-          try {
-            await onExport();
-          } finally {
-            setExporting(false);
-          }
-        }}
-      >
-        {exporting ? "Exporting…" : "Export"}
-      </Button>
+        onExport={onExport}
+        what="these filters and columns"
+        note={exportNote(fromIssues)}
+      />
 
       {savedViews ? (
       <div className="flex flex-col gap-1.5 border-t border-border pt-3">

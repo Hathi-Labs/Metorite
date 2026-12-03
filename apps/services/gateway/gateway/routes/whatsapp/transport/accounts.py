@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
+from gateway.routes.whatsapp import org_events as _org_events
 from gateway.routes.whatsapp.core import (
     WhatsAppAccountModel,
     _instantiate_provider,
@@ -187,10 +188,74 @@ async def verify_cloud_number(
     return profile
 
 
+def _encrypt_credentials(
+    credentials: dict[str, Any], phone_number_id: str, waba_id: str | None,
+) -> str:
+    """The encrypted blob of one account. Shared by :func:`persist_account`
+    and :func:`reverify_org_account`, so both store the same shape."""
+    creds = dict(credentials)
+    creds["phone_number_id"] = phone_number_id
+    creds.setdefault("waba_id", waba_id)
+    # Defence in depth: keep a caller graph_version only when it is a plain
+    # version. The provider also refuses a bad one when it reads the blob.
+    from whatsapp_ingestion.providers.factory import safe_graph_version
+    supplied_version = creds.pop("graph_version", None)
+    if supplied_version and safe_graph_version(supplied_version) == supplied_version:
+        creds["graph_version"] = supplied_version
+
+    from acb_llm.key_store import get_key_store
+    return get_key_store().encrypt(json.dumps(creds))
+
+
+#: WS-WB WB-1b: the org's own org row of a number, in the bound org.
+_OWN_ORG_ROW_SQL = """SELECT id FROM wa_accounts
+    WHERE phone_number_id = :pnid AND provider = 'cloud_api'
+      AND owner_kind = 'org'"""
+
+#: The states that a connect resets: none, or a lapse of org_events.
+_RESETS = ("(account_state IS NULL OR account_state IN ("
+           + ", ".join(f"'{w}'" for w in sorted(_org_events.LAPSE_STATES)) + "))")
+
+#: Verify the row again. A state of a lapse (or none) starts again: NULL,
+#: because no event came since, at the time of this connect, so an event
+#: older than the connect changes nothing. Any other state, such as a ban,
+#: keeps its value and its time (delta review B).
+_REVERIFY_SQL = f"""UPDATE wa_accounts
+    SET waba_id = :waba, credentials_encrypted = :creds,
+        waba_verified_at = now(),
+        account_state = CASE WHEN {_RESETS} THEN NULL ELSE account_state END,
+        account_state_at = CASE WHEN {_RESETS} THEN now() ELSE account_state_at END,
+        updated_at = now()
+  WHERE id = :id
+  RETURNING {_ACCOUNT_COLUMNS}"""
+
+
+async def reverify_org_account(
+    db: Any, *, phone_number_id: str, waba_id: str,
+    credentials: dict[str, Any],
+) -> Any | None:
+    """Verify the org's OWN org row of *phone_number_id* again, or None when
+    the bound org holds no such row (WS-WB WB-1b).
+
+    *db* is bound, so FORCE RLS hides a row of another org: that org's
+    INSERT then meets the index of migration 230 and gets 409. The caller
+    holds the account lock and has checked the claims."""
+    if not credentials.get("access_token"):
+        raise HTTPException(status_code=400, detail="access_token required")
+    own = (await db.execute(text(_OWN_ORG_ROW_SQL),
+                            {"pnid": phone_number_id})).fetchone()
+    if own is None:
+        return None
+    return (await db.execute(text(_REVERIFY_SQL), {
+        "id": own.id, "waba": waba_id,
+        "creds": _encrypt_credentials(credentials, phone_number_id, waba_id),
+    })).fetchone()
+
+
 async def persist_account(
     db: Any,
     *,
-    user_id: str,
+    user_id: str | None,
     phone_number: str,
     phone_number_id: str,
     waba_id: str | None,
@@ -200,6 +265,8 @@ async def persist_account(
     verified_profile: dict[str, Any],
     sync_status: str = "importing",
     history_sync_state: str | None = None,
+    owner_kind: str = "member",
+    waba_verified: bool = False,
 ) -> Any:
     """Encrypt the credentials + insert a wa_account, returning the row. Shared by
     the manual create route AND the Embedded Signup flow (W12) so both write the
@@ -224,58 +291,76 @@ async def persist_account(
     never a 500. Two indexes can refuse it: migration 102's
     ``UNIQUE (user_id, phone_number_id)``, and WA-C1's platform-wide index on a
     Cloud API ``phone_number_id`` (F7). The violation aborts the transaction,
-    so the caller's session rolls back on the raised 409."""
+    so the caller's session rolls back on the raised 409.
+
+    WS-WB WB-1b (``whatsapp_bots.md`` §14.3). ``owner_kind='org'`` saves an
+    org number: ``user_id`` must be None, the row is never a member's
+    default, and ``waba_verified`` sets ``waba_verified_at``. Only the org
+    connect (``routes/whatsapp/org_numbers.py``) passes them, after Meta
+    listed the number under the account id, under the account lock. A member
+    row never gets ``waba_verified_at``, so it never answers the resolver."""
     if not credentials.get("access_token"):
         raise HTTPException(status_code=400, detail="access_token required")
     if not isinstance(verified_profile, dict):
         raise TypeError("persist_account needs the profile Meta verified")
+    org_row = owner_kind == "org"
+    if owner_kind not in ("member", "org"):
+        raise ValueError(f"unknown owner_kind {owner_kind!r}")
+    if org_row != (user_id is None):
+        raise ValueError("an org row has no user_id, and a member row has one")
+    if waba_verified and not (org_row and waba_id):
+        raise ValueError("only an org row with an account id is verified")
 
     # The provider reads phone_number_id/waba_id from the creds blob — fold them
     # in so the stored blob is self-contained. The number is the one Meta
     # verified, so a blob cannot name a second number.
-    creds = dict(credentials)
-    creds["phone_number_id"] = phone_number_id
-    creds.setdefault("waba_id", waba_id)
-    # Defence in depth: keep a caller graph_version only when it is a plain
-    # version. The provider also refuses a bad one when it reads the blob.
-    from whatsapp_ingestion.providers.factory import safe_graph_version
-    supplied_version = creds.pop("graph_version", None)
-    if supplied_version and safe_graph_version(supplied_version) == supplied_version:
-        creds["graph_version"] = supplied_version
+    encrypted = _encrypt_credentials(credentials, phone_number_id, waba_id)
 
-    from acb_llm.key_store import get_key_store
-    store = get_key_store()
-    encrypted = store.encrypt(json.dumps(creds))
+    if org_row:
+        # An org row has no member, so it is nobody's default. The index of
+        # migration 230 refuses a number that any row holds.
+        is_first = False
+    else:
+        existing = (await db.execute(
+            text("""SELECT id FROM wa_accounts
+                    WHERE user_id = :uid AND phone_number_id = :pnid"""),
+            {"uid": user_id, "pnid": phone_number_id},
+        )).fetchone()
+        if existing:
+            raise HTTPException(status_code=409, detail=ALREADY_CONNECTED)
 
-    existing = (await db.execute(
-        text("""SELECT id FROM wa_accounts
-                WHERE user_id = :uid AND phone_number_id = :pnid"""),
-        {"uid": user_id, "pnid": phone_number_id},
-    )).fetchone()
-    if existing:
-        raise HTTPException(status_code=409, detail=ALREADY_CONNECTED)
+        # First account for this user becomes the default.
+        is_first = (await db.execute(
+            text("SELECT COUNT(*) FROM wa_accounts WHERE user_id = :uid"),
+            {"uid": user_id},
+        )).scalar() == 0
 
-    # First account for this user becomes the default.
-    is_first = (await db.execute(
-        text("SELECT COUNT(*) FROM wa_accounts WHERE user_id = :uid"),
-        {"uid": user_id},
-    )).scalar() == 0
-
+    # The member INSERT is the one of WS-20, column for column. The org
+    # INSERT adds `owner_kind` and `waba_verified_at` (WB-1b).
+    # An org row starts with no state (no event came), at the time of the
+    # connect, so an account event older than the connect changes no state
+    # of it (WB-1b, delta review B).
+    org_columns = ", owner_kind, waba_verified_at, account_state_at" if org_row else ""
+    org_values = (", 'org', CASE WHEN CAST(:verified AS boolean) THEN now() END,"
+                  " now()" if org_row else "")
+    params = {"id": str(uuid4()), "uid": user_id,
+              "phone": phone_number, "pnid": phone_number_id,
+              "waba": waba_id, "name": display_name, "creds": encrypted,
+              "verify": webhook_verify_token, "sync_status": sync_status,
+              "is_default": is_first, "history_sync_state": history_sync_state}
+    if org_row:
+        params["verified"] = bool(waba_verified)
     try:
         inserted = await db.execute(
             text(f"""INSERT INTO wa_accounts
                       (id, user_id, phone_number, phone_number_id, waba_id,
                        display_name, credentials_encrypted, webhook_verify_token,
-                       sync_status, is_default, history_sync_state)
+                       sync_status, is_default, history_sync_state{org_columns})
                     VALUES
                       (:id, :uid, :phone, :pnid, :waba, :name, :creds, :verify,
-                       :sync_status, :is_default, :history_sync_state)
+                       :sync_status, :is_default, :history_sync_state{org_values})
                     RETURNING {_ACCOUNT_COLUMNS}"""),
-            {"id": str(uuid4()), "uid": user_id,
-             "phone": phone_number, "pnid": phone_number_id,
-             "waba": waba_id, "name": display_name, "creds": encrypted,
-             "verify": webhook_verify_token, "sync_status": sync_status,
-             "is_default": is_first, "history_sync_state": history_sync_state},
+            params,
         )
     except IntegrityError as exc:
         if _is_unique_violation(exc):

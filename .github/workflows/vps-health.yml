@@ -245,6 +245,13 @@ jobs:
           # Fence: tests/unit/test_daily_release.py.
           git fetch -q origin release main
           want="$(git rev-parse origin/release)"
+          # CIV-30b: a slot ships `green/main` (CIV-30), so a red main holds
+          # the release by design. No `green/main` (a fetch error) keeps the
+          # message of a release that did not run.
+          green=""
+          if git fetch -q origin +refs/heads/green/main:refs/remotes/origin/green/main 2>/dev/null; then
+            green="$(git rev-parse origin/green/main)"
+          fi
           got="$(curl -s -m 25 "${BASE}/version" 2>/dev/null \
                  | python3 -c 'import json,sys; print(json.load(sys.stdin).get("sha",""))' \
                  2>/dev/null || true)"
@@ -265,8 +272,16 @@ jobs:
             lag=$(( (now - oldest) / 3600 ))
             pending="$(git rev-list --count origin/release..origin/main)"
             if [ "$lag" -ge 30 ] && [ "$RELEASE_HOLD" != "1" ]; then
-              echo "::error::release is ${pending} commit(s) behind main, and the oldest has waited ${lag}h. The daily release did not run."
-              echo "         Check: gh run list --workflow deploy.yml --event schedule"
+              if [ -n "$green" ] && [ "$green" = "$want" ]; then
+                # The slots ran and shipped green/main again. The cause is
+                # a red main: no batch passed after green/main.
+                red_since="$(git log --format=%H origin/green/main..origin/main | tail -n 1)"
+                echo "::error::release is ${pending} commit(s) behind main, and the oldest has waited ${lag}h. main has been red since ${red_since:0:12}. green/main holds the release."
+                echo "         Check: gh run list --workflow deploy.yml --event push --branch main"
+              else
+                echo "::error::release is ${pending} commit(s) behind main, and the oldest has waited ${lag}h. The daily release did not run."
+                echo "         Check: gh run list --workflow deploy.yml --event schedule"
+              fi
               rc=1
             else
               echo "release is ${pending} commit(s) behind main, oldest ${lag}h${RELEASE_HOLD:+ (RELEASE_HOLD=$RELEASE_HOLD)}. Normal under the daily clock."

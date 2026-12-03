@@ -98,6 +98,8 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.unit.r8_roles import alter_role
+
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
@@ -268,8 +270,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
@@ -497,6 +499,8 @@ class TestTheTeamsOfAMember:
             assert gannet.space not in r.text and "gannet" not in r.text.lower()
             top = tern_top(r.json())
             assert (top["level"], top["parent_project_id"]) == ("project", None)
+            # Task 3852. The null id does not make the top a root.
+            assert top["parent_hidden"] is True
         # The admin reads Gannet space, so the top names its parent. Team A
         # still holds only the project, and the space is no top of it.
         tree = await _ok(live, ADMIN, "/projects/tree")
@@ -504,6 +508,7 @@ class TestTheTeamsOfAMember:
         r = await _ok(live, ADMIN, "/projects/teams?team=team-a")
         assert "gannet" not in r.text.lower()
         assert tern_top(r.json())["parent_project_id"] == gannet.space
+        assert tern_top(r.json())["parent_hidden"] is False
         tops = {s["id"] for s in _team_row(r.json(), "team-a")["spaces"]}
         assert gannet.space not in tops
 

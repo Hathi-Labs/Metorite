@@ -26,6 +26,21 @@ Mutation table. Each row names a mutation and the test that it breaks.
 | E15 | ``write`` does not spend the limiter | ``test_a_hidden_op_is_the_same_404_as_an_unknown_op`` |
 | E16 | ``clean`` compares the raw key only | ``test_a_secret_field_goes_also_behind_a_hidden_character`` |
 | E17 | ``template._check_size`` takes ``0`` | ``test_a_page_size_outside_1_to_the_page_size_is_refused`` |
+| E18 | the route or ``org_read`` keeps its own copy of steps 6 to 9 | ``test_the_route_and_org_read_share_one_egress_seam`` |
+| E19 | the route sends past ``api_egress.fetch`` | ``test_the_route_and_org_read_send_through_the_same_fetch`` |
+
+API-8a S3a (task 4738), measured on 2026-12-01. Each row broke its tests.
+
+| # | Mutation | Test that fails |
+|---|---|---|
+| E20 | ``auth_headers`` drops the branch of ``none`` | ``test_sign_in_none_calls_with_no_sign_in_header_and_no_refresh`` |
+| E21 | ``ready`` passes ``auth.needs_refresh`` for every kind | the ``none`` test and ``test_key_header_sends_the_sealed_key_and_never_refreshes`` |
+| E22 | ``refresher`` raises for ``none`` and ``key_header`` | ``test_the_refresher_of_a_static_sign_in_does_not_raise`` |
+| E23 | ``ready`` skips ``token_is_plain`` for ``key_header`` too | ``test_a_short_or_odd_sealed_key_is_credential_unusable`` |
+| E24 | ``ready`` compares the sealed host for client credentials only | ``test_a_plain_host_that_differs_from_the_sealed_host_gets_no_request`` |
+| E25 | ``ready`` keeps the blob token for ``none`` | ``test_sign_in_none_never_sends_a_token_that_the_blob_holds`` |
+| E26 | ``test_read`` skips ``validate_org`` | ``test_the_test_read_sends_nothing_for_a_template_off_the_org_rules`` |
+| E27 | ``test_read`` takes a key for ``none``, any origin, or a short key | ``test_the_test_read_sends_nothing_for_a_bad_input`` |
 """
 
 from __future__ import annotations
@@ -183,7 +198,10 @@ async def test_each_call_goes_through_request_https(monkeypatch) -> None:
     r = await f.call(f.user(), "POST", READ, body=f.read())
     assert r.status_code == 200, r.text
     assert len(seen) == 1 and seen[0].startswith(f.API_HOST + "/")
-    assert routes._https.__module__ == routes.__name__
+    from gateway.connections import api_egress
+
+    assert api_egress._https.__module__ == api_egress.__name__
+    assert not hasattr(routes, "_https")
 
 
 async def test_a_redirect_is_refused_and_its_target_gets_nothing(monkeypatch) -> None:
@@ -379,3 +397,371 @@ async def test_a_page_size_outside_1_to_the_page_size_is_refused(monkeypatch, si
     r = await f.call(f.user(), "POST", READ, body=f.read(per_page=size))
     assert r.status_code == 422, r.text
     assert wire.sent == []
+
+
+# ── API-10b: one egress seam (task 4275) ─────────────────────────────────────
+
+#: The names of steps 6 to 9 that only ``api_egress`` may call.
+_EGRESS_STEPS = {
+    ("outbound_guard", "request_https"), ("outbound_guard", "request"),
+    ("call", "check_host"), ("call", "secret_forms"), ("call", "scrub"),
+    ("call", "clean"), ("call", "clean_text"), ("call", "error_message"),
+    ("call", "token_is_plain"), ("shared_token", "fresh_credential"),
+    ("connect", "auth_headers"), ("connect", "call_url"),
+}
+
+
+def _calls_and_imports(module: object) -> tuple[set[tuple[str, str]], set[str]]:
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(module))  # type: ignore[arg-type]
+    calls: set[tuple[str, str]] = set()
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            calls.add((node.value.id, node.attr))
+        if isinstance(node, ast.ImportFrom):
+            imported.add(node.module or "")
+            imported.update(f"{node.module}.{a.name}" for a in node.names)
+        if isinstance(node, ast.Import):
+            imported.update(a.name for a in node.names)
+    return calls, imported
+
+
+def test_the_route_and_org_read_share_one_egress_seam() -> None:
+    from gateway.connections import api_egress, api_org_read
+
+    egress_calls, _ = _calls_and_imports(api_egress)
+    assert {("outbound_guard", "request_https"), ("call", "check_host"),
+            ("call", "secret_forms"), ("call", "clean"),
+            ("shared_token", "fresh_credential")} <= egress_calls
+    for entry in (routes, api_org_read):
+        calls, imported = _calls_and_imports(entry)
+        assert not calls & _EGRESS_STEPS, (entry.__name__, calls & _EGRESS_STEPS)
+        assert {("api_egress", "ready"), ("api_egress", "fetch")} <= calls, entry.__name__
+        assert "httpx" not in imported and "gateway.outbound_guard" not in imported
+        assert "gateway.connections.shared_token" not in imported
+        assert not any(name.startswith("acb_skills") for name in imported), entry.__name__
+        assert not hasattr(entry, "_https") and not hasattr(entry, "_Ready")
+
+
+def test_the_org_template_store_calls_no_egress_step() -> None:
+    """API-8a S3b (§2.14, E7): ``api_org_templates`` loads and plans, and it
+    sends nothing. The route sends the test read through ``api_egress``.
+    Mutation: add a call of ``api_egress.fetch`` or of
+    ``outbound_guard.request_https`` to the module, and this fails."""
+    from gateway.connections import api_org_templates
+
+    calls, imported = _calls_and_imports(api_org_templates)
+    assert not calls & _EGRESS_STEPS, calls & _EGRESS_STEPS
+    assert not {c for c in calls if c[0] in ("api_egress", "outbound_guard", "shared_token")}
+    assert "httpx" not in imported and "gateway.outbound_guard" not in imported
+    assert "gateway.connections.shared_token" not in imported
+    assert not any(name.startswith("gateway.connections.api_egress") for name in imported)
+    assert not any(name.startswith("acb_skills.integrations") for name in imported)
+
+
+def test_the_owning_app_is_the_one_of_the_connect_flow() -> None:
+    from gateway.connections import api_egress
+    from gateway.routes import integrations_api_connect
+
+    assert api_egress.OWNING_APP == integrations_api_connect.OWNING_APP
+    assert routes.API_NAMESPACE == api_egress.API_NAMESPACE
+    assert routes.BUDGET_NAMESPACE == api_egress.BUDGET_NAMESPACE
+
+
+async def test_the_route_and_org_read_send_through_the_same_fetch(monkeypatch) -> None:
+    from acb_common.tenant_redis import TenantRedis
+    from gateway.connections import api_egress, api_org_read
+
+    _, wire, raw = f.hermetic(monkeypatch)
+    monkeypatch.setattr(api_org_read, "_redis", lambda: TenantRedis(raw))
+
+    async def _tenant(db):
+        return f.ORG_A
+
+    monkeypatch.setattr(api_org_read, "_session_org", _tenant)
+    seen: list[str] = []
+    real = api_egress.fetch
+
+    async def _spy(ready, args, record, **kw):
+        seen.append(ready.op.name)
+        return await real(ready, args, record, **kw)
+
+    monkeypatch.setattr(api_egress, "fetch", _spy)
+    r = await f.call(f.user(), "POST", READ, body=f.read())
+    assert r.status_code == 200, r.text
+    await api_org_read.org_read(object(), f.ORG_A, "zoho_books", "list_contacts", {})
+    assert seen == ["list_invoices", "list_contacts"]
+    assert len(wire.sent) == 2
+
+
+# ── API-8a S3a: sign-in none and a key in a header (task 4738) ──────────────
+
+
+class _Store:
+    """The store under the REAL ``shared_token.fresh_credential``: one row,
+    one sealed blob, and a record of each refresh write and each mark."""
+
+    def __init__(self, row, cred) -> None:
+        self.row, self.cred = row, cred
+        self.updates: list[object] = []
+        self.marks: list[str] = []
+
+
+def _org_row(template, *, plain_host: str = f.ORG_HOST):
+    from gateway.connections import store
+    from gateway.connections.api import connect
+
+    meta = {connect.META_API_DOMAIN: plain_host, connect.META_TEMPLATE_VERSION: "1",
+            connect.META_OPS_HASH: connect.ops_hash(template), connect.META_GRANT: "admin"}
+    return store.Connection(
+        id="0b0e8c1e-0000-4000-8000-0000000a8a01", organization_id=f.ORG_A,
+        provider=template.provider, owning_app="integrations", scope_kind="org",
+        member_email=None, status="connected", provider_meta=meta, scopes=(),
+        connected_by=f.ADMIN, last_sync_at=None, last_error=None,
+        created_at=None, updated_at=None)
+
+
+def _real_fresh(monkeypatch, template, cred, *, plain_host: str = f.ORG_HOST) -> _Store:
+    """The real ``fresh_credential`` over a fake row, so the needs-refresh and
+    the refresh that ``ready`` passes really run."""
+    from contextlib import asynccontextmanager
+
+    from gateway.connections import shared_token, store
+
+    held = _Store(_org_row(template, plain_host=plain_host), cred)
+
+    @asynccontextmanager
+    async def _session(org):
+        yield object()
+
+    async def _get(db, org, provider, owning_app, **kw):
+        return held.row if provider == template.provider else None
+
+    async def _load(db, org, row_id):
+        return held.cred
+
+    async def _update(db, org, row_id, fresh):
+        held.updates.append(fresh)
+
+    async def _mark(db, org, row_id, code):
+        held.marks.append(code)
+
+    monkeypatch.setattr(shared_token, "tenant_session", _session)
+    monkeypatch.setattr(store, "get", _get)
+    monkeypatch.setattr(store, "load_credential_locked", _load)
+    monkeypatch.setattr(store, "update_tokens", _update)
+    monkeypatch.setattr(store, "mark_needs_reconnect", _mark)
+    return held
+
+
+async def _ready_and_fetch(monkeypatch, template, cred, *, plain_host: str = f.ORG_HOST):
+    from gateway.connections import api_egress
+
+    held = _real_fresh(monkeypatch, template, cred, plain_host=plain_host)
+    wire = f.use_wire(monkeypatch, f.Wire(answer=outbound_guard.Answer(
+        status_code=200, body=b'[{"id": 1, "title": "a post"}]')))
+    ready = await api_egress.ready(f.ORG_A, template, held.row, template.op("list_posts"))
+    data = await api_egress.fetch(ready, {"limit": "2"}, api_egress.Record())
+    return held, wire, ready, data
+
+
+async def test_sign_in_none_calls_with_no_sign_in_header_and_no_refresh(monkeypatch) -> None:
+    template = f.org_template("none")
+    held, wire, ready, data = await _ready_and_fetch(monkeypatch, template, f.org_credential(""))
+    assert data == [{"id": 1, "title": "a post"}]
+    (sent,) = wire.sent
+    assert sent.headers == {"Accept": "application/json", "Accept-Encoding": "identity"}
+    assert sent.url == f"{f.ORG_HOST}/posts?limit=2"
+    assert ready.token == ""
+    assert held.updates == [] and held.marks == []
+
+
+async def test_sign_in_none_never_sends_a_token_that_the_blob_holds(monkeypatch) -> None:
+    template = f.org_template("none")
+    _, wire, ready, _ = await _ready_and_fetch(monkeypatch, template, f.org_credential(f.S_KEY))
+    (sent,) = wire.sent
+    assert ready.token == ""
+    assert f.S_KEY not in repr(sent.headers) and f.S_KEY not in sent.url
+
+
+@pytest.mark.parametrize(("header", "scheme", "value"), [
+    ("Authorization", "Bearer", f"Bearer {f.S_KEY}"),
+    ("Authorization", "Token", f"Token {f.S_KEY}"),
+    ("X-API-Key", "", f.S_KEY),
+    ("Api-Key", "", f.S_KEY),
+])
+async def test_key_header_sends_the_sealed_key_and_never_refreshes(monkeypatch, header, scheme,
+                                                                   value) -> None:
+    template = f.org_template("key_header", header=header, scheme=scheme)
+    held, wire, ready, _ = await _ready_and_fetch(monkeypatch, template, f.org_credential(f.S_KEY))
+    (sent,) = wire.sent
+    assert sent.headers == {header: value, "Accept": "application/json",
+                            "Accept-Encoding": "identity"}
+    assert held.updates == [] and held.marks == []
+    assert f.S_KEY in ready.forms
+
+
+@pytest.mark.parametrize("kind", ["none", "key_header"])
+def test_the_refresher_of_a_static_sign_in_does_not_raise(kind) -> None:
+    from gateway.connections import api_egress
+
+    refresh = api_egress.refresher(f.org_template(kind))
+    assert callable(refresh)
+
+
+@pytest.mark.parametrize("kind", ["none", "key_header"])
+async def test_the_refresh_of_a_static_sign_in_fails_if_a_caller_runs_it(kind) -> None:
+    from gateway.connections import api_egress
+    from gateway.crm_sources.base import NeedsReconnect, SourceError
+
+    with pytest.raises(SourceError) as caught:
+        await api_egress.refresher(f.org_template(kind))(f.org_credential(f.S_KEY))
+    assert not isinstance(caught.value, NeedsReconnect)
+
+
+@pytest.mark.parametrize("key", ["", "abcdefg", "a", "abc defgh", f"{f.S_KEY}\r\nX-Evil: 1"])
+async def test_a_short_or_odd_sealed_key_is_credential_unusable(monkeypatch, key) -> None:
+    from gateway.connections import api_egress
+
+    template = f.org_template("key_header")
+    held = _real_fresh(monkeypatch, template, f.org_credential(key))
+    wire = f.use_wire(monkeypatch, f.Wire())
+    with pytest.raises(api_egress.Refused) as caught:
+        await api_egress.ready(f.ORG_A, template, held.row, template.op("list_posts"))
+    assert (caught.value.status, caught.value.code) == (503, "credential_unusable")
+    assert wire.sent == [] and held.updates == [] and held.marks == []
+
+
+@pytest.mark.parametrize("kind", ["none", "key_header"])
+@pytest.mark.parametrize(("sealed", "plain"), [
+    (f.ORG_HOST, "https://evil.example.com"),
+    ("https://evil.example.com", f.ORG_HOST),
+    (f.ORG_HOST, ""),
+])
+async def test_a_plain_host_that_differs_from_the_sealed_host_gets_no_request(
+        monkeypatch, kind, sealed, plain) -> None:
+    from gateway.connections import api_egress
+
+    template = f.org_template(kind)
+    key = f.S_KEY if kind == "key_header" else ""
+    held = _real_fresh(monkeypatch, template, f.org_credential(key, sealed_host=sealed),
+                       plain_host=plain)
+    wire = f.use_wire(monkeypatch, f.Wire())
+    with pytest.raises(api_egress.Refused) as caught:
+        await api_egress.ready(f.ORG_A, template, held.row, template.op("list_posts"))
+    assert (caught.value.status, caught.value.code) == (502, "untrusted_host")
+    assert wire.sent == []
+
+
+@pytest.mark.parametrize("kind", ["none", "key_header"])
+async def test_a_sealed_host_off_the_template_gets_no_request(monkeypatch, kind) -> None:
+    from gateway.connections import api_egress
+
+    template = f.org_template(kind)
+    key = f.S_KEY if kind == "key_header" else ""
+    other = "https://evil.example.com"
+    held = _real_fresh(monkeypatch, template, f.org_credential(key, sealed_host=other),
+                       plain_host=other)
+    wire = f.use_wire(monkeypatch, f.Wire())
+    with pytest.raises(api_egress.Refused) as caught:
+        await api_egress.ready(f.ORG_A, template, held.row, template.op("list_posts"))
+    assert (caught.value.status, caught.value.code) == (502, "untrusted_host")
+    assert wire.sent == []
+
+
+# ── API-8a S3a: the test read of an org template (task 4738) ────────────────
+
+
+@pytest.mark.parametrize(("kind", "key", "header"), [
+    ("none", None, None),
+    ("none", "", None),
+    ("key_header", f.S_KEY, f"Bearer {f.S_KEY}"),
+])
+async def test_the_test_read_sends_one_request_through_fetch(monkeypatch, kind, key,
+                                                              header) -> None:
+    from gateway.connections import api_egress
+
+    wire = f.use_wire(monkeypatch, f.Wire(answer=outbound_guard.Answer(
+        status_code=200, body=b'[{"id": 1}]')))
+    seen: list[str] = []
+    real = api_egress.fetch
+
+    async def _spy(ready, args, record, **kw):
+        seen.append(ready.op.name)
+        return await real(ready, args, record, **kw)
+
+    monkeypatch.setattr(api_egress, "fetch", _spy)
+    record = api_egress.Record()
+    ok = await api_egress.test_read(f.org_template(kind), f.ORG_HOST, key, "list_posts",
+                                    record=record)
+    assert ok is True
+    assert seen == ["list_posts"]
+    (sent,) = wire.sent
+    assert sent.url == f"{f.ORG_HOST}/posts"
+    assert sent.headers.get("Authorization") == header
+    if kind == "none":
+        # API-8a S3b review: the exact headers. No sign-in header of any name.
+        assert sent.headers == {"Accept": "application/json", "Accept-Encoding": "identity"}
+    assert record.upstream == 200
+
+
+async def test_the_test_read_gives_the_status_and_never_the_body(monkeypatch) -> None:
+    from gateway.connections import api_egress
+
+    body = b'{"message": "' + f.S_KEY.encode() + b' is wrong", "secret": "x"}'
+    wire = f.use_wire(monkeypatch, f.Wire(answer=outbound_guard.Answer(status_code=401,
+                                                                       body=body)))
+    record = api_egress.Record()
+    ok = await api_egress.test_read(f.org_template("key_header"), f.ORG_HOST, f.S_KEY,
+                                    "list_posts", record=record)
+    assert ok is False
+    assert len(wire.sent) == 1
+    assert record.upstream == 401
+    assert set(vars(record)) == {"status", "upstream", "size"}
+
+
+@pytest.mark.parametrize(("kind", "key", "origin", "op"), [
+    ("none", f.S_KEY, f.ORG_HOST, "list_posts"),
+    ("key_header", "", f.ORG_HOST, "list_posts"),
+    ("key_header", None, f.ORG_HOST, "list_posts"),
+    ("key_header", "abcdefg", f.ORG_HOST, "list_posts"),
+    ("key_header", f"{f.S_KEY}\r\nX-Evil: 1", f.ORG_HOST, "list_posts"),
+    ("key_header", f.S_KEY, "https://evil.example.com", "list_posts"),
+    ("key_header", f.S_KEY, "http://jsonplaceholder.typicode.com", "list_posts"),
+    ("key_header", f.S_KEY, f"{f.ORG_HOST}:8443", "list_posts"),
+    ("none", None, f.ORG_HOST, "get_post"),
+    ("none", None, f.ORG_HOST, "no_such_op"),
+])
+async def test_the_test_read_sends_nothing_for_a_bad_input(monkeypatch, kind, key, origin,
+                                                           op) -> None:
+    from gateway.connections import api_egress
+
+    wire = f.use_wire(monkeypatch, f.Wire())
+    assert await api_egress.test_read(f.org_template(kind), origin, key, op) is False
+    assert wire.sent == []
+
+
+@pytest.mark.parametrize("template", [
+    ZOHO_BOOKS,
+    f.org_template("key_header", header="Host", scheme=""),
+    f.org_template("none", hosts=(("main", f.ORG_HOST), ("eu", "https://eu.example.com"))),
+], ids=["t1", "host_header", "two_hosts"])
+async def test_the_test_read_sends_nothing_for_a_template_off_the_org_rules(
+        monkeypatch, template) -> None:
+    from gateway.connections import api_egress
+
+    wire = f.use_wire(monkeypatch, f.Wire())
+    origin = template.hosts[0][1]
+    key = f.S_KEY if template.sign_in.kind != "none" else None
+    op = template.operations[0].name
+    assert await api_egress.test_read(template, origin, key, op) is False
+    assert wire.sent == []
+
+
+def test_pytest_does_not_take_the_test_read_for_a_test() -> None:
+    from gateway.connections import api_egress
+
+    assert api_egress.test_read.__test__ is False

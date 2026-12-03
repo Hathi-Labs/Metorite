@@ -147,7 +147,7 @@ The core function brief sets the phases (D119). Customer zero comes first inside
 1. **Customer zero safe and working** (M0, P0): H-259, BO-23b, M0.4, the chat flag, H-163, H-373, H-120, H-326 and CZ-DEWIN-1.
 2. **The shared job queue**: BR-1a. Every brief task runs on it, so build it first and small.
 3. **Issue reporting and the Get started checklist** before the pilots: IR-0 to IR-3 and OB-1. Help follows in M1: HLP-1 to HLP-3.
-4. **The cheap isolation fixes** (M1, P0): H-249, H-201 and AX-0. H-312 closed its five reads on 2026-11-04. H-334 closed the owner check on 2026-11-04. H-334b closed its three list reads on 2026-11-05 (task 1692). H-334c closed the self reads and `_display_labels` on 2026-11-06 (task 1812). H-334d closed the pair set and fenced the self readers on 2026-11-07 (task 1990). AX-0 withholds the host shell tools from personal agents (D129). It is built on 2026-11-21 (task 808).
+4. **The cheap isolation fixes** (M1, P0): H-249, H-201 and AX-0. On 2026-11-04, H-312 closed its five reads and H-334 closed the owner check. H-334b (task 1692, 2026-11-05) closed its three list reads. H-334c (task 1812, 2026-11-06) closed the self reads and `_display_labels`. H-334d (task 1990, 2026-11-07) closed the pair set and fenced the self readers. AX-0 (D129, task 808, built 2026-11-21) withholds the host shell tools from personal agents.
 5. **The isolation spine**: H2, then H3.2 (D120), then H3 in a maintenance window. H4, H5 and H6 run beside it.
 6. **The owner answers**: WS-40-Q (D121) and H3.2 (D120). Both gate P0 work.
 7. **Branch protection**: WS-38a, then WS-5a and WS-38b.
@@ -180,20 +180,20 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-CRM | **CRM**: native mode, the Zoho mirror, and the cutover from one to the other | 🟢 active · M1 | `specs/crm_platform.md` | Metorite: epic 477, cutover sub-epic CRM-Z10 · CRM-Z10f decided (D133) · next H-333, CRM-Z10a to Z10e (the switch, owner ask 2026-10-28), CRM-U13, the whole-app UX batch, H-366· CRM-M, the CRM you talk to: `specs/crm_conversational.md` (D164 to D166), epic #1429, CRM-M1 (Change history, #1431) PR 1 merged (2026-11-04, migration 341). Next CRM-M1 PR 2 · D181, one record card: `specs/one_record_card.md`, ORC-1 (#1834) · CRM-SIG, customer signals: `specs/crm_conversational.md` §14, epic task 2430, slices in tasks 2435 to 2441 (spec only) |
 | WS-WA | **WhatsApp** | 🟡 gated · M2 | `specs/whatsapp_message_manager.md` · `specs/whatsapp_assistant_channel.md` | Metorite: epic 476 · D115 freeze, lifted for brief task 8 only (D122.3) · next BR-8a, E-20 · CH-TEAM, Mira in team channels: `specs/whatsapp_assistant_channel.md` §19, epic task 2431, slices in tasks 2442 to 2447 (spec only, and D115 binds the WhatsApp parts) · D205.3 (2026-11-10): the direction is bots, see WS-WB, and the inbox of `whatsapp_message_manager.md` is on hold |
 | WS-KB | **Knowledge** | 🟢 active · M2 | `specs/knowledge_base.md` · `specs/knowledge_curation.md` | Metorite: project Knowledge · no P0 or P1 · next H-401, KC-1 |
-| WS-KG | **Knowledge graph and retrieval**: one graph over every app, for Mira and the MCP | 🟢 active · M1 | `specs/knowledge_graph.md` · `specs/knowledge_base.md` §20 · `specs/company_context.md` | Metorite: epic 783 (Knowledge) · D128, D132 · 2026-10-29: KG-0 written, KG-1, KG-2 and KG-3a built · next KG-4 and KG-9, then KG-3b after the KG-2 backfill |
+| WS-KG | **Knowledge graph and retrieval**: one graph over every app, for Mira and the MCP | 🟢 active · M1 | `specs/knowledge_graph.md` · `specs/knowledge_base.md` §20 · `specs/company_context.md` | Metorite: epic 783 (Knowledge) · D128, D132, D235, D236 · rungs under task 4150, cohesion map in `specs/building_blocks.md` §10 · next KG-6, KG-21, KG-22 |
 | WS-MCP | **MCP, external agents and agent coordination**: every app over the MCP, and many agents on one board | 🟢 active · M2 | `specs/external_agent_access.md` · `specs/agent_coordination.md` (D140, D183, D186) · `specs/orchestration_playbook.md` (D186) | Metorite: epics 321 (coordination, D135 and D140), 354 (MCP gaps) and 495 (parity, D124 and D136, M3) · MCP-P1a built dark 2026-10-30 (`external_agent_access.md` §19) · next tasks 1045 and 1054, SW-4, SW-10b (the sweep on staging first), then SW-29a and SW-30a, and MCP-P1b and MCP-P2a · P9 planned 2026-11-06 (D183, SW-44 to SW-63, task 1874) |
 | WS-STU | **AI Studio**: skills, workflows and apps that a company builds | 🟢 active · started 2026-10-31 (D141) · Stage 1 in M1, Stage 2 in M2 (D146) | `specs/ai_studio.md` | Metorite: project "AI Studio", epic 491 · D127, D139, D141, D146, D193, D202 · Stage 1 merged except A1 and E1 (this PR), F2b and F2c · Stage 2 in build: A3, A4, B2a, C1, G1b and G2 merged, C2a in the gates · next C1b, C6, C7, B1c and B2b, then D2, D3, D11, G3 and F2b · epic 491 holds the plan · finish line of Stage 2: K3 |
-| WS-PKG | **Package host**: every app is a package, and Metorite reshapes itself around the organization and the person | 🟢 active · started 2026-11-01 (D147) · M1 | `specs/package_host.md` | Metorite: project "Package Host", epic 1234 · D89, D127, D136, D141, D146, D147 · Studio H1, H2, J2, J3 and M1 run on this registry · PKG-1 to PKG-6, PKG-9 and PKG-13 are built (PKG-4 to PKG-6, PKG-9 and PKG-13 dark). PKG-4 and PKG-5b are dark: `GET /shell/manifest` answers 404 while `PACKAGE_HOST_ORGS` is empty · PKG-6 is built dark, and PKG-6b (bell setup row, All apps listing, access report) is built dark. PKG-7 is built dark: `/auth/me` reads the slugs of the installs behind the same flag. Stars for an install pane use the resolve check, not `SHELL_PANES`, in `routes/admin/me.py`: PKG-6c-1 (task 2195) is built dark, and PKG-6c-2 (task 2311) is the client · PKG-8b and PKG-8e are built dark: `POST` and `DELETE /studio/packages/{id}/install` install and remove an org or group install of a Studio app · PKG-17a (the org default per role, `GET` and `PUT /shell/layout`) is built dark, and PKG-17b (the client reads the org default, only as the fallback for a member with no stored choice) is built dark. The admin form is PKG-17c. PKG-17c-1 (its BFF `PUT` and the pure admin module, no screen) is built dark · PKG-18a (the Today band, client only) is built dark behind `NEXT_PUBLIC_TODAY_BAND` · PKG-12 is built dark: a first publish from chat ends the private install 30 days later · PKG-20 is built: appearance follows the member, dark behind `PACKAGE_HOST_ORGS` · PKG-10d is built dark: the owner keeps or restores their own private install through two Studio routes, with no screen yet · PKG-10e-1 is built dark: the owner reads the lifetime of their own private install, for the end-date bar of PKG-10e-2 · PKG-19a-1 (the pin rule and open counter, no card) is built dark · PKG-19a-2 (the pin card behind NEXT_PUBLIC_PIN_SUGGEST) is built dark · PKG-11a is built dark in the store: the promotion to a group and the share with named people, with no route · PKG-11b-2 (task 2174) is built dark: the Studio store writes `app_versions.review_status`, with no route · PKG-11b-1 (`promote_to_org`) waits for PKG-11a (PR 1868) · PKG-14a (the `record.field` door, as the viewer) is built dark behind `PACKAGE_HOST_ORGS`, and PKG-14a-3 (the host delete triggers, task 2320) is built dark · PKG-14a-2 (task 2319, a Studio manifest declares `contributes.fields`, and `claims_of` makes one `fields` claim for each field) is built dark · next PKG-14b (task 2321) |
-| WS-WEB | **Web research**: search, read any page or file, crawl, browse and research jobs for Mira, on open-source parts | 🟢 active · started 2026-11-01 (D148) · M1 | `specs/web_research.md` | Metorite: project "Agent Tooling", epic 1235 · D85, D117, D139, D148 · WS-43 CA-4 (task 1032) calls this service · gates WEB-Q1 (SearXNG) for WEB-5 · 2026-11-01: WEB-1 built (the fetch guard). WEB-10 built (the goal record, `goal_records`, no caller yet). WEB-2 built dark behind `WEB_RESEARCH_ORGS` (the local HTML reader). 2026-11-04: WEB-3 built dark (the file readers, the type refusal and the CTX-1 spill). 2026-11-05: WEB-4 built dark (the search provider list). WEB-6 built (the web worker container). 2026-11-06: WEB-7 built dark (`fetch_page` render through the worker, task 1265). Docling and the scanned PDF split to WEB-7b (task 1837). Next WEB-7b, WEB-8, or WEB-5 (waits on WEB-Q1) |
+| WS-PKG | **Package host**: every app is a package, and Metorite reshapes itself around the organization and the person | 🟢 active · started 2026-11-01 (D147) · M1 | `specs/package_host.md` | Metorite: project "Package Host", epic 1234 · D89, D127, D136, D141, D146, D147 · Studio H1, H2, J2, J3 and M1 run on this registry · the spec header holds the state of each slice · next PKG-14b (task 2321) |
+| WS-WEB | **Web research**: search, read any page or file, crawl, browse and research jobs for Mira, on open-source parts | 🟢 active · started 2026-11-01 (D148) · M1 | `specs/web_research.md` | Metorite: project "Agent Tooling", epic 1235 · D85, D117, D139, D148 · WS-43 CA-4 (task 1032) calls this service · gates WEB-Q1 (SearXNG) for WEB-5 · 2026-11-01: WEB-1 built (fetch guard). WEB-10 built (goal record, `goal_records`, no caller yet). WEB-2 built dark behind `WEB_RESEARCH_ORGS` (local HTML reader). 2026-11-04: WEB-3 built dark (file readers, type refusal, CTX-1 spill). 2026-11-05: WEB-4 built dark (search provider list). WEB-6 built (web worker container). 2026-11-06: WEB-7 built dark (`fetch_page` render through the worker, task 1265). Docling and scanned PDF split to WEB-7b (task 1837). Next WEB-7b, WEB-8, or WEB-5 (waits on WEB-Q1) |
 | WS-CIV | **CI velocity**: each PR runs the tests its diff can affect, and `main` runs the full suite in batches after the merge. No merge queue (D-2026-10-16 stays) | 🟢 active · started 2026-11-04 (D176) | `specs/ci_velocity.md` | Metorite: project "Developer Workflow", epic 1628, slices CIV-1 to CIV-9 = tasks 1629 to 1637 · CIV-1 (outside contributors need approval) done 2026-11-04 · CIV-4 is HIGH (deploy path) · CIV-13 (task 1721, D178, HIGH): the home box starts the 21:30 release, built 2026-11-05 · CIV-21 (task 2210, D194, HIGH): production releases three times a day, at 05:30, 13:30 and 21:30 UTC, built 2026-11-07 |
-| WS-ALN | **Project alignment**: Metorite knows the project of each task, checks work against the project's accepted rules, and asks a person and the lead when work deviates | 🟢 active · started 2026-11-02 (D160) · M2 | `specs/project_alignment.md` | Metorite: project "Projects/Tasks App", epic 1368 · reports to WS-PT · D75, D100, D104, D140, D160 and workflows G5 · the owner answered ALN-Q1 to ALN-Q5 on 2026-11-06 (D192, `project_alignment.md` §14) · ALN-0 is this spec · ALN-1 (the durable trigger) is built dark: `ALIGN_JOBS_ORGS` is empty and the handler is a stub · ALN-2a built (migration 332, backend and chat tools, dark behind `DECISIONS_ORGS`) · ALN-4 (the pin: migration 339, routes and chat tools, no UI) is built dark behind `AUTHORITY_PINS_ORGS` · ALN-5a (the rules of a project: rule rows on the SW-31a store, migration 343, routes, no UI, no chat tool) is built dark behind `PROJECT_RULES_ORGS` · next ALN-2b, ALN-4b, AUTO-7b and ALN-5b, then ALN-6, ALN-7 |
+| WS-ALN | **Project alignment**: Metorite knows the project of each task, checks work against the project's accepted rules, and asks a person and the lead when work deviates | 🟢 active · started 2026-11-02 (D160) · M2 | `specs/project_alignment.md` | Metorite: project "Projects/Tasks App", epic 1368 · reports to WS-PT · D75, D100, D104, D140, D160 and workflows G5 · the owner answered ALN-Q1 to ALN-Q5 on 2026-11-06 (D192, `project_alignment.md` §14) · ALN-0 is this spec · ALN-1 (durable trigger) built dark: `ALIGN_JOBS_ORGS` empty, the handler a stub · ALN-2a built (migration 332, backend and chat tools, dark behind `DECISIONS_ORGS`) · ALN-4 (pin: migration 339, routes and chat tools, no UI) built dark behind `AUTHORITY_PINS_ORGS` · ALN-5a (project rules: rows on the SW-31a store, migration 343, routes, no UI, no chat tool) built dark behind `PROJECT_RULES_ORGS` · next ALN-2b, ALN-4b, AUTO-7b and ALN-5b, then ALN-6, ALN-7 |
 | WS-AUTO | **Proactive agent**: Mira acts for each person without being asked, within limits that the person sees | 🟢 active · started 2026-11-02 (D161) · M2 | `specs/proactive_agent.md` | Metorite: project "Automations", epic 807 · D103, D124, D131, D161 and workflows G5 · AUTO-2 first slice, AUTO-3 (D131) and AUTO-7a are merged · AUTO-7b is built, dark behind `AUTO_PARK_ORGS`, in review (task 1411) · the owner answered AUTO-Q1 on 2026-11-06 (D192, `proactive_agent.md` §12) · H-328 parts (a) and (b) are merged, and part (c) is open · AUTO-8a is built, dark behind `HEADLESS_TURN_ORGS`, with no production caller (task 1392) · AUTO-8b-1 is merged (task 2194) · next AUTO-8b-2a (task 3080), with 8b-2b to 8b-2d (tasks 3081 to 3083) after it, then AUTO-6, then AUTO-1, AUTO-4, AUTO-5, AUTO-9, AUTO-10 |
 | WS-PJP | **Plan with Metorite**: the AI plans projects with the member. It finds the critical path, the critical chain and its buffer, the constraint and the risks, proposes the stages that fit the work, and shows three or more changes on one card | 🟢 active · started 2026-11-02 (D168) · M2 | `specs/project_planning.md` | Metorite: project "Projects/Tasks App", epic 1476 · reports to WS-PT · D99, D145, D168 · PJP-0 is this spec · next PJP-1 (pills and swatches), PJP-2 (no hand-off to projects-assistant) and PJP-4 in parallel · PJP-2 needs the owner's `TOOL_PACKS` line before its release |
-| WS-AP | **Waiting**: one list of every agent, approval and person that waits on a member, and of every person the member waits on | 🟢 active · started 2026-11-06 · M2 | `specs/waiting_on_me.md` | Metorite: project "Proactive Intelligence", epic 1615 · D12, D87, D103, D124, D171 and ALN-Q5 · AP-0 is this spec (task 1855) · the owner accepted AP-Q1 to AP-Q8 on 2026-11-06 · the owner answered AP-Q10 on 2026-11-06 at 10:33 UTC: a person of the circle only (AP-16) · AP-1a (task 1616) merged dark as `bf0ece44b` (PR 1797). AP-1b waits on the owner: D-EA-14 or AP-Q2 · AP-8a (task 1858) merged dark as `f9b7969e2` (PR 1829), migration 359 · AP-8b is NO-GO until the spec answers B4 to B6 of §8 · AP-2a (task 1617) is built and dark on branch `pro-ap2`: `/waiting` as a `preview` pane. Its `/approvals` part waits on AP-Q12, and AP-Q13 is open (spec §13). AP-2b is task 2000 and AP-2c is task 2001 · AP-15 (task 1875) routes a wait that no person owns |
+| WS-AP | **Waiting**: one list of every agent, approval and person that waits on a member, and of every person the member waits on | 🟢 active · started 2026-11-06 · M2 | `specs/waiting_on_me.md` | Metorite: project "Proactive Intelligence", epic 1615 · D12, D87, D103, D124, D171 and ALN-Q5 · AP-0 is this spec (task 1855) · owner, 2026-11-06: accepted AP-Q1 to AP-Q8, and at 10:33 UTC answered AP-Q10: a person of the circle only (AP-16) · AP-1a (task 1616) merged dark as `bf0ece44b` (PR 1797). AP-1b: the owner answered on 2026-11-06 18:29, the run's member only (task 1616, answer `3e4757b2`), and the spec row of 2026-12-01 holds D1 to D10 · AP-8a (task 1858) merged dark as `f9b7969e2` (PR 1829), migration 359 · AP-8b is NO-GO until the spec answers B4 to B6 of §8 · AP-2a (task 1617) merged dark as `779a453f99` (PR 1844): `/waiting` as a `preview` pane. Its `/approvals` part waits on AP-Q12, and AP-Q13 closed on 2026-12-01 and AP-Q14 is open (spec §13). AP-2b is task 2000 and AP-2c is task 2001 · AP-15 (task 1875) routes a wait that no person owns |
 | WS-MDC | **My Day command centre**: capture, plan, start, focus and close the day from My Day, joined with Calendar and Projects | 🟢 active · started 2026-11-07 · M2 | `specs/my_day_command_centre.md` | Metorite: project "Calendar App", epic 1946 · D12, D89, D101, D170, D171 and D188 (D-MD-1 to D-MD-9) · CC-0 is this spec (task 1967) · next CC-1 (task 1968), CC-2 (task 1969) and CC-4 (task 1971) in parallel · CC-11 (task 1973) waits on PR 1789 |
 | WS-CO | **Chat organization**: topics, picking up a chat, one search, and the full-screen chat | 🟢 active · started 2026-11-02 (D162, D163) · M1 | `specs/chat_organization.md` · `specs/artifact_management.md` §6.0 | CO-0 built (PR 1607). CO-11, the pin, built and dark behind `CHAT_PIN_ORGS` (task 3510). Epic task 3495, with the ladder in §11.1. Next: rung 1, CO-10 (task 3509), an owner flip. §15 to §20 (task 3491) stay PROPOSED |
 | WS-PLN | **Seat plans**: seat tiers with an AI allowance, mixed tiers, individual mode, the upgrade to a team, and global sales from day 1 | 🟡 gated · started 2026-11-01 (D152) · M2 | `specs/seat_plans.md` | Metorite: project "Billing & Accounts", epic 1273 · D19, D49, D66, D67, D108, D123, D152 · gates PLN-Q6, PLN-Q7, task 524 · next PLN-6, PLN-20, PLN-42, PLN-1 |
-| WS-UX | **UX System**: the one look, the action contract and the motion vocabulary | 🟢 active · M1 | `workbench/control_plane/DESIGN_SYSTEM.md` (§4b, §11, §12) · `specs/glass_look.md` (phase GL, D143) | Metorite: epic 492, sub-epic UX-D, task 1125 (GL) · UI-G1 is built · **GL (owner, 2026-10-31): Aroh's glass look, LIVE in production since 2026-10-31 05:38 UTC behind `NEXT_PUBLIC_UI_LOOK` (GL-9 done on the owner's word; staging no longer exists). GL-0 to GL-4 built (gate and tokens, primitives, shell, chat). GL-10, GL-11 and GL-12 are built (GL-12, 2026-11-01: the Ask bar at the foot, no top bar, Needs you beside its sidebar row) (GL-11, 2026-11-01: desktop proportions, raised chat cards, the full-height sidebar with hover to expand) (cards, rail, chat edge). **GL-Z1 is built, 2026-10-31 (D149): glass is the only look, and the Design switch and the gate are gone.** Next GL-Z2 (fold each `glass:` class into a plain class, then delete the classic token blocks), then GL-5 and GL-6** · then UXD-1 to UXD-3 (the silent failures), then UXD-5 and UXD-6 (D119.3) |
+| WS-UX | **UX System**: the one look, the action contract and the motion vocabulary | 🟢 active · M1 | `workbench/control_plane/DESIGN_SYSTEM.md` (§4b, §11, §12) · `specs/glass_look.md` (phase GL, D143) | Metorite: epic 492, sub-epic UX-D, task 1125 (GL) · UI-G1 is built · **GL (owner, 2026-10-31): Aroh's glass look, LIVE in production since 2026-10-31 05:38 UTC behind `NEXT_PUBLIC_UI_LOOK` (GL-9 done on the owner's word, with no staging). GL-0 to GL-4 built (gate and tokens, primitives, shell, chat). GL-10 (cards, rail, chat edge), GL-11 (2026-11-01: desktop proportions, raised chat cards, the full-height sidebar with hover to expand) and GL-12 (2026-11-01: the Ask bar at the foot, no top bar, Needs you beside its sidebar row) are built. **GL-Z1 is built, 2026-10-31 (D149): glass is the only look, and the Design switch and the gate are gone.** Next GL-Z2 (fold each `glass:` class into a plain class, then delete the classic token blocks), then GL-5 and GL-6** · then UXD-1 to UXD-3 (the silent failures), then UXD-5 and UXD-6 (D119.3) |
 | WS-WH | **Writing Help** | ⏸ after Phase 2 · M4 | none yet | Metorite: epic 493 · next WA-1 |
 | WS-CHAT | **AI chat**: Mira, the one assistant | 🟢 active · M1 | `specs/one_assistant_context.md` · `specs/chat_first_surface.md` · `specs/chat_failure_modes.md` (the hardening ladder, epic 2978, HRD-0 to HRD-19) | Metorite: project AI Chat Interface, epic 470 · a parallel session owns it · next #469 with BR-5, #471, WS-58, SUB-1 (the sub-agent policy for OA-9) |
 | WS-PRE | **Preview apps**: Notes, Meetings, Dashboard | ⏸ after Phase 2 · M4 | `specs/note_taker_app.md` · `specs/meeting_bot_platform_plan.md` | Metorite: epic 494 · next E-28, E-25 |
@@ -205,15 +205,15 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-LL | **Learning loop**: each week Metorite reviews the agent sessions and the plan, learns, and changes the harness | 🟢 active · M2 | `specs/orchestration_playbook.md` §6c, §7a | Metorite: epic 2624 (MCP & External Agents), LL-0 to LL-13 = tasks 2625 to 2639 · until LL-3 ships a person runs the review each Monday |
 | WS-KIT | **Agent kit**: one neutral core and a pack for each coding agent (Claude Code, Codex, Copilot, Gemini) | 🟢 active · M2 | `specs/orchestration_playbook.md` §6a, §6b | Metorite: epic 2547, KIT-0 to KIT-9 · next KIT-0 (task 2548) |
 | WS-RC | **Rich email composer**: formatting, tables, images, and a faithful send | 🟢 active · M1 | `specs/email_app_master_plan.md`, new section (RC-0, task 2641) | Metorite: epic 2640 (My Email), RC-0 to RC-8 = tasks 2641 to 2649 |
-| WS-WB | **WhatsApp bots**: a company's own number, with bots for customers, the team and scheduling (D205.3) | 🟢 active · M2 | `specs/whatsapp_bots.md`, planned (WB-0, task 2651) · base `specs/whatsapp_assistant_channel.md` | Metorite: epic 2650 (WhatsApp) · D205.6 and D205.8 decided, D206.1 · owner gate: task 666 (Meta Tech Provider review) |
-| WS-BK | **Booking**: a guest books a person's free time and pays the company (D205.2) | 🟢 active · M2 | booking section of `specs/calendar_events_reminders.md`, planned (BK-0, task 2676) | Metorite: epic 2675 (Calendar App), BK-0 to BK-14 = tasks 2676 to 2690 · payments through task 1515 |
+| WS-WB | **WhatsApp bots**: a company's own number, with bots for customers, the team and scheduling (D205.3) | 🟢 active · M2 | `specs/whatsapp_bots.md` (WB-0, task 2651) · base `specs/whatsapp_assistant_channel.md` | Metorite: epic 2650 (WhatsApp) · D205.6 and D205.8 decided, D206.1 · D115 lifted for the dark WS-WB build (2026-11-30) · WB-1a to WB-1c, WB-45 built dark (`WHATSAPP_BOTS_ORGS` owner-only, §6 D4) · next WB-5, WB-1d (tasks 2656, 4636) · owner gate: task 666 (Meta Tech Provider review) |
+| WS-BK | **Booking**: a guest books a person's free time and pays the company (D205.2) | 🟢 active · M2 | `specs/calendar_events_reminders.md` §13 (BK-0, task 2676) | Metorite: epic 2675 (Calendar App), rows BK-1 to BK-8 in §13.10 · payments through task 1515 |
 | WS-KS | **Knowledge everywhere**: one shared read seam, a home article for each project, media, and MCP access with review | 🟢 active · M2 | `specs/knowledge_shared.md`, planned (KS-0, task 2714) | Metorite: epic 2713 (Knowledge), KS-0 to KS-16 = tasks 2714 to 2730 · D205.10 decided, D206.3 |
 | WS-CX | **CRM complete**: quotes, forecast, automation, AI on every part, the CRM through the MCP (D205.4) | 🟢 active · M2 | `specs/crm_complete.md`, planned (CRX-0, task 2733) · base `specs/crm_platform.md` | Metorite: epic 2732 (CRM), slices CRX-n · D205.5 and D205.7 decided, D206.4 · the Zoho cutover (tasks 806, 803) stays first |
 | WS-HX | **App harness**: setup items, nudges, insights and agent prompts declared in the app manifest | 🟢 active · M2 | contribution points in `specs/package_host.md`, planned (HX-0, task 2762) | Metorite: epic 2757 (Proactive Intelligence), HX-0 to HX-7 = tasks 2762 to 2769 · extends My Day, Reach and setup health, never a second engine |
 | WS-CH | **CRM sales harness**: nudges, insights, the setup coach and agent skills for the CRM | 🟢 active · M2 | `specs/crm_complete.md`, planned (SLH-0, task 2770) | Metorite: epic 2758 (CRM), slices SLH-n · waits on WS-HX |
-| WS-MIR | **CRM mirror and connectors**: HubSpot, Salesforce, Pipedrive, Zoho and files, with AI mapping | 🟢 active · M2 | `specs/crm_connectors.md`, planned (MIR-0, task 2791) | Metorite: epic 2790 (CRM), slices MIR-n · keeps the Zoho adapter first |
-| WS-MKT | **App marketplace**: a company installs ready apps, customizes them with an overlay, and keeps getting updates through a three-way merge | 🟢 active · M3 | `specs/app_marketplace.md`, planned (MKT-0, task 2820) · base `specs/package_host.md` | Metorite: epic 2818 (Package Host), MKT-0 to MKT-13 · decisions MKT-Q1 to Q4 in task 2852 |
-| WS-OPS | **Operations apps**: inventory, procurement, BOM, production, MRP, shop floor, quality, maintenance, costing, dispatch and operational accounting, as AI Studio apps | 🟢 active · M3 | `specs/operations_apps.md`, planned (OPM-0, task 2824) · base `specs/ai_studio.md` K3, K4 | Metorite: epic 2819 (AI Studio), OPM-0 to OPM-17 · decisions OPS-Q1 to Q3 in task 2852 · pilot Fracktal (owner act) |
+| WS-MIR | **CRM mirror and connectors**: HubSpot, Salesforce, Pipedrive, Zoho and files, with AI mapping | 🟢 active · M2 | `specs/crm_connectors.md` (MIR-0, task 4700) | Metorite: epic 2790 (CRM) · Salesforce first (owner ask, 2026-12-01): rung 1 is MIR-1a, MIR-1b, MIR-2, MIR-12, MIR-4 = tasks 4705, 4706, 4710, 4708, 4709 · the Zoho cutover stays first |
+| WS-MKT | **App marketplace**: a company installs ready apps, customizes them with an overlay, and keeps getting updates through a three-way merge | 🟢 active · M3 | `specs/app_marketplace.md` (MKT-0, task 2820) · base `specs/package_host.md` | Metorite: epic 2818 (Package Host), MKT-0 to MKT-15 · D207 |
+| WS-OPS | **Operations apps**: inventory, procurement, BOM, production, MRP, shop floor, quality, maintenance, costing, dispatch and operational accounting, as AI Studio apps | 🟢 active · M3 | `specs/operations_apps.md`, written (OPM-0, task 2824) · base `specs/ai_studio.md` K3, K4 | Metorite: epic 2819 (AI Studio), OPM-0 to OPM-17 · D207.5, D207.6 · pilot Fracktal (owner act) |
 | WS-AGA | **Agents: the member view**: a section of the Agents panel in Projects, with an honest cost and the D12 visibility. No new pane | 🟢 active · M2 | `specs/agents_view.md` (AGA-1) | Metorite: epic 2103 (MCP & External Agents), AGA-1 to AGA-18 = tasks 2104 to 2121 except AGA-3 and AGA-4 (no task yet) · D204.5 · AGA-1, 5 to 10 are MCP Rung 3 (demo task 2897) · next AGA-5, AGA-6 |
 | WS-LAD | **The gratification ladder**: the default way to plan, in the playbook, the Projects planning AI, `get_plan` and `my_work` (D211) | 🟢 active · M1 | `specs/orchestration_playbook.md` §6d | Metorite: epic 2887 (Projects/Tasks App), LAD-1 = task 2888 (MCP), LAD-2 to LAD-4 = tasks 2889 to 2891 · replan task 2885 |
 | WS-CON | **Company content**: Metorite files, reads and reuses what a member drops in the chat, in decks and reports in the company's own style (D216) | 🟢 active · M2 | `specs/company_context.md` §16 | Metorite: epic 3039 (Knowledge), CON-0 to CON-5 = tasks 3040 to 3045, AM-7 = task 206, demos 3046 to 3048 · flag `COMPANY_CONTENT_ORGS`, default empty |
@@ -221,10 +221,13 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-FIND | **Find anything**: one search engine with near names, related records, past chats and an honest zero, as the chat's find tools (owner ask, 2026-11-14) | 🟢 active · M1 | `specs/find_engine.md` · `specs/knowledge_base.md` §20 | Metorite: epic 3232 (AI Chat Interface), FIND-0 = task 3233, rung 1 demo = task 3234 · in flight: KR-ZERO (2974), HRD-18a (2997) · next FIND-1, HRD-4 (2983), FIND-2, then HRD-18b (3226) and FIND-3 · D-FIND-1 to D-FIND-8 wait for the owner |
 | WS-CSY | **Connected systems in chat**: the chat knows what each connected MCP server holds, keeps it in reach beside mail, and reads it with no card (owner ask, 2026-11-15) | 🟢 active · M1 | `specs/chat_connected_systems.md` · `specs/agent_architecture.md` §12.2 WS-8c | Metorite: epic 3390 (AI Chat Interface), CSY-0 = task 3391, rung 0 = task 3399 (owner act), rung 1 demo = task 3396 · built: CSY-1, CSY-2, CSY-3 (scripted eval), CSY-5, CSY-6, CSY-7 (description), CSY-8, CSY-10 · CSY-4 (3403) built dark behind `MCP_MAIL_PRECEDENCE_ORGS`, an owner-only flag · next demo 3396 and CSY-9 (3409) · the owner said yes to D-CSY-2 on 2026-11-20, and D-CSY-4 is open |
 | WS-TOF | **Tools on the fly**: the chat saves, finds, repairs and shares chains of existing actions, and a tool failure becomes one task (D224, D225) | 🟢 active · M1 | `specs/agent_sandbox.md` §0b · `specs/tool_failure_log.md` (ACTIVE 2026-11-18) | Metorite: epic 3393 (AI Chat Interface), TOF-2a = task 3416, rung 2 demo = task 3417 · TOF-Q1 to TOF-Q4 answered 2026-11-18 · next TOF-2b to TOF-2e |
-| WS-SEM | **The semantic model**: one way for the chat to read any large data source, the CRM first, then a connection profiled at connect time (owner ask, 2026-11-17) | 🟢 active (accepted parts) · M2 | `specs/semantic_model.md` · `specs/crm_platform.md` §18.13 to §18.16 · `specs/chat_connected_systems.md` | Metorite: epic 3689 (CRM), SEM-0 = task 3721 · rung 1 maps to CRM-Q34 (§10.3) · D-SEM answered by the owner (D226) · SEM-14 waits for D-CSY-1 |
+| WS-SEM | **The semantic model**: one way for the chat to read any large data source, the CRM first, then a connection profiled at connect time (owner ask, 2026-11-17) | 🟢 active (accepted parts) · M2 | `specs/semantic_model.md` · `specs/crm_platform.md` §18.13 to §18.16 · `specs/chat_connected_systems.md` | Metorite: epic 3731 (CRM epic 3689) · CI rung 3 = task 4166 · rung 1 maps to CRM-Q34 (§10.3) · D-SEM answered by the owner (D226) · SEM-14 waits for D-CSY-1 |
 | WS-CT | **Contacts from mail**: the chat finds the people a member writes to by name, a People view in Email, then a Contacts app (owner ask, 2026-11-17) | 🟢 active · M1 | `specs/contacts.md` | Metorite: epic 3591 (My Email) · in build: CT-1 (3602) · next CT-2 (3607), then CT-3 (3608) and CT-4 (3609, rung 2 demo) · Q1 to Q3 wait for the owner |
-| WS-TKT | **Tickets and queues**: a support queue on the one task store, fed by chat, a shared mailbox, a workflow and a Studio app, with a round-robin rule over a team (owner ask, 2026-11-16) | 🟢 active · M2 | `specs/ticket_queues.md` · `specs/project_management_app.md` §9.1 | Metorite: epic 2202 (Projects/Tasks App), TKT-0 = task 3492, TKT-1 to TKT-14 = tasks 3518 to 3531, demos 3532 to 3535 · next TKT-4 (3521), then TKT-1 to TKT-3 after D-TKT-1 · D-TKT-1 to D-TKT-6 wait for the owner (task 3536) · flag `TICKET_QUEUES_ORGS`, default empty |
+| WS-TKT | **Tickets and queues**: a support queue on the one task store, fed by chat, a shared mailbox, a workflow and a Studio app, with a round-robin rule over a team (owner ask, 2026-11-16) | 🟢 active · M2 | `specs/ticket_queues.md` · `specs/project_management_app.md` §9.1 | Metorite: epic 2202 (Projects/Tasks App), TKT-0 = task 3492, TKT-1 to TKT-14 = tasks 3518 to 3531, demos 3532 to 3535 |
+| WS-PPL | **People intelligence**: goals with measures, evidence of work, scorecards and reviews (D240) | 🟢 active · M3 | `specs/people_intelligence.md` | epic 3872 · PPL-A1 to A7 = tasks 3873 to 3879 |
+| WS-SF | **Software factory**: report to live on one task store (D237) | 🟢 active · M2 | `specs/software_factory.md` | epic 4305 |
 | WS-SND | **Sound cues**: a few tasteful sounds for an email sent or arrived, the agent needs me, new in My Day, and a reminder (D210) | 🟢 active · M2 | `workbench/control_plane/DESIGN_SYSTEM.md` §4c and `specs/proactive_reach.md` §8.4, planned (SND-0, task 2864) | Metorite: epic 2862 (My Day), SND-P to SND-7 = tasks 2863 to 2872 · flag `NEXT_PUBLIC_SOUND_CUES`, default OFF |
+| WS-FO | **Front office apps** (D241) | 🟢 active · M2 | `specs/front_office_apps.md` | epic 4425 · task 4414 |
 
 ### 2.2 Earlier rows (WS-0 to WS-67)
 
@@ -718,6 +721,32 @@ by D15/D16) — read their banners before citing either.
   - **D58.2 — standardise on the Router's convention: credentials per call, never
     global.** The fix for §6 (f) is the shape `router.py` already uses. No new
     infrastructure.
+    🆕 **Status 2026-11-22 (task 625, H-43): D58.2 is built for the direct arm.** Each
+    direct litellm call now takes its key per call from `acb_llm.client.call_credentials`.
+    `configure_litellm` is gone. No code writes a provider key into `os.environ`, into a
+    litellm attribute or into the env file. With BYOK off (the default), each call sends
+    the operator's platform key and reads no row, as production did before. With BYOK on,
+    the stored key of the bound organization wins. A BYOK save writes only that store.
+    Fence: `tests/unit/test_llm_call_credentials.py`. ⚠️ This does not close §6 (f). The
+    `/v1` door still binds no tenant, and its credential scope is task 569, an owner
+    decision.
+    🆕 **Status 2026-11-30 (task 4382, H-43b): the three review items of task 625 are
+    built.** The first-boot seed is gone. It copied the env provider keys into the store
+    of the sole organization, so with BYOK on a rotated platform key did not reach that
+    organization. `provider_key` keeps a miss for 60 s per `(org, provider)`, and a
+    `put` or `delete` clears it. The litellm verb fence covers rerank, moderation, the
+    retry, batch and image-edit verbs, and a `getattr` call. R8 fence:
+    `tests/unit/test_provider_key_r8.py`. ⚠️ Before BYOK turns on, an operator must
+    still delete the `llm` rows that the old seed and migration 158 wrote.
+    🆕 **Status 2026-12-01 (task 4569, H-43d): the verb fence covers the submodule
+    routes and a verb passed as a value.** A call through any `litellm.*` module is
+    seen, such as `litellm.anthropic.messages.acreate` or `import litellm.main as lm`.
+    Each litellm entry is a request API or not, with its reason. Each function on
+    the face of a request API is a verb or a named non-verb. A verb passed to
+    another call, such as `asyncify(litellm.completion)`, takes its key where it is
+    passed. Fence: `tests/unit/test_llm_call_credentials.py`. ADVISORY (R7), with no
+    fence: a verb in a dict or a list, a verb that a function returns, a module that
+    `importlib` loads, and a direct call into `litellm.llms` or `litellm_core_utils`.
   - **D58.3 — do NOT adopt LiteLLM Proxy as the billing or entitlement plane.** Its
     headline features — virtual keys, team budgets, spend logs, rate limits — **duplicate
     `llm_api_key`, `credit_ledger`, `usage_event`, `model_rate_card` and
@@ -4052,8 +4081,14 @@ Owner decision, 2026-10-12, in chat. **Decided: owner, 2026-10-12.** Board:
 > **Amended by D117 (2026-10-26) for conversational work.** Item 2 changes.
 > The one assistant loads each app's tools as a tool pack and does the work
 > itself. A dynamic sub-agent does the parallel work. A specialist agent stays
-> for a scheduled job, a workflow and an external agent. Items 1, 3 and 4
-> stand.
+> for a scheduled job and an external agent (D223 removed "a workflow").
+> Items 1, 3 and 4 stand.
+
+> **Amended for CRM, Email and Projects (owner, 2026-11-30, RSA).** The
+> specialist assistants of these three apps retire, so item 2 no longer
+> holds for them. The one assistant holds their tools as packs.
+> `specs/one_assistant_context.md` §10 holds the audit, the slices and the
+> flag. **D242** is the decision record. It also amends item 3.
 
 **The question:** does the member talk to one assistant with specialists
 behind it, or to each specialist directly?
@@ -4326,6 +4361,13 @@ isolates it per org under RLS. Every other row stays federated: a record's conte
 lives only in its app. `specs/knowledge_graph.md` §13 and row KG-30 hold the
 shape. Fence: `test_kg_signals_r8.py` (KG-30), advisory until KG-30 builds it.
 
+**Amended 2026-12-03 by D247 (owner directive, task 4967).** Item 2 yields
+to a measured gain in accuracy. A table may hold a copy or an index of the
+rows of an app or a connection. It ships behind a flag, and it stays when a
+named measurement shows a gain. The copy keeps the tenant and member rules of D247.4. Item 3 stays,
+and the owner holds it open on task 4964. `specs/semantic_model.md` §15 holds
+the design.
+
 ### D106 — Context stays current: a stamp, recency, a digest and healthy connectors (2026-10-18)
 
 Owner directive, 2026-10-18, in chat. The owner pointed at a talk on AI
@@ -4569,6 +4611,10 @@ Owner decision, 2026-10-25, in chat: "For now, we're deprioritizing the WhatsApp
 
 **Revisit.** Only the owner reopens this. A new decision that reopens it names D115.
 
+**Lifted for one tool, 2026-11-26.** The owner lifted D115 for the one tool `reach_send_brief` on task 3946 (answer 15159660, 2026-11-26 14:15 UTC). It covers nothing else.
+
+**Lifted for the WS-WB build, 2026-11-30.** On task 2652 at 19:50 UTC the owner answered "Yes, build. Yes, remove the link." (`whatsapp_bots.md` §16, Q-WB-1 and Q-WB-2). Point 1 no longer stops a WS-WB slice that ships dark on the Meta test number. Point 3 still binds: each flag flip, each live number and each live send stay owner acts.
+
 **Fence:** advisory. No test enforces a priority.
 
 
@@ -4591,7 +4637,9 @@ Owner decision, 2026-10-25, in chat: take the recommendations. Board: **WS-67**.
 
 ### D117 — One chat for the whole app: tool packs in the one assistant, and dynamic sub-agents for parallel work (2026-10-26)
 
-> **Proposed amendment (2026-11-14):** D223 would remove "a workflow" from item 7. It binds only after the owner confirms it.
+> **Amendment (2026-11-14):** D223 removes "a workflow" from item 7. The owner confirmed it on task 3256.
+
+> **Amendment (2026-11-30):** D242 amends items 7 and 8 for the CRM, Email and Projects specialists. The owner retired them. Each caller of one moves to the orchestrator with packs, or stays with a reason.
 
 Owner decision, 2026-10-26, in chat. This is the OA-6 gate of D116. Board:
 **WS-67**. Owning spec: **`specs/one_assistant_context.md`**. It amends
@@ -4642,8 +4690,9 @@ even though we wanto to do majority of the work in a main agent
    spec §6. Their writes ask the member once, on one batch card.
 6. **The guards move with the tools.** The held-chat guard, the cards and
    the egress floor hold in the one assistant as they did in the specialist.
-7. **A specialist agent stays** for a scheduled job, a workflow and an
-   external agent.
+7. **A specialist agent stays** for a scheduled job and an external
+   agent. (D223 removed "a workflow" on 2026-11-14. A workflow offers one AI
+   step, Ask Mira.)
 8. **Measure before retirement.** OA-10 retires conversational delegation
    only after a measure of turns for other apps with the packs loaded, and
    of a fan-out to sub-agents.
@@ -4769,6 +4818,8 @@ Owner directive, 2026-10-27, in chat: a knowledge graph like Graphify, so that M
 
 **Confirmed, 2026-10-27.** D132 takes item 6, so Graphiti, Mem0 and the empty `acb_graph` tables retire after KG-6.
 
+**Amended 2026-12-03 by D247 (owner directive, task 4967).** Item 1 yields to a measured gain in accuracy. The graph may store and compare names and values, for identity matching and for the entity card. Items 3, 6 and 7 stay. The rule of item 4 that retrieval uses no model stays open on task 4964. `specs/semantic_model.md` §15 holds the design.
+
 ### D129 — D85 covers personal agents too. Only the root dev agent keeps the host shell tools (2026-10-27)
 
 Owner decision, 2026-10-27, in chat: "for the decisions, I defer to your judgment and recommendations." The answer applies to five calls: AX-0, SBX-0, AUTO-3, MEM-3 and CRM-Z10f. D129 to D133 record the agent's recommendations, and the owner may overrule any of them. D129 is Metorite #808, and it amends D85.
@@ -4820,6 +4871,8 @@ Owner decision, 2026-10-27 (see D129). Metorite #820. It clears the WS-7 gate on
 ### D133 — A cutover org keeps its CRM labels. Fracktal cuts over first (2026-10-27)
 
 *Amended by D164 (2026-11-02): a trust ladder sets who approves a CRM change. Own-space changes act at once with Undo.*
+
+*Amended by D238.6 (2026-11-29): a new Native org may start with the names of its preset, for example Contacts as "Patients". Point 1 still holds for a cutover org.*
 
 Owner decision, 2026-10-27 (see D129). Metorite #805 and #806. It amends D95.2 for a cutover org only. `crm_platform.md` §18.9.1 already amended D95.2 for Mirror mode.
 
@@ -5791,6 +5844,8 @@ D160 and D161 left these six questions open, and the build ran on a working defa
 
 Fence: none new. The fences of `project_alignment.md` §13 and `proactive_agent.md` bind the slices that build these answers. Advisory.
 
+⚠️ *Amended by D240 (2026-11-30): point 5 holds for tier S and People Review only where D240.4 says so.*
+
 ### D193 — AI Studio builds in a full-page IDE: "Build it" opens it, and Mira works on that one app (2026-11-06)
 
 The owner tried Studio → "Build it" on production on 2026-11-06. The owner expected a contained build experience, like VS Code or the old Command Center App Workshop, and not a chat in the side panel. The old Workshop agent no longer runs (D84, D92), so the IDE is built on the manifest packages of D146.1. Owner spec: `specs/ai_studio.md` §6.3 and rows G3a, G3b, G3c and G5. Metorite: task 1188.
@@ -5890,6 +5945,8 @@ The owner accepted the recommendation of the plan audit session on 2026-11-08, i
 **Re-check this number at merge.** The first merge wins a D-number. On 2026-11-08, branch `mt-e634d840-sh0-setup-health` held D196, and the box worktree `wt-civ23-box-runners` held D198.
 
 Fence: none new. Names in this record resolve under `tests/unit/test_doc_names_resolve.py`. The rules stay advisory until WM-5, SW-21 and WM-2 build their tests (R7).
+
+⚠️ *Amended by D240 (2026-11-30): a Goal may hold measures, have a period and belong to a team. Point 2 still refuses a check-in record.*
 
 ### D200 — A small, low-risk screen change merges after the captures, and the owner reviews it afterwards (2026-11-08)
 
@@ -6341,19 +6398,20 @@ The audit of TS-2 on 2026-11-14 found it NO-GO as written. TS-2a (task 3222) is 
 
 Fence: each slice of `one_assistant_context.md` §4.2.9 (TS-1 to TS-9, tasks 3195 to 3203, TS-2a, task 3222, TS-1b, task 3207, and the optional TS-1c, task 3213) names its test. Until a slice lands, its rule is advisory (R7). A count test (TS-2a) asserts that the base count rises by 1 with the flag on, and does not change with the flag off. `tests/unit/test_decision_ids.py` fails when two D222 entries merge. **Re-check this number at merge.** On 2026-11-14, main held D221 at most, and no open PR or local worktree held D222 or higher.
 
-### D223 — A workflow offers one AI step, Ask Mira, and no specialist agent. It amends D117 item 7 for workflows (PROPOSED, 2026-11-14)
+### D223 — A workflow offers one AI step, Ask Mira, and no specialist agent. It amends D117 item 7 for workflows (DECIDED, 2026-11-14)
 
-**Status: PROPOSED.** It binds only after the owner confirms it on task 3256. Until then D117 item 7 stands as written. Board: task 3256 (WF-CLEAN). Owning spec: **`specs/ai_studio.md`** §14, rows WFC-0 to WFC-6.
+**Status: DECIDED.** The owner answered on task 3256 on 2026-11-14, 19:38 UTC: yes to Q1, and the recommendations for Q2, Q3, Q4 and Q7. D223 binds from that answer. Board: task 3256 (WF-CLEAN). Owning spec: **`specs/ai_studio.md`** §14, rows WFC-0 to WFC-6.
 
 The owner asked in chat on 2026-11-14 whether the workflow elements match the modules that Metorite has today. The owner also said that the old agents should be gone from the workflows: "I see them still there... I thought we'd deleted all of them." An audit of the code found that the palette, the catalog, the search, the node inspector and the Copilot offer the static agent list of `routes/agent.py`. Production holds 2 workflows in 2 orgs. Neither is published, and neither names an agent. So no data migration is needed.
 
 1. **One AI step.** The palette, the catalog, the search and the Copilot offer one step, "Ask Mira". No specialist agent is offered.
-2. **Old graphs keep working until the owner says otherwise.** `known_agent_names()` and the `agent` node type do not change (R6 expand). A graph that names a specialist still validates, publishes and runs. The inspector shows such a node read only, with an upgrade note.
+2. **Old graphs keep working until the owner says otherwise.** `known_agent_names()` and the `agent` node type do not change (R6 expand). A graph that names a specialist still validates, publishes and runs. The inspector shows such a node read only, with an upgrade note. The owner said otherwise on 2026-11-30 (D242 item 6a). Since WFC-5 (task 4591), validate, the Save, publish and the run refuse a retired name.
 3. **A new node type, `ask_mira`,** takes a message and a list of packs. It is read only by default, it has a credit ceiling for each node, and it runs with no egress when nobody watches. It ships dark behind `WORKFLOW_ASK_MIRA_ORGS`.
+   Item 3 is the plan for WFC-3, not a decision to build it. WFC-3 is HIGH, and it asks the owner on its own task before it builds.
 4. **The retirement of a legacy step at run time** is a separate step, and it needs the owner's OK (WFC-5).
-5. **Amends.** D117 item 7 ("A specialist agent stays for a scheduled job, a workflow and an external agent") loses the words "a workflow". `one_assistant_context.md` OA-10 item 4 and the catalog line of `ai_studio.md` follow when the owner confirms.
+5. **Amends.** D117 item 7 ("A specialist agent stays for a scheduled job, a workflow and an external agent") loses the words "a workflow". The owner confirmed D223 on 2026-11-14. So D117 item 7, `one_assistant_context.md` OA-10 and the catalog line of `ai_studio.md` §3 now say it (task 4373, 2026-11-30).
 
-**Open for the owner on task 3256.** Q1 is this decision. Q2 asks for a read only default. Q3 asks which packs a node may use. Q4 asks for the credit ceiling. Q7 asks to hide the integrations that have no action.
+**Answered by the owner on task 3256 (2026-11-14).** Q1 is this decision: yes. Q2 (a read only default), Q3 (which packs a node may use), Q4 (the credit ceiling) and Q7 (hide the integrations that have no action) take the recommendations that the task states.
 
 **Revisit.** Only the owner confirms or reopens this. D117 names the owner as the one who reopens it.
 
@@ -6437,6 +6495,10 @@ The owner answered in chat on 2026-11-19, on task 3562 (answer `97b5d6ce`). `spe
 7. **D-API-7.** An API's data reaches the chat's model vendor under the same notice as MCP and LNK-Q2.
 8. **D-API-8.** The flag is `API_CONNECTIONS_ORGS`. It goes to all orgs after the rung 1 demo.
 9. **D-API-9.** An API answer does not mark the chat as untrusted, the same as an MCP answer today. The open risk of `api_connections.md` §2.5 stays: text in an answer can try to steer another tool of the chat.
+
+**Amendment, 2026-12-01 (owner, task 3766, answered 13:06 UTC, "Yes, keep and build it").** This amends D-API-6 and D-API-1. AI Discovery of "Add API" stays the way to connect a new API. It finds the OpenAPI document, or it drafts read-only operations. An admin approves each operation, and Metorite saves no operation that the admin did not approve.
+
+The old key-only rows retire. T3 comes forward, read-only. `api_connections.md` §2.14 (API-8a) holds the design.
 
 Fence: none new, so this entry is advisory. `tests/unit/test_decision_ids.py` fails when two D228 entries merge. **Re-check this number at merge.** On 2026-11-19, main held D227 at most.
 
@@ -6538,6 +6600,8 @@ The owner approved the design on 2026-11-27, in chat to metorite-78, after the m
 
 Fence: the fences that `projects_ai_chat.md` §24.11 names for each slice, advisory until its slice builds them. `tests/unit/test_decision_ids.py` fails when two D234 entries merge. **Re-check this number at merge.**
 
+**Withdrawn by the owner, 2026-11-28 05:40 UTC (answer 5c1ff833, task 4087):** "Close the dock; keep the AskPin, and make it easier to see". PR 2922 is closed. WD-1 to WD-3 do not build. Task 4130 makes the AskPin stronger. §24.10 binds again.
+
 ### D235 — Company intelligence: member concerns, nudges routed by role, the blocks Memory and Roles and reporting lines, a connect-time map that a person certifies, and the rung order (DECIDED, 2026-11-28)
 
 The owner asked for company intelligence on 2026-11-28, in chat to metorite-78 (task 4150). Metorite must graph and search every source, and find causes and risks across silos. It must remember what each member cares about, and nudge the right person by role.
@@ -6580,6 +6644,317 @@ Vijay Varada ticked all three options on task 4150 on 2026-11-28, 14:01 UTC (ans
 The binding rules of D235 stay. This decision flips no flag and opens no owner gate. Each row keeps its own risk tier and fence in `knowledge_graph.md` §9 and `proactive_loop.md`.
 
 Fence: the fences of KG-24, KG-29, KG-30, KG-31 and LOOP-29, advisory until their slices build them. `tests/unit/test_decision_ids.py` fails when two D236 entries merge. **Re-check this number at merge.**
+
+### D237 — The software factory: one loop on the one task store, a public report page, GitHub issues with a status comment back, duplicates by suggestion, a declared "fixed" notice, and set-up help as advice only (DECIDED, 2026-11-29)
+
+Owner decision, 2026-11-29, in chat. The question stood on task 4291 (run `3fcdd2e4`, seq 14311). The answer is recorded at seq 14339. Owner spec: `specs/software_factory.md` (WS-SF). Epic: task 4305.
+
+```text
+"okay, great. I love it. Start building out the project plan for this and include it in Metorite. Go ahead with your recommendations."
+```
+
+1. **D237.1: a public report page, as rung F5.** Each project may turn on one "Report a problem" page on the one public door (D174.1). The page only writes. Its public reads are the similar bugs that an admin marked public and the status page of one report. A task has no audience today, so SF-17 adds a "public" mark with the audience words of KS-11. D-PM-14 still holds for public boards. Rows SF-15 to SF-20.
+2. **D237.2: GitHub issues, with a status comment back.** Metorite reads the issues of a repo that an admin opted in. It posts one comment at each step (triaged, in progress, live), and it closes the issue on Live. Write-back is a second opt-in. The comment holds no private task text. Metorite stays the plan of record. Rows SF-6 to SF-8. **Amended 2026-11-29 (owner, chat):** a project may link to one repo, and a repo to one project (SF-7a, `software_factory.md` §4.2.1).
+3. **D237.3: duplicates by suggestion.** The triage verdict suggests, and a person accepts with one click. Only an exact key (the same issue, the same failure fingerprint) attaches with no person. This keeps D-PC-13. Rows SF-1 to SF-5.
+4. **D237.4: a declared "fixed" notice.** D174.2 covers a send that a manifest declares and an admin approves at publish. D237.4 extends it to one later send: the report page declares "your report is fixed", and an admin approves it at publish. It goes on Live, once, only to a reporter who confirmed the email and ticked "tell me when it is fixed". Every other send to a reporter still asks (D131.7, D175.3). Row SF-19.
+5. **D237.5: set-up help is advice only.** Metorite suggests the team, the topology, the machines and a paste-in for each person. It starts, stops and assigns nothing. Scheduling belongs to the harness, and WS-56 stays proposed. Rows SF-12 to SF-14.
+
+This decision flips no flag. The switch that lets an org send mail to an outside person stays the owner's (`CLAUDE.md` §3a rule 3). SF-6 (the GitHub connection on production) stays an owner gate.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D237 entries exist. The fences of each SF row are in `software_factory.md` §13, advisory until each slice builds.
+
+### D238 — AI Studio boundaries: email rules start workflows, one rule for each field store, "Built-in tools", the chat runs app actions, presets name the CRM records, and a sub-app feels native in its host (DECIDED, 2026-11-29)
+
+Owner decision, 2026-11-29, in chat, on task 4350. The owner asked for a review of how apps, workflows and skills fit. The agent answered with five recommendations and one question. The owner accepted all five and answered the question with yes.
+
+```text
+"Go ahead with your recommendations, and allow presets to rename."
+"Basically, a seamless integration between existing apps is what I'm looking for."
+```
+
+**The model stays (D127, D146, D205).** A Studio package holds up to five layers: objects, actions, workflows, views and a skill. An action is the unit that apps, workflows and the chat share. A skill tells Mira when and how to use actions. A tool that the chat builds on the fly is a sandbox tool, kept as a package (D187, the D235 map). This decision changes none of that.
+
+1. **D238.1: email rules match the mail, and workflows act across apps.** The email rule engine (`routes/email/automation/`) stays the one place that decides which mail matches. The workflow engine (D6) stays the one place for a step that reaches another app. One bridge joins them. A rule action `START_WORKFLOW` emits `email.rule.matched` on the one event bus, and a workflow starts on it. A rule action `ADD_TASK` puts the mail in the one task store through the mail-to-task seam (`routes/tasks/capture_email.py`). The rule engine gets no other new action type. `workflows_app.md` §15 holds the rows ERW-1 to ERW-5.
+2. **D238.2: the chat proposes the smallest setup.** When every step stays in the mailbox, or is "Add a task", Mira proposes a rule alone. When a step reaches another app, she proposes a rule and a workflow together. The member approves both on one card, and sees one automation. Row ERW-4.
+3. **D238.3: one rule picks the field store.** An admin's field on a built-in record goes in the store of that app. A field from a package or a preset on a built-in record goes in `package_field_value`. A new record kind, a file, a link to another record or a list of items is a Studio object. `app_data` holds the storage of a code-format app only. `building_blocks.md` §4.1 holds the rule. A merge of the stores stays a later decision.
+4. **D238.4: the admin page says "Built-in tools".** The tool families of WS-23 are tools, and a skill is a Studio skill. Only the words change. The code names and the ids stay.
+5. **D238.5: the chat runs the actions of a published app, as the member.** This answers the question of G7 in `chat_reach.md` with yes. The actions reach the chat as the catalog actions of the app's skill (F3), through the one action door. It is the next Studio priority after rung 0. Task 3762, HIGH tier.
+6. **D238.6: a preset may name the core records of the CRM.** For example, Contacts reads "Patients". The names go in `crm_settings.labels` through `PUT /crm/settings/labels`, the seam of CRM-Z10g, and a preset adds no store. This amends D133.1, so a new Native org may start with the names of its preset. Mirror mode keeps the names of the source. The ids, the API slugs, the door ops and the tool names stay. Every surface and the chat show the org's names. `crm_platform.md` §3.4 holds the rows PRN-1 to PRN-3.
+7. **D238.7: a sub-app feels native in its host.** A package with `extends` shows inside its host app: in the menu, on the record page, on the timeline, in search, in the chat and in workflows. `package_host.md` §8.5 holds the checklist, the state of each item and the demo.
+
+This decision flips no flag. Health data in a clinic app still waits on D174.6 and STU-Q11. A demo uses sample data only.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D238 entries exist. D238.1 gets the fence of ERW-3, which pins the set of rule action types. The other points are advisory until their rows build. Each row names its fence.
+
+### D239 — An agent may name the person that its question is for. The circle, an owner, an admin or a manager may be named, and the named person may answer (DECIDED, 2026-11-29)
+
+Owner decision, 2026-11-29 at 20:48 UTC, on task 4346, answer `d44d9e1d`. The owner reported that a question in which an agent asks the owner to approve shows under "Everyone" and not under "For me".
+
+```text
+"Circle, plus the owner, admins and managers. The named person may answer."
+```
+
+1. **D239.1: `for` on `ask_on_task`.** An agent may name one person that a question is for. The person must be an active member of the org who can open the task. The person must also be in the circle of the task, or hold the role owner, admin or manager. The circle is the run's member, the creator, the assignees, the watchers and the lead. This amends AP-Q10 of `waiting_on_me.md`, which allowed the circle only.
+2. **D239.2: the named person may answer.** The person joins the answer set of D-EA-14 for that question. "For me" lists it for them with `why` `asked_you`, first in the order, and they get the bell. This amends D-EA-14 (`external_agent_access.md` §6 and §12.8) and the invariant of `agent_coordination.md` §3.10.2.
+3. **D239.3: ship it on the lists of today (Q-C).** AP-16 ships on "For me", "Waiting on me" and My Day now, before AP-15. The later Waiting seam (AP-15, AP-1b) reads the same field.
+
+This decision flips no flag. The read routes and the bell of the named person stay dark behind `AGENT_QUESTIONS_ORGS`. The field `for` and its check stay live.
+
+Fence: `tests/unit/test_agent_ask_for_r8.py` (AP-16). `tests/unit/test_decision_ids.py` fails when two D239 entries exist.
+
+### D240 — People intelligence: the owner accepts tiers A, B and C, and tier S as a pilot, with the recommended answer to each of PPL-Q1 to PPL-Q16 (DECIDED, 2026-11-30)
+
+Owner decision, 2026-11-30, about 07:35 UTC, in chat. Board: **WS-PPL**, epic 3872. Owning spec: `specs/people_intelligence.md` §11. The owner chose the recommendation of the spec each time.
+
+```text
+"with your recommendations for all"
+"go ahead with recomendations"
+```
+
+1. **D240.1 (PPL-Q1 to PPL-Q4, tier A).** A Goal holds 1 to 5 measures. A Goal has a period of month, quarter or year, in 3 levels. A weekly goal is the cycle goal of a weekly Cycle. A Goal may belong to one team (`org_group`). A manual measure gets its number from one My Day card for each period, with one field.
+2. **D240.2 (PPL-Q5 to PPL-Q8, tier B).** The score line is B-2: facts about work and human ratings, with no machine score. Nobody reads another member's mailbox. Personal GitHub is allowed on the terms of §5.8. The org picks the review scale, and written reviews only is the default.
+3. **D240.3 (PPL-Q9 to PPL-Q11, tier C).** Outside agents are allowed, with scope off by default. India comes first. EU, California and New York staff wait for a legal review. A legal review comes before tier B, S or C reaches a customer, which means before rung 4. This is a plan only. The spend stays the owner's act when it comes.
+4. **D240.4 (PPL-Q12 to PPL-Q16, tier S).** Tier S runs as a pilot. A measure may belong to one person. It is a personal target in a scorecard that the person and the lead agree. A sales team plays the pilot season, and the owner names the team before the season starts. A person's target is a `pm_goal_measures` row, unless CRM-I2 builds `crm_targets` first. The streak is dropped and the win moment stays.
+
+**Amendments.**
+
+- D240.1 amends D199.2. A Goal may hold measures, have a period and belong to a team. D199.2 still refuses a check-in record and the words "key result" and "OKR" for a member.
+- D240.4 amends D192.5 for tier S and for the People Review surface of tier B only. Every other surface keeps "no score for any person".
+- D240.4 amends the answer to UX-Q1 (`crm_platform.md` §19.4). CRM-X7, the private streak, is dropped. CRM-X6, the win moment, stays.
+
+**What does not change.** No slice dispatches before its own board task exists. Each tier ships behind its flag, default off, and `PEOPLE_REVIEW_ORGS` and `PEOPLE_GAME_ORGS` start empty. A member or role write always asks a person.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D240 entries exist. The other points are advisory until their rows build. Each row names its fence.
+
+### D241 — Front office apps: a clinic keeps its medical records in Metorite, the Clinic preset includes the patient record, and WS-FO plans the first App Store apps and workflow parity (2026-11-30)
+
+Owner directive, 2026-11-30, in chat, on task 4414. Owner spec: `specs/front_office_apps.md` (WS-FO, epic task 4425). The source is the pilot clinic use case of task 4414.
+
+```text
+"in the clinic setting, medical records will be stored inside metorite as well. so need to plan for that"
+"will get the legal clearances after the features are built"
+"For this particular use case, can you also plan whatever is needed for our AI studio so that we are able to cater to these kinds of use cases as well (from lead capturing, lead generation, meeting bookings, and the marketing perspective as well)?"
+"What I'm thinking is we should have an app store for apps created by the AI Studio that customers can browse and install onto their organization, which will then enable various flows like this, like the patient management and the online booking use case that automates WhatsApp and Razorpay with Calender. The doctor actually should be able to see what patients are registered on their calendar as well, so that tight integration with Metorite should be there."
+"Plan this all out. the n8n parity part that enables these apps and workflows as well"
+```
+
+The later points come from the comments of task 4414, which hold the owner's words as metorite-78 relayed them from chat:
+
+| Points | The owner's words | Comment on task 4414 |
+|---|---|---|
+| The ask for team bots | `specs/front_office_apps.md` §0, quote 6 | `964baf0e-907c-4dd5-a547-88e5fa49330e` |
+| D241.5, D241.6 | "1 plan Slack and Teams too, 2 admin policy decides" | `7fba47a6-34a5-45e9-9c1e-1d636555bc44` |
+| D241.7, the ask | "give better photo and video resolution. Orgs should be allowed to purchase storage plans with larger storage." | `a4da4f1d-98ea-4255-834f-a190a449fb2e` |
+| D241.7, the prices | "use industry standard prices for such storage products" | `d2f9a2b0-b9dd-45bd-a805-b2f03911443f` |
+| D241.7, the prices accepted | "this is fine" | `3174ed1f-61b4-4111-b101-99c65ddb90cf` |
+| D241.8 to D241.13 | "all recommended" (chat, about 09:20 UTC) | `e1ad21db-b705-411a-8782-a74c2565b56f` |
+| D241.9, the reading confirmed | "yes that's right" (chat, about 09:55 UTC) | `c9b2a87a-d0af-40c4-9c9c-00721640c044` |
+| D241.14, D241.15 | `specs/front_office_apps.md` §0, quotes 11 and 12 (chat, about 09:35 UTC) | `e6d3cb92-1f8e-422a-a926-6ed370646ba8` |
+| D241.16 | `specs/front_office_apps.md` §0, quote 13 (chat, about 09:40 UTC) | `045bdeb5-148e-4f29-ad6d-f35ebbf87c51` |
+| D241.17 | "all recommended", the answer to QW-1 to QW-3 (chat, about 10:25 UTC) | `610fe17a-2f24-4acb-8402-7160014a1527` |
+
+1. **D241.1: a clinic stores its medical records in Metorite.** The record is the patient record of K9 (D202.8). This amends the Clinic row of `specs/building_blocks.md` §4.2: "Not an EMR" goes.
+2. **D241.2: the legal clearances come after the build.** This orders the work. It lifts nothing. D174.6 holds, and real patient data waits on WS-37 and a lawyer (STU-Q11).
+3. **D241.3: WS-FO is the plan.** `specs/front_office_apps.md` orders the work and points to the owning specs. Its apps install from the App Store, which is the marketplace of D207.
+4. **D241.4: the doctor sees each booked patient on the doctor's own Calendar,** in tight integration with Metorite.
+5. **D241.5: team bots also come to Slack and Microsoft Teams** (Q-group-1). They use the same bot seam and the same channel policy as the WhatsApp team bot. This supersedes the answer to Q-CHT-6 ("no Teams until a pilot asks"). Google Chat is a non-goal.
+6. **D241.6: the admin's channel policy decides what a bot posts in a group** (Q-group-2). Among mapped members, it replaces the participant test of CH-TEAM-1 for posts (`specs/whatsapp_assistant_channel.md` §19). These limits bind it (`specs/front_office_apps.md` §2.7):
+   - (a) The policy names only what the bound `group:<slug>` can read. It is a ceiling inside D12, not a third axis.
+   - (b) A part that goes 1:1 to the asker passes the asker's own read. The asker's own 1:1 run reads it, with the asker's rights. The channel run never reads it, so the channel model never sees it.
+   - (c) The named tool list of CH-TEAM-1 (`CHANNEL_RUN_TOOLS`) stays. No tool for an aggregate, a snippet or a search joins it.
+   - (d) A participant who maps to no member pauses the bot's posts in that channel. The posts stay paused until an admin maps, approves or removes the participant. Any participant can forward a WhatsApp invite link, and a Slack Connect user or a Teams guest is the same case.
+   - (e) Each rule names its test file in `specs/front_office_apps.md` §2.7.
+   - Two guards stay, and the owner may correct either one. A write runs with the asker's own rights, inside the actions that the policy allows. A restricted field (C9) never posts, whatever the policy says (D174.6).
+   - CH-TEAM-1 done-when 2 ("A channel with an outsider shares no record at all") stays true.
+7. **D241.7: media at full resolution, and storage packs.**
+   - The ORIGINAL photo and video stay at full resolution in the one object store (`acb_common/object_store.py`, `OBJECT_STORE_ENABLED`, D108). The D24a re-encode becomes the display copy. GPS comes out of the original with no loss. A video gets a copy that a browser plays and a poster frame, served by range requests. A restricted file is encrypted. Task 701 (MT-1g) comes first.
+   - The largest upload follows the plan of the seat: 100 MB, 1 GB or 5 GB (`specs/seat_plans.md` §3.1, PLN-14). This amends the 2048 px of D24a and the video cap of 100 MiB of D24d (task 3347).
+   - Each tier keeps its storage allowance (PLN-15). An org may buy packs on top, through PLN-1 and the entitlement intersect. The prices are per org, plus GST:
+     - 100 GB: $3 (₹249) a month, or $30 (₹2,490) a year.
+     - 1 TB: $30 (₹2,499) a month, or $300 (₹24,990) a year.
+     - 10 TB: $300 (₹24,999) a month, or $3,000 (₹2,49,990) a year.
+     - A year costs 10 times the month. These are the prices the owner accepted.
+   - At 100%, new uploads stop with a "buy more storage" step (413), and nothing is deleted. The first live charge is an owner act. `specs/seat_plans.md` PLN-51 holds the row.
+8. **D241.8: the order (Q1).** Write the owning-spec slices now. They are FO-1 (BK-0), FO-7 (the K9 record section), FO-17 (MKT-0), FO-25 (workflow parity) and FO-33 (WB-0). Build Rungs 1 to 3 on one lane after the software factory demo, task 4312.
+9. **D241.9: lead generation is inbound only (Q3).** The non-goal on outbound sequences for cold outreach stays. The owner confirmed the reading at about 09:55 UTC ("yes that's right"). The enrichment of an inbound lead stays (CRX-10d). A prospect search in Apollo for cold outreach is out.
+10. **D241.10: `http.request` stays, restricted (Q4).** An admin sets an allow list of hosts for each org. The tool calls only a host on the list, with no stored credential. An authenticated call goes through an API connection (D228).
+11. **D241.11: a bot keeps the messages of a bound group (Q-group-3),** as channel events with the visibility of that channel. That visibility is the bound `group:<slug>` (D12). It keeps them for a retention period that the admin sets. Each task or decision that it finds is a suggestion that a member accepts (C21). This amends CH-TEAM-4 items 4 and 5 and its done-whens 5, 7 and 8.
+12. **D241.12: team groups run on the shared bot number of Metorite, for now (Q-group-4).** Q-CHT-3 stands. D206.1 holds for the Groups API: a group bot there runs only on a number whose business holds an OBA. So the shared number needs the OBA of Hathi Labs. An org's own API number, with its own OBA, can come later.
+13. **D241.13: no record for a participant who maps to no member (Q-group-5).** The policy of a bound group never shows a record to such a participant. A join of that kind pauses the posts until an admin acts (D241.6 (d)).
+14. **D241.14: WhatsApp is the channel of the organization.** No "My WhatsApp" connects the WhatsApp of any person. D205.3 holds for a person, and the Message Manager inbox of a person stays on hold. WhatsApp in Metorite runs on org numbers, for sales, marketing, customer support, internal chats and coordination. The WS-FO apps and team bots are that channel. The "My WhatsApp" pane (WA-C6, `workbench/control_plane/src/lib/nav.ts`, `specs/launch_surface.md` §2) was live from 2026-10-08 until D241.18. This point did not change it. D241.18 took it off the navigation on 2026-11-30.
+15. **D241.15: one bounded internal trial of an unofficial WhatsApp client (whatsmeow).** A team bot can then sit in existing WhatsApp groups of any size. The rules (`specs/front_office_apps.md` §2.7, TR1 to TR10):
+    - It serves the team of Hathi Labs only. It binds to ONE configured org id and refuses every other org, so no customer can get it. A customer needs a further owner decision.
+    - It runs on a dedicated company SIM, never on the number of a person.
+    - It is a separate small service. It shares no code path, token or secret with the Meta app (1026010120498250) or its Tech Provider standing.
+    - **The retired bridge.** `main` holds a whatsmeow bridge that the owner retired on 2026-10-08 ("One official way in", `specs/whatsapp_message_manager.md`). It is the Go service `apps/services/whatsapp_bridge/`, the unit `deploy/hostinger/acb-whatsapp-bridge.service`, the ingest `routes/whatsapp/transport/bridge.py` and the `whatsmeow` provider of migration 112. The unit reads `/opt/acb/app/.env`, the same file that holds the Meta System User token. The ingest calls `persist_sync_result`, the path of the Cloud API. `bridge_secret_ok` passes when `WHATSAPP_BRIDGE_SECRET` is not set.
+    - FO-70 decides one of two: retire and delete the old bridge, or rebuild it in isolation. The trial never reuses the shared env file, the shared secret, the `routes/whatsapp/transport` ingest or the `wa_*` tables.
+    - It has its own transport kind, so `channel.post` never routes a trial group through Meta.
+    - It is only a transport into the channel seam, the policy, the audit and the approvals of Rung 7. So a ban or a stop changes nothing else.
+    - Its session store lives in its own service. This is an R5 exception: the store holds the keys of one company device, and no tenant row.
+    - Its unit under `deploy/` is the `deploy-write` act, and its start on a box is the `deploy` act. Both are OWNER-GATE, because the dev-phase grants end on 2026-11-30.
+    - One flag, default off, stops it. Its session keys are encrypted at rest. A pinned notice in each group says that a bot reads the group.
+    - Limits against a ban. Age the number for 1 to 2 weeks first. Join only by a member's invite. Answer only a tag or a question. Send no broadcast. Keep a rate cap. Send plain text and images only.
+    - For the trial only, this amends the founder decision of July 2026 in `specs/whatsapp_message_manager.md`. That decision reads "official WhatsApp Business Platform only". It also amends D122.2 and both sentences of D206.1 for the trial only, because the trial uses no Groups API and no OBA.
+16. **D241.16: an org sets up its own WhatsApp numbers.** It may use one number for several purposes (sales, marketing, support and others), or a separate number for each. `specs/front_office_apps.md` §2.9 is the input to WB-0 (task 2651), which owns the design. D241.17 sets its defaults.
+17. **D241.17: the defaults of the org numbers (QW-1 to QW-3).** The owner answered "all recommended" at about 10:25 UTC:
+    - QW-1: one number is the default. The setup wizard suggests a marketing number when the org turns broadcasts on.
+    - QW-2: a purpose sees a summary and the open items of the history of another purpose with the same contact. The full history needs a grant.
+    - QW-3: consent is per purpose. STOP stops marketing on all the numbers of the org, and service messages go on.
+18. **D241.18: the "My WhatsApp" pane leaves the navigation (QW-4).** On 2026-11-30 at about 13:25 UTC, the owner answered in chat: "Yes to the WhatsApp as well, to take it out of the integration navigation." Task 4535 holds the quote. The pane is `preview`, and its routes, API and tests stay. To stop the ingest of a person's connection, someone must first count those connections and send a notice.
+
+**Proposed, not decided.** The designs of the record blocks (C9, C8b, restricted files) and of the tap that opens the patient card stay proposed. Each one waits until its owning spec lands.
+
+This decision flips no flag. D241.18 takes the "My WhatsApp" pane off the navigation. It amends Q-CHT-6, CH-TEAM-4 items 4 and 5, the D24a and D24d rows, D122.2 and D206.1. Each amendment applies only where points 5, 7, 11 and 15 say so. D202, D205, D207, D211, D237 and D238 hold.
+
+**Re-check this number at merge.** The first merge wins a D-number. On 2026-11-30, main held D239 (AP-16, task 4346), and the branch `ppl-spec-mt-8fb5c672` held D240.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D241 entries exist. `tests/unit/test_doc_names_resolve.py` fails when the spec name does not resolve. `specs/front_office_apps.md` §2.7 and §9 name a planned test file for each rule. The rest is advisory until the rows of WS-FO build (R7).
+
+### D242 — The CRM, Email and Projects specialist assistants retire, and the one assistant keeps their tools as packs. It amends D99 items 2 and 3 and D117 items 7 and 8 (DECIDED, 2026-11-30. The owner answered RSA-Q1 to RSA-Q5 the same day)
+
+Owner directive, 2026-11-30, in chat. Board: **WS-67**, epic task 4547, audit task 4549 (RSA-1). Owning spec: **`specs/one_assistant_context.md`** §10.
+
+The owner wrote: "specialist assistants like CRM projects email should be removed, right? Again, we overrode that shape, and that is not needed anymore. We just load tools on the fly." Then the owner wrote: "go ahead, start building in your suggested order".
+
+1. **The three specialists retire.** `crm-assistant`, `email-assistant` and `projects-assistant` leave the chat path. Their tools stay as the tool packs of the one assistant. This amends D99 item 2 ("Specialists are tools") for these three apps only.
+2. **The order is Email and Projects first, and CRM after its set-up pack.** 33 CRM set-up tools are in no pack today (`specs/one_assistant_context.md` §10.5 item 1). RSA-2a builds the pack. CRM joins `RETIRED_OWNERS` after it lands.
+3. **D117 item 7 changes.** A scheduled job and an external agent keep a specialist, but not one of these three. RSA-3 moves each caller to the orchestrator with packs, or keeps it with a written reason.
+4. **D117 item 8 changes.** The eval rule of §10.6 takes the place of the OA-8e gate (RSA-Q4).
+5. **D99 item 3 changes (RSA-Q2).** An old chat with a retired specialist opens on the one assistant, with the pack of its app pinned.
+6. **It ships dark.** The flag is `SPECIALISTS_RETIRED_ORGS`, and it is empty by default. RSA-2 and RSA-2a build behind it. The flip is an owner act (§6.1, the RSA entry).
+7. **It deletes nothing before 7 days.** RSA-4 deletes the three agents after 7 days at `*` with zero runs of them.
+
+**The answers.** The owner accepted all five recommendations of `specs/one_assistant_context.md` §10.9 on 2026-11-30. The owner answered on task 4549 at 17:59 UTC (answer 6fcaf171), and again in chat.
+
+| # | Question | Answer |
+|---|---|---|
+| RSA-Q1 | Do `whatsapp-assistant`, `apis-config` and `app-builder` retire too? | Not in RSA. A later epic can retire them. |
+| RSA-Q2 | What does an old chat with a retired specialist do? | Its next turn runs on the one assistant, with the pack of its app pinned. The session keeps its `agent_name` (R6). |
+| RSA-Q3 | May a WhatsApp turn write through the packs? | Yes, for the acts that park today, and only those (row E of §10.4). |
+| RSA-Q4 | Does the eval rule of §10.6 take the place of the OA-8e gate? | Yes. |
+| RSA-Q5 | Does a covered org keep the Projects specialist? | Yes, until the owner decides the sandbox scope (gate `ws43-sandbox-flip`). |
+
+6a. **Workflows (owner, 2026-11-30, chat).** The owner asked to remove the specialists from the AI Studio workflows too. D223 already offers one AI step, Ask Mira. WFC-5 (task 4591) removes the retired names from the back end: validate, publish and the run refuse them. Production held no such step on 2026-11-30, so this ends the keep of row J of §10.4.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D242 entries exist. Each slice of §10.7 names its own test. Until a slice lands, its rule is advisory (R7). **Re-check this number at merge.** The first merge wins a D-number. On 2026-11-30, main held D241, and the branch `ppl-spec-mt-8fb5c672` held D240.
+
+### D243 — Ishaan has full merge rights: he opens pull requests and merges them to main at every risk tier, with no approval from the owner (DECIDED, 2026-12-01)
+
+Owner directive, 2026-12-01, in chat with the orchestrator metorite-78, on task 4666:
+
+```text
+"I've just come to know that Ishan doesn't have any permissions to create pull requests or merge to main. I want to actually flip the decision so that he also has full permissions to be able to do that."
+```
+
+**The fact behind it (read 2026-12-01).** GitHub did not block him. He holds the admin role on `Hathi-Labs/Metorite` and on the `Hathi-Labs` organization. Branch protection on `main` asks for no review and restricts nobody. `scripts/premerge.sh` needs no status that only the owner's machine posts.
+
+The block was a written rule: `docs/contributor_playbook.md` §11, rows 5 to 7, decided on 2026-11-21. A HIGH slice, a seam change and a preview each waited for the owner. So his agents left questions open, and his pull requests waited.
+
+1. **D243.1: full merge rights.** Ishaan and his agent fleet open pull requests and merge them to `main` themselves. This applies at every risk tier, with no owner approval. It includes a HIGH slice, a change to a shared seam, and a new page, screen or flow. It replaces rows 5, 6 and 7 of the playbook's §11 for the contributor.
+2. **D243.2: the quality gates stay.** The merge path of the playbook's §6 binds each merge. The verifier is never the implementer. A HIGH slice gets an Opus review. `pr-check` and `premerge.sh` pass, and the freeze windows hold. Never `--admin`, never `--auto`, never a force-push.
+3. **D243.3: a record, not a gate.** After a HIGH or seam merge, his fleet posts one comment on the task. The comment names what merged, its risk tier and the merge SHA. A new screen posts its captures on the task (D200).
+4. **D243.4: production stays the owner's.** A merge is not a flag flip, a deploy or a production act. D218 holds for flag flips. Playbook decision 4 holds: the `OWNER_GRANTS.md` window does not cover the contributor's fleet.
+5. **D243.5: he also approves the HIGH and seam pull requests of the owner's fleet (amended 2026-12-01, task 4749).** The owner said in chat with metorite-78: "Give Ishan permission to also approve high-risk and shared seam PRs as well." When a lane of the owner asks for an Approve on a HIGH slice or a shared-seam change, Ishaan may give it. His answer counts as the owner's. The lane adds `ishaanpilar@hathilabs.com` as an assignee before it asks, because an assignee may answer (D-EA-14). The first answer from either person binds. A flag flip (D218), a production act, money, identity, third parties and `OWNER_GRANTS.md` stay the owner's. The Approve of a new screen stays the owner's too.
+6. **D243.6: full permission, production included (amended 2026-12-01, task 4804).** The owner said in chat with metorite-78: "Ishan also needs that permission" (the grant window), then "Ishan, full permission to be able to deploy and do whatever changes he wants to do." This replaces D243.4 and the last two sentences of D243.5. The dated window of `.claude/OWNER_GRANTS.md` covers Ishaan's fleet as it covers the owner's: SSH to a host, deploy scripts, the migration runner, `.env` files and flag flips. He may also give the Approve of a new screen and of a flag flip. Both fleets keep the care rules of CLAUDE.md §3a: a backup before a production migration, a report of each production act with its evidence, and a stop before money, identity or a real person. The four acts that no grant opens stay refused for every agent, and only the owner writes `OWNER_GRANTS.md` (D45). SSH reach needs his own public key on the user `acb` of production, added by the owner.
+
+This decision amends `docs/contributor_playbook.md` §0, §3, §6 to §11 and rows 4, 5, 6 and 7. D243.5 also amends `.claude/commands/next-ticket.md` step 4. D145, D200 and D218 hold for the owner's fleet. GitHub needs no change.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D243 entries exist. The rest is advisory (R7): no file in the repo can tell whose agent merges a pull request. **Re-check this number at merge.** The first merge wins a D-number. On 2026-12-01, main held D242, and PR 3201 amends D242.
+
+### D244 — Seamless tools: the chat loads packs by a token budget, swaps them in silence, and never tells the member to ask again. It amends D222 item 5 and decision 7, and D169 items 8 and 13 (DECIDED by the owner's delegation, 2026-12-01)
+
+Owner directive, 2026-12-01, in chat, after a turn that drafted a mail and said "Ask again in a new message". Board: **WS-67**, epic task 4674, design task 4675 (STL-0). Owning spec: **`specs/one_assistant_context.md`** §11.
+
+The owner wrote: "I don't want any feeling of limitation for what the chat can do." The owner also wrote: "I will leave it up to you to understand and figure out how best to implement this". §11.1 holds the full words. So the owner delegated each choice below. The owner keeps the flag flips and any spend over USD 0.50.
+
+1. **A token budget in place of the counts.** With the flag on, a request holds packs and found tools up to 32,000 tokens of schemas and rules. `MAX_PACKS` stops binding. `MAX_REQUEST_TOOLS` becomes a guard of 128 tools, the function limit of the OpenAI and DeepSeek APIs. This amends D222 item 5 ("The cap of 110 tools stays") and decision 7, and it answers open point 8 of D222: the budget binds packs too.
+2. **The room rule gets its own switch.** With the flag on, a load makes room also where `HELD_CARD_WRITES_ORGS` is off. This amends D169 item 13 for the room only. The held writes keep their switch.
+3. **More packs may leave for a load.** A surface pack, or a named pack whose calls all returned, may leave in the order of §11.5.4. A pack with a call in flight or a card that waits never leaves. This amends D169 item 8.
+4. **Nothing about tools reaches the member.** No note tells the model to send the member to a later message. An org on the flag gets no "Switched to" line, and this reverses the WT-4 approval of 2026-11-27 for that org.
+5. **The order of the reach.** A held tool, then a pack of the index, then `find_tools`, then a built tool (D187, D224, D225), then one plain sentence for a real limit only.
+6. **It ships dark.** The flag is `SEAMLESS_TOOLS_ORGS`, empty by default. The flip is owner-only (§6 D4).
+7. **No integration filter in the index (L3, the STL-3 audit, 2026-12-01).** The index holds each allowed pack. A missing account is met at the call, in the words of the work.
+8. **One budget for packs and found tools (the STL-2 audit, 2026-12-01).** With the flag on, packs and found tools share one budget of 32,000 tokens. The base tools do not count. This amends D222 decision 7 for an org on the flag only.
+
+**Revisit.** Only the owner confirms or reopens this.
+
+Fence: each slice of `one_assistant_context.md` §11.6 names its test. Until a slice lands, its rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D244 entries exist. **Re-check this number at merge.** On 2026-12-01 at 08:00 UTC, main held D243.
+
+### D246 — Lead capture forms stand alone and write a Lead or a Deal (DECIDED, owner directive, 2026-12-02)
+
+Owner directive, 2026-12-02, in chat. Board: task 4933 (CRM-FORMS). Owning spec: **`specs/crm_conversational.md` CRM-M10**. It amends CRM-M10, D175.1 and the dependency of CRM-M10 on CRM-M8.
+
+```text
+"I want to create the ability to create embeddable forms onto external websites, which can then link to my CRM directly: lead capture forms ... connect inquiries to either deals or to the leads module on my CRM."
+```
+
+1. **D246.1: a form stands alone.** A campaign is optional. CRM-M10 does not wait for CRM-M8.
+2. **D246.2: the target is a Lead or a Deal.** A Lead is the default. A Deal finds or makes the contact and the company, then makes the deal in a chosen pipeline and stage.
+3. **D246.3: a form with no campaign closes by its own `closes_at`, or when a CRM admin closes it.** This amends D175.1.
+4. **D246.4: the embed is a hosted page on a cookie-free host.** It has four ways to place it: a script, an iframe, a link and a QR code. The token in a snippet is public. The limits are the guard.
+
+**Not decided here.** The flag flip, the DNS record, the live forms host and the first real submission are owner acts. The lawyer reads the consent wording first (D175.4).
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D246 entries exist. **Re-check this number at merge.**
+
+### D245 — The coding engine: one engine builds chat tools and Studio pieces, prebuilt first and custom only for the gap, for apps and for extensions, layman first (DECIDED, owner directive, 2026-12-01)
+
+Owner directive, 2026-12-01, in chat. Board: task 4790 (STU-CE), under epic 491. Owning spec: **`specs/ai_studio.md` §6.6**. It extends D139, D187, D202 and D202.7. It amends the profile name in `ai_studio.md` §6.4 and row G7.
+
+```text
+"go ahead and ensure that you connect the custom coding engine while still being able to leverage the blocks and modules that we have today. It should be a full coding engine, that leverages the prebuilt pieces, but can build custom pieces if needed."
+"create the AI App Studio as a full-blown web coding tool that enables laymen to be able to create custom extensions and apps within Metorite"
+```
+
+1. **D245.1: one engine.** One build session makes chat tools on the fly (`user_tool_build.py`, D187, D224). It also builds the custom pieces of a Studio package. It runs on `coding_harness_agent` (D139) in the `tools` target of the sandbox broker. A Studio build gives a target package, its `based_on` hash and the name of the piece. The files land in the one package store. There is no second harness, sandbox, store or door.
+2. **D245.2: G7 moves to the `tools` build session.** Server code of a Studio package builds in the `tools` session, not in the profile `app_builder`. That profile serves the old App Workshop agent only, until L2 moves its apps. A later decision retires it.
+3. **D245.3: a chat tool can join an app.** A tool is a package (D187.2). An app adds an action that names the live version of the tool. The app copies no code, and the approval of that version stays.
+4. **D245.4: apps and extensions.** The engine builds an app or an extension. An extension fits a core app through the parts of `package_host.md` §8 (D202.7): slots, fields, sub-apps and overlays. An extension never changes core app code.
+5. **D245.5: prebuilt first, as a check.** Mira finds pieces with `studio_describe` (part `pieces`) before she plans. The plan card names each custom piece and its gap. The validator refuses a custom piece with no gap.
+6. **D245.6: layman first.** Chat and the plan card come first. Code stays hidden unless the member asks. Each change has a preview, tests that run by themselves, a version and one-step undo. The code right (J7) and the `studio:publish` approval of each version with code (§19.10 rules 5 and 7) still bind.
+7. **D245.7: where code runs.** A screen runs in the viewer's browser. A module runs in the sandbox, never on the box (D127.2, D85). It ships dark. SBX-9 and its gates stay the owner's. SBX-G1 is `tools:<org>` in `MAF_CODING_SCOPE` on production. The other gates are SBX-G6, SBX-G8, SBX-G10, SBX-G11 and WS43-G1 to WS43-G5. BH-3 is built, not waived, by D227.5. The Copilot removal (WS43-G7) stays the owner's too.
+8. **D245.8: a Studio build writes a draft.** A Studio build writes nothing before a good smoke run. Then it writes the five files of the module under `modules/<name>/`, in the draft of a package that exists. For a Studio build only, this amends two texts. One is the `tool_builder` profile of CA-14 ("stores it only after a good run"). The other is `agent_sandbox.md` §7.2 ("A tool keeps no draft"). A chat build keeps both rules.
+
+**Revisit.** Only the owner confirms or reopens this.
+
+Fence: each row of Group CE in `ai_studio.md` §14 names its test. Until a row lands, its rule is advisory (R7). `tests/unit/test_decision_ids.py` fails when two D245 entries exist. **Re-check this number at merge.** On 2026-12-01 at 16:30 UTC, main held D244, and no open pull request added a decision.
+
+### D247 — Accuracy over customer data outranks the rules that forbid a copy, a value or a name. Each relaxation stays only when a measurement shows a gain (DECIDED, owner directive, 2026-12-03)
+
+Owner directive, 2026-12-03, in chat. It came after a comparison with HelixDB helix-foundry. That tool copies every source to object storage and a graph database. An agent drafts the ontology from full rows, a person approves it, and then people ask. Board: task 4967 (SEM-V0), research task 4964, epic 3731. Owning spec: **`specs/semantic_model.md` §15**.
+
+```text
+"Copying every customer's data and sending full rows to an AI breaks our rule of reading data where it lives and never copying it. This rule can be broken if it actually makes the ontology better and creates a more powerful system for querying over user data. The importance is user experience, accuracy, and the data. These kinds of rules that prevent us from giving the best kind of accuracy and intelligence over user data should be removed and changed."
+```
+
+1. **D247.1: the order of the rules.** The member's experience, the accuracy of an answer and the data come first. A rule that only stops a copy, a value or a name yields to a measured gain. A rule that keeps a tenant or a member apart does not yield (D247.4).
+2. **D247.2: amended now.** The owner named one rule: read data where it lives, and never copy it (D105.2). The agent mapped the other rules below from the owner's words "these kinds of rules". Each one now permits more:
+   - (a) **D105.2, "Federate, never copy".** A table may hold a copy or an index of the rows of another app or of a connection, where it measures better. The source stays the system of record. Each read still goes through the one seam `gateway/retrieval/` (D105.1).
+   - (b) **D128.1, "a graph of pointers", and `knowledge_graph.md` §3.4.** The graph may store and compare names and values. Identity matching may compare the name, the address, the phone, the domain and the company of each candidate. An entity card may show a cached name.
+   - (c) **Rule 6 of `semantic_model.md` §3.3 (`shape_only`), D-SEM-5 (D226 item 4), and "never a value" of SEM-18.** The profiler and the model may read real values and samples. The model body may keep values in named value fields. A source may get a stored value index. The re-ask of the CRM mapping may send a real value in place of its pattern class (`crm_platform.md` §18.9.4 rule 3). A value may be an input of the decide step of SEM-13b. Its output stays a closed choice (D247.5).
+   - (d) **"Nothing is cached" (`semantic_model.md` §3.3 point 2) and the `label` NULL rule of KG-20.** A name or a value may be cached. It carries the visibility key of `semantic_model.md` §15.2.
+   - (e) **What stays of SEM-18 option A.** Only "never a value" bends. Metorite still holds no database password, and no count runs in SQL on a source.
+3. **D247.3: the condition.** Each relaxation ships dark behind its own flag, with a named measurement. It stays only when the measurement shows a gain. The owner approves each flag flip (D218.5).
+   - (a) `semantic_model.md` §15.7 names one measurement for each relaxation. They are the AMBIGUOUS identity set, the CRM mapping eval and the profiler eval (SEM-13c). The others are scripted questions on a synthetic server, KG-1 recall@5 and the Books questions of KG-1.
+   - (b) Row SEM-VM builds each measurement and records its baseline before any flag flips. KG-1's 0.55 came from staging, which D144 retired, so SEM-VM measures it again. An eval run that costs more than USD 0.50 needs the owner first.
+4. **D247.4: kept, because a copy without these rules is a leak.** They keep tenants and members apart, and they do not limit accuracy:
+   - (a) FORCE ROW LEVEL SECURITY and `organization_id` on each new table, bound at the `get_db()` seam (D15, R5).
+   - (b) Member visibility (D236.2). A member sees a record, an entity, a name or a value only when the member can open a source record of it. A copy never shows a member more than a live read of the source shows.
+   - (c) No learning and no data across orgs (D-SEM-9, D187 item 4).
+   - (d) Mem0 and Graphiti stay off (KG-9, KG-11, D132.4).
+   - (e) Each model call goes through the one Router of the operator console. Each vector comes from the one embed door.
+   - (f) No value of a source in a log line, a trace or an error text.
+5. **D247.5: open, and asked of the owner on task 4964.** D247 does not change these:
+   - (a) No model in retrieval (D105.3, D128.4).
+   - (b) Descriptions that code builds from closed choices only (the decide step of SEM-13b). D247.2(c) lets a value into that step, and its output stays a closed choice.
+   - (c) The typed query grammar only (D-SEM-3, Option A). A model writes no SQL.
+   - (d) HX-7, company research at sign-up.
+6. **D247.6: customer values reach a model provider.** Before a flag that sends values to a model flips, the agent reads the live chain of each tier that the slice uses, fallbacks included. It lists the no-training and retention terms of each provider in that chain. The owner signs them off on the task (`semantic_model.md` §15.5).
+7. **D247.7: the order holds.** SEM-14 and SEM-15, the reader of the profiler, stay first in rung 3 of `semantic_model.md` §10. Rung 1 of §15.8 adds no new copy.
+
+**Revisit.** Only the owner confirms or reopens this.
+
+Fence: each row of `semantic_model.md` §15.8 names its test. Until a row lands, its rule is advisory (R7). The SAFETY fence `test_semantic_shape_only.py` keeps the old rule until SEM-V5 changes it, in the pull request that changes the code. `tests/unit/test_decision_ids.py` fails when two D247 entries exist. **Re-check this number at merge.** On 2026-12-03, main held D246, and no open pull request named D247.
 
 ## 4. Single-owner registry (who owns duplicated work)
 
@@ -6721,7 +7096,7 @@ and one thing that cannot be written until a second person exists.
 | **D1** | **H3 — the tenant RLS promotion**, and **§H3.2's sign-in brick decision first** | 🔴 **The gate for customer #2.** As rehearsed, phase 4 breaks sign-in for every user; the fix is written up and not enacted |
 | **D2** | **WS-39 S3b/S3c** — the `gtd_*` backfill and drop (**H-29**) | Built on this branch, unrun |
 | **D3** | **MT-1j** against a real second organization | Composes three existing gates; H3 is a hard prerequisite |
-| **D4** | **Flipping any dark flag on a live box** | `ROUTER_SERVING_ENABLED`, `SELF_SERVE_SIGNUP_ENABLED`, `TASKS_LENS`, `MEMBER_INVITE_EMAIL_ENABLED`, `CUSTOMER_CONSOLE_RESOLVE_ENABLED` — each has its own entry below. Also `HELD_CARD_WRITES_ORGS` (WS-67 RX-1, gate `enforcement-flip`): any value other than empty, because it moves what a chat that read mail may write. Also `EMAIL_OUTLOOK_DELTA` with its account list `EMAIL_OUTLOOK_DELTA_ACCOUNTS` (WS-17 EM-T4d, gate `enforcement-flip`): any value other than `off`, and any account id in the list. `email_app_master_plan.md` §10.4.6 holds the rule. Also `EMAIL_GMAIL_CONNECT` (WS-17 EM-G7, D-EM-36, gate `enforcement-flip`): the value `true`. EM-G7b adds a member allowlist beside it, and `EMAIL_GMAIL_CONNECT_MEMBERS` is the planned name: any member in the list. `email_app_master_plan.md` §12.2 holds the rule. Also `EMAIL_INSIGHTS` with its organization list `EMAIL_INSIGHTS_ORGS` (WS-17 EM-T14a): the value `true`, and any organization id or `*` in the list. Both are owner-only, and the §3a window does not open them. The job sends unread mail to a model and costs money. `email_app_master_plan.md` §13.9 holds the rule. Also the four flags of WS-17 §14. `EMAIL_HTML_FROM_PROVIDER` (EM-S1) and `EMAIL_HTML_HOT_ONLY` (EM-S3): the value `true`, gate `enforcement-flip`, which the §3a window covers. `EMAIL_HTML_CLEAR` (EM-S4): the value `dry_run` is gate `enforcement-flip`. The value `on` is owner-only, and the §3a window does not open it, because it removes stored HTML in each organization and is one-way. `EMAIL_SYNC_WINDOW_CHOICE` (EM-S6): the value `true` is owner-only, and the §3a window does not open it, because a longer window costs AI compute. `email_app_master_plan.md` §14.6 holds the rule. Also `EMAIL_TRIAGE_ONCE_PER_CYCLE` (WS-17 EM-T16 PR-A) and `EMAIL_STATUS_SKIPS_RULE_MATCH` (WS-17 EM-T16 PR-B): the value `true`, gate `enforcement-flip`, which the §3a window covers. `email_app_master_plan.md` §10.4.17 holds the rule. Also `EMAIL_CONTEXT_SELECT` (WS-17 EM-T17 PR-B): the value `true`, and `email.context_select` in `DECIDE_FEATURE_MODES` (EM-T17 PR-C): the value `shadow` or `on`. Each is gate `enforcement-flip`, which the §3a window covers, while the `decide` state holds no body. A state with a body waits for the owner answer to D-EM-62 open (a). `email_app_master_plan.md` §17.4 holds the rule. Also `TOOL_PACKS` and `TOOL_PACKS_ORGS` (WS-67 OA-7), and `SPAWN_SUBAGENTS_ORGS` (WS-67 OA-9): any value other than empty. Each is owner-only, and the §3a window does not open it, because it moves the egress guards and spends model tokens. `specs/one_assistant_context.md` §4.5 holds the rule. Also `TOOL_SEARCH_ORGS` (WS-67 TS-2a, D222): any value other than empty. It is owner-only, and the §3a window does not open it, because it moves which tools a chat holds and spends model tokens. Where `TOOL_PACKS` names `studio-workflows` or is `*`, the two workflow writes of that pack become findable by `find_tools`, also past `MAX_PACKS`. `specs/one_assistant_context.md` §4.2.9 holds the rule. Also `CHAT_PACKS_BATCH_ORGS` (chat_reach.md G2, task 3494): any value other than empty. It is owner-only, and the §3a window does not open it, because it moves which tools a WhatsApp turn holds. `specs/one_assistant_context.md` §4.2.7 holds the rule. Also `CHAT_CONTINUE_ORGS` (WS-67 §9 WT-1, task 1648): any value other than empty. It is owner-only, and the §3a window does not open it, because it starts a chat that runs without the egress hold. `specs/one_assistant_context.md` §9 holds the rule. Also `HELD_CLASS_C_ORGS` (WS-67 §9 WT-6a, task 1690): any value other than empty. It is owner-only, and the §3a window does not open it, because it lets a held chat archive. `HELD_CARD_WRITES_ORGS` does not open it. `specs/one_assistant_context.md` §9 holds the rule. Also `ASSISTANT_CHAT_SUMMARY_ORGS` (WS-63 PZ-33, D142) on production: any organization id or `*`. It is owner-only, and the §3a window does not open it, because its job sends chat text to a model and spends credits. A flip on staging is gate `enforcement-flip`. `specs/personalization.md` §15.8 holds the rule. Also `HEADLESS_TURN_ORGS` (WS-AUTO AUTO-8a, D161) on production: any organization id or `*`. It is owner-only, and the §3a window does not open it, because each turn runs a model with no person present and spends the member's credits. `specs/proactive_agent.md` §4.4 holds the rule. The WS-44 shell flags and `COMMAND_BAR_AI` are NOT in this class. They are owner-only, and §6.1 holds the rule Also `PROJECT_EDIT_CARD_ORGS` (WS-27bm EAC-7, task 2493, gate `enforcement-flip`): any value other than empty. The owner flips it, or a dated grant in `.claude/OWNER_GRANTS.md` covers it. `projects_ai_chat.md` §32 holds the rule. Also `CHAT_PASTE_FRAME_ORGS` (WS-CHAT HRD-14b, task 2993): any value other than empty. It is owner-only until the owner rules on Q-HRD-14-5, and the §3a window does not open it. The flag moves the trust boundary between the member's words and a paste, and nobody knows its false-positive rate before the paid eval. `specs/chat_failure_modes.md` §4.7b holds the rule. Also `CHAT_PASTE_MAIL_MATCH_ORGS` (WS-CHAT HRD-14d, task 2993): any value other than empty. It is owner-only, and the §3a window does not open it, because a match marks a chat for up to 400 days and reads the member's mail. `CHAT_PASTE_FRAME_ORGS` does not gate it. `specs/chat_failure_modes.md` §6 row HRD-14d holds the rule. Also `MCP_MAIL_PRECEDENCE_ORGS` (WS-CSY CSY-4, task 3403): any value other than empty. It is owner-only, and the §3a window does not open it, because it moves the precedence of the mail rule OA-7b. The flip waits for task 3604 to close with step 3a kept. `specs/chat_connected_systems.md` §3.4 holds the rule. |
+| **D4** | **Flipping any dark flag on a live box** | `ROUTER_SERVING_ENABLED`, `SELF_SERVE_SIGNUP_ENABLED`, `TASKS_LENS`, `MEMBER_INVITE_EMAIL_ENABLED`, `CUSTOMER_CONSOLE_RESOLVE_ENABLED` — each has its own entry below. Also `HELD_CARD_WRITES_ORGS` (WS-67 RX-1, gate `enforcement-flip`): any value other than empty, because it moves what a chat that read mail may write. Also `EMAIL_OUTLOOK_DELTA` with its account list `EMAIL_OUTLOOK_DELTA_ACCOUNTS` (WS-17 EM-T4d, gate `enforcement-flip`): any value other than `off`, and any account id in the list. `email_app_master_plan.md` §10.4.6 holds the rule. Also `EMAIL_GMAIL_CONNECT` (WS-17 EM-G7, D-EM-36, gate `enforcement-flip`): the value `true`. EM-G7b adds a member allowlist beside it, and `EMAIL_GMAIL_CONNECT_MEMBERS` is the planned name: any member in the list. `email_app_master_plan.md` §12.2 holds the rule. Also `EMAIL_INSIGHTS` with its organization list `EMAIL_INSIGHTS_ORGS` (WS-17 EM-T14a): the value `true`, and any organization id or `*` in the list. Both are owner-only, and the §3a window does not open them. The job sends unread mail to a model and costs money. `email_app_master_plan.md` §13.9 holds the rule. Also the four flags of WS-17 §14. `EMAIL_HTML_FROM_PROVIDER` (EM-S1) and `EMAIL_HTML_HOT_ONLY` (EM-S3): the value `true`, gate `enforcement-flip`, which the §3a window covers. `EMAIL_HTML_CLEAR` (EM-S4): the value `dry_run` is gate `enforcement-flip`. The value `on` is owner-only, and the §3a window does not open it, because it removes stored HTML in each organization and is one-way. `EMAIL_SYNC_WINDOW_CHOICE` (EM-S6): the value `true` is owner-only, and the §3a window does not open it, because a longer window costs AI compute. `email_app_master_plan.md` §14.6 holds the rule. Also `EMAIL_TRIAGE_ONCE_PER_CYCLE` (WS-17 EM-T16 PR-A) and `EMAIL_STATUS_SKIPS_RULE_MATCH` (WS-17 EM-T16 PR-B): the value `true`, gate `enforcement-flip`, which the §3a window covers. `email_app_master_plan.md` §10.4.17 holds the rule. Also `EMAIL_CONTEXT_SELECT` (WS-17 EM-T17 PR-B): the value `true`, and `email.context_select` in `DECIDE_FEATURE_MODES` (EM-T17 PR-C): the value `shadow` or `on`. Each is gate `enforcement-flip`, which the §3a window covers, while the `decide` state holds no body. A state with a body waits for the owner answer to D-EM-62 open (a). `email_app_master_plan.md` §17.4 holds the rule. Also `TOOL_PACKS` and `TOOL_PACKS_ORGS` (WS-67 OA-7), and `SPAWN_SUBAGENTS_ORGS` (WS-67 OA-9): any value other than empty. Each is owner-only, and the §3a window does not open it, because it moves the egress guards and spends model tokens. `specs/one_assistant_context.md` §4.5 holds the rule. Also `TOOL_SEARCH_ORGS` (WS-67 TS-2a, D222): any value other than empty. It is owner-only, and the §3a window does not open it, because it moves which tools a chat holds and spends model tokens. Where `TOOL_PACKS` names `studio-workflows` or is `*`, the two workflow writes of that pack become findable by `find_tools`, also past `MAX_PACKS`. `specs/one_assistant_context.md` §4.2.9 holds the rule. Also `SEAMLESS_TOOLS_ORGS` (WS-67 STL, epic 4674, D244, a planned name until STL-1 builds it): any value other than empty. It is owner-only, and the §3a window does not open it, because it moves which tools a chat holds and spends model tokens. `specs/one_assistant_context.md` §11.7 holds the rule. Also `CHAT_PACKS_BATCH_ORGS` (chat_reach.md G2, task 3494): any value other than empty. It is owner-only, and the §3a window does not open it, because it moves which tools a WhatsApp turn holds. `specs/one_assistant_context.md` §4.2.7 holds the rule. Also `CHAT_CONTINUE_ORGS` (WS-67 §9 WT-1, task 1648): any value other than empty. It is owner-only, and the §3a window does not open it, because it starts a chat that runs without the egress hold. `specs/one_assistant_context.md` §9 holds the rule. Also `HELD_CLASS_C_ORGS` (WS-67 §9 WT-6a, task 1690): any value other than empty. It is owner-only, and the §3a window does not open it, because it lets a held chat archive. `HELD_CARD_WRITES_ORGS` does not open it. `specs/one_assistant_context.md` §9 holds the rule. Also `ASSISTANT_CHAT_SUMMARY_ORGS` (WS-63 PZ-33, D142) on production: any organization id or `*`. It is owner-only, and the §3a window does not open it, because its job sends chat text to a model and spends credits. A flip on staging is gate `enforcement-flip`. `specs/personalization.md` §15.8 holds the rule. Also `HEADLESS_TURN_ORGS` (WS-AUTO AUTO-8a, D161) on production: any organization id or `*`. It is owner-only, and the §3a window does not open it, because each turn runs a model with no person present and spends the member's credits. `specs/proactive_agent.md` §4.4 holds the rule. The WS-44 shell flags and `COMMAND_BAR_AI` are NOT in this class. They are owner-only, and §6.1 holds the rule Also `PROJECT_EDIT_CARD_ORGS` (WS-27bm EAC-7, task 2493, gate `enforcement-flip`): any value other than empty. The owner flips it, or a dated grant in `.claude/OWNER_GRANTS.md` covers it. `projects_ai_chat.md` §32 holds the rule. Also `CHAT_PASTE_FRAME_ORGS` (WS-CHAT HRD-14b, task 2993): any value other than empty. It is owner-only until the owner rules on Q-HRD-14-5, and the §3a window does not open it. The flag moves the trust boundary between the member's words and a paste, and nobody knows its false-positive rate before the paid eval. `specs/chat_failure_modes.md` §4.7b holds the rule. Also `CHAT_PASTE_MAIL_MATCH_ORGS` (WS-CHAT HRD-14d, task 2993): any value other than empty. It is owner-only, and the §3a window does not open it, because a match marks a chat for up to 400 days and reads the member's mail. `CHAT_PASTE_FRAME_ORGS` does not gate it. `specs/chat_failure_modes.md` §6 row HRD-14d holds the rule. Also `MCP_MAIL_PRECEDENCE_ORGS` (WS-CSY CSY-4, task 3403): any value other than empty. It is owner-only, and the §3a window does not open it, because it moves the precedence of the mail rule OA-7b. The flip waits for task 3604 to close with step 3a kept. `specs/chat_connected_systems.md` §3.4 holds the rule. Also `MCP_OAUTH_OWN_CLIENT_ORGS` (WS-54 IN-8e, task 4595): any value other than empty. It is owner-only, because it sends the app secret of a customer to a third party. The owner chose the paste path on task 4595 (answer `fe08a4bf`, 2026-11-30). `specs/integrations_console.md` §3.6.12 holds the rule. Also `INTEGRATIONS_CATALOG_ORGS` (WS-54 IN-13, task 4698): any value other than empty. It is owner-only until the owner approves the captures (D145). `specs/integrations_console.md` §3.10 holds the rule. Also `SALESFORCE_MIRROR_ORGS` (WS-MIR MIR-1b, task 4706): any value other than empty. It is owner-only, and the §3a window does not open it, because a run reads the records of a third party into Metorite and spends the Salesforce API calls of the org. `specs/crm_connectors.md` §4.8 and §8 hold the rule. Also `WHATSAPP_FORWARD_GUARD_ORGS` (WS-WB WB-45, task 4559): any value other than empty. It is owner-only, and the §3a window does not open it, because it moves the trust boundary of a forwarded message, as `CHAT_PASTE_FRAME_ORGS` does. `specs/whatsapp_bots.md` §14.3 holds the rule. Also `WHATSAPP_BOTS_ORGS` (WS-WB WB-5, task 2656) on production: any value other than empty. It is owner-only, and the §3a window does not open it, because the hand-over reply goes to outside people (Q-WB-5). `specs/whatsapp_bots.md` §12 holds the rule. Also `API_DISCOVERY_ORGS` (WS-API API-8a S3b, task 4833): any value other than empty. It is owner-only, and the §3a window does not open it, because it opens an egress path to a host that an admin gives. The flip waits for the owner to approve the walk of S6 (D218). `specs/api_connections.md` §2.14 holds the rule. |
 
 ---
 
@@ -6823,6 +7198,20 @@ and one thing that cannot be written until a second person exists.
 > spends money (CLAUDE.md §3a rule 3). The grant `enforcement-flip` does not
 > cover it. `specs/project_management_app.md` §6.4 and §9.12.10 are the
 > authority, and H-240 is the open gap behind it.
+>
+> **WS-67 — `SPECIALISTS_RETIRED_ORGS`, the retirement of the CRM, Email and Projects specialists.**
+> *(Registered 2026-11-30 with D242. Gate id `enforcement-flip`.)* The flag removes
+> the three specialist tools from the chat of each org that it names. It changes
+> what each member of those orgs can do in chat, and it moves work that a
+> specialist did to the packs. To build RSA-2, RSA-2a and RSA-3 is AGENT-SAFE, and
+> each slice ships dark. **To set the flag on a box is an owner flip.** The grant
+> `enforcement-flip` does not cover it. The flip waits on the owner answers
+> RSA-Q1 to RSA-Q5 of D242. It also waits on the eval of
+> `specs/one_assistant_context.md` §10.6. The same applies to a `TOOL_PACKS` line that adds `crm-setup` or
+> `crm-mapping` (RSA-2a). RSA-4 deletes the agents. It starts only after 7 days
+> with the flag at `*` and zero runs of the three. `specs/one_assistant_context.md`
+> §10.8 is the authority. No plan-guard rule names this flag, so this text is the
+> only fence.
 >
 > **WS-44 — the shell flags and `COMMAND_BAR_AI`.** *(Registered 2026-10-05
 > with D87 to D89.)* To build NS-1 to NS-7 is AGENT-SAFE, and each slice ships

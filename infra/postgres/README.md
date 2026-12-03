@@ -39,6 +39,40 @@ there is no ORM-managed schema; everything is plain SQL migrations.
 3. Run `scripts/dump_schema.sh` and commit the refreshed `schema.generated.sql`
    alongside your migration.
 
+### The cross-tenant lookups belong to `acb_definer` (550, task 4416)
+
+Migration `550_acb_definer_lookups.sql` gives 9 SECURITY DEFINER lookups to the
+NOLOGIN role `acb_definer`. Each lookup must see every tenant. Cloud SQL gives
+no role `BYPASSRLS`, so the table owner cannot see through FORCE RLS there.
+`acb_definer` sees through one SELECT policy `USING (true)` on each table.
+
+- **Do not edit 222, 230, 236, 263, 282, 300, 425, 466 or 540.** The runner
+  re-applies an edited file. Its old `CREATE OR REPLACE` puts the old guard
+  back, so the lookup gives NULL on every box. Cloud SQL then refuses the file
+  ("must be owner").
+- **To change one of the 9, write a new migration.** It takes these steps:
+  1. Grant `CREATE ON SCHEMA public` to `acb_definer`.
+  2. Run `SET ROLE acb_definer`, `CREATE OR REPLACE` and `RESET ROLE`.
+  3. Revoke the CREATE.
+  4. Keep the `pg_policy` term in the guard.
+- **A new lookup that must see every tenant** takes the same steps. It also
+  gets a `<table>_definer_read` policy, and a row in
+  `tests/unit/_definer_lookups.py`.
+- **After a restore with `--no-owner --no-acl`,** apply 550 again by hand. It
+  is idempotent.
+- **`MIGRATION_REPLAY_ALL=1` with an owner that is not a superuser** stops at
+  222 ("must be owner"), because the owner does not inherit `acb_definer`.
+  Replay as a superuser, or skip the 9 old files. A CI ladder runs as a
+  superuser, so it replays.
+- **A grant on one of the 9:** the owner keeps EXECUTE with GRANT OPTION, so
+  `GRANT EXECUTE` works. `ALTER FUNCTION` on one of the 9 needs
+  `SET ROLE acb_definer`, because on PG16 the owner does not inherit the role.
+- **One server with two owners** (Cloud SQL: `postgres` and the stack owner
+  `acb`): the first owner that runs 550 makes `acb_definer`. The second owner
+  needs a grant from the first one, and 550 stops with the exact statement.
+- Fences: `tests/unit/test_definer_lookups.py` and
+  `tests/unit/test_definer_lookups_r8.py`.
+
 ## Conventions (two dialects exist — match the table's era)
 
 - **Naming:** `00–02` use **singular** names (`chat_session`, `chat_message`,

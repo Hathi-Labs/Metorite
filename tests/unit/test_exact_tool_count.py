@@ -443,6 +443,41 @@ def test_choose_subtracts_the_specialist_tool_of_a_replacing_pack() -> None:
     assert over.slugs == ()
 
 
+def test_choose_subtracts_a_retired_specialist_with_no_pack_of_it() -> None:
+    """RSA-2 flag-on twin of the case below. A retired owner's specialist tool
+    never ships, so the sum takes it out also where the pack would keep it.
+    Mutation: ``choose`` ignores *retired* -> the core pack is skipped -> red."""
+    turn = _turn(words="show my tasks")
+    n = len(sf.SKILL_FAMILIES["projects"]["tools"])
+    base = tp.MAX_REQUEST_TOOLS - n + 1
+    out = tp.choose(turn, allowed={"projects"}, base_tools=base,
+                    specialists={"projects-assistant": 1}, retired=("projects-assistant",))
+    assert out.slugs == ("projects",) and out.skipped == ()
+
+
+async def test_the_estimate_stays_exact_with_the_specialists_retired(
+    staging_shape, orchestrator, store, monkeypatch,  # noqa: F811
+) -> None:
+    """RSA-2 flag-on twin of the staging-shape case. In a turn where main keeps
+    both specialists (only ``email-setup`` and ``projects`` are on), the flag
+    on takes their two tools out, and the count of the apply still equals what
+    the run sends. Mutation: ``planned_tools`` subtracts a retired specialist
+    twice, or not at all -> off by one or two -> red."""
+    from acb_common import get_settings
+    from orchestrator.agents import build_orchestrator_agent
+
+    keeps = frozenset({"email-setup", "projects"})
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", "", raising=False)
+    off = await _flow(orchestrator, "show my tasks", monkeypatch, allowed=keeps)
+    assert off["plan"] == off["sent"], off
+    assert {"email_assistant", "projects_assistant"} <= set(_names(orchestrator))
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG, raising=False)
+    agents = [build_orchestrator_agent(with_history=False)]
+    on = await _flow(agents, "show my tasks", monkeypatch, allowed=keeps)
+    assert on["plan"] == on["sent"] == off["sent"] - 2, (on, off)
+    assert not {"email_assistant", "projects_assistant"} & set(_names(agents))
+
+
 def test_choose_subtracts_nothing_for_a_pack_that_replaces_no_specialist() -> None:
     """A Projects pack leaves its specialist in until the run reaches the whole
     owner (``_specialist_leaves``). Mutation: subtract for every pack → the

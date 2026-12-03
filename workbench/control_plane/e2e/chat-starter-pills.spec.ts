@@ -10,9 +10,11 @@ import { expect, test, type Page } from "@playwright/test";
  * fixed list shows. With the flag off, the fixed list shows and the chat
  * never reads the feed.
  *
- * Task 4002: the whole "Follow up" segment is hidden until the member turns on
- * `apps.chat.follow_up_suggestions`. While it is off, the chat sends no request
- * to `/api/chat/suggestions`. The starter pills do not change.
+ * Task 4419: the top follow-up of `/api/chat/suggestions` shows as gray text in
+ * the empty message box, and the first starter pill does in an empty chat. Tab,
+ * or the chip of a phone, puts it in the box and never sends it. The "Follow up"
+ * pills and their Settings switch are gone, so the chat asks for each member,
+ * once for each answer.
  *
  * No gateway runs here. `/api/shell/feed` is answered in the page, so the
  * feed is the one this spec writes, and the page counts each read. The
@@ -58,12 +60,12 @@ interface InstallOptions {
    * message of a chat that a reminder opened (RM-4), with another id.
    */
   first?: "brief" | "reminder";
-  /** The member turned on "Show follow-up suggestions" (task 4002). Off by default. */
-  followUps?: boolean;
+  /** What `/api/chat/suggestions` answers with (task 4419). None by default. */
+  suggestions?: string[];
 }
 
 async function install(page: Page, opts: InstallOptions) {
-  await page.addInitScript(({ chatFirst, cards, first, followUps }) => {
+  await page.addInitScript(({ chatFirst, cards, first, suggestions }) => {
     window.localStorage.clear();
     // The one assistant needs its flag and the full frame (`chatFlag.ts`).
     for (const k of ["cc-shell-chat", "cc-shell-bar", "cc-shell-nav"]) window.localStorage.setItem(k, "1");
@@ -75,7 +77,6 @@ async function install(page: Page, opts: InstallOptions) {
     w.__chatPosts = posts;
     w.__feedGets = 0;
     w.__suggestionPosts = 0;
-    w.__profileGets = 0;
     const enc = new TextEncoder();
     const frame = (e: unknown) => enc.encode(`data: ${JSON.stringify(e)}\n\n`);
     const json = (body: unknown, status = 200) =>
@@ -95,13 +96,7 @@ async function install(page: Page, opts: InstallOptions) {
       }
       if (url.includes("/api/chat/active-sessions")) return json([]);
       // Before `/api/auth/me`, whose substring also matches this path.
-      if (url.includes("/api/auth/me/assistant-profile")) {
-        w.__profileGets = (w.__profileGets as number) + 1;
-        return json({
-          enabled: false,
-          apps: { chat: { summaries: true, follow_up_suggestions: followUps } },
-        });
-      }
+      if (url.includes("/api/auth/me/assistant-profile")) return json({ enabled: false, apps: { chat: { summaries: true } } });
       if (url.includes("/api/auth/me")) {
         return json({
           email: "dev@e2e.test", user_id: "dev", authenticated: true, is_active: true,
@@ -114,7 +109,7 @@ async function install(page: Page, opts: InstallOptions) {
       if (url.includes("/api/health")) return json({ gateway: "up", build: "e2e" });
       if (url.includes("/api/chat/suggestions")) {
         w.__suggestionPosts = (w.__suggestionPosts as number) + 1;
-        return json({ suggestions: [] });
+        return json({ suggestions });
       }
       if (url.includes("/api/chat/sessions")) {
         const method = (init?.method ?? "GET").toUpperCase();
@@ -149,7 +144,7 @@ async function install(page: Page, opts: InstallOptions) {
     };
   }, {
     chatFirst: Boolean(opts.chatFirst), cards: opts.cards, first: opts.first,
-    followUps: opts.followUps ?? false,
+    suggestions: opts.suggestions ?? [],
   });
   await page.route("**/api/agent/list", (r) => r.fulfill({ json: [] }));
   await page.route("**/api/models/all", (r) => r.fulfill({ json: { models: [], source: "mock" } }));
@@ -168,8 +163,9 @@ const chatPosts = (page: Page) =>
 const feedGets = (page: Page) => page.evaluate(() => (window as unknown as { __feedGets: number }).__feedGets);
 const suggestionPosts = (page: Page) =>
   page.evaluate(() => (window as unknown as { __suggestionPosts: number }).__suggestionPosts);
-const profileGets = (page: Page) =>
-  page.evaluate(() => (window as unknown as { __profileGets: number }).__profileGets);
+/** The gray suggestion in the box (task 4419), and the chip in the bottom row. */
+const ghost = (page: Page) => panel(page).locator("[data-chat-ghost]");
+const chip = (page: Page) => panel(page).getByRole("button", { name: "Use the suggestion (Tab)" });
 
 async function openHome(page: Page, width: number, height: number, opts: InstallOptions) {
   await page.setViewportSize({ width, height });
@@ -254,12 +250,21 @@ test.describe("the starter pills are action prompts from the member's feed (WS-6
     await expect(panel(page).getByText("Try asking", { exact: true })).toHaveCount(0);
   });
 
-  test("a phone chat that a reminder opened shows no starter pill and keeps its follow-ups", async ({ page }) => {
-    await openHome(page, 390, 844, { chatFirst: true, cards: THREE, first: "reminder", followUps: true });
+  test("a reloaded chat asks for no suggestion, and the next new answer asks once", async ({ page }) => {
+    await openHome(page, 390, 844, { chatFirst: true, cards: THREE, first: "reminder", suggestions: ["Call the vendor back"] });
     await openSheet(page);
     await expect(panel(page).getByText("Reminder: call the printer vendor.")).toBeVisible({ timeout: 30_000 });
-    await expect(panel(page).getByText("Follow up", { exact: true })).toBeVisible({ timeout: 30_000 });
+    // The old answer from the history load: no request, no gray text, the placeholder, no starter pill.
+    await page.waitForTimeout(1_500);
+    expect(await suggestionPosts(page)).toBe(0);
+    await expect(ghost(page)).toHaveCount(0);
+    await expect(composer(page)).toHaveAttribute("placeholder", /^Message /);
     for (const label of LABELS) await expect(panel(page).getByRole("button", { name: label, exact: true })).toHaveCount(0);
+    // A new answer in this box asks once, and its top follow-up is gray.
+    await composer(page).fill("What next?");
+    await composer(page).press("Enter");
+    await expect(ghost(page)).toContainText("Call the vendor back", { timeout: 30_000 });
+    expect(await suggestionPosts(page)).toBe(1);
   });
 
   test("an empty feed shows the fixed list, with the flag on", async ({ page }) => {
@@ -281,32 +286,119 @@ test.describe("the starter pills are action prompts from the member's feed (WS-6
     expect(await feedGets(page)).toBe(0);
   });
 
-  /** A settled reply to a live message, so an answer is on screen after the setting is read. */
+  /** A settled reply to a live message, so an answer is on screen. */
   async function askAndRead(page: Page) {
     await expect(panel(page).getByText("Reminder: call the printer vendor.")).toBeVisible({ timeout: 30_000 });
-    await expect.poll(() => profileGets(page), { timeout: 15_000 }).toBeGreaterThan(0);
     await composer(page).fill("What next?");
     await composer(page).press("Enter");
     await expect(panel(page).getByText("Here is your day.").first()).toBeVisible({ timeout: 15_000 });
   }
 
-  test("with no setting, no Follow up segment shows and the chat asks for none", async ({ page }) => {
-    await openHome(page, 390, 844, { chatFirst: true, cards: THREE, first: "reminder" });
-    await openSheet(page);
-    await askAndRead(page);
-    await page.waitForTimeout(800);
-    await expect(panel(page).getByText("Follow up", { exact: true })).toHaveCount(0);
-    for (const label of FIXED) await expect(panel(page).getByRole("button", { name: label, exact: true })).toHaveCount(0);
-    expect(await suggestionPosts(page)).toBe(0);
+  test("an empty chat shows the first starter as gray text, and Tab fills the box without sending", async ({ page }) => {
+    await openHome(page, 1440, 900, { chatFirst: true, cards: THREE });
+    await openPanel(page);
+    await expect(ghost(page)).toContainText(FIRST_MESSAGE, { timeout: 30_000 });
+    // The placeholder gives way to the gray text.
+    await expect(composer(page)).toHaveAttribute("placeholder", "");
+    await composer(page).focus();
+    await page.keyboard.press("Tab");
+    await expect(composer(page)).toHaveValue(FIRST_MESSAGE);
+    await expect(ghost(page)).toHaveCount(0);
+    expect(await chatPosts(page)).toEqual([]);
   });
 
-  test("with the setting on, the segment shows and the chat asks for the pills", async ({ page }) => {
-    await openHome(page, 390, 844, { chatFirst: true, cards: THREE, first: "reminder", followUps: true });
+  test("after an answer the top follow-up is gray, once for the answer, and Tab fills the box", async ({ page }) => {
+    await openHome(page, 1440, 900, { chatFirst: true, cards: THREE, first: "reminder", suggestions: ["Draft the reply", "Second"] });
+    await openPanel(page);
+    await askAndRead(page);
+    await expect(ghost(page)).toContainText("Draft the reply", { timeout: 30_000 });
+    await expect(ghost(page)).not.toContainText("Second");
+    await expect(composer(page)).toHaveAttribute("aria-describedby", /.+/);
+    await composer(page).focus();
+    // Enter in the empty box sends nothing.
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(300);
+    expect(await chatPosts(page)).toHaveLength(1);
+    await page.keyboard.press("Tab");
+    await expect(composer(page)).toHaveValue("Draft the reply");
+    expect(await chatPosts(page)).toHaveLength(1);
+    // The old reminder row asked for nothing. The one new answer asked once.
+    expect(await suggestionPosts(page)).toBe(1);
+  });
+
+  test("Esc and a typed key hide the gray text, and Tab then moves the focus", async ({ page }) => {
+    await openHome(page, 1440, 900, { chatFirst: true, cards: THREE, first: "reminder", suggestions: ["Draft the reply"] });
+    await openPanel(page);
+    await askAndRead(page);
+    await expect(ghost(page)).toContainText("Draft the reply", { timeout: 30_000 });
+    // The chip is in the bottom row, left of Send, at the same height.
+    const send = panel(page).getByRole("button", { name: "Send", exact: true });
+    const before = (await send.boundingBox())!;
+    const chipBox = (await chip(page).boundingBox())!;
+    expect(chipBox.x + chipBox.width).toBeLessThanOrEqual(before.x + 1);
+    expect(Math.abs(chipBox.y + chipBox.height / 2 - (before.y + before.height / 2))).toBeLessThan(8);
+    await composer(page).focus();
+    await page.keyboard.press("Escape");
+    await expect(ghost(page)).toHaveCount(0);
+    await expect(chip(page)).toHaveCount(0);
+    // Hiding the chip does not move Send.
+    const after = (await send.boundingBox())!;
+    expect(Math.abs(after.x - before.x)).toBeLessThan(1);
+    expect(Math.abs(after.y - before.y)).toBeLessThan(1);
+    await expect(composer(page)).toHaveValue("");
+    // No gray text: Tab leaves the box.
+    await page.keyboard.press("Tab");
+    await expect(composer(page)).not.toBeFocused();
+  });
+
+  test("a phone has a Tab chip that fills the box and sends nothing", async ({ page }) => {
+    await openHome(page, 390, 844, { chatFirst: true, cards: THREE, first: "reminder", suggestions: ["Draft the reply"] });
     await openSheet(page);
     await askAndRead(page);
-    await expect(panel(page).getByText("Follow up", { exact: true })).toBeVisible({ timeout: 30_000 });
-    // The stub gives no pill, so the fixed list shows, as before the setting.
-    for (const label of FIXED) await expect(panel(page).getByRole("button", { name: label, exact: true })).toBeVisible();
+    await expect(ghost(page)).toContainText("Draft the reply", { timeout: 30_000 });
+    await chip(page).click();
+    await expect(composer(page)).toHaveValue("Draft the reply");
+    expect(await chatPosts(page)).toHaveLength(1);
+  });
+
+  /** The body of each message that the chat posted: the `typed` field is the member's own mark. */
+  const typedOf = (page: Page) =>
+    page.evaluate(() => (window as unknown as { __chatPosts: Array<{ typed?: unknown }> }).__chatPosts.map((p) => p.typed));
+
+  test("an accepted suggestion sends with no typed mark, an edit of it too, and typed words carry it", async ({ page }) => {
+    await openHome(page, 1440, 900, { chatFirst: true, cards: THREE, first: "reminder", suggestions: ["Draft the reply"] });
+    await openPanel(page);
+    // 1. Typed by hand: the body carries `typed: true`.
+    await askAndRead(page);
+    await expect(ghost(page)).toContainText("Draft the reply", { timeout: 30_000 });
+    // 2. Tab, then send: no `typed` field.
+    await composer(page).focus();
+    await page.keyboard.press("Tab");
+    await expect(composer(page)).toHaveValue("Draft the reply");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => chatPosts(page), { timeout: 15_000 }).toEqual(["What next?", "Draft the reply"]);
+    // 3. Tab, edit, then send: the edit keeps the box untyped (`edited` rule).
+    await expect(ghost(page)).toContainText("Draft the reply", { timeout: 30_000 });
+    await composer(page).focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.type(" today");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => chatPosts(page), { timeout: 15_000 }).toEqual(["What next?", "Draft the reply", "Draft the reply today"]);
+    // 4. Clear the box, type fresh words: typed again.
+    await expect(composer(page)).toHaveValue("");
+    await composer(page).fill("A fresh thought");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => chatPosts(page), { timeout: 15_000 }).toHaveLength(4);
+    expect(await typedOf(page)).toEqual([true, undefined, undefined, true]);
+  });
+
+  test("with no suggestion, the placeholder shows and Settings has no follow-up switch", async ({ page }) => {
+    await openHome(page, 1440, 900, { chatFirst: true, cards: THREE, first: "reminder" });
+    await openPanel(page);
+    await askAndRead(page);
     await expect.poll(() => suggestionPosts(page), { timeout: 15_000 }).toBeGreaterThan(0);
+    await expect(ghost(page)).toHaveCount(0);
+    await expect(composer(page)).toHaveAttribute("placeholder", /^Message /);
+    await expect(panel(page).getByText("Follow up", { exact: true })).toHaveCount(0);
   });
 });

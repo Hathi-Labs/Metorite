@@ -555,6 +555,8 @@ async def test_the_response_says_what_happened_table_by_table(
         "reminders": 2,
         # WS-MDC CC-5a: her three focus sessions. The task stays.
         "focus_sessions": 3,
+        # SW-77a: the fake holds no machine health report of the member.
+        "box_health": 0,
         # WS-BRIEF BR-4: the fake holds no brief of the member.
         "brief_runs": 0,
         # WS-TOF TOF-3a (F12a): the fake holds no skill run of the member.

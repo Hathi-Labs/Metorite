@@ -7,6 +7,7 @@ import functools
 import json
 import time
 import uuid
+from datetime import datetime
 from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
@@ -211,6 +212,46 @@ async def message_facets(
         }
 
 
+#: EMR-1 (task 4678): the member sent a message in the thread of ``em`` after
+#: ``em``. It reads the index ``idx_email_messages_thread``.
+_ANSWERED_LATER_SQL = (
+    "EXISTS (SELECT 1 FROM email_messages sm"
+    " WHERE sm.account_id = em.account_id AND sm.thread_id = em.thread_id"
+    " AND LOWER(sm.folder) = 'sent' AND sm.received_at > em.received_at)")
+
+
+async def _reply_states(
+    db: Any, convs: list[tuple[str, str]],
+) -> dict[tuple[str, str], str]:
+    """The stored Reply Zero status of each ``(account_id, thread_id)``.
+
+    The pairs come from rows that the mailbox predicate already let through,
+    so the read names no mailbox that the member cannot read."""
+    if not convs:
+        return {}
+    rows = (await db.execute(text(
+        "SELECT ts.account_id, ts.thread_id, ts.status"
+        " FROM email_thread_status ts"
+        " JOIN unnest(CAST(:aids AS uuid[]), CAST(:tids AS text[]))"
+        "   AS p(aid, tid) ON ts.account_id = p.aid AND ts.thread_id = p.tid"
+    ), {"aids": [a for a, _ in convs], "tids": [t for _, t in convs]})).fetchall()
+    return {(str(r.account_id), r.thread_id): r.status for r in rows}
+
+
+def _answered_after(last_sent: Any, m: Any) -> bool:
+    """True when the member sent a message in the thread after ``m``. A sent
+    message is never answered by itself."""
+    if last_sent is None or (m.folder or "").lower() == "sent":
+        return False
+    received = getattr(m, "received_at", None)
+    if not received:
+        return False
+    try:
+        return last_sent > datetime.fromisoformat(received)
+    except (TypeError, ValueError):
+        return False
+
+
 @router.get("/messages")
 async def list_messages(
     account_id: str | None = Query(None),
@@ -235,6 +276,9 @@ async def list_messages(
     sender_category: str | None = Query(None),  # email_senders category
     sort: str = Query("newest"),                # newest | oldest | importance
     collapse: bool = Query(False),              # one row per conversation
+    # EMR-1 (task 4678): leave out a mail that the member answered later in
+    # its thread. Only the chat's "urgent" list sends it.
+    unanswered: bool = Query(False),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     user: UserContext = Depends(get_current_user),
@@ -376,6 +420,11 @@ async def list_messages(
                 "AND LOWER(se.email) = LOWER(em.from_address->>'email') "
                 "AND LOWER(se.category) = LOWER(:sender_category))")
             params["sender_category"] = sender_category
+        if unanswered and not thread_id:
+            # EMR-1: a later message of the member in the same thread is a
+            # FACT. The stored thread status is a classification, and it can
+            # read AWAITING before any reply, so the filter does not use it.
+            where_clauses.append(f"NOT {_ANSWERED_LATER_SQL}")
 
         where_sql = " AND ".join(where_clauses)
         # Collapse to one row per conversation for the mailbox browse, but never
@@ -473,11 +522,17 @@ async def list_messages(
         # mailboxes share never adds their counts together (EM-T8d, MB-12).
         thread_ids = list({m.thread_id for m in messages if m.thread_id})
         thread_counts: dict[tuple[str, str], int] = {}
+        last_sent: dict[tuple[str, str], Any] = {}
+        reply_states: dict[tuple[str, str], str] = {}
         if thread_ids:
             cnt_params: dict[str, Any] = {
                 "tids": thread_ids, "user_id": user.email or "anonymous"}
+            # EMR-1: the same read gives the newest sent message of each
+            # thread, so a row can say that the member answered after it.
             cnt_sql = (
-                "SELECT em.account_id, em.thread_id, COUNT(*) AS c "
+                "SELECT em.account_id, em.thread_id, COUNT(*) AS c, "
+                "MAX(CASE WHEN LOWER(em.folder) = 'sent' "
+                "THEN em.received_at END) AS last_sent "
                 "FROM email_messages em "
                 "JOIN email_accounts ea ON em.account_id = ea.id "
                 "WHERE " + mailbox_predicate("ea", uid="user_id", level="read")
@@ -488,8 +543,12 @@ async def list_messages(
                 cnt_params["account_id"] = account_id
             cnt_sql += " GROUP BY em.account_id, em.thread_id"
             cnt_res = await db.execute(text(cnt_sql), cnt_params)
-            thread_counts = {
-                (str(r.account_id), r.thread_id): r.c for r in cnt_res.fetchall()}
+            for r in cnt_res.fetchall():
+                thread_counts[(str(r.account_id), r.thread_id)] = r.c
+                last_sent[(str(r.account_id), r.thread_id)] = r.last_sent
+            reply_states = await _reply_states(
+                db, [(str(m.account_id), m.thread_id)
+                     for m in messages if m.thread_id])
 
         # "Also in" (EM-T8g-3 item 1, D-EM-22): the paired mailboxes that hold
         # a copy of each row. One read serves the page, never one per row.
@@ -502,6 +561,12 @@ async def list_messages(
             d["thread_count"] = thread_counts.get(
                 (str(m.account_id), m.thread_id), 1)
             d["also_in"] = also_in.get(str(m.id), [])
+            # EMR-1: the Reply Zero status of the thread (NEEDS_REPLY,
+            # AWAITING, DONE, FYI or None), and whether the member sent a
+            # message in the thread after this one.
+            conv = (str(m.account_id), m.thread_id)
+            d["reply_status"] = reply_states.get(conv)
+            d["answered_later"] = _answered_after(last_sent.get(conv), m)
             emails_out.append(d)
 
         _done = time.monotonic()

@@ -4,8 +4,25 @@
 // status and the server's own message, because the MCP guard explains its
 // refusals (a private address, a non-https URL) and the form shows them.
 
-import { parseBooksStatus, pickErrorText, startErrorText, type BooksStatus } from "./apiConnect";
-import { refusalText, startErrorMessage, type Connection, type McpSwitches } from "./connections";
+import {
+  parseBooksStatus,
+  parseSalesforceStatus,
+  pickErrorText,
+  salesforceErrorText,
+  startErrorText,
+  type BooksStatus,
+  type SalesforceForm,
+  type SalesforceStatus,
+} from "./apiConnect";
+import {
+  parseMcpOAuthClient,
+  refusalText,
+  startErrorMessage,
+  type Connection,
+  type McpOAuthClient,
+  type McpSwitches,
+  type OwnClientBody,
+} from "./connections";
 import {
   LOAD_FAILED,
   SAVE_FAILED,
@@ -17,6 +34,7 @@ import {
   type AccessPerson,
   type RuleBody,
 } from "./whoCanUse";
+import { productName } from "@/lib/brand";
 
 export class IntegrationsError extends Error {
   status: number;
@@ -116,13 +134,15 @@ export async function setMcpDescription(name: string, description: string): Prom
 
 /**
  * WS-54 IN-8c: start the OAuth consent of one MCP server, and get the
- * provider's sign-in URL. The browser sends no body: the gateway signs the
- * state and builds the URL, and the BFF passes on an https URL only. The
- * caller sends the browser there.
+ * provider's sign-in URL. The gateway signs the state and builds the URL,
+ * and the BFF passes on an https URL only. The caller sends the browser
+ * there. IN-8e: the body names the company's own client, and only then is
+ * there a body.
  */
-export async function startMcpOAuth(name: string): Promise<string> {
+export async function startMcpOAuth(name: string, own: OwnClientBody | null = null): Promise<string> {
   const res = await fetch(`/api/integrations/mcp/${encodeURIComponent(name)}/oauth/start`, {
     method: "POST",
+    ...(own ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(own) } : {}),
   });
   const body = (await res.json().catch(() => ({}))) as { url?: unknown; detail?: unknown };
   if (!res.ok) {
@@ -134,6 +154,34 @@ export async function startMcpOAuth(name: string): Promise<string> {
     throw new IntegrationsError(startErrorMessage("failed"), 502, "failed");
   }
   return body.url;
+}
+
+/**
+ * IN-8e: the form of the company's own client of one MCP server. `null` when
+ * the gateway does not serve it (404: the flag is off) or the member may not
+ * manage integrations (403). The answer never holds a secret.
+ */
+export async function getMcpOAuthClient(name: string): Promise<McpOAuthClient | null> {
+  const res = await fetch(`/api/integrations/mcp/${encodeURIComponent(name)}/oauth/client`, {
+    cache: "no-store",
+  });
+  if (res.status === 404 || res.status === 403) return null;
+  if (!res.ok) return fail(res);
+  return parseMcpOAuthClient(await res.json().catch(() => null));
+}
+
+/**
+ * INT-UX (§3.10.4): true when the company's own app is off for the org. The
+ * form route answers `not_available` then. Any other answer means on, also
+ * `no_server` for a server that is not added yet.
+ */
+export async function mcpOwnAppOff(name: string): Promise<boolean> {
+  const res = await fetch(`/api/integrations/mcp/${encodeURIComponent(name)}/oauth/client`, {
+    cache: "no-store",
+  });
+  if (res.ok) return false;
+  const body = (await res.json().catch(() => ({}))) as { detail?: unknown };
+  return body.detail === "not_available";
 }
 
 // ── Zoho Books, the first API connection (API-5) ──────────────────────────
@@ -225,6 +273,39 @@ export function cancelBooksBeacon(pick: string): void {
   }
 }
 
+// ── Salesforce, a host for each customer (API-11) ─────────────────────────
+
+/** The status of the org's Salesforce connection, or `null` when it is not open to this member. */
+export async function getSalesforceStatus(): Promise<SalesforceStatus | null> {
+  const res = await fetch("/api/integrations/api/salesforce", { cache: "no-store" });
+  if (res.status === 404 || res.status === 403) return null;
+  if (!res.ok) return fail(res);
+  return parseSalesforceStatus(await res.json().catch(() => ({})));
+}
+
+/**
+ * Connect Salesforce with the org's own app. The gateway gets a token, reads
+ * once, then saves. A refusal carries its short code, never a value.
+ */
+export async function connectSalesforce(form: SalesforceForm): Promise<SalesforceStatus> {
+  const res = await fetch("/api/integrations/api/salesforce/connect", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      domain: form.domain.trim(),
+      client_id: form.clientId,
+      client_secret: form.clientSecret,
+    }),
+  });
+  const body: unknown = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail = (body as { detail?: unknown } | null)?.detail;
+    const code = typeof detail === "string" ? detail : undefined;
+    throw new IntegrationsError(salesforceErrorText(code), res.status, code);
+  }
+  return parseSalesforceStatus(body);
+}
+
 export async function addMcp(body: Record<string, unknown>): Promise<void> {
   const res = await fetch("/api/integrations/mcp", {
     method: "POST",
@@ -270,7 +351,7 @@ export async function setIntegrationAccess(service: string, rule: RuleBody): Pro
   if (!res.ok) throw await refusal(res, SAVE_FAILED);
   const item = parseAccessItem(await res.json().catch(() => null));
   if (!item) {
-    throw new IntegrationsError("Metorite could not read the saved rule. Open this page again.", 502);
+    throw new IntegrationsError(`${productName()} could not read the saved rule. Open this page again.`, 502);
   }
   return item;
 }

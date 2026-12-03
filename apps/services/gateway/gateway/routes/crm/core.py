@@ -1562,13 +1562,22 @@ def custom_value_clauses(
             )
             bound[f"cv{index}"] = values
         else:
-            clauses.append(
-                f"({column} ->> :ck{index} = :cv{index} "
-                f"OR (jsonb_typeof({column} -> :ck{index}) = 'array' "
-                f"AND jsonb_exists({column} -> :ck{index}, :cv{index})))"
-            )
+            clauses.append(custom_exact_clause(column, f"ck{index}", f"cv{index}"))
             bound[f"cv{index}"] = values[0]
     return clauses, bound
+
+
+def custom_exact_clause(column: str, k: str, v: str) -> str:
+    """The exact ``=`` clause of one custom value over the JSONB *column*:
+    the text of the key, or one item of a JSON array. *k* and *v* are the
+    bound names of the key and the value, never caller text. The ``.not``
+    word of a core list (CRM-UI-1g, ``field_sql.core_word_filter``) negates
+    this same clause."""
+    return (
+        f"({column} ->> :{k} = :{v} "
+        f"OR (jsonb_typeof({column} -> :{k}) = 'array' "
+        f"AND jsonb_exists({column} -> :{k}, :{v})))"
+    )
 
 
 async def extra_filters(
@@ -1588,6 +1597,16 @@ async def extra_filters(
     is the bound ``field_sql.ZONE_PARAM``, never text. ``close_*`` reads a
     ``date`` column, which has no time, so no zone moves it. The list, the
     pipeline, the export and the aggregate all take this one rule.
+
+    **The filter words** (CRM-UI-1g, ``crm_platform.md`` §21). For an org on
+    ``CRM_CORE_FILTER_WORDS_ORGS``, a name ``<key><word>`` with a word of
+    ``field_sql.CORE_WORDS`` filters the field ``<key>``. The order of the
+    parse: a known key wins, then ``<key>.in``, then a word
+    (``field_sql.filter_end``). So a key ``Notes.has`` stays a key, and
+    ``.in`` keeps its clause of before. ``field_sql.core_word_filter``
+    builds each word, after the clauses of ``=`` and ``.in``. With the flag
+    off, a word is the 422 of before, and the SQL of each other filter is
+    the SQL of before.
     """
     from gateway.routes.crm.field_sql import ZONE_PARAM, crm_zone, day_start
 
@@ -1639,41 +1658,115 @@ async def extra_filters(
         clauses.append(clause)
         bound[name] = parsed
     if given.custom:
-        # CRM-C4a (§20.7 item 11): a row with `is_system` overlays a fixed
-        # column, so it is no custom key. A retired key is refused with 422.
-        rows = (await db.execute(
-            text(
-                "SELECT key, label, is_system, retired_at FROM crm_field_defs "
-                "WHERE entity = :entity"
-            ),
-            {"entity": FIELD_ENTITY_BY_SLUG[entity.slug]},
-        )).fetchall()
-        known = {r.key for r in rows if not getattr(r, "is_system", False)}
-        retired = {
-            r.key: getattr(r, "label", None) or r.key for r in rows
-            if r.key in known and getattr(r, "retired_at", None) is not None
-        }
-        grouped: dict[tuple[str, bool], list[str]] = {}
-        for name, value in given.custom:
-            base = name[:-3] if name.endswith(".in") and name not in known else name
-            if base in retired:
-                raise HTTPException(status_code=422, detail={
-                    "code": "field_retired",
-                    "message": f"{retired[base]} is retired. Restore it to filter by it.",
-                })
-            if name in known:
-                grouped.setdefault((name, False), []).append(value)
-            elif name.endswith(".in") and name[:-3] in known:
-                grouped.setdefault((name[:-3], True), []).extend(in_parts(value))
-            else:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"'{name}' is not a custom field of {entity.slug}.",
-                )
-        more, more_bound = custom_value_clauses("custom", grouped)
+        more, more_bound = await _custom_filters(
+            db, entity, given.custom, zoned=ZONE_PARAM in bound)
         clauses.extend(more)
         bound.update(more_bound)
     return tuple(clauses), bound
+
+
+async def _custom_filters(
+    db: Any, entity: Entity, custom: tuple[tuple[str, str], ...], *, zoned: bool,
+) -> tuple[list[str], dict[str, Any]]:
+    """The clauses of the ``custom.<name>`` filters of :func:`extra_filters`.
+
+    CRM-C4a (§20.7 item 11): a row with ``is_system`` overlays a fixed
+    column, so it is no custom key. A retired key is refused with 422. The
+    clauses of ``=`` and ``.in`` come first, then each word (CRM-UI-1g).
+    *zoned* is True when the caller bound ``field_sql.ZONE_PARAM`` already.
+    """
+    rows = (await db.execute(
+        text(
+            "SELECT key, label, is_system, retired_at FROM crm_field_defs "
+            "WHERE entity = :entity"
+        ),
+        {"entity": FIELD_ENTITY_BY_SLUG[entity.slug]},
+    )).fetchall()
+    known = {r.key for r in rows if not getattr(r, "is_system", False)}
+    retired = {
+        r.key: getattr(r, "label", None) or r.key for r in rows
+        if r.key in known and getattr(r, "retired_at", None) is not None
+    }
+    grouped, worded = _parse_custom(entity, custom, known, retired)
+    clauses, bound = custom_value_clauses("custom", grouped)
+    if worded:
+        more, more_bound = await _word_clauses(db, entity, worded, zoned=zoned)
+        clauses.extend(more)
+        bound.update(more_bound)
+    return clauses, bound
+
+
+def _parse_custom(
+    entity: Entity, custom: tuple[tuple[str, str], ...], known: set[str],
+    retired: dict[str, str],
+) -> tuple[dict[tuple[str, bool], list[str]], list[tuple[str, str, str]]]:
+    """Each ``custom.<name>`` pair as ``=``, ``.in`` or a word, or a 422.
+
+    The order: a known key wins, then ``<key>.in``, then a word of
+    ``field_sql.CORE_WORDS`` (``field_sql.core_word_name``, the parse that
+    a saved view reads too), only for an org on
+    ``CRM_CORE_FILTER_WORDS_ORGS``. ``.in`` is no word there, so it keeps
+    its clause of before. Returns the ``(key, is_in)`` groups of
+    :func:`custom_value_clauses`, and ``(key, word, value)`` of each word,
+    in order.
+    """
+    from gateway.routes.crm.field_sql import core_word_name
+    from gateway.routes.crm.flags import core_filter_words_allowed
+
+    grouped: dict[tuple[str, bool], list[str]] = {}
+    worded: list[tuple[str, str, str]] = []
+    words = core_filter_words_allowed(current_tenant())
+    for name, value in custom:
+        base = name[:-3] if name.endswith(".in") and name not in known else name
+        word: str | None = None
+        found = core_word_name(name, known) if words else None
+        if found is not None:
+            base, word = found
+        if base in retired:
+            raise HTTPException(status_code=422, detail={
+                "code": "field_retired",
+                "message": f"{retired[base]} is retired. Restore it to filter by it.",
+            })
+        if name in known:
+            grouped.setdefault((name, False), []).append(value)
+        elif name.endswith(".in") and name[:-3] in known:
+            grouped.setdefault((name[:-3], True), []).extend(in_parts(value))
+        elif word is not None and base in known:
+            worded.append((base, word, value))
+        else:
+            raise HTTPException(
+                status_code=422,
+                detail=f"'{name}' is not a custom field of {entity.slug}.",
+            )
+    return grouped, worded
+
+
+async def _word_clauses(
+    db: Any, entity: Entity, worded: list[tuple[str, str, str]], *, zoned: bool,
+) -> tuple[list[str], dict[str, Any]]:
+    """The clause of each filter word (CRM-UI-1g), through
+    ``field_sql.core_word_clause`` on ``field_sql.core_scope``: the one
+    check that a saved view reads too. A key that the defs lost between the
+    two reads is the 422 of before. A datetime range binds the CRM zone,
+    unless *zoned* says it is bound already."""
+    from gateway.routes.crm.field_sql import (
+        ZONE_PARAM,
+        core_scope,
+        core_word_clause,
+        core_word_zone,
+        crm_zone,
+    )
+
+    scope = await core_scope(db, entity.slug)
+    clauses: list[str] = []
+    bound: dict[str, Any] = {}
+    for index, (key, end, value) in enumerate(worded):
+        clause, word_bound = core_word_clause(scope, key, end, value, index)
+        if core_word_zone(scope.fields[key], end) and not zoned and ZONE_PARAM not in bound:
+            bound[ZONE_PARAM] = await crm_zone(db, current_tenant())
+        clauses.append(clause)
+        bound.update(word_bound)
+    return clauses, bound
 
 
 def project_joined(entity: Entity, inner: str, order_by: str) -> str:
@@ -2692,6 +2785,14 @@ MIRROR_RECORD_TABLES: frozenset[str] = frozenset({
     "crm_module_records",
 })
 
+#: Targets that the guard refuses on a CREATE only (WS-OPS OPM-1b). They are no
+#: table. The catalog product is a Studio record of the system package
+#: ``crm``. In Mirror mode Zoho owns the products: the sync mirrors its
+#: ``Products`` module into ``crm_module_records``. So a new product is made in
+#: Zoho, and ``POST /crm/products`` gives 409 ``mirror_mode_create``.
+CATALOG_PRODUCT = "studio:crm.product"
+MIRROR_CREATE_ONLY: frozenset[str] = frozenset({CATALOG_PRODUCT})
+
 #: Pipeline settings. In Mirror mode the provider owns the stage picklist and
 #: the deal pipelines (WS-53 CRM-Q2).
 MIRROR_SETTINGS_TABLES: frozenset[str] = frozenset({
@@ -2796,6 +2897,8 @@ async def assert_writable(
 
     * a write to a row with ``ext_source`` set: 409 ``mirrored_record``;
     * a new lead, deal, contact or company: 409 ``mirror_mode_create``;
+    * a new catalog product (:data:`MIRROR_CREATE_ONLY`, OPM-1b): 409
+      ``mirror_mode_create``. Only a create of it is guarded;
     * a write to pipeline settings: 409 ``mirror_mode_settings``, except an
       edit whose every column is in :data:`MIRROR_OVERLAY_COLUMNS` (CRM-C3);
     * an activity with ``ext_source`` NULL passes (§3.3).
@@ -2809,6 +2912,7 @@ async def assert_writable(
     guarded = (
         table in MIRROR_RECORD_TABLES or table in MIRROR_SETTINGS_TABLES
         or table == "crm_activities"
+        or (table in MIRROR_CREATE_ONLY and creating)
     )
     if not guarded or not await is_mirror_mode(db, organization_id, lock=True):
         return
@@ -3738,15 +3842,53 @@ RESET_KEEPS: tuple[str, ...] = (
 )
 
 
+#: MIR-1b (``crm_connectors.md`` §4.8): the counts of the CRM leave out each
+#: row of the Salesforce mirror. The setup hub, the start-over dialog and the
+#: switch show the CRM's own records, and an admin of the CRM may hold no
+#: grant of the Salesforce connection (§4.7). The literal matches
+#: ``crm_sync.salesforce_mirror.EXT_SOURCE``. Fence:
+#: ``tests/unit/test_salesforce_mirror_r8.py``.
+_COUNT_KEEP: dict[str, str] = {
+    "crm_module_records": "ext_source IS DISTINCT FROM 'salesforce'",
+}
+
+#: The key of the start-over answer that names the Salesforce rows it
+#: deleted. Present only when the org held some.
+SALESFORCE_REMOVED_KEY = "salesforce_records"
+
+#: The rows that the start over keeps in a table it empties. The 24-hour
+#: spend of the Salesforce mirror stays, so a start over gives no API call
+#: back to the Salesforce org (``crm_connectors.md`` §4.8).
+RESET_KEEP_ROWS: dict[str, str] = {
+    "crm_sync_cursors": "module <> 'salesforce:budget'",
+}
+
+_SALESFORCE_COUNT_SQL = (
+    "SELECT count(*) FROM crm_module_records "
+    "WHERE organization_id = CAST(:o AS uuid) AND ext_source = 'salesforce'"
+)
+
+
 async def count_records(db: Any, organization_id: str) -> dict[str, int]:
-    """The records of the org, by key of :data:`RECORD_COUNT_TABLES`."""
+    """The records of the org, by key of :data:`RECORD_COUNT_TABLES`. A row of
+    the Salesforce mirror is not a record of the CRM (:data:`_COUNT_KEEP`)."""
     counts: dict[str, int] = {}
     for key, table in RECORD_COUNT_TABLES:
+        keep = _COUNT_KEEP.get(table)
         counts[key] = int((await db.execute(
-            text(f"SELECT count(*) FROM {table} WHERE organization_id = CAST(:o AS uuid)"),
+            text(f"SELECT count(*) FROM {table} WHERE organization_id = CAST(:o AS uuid)"
+                 + (f" AND {keep}" if keep else "")),
             {"o": str(organization_id)},
         )).scalar() or 0)
     return counts
+
+
+async def count_salesforce_records(db: Any, organization_id: str) -> int:
+    """The rows of the Salesforce copy of the org. They are not in
+    :func:`count_records`. The start-over dialog shows them on their own line,
+    because the start over deletes them (``crm_connectors.md`` §4.8)."""
+    return int((await db.execute(
+        text(_SALESFORCE_COUNT_SQL), {"o": str(organization_id)})).scalar() or 0)
 
 
 async def reset_crm_from_admin(db: Any, organization_id: str) -> dict[str, int]:
@@ -3762,13 +3904,23 @@ async def reset_crm_from_admin(db: Any, organization_id: str) -> dict[str, int]:
     The caller owns the transaction (one ``tenant_session``) and holds the
     ``crm_settings`` row ``FOR UPDATE``. Each statement also names the
     organization, so a session with row level security off still deletes one
-    organization. It keeps :data:`RESET_KEEPS`.
+    organization. It keeps :data:`RESET_KEEPS`, and the rows of
+    :data:`RESET_KEEP_ROWS`.
+
+    MIR-1b: it deletes the Salesforce copy too. The counts name those rows
+    under :data:`SALESFORCE_REMOVED_KEY`, apart from ``module_records``, so
+    the answer names each row it destroyed.
     """
     org = str(organization_id)
     counts = await count_records(db, org)
+    salesforce = await count_salesforce_records(db, org)
+    if salesforce:
+        counts[SALESFORCE_REMOVED_KEY] = salesforce
     for table in RESET_TABLES:
+        keep = RESET_KEEP_ROWS.get(table)
         await db.execute(
-            text(f"DELETE FROM {table} WHERE organization_id = CAST(:o AS uuid)"),
+            text(f"DELETE FROM {table} WHERE organization_id = CAST(:o AS uuid)"
+                 + (f" AND {keep}" if keep else "")),
             {"o": org},
         )
     return counts

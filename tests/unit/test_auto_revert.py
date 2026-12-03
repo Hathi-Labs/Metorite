@@ -344,11 +344,19 @@ GOOD = "def add(a, b):\n    return a + b\n"
 BAD = "def add(a, b):\n    return a - b\n"
 #: CIV-31f: a real test of calc.add, for the cases that run the default probe.
 CALC_TEST = "from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
+#: CIV-31h: the same test with a skip marker.
+SKIPPED_TEST = "import pytest\n\n" + CALC_TEST.replace(
+    "def test_add", '@pytest.mark.skip(reason="later")\ndef test_add'
+)
 #: CIV-31f: the default probe (probe_present_tests.sh) with the pytest of this
 #: interpreter, in place of the fake probe of Box.env.
+#: CIV-31g: PROBE_NETNS_CMD=env runs pytest on the shared network, because a
+#: GitHub runner refuses an unprivileged namespace. The private network has its
+#: own fences in tests/unit/test_probe_present_tests.py.
 DEFAULT_PROBE: dict[str, str | None] = {
     "BISECT_TEST_CMD": None,
     "PROBE_PYTEST_CMD": '"$PY" -m pytest',
+    "PROBE_NETNS_CMD": "env",
 }
 
 
@@ -394,7 +402,7 @@ class Box:
         git(tmp, "clone", "-q", str(self.origin), str(self.seed))
         git(self.seed, "checkout", "-q", "-b", "main")
         base: dict[str, str | None] = {"calc.py": GOOD, ".gitignore": "__pycache__/\n"}
-        if variant in ("pytest", "move"):
+        if variant in ("pytest", "move", "rename"):
             # CIV-31f: a real test file, for the default probe.
             base["test_a.py"] = CALC_TEST
         self.commit(100, "base (#100)", base)
@@ -414,6 +422,14 @@ class Box:
                 # CIV-31f (S1): PR 105 moves the test that PR 104 breaks.
                 files.update({"test_a.py": None, "test_b.py": CALC_TEST})
                 subject = "move test_a to test_b (#105)"
+            if n == 105 and variant == "rename":
+                # CIV-31h (S2): PR 105 renames the test function in its file.
+                files["test_a.py"] = CALC_TEST.replace("test_add", "test_sum")
+                subject = "rename test_add to test_sum (#105)"
+            if n == 103 and variant == "skip":
+                # CIV-31h (P2): PR 103 adds the test with a skip marker. PR 104
+                # removes the marker (extra104) and breaks calc.
+                files["test_a.py"] = SKIPPED_TEST
             self.commit(n, subject, files)
         if variant == "merge":
             git(self.seed, "checkout", "-q", "-b", "side", self.sha[105])
@@ -679,6 +695,9 @@ def test_dry_reports_the_revert_and_writes_nothing_else(box: Box) -> None:
     assert box.probes()[:9] == [tip] * 3 + [bad] * 3 + [parent] * 3
     assert len(box.probes()) == 12 and len(set(box.probes()[9:])) == 1
     assert f"task_id={TASK_ID}" in lines[0] and "pure=yes" in lines[0]
+    # CIV-31h: a verified revert gets the comment of `on` in the report.
+    assert "The comment that `on` would post" in report
+    assert "`on` would post no comment" not in report
     # CIV-31c: dry prints the reopen command in the report, and runs no claude.
     assert "The task that `on` opens again after the merge" in report
     # CIV-31d (G1): no allow list. dontAsk refuses each call that the guard
@@ -2610,6 +2629,7 @@ def _default_cfg(mod, repo: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("BISECT_TEST_CMD", raising=False)
     monkeypatch.setenv("PY", PY)
     monkeypatch.setenv("PROBE_PYTEST_CMD", '"$PY" -m pytest')
+    monkeypatch.setenv("PROBE_NETNS_CMD", "env")  # CIV-31g: see DEFAULT_PROBE
     return dataclasses.replace(_cfg(mod, repo), test_cmd=mod.DEFAULT_TEST_CMD, timeout_s=120)
 
 
@@ -2663,7 +2683,8 @@ def _helper(tmp_path: Path, root: Path, *ids: str) -> subprocess.CompletedProces
     return subprocess.run(
         [BASH, (ROOT / "scripts" / "probe_present_tests.sh").as_posix(), *ids],
         cwd=root,
-        env={**env, "PY": PY, "PROBE_PYTEST_CMD": '"$PY" -m pytest'},
+        # CIV-31g: see DEFAULT_PROBE for PROBE_NETNS_CMD.
+        env={**env, "PY": PY, "PROBE_PYTEST_CMD": '"$PY" -m pytest', "PROBE_NETNS_CMD": "env"},
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -2680,9 +2701,14 @@ def test_civ31f_the_absent_notes_are_one_contract(tmp_path: Path) -> None:
     prefix = re.search(r'^note\(\) \{ echo "(probe_present_tests: )\$\*" >&2; \}$', text, re.M)
     absent = re.search(r'^ABSENT_NOTE="([^"]+)"$', text, re.M)
     all_absent = re.search(r'^ALL_ABSENT_NOTE="([^"]+)"$', text, re.M)
-    assert prefix and absent and all_absent
+    not_passed = re.search(r'^NOT_PASSED_NOTE="([^"]+)"$', text, re.M)
+    assert prefix and absent and all_absent and not_passed
     assert prefix.group(1) + absent.group(1) == mod.PROBE_ABSENT_NOTE
     assert (prefix.group(1) + all_absent.group(1)).startswith(mod.PROBE_ALL_ABSENT)
+    # CIV-31h: the third note, for a present id with no pass.
+    assert prefix.group(1) + not_passed.group(1) == mod.PROBE_NOT_PASSED_NOTE
+    assert text.count(not_passed.group(1)) == 1 and 'note "$NOT_PASSED_NOTE"' in text
+    assert "printf '  %s\\n' \"${unproven[@]}\" >&2" in text
     # The helper writes each note only through its variable, and each id after
     # two spaces on its own line.
     assert text.count(absent.group(1)) == 1 and text.count("ALL_ABSENT:") == 1
@@ -2691,6 +2717,7 @@ def test_civ31f_the_absent_notes_are_one_contract(tmp_path: Path) -> None:
     # The reader holds each text once, in its constants.
     source = SCRIPT.read_text(encoding="utf-8")
     assert source.count(absent.group(1)) == 1 and source.count("ALL_ABSENT:") == 1
+    assert source.count(not_passed.group(1)) == 1
 
     # The REAL helper: both forms read as absent, with the ids that it left out.
     root = tmp_path / "tree"
@@ -2707,6 +2734,17 @@ def test_civ31f_the_absent_notes_are_one_contract(tmp_path: Path) -> None:
     # With no absent id, the helper writes no note, and the answer is a pass.
     none = _helper(tmp_path, root, "test_a.py::test_ok")
     assert none.returncode == 0 and mod.absent_ids(none.stdout + none.stderr) is None
+    # CIV-31h: a skip reads as absent, beside an absent id, with each id once.
+    (root / "test_s.py").write_text(
+        'import pytest\n\n\n@pytest.mark.skip(reason="x")\ndef test_s():\n    pass\n',
+        encoding="utf-8",
+    )
+    skip = _helper(
+        tmp_path, root, "test_gone.py::test_x", "test_s.py::test_s", "test_a.py::test_ok"
+    )
+    assert skip.returncode == 0, skip.stdout + skip.stderr
+    assert mod.PROBE_NOT_PASSED_NOTE in skip.stderr
+    assert mod.absent_ids(skip.stderr) == ["test_gone.py::test_x", "test_s.py::test_s"]
 
 
 def test_civ31f_a_vacuous_case_does_not_verify_itself() -> None:
@@ -2757,6 +2795,9 @@ def test_civ31f_a_culprit_that_adds_a_failing_test_gets_a_vacuous_proof(
         assert "pure=yes" in lines[0] and "vacuous=yes" in lines[0]
         assert "Vacuous proof (vacuous=yes)" in report and f"- `{added}`" in report
         assert box.gh_writes() == []
+        # CIV-31h: `on` posts no comment for a vacuous case, so dry shows none.
+        assert "The comment that `on` would post" not in report
+        assert "`on` would post no comment" in report
     else:
         body = json.loads((box.fix / "pr_900.json").read_text(encoding="utf-8"))["body"]
         assert not any(ln.startswith("VERIFY: PASS") for ln in body.splitlines())
@@ -2880,6 +2921,119 @@ def test_civ31f_a_new_tip_with_no_failed_test_is_not_a_fix(
     assert "cannot judge" in stop.value.reason
     assert "absent (want fail)" in "\n".join(rep.lines)
     assert len(git(repo, "worktree", "list").splitlines()) == 1
+
+
+# ── CIV-31h: a skip is no pass, and each text states only what it proved ──
+
+
+@pytest.mark.parametrize("mode", ["dry", "on"])
+def test_civ31h_a_skipped_test_on_the_parent_is_no_proof(tmp_path: Path, mode: str) -> None:
+    """P2: PR 103 adds test_add with a skip marker. PR 104 removes the marker
+    and breaks calc. The parent and the revert tree both skip the test, and
+    pytest exits 0 there. Before CIV-31h that read as a pass, and the revert
+    PR got VERIFY: PASS while it hid the bug again. Now the helper reads the
+    run record: the skip is absent, the case is vacuous, and a person acts."""
+    box = Box(tmp_path, variant="skip", extra104={"test_a.py": CALC_TEST})
+    ids = ["test_a.py::test_add"]
+    box.result(ids=ids)
+    got = box.run(mode, **DEFAULT_PROBE)
+    assert got.returncode == 0, got.stderr
+    report = box.report()
+    assert "fail (want fail)" in report
+    assert "absent (want pass)" in report and "vacuous=yes" in report
+    assert "pass (want pass)" not in report
+    assert "VERIFY: PASS" not in report
+    if mode == "dry":
+        lines = box.lines()
+        assert len(lines) == 1 and " WOULD-REVERT " in lines[0], lines
+        assert "pure=yes" in lines[0] and "vacuous=yes" in lines[0]
+        assert "Vacuous proof (vacuous=yes)" in report and "- `test_a.py::test_add`" in report
+        assert "The comment that `on` would post" not in report
+        assert box.gh_writes() == []
+    else:
+        body = json.loads((box.fix / "pr_900.json").read_text(encoding="utf-8"))["body"]
+        assert "VERIFY: PASS" not in body
+        assert "Vacuous proof (vacuous=yes)" in body and "- `test_a.py::test_add`" in body
+        assert not box.queue.exists()
+        line = person(box)
+        assert "revert_pr=900" in line and "vacuous=yes" in line
+        assert {tuple(c[:2]) for c in box.gh_writes()} == {("pr", "create")}
+    box.assert_clean()
+
+
+def test_civ31h_dry_shows_no_comment_when_the_culprit_has_no_pr(box: Box) -> None:
+    """The diff-review of PR 3194. `on` comments only on a culprit PR. With no
+    PR, dry printed "On PR none". Now it prints no comment block, and says why."""
+    box.result(line=f"FIRST_BAD {box.sha[104]} change number 104 PR=none")
+    got = box.run("dry")
+    assert got.returncode == 0, got.stderr
+    lines = box.lines()
+    assert len(lines) == 1 and " WOULD-REVERT " in lines[0], lines
+    assert "pr=none" in lines[0]
+    report = box.report()
+    assert "VERIFY: PASS" in report
+    assert "The comment that `on` would post" not in report and "On PR none" not in report
+    assert "`on` would post no comment: the culprit has no PR." in report
+    assert box.gh_writes() == []
+    box.assert_clean()
+
+
+def test_civ31h_the_revert_message_states_only_what_was_proven() -> None:
+    """P3: build_and_prove makes the revert commit before the proof runs on it.
+    So the message never says that the failed tests pass on the revert tree.
+    It names a parent with no pass, and only that tree."""
+    mod = load_module()
+    case = mod.Case(run_id="1", culprit="c" * 40, pr="104", ids=[TEST_ID], subject="change (#104)")
+    plain = mod.revert_message(case)
+    assert "pass on this revert tree" not in plain and "on the parent" not in plain
+    assert "first bad commit.\n\nFailed tests:" in plain
+    # Only the revert tree is vacuous (VACUOUS_REVERT): no claim of a pass.
+    case.vacuous, case.absent = True, {mod.VACUOUS_REVERT: [TEST_ID]}
+    revert_only = mod.revert_message(case)
+    assert "pass on this revert tree" not in revert_only and "on the parent" not in revert_only
+    # The parent check ran before the commit, so its vacuous fact is proven.
+    case.absent = {mod.VACUOUS_PARENT: [TEST_ID]}
+    parent = mod.revert_message(case)
+    assert "no pass of some failed tests on the parent" in parent
+    assert "pass on this revert tree" not in parent
+    assert parent.endswith(f"Auto-Revert: {case.culprit}\n")
+
+
+def test_civ31h_a_renamed_test_function_through_the_real_bisect_is_a_vacuous_proof(
+    tmp_path: Path,
+) -> None:
+    """S2: PR 104 breaks calc, and PR 105 renames test_add to test_sum in the
+    same file. The batch fails test_a.py::test_sum. The REAL bisect names PR
+    105, the wrong commit. On the parent of PR 105 the file is there, and its
+    node ids hold no test_sum, so the id is absent there and on the revert
+    tree: vacuous=yes, and no VERIFY: PASS."""
+    box = Box(tmp_path, variant="rename")
+    ids = ["test_a.py::test_sum"]
+    assert BASH is not None
+    found = subprocess.run(
+        [BASH, (ROOT / "scripts" / "bisect_main.sh").as_posix(), box.sha[101], box.tip, *ids],
+        cwd=box.repo,
+        env=box.env("dry", **DEFAULT_PROBE),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+    )
+    assert found.returncode == 0, found.stdout + found.stderr
+    line = found.stdout.strip()
+    assert line.startswith(f"FIRST_BAD {box.sha[105]} rename test_add to test_sum"), line
+    box.result(culprit=105, ids=ids, line=line)
+    got = box.run("dry", **DEFAULT_PROBE)
+    assert got.returncode == 0, got.stderr
+    lines = box.lines()
+    assert len(lines) == 1 and " WOULD-REVERT " in lines[0], lines
+    assert f"culprit={box.sha[105]}" in lines[0] and "vacuous=yes" in lines[0]
+    report = box.report()
+    assert "VERIFY: PASS" not in report
+    assert "Vacuous proof (vacuous=yes)" in report and "- `test_a.py::test_sum`" in report
+    assert "The comment that `on` would post" not in report
+    assert box.gh_writes() == []
+    box.assert_clean()
 
 
 # ── A reverted patch does not land again unchanged (premerge.sh) ──────────

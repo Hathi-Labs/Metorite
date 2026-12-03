@@ -335,7 +335,8 @@ test("the reading pane keeps a script of a fetched body out of the frame", async
     platform: "browser",
     jsx: "automatic",
     alias: { "@": path.join(ROOT, "src") },
-    define: { "process.env.NODE_ENV": '"production"' },
+    // NEXT_PUBLIC_BRAND: Next inlines it. A plain esbuild bundle has no `process`.
+    define: { "process.env.NODE_ENV": '"production"', "process.env.NEXT_PUBLIC_BRAND": '""' },
     logLevel: "silent",
   });
   await page.route("**/__email-pane-probe", (r) =>

@@ -6,8 +6,9 @@ R7 fence named here: ``email-background-writes``. One test (or one class) for
 each gap of the slice:
 
 * G1 ``test_notes_dispatch_on_gmail_only_drafts`` — ``auto_dispatch`` through
-  a Gmail mailbox makes a draft and sends nothing. Outlook and the manual
-  route send as on main (Q-GM-12 stays open).
+  a Gmail mailbox makes a draft and sends nothing. Task 4728 closes Q-GM-12:
+  every mailbox drafts only (``test_notes_background_draft_only.py``). The
+  manual route still sends.
 * G2 ``test_missing_settings_row_is_off_for_gmail`` and
   ``test_missing_settings_row_keeps_outlook_on`` — ``rules.auto_run_on`` is
   the one reader. A missing row reads OFF for Gmail and ON for Outlook, for
@@ -261,7 +262,14 @@ def _notes_rig(monkeypatch, provider: str) -> _Mailbox:
     async def _segments(*_a):
         return []
 
-    monkeypatch.setattr(email_core, "_get_db", _db)
+    # Task 4778: the email step opens `_dispatch_session(bound)`, the one
+    # session seam of the notes dispatch. It no longer opens the email
+    # package's `_get_db`.
+    @asynccontextmanager
+    async def _dispatch_session(_bound: bool):
+        yield await _db()
+
+    monkeypatch.setattr(dispatch, "_dispatch_session", _dispatch_session)
     monkeypatch.setattr(email_core, "provider_session", _session)
     monkeypatch.setattr(dispatch, "_draft_email", _draft)
     monkeypatch.setattr(dispatch, "_segment_texts", _segments)
@@ -275,9 +283,10 @@ def _note_action() -> Any:
 
 
 def _note_meeting() -> Any:
+    # Task 4778: a click sends only to an attendee, so Sarah attends.
     return SimpleNamespace(
         id="m-1", owner_email=OWNER, title="Weekly", start_at=None,
-        summary_md="", attendees=[])
+        summary_md="", attendees=[{"name": "Sarah", "email": "sarah@acme.test"}])
 
 
 async def test_notes_dispatch_on_gmail_only_drafts(monkeypatch) -> None:
@@ -293,16 +302,13 @@ async def test_notes_dispatch_on_gmail_only_drafts(monkeypatch) -> None:
     assert draft["subject"] == "The deck"
 
 
-@pytest.mark.parametrize(("provider", "background"), [
-    ("microsoft", True),   # Outlook stays as on main (Q-GM-12)
-    ("gmail", False),      # the manual route: the member clicked
-])
-async def test_the_other_dispatch_paths_send_as_on_main(
-    monkeypatch, provider, background,
-) -> None:
+@pytest.mark.parametrize("provider", ["gmail", "microsoft"])
+async def test_the_manual_dispatch_sends_as_on_main(monkeypatch, provider) -> None:
+    """The member clicked, so the manual route sends. Task 4728 made the
+    background Outlook dispatch draft-only too (Q-GM-12 answered)."""
     box = _notes_rig(monkeypatch, provider)
     ref = await dispatch._dispatch_email(
-        _note_action(), _note_meeting(), OWNER, OWNER, background=background)
+        _note_action(), _note_meeting(), OWNER, OWNER, background=False)
     assert ref == "sent:msg-1"
     assert len(box.sent) == 1 and box.drafts == []
 

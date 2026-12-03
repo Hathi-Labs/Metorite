@@ -17,8 +17,9 @@ A read. No action runs here. These sources feed it:
 
 5. ``logic`` (STU-B4a): each first-party logic module of
    ``gateway.studio.logic.MODULES``, as ``logic:<name>``, class B. A row shows
-   only for an org on ``STUDIO_LOGIC_ORGS``. The registry ships empty, so the
-   source gives no row until a module registers.
+   only for an org on ``STUDIO_LOGIC_ORGS``. OPM-1c: the registry holds
+   ``ops_post_stock``, and a module with a ``flag`` shows only for an org on
+   that flag too (``flags.module_flag_allowed``).
 
 6. ``mcp`` (STU-B1b-1): each tool of an MCP server of the org, as
    ``mcp:<server>.<tool>``, class A or B (``gateway.studio.mcp_actions``).
@@ -81,12 +82,19 @@ from typing import Annotated, Any
 from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
 from acb_common.app_manifests import door_ops, every_app
+from acb_common.brand import branded
 from acb_common.db import current_tenant
 from acb_common.studio_fields import NAME_PATTERN
-from acb_common.studio_manifest import OBJECT_OP_CLASSES, OBJECT_OPS, parse_uses
+from acb_common.studio_manifest import (
+    OBJECT_OP_CLASSES,
+    OBJECT_OPS,
+    RENDER_OP,
+    action_class,
+    parse_uses,
+)
 from acb_skills.skill_packs import action_tool
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from gateway.connections import mcp_tools
+from gateway.connections import mcp_tools, profile_trigger
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes import integrations as _integrations
 from gateway.routes.agent_apps import args_schema
@@ -130,7 +138,7 @@ def _manifest_rows() -> list[dict[str, Any]]:
             action_id = f"{app.id}.{name}"
             rows.append({
                 "id": action_id,
-                "title": op.route.title,
+                "title": branded(op.route.title),
                 "source": "manifest",
                 "class": op.route.cls,
                 "input_schema": args_schema(app.id, name),
@@ -192,8 +200,10 @@ async def _workflow_rows() -> list[dict[str, Any]]:
 
 def _logic_rows() -> list[dict[str, Any]]:
     """The logic modules of the registry (B4a), for an org on ``STUDIO_LOGIC_ORGS``.
-    The org is the bound tenant. A dark org, and an empty registry, give no row."""
-    if not flags.logic_allowed(current_tenant()):
+    The org is the bound tenant. A dark org, and an empty registry, give no row.
+    OPM-1c: a module with a ``flag`` shows only for an org that the flag opens."""
+    org = current_tenant()
+    if not flags.logic_allowed(org):
         return []
     return [{
         "id": f"logic:{name}",
@@ -204,7 +214,8 @@ def _logic_rows() -> list[dict[str, Any]]:
         "output_schema": None,
         "connection": None,
         "app": None,
-    } for name, module in sorted(_logic.MODULES.items())]
+    } for name, module in sorted(_logic.MODULES.items())
+        if flags.module_flag_allowed(module.flag, org)]
 
 
 def _chat_tool_rows() -> list[dict[str, Any]]:
@@ -275,15 +286,19 @@ def _object_row(package_id: str, name: str, op: str) -> dict[str, Any]:
 
 
 def _named_row(package_id: str, found: tuple[str, str, str | None],
-               catalog: dict[str, str]) -> dict[str, Any] | None:
+               catalog: dict[str, str], *, documents: bool = False) -> dict[str, Any] | None:
     """The row of a named action, or None when its target is class X or the
     catalog does not serve it. An object target takes its class from
-    ``OBJECT_OP_CLASSES``. Each other target takes the class of the catalog."""
+    ``OBJECT_OP_CLASSES``. Each other target takes the class of the catalog.
+    D13c: a target ``object:<name>.render`` gives a row only with *documents*,
+    the switch ``STUDIO_DOCUMENTS_ORGS`` of the bound org."""
     action_id, uses, title = found
     ref = parse_uses(uses)
     if ref is None:
         return None
-    cls = OBJECT_OP_CLASSES.get(str(ref.op)) if ref.source == "object" else catalog.get(uses)
+    if ref.source == "object" and ref.op == RENDER_OP and not documents:
+        return None
+    cls = action_class(uses, catalog)  # the one rule of a class (STU-J2b-3c)
     if cls not in ("A", "B", "C"):
         return None
     return {
@@ -309,7 +324,13 @@ async def package_rows(
     reads every package. ``routes/studio/actions.py`` is the only caller.
 
     ⚠️ It opens its own ``_tenant_session()``. The caller runs it after
-    ``catalog_rows`` has closed its session."""
+    ``catalog_rows`` has closed its session.
+
+    D13c: while ``STUDIO_DOCUMENTS_ORGS`` does not hold the bound org, no row
+    names the render (``object:<name>.render``). Fences:
+    ``test_studio_catalog.py`` and ``test_studio_catalog_r8.py``."""
+    documents = flags.documents_allowed(current_tenant())
+    ops = OBJECT_OPS if documents else tuple(op for op in OBJECT_OPS if op != RENDER_OP)
     async with _tenant_session() as db:
         found = await packages_store.list_package_actions(db, member, package_id=app)
     rows: list[dict[str, Any]] = []
@@ -317,9 +338,9 @@ async def package_rows(
         for name in package.objects:
             if not _OBJECT_NAME.fullmatch(name):
                 continue
-            rows.extend(_object_row(package.id, name, op) for op in OBJECT_OPS)
+            rows.extend(_object_row(package.id, name, op) for op in ops)
         for named in package.actions:
-            row = _named_row(package.id, named, catalog)
+            row = _named_row(package.id, named, catalog, documents=documents)
             if row is not None:
                 rows.append(row)
     return rows
@@ -498,4 +519,9 @@ async def approve_mcp_tool(
     _integrations.audit_integration(
         user, str(org), f"mcp:{done.server}", action="integration.mcp.tool_approved",
         tool=done.tool, text_hash=done.text_hash)
+    # SEM-13e-3: queue a profile of the server, due 90 s later. Dark behind
+    # CONNECTION_MODEL_ORGS and JOB_QUEUE. The org is of the session. The
+    # trigger guards the import and the call, so a fault never changes this
+    # answer.
+    await profile_trigger.queue_profile(str(org), done.server, profile_trigger.APPROVE)
     return {"server": done.server, "tool": done.tool, "changed": False, "class": done.cls}

@@ -889,6 +889,96 @@ class TestTheAgentLensesFlag:
         assert "agent_lenses" not in json.loads(params["shell_prefs"])
 
 
+# ── The integrations catalog flag (task 4701) ──────────────────────────────
+
+
+def _integrations_catalog_orgs(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "integrations_catalog_orgs", raw, raising=False)
+
+
+class TestTheIntegrationsCatalogFlag:
+    """The console draws the new integrations catalog only when the read says
+    `integrations_catalog: true`.
+    `gateway.integrations_catalog_flag.integrations_catalog_allowed` is the one
+    reader, and the org is the session's. Mutation: send
+    `agent_lenses_allowed(bound)` as `integrations_catalog` -> red."""
+
+    def test_the_flag_is_off_by_default(self, fake: _FakeDB) -> None:
+        from acb_common import env_guard
+        from acb_common.settings import Settings
+
+        assert Settings.model_fields["integrations_catalog_orgs"].default == ""
+        assert env_guard.is_platform_env("INTEGRATIONS_CATALOG_ORGS")
+        body = _client(_in_org("org-a")).get("/auth/me/shell").json()
+        assert body["integrations_catalog"] is False
+
+    @pytest.mark.parametrize(("raw", "org", "on"), [
+        ("*", "org-a", True),
+        ("org-b, ORG-A", "org-a", True),
+        ("org-a", "ORG-A ", True),
+        ("org-b", "org-a", False),
+        ("", "org-a", False),
+        (" , ", "org-a", False),
+        ("*", None, False),
+    ])
+    def test_the_read_says_integrations_catalog_for_the_session_s_org(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+        raw: str, org: str | None, on: bool,
+    ) -> None:
+        _integrations_catalog_orgs(monkeypatch, raw)
+        _agent_lenses_orgs(monkeypatch, "")
+        body = _client(_in_org(org)).get("/auth/me/shell").json()
+        assert body["integrations_catalog"] is on
+
+    def test_a_fault_reads_as_off(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from gateway import integrations_catalog_flag as flag
+
+        _integrations_catalog_orgs(monkeypatch, "*")
+        assert flag.integrations_catalog_allowed("org-a") is True
+
+        def _broken() -> None:
+            raise RuntimeError("no settings")
+
+        monkeypatch.setattr(flag, "get_settings", _broken)
+        assert flag.integrations_catalog_allowed("org-a") is False
+
+    def test_the_org_comes_from_the_session_never_the_request(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _integrations_catalog_orgs(monkeypatch, "org-b")
+        res = _client(_in_org("org-a")).get(
+            "/auth/me/shell?organization_id=org-b", headers={"X-Organization-Id": "org-b"},
+        )
+        assert res.json()["integrations_catalog"] is False
+
+    def test_the_layout_model_refuses_the_key(self) -> None:
+        from pydantic import ValidationError
+
+        assert "integrations_catalog" in me.READ_ONLY_ANSWER_KEYS
+        with pytest.raises(ValidationError, match="integrations_catalog"):
+            me.ShellPrefs.model_validate({"integrations_catalog": True})
+
+    @pytest.mark.parametrize(("raw", "sent", "on"), [
+        ("*", False, True),
+        ("", True, False),
+    ])
+    def test_a_save_answers_with_the_flag_and_never_stores_it(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+        raw: str, sent: bool, on: bool,
+    ) -> None:
+        _integrations_catalog_orgs(monkeypatch, raw)
+        body = {"pins": ["/tasks"], "integrations_catalog": sent}
+        res = _client(_in_org("org-a")).put("/auth/me/shell", json=body)
+        assert res.status_code == 200, res.text
+        assert res.json()["integrations_catalog"] is on
+        [(_, params)] = _writes(fake)
+        assert "integrations_catalog" not in json.loads(params["shell_prefs"])
+
+
 # ── The write ──────────────────────────────────────────────────────────────
 
 
@@ -900,7 +990,8 @@ class TestTheWrite:
         assert res.json() == {**me.EMPTY_SHELL, "guide": False, "module_runs": False,
                               "skill_offer": False, "chat_pin": False,
                               "chat_topics": False,
-                              "agent_lenses": False}
+                              "agent_lenses": False,
+                              "integrations_catalog": False}
         [(sql, params)] = _writes(fake)
         assert sql.startswith("UPDATE user_settings SET shell_prefs = NULL")
         assert params == {"uid": "ana@alpha.example"}
@@ -946,7 +1037,8 @@ class TestTheRead:
         assert res.json() == {**me.EMPTY_SHELL, "guide": False, "module_runs": False,
                               "skill_offer": False, "chat_pin": False,
                               "chat_topics": False,
-                              "agent_lenses": False}
+                              "agent_lenses": False,
+                              "integrations_catalog": False}
 
     def test_a_failed_read_is_503_never_the_empty_layout(self, fake: _FakeDB) -> None:
         fake.fail = True
@@ -963,7 +1055,8 @@ class TestTheRead:
                         "buddy_hello_at": None, "guide": False, "module_runs": False,
                         "skill_offer": False, "chat_pin": False,
                         "chat_topics": False,
-                              "agent_lenses": False}
+                              "agent_lenses": False,
+                              "integrations_catalog": False}
 
     def test_a_stale_known_entry_is_dropped_not_refused(self, fake: _FakeDB) -> None:
         fake.stored = json.dumps({"answered": "answered", "preset": "engineer",

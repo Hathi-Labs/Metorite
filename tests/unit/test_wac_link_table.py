@@ -191,7 +191,10 @@ def _catalog(admin_engine) -> dict:
 def test_the_table_is_force_rls_with_a_two_sided_policy(promoted) -> None:  # noqa: F811
     cat = _catalog(promoted.admin_engine)
     assert cat["rls"] == (True, True)
-    (name, qual, check), = cat["policies"]
+    # 550 (AROH-1c) adds `whatsapp_member_links_definer_read` (SELECT, TO
+    # acb_definer) for the lookups of 236. The tenant policy stays the only other one.
+    policies = [p for p in cat["policies"] if not p[0].endswith("_definer_read")]
+    (name, qual, check), = policies
     assert name == "whatsapp_member_links_tenant_isolation"
     assert "app.tenant_id" in qual and "app.tenant_id" in check
 

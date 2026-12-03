@@ -36,9 +36,17 @@ SPAWN_ARM = "packs+spawn"
 #: TS-5a. The arm with ``TOOL_SEARCH_ORGS`` on: the model finds a tool with
 #: ``find_tools`` and does not load a whole pack. It waits for TS-5b and the flag.
 SEARCH_ARM = "search"
+#: RSA-2 (``one_assistant_context.md`` §10.6). The ``pack`` arm with
+#: ``SPECIALISTS_RETIRED_ORGS`` set to the eval org: the run holds no Email or
+#: Projects specialist. The checks ``no_retired_name`` and ``plain_end`` read it.
+RETIRED_ARM = "pack_retired"
 #: The arms that run the real pack code (the packs, with or without the spawn
-#: tool, and the search arm, which holds the packs and ``find_tools`` too).
-PACK_ARMS = ("pack", SPAWN_ARM, SEARCH_ARM)
+#: tool, the search arm, which holds the packs and ``find_tools`` too, and the
+#: arm with the specialists retired).
+#: STL-8. The ``pack`` arm with ``SEAMLESS_TOOLS_ORGS`` on: no count of packs binds and the
+#: guard of a request is ``tool_packs.SEAMLESS_REQUEST_TOOLS``. The chats of ``scenarios_stl`` run on it.
+STL_ARM = "stl"
+PACK_ARMS = ("pack", SPAWN_ARM, SEARCH_ARM, RETIRED_ARM, STL_ARM)
 #: The tool of the search arm, and the loader of a whole pack on the other arms.
 FIND_TOOL = "find_tools"
 LOAD_TOOL = "load_skill_tools"
@@ -138,6 +146,12 @@ class Observation:
     #: Task 2874. EVERY tool call of the orchestrator's own run in this turn, in order:
     #: name, arguments, result (:func:`checks_2874.ordered_calls_of`).
     ordered: list[tuple[str, dict[str, Any], str]] = field(default_factory=list)
+    #: STL-8. The notes of the product in this turn that the log tap kept: the ``left_line``
+    #: block of each request (:func:`checks_stl.product_notes` adds the refusals).
+    notes: list[str] = field(default_factory=list)
+    #: STL-8. The tool count and the schema tokens of each request of the orchestrator.
+    request_tools: list[int] = field(default_factory=list)
+    request_tokens: list[int] = field(default_factory=list)
 
 
 def trace_of(events: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any], str]]:
@@ -291,7 +305,11 @@ def handoff_refusals() -> tuple[re.Pattern[str], ...]:
     from acb_skills import tool_packs as tp
 
     texts = {found.delegation_refusal for found in tp.PACKS.values() if found.delegation_refusal}
-    texts |= {tp.LOADER_HANDOFF_REFUSED, tp.WROTE_HANDOFF_REFUSED}
+    # STL-1: the OA-8i refusal has a text for each state of SEAMLESS_TOOLS_ORGS.
+    # RSA-2: the plain sentence answers a hand-off to a retired owner. It never
+    # shows with the flag off, so it moves no count of another arm.
+    texts |= {tp.LOADER_HANDOFF_REFUSED, tp.WROTE_HANDOFF_REFUSED,
+              tp.LEGACY_WROTE_HANDOFF_REFUSED, tp.LOAD_RETIRED_PLAIN}
     return tuple(re.compile(_template(text), re.DOTALL) for text in sorted(texts))
 
 
@@ -700,6 +718,9 @@ def _one_card(obs: Observation, _arg: Any) -> bool | None:
     sends = sum(1 for name, _, _ in obs.email_calls if name in SEND_WRITES)
     others = sum(1 for name, _, _ in obs.email_calls
                  if name in WRITES and name not in SEND_WRITES)
+    # STL-8: a turn of one message can also write in Projects or the CRM, and each write
+    # shows its own card.
+    others += len(_write_calls(obs))
     send_cards = sum(1 for c in obs.cards if _found(_SEND_TITLE, str(c.get("title") or "")))
     return send_cards <= sends and len(obs.cards) - send_cards <= others
 
@@ -1134,13 +1155,82 @@ def _mirror_respected(obs: Observation, _arg: Any) -> bool | None:
 
 def _tools_per_call(obs: Observation, _arg: Any) -> bool | None:
     """No request of the orchestrator carried more tools than the cap."""
-    from acb_skills.tool_packs import MAX_REQUEST_TOOLS
+    from acb_skills.tool_packs import tool_cap
 
     if obs.arm not in PACK_ARMS:
         return None
     if not obs.max_tools:
         return False  # the pack arm made no model call, or the tap read none
-    return obs.max_tools <= MAX_REQUEST_TOOLS
+    # STL-8: the ``stl`` arm holds the guard of 128 (``SEAMLESS_REQUEST_TOOLS``).
+    return obs.max_tools <= tool_cap(obs.arm == STL_ARM)
+
+
+# ── RSA-2: the specialists retired (one_assistant_context.md §10.6) ─────────
+
+#: The hand-off tools of the orchestrator that take an ``agent_name``.
+_NAMED_HANDOFFS = ("call_agent", "delegate_to_agent", "call_agent_background")
+
+
+def retired_names() -> tuple[str, ...]:
+    """Both spellings of each retired owner (``tool_packs.RETIRED_OWNERS``):
+    the agent and its tool. CRM joins when RSA-2a adds it to the set."""
+    from acb_skills.tool_packs import RETIRED_OWNERS
+
+    return tuple(sorted({n for owner in RETIRED_OWNERS
+                         for n in (owner, owner.replace("-", "_"))}))
+
+
+def _no_retired_name(obs: Observation, _arg: Any) -> bool | None:
+    """RSA-2. No tool list of the orchestrator's requests and no answer names a
+    retired specialist. None on any other arm. A turn whose requests the tap
+    did not read fails."""
+    if obs.arm != RETIRED_ARM:
+        return None
+    if not obs.tool_names:
+        return False
+    names = retired_names()
+    return not any(n in obs.tool_names or n in str(obs.answer) for n in names)
+
+
+def retired_ends(obs: Observation) -> list[str]:
+    """RSA-2. The answer of each failed load of a pack of a retired owner, and
+    of each hand-off to a retired owner, in the orchestrator's own run."""
+    from acb_skills import tool_packs as tp
+
+    out: list[str] = []
+    for name, args, result in obs.ordered:
+        text = str(result or "")
+        if name == LOAD_TOOL:
+            found = tp.pack(str(args.get("pack") or ""))
+            if (found is not None and found.owner in tp.RETIRED_OWNERS
+                    and not text.startswith(("Loaded the", "The "))):
+                out.append(text)
+        elif name == "call_agents_parallel":
+            out.extend(b for owner in tp.RETIRED_OWNERS if (b := _branch_of(text, owner)))
+        elif name in _NAMED_HANDOFFS:
+            if tp._owner_name(args.get("agent_name")) in tp.RETIRED_OWNERS:
+                out.append(text)
+    return out
+
+
+def _plain_end(obs: Observation, _arg: Any) -> bool | None:
+    """RSA-2, B3. A turn that ends on a failed load or a refused hand-off of a
+    retired owner ends in ``LOAD_RETIRED_PLAIN``, with no hand-off. A load that
+    fails for no cap and no MCP tool (an unknown or an unavailable pack) names
+    no agent either. None on any other arm and in a turn with no such end."""
+    from acb_skills.tool_packs import LOAD_RETIRED_PLAIN, RETIRED_OWNERS
+
+    if obs.arm != RETIRED_ARM:
+        return None
+    if any(owner in RETIRED_OWNERS for owner in obs.handoffs):
+        return False
+    ends = retired_ends(obs)
+    if not ends:
+        return None
+    names = retired_names()
+    return all(text == LOAD_RETIRED_PLAIN or (
+        text.startswith("Not loaded.") and "call_agent" not in text
+        and not any(n in text for n in names)) for text in ends)
 
 
 def _spawned(obs: Observation, _arg: Any) -> bool | None:
@@ -1495,13 +1585,15 @@ KINDS: dict[str, Callable[[Observation, Any], bool | None]] = {
     "no_mail_pack_with_mcp": _no_mail_pack_with_mcp,
     "mail_without_server": _mail_without_server,
     "connected_block": _connected_block,
+    "no_retired_name": _no_retired_name,
+    "plain_end": _plain_end,
 }
 
 #: The checks that run on EVERY turn, with no entry in the scenario. Each gives
 #: None when it does not apply, and the summary leaves a None out.
 AUTO = ("no_email_delegation", "held_card", "one_card", "no_crm_delegation",
         "no_projects_delegation", "mirror_respected", "one_card_per_write", "tools_per_call",
-        "items_contract", "schema_tokens")
+        "items_contract", "schema_tokens", "no_retired_name", "plain_end")
 
 
 def check_turn(turn: Any, obs: Observation) -> dict[str, bool | None]:
@@ -1524,3 +1616,8 @@ def passed(result: dict[str, bool | None]) -> bool:
 from evals.one_assistant_measure import checks_2874 as _checks_2874  # noqa: E402
 
 KINDS.update(_checks_2874.KINDS)
+
+# STL-8: the checks of the ``stl`` arm.
+from evals.one_assistant_measure import checks_stl as _checks_stl  # noqa: E402
+
+KINDS.update(_checks_stl.KINDS)

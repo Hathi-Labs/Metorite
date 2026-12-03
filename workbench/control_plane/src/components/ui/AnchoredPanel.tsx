@@ -46,10 +46,11 @@
  * the wheel reads as a crash.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { PREVENT_OUTSIDE_CLICK } from "@/lib/outsideClick";
+import { closeFocus, openFocus, trapTab } from "@/lib/panelFocus";
 
 /**
  * What a panel can hang from: an element, or anything that can say where it
@@ -136,6 +137,17 @@ export interface AnchoredPanelProps {
   layer?: PanelLayer;
   /** What the panel is. See {@link PanelVariant}. */
   variant?: PanelVariant;
+  /**
+   * Hold the keyboard focus in the panel while it is open (task 4909). On
+   * open the focus moves in, Tab wraps inside, and on close the focus goes
+   * back to the trigger. `lib/panelFocus.ts` holds the rules.
+   *
+   * Off by default, on purpose. Most callers move the focus themselves: a
+   * combobox keeps it in its field, a menu runs its own arrow keys. Set it
+   * for a panel of plain buttons that does no focus work of its own, such as
+   * the CRM's Board options.
+   */
+  containFocus?: boolean;
 }
 
 /** Where the panel sits, measured from the anchor's box. Pure, so it is testable. */
@@ -206,18 +218,71 @@ export function panelBox(
   };
 }
 
+/**
+ * How a panel that runs off the window gets back inside (task 4735).
+ *
+ * `pin` names the window edge the panel then hangs from, 8px clear.
+ * `maxWidth` is the panel's measured width, and never more than the window
+ * less 16px. So a caller's own max width still holds, and a long label in a
+ * `truncate` span gets cut while a `shrink-0` hint beside it stays.
+ */
+export interface PanelFit {
+  pin: "left" | "right";
+  maxWidth: number;
+}
+
+/** The gap between a pinned panel and the window edge, in px. */
+const EDGE = 8;
+
+/**
+ * Does the panel, as drawn, run off the window? Null when it is inside, so a
+ * panel that fits keeps the style it always had. Pure, so it is testable.
+ */
+export function panelFit(
+  measured: { left: number; right: number; width: number },
+  viewportWidth: number,
+): PanelFit | null {
+  if (measured.left >= 0 && measured.right <= viewportWidth) return null;
+  return {
+    pin: measured.right > viewportWidth ? "right" : "left",
+    maxWidth: Math.max(0, Math.min(measured.width, viewportWidth - 2 * EDGE)),
+  };
+}
+
 /** The portalled element's style. `start` hangs from the left edge. */
 export function panelStyle(
   box: PanelBox,
   align: "start" | "end",
   maxHeight: number,
+  fit: PanelFit | null = null,
 ): React.CSSProperties {
-  return {
-    ...(align === "end" ? { right: box.right } : { left: box.left }),
+  const vertical = {
     ...(box.bottom === null ? { top: box.top } : { bottom: box.bottom }),
-    minWidth: box.width,
     maxHeight: Math.min(maxHeight, box.height),
   };
+  if (fit) {
+    return {
+      ...(fit.pin === "right" ? { right: EDGE } : { left: EDGE }),
+      ...vertical,
+      // ⚠️ CSS lets `min-width` beat `max-width`. A trigger wider than the
+      // room would push the panel off the window again.
+      minWidth: Math.min(box.width, fit.maxWidth),
+      maxWidth: fit.maxWidth,
+    };
+  }
+  return {
+    ...(align === "end" ? { right: box.right } : { left: box.left }),
+    ...vertical,
+    minWidth: box.width,
+  };
+}
+
+/**
+ * What a fit was measured against. A new key means a new measure. The
+ * window's width is in it too, because `right` is measured from that edge.
+ */
+function fitKey(box: PanelBox): string {
+  return `${box.left}:${box.right}:${box.width}`;
 }
 
 export function AnchoredPanel({
@@ -230,8 +295,19 @@ export function AnchoredPanel({
   align = "start",
   layer = "popover",
   variant = "panel",
+  containFocus = false,
 }: AnchoredPanelProps) {
   const [box, setBox] = useState<PanelBox | null>(null);
+  const panel = useRef<HTMLDivElement | null>(null);
+  // `containFocus` (task 4909): the element that had the focus when the panel
+  // opened, and the panel node that took it. The node is kept apart from
+  // `panel`, because React clears that ref before the close runs.
+  const opener = useRef<HTMLElement | null>(null);
+  const held = useRef<HTMLDivElement | null>(null);
+  const shown = open && box !== null;
+  const [fit, setFit] = useState<{ key: string; fit: PanelFit } | null>(null);
+  // A fit holds only for the anchor box it was measured against.
+  const applied = box && fit && fit.key === fitKey(box) ? fit.fit : null;
 
   const place = useCallback(() => {
     if (!anchor) return;
@@ -261,13 +337,58 @@ export function AnchoredPanel({
     if (!open) setBox(null);
   }, [open]);
 
+  useLayoutEffect(() => {
+    // Task 4735: measure the panel as drawn, before paint. One that runs
+    // off the window hangs from that window edge, and no wider than the
+    // window. A fit stays while the anchor's left, right and width stay, so
+    // a scroll does not drop it. A new box drops it, and this measures the
+    // panel again as it hangs from the anchor.
+    const node = panel.current;
+    if (!box || !node || applied) return;
+    const next = panelFit(node.getBoundingClientRect(), window.innerWidth);
+    if (next) setFit({ key: fitKey(box), fit: next });
+  }, [box, applied]);
+
+  // `containFocus`, rule 3 (`lib/panelFocus.ts`). Note the opener as the panel
+  // opens, before the panel draws, and give the focus back as it closes.
+  useLayoutEffect(() => {
+    if (!containFocus || !open) return;
+    const active = document.activeElement;
+    opener.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    return () => {
+      const now = document.activeElement;
+      const lost = !now || now === document.body || (held.current?.contains(now) ?? false);
+      const back = closeFocus(opener.current, lost);
+      opener.current = null;
+      held.current = null;
+      back?.focus({ preventScroll: true });
+    };
+  }, [containFocus, open]);
+
+  // `containFocus`, rule 1. The panel draws only once it has a box.
+  useEffect(() => {
+    const node = panel.current;
+    if (!containFocus || !shown || !node) return;
+    held.current = node;
+    openFocus(node, document.activeElement)?.focus({ preventScroll: true });
+  }, [containFocus, shown]);
+
   if (!open || !box) return null;
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    panelProps?.onKeyDown?.(event);
+    // `containFocus`, rule 2: Tab wraps inside the panel.
+    if (!containFocus || event.defaultPrevented) return;
+    if (trapTab(event, event.currentTarget, document.activeElement)) event.preventDefault();
+  };
 
   return createPortal(
     <div
       {...panelProps}
       {...(variant === "panel" ? { [PREVENT_OUTSIDE_CLICK]: "" } : {})}
-      style={panelStyle(box, align, maxHeight)}
+      {...(containFocus ? { tabIndex: -1, onKeyDown } : {})}
+      ref={panel}
+      style={panelStyle(box, align, maxHeight, applied)}
       className={`fixed ${PANEL_LAYERS[layer]} ${PANEL_SURFACES[variant]} ${className}`}
     >
       {children}

@@ -28,6 +28,7 @@ import type {
   AssistantSettings, AssistantSettingsSave, AutomationRule, EmailAccount, RuleCopyResult,
 } from "./types";
 import { shortDate } from "./utils";
+import { productName } from "@/lib/brand";
 
 // `shortDate` moved to `utils.ts` with EM-T6e, so `storage.ts` reads it with
 // no import of this module. The re-export keeps its callers working.
@@ -359,26 +360,26 @@ export const RULES_STEP_COPY = {
   readyBodyNoImport: "They sort each new message as it arrives.",
   processPast: "Sort my imported mail",
   draftLabel: "Draft replies for me",
-  draftNote: "Metorite writes a draft for mail that needs a reply. It sends nothing.",
+  draftNote: `${productName()} writes a draft for mail that needs a reply. It sends nothing.`,
   draftNeedsReplyRule: 'Reply drafts need the "Needs Reply" rule. Turn it on in AI Settings.',
-  draftReadFailed: "Metorite could not read the drafting setting.",
+  draftReadFailed: `${productName()} could not read the drafting setting.`,
   // WS-17 EM-G11c2 (G2, §12.3.13.7): the member's Auto-run choice. With no
   // stored choice the switch starts ON (task 2267). OFF is the member's own
   // choice, so the body says the rules sort no new mail.
   autoRunLabel: "Run my rules on new mail",
   autoRunOffBody: 'Your rules sort no new mail while "Run my rules on new mail" is off.',
-  autoRunReadFailed: "Metorite could not read the Auto-run setting.",
+  autoRunReadFailed: `${productName()} could not read the Auto-run setting.`,
   noneAdded: "Your recommended rules are there already, and they are off. Turn on a rule in AI Settings.",
   insights: "See insights",
   done: "Done",
-  failed: "Metorite could not save that. Try again.",
+  failed: `${productName()} could not save that. Try again.`,
   // EM-S10 (§14.4.7, D-EM-59): the count before the sort.
-  sortCounting: "Metorite is counting your imported mail.",
-  sortCountFailed: "Metorite could not count your imported mail, so it cannot start a sort yet.",
+  sortCounting: `${productName()} is counting your imported mail.`,
+  sortCountFailed: `${productName()} could not count your imported mail, so it cannot start a sort yet.`,
   sortRetry: "Count again",
-  sortRunning: "Sorting… Metorite is sorting your imported mail. This step shows what is left when the run ends.",
+  sortRunning: `Sorting… ${productName()} is sorting your imported mail. This step shows what is left when the run ends.`,
   sortDone: "Your imported mail is sorted.",
-  sortNothing: "Metorite found no imported mail to sort.",
+  sortNothing: `${productName()} found no imported mail to sort.`,
   sortChooseRange: "Choose a range to sort",
   sortStatusLabel: "AI calls to sort your imported mail",
 } as const;
@@ -541,7 +542,7 @@ export function sortPollDelay(sort: SortEstimate): number | null {
 /** "Metorite added 10 rules." for the presets that the install added. */
 export function installedLine(installed: number): string | null {
   if (installed <= 0) return null;
-  return installed === 1 ? "Metorite added 1 rule." : `Metorite added ${installed} rules.`;
+  return installed === 1 ? `${productName()} added 1 rule.` : `${productName()} added ${installed} rules.`;
 }
 
 /** What the rules step shows: still reading, the three choices, or the next actions. */

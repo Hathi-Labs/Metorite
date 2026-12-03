@@ -28,16 +28,16 @@ import Tabs from "@/components/Tabs";
 import { TaskCardShell, TaskCardTitle } from "@/components/TaskCardShell";
 import Button from "@/components/ui/Button";
 import { statusAccent } from "@/lib/statusAccent";
-import { displayValue, labelOf } from "@/lib/studio/blocks";
+import { type RelationNames, displayValue, labelOf } from "@/lib/studio/blocks";
 import { buildLanes, keyStep, optionOf, parseBoard, recordsOf, rowId, type BoardConfig, type Lane } from "@/lib/studio/boardModel";
 import { createMover, type MoverState } from "@/lib/studio/boardMove";
 import { createScrollGate, keyCancelsHold, laneAfterCancel, laneMark, laneTabs, shownLane } from "@/lib/studio/laneSwitch";
-import { moreLine, type Row, type StudioDataDoor } from "@/lib/studio/dataDoor";
+import { moreLine, rowsMeta, type Row, type StudioDataDoor } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 
 /** The value of one card field: a chip for a select or a person, else the words. The Gallery draws with it too. */
-export function CardValue({ field, value }: { field: FieldSpec; value: unknown }) {
-  const text = displayValue(field, value);
+export function CardValue({ field, value, names }: { field: FieldSpec; value: unknown; names?: RelationNames }) {
+  const text = displayValue(field, value, names);
   if (text === "") return null;
   const items = Array.isArray(value) ? value : [value];
   const kind = field.type === "select" || field.type === "multiSelect" ? "tag"
@@ -56,6 +56,7 @@ const NO_UNSUBSCRIBE = () => {};
 function BoardView({ config, rows: given, door }: { config: BoardConfig; rows: Row[]; door: StudioDataDoor | null }) {
   const { update, group } = config;
   const more = moreLine(given);
+  const names = rowsMeta(given)?.names;
   // Records only, once, for every use below.
   const rows = useMemo(() => recordsOf(given) as Row[], [given]);
   const mover = useMemo(
@@ -237,7 +238,7 @@ function BoardView({ config, rows: given, door }: { config: BoardConfig; rows: R
                 const id = rowId(row);
                 const pending = id !== null && st.pending.has(id);
                 const held = id !== null && hold?.id === id;
-                const title = config.titleField ? displayValue(config.titleField, row[config.titleField.key]) : "";
+                const title = config.titleField ? displayValue(config.titleField, row[config.titleField.key], names) : "";
                 const label = `${title || "Untitled"}, in ${lane.title}`;
                 return (
                   <li
@@ -286,7 +287,7 @@ function BoardView({ config, rows: given, door }: { config: BoardConfig; rows: R
                       </div>
                       {config.cardFields.length > 0 ? (
                         <div className="flex flex-col gap-1">
-                          {config.cardFields.map((f) => <CardValue key={f.key} field={f} value={row[f.key]} />)}
+                          {config.cardFields.map((f) => <CardValue key={f.key} field={f} value={row[f.key]} names={names} />)}
                         </div>
                       ) : null}
                     </TaskCardShell>

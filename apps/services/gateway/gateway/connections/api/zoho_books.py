@@ -13,6 +13,12 @@ books connectors. This file only names what the mechanism carries.
 * **The total.** The gateway total adds the ``total`` field of each invoice
   of ``list_invoices`` (§2.3). It refuses a list of more than one
   ``currency_code``.
+* **The contacts (API-10a).** ``list_contacts`` reads the customers and the
+  vendors, one page at a time. Its query takes the page keys only, so the
+  chat cannot send a name, a search text or a filter. Its page is smaller
+  than the invoice page, because a contact carries more fields. A new op
+  changes ``connect.ops_hash``, so each connected org answers
+  ``operations_changed`` until an admin connects again (§2.2).
 
 **No report op yet.** §2.10 asks whether Zoho Books has a report op, such as
 profit and loss. The spec and the code name no path of such an op. So API-1
@@ -57,10 +63,20 @@ _PAGE_SIZE = 49
 #: it refuses ``0``.
 _PER_PAGE = r"[1-4]{0,1}[0-9]{1}"
 
+#: The page of ``list_contacts``. A plain contact of the list read is near
+#: 1.3 KiB. Each filled custom field comes twice (``custom_fields`` and
+#: ``custom_field_hash``), so a contact with five of them is near 2.8 KiB. A
+#: page of 19 such contacts stays inside the answer cap of 64 KiB, and a cut
+#: answer is refused, so the page must fit (review of API-10a). The size shape
+#: takes 0 to 19 (the closed grammar has no number bound), and ``build``
+#: refuses ``0``.
+_CONTACTS_PAGE_SIZE = 19
+_CONTACTS_PER_PAGE = r"[1]{0,1}[0-9]{1}"
+
 ZOHO_BOOKS = Template(
     id="zoho_books",
     label="Zoho Books",
-    summary="The invoices of the company in Zoho Books: amounts, dates, status and customers.",
+    summary="The invoices and the contacts of the company in Zoho Books: amounts, dates, status and customers.",
     hosts=tuple((region, f"https://{dc.api_host}") for region, dc in ZOHO_DATA_CENTRES.items()),
     sign_in=SignIn(kind="oauth_code", header="Authorization", scheme="Zoho-oauthtoken",
                    client="zoho"),
@@ -93,6 +109,18 @@ ZOHO_BOOKS = Template(
             cls="A",
             title="Read one invoice, with its lines.",
             path_shapes=(("invoice_id", _NUMBER_ID),),
+        ),
+        Operation(
+            name="list_contacts",
+            method="GET",
+            path="/books/v3/contacts",
+            cls="A",
+            title="List the contacts: the customers and the vendors, one page at a time.",
+            query=(
+                ("page", _PAGE),
+                ("per_page", _CONTACTS_PER_PAGE),
+            ),
+            paging=Paging(page_key="page", size_key="per_page", size=_CONTACTS_PAGE_SIZE),
         ),
     ),
     # Third-party guides give 100 calls a minute for each organization

@@ -43,13 +43,14 @@ import { chatKey, truncateAtWord, type ChatSession } from "@/lib/sessions";
 import { onClear } from "@/lib/dataCache";
 import { GENERATED_ALSO_SERVES } from "@/lib/shell/gates.generated";
 import { isLivePhase, type RunPhase } from "@/lib/runStatus";
+import { productName } from "@/lib/brand";
 
 // ── The agent ────────────────────────────────────────────────────────────────
 
 /** The one agent the member talks to (D99). */
 export const ASSISTANT_AGENT = "orchestrator";
 /** Its name in the product. */
-export const ASSISTANT_NAME = "Metorite";
+export const ASSISTANT_NAME = productName();
 
 /**
  * The standing words of every chat with the one assistant. Sent as system
@@ -57,7 +58,7 @@ export const ASSISTANT_NAME = "Metorite";
  * organization: a tenant's chat must never carry another tenant's name.
  */
 export const ASSISTANT_PERSONA = [
-  `You are ${ASSISTANT_NAME}, the member's AI assistant inside their Metorite workspace.`,
+  `You are ${ASSISTANT_NAME}, the member's AI assistant inside their ${productName()} workspace.`,
   "You act for the member, through the member's own access.",
   "Each app has a specialist, and you call it as a tool.",
   "Use the app the member is in to choose the workflow. It is a hint, not a limit.",
@@ -82,7 +83,7 @@ export const CHAT_FIRST_PERSONA_LINE =
  * so `ASSISTANT_PERSONA` stays what every other build sends.
  */
 export const GUIDE_PERSONA_LINE =
-  "When the member asks how to do something in Metorite, call find_guide. Answer in at most three short steps from its result, then offer Show me (show_guide) or Open. Never invent a button.";
+  `When the member asks how to do something in ${productName()}, call find_guide. Answer in at most three short steps from its result, then offer Show me (show_guide) or Open. Never invent a button.`;
 
 // ── The forms ────────────────────────────────────────────────────────────────
 

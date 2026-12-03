@@ -286,12 +286,25 @@ def test_a_spawn_child_takes_the_key_of_its_own_pack_tools() -> None:
 
     TOF-3a F12b (a deliberate change of this pin): the notes of the skill
     runs of the parent drop too. Mutation: drop ``SKILL_RUN_NOTES_KEY`` from
+    ``_without_pack_keys`` -> red.
+
+    WS-STU F10b-1 (a deliberate change of this pin): the mark of an app turn
+    of the parent drops too. Mutation: drop ``_APP_RECORDS_KEY`` from
+    ``_without_pack_keys`` -> red.
+
+    WS-STU F10b-3 (a deliberate change of this pin): the mark of a viewer
+    turn of the parent drops too. Mutation: drop ``_APP_VIEWER_KEY`` from
     ``_without_pack_keys`` -> red."""
     from acb_skills.tool_packs import PACK_RUN_KEY, PACKS_KEY
     from orchestrator import executor
-    from orchestrator._tool_injection import SKILL_RUN_NOTES_KEY
+    from orchestrator._tool_injection import (
+        _APP_RECORDS_KEY,
+        _APP_VIEWER_KEY,
+        SKILL_RUN_NOTES_KEY,
+    )
 
-    dropped = {PACK_RUN_KEY: None, PACKS_KEY: None, SKILL_RUN_NOTES_KEY: None}
+    dropped = {PACK_RUN_KEY: None, PACKS_KEY: None, SKILL_RUN_NOTES_KEY: None,
+               _APP_RECORDS_KEY: None, _APP_VIEWER_KEY: None}
     job = sc.Job(1, "Read.", (), "fast", packs=("crm-records",),
                  pack_tools=(counted("get_record", []),), pack_run="key-child")
     with artifact_context_scope():
@@ -302,7 +315,9 @@ def test_a_spawn_child_takes_the_key_of_its_own_pack_tools() -> None:
         sc.bind_job(job)
         assert executor._without_pack_keys("worker") == {PACK_RUN_KEY: "key-child",
                                                          PACKS_KEY: None,
-                                                         SKILL_RUN_NOTES_KEY: None}
+                                                         SKILL_RUN_NOTES_KEY: None,
+                                                         _APP_RECORDS_KEY: None,
+                                                         _APP_VIEWER_KEY: None}
         assert executor._without_pack_keys("projects-assistant") == dropped
         assert executor._without_pack_keys() == dropped
     assert executor._job_pack_keys("worker", {sc.JOB_KEY: job}) == {PACK_RUN_KEY: "key-child"}

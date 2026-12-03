@@ -25,7 +25,7 @@ from gateway.routes.knowledge import flags as kb_flags
 ORG = "11111111-1111-1111-1111-111111111111"
 OTHER = "22222222-2222-2222-2222-222222222222"
 
-#: Each route of KB-1, KB-2f, KB-2g, KB-3 and KB-5a, with a body that passes validation where one
+#: Each route of KB-1, KB-2f, KB-2g, KB-3, KB-5a and KG-23a, with a body that passes validation where one
 #: is needed.
 CALLS: list[tuple[str, str, dict[str, Any] | None]] = [
     ("GET", "/knowledge/spaces", None),
@@ -75,6 +75,12 @@ CALLS: list[tuple[str, str, dict[str, Any] | None]] = [
     ("POST", "/knowledge/entities", {"type": "product", "name": "PX", "space_id": OTHER}),
     ("POST", "/knowledge/entities/by-ref", {"type": "person", "ref_id": OTHER}),
     ("POST", f"/knowledge/entities/{OTHER}/page", None),
+    # KG-23a: the graph review.
+    ("GET", "/knowledge/graph/review", None),
+    ("POST", f"/knowledge/graph/edges/{OTHER}/confirm", None),
+    ("POST", f"/knowledge/graph/edges/{OTHER}/unconfirm", None),
+    ("POST", f"/knowledge/graph/edges/{OTHER}/remove", None),
+    ("POST", f"/knowledge/graph/edges/{OTHER}/restore", None),
 ]
 
 
@@ -130,6 +136,8 @@ def _template(path: str) -> str:
         name = "{source_id}"
     elif "/entities/" in path:
         name = "{entity_id}"
+    elif "/graph/edges/" in path:
+        name = "{edge_id}"
     else:
         name = "{page_id}" if "/pages/" in path else "{space_id}"
     out = path.split("?")[0].replace(OTHER, name)

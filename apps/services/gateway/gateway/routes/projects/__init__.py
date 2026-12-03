@@ -47,6 +47,7 @@ from gateway.routes.projects import analytics_rebalance as _analytics_rebalance 
 from gateway.routes.projects import activities as _activities  # noqa: F401
 from gateway.routes.projects import agent_runs as _agent_runs  # noqa: F401
 from gateway.routes.projects import agent_questions as _agent_questions  # noqa: F401
+from gateway.routes.projects import agent_review as _agent_review  # noqa: F401
 from gateway.routes.projects import agent_summary as _agent_summary  # noqa: F401
 from gateway.routes.projects import assignees as _assignees  # noqa: F401
 from gateway.routes.projects import authorities as _authorities  # noqa: F401
@@ -65,6 +66,7 @@ from gateway.routes.projects import delta as _delta  # noqa: F401
 from gateway.routes.projects import epic_contract as _epic_contract  # noqa: F401
 from gateway.routes.projects import export as _export  # noqa: F401
 from gateway.routes.projects import focus_sessions as _focus_sessions  # noqa: F401
+from gateway.routes.projects import github_repo as _github_repo  # noqa: F401
 from gateway.routes.projects import imports as _imports  # noqa: F401
 from gateway.routes.projects import intake as _intake  # noqa: F401
 from gateway.routes.projects import me as _me  # noqa: F401

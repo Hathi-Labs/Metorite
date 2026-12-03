@@ -831,8 +831,8 @@ def test_the_live_check_route(monkeypatch, live, authed, folder, owned, ok) -> N
     async def persist(*_a: Any) -> None:
         saved.append(open_now[0])
 
-    async def signature(*_a: Any) -> str:
-        return ""
+    async def signature(*_a: Any) -> Any:
+        return dr._NO_FORMS
 
     trashed: list[str] = []
 
@@ -844,7 +844,7 @@ def test_the_live_check_route(monkeypatch, live, authed, folder, owned, ok) -> N
     monkeypatch.setattr(dr, "_tenant_session", tenant)
     monkeypatch.setattr(dr, "_provider_for_message", for_message)
     monkeypatch.setattr(dr, "_persist_rotated_creds", persist)
-    monkeypatch.setattr(dr, "_account_signature", signature)
+    monkeypatch.setattr(dr, "_account_forms", signature)
     monkeypatch.setattr(messages, "delete_message", delete)
     user = SimpleNamespace(email=ME)
     if ok:

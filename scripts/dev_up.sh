@@ -205,7 +205,9 @@ tool_packs_env() {
 # DEV_UP_DOOR_UPSTREAM is the <ip>:<port> where the egress proxy reaches the
 # gateway. Its default is the docker bridge address and the gateway port.
 # With --data prod there is no seeded org, so the start refuses
-# (check_tool_build). Fence: tests/unit/test_dev_up.py.
+# (check_tool_build). SBX-20b (agent_sandbox.md §12.8 decision 9) adds
+# USER_TOOL_INLINE_ORGS, the inline build, for the same org only.
+# Fence: tests/unit/test_dev_up.py.
 #   DEV_UP_TOOL_BUILD=1 bash scripts/dev_up.sh
 demo_org_id() {
   local org="${DEV_UP_DEMO_ORG_ID:-}"
@@ -244,7 +246,9 @@ tool_build_env() {
     "SANDBOX_EGRESS_ENABLED=true" \
     "SANDBOX_EGRESS_DOOR_UPSTREAM=$up" \
     "USER_TOOL_FIND_ENABLED=true" \
-    "TOOL_SEARCH_ORGS=$org"
+    "TOOL_SEARCH_ORGS=$org" \
+    "SEAMLESS_TOOLS_ORGS=$org" \
+    "USER_TOOL_INLINE_ORGS=$org"
   if [ -z "${DEV_UP_TOOL_PACKS:-}" ]; then
     printf '%s\n' "TOOL_PACKS=*" "TOOL_PACKS_ORGS=$org"
   fi
@@ -562,22 +566,68 @@ launch() {
   printf '%s %s\n' "$pid" "$winpid" > "$STATE_DIR/$name.pid"
 }
 
+# build_screen_runtime <web dir>: STU-L1a (task 4785). The stack starts
+# `next dev` direct, so the `predev` step of package.json never runs. When the
+# web app gets NEXT_PUBLIC_STUDIO_CODE_SCREENS=1, this builds the custom screen
+# runtime once first, in about 30 s. A failure only warns: the preview page then
+# says that the runtime is missing. Fence: tests/unit/test_dev_up.py.
+build_screen_runtime() {
+  local dir="$1" out
+  local -a envs
+  out="$(web_env)" || return 0
+  grep -qx 'NEXT_PUBLIC_STUDIO_CODE_SCREENS=1' <<< "$out" || return 0
+  mapfile -t envs <<< "$out"
+  say "  building the custom screen runtime (NEXT_PUBLIC_STUDIO_CODE_SCREENS is on, about 30 s)"
+  ( cd "$dir" && env -i "${envs[@]}" npm run build:screen ) > "$STATE_DIR/screen.log" 2>&1 \
+    || { tail -20 "$STATE_DIR/screen.log" >&2; say "  ! the screen runtime did not build. Log: $STATE_DIR/screen.log"; }
+}
+
+# ours_pid <pid>: true when the cwd of <pid> is inside this worktree ($REPO).
+# LANE-LIFE-2 (task 4630): a pid file can be stale, and the pid can now name a
+# process of another worktree. A port can have a listener of another tree too.
+# lane_release.sh runs --down with no person watching, so a pid or a listener
+# whose cwd is elsewhere, or cannot be read, is "not ours" and stays. Windows
+# has no /proc cwd, so the check passes there, as before.
+ours_pid() {
+  local cwd
+  [ "$WIN" = 1 ] && return 0
+  cwd="$(readlink "${DEV_UP_PROC:-/proc}/$1/cwd" 2>/dev/null)" || return 1
+  local root
+  for root in "$REPO" "$(cd "$REPO" 2>/dev/null && pwd -P)"; do
+    [ -n "$root" ] || continue
+    if [ "$cwd" = "$root" ] || [ "${cwd#"$root"/}" != "$cwd" ]; then return 0; fi
+  done
+  return 1
+}
+
+# pid_cwd <pid>: the cwd of <pid> for a log line ("unreadable" when it cannot
+# be read). A deleted worktree reads as "<path> (deleted)", and that is not ours.
+pid_cwd() { readlink "${DEV_UP_PROC:-/proc}/$1/cwd" 2>/dev/null || echo unreadable; }
+
 # stop_one <name> <port>: end the process tree, then whatever still listens on
 # the port. uvicorn --reload runs a parent and a worker, and a kill of the
-# wrapper does not always reach both, so the port is the final test.
+# wrapper does not always reach both, so the port is the final test. Each
+# signal goes only to a process of this worktree (ours_pid).
 stop_one() {
   local name="$1" port="$2" pid="" winpid="" lp i
   if [ -f "$STATE_DIR/$name.pid" ]; then
     read -r pid winpid < "$STATE_DIR/$name.pid" || true
     if [ "$WIN" = 1 ]; then
       [ -n "$winpid" ] && taskkill //F //T //PID "$winpid" >/dev/null 2>&1 || true
-    else
-      [ -n "$pid" ] && { kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true; }
+    elif [ -n "$pid" ] && ours_pid "$pid"; then
+      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    elif [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      say "  $name: pid $pid is not ours, left (cwd $(pid_cwd "$pid"))"
     fi
   fi
   for i in 1 2 3 4 5 6 7 8 9 10; do
     lp="$(listener_pid "$port")"
     [ -z "$lp" ] && break
+    if ! ours_pid "$lp"; then
+      say "  $name: the listener $lp on port $port is not ours, left (cwd $(pid_cwd "$lp"))"
+      rm -f "$STATE_DIR/$name.pid"
+      return 0
+    fi
     if [ "$WIN" = 1 ]; then taskkill //F //T //PID "$lp" >/dev/null 2>&1 || true
     else kill -TERM "$lp" 2>/dev/null || true
     fi
@@ -861,6 +911,7 @@ cmd_up() {
       ( cd "$web_dir" && npm ci --no-audit --no-fund --loglevel=error ) > "$STATE_DIR/npm.log" 2>&1 \
         || { tail -20 "$STATE_DIR/npm.log" >&2; fail "npm ci failed. Log: $STATE_DIR/npm.log"; }
     fi
+    build_screen_runtime "$web_dir"
     say "  starting the web app"
     launch web "$web_dir" web_env node node_modules/next/dist/bin/next dev -H 127.0.0.1 -p "$WEB_PORT"
     wait_http "http://127.0.0.1:$WEB_PORT/api/health" 240 \

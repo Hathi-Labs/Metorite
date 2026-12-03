@@ -173,6 +173,7 @@ from tests.unit.test_user_tool_build import (  # noqa: E402
     BRIEF,
     DOOR_TOKEN,
     GAP,
+    INPUTS,
     NEED,
     chat,  # noqa: F401  (a fixture)
     engine,  # noqa: F401  (a fixture)
@@ -201,7 +202,7 @@ async def test_the_build_line_holds_no_text(chat, case, monkeypatch) -> None:  #
         w.broker.on_exec = lambda command, env: (
             sb.ExecResult(1, f"Traceback {NEED} {DOOR_TOKEN}", 4, False, 0.1)
             if "main.py" in command else None)
-    await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     [line] = logs.events(w.ute.BUILD_EVENT)
     assert set(line) == BUILD_FIELDS
     assert line["gap"] == GAP and line["run"] == "run-sbx4b2"

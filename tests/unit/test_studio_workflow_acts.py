@@ -29,6 +29,9 @@ The fences (R7), each with its mutation:
 * a make, a rename, a copy and a module test show a card only in a held chat,
   and a delete, a module save and a change by the helper always do.
 * in a held chat, the helper gets no request before its own card.
+* WFC-2c (task 4373): a change by the helper that adds a NEW AI step that is
+  not Ask Mira gets no card and no ``PUT``. A step that the draft holds keeps
+  its agent. Mutation: drop the check -> the PUT goes -> red.
 * each of the 18 rows of the Workflows app is ``COVERED`` by the tool that
   sends its route, and the ceiling of the app is 0.
 
@@ -53,7 +56,7 @@ from acb_skills import skill_families as sf
 from acb_skills import studio_tools as st
 from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
 from gateway.routes import workflows as _workflows  # noqa: F401  (registers each route)
-from gateway.routes.workflows import copilot, core, crud, modules, runs
+from gateway.routes.workflows import catalog, copilot, core, crud, modules, runs
 
 from tests.unit.test_studio_workflow_write_tools import Card, Mark, _block, _Client, _outside
 
@@ -121,6 +124,7 @@ class Gateway:
         self.copilot_graph: Any = {"nodes": [{"id": "a", "type": "trigger"},
                                              {"id": "b", "type": "module"}], "edges": []}
         self.copilot_reply = "I added a module step."
+        self.copilot_issues: list[dict[str, Any]] = []
 
     def add(self, body: dict[str, Any]) -> str:
         self.flows[body["id"]] = body
@@ -234,7 +238,8 @@ class Gateway:
     def _workflow_copilot(self, _path: str, _body: Any, _q: str) -> httpx.Response:
         return self._r(200, {"reply": self.copilot_reply, "graph": self.copilot_graph,
                              "created_modules": [{"id": str(uuid.uuid4()), "name": PLANTED}],
-                             "issues": [], "problems": [], "shortlist": []})
+                             "issues": self.copilot_issues, "problems": [],
+                             "shortlist": []})
 
     def _generate_module(self, _path: str, body: Any, _q: str) -> httpx.Response:
         return self._r(200, {"ok": True, "violations": [], "module": {
@@ -713,6 +718,107 @@ async def test_a_draft_that_changed_under_the_helper_card_is_not_saved(
     out = await st.studio_workflow_build(wid, "add a step")
     assert out["ok"] is False and out["decision"] == "approved"
     assert "update_workflow" not in gw.handlers()
+
+
+# -- 5b. WFC-2c: the chat adds no AI step that is not Ask Mira ----------------------
+
+
+def _agent(node_id: str, agent: str) -> dict[str, Any]:
+    return {"id": node_id, "type": "agent", "data": {"config": {"agent": agent, "message": "x"}}}
+
+
+def _steps(*nodes: dict[str, Any]) -> dict[str, Any]:
+    return {"nodes": [{"id": "n1", "type": "trigger", "data": {}}, *nodes], "edges": []}
+
+
+async def test_a_helper_change_that_adds_a_retired_step_saves_nothing_and_shows_no_card(
+    gw: Gateway, card: Card,
+) -> None:
+    """WFC-2c. Mutation: drop the ``_wfa_new_retired_steps`` check in
+    ``_build_after_cards`` -> a card shows and the PUT goes -> red."""
+    wid = gw.add(_workflow())
+    gw.copilot_graph = _steps(_agent("n3", "crm-assistant"))
+    out = await st.studio_workflow_build(wid, "add a step that scores the lead")
+    assert out["ok"] is False and card.shown == [], out
+    assert gw.handlers() == ["get_workflow", "workflow_copilot"]
+    message = out["errors"][0]["message"]
+    assert message.startswith(st._WFA_RETIRED_STEP) and "Ask Mira" in message
+    assert "They stay there." in message and out["new_module_count"] == 1
+
+
+async def test_a_step_that_changes_its_agent_to_a_retired_one_is_refused(
+    gw: Gateway, card: Card,
+) -> None:
+    """The same id with another agent is a NEW step: the stored graph does not hold it."""
+    wid = gw.add(_workflow(graph=_steps(_agent("n2", "orchestrator"))))
+    gw.copilot_graph = _steps(_agent("n2", "email-assistant"))
+    out = await st.studio_workflow_build(wid, "use the email assistant")
+    assert out["ok"] is False and card.shown == []
+    assert "update_workflow" not in gw.handlers()
+
+
+async def test_a_stored_retired_step_is_refused_before_the_card(
+    gw: Gateway, card: Card,
+) -> None:
+    """WFC-5: the PUT refuses a retired assistant, stored or new. The real
+    Copilot names the stored step with ``retired_agent``, so the tool refuses
+    before its card and sends no PUT. Mutation: read only the graph in
+    ``_wfa_new_retired_steps`` -> a card shows and the PUT goes -> red."""
+    wid = gw.add(_workflow(graph=_steps(_agent("n2", "crm-assistant"))))
+    gw.copilot_graph = _steps(_agent("n2", "crm-assistant"), {"id": "n3", "type": "wait"})
+    gw.copilot_issues = [{"code": "retired_agent", "message": copilot.RETIRED_AGENT_MESSAGE,
+                          "node_id": "n2"}]
+    out = await st.studio_workflow_build(wid, "wait after the score")
+    assert out["ok"] is False and card.shown == [], out
+    assert "update_workflow" not in gw.handlers()
+    assert out["errors"][0]["message"].startswith(st._WFA_RETIRED_STEP)
+
+
+async def test_a_stored_step_of_an_org_agent_stays_and_the_change_saves(
+    gw: Gateway, card: Card,
+) -> None:
+    """A workflow accepts the org's own agent (WFC-5: accept, not offer). A
+    step that the draft holds with the same id and agent stays."""
+    wid = gw.add(_workflow(graph=_steps(_agent("n2", "lead-scorer"))))
+    gw.copilot_graph = _steps(_agent("n2", "lead-scorer"), {"id": "n3", "type": "wait"})
+    out = await st.studio_workflow_build(wid, "wait after the score")
+    assert out["ok"] and out["decision"] == "approved", out
+    assert gw.calls[-1]["handler"] == "update_workflow"
+    assert gw.calls[-1]["body"] == {"graph": gw.copilot_graph}
+
+
+async def test_a_new_ask_mira_step_reaches_its_card_and_saves(gw: Gateway, card: Card) -> None:
+    wid = gw.add(_workflow())
+    gw.copilot_graph = _steps(_agent("n3", "orchestrator"))
+    out = await st.studio_workflow_build(wid, "add an Ask Mira step")
+    assert out["ok"] and len(card.shown) == 1
+    assert gw.calls[-1]["handler"] == "update_workflow"
+
+
+async def test_a_retired_agent_issue_of_the_helper_is_refused_too(
+    gw: Gateway, card: Card,
+) -> None:
+    """The second arm: the helper names the step. Mutation: read only the graph
+    -> red."""
+    wid = gw.add(_workflow())
+    gw.copilot_graph = _steps(_agent("n3", "orchestrator"))
+    gw.copilot_issues = [{"code": "retired_agent", "message": copilot.RETIRED_AGENT_MESSAGE,
+                          "node_id": "n3"}]
+    out = await st.studio_workflow_build(wid, "add a step")
+    assert out["ok"] is False and card.shown == []
+    assert "update_workflow" not in gw.handlers()
+
+
+def test_the_offer_and_the_step_rule_of_the_tool_equal_the_copilot() -> None:
+    """A package cannot import the gateway, so the tool keeps copies. Mutation:
+    add an agent to ``catalog.OFFERED_AGENTS`` and not to the copy -> red."""
+    assert st.WORKFLOW_OFFERED_AGENTS == catalog.OFFERED_AGENTS
+    graphs: list[Any] = [None, [], {"nodes": "x"}, _steps(), _steps(
+        _agent("a", " crm-assistant "), _agent("b", ""), {"id": "c", "type": "tool"},
+        {"type": "agent", "data": {"config": {"agent": "orchestrator"}}},
+        {"id": "d", "type": "agent", "data": "x"}, "x")]
+    for graph in graphs:
+        assert st._wfa_agent_refs(graph) == copilot._agent_refs(graph), graph
 
 
 # -- 6. Code modules -------------------------------------------------------------------

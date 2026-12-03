@@ -59,11 +59,16 @@ import ci_unit_guard as guard  # noqa: E402  scripts/ci_unit_guard.py
 #: The one expression that names the release commit.
 RESOLVED = "${{ needs.release-commit.outputs.sha }}"
 #: `test` keeps the default checkout on a push, where the batch moves to the tip.
-TEST_REF = "${{ github.event_name != 'push' && needs.release-commit.outputs.sha || '' }}"
+#: CIV-4d: `test` calls unit-batch.yml, and passes the release commit as the
+#: input `release_sha`. This is the checkout of its tip job.
+TEST_REF = "${{ github.event_name != 'push' && inputs.release_sha || '' }}"
+#: The shards and the aggregate check out the one commit that the tip job named.
+TESTED_REF = "${{ needs.tip.outputs.tested }}"
+BATCH = WORKFLOW.parent / "unit-batch.yml"
 #: Every job that builds, tests, gates or deploys the release, and checks out.
 RELEASE_JOBS = {
     "lint", "test", "r8-suite", "r8-gate", "publish-release",
-    "deploy", "pull-delivery", "chat-smoke",
+    "deploy", "pull-delivery", "chat-smoke", "release-record",
 }
 #: The jobs of a push only. Neither builds nor ships a release.
 PUSH_ONLY = {"publish-staging", "mark-green"}
@@ -90,6 +95,10 @@ def _step(parsed: dict, job: str, name: str) -> dict:
     found = [s for s in parsed["jobs"][job]["steps"] if s.get("name") == name]
     assert len(found) == 1, f"`{job}` needs exactly one step named {name!r}"
     return found[0]
+
+
+def _batch_jobs() -> dict:
+    return yaml.safe_load(BATCH.read_text(encoding="utf-8"))["jobs"]
 
 
 def _checkouts(job: dict) -> list[dict]:
@@ -208,8 +217,14 @@ def test_the_mark_job_exists_with_the_least_permission(parsed: dict) -> None:
 
 def test_the_mark_moves_the_commit_that_test_tested(parsed: dict) -> None:
     """A batch tests the tip, which can hold merges after its own push."""
-    assert parsed["jobs"]["test"]["outputs"]["tested"] == (
-        "${{ steps.tip.outputs.sha || needs.release-commit.outputs.sha }}"
+    # CIV-4d: `test` calls unit-batch.yml. Its output `tested` is the tip
+    # job's: the tip on a batch, else the release commit that `test` passes.
+    assert parsed["jobs"]["test"]["with"]["release_sha"] == RESOLVED
+    batch = yaml.safe_load(BATCH.read_text(encoding="utf-8"))
+    # PyYAML reads the bare key `on` as the boolean True.
+    assert batch[True]["workflow_call"]["outputs"]["tested"]["value"] == "${{ jobs.tip.outputs.tested }}"
+    assert batch["jobs"]["tip"]["outputs"]["tested"] == (
+        "${{ steps.tip.outputs.sha || inputs.release_sha }}"
     )
     step = _step(parsed, MARK, MARK_STEP)
     assert step["env"]["TESTED"] == "${{ needs.test.outputs.tested }}"
@@ -365,9 +380,20 @@ def test_every_release_job_checks_out_the_release_commit(parsed: dict) -> None:
     for name in RELEASE_JOBS:
         job = jobs[name]
         assert RESOLVER in _needs(job), f"{name} must need {RESOLVER} to read its output"
+        if name == "test":
+            # CIV-4d: a caller job. The tip job checks out the release
+            # commit on a release, and each later job checks out what the
+            # tip job named. On a release that is the release commit too.
+            assert job["with"]["release_sha"] == RESOLVED
+            batch = _batch_jobs()
+            assert [(co.get("with") or {}).get("ref") for co in _checkouts(batch["tip"])] == [TEST_REF]
+            for inner in set(batch) - {"tip"}:
+                refs = [(co.get("with") or {}).get("ref") for co in _checkouts(batch[inner])]
+                assert refs == [TESTED_REF], f"unit-batch.yml {inner} checks out {refs}"
+            continue
         cos = _checkouts(job)
         assert cos, f"{name} has no checkout"
-        want = TEST_REF if name == "test" else RESOLVED
+        want = RESOLVED
         for co in cos:
             assert (co.get("with") or {}).get("ref") == want, (
                 f"{name} checks out {(co.get('with') or {}).get('ref')!r}, not the release commit"
@@ -379,6 +405,38 @@ def test_every_release_job_checks_out_the_release_commit(parsed: dict) -> None:
             assert "github.event_name == 'push'" in " ".join(str(jobs[name]["if"]).split())
 
 
+#: A file of the checked-out tree that a step runs, on the runner or on the box.
+_TREE_SCRIPT = re.compile(r"\b(?:scripts|deploy)/[\w./-]+\.(?:sh|py)\b")
+
+
+def _tree_scripts(job: dict) -> set[str]:
+    """The scripts that the run lines of a job name. A comment line does not count."""
+    lines = [ln for st in job.get("steps", []) for ln in (st.get("run") or "").splitlines()
+             if not ln.strip().startswith("#")]
+    return set(_TREE_SCRIPT.findall("\n".join(lines)))
+
+
+def test_the_header_names_each_job_that_the_skew_reaches(parsed: dict) -> None:
+    """CIV-30b. On a slot run the tip gives the steps and the release commit
+    gives the scripts. The header must name each release job that runs a
+    script of the release tree, and each script, so a person who changes a
+    step and its script together sees the trap first."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    header = text[: text.index("\nname: deploy")]
+    block = header[header.index("CIV-30b (task 3079)"):]
+    block = block[: block.index("Fence: tests/unit/test_green_pointer.py")]
+    reached = {name: _tree_scripts(job) for name, job in parsed["jobs"].items()
+               if name in RELEASE_JOBS - {"test"}}
+    reached["test"] = set().union(*(_tree_scripts(j) for j in _batch_jobs().values()))
+    reached = {name: found for name, found in reached.items() if found}
+    assert {"test", "r8-gate", "deploy", "release-record"} <= set(reached)
+    for name, found in reached.items():
+        row = re.search(rf"^#   {re.escape(name)} +(.*(?:\n#    {{5,}}.*)*)", block, re.M)
+        assert row, f"the CIV-30b header does not name the job {name}"
+        for script in found:
+            assert script in row.group(1), f"the CIV-30b row of {name} does not name {script}"
+
+
 @pytest.mark.parametrize(("event", "nightly", "ref"), [
     ("schedule", None, "SHA"),
     ("workflow_dispatch", True, "SHA"),
@@ -388,7 +446,7 @@ def test_every_release_job_checks_out_the_release_commit(parsed: dict) -> None:
 ])
 def test_the_test_job_tests_the_release_commit_on_a_release(event: str, nightly: bool | None, ref: str) -> None:
     ctx = {"github.event_name": event, "inputs.nightly": nightly,
-           "needs.release-commit.outputs.sha": "SHA"}
+           "inputs.release_sha": "SHA"}
     assert _eval(TEST_REF, ctx) == ref
 
 
@@ -407,7 +465,12 @@ def test_no_release_step_reads_the_run_commit(parsed: dict, event: str) -> None:
         job = jobs[name]
         text = yaml.safe_dump({k: v for k, v in job.items() if k != "steps"})
         assert "GITHUB_SHA" not in text and "github.sha" not in text, name
-        for step in job.get("steps", []):
+        steps = list(job.get("steps", []))
+        if name == "test":
+            # CIV-4d: the steps of the called file run in this job's place.
+            steps = [s for inner in _batch_jobs().values() for s in inner["steps"]]
+            assert steps, "unit-batch.yml has no steps"
+        for step in steps:
             body = _release_step_text(step)
             if "GITHUB_SHA" not in body and "github.sha" not in body:
                 continue

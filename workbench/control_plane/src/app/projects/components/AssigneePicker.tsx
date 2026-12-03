@@ -25,6 +25,7 @@ import {
   type PickerResponse,
   describePickerRow,
   pickerGroups,
+  pickerTakesEscape,
 } from "../lib/assignees";
 import {
   type CandidatesResponse,
@@ -80,6 +81,25 @@ interface Props {
   taskId?: string;
   /** Who already holds the task, so "Suggested" never offers them again. */
   assigned?: readonly string[];
+  /**
+   * WS-AP AP-9a — "Wait on someone" asks a PERSON. With this on, the list
+   * drops the Agents group. The rows keep their warnings: "no login — cannot
+   * see the task" says that the person cannot open the task.
+   */
+  peopleOnly?: boolean;
+  /**
+   * AP-9c (P1-4): a counter. Each new value above zero puts the focus in
+   * the field, on mount too. "Wait on someone" raises it for the key `W`,
+   * the menu and the button, so each one puts the caret in "Who".
+   */
+  focusRequest?: number;
+  /**
+   * AP-9c: with the list open, Escape closes the list and stops there, so
+   * the panel around the form stays open. Only "Wait on someone" sets it.
+   * Every other host keeps the old rule: Escape closes the list and goes on
+   * to the host (TaskCardForm clears its typed text on that same key).
+   */
+  escapeClosesListOnly?: boolean;
 }
 
 export function AssigneePicker({
@@ -95,6 +115,9 @@ export function AssigneePicker({
   commitOnBlur = true,
   taskId,
   assigned,
+  peopleOnly = false,
+  focusRequest = 0,
+  escapeClosesListOnly = false,
 }: Props) {
   const [open, setOpen] = useState(false);
   /** The field the portalled list measures from. State, not a ref, so the
@@ -118,6 +141,14 @@ export function AssigneePicker({
    */
   const [failed, setFailed] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // AP-9c (P1-4): once for each new request, when the input is there.
+  const focused = useRef(0);
+  useEffect(() => {
+    if (focusRequest <= focused.current || !field) return;
+    focused.current = focusRequest;
+    field.focus();
+  }, [focusRequest, field]);
 
   useEffect(() => {
     if (!open) return;
@@ -170,7 +201,7 @@ export function AssigneePicker({
   }, [open, taskId, due, askForFit]);
 
   // One rule, tested without a DOM — see `pickerGroups`.
-  const groups = pickerGroups(res);
+  const groups = pickerGroups(res).filter((g) => !peopleOnly || g.heading === "People");
   // And one more — see `suggestedRows`. Empty without the HR grant.
   const suggested = taskId && askForFit
     ? suggestedRows(fit?.taskId === taskId ? fit.res : null, { assigned, query: value })
@@ -194,7 +225,13 @@ export function AssigneePicker({
             setOpen(false);
             onCommitText();
           }
-          if (e.key === "Escape") setOpen(false);
+          // AP-9c: in "Wait on someone" the first Escape closes the open
+          // list and nothing else. The key stops here, so the panel stays.
+          if (escapeClosesListOnly && pickerTakesEscape(e, open)) {
+            e.preventDefault();
+            e.stopPropagation();
+            setOpen(false);
+          } else if (e.key === "Escape") setOpen(false);
         }}
         onBlur={() => {
           // Delay so a click on a suggestion lands before the list closes.

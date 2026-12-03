@@ -14,6 +14,11 @@ This module is the ONE parser of the stored profile. Two callers use it:
 * ``GET /auth/me/assistant-profile/address`` (PZ-4), the name that My Day
   greets. It runs :data:`ADDRESS_SQL_TEMPLATE` and
   :func:`resolve_address_name`.
+* ``gateway.routes.shell.feed`` (PZ-57), the order of My Day. It runs
+  :func:`member_concerns`, the one reader of the member's concerns for a
+  ranking.
+* ``orchestrator.chat_concern`` (PZ-57b), the block "Topics you watch" of
+  the member's own chat. It runs :func:`member_concerns` too.
 
 The precedent is ``acb_common.number_system``. This module opens no
 connection and imports no web framework. :data:`READ_SQL` runs in the
@@ -72,7 +77,17 @@ PUT_KEYS: tuple[str, ...] = ("learning", "address", "style", "celebrations")
 FORMALITY: tuple[str, ...] = ("casual", "neutral", "formal")
 GREETING: tuple[str, ...] = ("none", "brief", "warm")
 LENGTH: tuple[str, ...] = ("short", "default", "detailed")
-FACT_KINDS: tuple[str, ...] = ("about", "routine", "preference", "work", "relationship")
+#: The kind of a concern (PZ-54, ``personalization.md`` §20.1): what the member
+#: worries about, or asks Metorite to watch, in the member's own words. Only the
+#: member sees it. A row exists only after the yes on the offer card of
+#: D-PZ-22, and only while ``ASSISTANT_PROFILE_CONCERNS_ORGS`` names the org
+#: (:func:`concerns_for`). It counts in :data:`FACTS_MAX`.
+CONCERN = "concern"
+#: The kinds that a plain save takes, from the chat or from Settings. A
+#: concern is not one of them: it comes only from the offer card.
+PLAIN_FACT_KINDS: tuple[str, ...] = ("about", "routine", "preference", "work", "relationship")
+#: Every kind that the stored profile holds. An unknown kind reads as ``about``.
+FACT_KINDS: tuple[str, ...] = (*PLAIN_FACT_KINDS, CONCERN)
 FACT_SOURCES: tuple[str, ...] = ("chat", "whatsapp", "settings")
 
 #: The preferences that an app reads from the profile, and declares here
@@ -89,11 +104,28 @@ APP_PREFERENCES: dict[str, dict[str, Any]] = {
     # WS-63 PZ-35 (``personalization.md`` §15.5): "Keep chat summaries". The
     # job of PZ-33b reads ``app_prefs(raw, "chat")["summaries"]`` and writes
     # no new summary while it reads False.
-    # Task 4002: "Show follow-up suggestions", off by default (Ishaan,
-    # 2026-11-26). While it reads False, the chat draws no "Follow up" pills
-    # and sends no request to ``/api/chat/suggestions``. Change the default
-    # here to show them to each member who made no choice.
-    "chat": {"summaries": True, "follow_up_suggestions": False},
+    # Task 4002 added "Show follow-up suggestions". Task 4419 (2026-11-30)
+    # removed the switch and the gate: the chat reads no preference now. The
+    # key stays here, accepted and ignored, so an old client gets no 400
+    # during a release (R6). A later release removes it.
+    "chat": {"summaries": True, "follow_up_suggestions": False, "voice_language": "auto"},
+}
+
+#: VLANG-1 (task 4553): the language the member speaks to the chat mic. The
+#: closed list of ``apps.chat.voice_language``. ``auto`` lets the speech
+#: service detect it. ``hi-IN`` is Hindi in Devanagari, and ``hinglish`` is
+#: Hindi in Roman letters. Every other code is a BCP 47 tag. The Console keeps
+#: its own copy of the table, because it imports no tenant package, and
+#: ``tests/unit/test_voice_language.py`` fails when the two differ.
+VOICE_LANGUAGES: tuple[str, ...] = (
+    "auto", "en-IN", "hi-IN", "hinglish", "ta-IN", "te-IN", "bn-IN", "mr-IN",
+    "kn-IN", "ml-IN", "gu-IN", "pa-IN",
+)
+
+#: The closed lists of the string preferences, by ``(app, key)``. A key that
+#: is not here and has a string default is a time (``HH:MM``).
+APP_PREF_CHOICES: dict[tuple[str, str], tuple[str, ...]] = {
+    ("chat", "voice_language"): VOICE_LANGUAGES,
 }
 
 _CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -104,11 +136,14 @@ def clock_time(value: Any) -> str | None:
     return value if isinstance(value, str) and _CLOCK.fullmatch(value) else None
 
 
-def _app_pref(value: Any, default: Any) -> Any:
+def _app_pref(value: Any, default: Any, choices: tuple[str, ...] | None = None) -> Any:
     """One stored preference, or its *default* when the shape is wrong. The
-    default sets the shape: a bool, or a ``HH:MM`` time."""
+    default sets the shape: a bool, a value of a closed list (*choices*), or
+    a ``HH:MM`` time."""
     if isinstance(default, bool):
         return value if isinstance(value, bool) else default
+    if choices is not None:
+        return value if isinstance(value, str) and value in choices else default
     return clock_time(value) or default
 
 
@@ -128,7 +163,10 @@ def _one_app(stored: Any, app: str) -> dict[str, Any]:
     declared = APP_PREFERENCES[app]
     stored = _as_dict(stored)
     stored = stored if isinstance(stored, dict) else {}
-    return {key: _app_pref(stored.get(key), default) for key, default in declared.items()}
+    return {
+        key: _app_pref(stored.get(key), default, APP_PREF_CHOICES.get((app, key)))
+        for key, default in declared.items()
+    }
 
 
 def all_app_prefs(raw: Any) -> dict[str, dict[str, Any]]:
@@ -160,6 +198,9 @@ def clean_app_prefs(value: Any) -> dict[str, Any]:
         if isinstance(declared[key], bool):
             if not isinstance(one, bool):
                 raise ValueError(f"{key} is true or false")
+        elif (app, key) in APP_PREF_CHOICES:
+            if not isinstance(one, str) or one not in APP_PREF_CHOICES[(app, key)]:
+                raise ValueError(f"{key} is one of {', '.join(APP_PREF_CHOICES[(app, key)])}")
         elif clock_time(one) is None:
             raise ValueError(f"{key} is a time from 00:00 to 23:59, as HH:MM")
         out[key] = one
@@ -473,7 +514,8 @@ def _stored_fact(item: Any) -> dict[str, Any] | None:
         return None
     # A kind this build does not know (a later slice may add one) reads as
     # ``about``. The fact still counts against the caps, so the member must
-    # see it to delete it (PZ-1 verify, finding 2).
+    # see it to delete it (PZ-1 verify, finding 2). A concern reads as a
+    # concern (PZ-54), so :func:`without_concerns` can drop it.
     kind = item.get("kind") if item.get("kind") in FACT_KINDS else "about"
     out: dict[str, Any] = {"id": item["id"], "text": text, "kind": kind}
     if item.get("source") in FACT_SOURCES:
@@ -811,6 +853,60 @@ def briefing_for(org_id: str | None) -> bool:
         return enabled_for(org)
     except Exception:
         return False
+
+
+def concerns_for(org_id: str | None) -> bool:
+    """True when the concerns of PZ-54 are on for *org_id*. Fails closed.
+
+    ``ASSISTANT_PROFILE_CONCERNS_ORGS`` (``assistant_profile_concerns_orgs``)
+    is a comma list of organization ids, or ``*`` for each one. Empty means
+    off, which is the default. It is the one reader of the flag
+    (``personalization.md`` §20.1). On for an org, the offer card of D-PZ-22
+    may keep a :data:`CONCERN`. Off, no path writes a concern, and the chat
+    and the routes answer as before PZ-54. The offer needs the card writes
+    too (:func:`card_writes_for`), and the tool asks them at each call.
+
+    The caller passes the bound tenant of the run or the server-side
+    ``UserContext``, never an id from request input (R5). It reads
+    ``get_settings()`` on each call, so a flag reload
+    (``gateway/flag_reload.py``) applies a change with no restart. Fences:
+    ``tests/unit/test_assistant_profile.py`` and
+    ``tests/unit/test_profile_concern.py``.
+    """
+    try:
+        org = str(org_id or "").strip().lower()
+        if not org:
+            return False
+        from acb_common import get_settings
+
+        raw = str(getattr(get_settings(), "assistant_profile_concerns_orgs", "") or "")
+        orgs = _parse_orgs(raw, star=True)
+        return "*" in orgs or org in orgs
+    except Exception:
+        return False
+
+
+def without_concerns(profile: dict[str, Any]) -> dict[str, Any]:
+    """*profile*, a value of :func:`stored_profile`, with no :data:`CONCERN`.
+
+    The ONE filter of §20.1 item 1 (PZ-54). A concern is for the member's own
+    eyes only. So each reader that is not the member's own read of their own
+    profile calls this: the per-turn block (:func:`render_block`, so the
+    executor, the brief and "What the assistant sees" too), and any later
+    reader of facts for a model, a colleague or a shared room. Only the
+    member's own ``GET`` and export of ``/auth/me/assistant-profile`` show a
+    concern. Code that orders the member's own records reads the concerns
+    through :func:`member_concerns` (PZ-57). The one prompt that holds a
+    concern is the block of the member's own chat (PZ-57b,
+    ``orchestrator.chat_concern``), which reads it through that reader too.
+    Pure, and it does not change *profile*. Fence:
+    ``tests/unit/test_assistant_profile_concern_r8.py``.
+    """
+    facts = profile.get("facts")
+    if not isinstance(facts, list):
+        return dict(profile)
+    return {**profile, "facts": [f for f in facts
+                                 if not (isinstance(f, dict) and f.get("kind") == CONCERN)]}
 
 
 def address_forms_for(org_id: str | None) -> bool:
@@ -1554,6 +1650,46 @@ ADDRESS_SQL_TEMPLATE = (
 #: :data:`ADDRESS_SQL_TEMPLATE` with the run's org as a bind, ``:org``.
 ADDRESS_SQL = ADDRESS_SQL_TEMPLATE.replace("{org}", "CAST(:org AS uuid)")
 
+
+async def member_concerns(db: Any, org: str | None, member: str | None) -> list[str]:
+    """The texts of the member's own concerns, in stored order, or ``[]``.
+
+    PZ-57 (``personalization.md`` §20.1 item 3). The ONE reader of the
+    concerns for a ranking. My Day calls it, and the block of the member's
+    own chat (PZ-57b, ``orchestrator.chat_concern``) calls it for the lead
+    of an answer. A concern changes the order, and never the
+    set of records that a read gives (D12).
+
+    It fails closed. It gives ``[]`` when :func:`concerns_for` or
+    :func:`enabled_for` is off for *org*, when *org* is not the bound tenant
+    of the context, and when the member has no row. With the flag off it
+    sends no statement.
+
+    *org* is the organization of the server-side ``UserContext``, and
+    *member* is the session's own address, never a value from request input
+    (R5). The read is :data:`READ_SQL` in the caller's session, so RLS and
+    the ``WHERE`` both name the org, and the row is the member's own. The
+    text never goes to another member. The one prompt that holds it is the
+    member's own chat. Fences:
+    ``tests/unit/test_concern_reads_no_access.py`` (with its R8 case) and
+    ``tests/unit/test_chat_concern_block.py``.
+    """
+    org_id = str(org or "").strip()
+    who = str(member or "").strip()
+    if not org_id or not who or not (concerns_for(org_id) and enabled_for(org_id)):
+        return []
+    from acb_common.db import current_tenant
+
+    bound = current_tenant()
+    if bound and str(bound).strip().lower() != org_id.lower():
+        return []
+    from sqlalchemy import text
+
+    row = (await db.execute(text(READ_SQL), {"org": org_id, "m": who})).first()
+    if row is None:
+        return []
+    return [f["text"] for f in stored_profile(row[0])["facts"] if f["kind"] == CONCERN]
+
 #: The removal of a member forgets their profile (PZ-9, §7 point 6). The
 #: column becomes NULL, and the row and its other columns stay, because a
 #: removal can be reversed. ``{org}`` is the one placeholder, and the
@@ -2138,7 +2274,8 @@ def render_block(raw: Any, fallback_name: str = "", *, forms: bool = False) -> s
     Pure, apart from one log line when the cap sheds an item. It reads the
     value through :func:`stored_profile`, so an item of the wrong shape
     drops. ``learning`` off still renders: it stops new learning (PZ-6),
-    and the member's saved words still apply.
+    and the member's saved words still apply. A concern never goes in the
+    block (:func:`without_concerns`, PZ-54).
 
     **The name** (§5.2, PZ-4). A stored ``address.name`` wins, else
     *fallback_name*, which the caller resolves with
@@ -2162,7 +2299,8 @@ def render_block(raw: Any, fallback_name: str = "", *, forms: bool = False) -> s
     header, the address line and the style line. The same value always
     gives the same bytes, so the block sits well in a cached prefix.
     """
-    profile = stored_profile(raw)
+    # PZ-54: the block goes to a model, so no concern goes in it (§20.1).
+    profile = without_concerns(stored_profile(raw))
     address = {k: v for k, v in profile["address"].items()}
     style = {k: v for k, v in profile["style"].items()}
     notes = [_one_line(n) for n in style.pop("notes", []) if _one_line(n)]

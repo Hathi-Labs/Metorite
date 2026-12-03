@@ -54,6 +54,7 @@ import {
   type AccessMode,
   type PickOption,
 } from "../lib/whoCanUse";
+import { productName } from "@/lib/brand";
 
 const GROUPS_KEY = "integrations:access-groups";
 const PEOPLE_KEY = "integrations:access-people";
@@ -349,7 +350,7 @@ export function WhoCanUseBody({
           <p className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground">
             <Icon name="AlertTriangle" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
             <span>
-              Metorite cannot read the stored rule, so only admins can use this integration. A save
+              {productName()} cannot read the stored rule, so only admins can use this integration. A save
               replaces it.
             </span>
           </p>

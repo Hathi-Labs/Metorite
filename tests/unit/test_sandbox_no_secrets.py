@@ -60,6 +60,7 @@ async def test_the_tools_container_env_holds_no_secret(
     monkeypatch.setattr(s, "maf_coding_scope", "tools:*")
     monkeypatch.setattr(s, "sandbox_egress_enabled", True)
     monkeypatch.setattr(s, "sandbox_egress_door_upstream", "10.0.0.5:8080")
+    monkeypatch.setattr(s, "acb_env", "dev")  # SBX-15b1 D6: a local tools start is dev only
     monkeypatch.setattr(s, "litellm_master_key", CANARY_LLM, raising=False)
     monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", CANARY_INTERNAL)
     docker = FakeDocker()

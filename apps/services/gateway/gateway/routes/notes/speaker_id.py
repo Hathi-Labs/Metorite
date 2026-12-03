@@ -30,7 +30,6 @@ import re
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends
 from gateway.routes.notes.core import (
-    _get_db,
     _log,
     _tenant_session,
     load_owned_meeting,
@@ -216,17 +215,12 @@ async def infer_speaker_names(
 
     ``bound=True`` is the request route, which already checked the owner: it
     reads and writes in the tenant of the request (task 3966). The pipeline
-    job passes nothing and reads as before."""
+    job passes nothing. It bound the tenant of the meeting at its entry (task
+    4778), so both open ``_tenant_session()``, and the flag only names the
+    caller. With nothing bound the session raises, and this returns ``{}``."""
     try:
-        if bound:
-            async with _tenant_session() as db:
-                found = await _read_inputs(db, meeting_id)
-        else:
-            # H4: shared helper also consumed by the background transcription
-            # pipeline (`pipeline.run_transcription`, a spawned task) — no
-            # ambient tenant there; derive it from the meeting row.
-            async with await _get_db() as db:
-                found = await _read_inputs(db, meeting_id)
+        async with _tenant_session() as db:
+            found = await _read_inputs(db, meeting_id)
         if found is None:
             return {}
         existing, segs = found
@@ -247,14 +241,8 @@ async def infer_speaker_names(
             return merged
 
         names = {"n": json.dumps(merged), "id": meeting_id}
-        if bound:
-            async with _tenant_session() as db:
-                await db.execute(text(_WRITE_NAMES_SQL), names)
-        else:
-            # H4: see above — same background pipeline reach.
-            async with await _get_db() as db:
-                await db.execute(text(_WRITE_NAMES_SQL), names)
-                await db.commit()
+        async with _tenant_session() as db:
+            await db.execute(text(_WRITE_NAMES_SQL), names)
         _log.info(
             "notes.speaker_id_done",
             meeting_id=meeting_id,

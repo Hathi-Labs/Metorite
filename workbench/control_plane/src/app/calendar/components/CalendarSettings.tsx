@@ -13,6 +13,7 @@ import { DEFAULT_PLANNING_PROMPT, hourLabel } from "./shared";
 import { zoneOptions } from "../lib/zoneChoices";
 import type { ReturnNotice } from "../lib/calendarConnections";
 import { ConnectedCalendarsSection } from "./CalendarConnections";
+import { productName } from "@/lib/brand";
 
 const DOW_LABELS = ["S", "M", "T", "W", "T", "F", "S"]; // 0=Sun … 6=Sat
 
@@ -184,8 +185,8 @@ export function CalendarSettings({
             />
           </div>
           <p className="mb-2 text-[10px] text-muted-foreground">
-            Your day, your reminders and your morning summary follow this zone.
-            Metorite sets it from your browser the first time.
+            Your day, your reminders and your morning summary follow this zone.{" "}
+            {productName()} sets it from your browser the first time.
           </p>
           <label className="mb-1 flex items-center justify-between gap-2">
             <span className="text-muted-foreground">Working hours</span>

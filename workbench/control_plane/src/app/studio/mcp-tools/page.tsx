@@ -10,12 +10,16 @@
  * and the `STUDIO_ORGS` switch of the gateway. It is a sub-page of Studio,
  * with no nav entry of its own.
  *
- * ⚠️ The description of a tool is untrusted text from another party. It draws
- * as plain text in a `<p>`. It never goes through HTML or markdown. Approve
- * sends the hash that the row SHOWED, and never a hash that the browser made.
+ * A list and a detail, as on `/studio/approvals`. A row picks a tool. The
+ * detail (`ToolDetail.tsx`) shows the whole text, and Approve sits below it.
+ * No row of the list holds Approve, because a row shows only the start.
+ *
+ * ⚠️ The description of a tool is untrusted text from another party. It never
+ * goes through HTML or markdown. Approve sends the hash that the member READ,
+ * and never a hash that the browser made.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
 import { AppTopBar } from "@/components/AppTopBar";
@@ -26,6 +30,7 @@ import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { hasCapability } from "@/lib/access";
+import { scrollsToDetail } from "@/lib/studio/approvalsModel";
 import { approveTool, listMcpTools, refreshServer } from "@/lib/studio/mcpToolsApi";
 import {
   NO_MANAGE,
@@ -36,12 +41,15 @@ import {
   canApprove,
   clip,
   confirmCopy,
-  descriptionNotes,
   groupByServer,
-  hintWords,
   stateWords,
   type McpTool,
 } from "@/lib/studio/mcpToolsModel";
+
+import { ToolDetail } from "./ToolDetail";
+
+/** The `lg` breakpoint, where the detail sits beside the list. */
+const WIDE = "(min-width: 64rem)";
 
 type Load =
   | { kind: "loading" }
@@ -59,6 +67,16 @@ export default function McpToolsPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [offerRefresh, setOfferRefresh] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  // Below lg the detail sits under the list. A pick brings it into view once.
+  const detailRef = useRef<HTMLDivElement | null>(null);
+  const scrolledTo = useRef<string | null>(null);
+  useEffect(() => {
+    const wide = typeof window !== "undefined" && window.matchMedia(WIDE).matches;
+    if (!scrollsToDetail(picked, scrolledTo.current, wide)) return;
+    scrolledTo.current = picked;
+    detailRef.current?.scrollIntoView({ block: "start" });
+  }, [picked]);
 
   // True when the list was read again.
   const read = useCallback(async (): Promise<boolean> => {
@@ -117,6 +135,8 @@ export default function McpToolsPage() {
 
   const copy = asking ? confirmCopy(asking) : null;
   const groups = load.kind === "ready" ? groupByServer(load.tools) : [];
+  // The detail follows the list: a read again shows the new text and its new hash.
+  const row = load.kind === "ready" ? (load.tools.find((t) => t.id === picked) ?? null) : null;
 
   return (
     <div className="flex h-full flex-col">
@@ -146,42 +166,57 @@ export default function McpToolsPage() {
         {load.kind === "ready" && groups.length === 0 ? (
           <EmptyState icon="Plug" message="No MCP tools to show." hint={NO_SERVERS} />
         ) : null}
-        {groups.map((g) => (
-          <section key={g.server} aria-label={`Server ${clip(g.server, 60)}`} className="flex flex-col gap-2 p-3 sm:p-4">
-            <PageHeader
-              title={clip(g.server, 60)}
-              subtitle={`${g.tools.length} ${g.tools.length === 1 ? "tool" : "tools"}`}
-              actions={
-                <Button variant="secondary" size="sm" icon="RefreshCw" disabled={refreshing !== null} onClick={() => void refresh(g.server)}>
-                  {refreshing === g.server ? "Refreshing" : "Refresh"}
-                </Button>
-              }
-            />
-            <ul aria-label={`Tools of ${clip(g.server, 60)}`} className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card">
-              {g.tools.map((t) => (
-                <li key={t.id} className="flex flex-col gap-1.5 px-3 py-2 sm:px-4">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="break-all text-sm font-medium text-foreground">{clip(t.tool, 64)}</span>
-                    <Badge tone={t.changed ? "warning" : "success"} size="xs">{stateWords(t)}</Badge>
-                    <Badge tone="neutral" size="xs">{`Class ${t.klass}`}</Badge>
-                  </div>
-                  <p dir="ltr" className="whitespace-pre-wrap break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{t.preview || "No description."}</p>
-                  <p className="break-words text-xs text-muted-foreground">{hintWords(t.hints).join(". ")}.</p>
-                  {descriptionNotes(t).map((n) => (
-                    <p key={n} className="break-words text-xs text-muted-foreground">{n}</p>
-                  ))}
-                  {canApprove(t, access.capabilities) ? (
-                    <div>
-                      <Button variant="primary" size="sm" icon="Check" onClick={() => { setRefusal(null); setNotice(null); setOfferRefresh(null); setAsking(t); }}>
-                        Approve
+        {groups.length > 0 ? (
+          <div className="grid grid-cols-1 lg:grid-cols-3">
+            <div className="flex flex-col border-b border-border lg:border-b-0 lg:border-r">
+              {groups.map((g) => (
+                <section key={g.server} aria-label={`Server ${clip(g.server, 60)}`} className="flex flex-col gap-2 p-3 sm:p-4">
+                  <PageHeader
+                    wrapTitle
+                    title={clip(g.server, 60)}
+                    subtitle={`${g.tools.length} ${g.tools.length === 1 ? "tool" : "tools"}`}
+                    actions={
+                      <Button variant="secondary" size="sm" icon="RefreshCw" disabled={refreshing !== null} onClick={() => void refresh(g.server)}>
+                        {refreshing === g.server ? "Refreshing" : "Refresh"}
                       </Button>
-                    </div>
-                  ) : null}
-                </li>
+                    }
+                  />
+                  <ul aria-label={`Tools of ${clip(g.server, 60)}`} className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card">
+                    {g.tools.map((t) => (
+                      <li key={t.id}>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-current={picked === t.id ? "true" : undefined}
+                          className={`h-auto w-full flex-col items-start gap-1 whitespace-normal px-3 py-2 text-left sm:px-4 ${picked === t.id ? "bg-secondary" : ""}`}
+                          onClick={() => setPicked(t.id)}
+                        >
+                          <span className="flex flex-wrap items-center gap-2">
+                            <span className="break-all text-sm font-medium text-foreground">{clip(t.tool, 64)}</span>
+                            <Badge tone={t.changed ? "warning" : "success"} size="xs">{stateWords(t)}</Badge>
+                          </span>
+                          <span dir="ltr" className="line-clamp-2 break-words text-xs font-normal text-muted-foreground [overflow-wrap:anywhere]">{t.preview || "No description."}</span>
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
               ))}
-            </ul>
-          </section>
-        ))}
+            </div>
+            <div ref={detailRef} className="scroll-mt-2 lg:col-span-2">
+              {row ? (
+                <ToolDetail
+                  key={row.id}
+                  tool={row}
+                  mayApprove={canApprove(row, access.capabilities)}
+                  onApprove={() => { setRefusal(null); setNotice(null); setOfferRefresh(null); setAsking(row); }}
+                />
+              ) : (
+                <EmptyState icon="MousePointerClick" message="Select a tool to read its whole text." />
+              )}
+            </div>
+          </div>
+        ) : null}
       </div>
       {copy ? (
         <ConfirmDialog
@@ -195,25 +230,9 @@ export default function McpToolsPage() {
           onConfirm={() => void confirm()}
           onCancel={() => setAsking(null)}
         >
-          <div className="space-y-2">
+          <div className="space-y-1">
             <p className="break-all text-xs font-medium text-foreground">{copy.server}</p>
             <p className="break-all text-xs font-medium text-foreground">{copy.tool}</p>
-            <p className="break-words text-xs text-foreground">{copy.hints}</p>
-            {copy.notes.map((n) => (
-              <p key={n} className="break-words text-xs text-muted-foreground">{n}</p>
-            ))}
-            {/* The Modal popup clips its overflow. So the text has its own bounded scroll area. The
-                title, the names and the hints stay in view, and focus on Approve scrolls nothing. */}
-            <div
-              role="region"
-              aria-label="The text to approve"
-              tabIndex={0}
-              className="max-h-[15vh] overflow-y-auto sm:max-h-[25vh] rounded-md border border-border bg-secondary/50 p-2"
-            >
-              <p dir="ltr" className="whitespace-pre-wrap break-words text-xs text-foreground [overflow-wrap:anywhere]">
-                {copy.description}
-              </p>
-            </div>
           </div>
         </ConfirmDialog>
       ) : null}

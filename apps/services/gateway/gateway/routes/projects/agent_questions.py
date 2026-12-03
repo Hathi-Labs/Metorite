@@ -48,6 +48,7 @@ from gateway.routes.projects.agent_runs import (
     listed_question_sql,
     person_may_answer_sql,
     question_reason_sql,
+    waits_on_sql,
     with_image_urls,
 )
 from gateway.routes.projects.analytics import scope_clause, scope_params
@@ -108,12 +109,18 @@ def questions_sql(scope_sql: str, vis: Any) -> str:
     The open question of each run comes from
     ``agent_runs._OPEN_ELICITATIONS_SQL``, in a second query over these run ids,
     so the rule of an open question has one text.
+
+    SW-122. ``why`` is not NULL exactly when "For me" lists the run, by
+    ``agent_runs.waits_on_sql``. ``waiting_on`` of the runs list reads the same
+    text, so the two reads cannot drift. For each row that the list keeps,
+    ``why`` is the reason of ``question_reason_sql``, as before.
     """
     return (
         f"SELECT r.id AS run_id, r.client_via, r.agent_label,"
         f"       COALESCE(r.started_at, r.created_at) AS run_started_at,"
         f"       t.id AS task_id, t.task_number, t.title AS task_title, t.project_id,"
-        f"       {question_reason_sql('r')} AS why,"
+        f"       (CASE WHEN {waits_on_sql('r')}"
+        f"             THEN {question_reason_sql('r')} END) AS why,"
         f"       {person_may_answer_sql('r')} AS may_answer"
         f"  FROM pm_agent_runs r"
         f"  JOIN pm_tasks t ON t.id = r.task_id"
@@ -263,7 +270,8 @@ async def list_agent_questions(
     """The open agent questions for the reader (spec §12.8).
 
     ``mine`` lists a question when the reader created the task, is an assignee,
-    or is the run's member. ``everyone`` lists each question the reader can see,
+    or is the run's member. AP-16 (D239): it also lists a question that names
+    the reader in ``for``, with ``why`` ``asked_you``. ``everyone`` lists each question the reader can see,
     for a reader with the role owner, admin or manager, and gives anybody else
     403. ``project`` keeps one project and its subprojects, and a project the
     reader cannot see answers 404. ``counts`` and ``total`` are exact.

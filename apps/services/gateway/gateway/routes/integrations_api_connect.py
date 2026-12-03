@@ -7,6 +7,10 @@ pure helpers are in ``gateway/connections/api/connect.py``.
     GET   /integrations/api/zoho/callback
     POST  /integrations/api/zoho_books/pick
     GET   /integrations/api/zoho_books
+    POST  /integrations/api/salesforce/connect    (API-11)
+    GET   /integrations/api/salesforce            (API-11)
+    POST  /integrations/api/org/connect           (API-8a S3b)
+    POST  /integrations/api/org/draft             (API-8a S4a and S4b)
 
 ⚠️ **Dark by org.** The first dependency of the router answers 404 while
 ``API_CONNECTIONS_ORGS`` does not hold the org of the session
@@ -59,27 +63,87 @@ response body, a redirect, ``provider_meta`` or a log line. A refusal carries
 a short code (``auth.safe_code``). Fence:
 ``tests/unit/test_api_connect_zoho_books.py``. R8:
 ``tests/unit/test_api_connect_r8.py``.
+
+**Salesforce (API-11, ``api_connections.md`` §2.13).** The admin gives the
+My Domain host, the client id and the secret of the org's own External
+Client App. ``POST .../salesforce/connect`` reads its body by hand, after the
+flag, so a dark route is 404 for any body and no 422 echoes a value. The
+order: the host rule (``connect.admin_host``), the shapes, a token of the
+client credentials flow (``api_egress.client_token``), the test read of
+``list_recent`` with ``limit=1``, then the save under the lock
+``api.connect:<org>:api:salesforce``. A failure writes no row, keeps an older
+row and revokes the new token. After the commit, a reconnect revokes the
+older token at its sealed host. The secret and the host are in the sealed
+blob. ``provider_meta`` holds the public facts of ``connect.client_meta``.
+Fence: ``tests/unit/test_api_connect_salesforce.py``.
+
+**An org template (API-8a S3b, ``api_connections.md`` §2.14).** ``POST
+.../org/connect`` needs ``API_DISCOVERY_ORGS`` too, and it answers 404 before
+the permission while that flag does not hold the org. It reads its body by
+hand. ``api_org_templates.plan_connect`` runs the pure checks: the id rule,
+the reserved T1 ids, the confirmed host, the approved ops by presets, the
+caps and the key. Then ``outbound_guard.check_mcp_url`` checks the host, one
+call of the limiter goes, and ``api_egress.test_read`` runs the test read.
+A failure answers ``test_read_failed`` and the upstream status only, and
+writes no row. The save writes the template row and the connection row in
+one transaction, under the lock ``api.connect:<org>:api:<id>``. The key is
+sealed by ``store.save_credential``, and the sealed ``api_domain`` equals the
+plain column. The save takes the org lock ``api.org_templates:<org>`` first,
+then the provider lock, and counts the cap of 25 under the org lock. :func:`disconnect_org_template` deletes the template row and
+drops the sealed key, in one transaction under the same lock. Fences:
+``tests/unit/test_api_org_templates.py``,
+``tests/unit/test_api_org_templates_r8.py`` (R8).
+
+**The document draft (API-8a S4a, §2.14).** ``POST .../org/draft`` takes
+``{document_url}`` and needs the same two flags and the same permission. It
+checks the address with no lookup, spends one call of the limiter and one of
+the daily cap (``api-discover``, 30 for each org), then
+``connections/api_discovery.py`` fetches the document ONCE, and a child
+process with hard limits parses it and converts it. In this document mode, it writes no row and calls no model.
+Fences: ``tests/unit/test_api_discovery_draft.py``,
+``tests/unit/test_api_discovery_r8.py`` (R8).
+
+**The AI draft (API-8a S4b, §2.14).** The same route takes ``{name}`` in
+place of ``{document_url}``, never both. With the Router off it answers 503
+``ai_unavailable`` and spends nothing. Else it spends the same two limits,
+makes ONE metered model call (``api_discovery_ai.draft_from_name``), and runs
+the answer through the checks of a document op. No fetch runs. Fence:
+``tests/unit/test_api_discovery_ai.py``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 import httpx
 from acb_auth import UserContext, get_current_user, require_feature_router, require_permission
 from acb_common import get_logger, tenant_redis
-from acb_common.api_connections_flag import api_connections_allowed
+from acb_common.api_connections_flag import api_connections_allowed, api_discovery_allowed
 from acb_common.connector_result_card import result_card
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from gateway import outbound_guard
-from gateway.connections import store
-from gateway.connections.api import connect
+from gateway.connections import (
+    api_discovery,
+    api_discovery_ai,
+    api_egress,
+    api_org_templates,
+    mcp_tools,
+    store,
+)
+from gateway.connections.api import connect, salesforce
 from gateway.connections.api.zoho_books import ZOHO_BOOKS
-from gateway.crm_sources.base import SourceCredential, SourceError, UntrustedHost
+from gateway.crm_sources.base import (
+    NeedsReconnect,
+    SourceCredential,
+    SourceError,
+    UntrustedHost,
+)
 from gateway.crm_sources.zoho import auth
 from gateway.db import tenant_session
 from gateway.routes.email.transport.signing import (
@@ -185,6 +249,10 @@ class StatusOut(BaseModel):
     #: API-5: the result card (IN-9) of a connected row, from
     #: ``acb_common.connector_result_card``. ``None`` while not connected.
     card: dict[str, Any] | None = None
+    #: API-10a: True when the template now has other ops than the row
+    #: approved (§2.2). Each call then answers 409 ``operations_changed``,
+    #: until an admin connects again. The console says so on the row.
+    operations_changed: bool = False
 
 
 class PickIn(BaseModel):
@@ -230,14 +298,20 @@ def _status(row: store.Connection | None, choices: list[Choice] | None = None) -
         connected_by=row.connected_by,
         updated_at=row.updated_at,
         choices=choices or [],
+        operations_changed=meta.get(connect.META_OPS_HASH) != connect.ops_hash(TEMPLATE),
     )
 
 
 def _audit(user: UserContext, org: str, **payload: Any) -> None:
+    audit_integration_api(user, org, PROVIDER, **payload)
+
+
+def audit_integration_api(user: UserContext, org: str, provider: str, **payload: Any) -> None:
+    """The audit line of a connected API connection."""
     # Lazy: the module of the old routes is large.
     from gateway.routes.integrations import audit_integration
 
-    audit_integration(user, org, PROVIDER, action="integration.api.connected", **payload)
+    audit_integration(user, org, provider, action="integration.api.connected", **payload)
 
 
 # ── Seams that a test replaces ──────────────────────────────────────────────
@@ -690,4 +764,474 @@ async def disconnect_books(org: str) -> store.Connection | None:
         return await store.disconnect(db, org, row.id)
 
 
-__all__ = ["disconnect_books", "require_api_connections", "router"]
+# ── Salesforce: a host for each customer (API-11, §2.13) ───────────────────
+
+SALESFORCE = salesforce.SALESFORCE
+SALESFORCE_PROVIDER = SALESFORCE.provider
+SALESFORCE_CONNECT_ROUTE = "/api/salesforce/connect"
+SALESFORCE_STATUS_ROUTE = "/api/salesforce"
+
+#: The largest body of the Salesforce connect. Three short texts fit well.
+MAX_CONNECT_BODY = 4096
+
+#: The keys of the Salesforce connect body, and no other.
+_SALESFORCE_KEYS = frozenset({"domain", "client_id", "client_secret"})
+
+
+class SalesforceStatusOut(BaseModel):
+    """What an admin may see of the Salesforce connection. No token, no
+    secret, no blob."""
+
+    connected: bool = False
+    provider: str = SALESFORCE_PROVIDER
+    status: str | None = None
+    #: The My Domain host, such as ``acme.my.salesforce.com``.
+    domain: str | None = None
+    grant: str | None = None
+    connected_by: str | None = None
+    updated_at: datetime | None = None
+    card: dict[str, Any] | None = None
+    operations_changed: bool = False
+
+
+def _salesforce_status(row: store.Connection | None) -> SalesforceStatusOut:
+    if row is None:
+        return SalesforceStatusOut()
+    meta = row.provider_meta
+    connected = row.status == store.STATUS_CONNECTED
+    try:
+        origin = connect.template_host(SALESFORCE, str(meta.get(auth.META_API_DOMAIN) or ""))
+        domain: str | None = origin.removeprefix("https://")
+    except UntrustedHost:
+        domain = None
+    return SalesforceStatusOut(
+        connected=connected,
+        card=result_card(SALESFORCE_PROVIDER, apps=(), templates=()) if connected else None,
+        status=row.status,
+        domain=domain,
+        grant=str(meta.get(connect.META_GRANT) or "") or None,
+        connected_by=row.connected_by,
+        updated_at=row.updated_at,
+        operations_changed=meta.get(connect.META_OPS_HASH) != connect.ops_hash(SALESFORCE),
+    )
+
+
+async def _salesforce_body(request: Request) -> tuple[str, str, str]:
+    """The host origin, the client id and the secret, read AFTER the flag.
+
+    No 422 names a value or a key that the admin sent: a bad body is
+    ``bad_body``, and a host off the rule is ``bad_domain``.
+    """
+    raw = await request.body()
+    try:
+        data = json.loads(raw) if 0 < len(raw) <= MAX_CONNECT_BODY else None
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        data = None
+    if not isinstance(data, dict) or set(data) != _SALESFORCE_KEYS:
+        raise HTTPException(status_code=422, detail="bad_body")
+    client_id, secret = data["client_id"], data["client_secret"]
+    if not connect.client_text_ok(client_id) or not connect.client_text_ok(secret):
+        raise HTTPException(status_code=422, detail="bad_body")
+    origin = connect.admin_host(SALESFORCE, data["domain"])
+    if origin is None:
+        raise HTTPException(status_code=422, detail="bad_domain")
+    return origin, client_id, secret
+
+
+async def _salesforce_test_read(credential: SourceCredential, origin: str) -> bool:
+    """One read of ``list_recent`` with ``limit=1`` at the checked host."""
+    url = connect.call_url(connect.template_host(SALESFORCE, origin), SALESFORCE,
+                           salesforce.TEST_READ_OP, salesforce.TEST_READ_ARGS, {})
+    try:
+        answer = await _https("GET", url, connect.auth_headers(SALESFORCE, credential.access_token))
+    except (outbound_guard.OutboundRefused, httpx.HTTPError) as exc:
+        _log.warning("api.connect_test_read_failed", error=type(exc).__name__)
+        return False
+    if not answer.is_success or answer.cut:
+        _log.warning("api.connect_test_read_failed", status=answer.status_code)
+        return False
+    return connect.read_answer_ok(SALESFORCE, salesforce.TEST_READ_OP, answer.body)
+
+
+async def _salesforce_revoke(credential: SourceCredential | None, why: str) -> None:
+    """Revoke at the sealed host of *credential*, best effort. The log line
+    holds the reason and the outcome only."""
+    outcome = await api_egress.revoke_client_token(SALESFORCE, credential)
+    if outcome is not None:
+        _log.info("api.connect_revoked", template=SALESFORCE.id, why=why, outcome=outcome)
+
+
+async def _stored_token(org: str) -> str:
+    """The access token of the stored row, or empty. A failed connect never
+    revokes it, because Salesforce can give the same token again (review
+    P2-2)."""
+    async with tenant_session(org) as db:
+        row = await store.get(db, org, SALESFORCE_PROVIDER, OWNING_APP)
+        if row is None or row.status == store.STATUS_DISCONNECTED:
+            return ""
+        try:
+            old = await store.load_credential_locked(db, org, row.id)
+        except store.Undecryptable:
+            return ""
+    return old.access_token if old is not None else ""
+
+
+async def _revoke_new(credential: SourceCredential, stored: str, why: str) -> None:
+    """Revoke the token of a failed connect, unless it is the stored row's."""
+    if credential.access_token and credential.access_token == stored:
+        _log.info("api.connect_revoke_skipped", template=SALESFORCE.id, why=why)
+        return
+    await _salesforce_revoke(credential, why)
+
+
+async def _revoke_new_shielded(credential: SourceCredential, stored: str, why: str) -> None:
+    """:func:`_revoke_new` under ``asyncio.shield``, for a connect that a
+    cancel or a fault ends (review P2-3). Best effort: it never raises."""
+    try:
+        await asyncio.shield(_revoke_new(credential, stored, why))
+    except BaseException as exc:  # the class only: the caller raises its own error
+        _log.warning("api.connect_revoke_interrupted", error=type(exc).__name__)
+
+
+@router.post(SALESFORCE_CONNECT_ROUTE, response_model=SalesforceStatusOut,
+             dependencies=[require_permission(MANAGE_PERMISSION)])
+async def connect_salesforce(
+    request: Request, user: UserContext = Depends(get_current_user),
+) -> SalesforceStatusOut:
+    """Connect Salesforce with the org's own app. See the module doc."""
+    org = _organization(user)
+    member = _member(user)
+    origin, client_id, secret = await _salesforce_body(request)
+    meta = connect.client_meta(SALESFORCE, origin, client_id)
+    stored = await _stored_token(org)
+    try:
+        credential = await api_egress.client_token(
+            SALESFORCE, origin, client_id, secret, meta, spare=frozenset({stored} - {""}))
+    except UntrustedHost as exc:
+        raise HTTPException(status_code=400, detail="untrusted_host") from exc
+    except NeedsReconnect as exc:
+        _log.warning("api.connect_not_finished", code=auth.safe_code(exc.code) or "refused")
+        raise HTTPException(status_code=400, detail="sign_in_refused") from None
+    except SourceError:
+        _log.warning("api.connect_not_finished", code="token_failed")
+        raise HTTPException(status_code=502, detail="token_failed") from None
+    # From here to the commit, each way out revokes the new token: a failed
+    # test read, a failed save, and a cancel (review P2-3).
+    try:
+        if not await _salesforce_test_read(credential, origin):
+            await _revoke_new(credential, stored, "test_read_failed")
+            raise HTTPException(status_code=502, detail="test_read_failed")
+        async with tenant_session(org) as db:
+            await db.execute(text(_LOCK_SQL), {"key": f"api.connect:{org}:{SALESFORCE_PROVIDER}"})
+            old_row = await store.get(db, org, SALESFORCE_PROVIDER, OWNING_APP)
+            old: SourceCredential | None = None
+            if old_row is not None:
+                try:
+                    old = await store.load_credential_locked(db, org, old_row.id)
+                except store.Undecryptable:
+                    _log.warning("api.connect_old_blob_unopened")
+            row = await store.save_credential(
+                db, org, SALESFORCE_PROVIDER, OWNING_APP, credential,
+                connected_by=member, scopes=())
+    except HTTPException:
+        raise
+    except BaseException:
+        await _revoke_new_shielded(credential, stored, "save_failed")
+        raise
+    # A reconnect: revoke the older token after the commit, so a failed save
+    # never kills it. It goes to the host of the OLD sealed blob.
+    if old is not None and old.access_token and old.access_token != credential.access_token:
+        await _salesforce_revoke(old, "reconnect")
+    audit_integration_api(user, org, SALESFORCE_PROVIDER)
+    _log.info("api.connect_connected", template=SALESFORCE.id)
+    return _salesforce_status(row)
+
+
+@router.get(SALESFORCE_STATUS_ROUTE, response_model=SalesforceStatusOut,
+            dependencies=[require_permission(MANAGE_PERMISSION)])
+async def salesforce_status(user: UserContext = Depends(get_current_user)) -> SalesforceStatusOut:
+    """The state of the org's Salesforce connection, and its domain. No token
+    and no secret."""
+    org = _organization(user)
+    async with tenant_session(org) as db:
+        row = await store.get(db, org, SALESFORCE_PROVIDER, OWNING_APP)
+    return _salesforce_status(row)
+
+
+async def disconnect_salesforce(org: str) -> store.Connection | None:
+    """Revoke at the sealed host, delete the blob and set ``disconnected``.
+
+    The Integrations console calls it for an ``api:salesforce`` row. One
+    transaction under the connect lock. It does not read the flag: the caller
+    owns its gate. ``None`` when the org has no row.
+    """
+    async with tenant_session(org) as db:
+        await db.execute(text(_LOCK_SQL), {"key": f"api.connect:{org}:{SALESFORCE_PROVIDER}"})
+        row = await store.get(db, org, SALESFORCE_PROVIDER, OWNING_APP)
+        if row is None or row.status == store.STATUS_DISCONNECTED:
+            return row
+        # Under the row lock (review P2-1): a refresh that runs now waits, so
+        # the token read here is the live one, and it is the one revoked.
+        try:
+            credential = await store.load_credential_locked(db, org, row.id)
+        except store.Undecryptable:
+            credential = None
+        await _salesforce_revoke(credential, "disconnect")
+        return await store.disconnect(db, org, row.id)
+
+
+# ── An org template (API-8a S3b, §2.14) ────────────────────────────────────
+
+ORG_CONNECT_ROUTE = "/api/org/connect"
+
+#: The life that the sealed blob of an org template names. Its sign-in never
+#: refreshes (``api_egress.STATIC_SIGN_INS``), so the value only fills the
+#: field of the blob.
+ORG_KEY_LIFE = timedelta(days=3650)
+
+
+async def require_api_discovery(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless ``API_DISCOVERY_ORGS`` holds the org of the session.
+
+    It runs before the permission of the route, so a dark route tells nobody
+    that it exists. It reads ``user.organization_id`` only.
+    """
+    if not api_discovery_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+class OrgTemplateOut(BaseModel):
+    """What an admin sees of a connected org template. No key, no blob."""
+
+    connected: bool
+    provider: str
+    template_id: str
+    version: int
+    host: str
+    sign_in: str
+    grant: str
+    operations: list[str]
+
+
+async def _org_room(org: str, template_id: str) -> None:
+    """409 ``too_many_templates`` when the org holds its most org templates
+    and not this one. A check before the test read, so a full org sends
+    nothing. The save checks again under the lock."""
+    async with tenant_session(org) as db:
+        if not await api_org_templates.has_room(db, org, template_id):
+            raise HTTPException(status_code=409, detail={"code": "too_many_templates"})
+
+
+async def _org_spend(org: str, member: str) -> None:
+    """One call of the limiter, in the API namespace, before the test read."""
+    try:
+        await mcp_tools._spend(org, member, namespace=api_egress.API_NAMESPACE)
+    except mcp_tools.LiveLimited as exc:
+        raise HTTPException(status_code=429, detail={"code": "rate_limit"},
+                            headers={"Retry-After": str(exc.retry_after)}) from None
+    except mcp_tools.ListFailed:
+        raise HTTPException(status_code=503, detail={"code": "limiter_unavailable"}) from None
+
+
+def _org_meta(plan: api_org_templates.Plan, version: int) -> dict[str, str]:
+    """The public facts of the row (§2.2): the host, the version, the op
+    hash and the grant. The sealed blob holds the same keys."""
+    meta = {
+        auth.META_API_DOMAIN: plan.origin,
+        connect.META_TEMPLATE_VERSION: str(version),
+        connect.META_OPS_HASH: plan.ops_hash,
+        connect.META_GRANT: connect.GRANT_ADMIN,
+    }
+    return {k: meta[k] for k in connect.PUBLIC_META_KEYS if k in meta}
+
+
+@router.post(ORG_CONNECT_ROUTE, response_model=OrgTemplateOut,
+             dependencies=[Depends(require_api_discovery),
+                           require_permission(MANAGE_PERMISSION)])
+async def connect_org_template(
+    request: Request, user: UserContext = Depends(get_current_user),
+) -> OrgTemplateOut:
+    """Connect an API template of the org (§2.14). See the module doc.
+
+    The order: the pure plan, the cap of org templates, ``check_mcp_url``,
+    one call of the limiter, the test read, then the save under the lock. No
+    answer and no log line holds the key, the body of the test read or an
+    input value.
+    """
+    org = _organization(user)
+    member = _member(user)
+    try:
+        plan = api_org_templates.plan_connect(await request.body())
+    except api_org_templates.Refused as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail()) from None
+    template = plan.template
+    await _org_room(org, template.id)
+    try:
+        await outbound_guard.check_mcp_url(plan.origin)
+    except Exception as exc:  # the class only: a reason can name the host
+        _log.warning("api.org_connect_untrusted_host", error=type(exc).__name__)
+        raise HTTPException(status_code=400, detail={"code": "untrusted_host"}) from None
+    await _org_spend(org, member)
+    record = api_egress.Record()
+    if not await api_egress.test_read(template, plan.origin, plan.key, plan.test_op,
+                                      record=record):
+        _log.warning("api.org_connect_test_read_failed", status=record.upstream)
+        raise HTTPException(status_code=502, detail={"code": "test_read_failed",
+                                                     "status": record.upstream})
+    async with tenant_session(org) as db:
+        # The org lock FIRST, then the provider lock (the order of the
+        # disconnect too). The cap counts under the org lock, so two connects
+        # of two ids cannot both pass it.
+        await db.execute(text(_LOCK_SQL), {"key": api_org_templates.org_lock_key(org)})
+        await db.execute(text(_LOCK_SQL), {"key": f"api.connect:{org}:{template.provider}"})
+        if not await api_org_templates.has_room(db, org, template.id):
+            raise HTTPException(status_code=409, detail={"code": "too_many_templates"})
+        version = await api_org_templates.save(db, org, plan, approved_by=member)
+        meta = _org_meta(plan, version)
+        credential = SourceCredential(
+            access_token=plan.key or "", refresh_token="",
+            expires_at=auth.utcnow() + ORG_KEY_LIFE, scopes=(), provider_meta=meta)
+        row = await store.save_credential(
+            db, org, template.provider, OWNING_APP, credential,
+            connected_by=member, scopes=())
+    audit_integration_api(user, org, template.provider)
+    _log.info("api.connect_connected", template=template.id, version=version)
+    return OrgTemplateOut(
+        connected=row.status == store.STATUS_CONNECTED, provider=template.provider,
+        template_id=template.id, version=version, host=plan.host,
+        sign_in=template.sign_in.kind, grant=connect.GRANT_ADMIN,
+        operations=[op.name for op in template.operations])
+
+
+# ── The document draft (API-8a S4a, §2.14 "Discovery (S4)") ─────────────────
+
+ORG_DRAFT_ROUTE = "/api/org/draft"
+
+
+def _discover_http(exc: api_discovery.Refused) -> HTTPException:
+    """The HTTP answer of a refusal of the draft. Only the code, a status
+    number or a closed ``kind``."""
+    return HTTPException(status_code=exc.status, detail=exc.detail())
+
+
+async def _discover_spend(org: str, member: str) -> None:
+    """The two limits of a draft, before the fetch: one call of the limiter
+    in :data:`api_discovery.DISCOVER_NAMESPACE`, then one call of the daily
+    cap of the org. Over a limit is 429 with ``Retry-After``. A cache that
+    does not answer is 503, and nothing goes out."""
+    try:
+        await mcp_tools._spend(org, member, namespace=api_discovery.DISCOVER_NAMESPACE)
+    except mcp_tools.LiveLimited as exc:
+        raise HTTPException(status_code=429, detail={"code": "rate_limit"},
+                            headers={"Retry-After": str(exc.retry_after)}) from None
+    except mcp_tools.ListFailed:
+        raise HTTPException(status_code=503, detail={"code": "limiter_unavailable"}) from None
+    try:
+        await api_egress.spend_day(
+            org, _redis, datetime.now(UTC), namespace=api_discovery.DISCOVER_NAMESPACE,
+            counter=api_discovery.DISCOVER_DAILY_COUNTER, cap=api_discovery.DISCOVER_DAILY_CAP,
+            code=api_discovery.DISCOVER_DAILY_CODE)
+    except api_egress.Refused as exc:
+        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after is not None else None
+        raise HTTPException(status_code=exc.status, detail={"code": exc.code},
+                            headers=headers) from None
+
+
+@router.post(ORG_DRAFT_ROUTE,
+             dependencies=[Depends(require_api_discovery),
+                           require_permission(MANAGE_PERMISSION)])
+async def draft_org_template(
+    request: Request, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """A draft of an org template from an OpenAPI document (§2.14, S4a), or
+    from the name of an API (S4b, :func:`_draft_from_name`).
+
+    The order: the body and the address (400 ``bad_document_url``, no
+    lookup), the two limits, the ONE fetch, the parse and the converter in a
+    child process with hard limits (``api_discovery.draft_in_child``), then ``replaces_existing`` in the tenant session. The
+    route writes no row and, in this document mode, calls no model. No answer and no log line holds
+    the path or the query of the address, a text of the document or the
+    body. The answer is the contract of S5 (``api_discovery.Draft.answer``).
+    """
+    org = _organization(user)
+    member = _member(user)
+    try:
+        mode, value = api_discovery.read_draft_body(await request.body())
+    except api_discovery.Refused as exc:
+        raise _discover_http(exc) from None
+    if mode == api_discovery.MODE_NAME:
+        return await _draft_from_name(org, member, value)
+    await _discover_spend(org, member)
+    try:
+        body = await api_discovery.fetch_document(value)
+        draft = await api_discovery.draft_in_child(body, value)
+    except api_discovery.Refused as exc:
+        _log.warning("api.discover_refused", mode="document", code=exc.code)
+        raise _discover_http(exc) from None
+    async with tenant_session(org) as db:
+        replaces = await api_org_templates.holds(db, org, draft.template_id)
+    _log.info("api.discover_draft", mode="document", host=draft.host, seen=draft.seen,
+              kept=draft.kept, dropped=draft.dropped_count, truncated=draft.truncated)
+    return draft.answer(replaces_existing=replaces)
+
+
+async def _draft_from_name(org: str, member: str, name: str) -> dict[str, Any]:
+    """The AI draft of the route (§2.14 "The AI draft (S4b)").
+
+    The order: the Router check (503 ``ai_unavailable``, no call and no
+    limit spent), the two limits, the ONE model call, the checks of the
+    answer, then ``replaces_existing`` in the tenant session. No fetch runs,
+    and nothing fetches ``suggested_document_url``. No session is open
+    during the call. No log line holds the name or the answer of the model.
+    """
+    from acb_llm import routed
+
+    if not routed.routing_is_on():
+        raise _discover_http(api_discovery.Refused(503, "ai_unavailable"))
+    await _discover_spend(org, member)
+    try:
+        draft, suggested = await api_discovery_ai.draft_from_name(member, name)
+    except api_discovery.Refused as exc:
+        _log.warning("api.discover_refused", mode="name", code=exc.code)
+        raise _discover_http(exc) from None
+    async with tenant_session(org) as db:
+        replaces = await api_org_templates.holds(db, org, draft.template_id)
+    _log.info("api.discover_draft", mode="name", host=draft.host, seen=draft.seen,
+              kept=draft.kept, dropped=draft.dropped_count, truncated=draft.truncated)
+    return draft.answer(replaces_existing=replaces, guessed=True,
+                        suggested_document_url=suggested)
+
+
+async def disconnect_org_template(org: str, provider: str) -> store.Connection | None:
+    """Delete the template row and drop the sealed key of an org template.
+
+    The Integrations console calls it for an ``api:<id>`` row whose id is
+    not a T1 id. One transaction under the connect lock of the connect
+    route, so a connect and a disconnect never interleave. It does not read
+    the flag: the caller owns its gate. ``None`` when the org has no row.
+    """
+    template_id = provider.removeprefix("api:")
+    async with tenant_session(org) as db:
+        # The lock order of the connect: the org lock, then the provider lock.
+        await db.execute(text(_LOCK_SQL), {"key": api_org_templates.org_lock_key(org)})
+        await db.execute(text(_LOCK_SQL), {"key": f"api.connect:{org}:{provider}"})
+        await api_org_templates.delete(db, org, template_id)
+        row = await store.get(db, org, provider, OWNING_APP)
+        if row is None or row.status == store.STATUS_DISCONNECTED:
+            return row
+        return await store.disconnect(db, org, row.id)
+
+
+__all__ = [
+    "SALESFORCE_PROVIDER",
+    "connect_org_template",
+    "disconnect_books",
+    "disconnect_org_template",
+    "disconnect_salesforce",
+    "draft_org_template",
+    "require_api_connections",
+    "require_api_discovery",
+    "router",
+]

@@ -281,6 +281,23 @@ def holds(user: UserContext, feature: str) -> bool:
     return bool(user.has_permission(f"feature:{feature}"))
 
 
+def agent_closed(user: UserContext, key: str) -> bool:
+    """True when *user* is an outside agent (``user.agent``, branch 0) whose
+    connection scopes do not open the app *key* (WS-KG KG-8, D124.1, MCP-Q7).
+
+    One scope for each app: the MCP reads an app only with its read scope.
+    ``acb_auth.agent_oauth.search_apps_open`` is the ONE rule, and the edge
+    applies it a second time. A member's own request has no ``agent``, so it
+    is never closed here and every answer stays byte-identical. Fence:
+    ``tests/unit/test_mcp_company_search.py``."""
+    agent = getattr(user, "agent", None)
+    if agent is None:
+        return False
+    from acb_auth import agent_oauth
+
+    return key not in agent_oauth.search_apps_open(tuple(agent.scopes or ()))
+
+
 @dataclass(frozen=True)
 class Source:
     """One app that company retrieval can ask."""
@@ -353,10 +370,21 @@ class Source:
     #: a source and sets True must name its evidence in §3.6. Fence:
     #: ``test_find_absence_declared.py``.
     proves_absence: bool = False
+    #: False for a source that only opens graph neighbours (KG-20). The route
+    #: never asks its search, never names it as searched, skipped or closed,
+    #: and its key is no ``apps`` value. Only :attr:`open` reads it.
+    searched: bool = True
 
     def reaches(self, user: UserContext) -> bool:
-        """True when *user* holds the feature and the app's switch is open."""
-        return holds(user, self.feature) and (self.gate is None or self.gate(user))
+        """True when *user* holds the feature and the app's switch is open.
+        A source with no feature (``""``) has no feature gate: its ``open``
+        checks a grant of each record itself (KG-20). KG-8: an outside agent
+        also needs the read scope of the app (:func:`agent_closed`), so each
+        read of a closed app is skipped. No scope opens ``connections``, so
+        an outside agent never sees a Books node."""
+        return ((not self.feature or holds(user, self.feature))
+                and not agent_closed(user, self.key)
+                and (self.gate is None or self.gate(user)))
 
     async def near_names(
         self, user: UserContext, words: list[str], k: int,
@@ -424,7 +452,7 @@ class Source:
         *current* (HRD-21) gives a source with ``current`` the id of the chat
         that the search runs in, which it never answers.
         """
-        if not holds(user, self.feature):
+        if not holds(user, self.feature) or agent_closed(user, self.key):
             return []
         options: dict[str, Any] = {}
         if self.meaning:
@@ -1175,7 +1203,10 @@ def aliases_reach(user: UserContext) -> bool:
     """True when the assistant profile is on for the member's org: the switch
     of ``resolve_person`` (``acb_common.assistant_profile.enabled_for``). No
     feature: tier 1 of ``resolve_person`` needs none. The org comes from the
-    session (R5). Fails closed."""
+    session (R5). Fails closed. KG-8: an outside agent never reads the saved
+    names, because no scope opens them (MCP-Q7)."""
+    if getattr(user, "agent", None) is not None:
+        return False
     try:
         from acb_common.assistant_profile import enabled_for
 
@@ -1404,6 +1435,44 @@ async def _knowledge_opened(user: UserContext, refs: list[str]) -> list[Hit]:
     ]
 
 
+# ── The records of an outside API connection (KG-20) ────────────────────────
+
+
+def _connections_open(user: UserContext) -> bool:
+    """``GRAPH_CONNECTION_ORGS`` and ``API_CONNECTIONS_ORGS`` hold the org."""
+    from acb_common.api_connections_flag import api_connections_allowed
+
+    from gateway.kb_entities import graph_connections
+
+    org = user.organization_id
+    return graph_connections.connection_allowed(org) and api_connections_allowed(org)
+
+
+async def _no_search(user: UserContext, q: str, k: int) -> list[Hit]:
+    """The ``connections`` source has no search: the graph holds no text.
+    :data:`PROJECTS_OPEN` has no search either: it only opens by id."""
+    return []
+
+
+async def _connections_opened(user: UserContext, refs: list[str]) -> list[Hit]:
+    """The grant of each connection, ``api_connections.granted``, as the
+    member (kg §6, KG-20). The title is generic: no name is stored, and this
+    slice runs no live read of the outside API."""
+    from gateway.kb_entities import graph_connections
+
+    ids = [ident for ref in refs
+           if (parts := str(ref).partition(":"))[0] == graph_connections.NODE_KIND
+           and (ident := parts[2])]
+    if not ids:
+        return []
+    return [
+        Hit(app="connections", kind=graph_connections.NODE_KIND, id=node_id,
+            title=graph_connections.title_of(template_id), hint="Connections",
+            href="/integrations")
+        for node_id, template_id in await graph_connections.open_records(user, ids)
+    ]
+
+
 #: Every source, in the order the command bar and the route ask them.
 REGISTRY: dict[str, Source] = {
     s.key: s
@@ -1432,5 +1501,41 @@ REGISTRY: dict[str, Source] = {
         # HRD-21: last, and never in the command bar (BAR_APPS). The route asks
         # it only when its switch is open and the request names the current chat.
         Source("chat", "chat", "Past chats", _chat, gate=_chat_open, current=True),
+        # KG-20: no search and no feature. It only opens the graph nodes of an
+        # outside connection, for a member with the grant of the connection.
+        Source("connections", "", "Connections", _no_search, gate=_connections_open,
+               open=_connections_opened, kinds=("connection_record",), searched=False),
     )
 }
+
+
+# ── The names of projects, held out of REGISTRY (WS-STU REL-R4c-2) ──────────
+
+
+async def _projects_opened(user: UserContext, refs: list[str]) -> list[Hit]:
+    """``feature:projects``, then ``Visibility.project_clause``
+    (``search.open_projects``). The title is the project name."""
+    ids = _ids_of(refs, ("project",)).get("project", [])
+    if not ids or not holds(user, "projects"):
+        return []
+    search = await _module("gateway.routes.projects.search")
+    return [
+        Hit(app="projects", kind="project", id=str(r["id"]), title=_title(r.get("name")),
+            hint="Project", href=f"/projects?project={quote(str(r['id']))}")
+        for r in await search.open_projects(user, ids)
+    ]
+
+
+#: The open reader of a project, for the Studio door only (REL-R4c-2). Its key
+#: is ``tasks``, the search app that ``projects:read`` opens
+#: (``agent_oauth.SEARCH_TASKS_APP``). So ``Source.reaches`` gives an outside
+#: agent a project only with ``projects:read``.
+#:
+#: ⚠️ It is NOT in :data:`REGISTRY`, on purpose. The knowledge graph
+#: (``kb_entities/visibility.open_refs``) and company retrieval walk each
+#: source of :data:`REGISTRY`, and ``kb_links`` already holds ``project`` ends.
+#: A ``project`` kind in :data:`REGISTRY` would start to show those links in the
+#: graph and in the company search. That is a WS-61 change, out of scope here.
+#: Fence: ``test_studio_core_names.py::test_no_registry_source_opens_a_project``.
+PROJECTS_OPEN = Source("tasks", "projects", "Projects", _no_search, open=_projects_opened,
+                       kinds=("project",), searched=False)

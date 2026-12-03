@@ -52,6 +52,7 @@ import {
 } from "../../lib/ccBridge";
 import { runAllScenarios, type TestResult, type TestScenario } from "../../lib/testRunner";
 import type { AppFile, AppMeta, Checkpoint, GrantEntry } from "../../lib/types";
+import { productName } from "@/lib/brand";
 
 /** A pending `cc.tools.call()` confirm, waiting on the builder's decision. */
 type PendingToolConfirm = CcToolConfirmRequest & {
@@ -1606,7 +1607,7 @@ function Workshop({ slug }: { slug: string }) {
         ? files.map((f) => f.path).join(", ")
         : "(empty workspace)";
     return [
-      `You are the app-builder for the Metorite custom app "${app.name}" (slug: ${app.slug}).`,
+      `You are the app-builder for the ${productName()} custom app "${app.name}" (slug: ${app.slug}).`,
       `You are building the app in this workspace. Entry file: ${manifestEntry(app.manifest)}.`,
       `Workspace files: ${fileList}.`,
     ].join("\n");

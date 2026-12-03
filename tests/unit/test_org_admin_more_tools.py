@@ -941,6 +941,7 @@ _PURGE_LOSSES: dict[str, str] = {
     "calendar_entries": "own", "calendar_attendances": "own", "connection_asks": "own",
     "member_actions": "own",
     "focus_sessions": "own",
+    "box_health": "own",
 }
 
 

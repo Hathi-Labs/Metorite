@@ -1,3 +1,5 @@
+import { productName } from "@/lib/brand";
+
 /**
  * What a failed chat turn says to the member: one stable code, and our words.
  *
@@ -64,7 +66,7 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
   connection: {
     title: "Connection lost",
     body:
-      "Metorite lost its connection while answering. This usually happens when the app updates. " +
+      `${productName()} lost its connection while answering. This usually happens when the app updates. ` +
       "Your message is saved. Press Retry.",
     retry: true,
   },
@@ -97,7 +99,7 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
   permission: {
     title: "Not allowed",
     body:
-      "Metorite refused this request. You may not have access to it, or your organization " +
+      `${productName()} refused this request. You may not have access to it, or your organization ` +
       "reached a spending limit. Ask an admin of your organization.",
     retry: false,
   },
@@ -121,7 +123,7 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
   // A restart (incident 2026-10-09, `lib/chatRecovery.ts`). Three notices,
   // not errors: nothing is lost, and each one says what happens next.
   updating: {
-    title: "Metorite is updating",
+    title: `${productName()} is updating`,
     body: "Your message will send when it is back. You can also press Retry.",
     retry: true,
     tone: "notice",
@@ -209,7 +211,7 @@ export const RUN_ERROR_WORDS: Record<RunErrorCode, RunErrorWords> = {
   },
   unknown: {
     title: "Something went wrong",
-    body: "Metorite could not finish this answer. Press Retry. If it happens again, tell your admin.",
+    body: `${productName()} could not finish this answer. Press Retry. If it happens again, tell your admin.`,
     retry: true,
   },
 };

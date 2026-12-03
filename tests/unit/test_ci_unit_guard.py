@@ -141,6 +141,12 @@ def test_every_shard_runs_and_writes_a_report() -> None:
     assert "-o faulthandler_timeout=900" in run
     assert "junit_family=xunit1" in run
     assert "--junitxml=" in run
+    # CIV-4e-2: 4 pytest-xdist workers, one file at a time each. tests/conftest.py
+    # gives each worker its own R8 databases. No `-x`: one run reports every
+    # failure. The guard below reads the controller's one report.
+    assert "-n 4 --dist loadfile" in run
+    assert " -x " not in f" {run} "
+    assert "--junitxml=junit/shard-${{ matrix.shard }}.xml" in run
 
 
 def test_the_timings_file_exists() -> None:
@@ -982,9 +988,39 @@ def test_the_decision_takes_no_always_list() -> None:
 
 
 def test_a_merge_of_main_in_the_delta_gives_the_normal_selection() -> None:
-    out = guard.repair_decision(["tests/unit/test_a.py"], ["abc123"], True, _gate_result([]), _NO_MOVE)
+    """With no diff of the two tested trees, a merge in the delta gives full."""
+    out = guard.repair_decision(
+        ["tests/unit/test_a.py"], ["abc123"], True, _gate_result([]), _NO_MOVE
+    )
     assert out["mode"] == "full" and out["files"] == []
     assert "merge" in out["reason"]
+
+
+def test_across_a_merge_the_tested_tree_diff_replaces_both_gates() -> None:
+    """CIV-4e-5. Across a merge, the set is the old failures plus the reach of
+    the tested-tree diff. The PR delta and main's move do not count."""
+    merges = ["abc123"]
+    tree = _gate_result(["tests/unit/test_tree.py"])
+    out = guard.repair_decision(["tests/unit/test_a.py"], merges, True, None, None, merge_gate=tree)
+    assert out["mode"] == "repair", out
+    assert out["files"] == sorted(["tests/unit/test_a.py", "tests/unit/test_tree.py", *_SAFETY])
+    assert "two tested trees" in out["reason"]
+    whole = guard.repair_decision(
+        [], merges, True, None, None, merge_gate=_gate_result([], full=True)
+    )
+    assert whole["mode"] == "full" and "tested trees" in whole["reason"]
+    for broken in (None, {"files": []}, {"full": False}, ["x"]):
+        out = guard.repair_decision([], merges, True, None, None, merge_gate=broken)
+        assert out["mode"] == "full" and "merge" in out["reason"], broken
+    # A force-push and an unknown history still win over a tree diff.
+    assert guard.repair_decision([], merges, False, None, None, merge_gate=tree)["mode"] == "full"
+    assert guard.repair_decision(None, merges, True, None, None, merge_gate=tree)["mode"] == "full"
+    # The same path filter as any repair selection.
+    odd = {"full": False, "files": ["-evil.py", "tests/unit/test_gone.py"]}
+    out = guard.repair_decision(
+        [], merges, True, None, None, lambda p: "gone" not in p, merge_gate=odd
+    )
+    assert out["mode"] == "full" and "empty" in out["reason"]
 
 
 def test_a_missing_or_broken_old_report_gives_the_normal_selection(tmp_path: Path) -> None:
@@ -1204,7 +1240,9 @@ def test_git_delta_reads_descent_merges_and_changed_files(tmp_path: Path, monkey
     assert descends and merges == [merged]
     # gate-meta reads the two parents of the checked-out merge, first parent
     # first. GitHub's pull/N/merge has main first and the PR head second.
-    assert guard.gate_meta() == {"base": new, "head": git("rev-parse", "main")}
+    assert guard.gate_meta() == {
+        "base": new, "head": git("rev-parse", "main"), "tree": git("rev-parse", "HEAD^{tree}"),
+    }  # fmt: skip
     # A force-push: the new head does not contain the old head.
     git("switch", "-q", "-c", "rewrite", base)
     other = commit("c.txt")
@@ -1219,7 +1257,13 @@ def test_read_meta_takes_only_two_full_shas(tmp_path: Path) -> None:
     sha = "a" * 40
     p.write_text(json.dumps({"base": sha, "head": sha}), encoding="utf-8")
     assert guard.read_meta(p) == {"base": sha, "head": sha}
-    for bad in ({"base": sha}, {"base": "main", "head": sha}, [sha, sha]):
+    p.write_text(json.dumps({"base": sha, "head": sha, "tree": "b" * 40}), encoding="utf-8")
+    assert guard.read_meta(p) == {"base": sha, "head": sha, "tree": "b" * 40}
+    bad_tree = (
+        {"base": sha, "head": sha, "tree": "HEAD"},
+        {"base": sha, "head": sha, "tree": None},
+    )
+    for bad in ({"base": sha}, {"base": "main", "head": sha}, [sha, sha], *bad_tree):
         p.write_text(json.dumps(bad), encoding="utf-8")
         assert guard.read_meta(p) is None
     assert guard.read_meta(tmp_path / "absent.json") is None
@@ -1284,7 +1328,10 @@ def _pr_tree(tmp_path: Path):
     return root, git, base0, old_head, new_head
 
 
-def _drive(tmp_path: Path, monkeypatch, root: Path, git, base0: str, old_head: str, new_head: str):
+def _drive(
+    tmp_path: Path, monkeypatch, root: Path, git, base0: str, old_head: str, new_head: str,
+    old_meta: dict | None = None,
+):  # fmt: skip
     """Check out the new merge, as pull_request does, and run the repair step."""
     git("switch", "-q", "--detach", "main")
     git("merge", "-q", "--no-ff", "-m", "merge", new_head)
@@ -1298,7 +1345,7 @@ def _drive(tmp_path: Path, monkeypatch, root: Path, git, base0: str, old_head: s
         subprocess.run,
         runs=[_run(id=99, head_sha=old_head)],
         jobs=[_job(1)],
-        meta={"base": base0, "head": old_head},
+        meta=old_meta or {"base": base0, "head": old_head},
         shards={1: passing},
     )
     monkeypatch.setattr(guard.subprocess, "run", fake)
@@ -1343,6 +1390,132 @@ def test_a_move_of_main_that_needs_the_full_suite_gives_the_normal_selection(
     line, gate, _ = _drive(tmp_path, monkeypatch, root, git, base0, old_head, new_head)
     assert line.startswith("full selection:") and "main" in line, line
     assert gate == {"full": True, "files": []}
+
+
+def _tested_tree(git, base: str, head: str) -> str:
+    """The tree of the merge commit that pull_request builds for ``base`` and
+    ``head``. A real ``git merge``, not ``merge-tree``, so the code under test
+    does not check itself."""
+    back = git("rev-parse", "--abbrev-ref", "HEAD")
+    git("switch", "-q", "--detach", base)
+    git("merge", "-q", "--no-ff", "-m", "pull merge", head)
+    tree = git("rev-parse", "HEAD^{tree}")
+    git("switch", "-q", back)
+    return tree
+
+
+def _merge_main_into_pr(root: Path, git, main_files: dict[str, str], *merge_args: str):
+    """main moves BEFORE the old run. The PR then merges main and adds a fix.
+    Returns the old run's meta, the new head and main's tip."""
+    git("switch", "-q", "main")
+    main1 = _commit(root, git, main_files, "main 1")
+    old_head = git("rev-parse", "pr~1")  # "pr 1": the head of the old run
+    old_meta = {"base": main1, "head": old_head, "tree": _tested_tree(git, main1, old_head)}
+    git("switch", "-q", "pr")
+    git("merge", "-q", "--no-ff", *merge_args, "-m", "merge main", "main")
+    new_head = _commit(root, git, {"docs/fix2.md": "a second fix\n"}, "pr 3: after the merge")
+    return old_meta, new_head, main1
+
+
+def test_across_a_merge_of_main_the_repair_reads_the_two_tested_trees(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """CIV-4e-5. main changed pkg.other before the old run, and the PR merged
+    main. The diff old head..new head holds other.py, but both tested trees
+    hold the same other.py. So its test stays out, and the round repairs."""
+    root, git, _base0, old_head, _ = _pr_tree(tmp_path)
+    old_meta, new_head, _ = _merge_main_into_pr(root, git, {"packages/pkg/pkg/other.py": "Y = 2\n"})
+    assert old_meta["head"] == old_head
+    assert git("log", "--merges", "--format=%H", f"{old_head}..{new_head}")  # a merge sits between
+    assert "packages/pkg/pkg/other.py" in git("diff", "--name-only", old_head, new_head)
+    line, gate, _ = _drive(
+        tmp_path, monkeypatch, root, git, old_meta["base"], old_head, new_head, old_meta
+    )
+    assert line.startswith("repair mode:") and "tested trees" in line, line
+    assert gate == {"full": False, "files": ["tests/unit/test_safe.py"]}
+
+
+def test_across_a_merge_a_tested_file_that_no_head_diff_names_still_runs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """CIV-4e-5. The case that a head diff plus main's move misses. main changed
+    pkg.leaf before the old run. The PR's merge kept the PR's leaf
+    (``-s ours``). No head diff and no main move names leaf.py, but the tested
+    leaf.py changed. The tree diff selects the test that imports it."""
+    root, git, _base0, old_head, _ = _pr_tree(tmp_path)
+    old_meta, new_head, main1 = _merge_main_into_pr(
+        root, git, {"packages/pkg/pkg/leaf.py": "X = 2\n"}, "-s", "ours"
+    )
+    assert "leaf.py" not in git("diff", "--name-only", old_head, new_head)
+    line, gate, _ = _drive(tmp_path, monkeypatch, root, git, main1, old_head, new_head, old_meta)
+    assert line.startswith("repair mode:"), line
+    assert "tests/unit/test_pr.py" in gate["files"]
+    assert "tests/unit/test_other.py" not in gate["files"]
+
+
+def test_across_a_merge_mains_later_move_joins_the_selection(tmp_path: Path, monkeypatch) -> None:
+    """main moves again after the PR's merge. This run's tree holds that move."""
+    root, git, _base0, old_head, _ = _pr_tree(tmp_path)
+    old_meta, new_head, main1 = _merge_main_into_pr(root, git, {"docs/main.md": "m\n"})
+    git("switch", "-q", "main")
+    _commit(root, git, {"packages/pkg/pkg/other.py": "Y = 3\n"}, "main 2: other moves")
+    line, gate, _ = _drive(tmp_path, monkeypatch, root, git, main1, old_head, new_head, old_meta)
+    assert line.startswith("repair mode:"), line
+    assert "tests/unit/test_other.py" in gate["files"]
+    assert "tests/unit/test_pr.py" not in gate["files"]
+
+
+@pytest.mark.parametrize("tree", [None, "wrong"])
+def test_across_a_merge_an_unproven_old_tree_gives_the_normal_selection(
+    tmp_path: Path, monkeypatch, tree: str | None
+) -> None:
+    """No recorded tree (a run from before CIV-4e-5), or a tree that the merge
+    of the old base and head does not rebuild: fail closed."""
+    root, git, base0, old_head, _ = _pr_tree(tmp_path)
+    old_meta, new_head, main1 = _merge_main_into_pr(root, git, {"docs/main.md": "m\n"})
+    if tree is None:
+        del old_meta["tree"]
+    else:
+        old_meta["tree"] = git("rev-parse", f"{base0}^{{tree}}")
+    line, gate, _ = _drive(tmp_path, monkeypatch, root, git, main1, old_head, new_head, old_meta)
+    assert line.startswith("full selection:") and "tested trees" in line, line
+    assert gate == {"full": True, "files": []}
+
+
+def test_a_rebase_onto_main_gives_the_normal_selection(tmp_path: Path, monkeypatch) -> None:
+    """The new head does not descend from the old head: no tree diff is read."""
+    root, git, _base0, old_head, _ = _pr_tree(tmp_path)
+    old_meta, _merged, main1 = _merge_main_into_pr(root, git, {"docs/main.md": "m\n"})
+    git("switch", "-q", "-c", "rebased", main1)
+    new_head = _commit(root, git, {"tests/unit/test_pr.py": "from pkg.leaf import X\n"}, "rebased")
+    line, gate, _ = _drive(tmp_path, monkeypatch, root, git, main1, old_head, new_head, old_meta)
+    assert line.startswith("full selection:") and "force-push" in line, line
+    assert gate == {"full": True, "files": []}
+
+
+def test_tested_diff_and_merged_tree_fail_closed(tmp_path: Path, monkeypatch) -> None:
+    """A conflict, an unknown commit and a git error each give None."""
+    root, git, base0, old_head, _ = _pr_tree(tmp_path)
+    monkeypatch.chdir(root)
+    good = _tested_tree(git, base0, old_head)
+    assert guard.merged_tree(base0, old_head) == good
+    # A conflict: both sides change the same line.
+    git("switch", "-q", "main")
+    left = _commit(root, git, {"packages/pkg/pkg/leaf.py": "X = 10\n"}, "left")
+    git("switch", "-q", "pr")
+    right = _commit(root, git, {"packages/pkg/pkg/leaf.py": "X = 20\n"}, "right")
+    assert guard.merged_tree(left, right) is None
+    assert guard.merged_tree("0" * 40, old_head) is None  # no such commit
+    meta = {"base": base0, "head": old_head, "tree": good}
+    assert guard.tested_diff({**meta, "tree": "0" * 40}) is None  # the rebuild differs
+    assert guard.tested_diff({**meta, "base": "0" * 40}) is None
+    assert guard.tested_diff({"base": base0, "head": old_head}) is None
+    # HEAD is "pr" here, so the diff holds what pr changed since old_head, and main's leaf.
+    assert guard.tested_diff(meta) is not None
+    # Any git error fails closed.
+    monkeypatch.setattr(guard, "_git", lambda *a: subprocess.CompletedProcess(a, 128, "", "boom"))
+    assert guard.tested_diff(meta) is None
+    assert guard.merged_tree(base0, old_head) is None
 
 
 def test_a_run_with_no_gate_meta_gives_the_normal_selection(tmp_path: Path, monkeypatch) -> None:
@@ -1498,3 +1671,74 @@ def test_check_names_the_file_of_a_skip_on_a_workspace_package(tmp_path: Path) -
     assert any(
         "a workspace package is not installed" in p and "test_pkg.py" in p for p in problems
     ), problems
+
+
+# ── CIV-4e-4 (task 4500): a FULL shard collects only its own files ──────────
+
+
+def test_full_file_groups_cover_every_file_once_and_balance() -> None:
+    files = [f"tests/unit/test_{i:02d}.py" for i in range(40)]
+    secs = {f: float(i % 7 + 1) for i, f in enumerate(files)}
+    groups = guard.full_file_groups(files, secs, count=8)
+    assert groups is not None and len(groups) == 8
+    flat = [f for g in groups for f in g]
+    assert sorted(flat) == sorted(files), "each file in exactly one group"
+    loads = [sum(secs[f] for f in g) for g in groups]
+    assert max(loads) - min(loads) <= max(secs.values())
+    assert guard.full_file_groups(files, secs, count=8) == groups, "the same input gives the same groups"
+
+
+def test_full_file_groups_fall_back_together() -> None:
+    files = [f"tests/unit/test_{i}.py" for i in range(5)]
+    assert guard.full_file_groups(files, None) is None, "no timings: the old split"
+    assert guard.full_file_groups(files, {files[0]: 1.0}, count=8) is None, "an empty group: the old split"
+    # A file with no timing counts DEFAULT_FILE_S and still gets a group.
+    many = [f"tests/unit/test_{i:02d}.py" for i in range(16)]
+    groups = guard.full_file_groups(many, {many[0]: 1.0}, count=8)
+    assert groups is not None and sorted(f for g in groups for f in g) == many
+
+
+def test_unit_test_files_lists_what_pytest_collects(tmp_path: Path) -> None:
+    unit = tmp_path / "tests" / "unit"
+    (unit / "sub").mkdir(parents=True)
+    (unit / "__pycache__").mkdir()
+    for name in ("test_a.py", "b_test.py", "_helper.py", "conftest.py", "sub/test_c.py", "test_fence.py"):
+        (unit / name).write_text("", encoding="utf-8")
+    (unit / "__pycache__" / "test_x.py").write_text("", encoding="utf-8")
+    got = guard.unit_test_files(tmp_path, ignored="--ignore=tests/unit/test_fence.py")
+    assert got == ["tests/unit/b_test.py", "tests/unit/sub/test_c.py", "tests/unit/test_a.py"]
+
+
+def test_select_gives_a_full_shard_its_own_files(tmp_path: Path, monkeypatch, capsys) -> None:
+    unit = tmp_path / "tests" / "unit"
+    unit.mkdir(parents=True)
+    names = [f"tests/unit/test_{i:02d}.py" for i in range(16)]
+    for n in names:
+        (tmp_path / n).write_text("", encoding="utf-8")
+    (tmp_path / ".test_durations").write_text(
+        json.dumps({f"{n}::test_x": float(i + 1) for i, n in enumerate(names)}), encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    seen: list[str] = []
+    for shard in range(1, guard.ALL_SHARDS + 1):
+        assert guard.main(["select", "--full", "true", "--group", str(shard)]) == 0
+        out = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+        assert out["mode"] == "full"
+        assert out["splits"] == str(guard.ALL_SHARDS)
+        assert out["paths"], shard
+        seen += out["paths"].split()
+    assert sorted(seen) == names, "the shards together run each file once"
+    # No --group (the PC lane): paths stay empty, so the old split runs.
+    assert guard.main(["select", "--full", "true"]) == 0
+    out = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    assert out["paths"] == ""
+
+
+def test_the_shard_step_drops_the_split_only_for_a_full_file_list() -> None:
+    test = _jobs()["test"]
+    pick = next(s for s in test["steps"] if s.get("id") == "pick")["run"]
+    assert '--group "${{ matrix.shard }}"' in pick
+    run = next(s for s in test["steps"] if s.get("name") == "Run unit tests (this shard)")["run"]
+    assert 'if [ "$SHARD_MODE" = "full" ] && [ -n "$SHARD_TARGETS" ]; then' in run
+    assert "$PRESPLIT && SPLIT=\"\"" in run
+    assert "$SPLIT \\" in run

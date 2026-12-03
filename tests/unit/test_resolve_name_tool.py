@@ -220,7 +220,10 @@ class TestTheFlag:
 
 class TestTheRouteTakesNoTenant:
     def test_the_route_takes_the_name_and_the_kinds_and_nothing_else(self):
-        assert set(inspect.signature(names.resolve_names).parameters) == {"name", "kinds", "user"}
+        # KG-7 adds `card`, a plain switch of the card mode. It carries no
+        # tenant and no identity (R11).
+        assert set(inspect.signature(names.resolve_names).parameters) == {
+            "name", "kinds", "card", "user"}
 
     def test_a_signed_out_caller_is_refused(self, apps):
         known = member(*ALL)

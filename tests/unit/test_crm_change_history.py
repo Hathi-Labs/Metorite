@@ -9,7 +9,8 @@ Spec: ``project-docs/specs/crm_conversational.md`` §8 CRM-M1 and §4 (D164).
   PENDING (CRM-M1 PR 2) or OUT (with a reason). A new route that is in no
   list fails, and so does a list entry that names no route (done when 1).
 - ``change_log.log_change`` is the one writer of ``crm_change_log``.
-- Each area has an Undo function, except ``setup``, which no Undo reverses.
+- Each area has an Undo function, except the areas of ``NO_UNDO_AREAS``,
+  which no Undo reverses.
 - The migration (341) has the tenant key, FORCE RLS and the tenant policy, the
   one Undo index and the guard trigger. The generated phases carry the table.
 - The chat reaches ``crm_change_history`` through the ``crm-records`` pack.
@@ -93,6 +94,11 @@ LOGGED: dict[str, str] = {
     "POST /crm/rules": "a business rule (team, or own for a member's rule)",
     "PATCH /crm/rules/{rule_id}": "a business rule edit",
     "POST /crm/rules/pending/{rule_id}": "the confirm of a rule from the chat, via chat",
+    # Task 3971: no Undo of the history reverses these four rows.
+    "POST /crm/mapping/suggestions/{slot}/approve": "a field map suggestion used (company)",
+    "POST /crm/mapping/suggestions/{slot}/undo": "a field map suggestion undone (company)",
+    "POST /crm/mapping/suggestions/{slot}/dismiss": "a field map suggestion dismissed (company)",
+    "POST /crm/analysis/rerun": "a started AI analysis (company); a running one logs nothing",
 }
 
 #: The Undo route. Each Undo function logs through the helper of its area,
@@ -119,9 +125,6 @@ PENDING: dict[str, str] = {
     "POST /crm/mapping/plans": "the mapping plan (the row points to the version)",
     "POST /crm/mapping/plans/{version}/approve": "the mapping plan",
     "POST /crm/mapping/plans/{version}/restore": "the mapping plan",
-    "POST /crm/mapping/suggestions/{slot}/approve": "the mapping suggestions",
-    "POST /crm/mapping/suggestions/{slot}/undo": "the mapping suggestions",
-    "POST /crm/mapping/suggestions/{slot}/dismiss": "the mapping suggestions",
     "POST /crm/questions/{question_id}/answer": "the open questions",
     "POST /crm/questions/{question_id}/dismiss": "the open questions",
     "DELETE /crm/questions/{question_id}/dismiss": "the open questions",
@@ -148,7 +151,6 @@ OUT: dict[str, str] = {
     "POST /crm/connection/zoho/start": "the connection, not a set-up value",
     "POST /crm/connection/disconnect": "the connection, not a set-up value",
     "POST /crm/sync/zoho": "starts a sync run; it changes no set-up value",
-    "POST /crm/analysis/rerun": "starts the analysis; it changes no set-up value",
     "POST /crm/mapping/preview": "a READ ONLY preview; it writes nothing",
     "POST /crm/verified-queries/match": "a READ that uses POST so the member's words stay out of URLs; it writes nothing (SEM-8)",
     "POST /crm/rules/propose": "holds a rule in Redis; it saves nothing",
@@ -174,6 +176,8 @@ OUT: dict[str, str] = {
     "DELETE /crm/deals/{deal_id}/contacts/{contact_id}": "a record write",
     "PATCH /crm/modules/{module}/records/{record_id}": "a record write",
     "POST /crm/leads/{lead_id}/convert": "a record write",
+    # WS-OPS OPM-1b: a Studio record; the object store writes its own history row.
+    "POST /crm/products": "a record write (a Studio record of the system package crm)",
 }
 
 
@@ -188,11 +192,16 @@ def test_the_start_over_keeps_the_history() -> None:
     assert "crm_change_log" not in core.RESET_TABLES
 
 
+#: The areas that no Undo of the history reverses. Each row of them says
+#: ``reversible: false`` (task 3971 adds the last two).
+NO_UNDO_AREAS = frozenset({"setup", "mapping_suggestion", "analysis"})
+
+
 def test_each_area_has_an_undo_except_the_setup() -> None:
     from gateway.routes import crm  # noqa: F401 — registers the Undo functions
     from gateway.routes.crm import change_log
 
-    assert change_log.undo_areas() == set(change_log.AREAS) - {"setup"}
+    assert change_log.undo_areas() == set(change_log.AREAS) - NO_UNDO_AREAS
     assert change_log.ADMIN_AREAS.issubset(change_log.AREAS)
     assert change_log.ADMIN_AREAS.isdisjoint({"view", "rule"})
 
@@ -771,10 +780,20 @@ async def test_the_undo_of_an_added_pipeline_stage_that_moved_since_is_refused(
 
 
 async def _until_it_waits(p: Any, call: asyncio.Task) -> None:
-    """Wait until a statement of the cluster waits on a lock, or *call* ends."""
+    """Wait until a statement of this database waits on a lock, or *call* ends.
+
+    CIV-4e-2: the probe names this database. Under pytest-xdist another
+    worker's database shares the server, and its waiter must not end the wait.
+    It reads pg_stat_activity, not pg_locks: a row-lock wait is a
+    `transactionid` lock, and pg_locks gives that lock no database.
+    """
     for _ in range(150):
         with p.admin_engine.begin() as c:
-            if c.execute(text("SELECT count(*) FROM pg_locks WHERE NOT granted")).scalar():
+            if c.execute(text(
+                "SELECT count(*) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND wait_event_type = 'Lock' "
+                "AND pid <> pg_backend_pid()",
+            )).scalar():
                 return
         if call.done():
             return

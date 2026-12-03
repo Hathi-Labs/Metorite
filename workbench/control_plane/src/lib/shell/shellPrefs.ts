@@ -97,6 +97,8 @@ onClear(() => {
   setChatTopics(false);
   // A new member: the Agents lenses are off until their own read says so (AMR-1).
   setAgentLenses(false);
+  // A new member: the catalog console is off until their own read says so (INT-UX).
+  setIntegrationsCatalog(false);
 });
 
 /** Tests only: start a new page. */
@@ -386,6 +388,57 @@ export function __setAgentLensesForTests(on: boolean): void {
   setAgentLenses(on);
 }
 
+// ── The catalog console (INT-UX, `integrations_console.md` §3.10) ──────────
+//
+// `integrations_catalog` is a fact of the server, as `agent_lenses` is:
+// `INTEGRATIONS_CATALOG_ORGS` on the gateway holds the member's org.
+// Integrations draws Browse, the MCP servers page and the connect cards only
+// when it is true. The shell read is the one writer. Before the read answers,
+// after a failed read and after a member change, it reads as off.
+
+let integrationsCatalogHere = false;
+const integrationsCatalogListeners = new Set<() => void>();
+
+function setIntegrationsCatalog(on: boolean): void {
+  if (integrationsCatalogHere === on) return;
+  integrationsCatalogHere = on;
+  integrationsCatalogListeners.forEach((l) => l());
+}
+
+/**
+ * The catalog switch in an answer: true only when the gateway says
+ * `integrations_catalog: true`. A missing field, as from an older gateway, is off.
+ */
+export function integrationsCatalogOn(body: unknown): boolean {
+  return (
+    !!body && typeof body === "object" && (body as { integrations_catalog?: unknown }).integrations_catalog === true
+  );
+}
+
+/** What the last shell read of this page said about the catalog console. */
+export function integrationsCatalogAllowed(): boolean {
+  return integrationsCatalogHere;
+}
+
+/** Live: whether Integrations draws the catalog console (INT-UX). */
+export function useIntegrationsCatalogOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      integrationsCatalogListeners.add(l);
+      return () => {
+        integrationsCatalogListeners.delete(l);
+      };
+    },
+    integrationsCatalogAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the catalog console. */
+export function __setIntegrationsCatalogForTests(on: boolean): void {
+  setIntegrationsCatalog(on);
+}
+
 export async function readShellPrefs(): Promise<StoredShell> {
   const res = await fetch(SHELL_PREFS_PATH, { cache: "no-store" });
   if (!res.ok) throw new Error(`shell layout ${res.status}`);
@@ -409,6 +462,8 @@ export async function readShellPrefs(): Promise<StoredShell> {
   setChatTopics(chatTopicsOn(body));
   // And it tells the Agents view of Projects whether it draws the lenses (AMR-1).
   setAgentLenses(agentLensesOn(body));
+  // And it tells Integrations whether it draws the catalog console (INT-UX).
+  setIntegrationsCatalog(integrationsCatalogOn(body));
   return layout;
 }
 

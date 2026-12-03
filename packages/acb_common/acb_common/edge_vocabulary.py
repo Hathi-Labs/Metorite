@@ -62,7 +62,8 @@ class Relation:
 #: The relations that a writer of today writes (kg §4.1). ``links_to`` is the
 #: page row of ``sync_page_links``. The KG-4 sweep writes the next seven, and
 #: the KG-5 forms add ``participant``, ``domain_company`` and the address half
-#: of ``attendee``.
+#: of ``attendee``. KG-20 adds ``books_customer``: a customer of a Zoho Books
+#: connection, by its address, its domain and its E.164 phone.
 RELATIONS: dict[str, Relation] = {r.name: r for r in (
     Relation("links_to", ("page",), NODE_KINDS, "EXTRACTED", "source"),
     Relation("deal_contact", ("deal",), ("contact",), "EXTRACTED", "app", "crm"),
@@ -77,6 +78,8 @@ RELATIONS: dict[str, Relation] = {r.name: r for r in (
     Relation("participant", ("email", "whatsapp"), ("person", "contact"),
              "EXTRACTED", "source", ambiguous=True),
     Relation("domain_company", ("email",), ("company",), "EXTRACTED", "source"),
+    Relation("books_customer", ("connection_record",), ("company", "contact"),
+             "EXTRACTED", "source", ambiguous=True),
 )}
 
 #: The node kinds of each app whose one access rule covers both ends.

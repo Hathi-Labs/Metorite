@@ -1,6 +1,8 @@
 # The proactive loop: a member model, and nudges that learn from the member
 
-**Status: PROPOSED, 2026-11-16. This spec builds nothing.** Verified against
+**Status: PROPOSED, except LOOP-28 to LOOP-34: ACTIVE for the accepted parts
+(D235, D236, 2026-11-28).** Written 2026-11-16. This spec builds nothing.
+Verified against
 the code on 2026-11-16, at `origin/main` `320b04375`. Metorite task 3439, in the
 project "Personalization & Memory System".
 
@@ -11,6 +13,9 @@ hold in the code. It ships dark behind `MY_DAY_LEARN_ORGS`, default empty.
 **LOOP-4b is BUILT, 2026-11-26** (task 4006, no migration). The pins W1 to W5
 of §7.2 hold in the code. "Why am I seeing this" is dark behind the same flag,
 `MY_DAY_LEARN_ORGS`. The flip waits for the owner preview (D218).
+
+**LOOP-4c is BUILT, 2026-11-28** (task 4008, no migration). Row 7 of §7.2 says
+that a lowered kind sends no interrupt. It is dark behind the same flag.
 
 **LOOP-5 is BUILT, 2026-11-26** (task 3445, no migration). The pins L1 to L10
 of §7.3 hold in the code. Reach lowers a kind one class for one member, and no
@@ -219,9 +224,11 @@ evidence, `chat_run_continuity.md` §8 and `number_sense.md` state the fact of
 5. **No second store of member preference** (`personalization.md` §12.6).
 6. **No new card kind for a decision.** A decision uses the waiting cards that
    exist (§4.5).
-7. **No shared table of findings.** A stored finding lives in the table of its
-   app. `pm_alignment_findings` will be the first such table, when ALN-7
-   builds it (`project_alignment.md` §4.3). No migration holds it yet.
+7. **No table that mixes apps.** A stored finding lives in the table of its
+   app. `pm_alignment_findings` will be the first such table. SF-3b (task
+   4384, `software_factory.md` §3.3b) builds it, with the triage verdict as
+   its first check kind. ALN-7 adds the rule rows (`project_alignment.md`
+   §4.3).
 8. **No push approves anything** (D-RES-5).
 
 ---
@@ -869,8 +876,22 @@ audit on the same day checked each pin against the code. LOOP-4b is built, and
 | 5b | The affinity is below 0, and the card is no needs card | "In today's count of the last 30 days, you marked this kind \"Not useful\" more than you acted on it, so it ranks lower." |
 | 5c | The affinity is below 0, and the card is a needs card | "In today's count, your \"Not useful\" marks on this kind outnumber your acts. This card needs you, so they do not lower it." |
 | 6 | `visits` is 1 or more, and the id is not in `acted` | "You saw it 1 time today, so it ranks a little lower." or "N times" |
+| 7 | The main kind alone has a reaching class, the card with `Learned.lowered` has none, and no kind of the card is `block_soon` (LOOP-4c) | "In today's count, you marked this kind \"Not useful\" 3 times or more, so it is not sent to you as an interrupt. It stays here." |
 
 The affinity is the day value of P6, so the sentences of rows 5a, 5b and 5c name today's count.
+
+**Row 7** (LOOP-4c). `reach.classes.reach_class` gives both classes, so
+`feed_why` holds no copy of L2 to L4. `interrupt` and `urgent` are the reaching
+classes. The number comes from `state.LOWER_AFTER`.
+
+- The main kind alone must reach, because the sentence says "this kind". So a
+  card whose only reaching kind is a folded one says nothing.
+- A card with `block_soon` says nothing. With `BRIEF_EXCEPTIONS` on, Reach can
+  set `facts.notify_me`, and the feed answer does not hold that fact.
+- The sentence speaks of this card and its kind. A "Tell me on WhatsApp"
+  request is another signal, and the learner never lowers it (L3).
+- Reach reads the set on its own pass. After a learned fault there, the pass
+  fails open (L7), and the card can still interrupt.
 
 - **W4, the read.** `lib/shell/feed.ts` reads `why_seen` into `FeedCard`
   (`readCard`). It keeps strings only, and it leaves the key out when the list
@@ -886,7 +907,8 @@ The affinity is the day value of P6, so the sentences of rows 5a, 5b and 5c name
 - **W4, the box.** The component `WhyBox` shows one sentence for each line, and
   a "Hide" `Button`. "Hide" returns the focus to the control that opened the
   menu. When the card loses its sentences, the box closes. It opens again only
-  from the menu. In the card layout the box follows the why line. In the row
+  from the menu. The box takes the focus when it opens, so a screen reader says
+  it (LOOP-4c). In the card layout the box follows the why line. In the row
   layout the why line sits in a truncated paragraph, so the box is a
   `basis-full` block at the end of the section. It uses the tokens of the design
   system.
@@ -894,8 +916,6 @@ The affinity is the day value of P6, so the sentences of rows 5a, 5b and 5c name
   of MD-9, because the judged path changes no live card. "Tell My Day why",
   "Stop showing <kind>" and the undo of a lowered class (L9). A menu item on a
   reminder card, because the Reminders band draws those cards with no feed menu.
-  The sentence about the brief for a lowered kind: it needs LOOP-5, and
-  task 4008 (LOOP-4c) holds it.
 
 **Done when.**
 
@@ -1203,7 +1223,7 @@ rung. Each LOOP row names its board task, under task 3439.
 | **LOOP-3** (task 3443) | 1 | `CORE_EVENTS_ORGS` for HathiLabs. It gives a week of event evidence before rung 4 adds emit sites | `ai_studio.md` E12 | LOOP-Q4 | One person edit logs one `people.person.updated` event. The reload line is in the task | LOW · AGENT-SAFE under the `enforcement-flip` grant to 2026-11-30. After that date, OWNER-GATE |
 | **LOOP-4a** (task 3444) | 2 | MD-9, part 1, the server half: the flag `MY_DAY_LEARN_ORGS`, `affinity` from the one count read, and the `mutes` key on the feed. Dark | `my_day_feed.md` MD-9, §6.6, §7. The pins of §7.2 | None | The pins P1 to P6 of §7.2. Five cards of a kind shown and three "Not useful" give the affinity −12. A needs card never leaves the feed. A mute changes the feed and not the bell. One module reads the counts | STANDARD · AGENT-SAFE. The flip is `enforcement-flip` |
 | **LOOP-4b** (task 4006), BUILT 2026-11-26, dark | 2 | "Why am I seeing this": the card field, the sentences, the menu item and the box | `my_day_feed.md` MD-9. The pins of §7.2 | LOOP-4a | The pins W1 to W5 and their done-when | STANDARD · AGENT-SAFE, dark |
-| **LOOP-4c** (task 4008) | 2 | The sentence of "Why am I seeing this" for a lowered kind | This spec §7.2 W5, §7.3 | LOOP-4b, LOOP-5 | The sentence is true under L3 and L4 | STANDARD · AGENT-SAFE, dark |
+| **LOOP-4c** (task 4008), BUILT 2026-11-28, dark | 2 | The sentence of "Why am I seeing this" for a lowered kind | This spec §7.2 W5, §7.3 | LOOP-4b, LOOP-5 | The sentence is true under L3 and L4 | STANDARD · AGENT-SAFE, dark |
 | **LOOP-5** (task 3445), BUILT 2026-11-26, dark | 2 | The class that the learner lowers for one member (§7.3, pins L1 to L10): the step down in `classes.py`, a `lowered` argument of `plan.interrupt_candidates`, `Learned.lowered`, `Applied.lowered` and `loop.Snapshot.lowered`, and the set in `loop.member_pass` and `routes.reach_preview` | `proactive_reach.md` §4.2, §5.1. This spec §7.3 | LOOP-4a | The pins L1 to L10. A member with 3 "Not useful" on a kind in 30 days gets the kind one class lower, and `GET /reach/preview` shows no interrupt of it. Another member of the org keeps the class. No path raises a class. With the flag off, reach plans as before. `TestTheLearnerLowers` in `tests/unit/test_reach_plan.py` holds five cases. The step never raises a class, and it moves one place. The kinds of L3 never move. Both branches of L4 apply the step. `pair` does not change. Two members with the same cards get different plans. An R8 case in `tests/unit/test_my_day_state_r8.py` lowers the kind for one member only | STANDARD · AGENT-SAFE, dark behind `MY_DAY_LEARN_ORGS`. The flip is `enforcement-flip` |
 | **MM-1** | 3 | The act record (task 2878), with the acts of §5.3 | `personalization.md` §19.4 | None | The fences of §19.10, and each new act has its seam | HIGH · AGENT-SAFE, dark |
 | **MM-2**, **PZ-15**, **MM-5** | 3 | Habits (2879), proposals with Undo (309), a habit to a kept habit (2882) | `personalization.md` §12, §19 | MM-1 | Their own rows | Their own tiers · AGENT-SAFE |

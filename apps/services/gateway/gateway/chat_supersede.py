@@ -570,13 +570,28 @@ async def _recover_if_dead(thread_id: str) -> None:
         _log.warning("chat.supersede_liveness_failed", thread_id=thread_id[:12])
 
 
-async def settle_active_run(thread_id: str, actor: str) -> bool:
+async def settle_active_run(
+    thread_id: str, actor: str, *, organization_id: str | None,
+) -> bool:
     """Stop the member's own run on *thread_id*, and wait for it to end.
 
     Returns True when a run was stopped. Refuses when the run is somebody
     else's: an edit must not destroy another person's turn.
+
+    *organization_id* is the session's tenant (R5). The route checks the run
+    first (``rooms.refuse_run_of_another_org``). This is the second check
+    (task 4831): a live run that ``run_liveness.run_control_verdict`` calls
+    ``foreign`` refuses the edit at once, with a 409 that names nobody. So no
+    cancel is sent, no wait runs, and no log line says that a run stopped.
+    ``cancel_run`` also gets the org, and refuses such a run too.
+
+    *organization_id* is the session's org. The Stop mark of the run is
+    keyed by it (``stream_relay.cancel_run``, task 4348).
     """
     try:
+        from orchestrator.run_liveness import (  # noqa: PLC0415
+            RUN_FOREIGN, run_control_verdict,
+        )
         from orchestrator.stream_relay import (  # noqa: PLC0415
             cancel_run, get_detached_task, get_run_actor, is_active,
         )
@@ -595,6 +610,14 @@ async def settle_active_run(thread_id: str, actor: str) -> bool:
     except Exception:  # noqa: BLE001
         _log.warning("chat.supersede_probe_failed", thread_id=thread_id[:12])
         return False
+    # Before the owner check, so a run of another org never names its member.
+    if await run_control_verdict(thread_id, organization_id) == RUN_FOREIGN:
+        _log.warning("chat.supersede_refused_other_org", thread_id=thread_id[:12])
+        raise SupersedeRefused(
+            "run_in_progress", 409,
+            "A run is in progress on this conversation. Wait for it to end, "
+            "then edit your message.",
+        )
     me = (actor or "").strip().lower()
     if owner and me and owner.strip().lower() != me:
         raise SupersedeRefused(
@@ -603,7 +626,7 @@ async def settle_active_run(thread_id: str, actor: str) -> bool:
             "to end, then edit your message.",
         )
     # cancel_run waits for a local task, its persist hook included.
-    await cancel_run(thread_id)
+    await cancel_run(thread_id, organization_id=organization_id)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _SETTLE_TIMEOUT_S
     while loop.time() < deadline:
@@ -631,7 +654,7 @@ async def supersede_turn(
     The caller has checked that *actor* may send in the room. Raises
     :class:`SupersedeRefused`.
     """
-    await settle_active_run(thread_id, actor)
+    await settle_active_run(thread_id, actor, organization_id=organization_id)
     plan = await asyncio.to_thread(
         supersede_rows, thread_id, superseded_id,
         actor=actor, keep_ids=list(keep_ids), shared=shared,

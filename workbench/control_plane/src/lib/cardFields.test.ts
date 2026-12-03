@@ -240,6 +240,21 @@ describe("the cards of the CRM setup questions (task 3955)", () => {
   });
 });
 
+describe("the cards of a change, an Undo and a clear of a CRM question (P-3e, task 3955)", () => {
+  // Mutation caught: drop a line of CARD_FIELDS and the key reads as raw words.
+  it("names the answer now, the new answer and the member's own pick", () => {
+    expect(fieldSpec("in use now").label).toBe("In use now");
+    expect(fieldSpec("new answer").label).toBe("New answer");
+    expect(fieldSpec("your pick").label).toBe("Your pick");
+    const body = parseCardBody(
+      "This changes an answer for the whole organization.\n" +
+        "in use now: «Grand Total», set by «Veena Rao»\n" +
+        "new answer: «Sub Total»",
+    );
+    expect(body.fields.map((f) => f.label)).toEqual(["In use now", "New answer"]);
+  });
+});
+
 describe("the color kind (PJP-1)", () => {
   it("the one `color` key draws a swatch for status, tag and type cards alike", () => {
     expect(fieldSpec("color").kind).toBe("color");

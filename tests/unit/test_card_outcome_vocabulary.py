@@ -477,7 +477,9 @@ def test_the_chat_cards_hold_the_same_rows() -> None:
     test reads this side."""
     ts = CARD_OUTCOMES_TS.read_text(encoding="utf-8")
     body = ts[ts.index("export const CARD_OUTCOME_TEXTS"):]
-    body = body[:body.index("};")]
+    body = body[:body.index("\n};")]
+    # AROH-3b: a branded word is a template. The pin reads the default brand.
+    body = re.sub(r"`([^`\"]*)`", lambda m: '"' + m.group(1).replace("${productName()}", "Metorite") + '"', body)
     rows = re.findall(
         r'^\s+"?([a-z ]+?)"?: \{ lead: "([^"]+)", happened: "([^"]+)", next: "([^"]+)" \},$',
         body, re.MULTILINE)

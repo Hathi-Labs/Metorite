@@ -217,7 +217,7 @@ def test_the_exact_arm_is_served_by_an_index(seeded):
         title_words=route._title_words_clause(["#7"]),
     )
     params = {
-        **vis.params, "term": "%#7%", "prefix": "#7%", "number": 7, "cap": 51,
+        **vis.params, "term": "%#7%", "prefix": "#7%", "number": 7, "id_prefix": None, "cap": 51,
         "q_w0": "%#7%", "needles": ["#7"],
         "description_rank": route.DESCRIPTION_RANK,
         "snippet_lead": route.SNIPPET_LEAD, "snippet_window": route.SNIPPET_WINDOW,
@@ -289,7 +289,7 @@ def vis_seeded(seeded):
     org = seeded["org_a"]
     tag = uuid.uuid4().hex[:6]
     base = 900_000 + (uuid.uuid4().int % 50_000) * 10
-    made: dict[str, Any] = {"org": org, "tag": tag, "projects": {}, "numbers": {}}
+    made: dict[str, Any] = {"org": org, "tag": tag, "projects": {}, "numbers": {}, "ids": {}}
     with eng.begin() as c:
         statuses: dict[tuple[str, str], str] = {}
         for key, subject in (("G", VIS_ACTOR), ("H", VIS_OTHER),
@@ -337,6 +337,7 @@ def vis_seeded(seeded):
                  "s": statuses[(proj, cat)], "a": ACTOR, "o": org, "n": number,
                  "arch": archived},
             ).scalar_one())
+            made["ids"][name] = tid
             if assignee:
                 c.execute(
                     text(
@@ -469,3 +470,51 @@ async def test_a_hidden_number_answers_exactly_what_a_missing_one_does(
         assert {k: v for k, v in hidden.items() if k != "query"} == {
             k: v for k, v in missing.items() if k != "query"
         }, name
+
+
+
+# ── IDLE-1b (task 4234): a short id, ``mt-`` and 8 hex digits ───────────────
+
+
+def _short(task_id: str) -> str:
+    return "mt-" + task_id.replace("-", "")[:8]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["lower", "upper", "spaced"])
+async def test_a_short_id_returns_that_task_and_only_this_orgs(seeded, monkeypatch, shape):
+    tid = seeded["tasks"][("org_a", 9)]
+    q = {"lower": _short(tid), "upper": "mt-" + tid[:8].upper(), "spaced": f"  {_short(tid)} "}[shape]
+    body = await _search(seeded, monkeypatch, q)
+    assert [(r["id"], r["rank"]) for r in body["rows"]] == [(tid, 0)]
+
+
+@pytest.mark.asyncio
+async def test_another_orgs_short_id_answers_like_a_missing_one(seeded, monkeypatch):
+    """R5: the tenant is in the WHERE, so a short id cannot reach org B."""
+    other = await _search(seeded, monkeypatch, _short(seeded["tasks"][("org_b", 7)]))
+    taken = {t.replace("-", "")[:8] for t in seeded["tasks"].values()}
+    free = next(f"{n:08x}" for n in range(1, 1 << 20) if f"{n:08x}" not in taken)
+    missing = await _search(seeded, monkeypatch, f"mt-{free}")
+    assert other["rows"] == [] and missing["rows"] == []
+    assert {k: v for k, v in other.items() if k not in ("query", "_sessions")} == {
+        k: v for k, v in missing.items() if k not in ("query", "_sessions")}
+
+
+@pytest.mark.asyncio
+async def test_a_restricted_reader_sees_by_short_id_exactly_what_text_shows(vis_seeded, monkeypatch):
+    """The grant axis: a short id of an ungranted, archived or triage task is
+    no hit, exactly as its task number is no hit."""
+    for name, tid in vis_seeded["ids"].items():
+        body = await _search_as_alice(vis_seeded, monkeypatch, _short(tid))
+        want = [name] if name in VIS_SEEN else []
+        assert _names(body) == want, f"{_short(tid)} ({name}) on /projects/search"
+
+
+@pytest.mark.asyncio
+async def test_a_short_id_that_is_not_one_stays_a_text_query(seeded, monkeypatch):
+    """Seven or nine hex digits, or a letter past f, is text and not a lookup."""
+    tid = seeded["tasks"][("org_a", 9)]
+    for q in ("mt-" + tid[:7], "mt-" + tid[:8] + "0", "mt-zzzzzzzz"):
+        body = await _search(seeded, monkeypatch, q)
+        assert all(r["rank"] != 0 for r in body["rows"]), q

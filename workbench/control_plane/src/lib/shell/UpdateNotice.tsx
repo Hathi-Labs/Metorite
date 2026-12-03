@@ -28,6 +28,7 @@ import {
   outageCovered,
   probeHealth,
 } from "./serviceHealth";
+import { productName } from "@/lib/brand";
 
 const KEY = "service-health";
 const UPDATED_MS = 60_000;
@@ -35,25 +36,25 @@ const UPDATED_MS = 60_000;
 /** The words, in one place, so a test can read them. */
 export const COPY = {
   updating: {
-    title: "Metorite is updating",
+    title: `${productName()} is updating`,
     description:
       "This usually takes under a minute. Keep this page open. It reconnects by itself.",
   },
   busy: {
-    title: "Metorite is busy",
+    title: `${productName()} is busy`,
     description:
       "It is catching up, which can happen during an update. This usually takes under a minute. Keep this page open.",
   },
   ready: {
-    title: "Metorite has caught up",
+    title: `${productName()} has caught up`,
     description: "If something did not save while it was busy, try it again.",
   },
   offline: {
     title: "You are offline",
-    description: "Metorite reconnects by itself when your internet connection is back.",
+    description: `${productName()} reconnects by itself when your internet connection is back.`,
   },
   back: {
-    title: "Metorite is back",
+    title: `${productName()} is back`,
     description: "If something did not save while it was updating, try it again.",
   },
   online: {
@@ -61,7 +62,7 @@ export const COPY = {
     description: "If something did not save while you were offline, try it again.",
   },
   updated: {
-    title: "Metorite was updated",
+    title: `${productName()} was updated`,
     description: "Reload to get the new version. Save what you are typing first.",
   },
 } as const;

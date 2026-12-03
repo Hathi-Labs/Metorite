@@ -306,6 +306,11 @@ NOT_ON_THE_EXPORT = {
     # filter holds it yet, so `lib/export.ts` never sends it. T-2 (task 2533)
     # builds the team chip, and the export must take the value in that slice.
     "team",
+    # WS-SF SF-7a (task 4380, `software_factory.md` §4.2.1). The Issues filter
+    # of a linked project. The list and the board send it, and no page filter
+    # holds it, so `lib/export.ts` never sends it. The export does not take it
+    # in that slice.
+    "from_issues",
 }
 
 

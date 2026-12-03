@@ -2,7 +2,7 @@
 
 > **Product:** Metorite · **Feature:** Workflows app (`/workflows`) · **Updated:** 2026-11-12 · **Version:** 0.3 · **code check of 2026-08-03 is old. The 2026-11-13 check covers only the trigger path in §6 and the F13 note**
 > **Status:** 🔄 Slices 1+2 built — data model (migration 132) + gateway API + MAF compiler/engine + `/workflows` visual editor + Module Studio + **Workflow Copilot (F14)** + **keyword capability search (F15; semantic → BO‑22)** + **event triggers (F10)** + **approval node with pause/resume via the Action Broker inbox (F11)** + **workflows as agent tools (F13)** + **run-history drill-in (F9 complete: a history row replays its recorded node results onto the canvas)** + **F1/F6 complete (gallery search + duplicate/delete, version rollback via the status-badge popover)** + **F3's logic vocabulary complete (wait node — inline under a minute, durable pause above it; approval and wait now both in the catalog/palette)**. All five trigger kinds live: manual, api, webhook, schedule, event. Engine semantics are locked by a golden trajectory eval (`evals/trajectories/test_workflow_engine_trajectory.py`, CI-blocking); orphaned `running` rows are swept to `failed` at gateway startup (paused runs survive — resume rebuilds from the pause snapshot). **R2 is mitigated (migration 134):** a published workflow whose unattended runs fail `AUTO_DISABLE_AFTER` times consecutively disables itself with a recorded reason, and `POST /{id}/enable` is the one-click way back.
-> **Clean-up pending (2026-11-14, task 3256).** The "agents" thesis of §0 predates D99 and D117. The palette still offers the old specialist agents, and a clean-up is planned. See the WFC rows of `ai_studio.md` §14 and the proposed decision D223. This note does not re-verify the rest of this spec.
+> **Clean-up pending (2026-11-14, task 3256).** The "agents" thesis of §0 predates D99 and D117. Since WFC-2 the palette offers one AI step, Ask Mira, and the rest of the clean-up is planned. See the WFC rows of `ai_studio.md` §14 and decision D223 (the owner confirmed it on 2026-11-14). This note does not re-verify the rest of this spec.
 > **F13 is tenant-bound (2026-10-15).** In production the agent tools saw no workflow. The service read `workflows` without a tenant, and FORCE RLS returned zero rows. Now each tool passes the org of the agent run. The service binds that org for the list, the run row, the pause row and the status read. An approval resumes the run in the approver's org. With no org, a tool refuses. An agent cannot start a workflow with a wait that can pause, because no scan resumes a run with no org. Since H4 slice 6c part (c), the manual, schedule, webhook and event runs bind an org too (HANDOFF H-328). Fence: `tests/unit/test_workflows_tool_rls_r8.py`.
 > **H4 slice 6c part (a) is built (2026-11-02, HANDOFF H-328).** A run that carries an org now binds that org in its nodes. `build_node_services(actor, workflow_id, organization_id)` takes the org from the run. The module read, the `pm_task` write, the lifecycle sweep and the `notify.whatsapp` owner read each use it. Fence: `tests/unit/test_workflows_lifecycle_rls_r8.py`.
 > **H4 slice 6c part (b) is built (2026-11-03, HANDOFF H-328).** The schedule scan, the wait scan and the startup sweeps loop over the orgs. They bind each org that `WORKFLOW_UNATTENDED_ORGS` lists, and the list ships empty. An empty list starts no run, writes no run row and sends nothing. The flip is OWNER-GATE. Fences: `tests/unit/test_workflows_lifecycle_rls_r8.py` section 9, `tests/unit/test_workflows_unattended_flag.py`, `tests/unit/test_workflows_start_run_org_fence.py`. A workflow with a task node on an untaken branch ran before part (a), and now it refuses. The schedule scan of a listed org refuses a workflow with a task node too, because a schedule has no member to check. The claimed tick leaves a `cancelled` run row with the reason. The wait scan resumes a run with the no-person mark (AUTO-7a), whatever the kind of the run. Part (c) took `triggers.py`, `hooks.py` and the manual Run (below). The F13 long-wait refusal stays.
@@ -19,6 +19,8 @@
 > **Parent RFC:** [`docs/workflow-editor/README.md`](../../docs/workflow-editor/README.md) — stack selection (React Flow), the compile-to-MAF-Workflows decision, data model, editor UX, trigger taxonomy. Read it for *how*; this doc is *what, why, and why now*. Interactive mockup: `docs/workflow-editor/mockup.html`.
 > **Reference precedents:** [`task_manager_app.md`](task_manager_app.md) (app spec shape) · [`docs/app-workshop/README.md`](../../docs/app-workshop/README.md) §4.0 (the platform contract this app also enforces).
 > **Engine uplift backlog — §13 (added 2026-08-06).** A code-verified read of Paca's automation engine (`paca_pm_research_2026-08.md` §4–§6) against this engine, as eight scoped items **U1–U8** with done-whens, plus the `pm.*` binding that already ships and the five Paca features deliberately refused. §13 is **backlog, not built work**. It does not change Slice 3 (§8.3) or Slice 4 (§8.4).
+> **§15 added 2026-11-29 (D238.1, task 4350): PLANNED.** Email rules start workflows through `email.rule.matched`, and the rule action `ADD_TASK` adds a task. No slice is built.
+> **§16 added 2026-11-30 (D241, task 4440): SPECIFIED.** The parity rows FO-W1 to FO-W4, the host allow list of `http.request`, and the scope of tasks 4403 to 4405. No slice is built.
 > **Policy amendment:** ADR-028 (see `system_architecture.md`) amends ADR-014 and `project_plan.md` C-09 / §2 non-goals — see §10.
 
 ---
@@ -68,6 +70,8 @@ The missing quadrant is **deterministic + self-serve**: the ops owner defines th
 - **Not a general-purpose code platform.** Modules are sandboxed, dependency-free, pure-transform Python; anything bigger belongs in a skill repo via PR (and Module Studio says so — the "builder refuses and redirects" rung of the platform contract ladder).
 - **Not multi-tenant marketplace tooling.** Workflows are org-internal; sharing/templates beyond this org are Phase 4+. *(Clarification 2026-08-01: the org-internal template gallery is Slice 3 — this non-goal refers to cross-org marketplace sharing, not in-org templates.)* *(unchanged for now; revisit at MT-2 — `saas_multitenancy.md` §2)*
 - **No autonomous outward writes.** Same rule as everywhere else: write-class integration actions require the approval node / Action Broker disposition until BO‑1 lands fully.
+
+**Re-scoped 2026-11-30 (D241, D207, D15).** Metorite is multi-tenant SaaS, and its App Store installs a first-party app into an org (D207). A workflow of a store app installs into that org and runs only there. The non-goal above now means one thing: no workflow is shared between orgs at run time. The "internal Fracktal tool" decision below is history. The storage answers of §8.3a rest on the old "one org" premise, and they are history too.
 
 **OWNER DECISION 2026-08-03 — Metorite is an internal Fracktal tool.** The team uses it; there are no external tenants and none are planned in this app's horizon. Scope is weighed accordingly: features whose only justification is *someone else's org* (template marketplaces, per-tenant template stores, sharing permissions on content) are out, and "one org, engineers in the room, ships with the code" is a legitimate answer to a storage or distribution question — see the §8.3a decision, which is decided on exactly that basis. This does **not** relax the platform contract (§3.2), the approval gates (G4), or capability checks (Q3): internal does not mean unguarded, it means un-multi-tenanted. *[Premise re-scoped 2026-08-08 (D15, WS-29): external tenants are now planned — this decision's storage/distribution answers stand for the internal org today and must be re-visited at MT-2 (module entitlements); 'none are planned' is struck.]*
 
@@ -337,6 +341,7 @@ Anything in Slice 4 that looks reachable today is reachable only because its dep
 
 - **ADR-028** (new, `system_architecture.md`): visual workflow composition as DB-persisted configuration compiled to MAF Workflows — amends **ADR-014** (whose VS-Code-only rule now applies to *code* artifacts: agents, skills, app code) and supersedes the "no visual workflow canvas / no n8n-style second runtime" non-goal as written in `project_plan.md` §2 and **C-09**, which are updated to say what they always meant: **no second runtime engine, no in-app *code* authoring** — both preserved by this design.
 - Root `AGENTS.md` constraint #1 and `project-docs/AGENTS.md` non-negotiable #1 gain the same carve-out sentence; #6 ("MAF is the sole runtime — no n8n") is *strengthened* by this feature, not weakened: the graph runs *on MAF*.
+- **The stop check (STU-J3c-1, task 4845).** `ai_studio.md` §10 says that the engine does not change. J3c-1 is the one exception. The runner asks the injected `NodeServices.is_stopped()` before each node that it does not replay. The seam reads `workflows.status` and writes nothing. A disabled workflow starts no new node, and the run ends `cancelled` with `workflow_stopped`. `resume_run` also refuses a paused run of a disabled workflow. The engine stays transport-free, MAF still runs the graph, and ADR-028 holds. `WORKFLOW_STOP_ORGS` gates both, empty at ship. Detail: `ai_studio_rows/J3c.md`.
 
 ## 11. Risks & open questions
 
@@ -546,7 +551,7 @@ Not oversights — decisions, so a future reader does not "fix" them:
 | Paca feature | Refused because |
 |---|---|
 | A separate automation engine + its own tables | **ADR-028 / D6 (`work_plan.md` §3)** — `/workflows` is the only engine. Everything above is an uplift *to this app*, never a sibling |
-| `call_api` action node | We have integration `tool` nodes resolved through the Registry (§3.2). Paca's own `call_api` stores headers visible to any project reader — a gap its source comments acknowledge. **Do not reproduce it** |
+| `call_api` action node | We have integration `tool` nodes resolved through the Registry (§3.2). The tool `http.request` is built and calls a public host with no stored credential. D241.10 keeps it behind a host allow list for each org (§16.6). Paca's own `call_api` stores headers visible to any project reader — a gap its source comments acknowledge. **Do not reproduce it** |
 | A worker process consuming an activity stream | D6 (`workflows_app.md` §9): supervised asyncio loops in the gateway, not a worker daemon. BO‑20's durable consumer is the platform's answer, and it already exists in shape |
 | WASM plugin runtime contributing node types | ADR-028: no second runtime. App Workshop + the skills registry answer this concern differently and already |
 | Tags as a bare JSONB array | Research table row 13 — the weakest part of Paca's model; refused for Projects and equally here |
@@ -640,6 +645,201 @@ The owner asked for three things. A one-time workflow goes to the archive by its
 Slices: OTW-11 (task 3027, rung 1) and OTW-12 (task 3028, rung 3).
 
 ---
+
+## 15. Email rules and workflows (D238.1, D238.2, 2026-11-29)
+
+**Status: PLANNED.** Planning task 4350 wrote this section. No slice is built.
+
+**The owner's example.** "When someone emails XYZ, add the item to my projects." On `main` no automatic path does this. The email rules have no task action and no workflow action (`routes/email/automation/actions.py`). The workflow engine serves only `pm.*` and `people.*` events (`EVENT_TOPICS` in `routes/workflows/catalog.py`). Mail-to-task (`routes/tasks/capture_email.py`) runs only when a member clicks it.
+
+### 15.1 The boundary
+
+1. **A rule matches.** The email rule engine stays the one place that decides which mail matches a rule. It holds the AI match, the learning and the held cards.
+2. **A workflow acts across apps.** A step that reaches another app runs on this engine, as G5 of §1.2 asks.
+3. **One bridge.** A rule action starts a workflow through an event on the one bus. The rule engine calls no workflow route and keeps no copy of a graph.
+4. **One task action.** A rule can put the mail in the task store with no workflow, because that is the most common need.
+5. **The freeze.** The rule engine gets no other new action type. A new kind of step is a workflow node.
+
+### 15.2 The event `email.rule.matched`
+
+- **When.** A rule with the action `START_WORKFLOW` applies to one message. One message and one rule emit one event, also when the rule runs again on the same message.
+- **Beside `message.received`.** §14.2 plans `email` / `message.received` for one-time workflows: every inbound message, matched by its thread and its sender. `email.rule.matched` is a second topic on the same bus, and it fires only for a rule match. Both come from the one emit site. Neither replaces the other.
+- **The emit site.** The one emit site of the core events (`core_events.py`, `EMIT_SITES`), after the commit of the rule result, behind `CORE_EVENTS_ORGS`. It extends STU-E12 (task 2379), and it adds no second bus.
+- **The payload.** `organization_id`, `account_id`, `rule_id`, `thread_id`, `message_id`, the sender address and `mailbox_owner`. It holds no subject and no body. A workflow step that needs the text reads it through the email door, as the author of the workflow.
+- **The author check.** Mail is private. An event starts a workflow only when the author of the workflow may read that mailbox: its owner, or a member of a shared mailbox (`shared_mailbox.md`). The check runs in the org-bound session of `dispatch_event`, as the record trigger of STU-E3 does. It runs at each event, so an author who loses access to the mailbox starts no run from then on.
+- **The match.** A trigger on `email.rule.matched` must name `match.rule_id`. The trigger editor and the publish route refuse a trigger without it. So no workflow hears every mailbox of the org. The match uses the `match` field and the claim of OTW-1 (§14.1 items 2 and 3, task 3012). So ERW-1 waits on OTW-1, and it adds no second match grammar.
+- **Who may arm it.** The publish route accepts a trigger on `email.rule.matched` only when its author owns the rule, or is a member of the shared mailbox of the rule. Only the author of a workflow adds or changes its trigger. So a member cannot hang a workflow on the rule of another member.
+- **The flag.** An event run is an unattended run. It binds its org only for an org that `WORKFLOW_UNATTENDED_ORGS` lists, and that flip stays the owner's (the header of this spec).
+
+### 15.3 The action `ADD_TASK`
+
+- It calls the mail-to-task seam of `capture_email.py`, for the mailbox owner, through `item_source()`. It writes no SQL of its own.
+- It keeps the idempotency of that seam: a second run on the same message returns the open task (`origin->>'email_id'`).
+- The option `project_id` names a project that the owner may write. With no option, the task goes in the owner's own inbox.
+- The AI draft of the title counts in the daily AI budget of the mailbox (`llm_slot` in `email_ingestion/llm_cap.py`, EM-T4b). With no budget left, the task gets the subject as its title and the run says so.
+- An "Undo" on the result card deletes the task, as the other rule results undo.
+
+### 15.4 The chat
+
+- "When mail from Acme arrives, add it to my Sales project" makes one rule card with `ADD_TASK`.
+- "... and when it asks for a quote, add a note on the Acme deal" makes one card that holds a rule with `START_WORKFLOW` and a draft workflow with its trigger. The member approves both at once, and both commit in one transaction.
+- **A write step proposes.** A workflow run cannot yet write as a verified member (the header of this spec, "Still open after part (c)"). So the deal note is a held card in the author's "Needs you", the shape of §14.1 item 5. The author approves it, and the write runs in the author's own session through the one action door. Auto-apply waits on the same open item.
+- The card names the rule and the workflow, and the member sees one automation. The email app shows "Then: start <workflow>" on the rule. The workflow shows "When the mail rule <name> matches" on its trigger. Each links to the other.
+
+### 15.5 The slices
+
+| Slice | Task | What it does | Tier | Fence |
+|---|---|---|---|---|
+| ERW-0 | 4350 | This section and D238 | LOW | `tests/unit/test_doc_names_resolve.py`, `tests/unit/test_decision_ids.py` |
+| ERW-1 | 4352 | The event, its emit site, the author check, the required `match.rule_id` and the arm rule (§15.2). Waits on OTW-1 (task 3012) | HIGH | R8 tests: one event per message and rule, the org of the event, no run for an author who cannot read the mailbox, no run after the author loses access, a trigger with no rule id is refused, a trigger on the rule of another member is refused |
+| ERW-2 | 4353 | The action `ADD_TASK` (§15.3) | STANDARD | R8 tests: one task for two runs on one message, a project that the owner cannot write is refused, the budget fallback |
+| ERW-3 | 4354 | The freeze: a test pins the set of rule action types | LOW | `tests/unit/test_email_rule_actions_frozen.py` fails when a new type appears, and its message names D238.1 |
+| ERW-4 | 4355 | The chat card that makes a rule alone, or a rule and a workflow in one transaction (§15.4) | STANDARD | Chat parity rows, an R8 test of one transaction, and two eval cases |
+| ERW-5 | 4356 | The two links in the UI: the rule shows its workflow, and the trigger shows its rule | STANDARD | A vitest and the visual review |
+
+The epic is task 4351 (WS-ERW) in the project My Email. The demo is task 4357. OTW-1 (task 3012) blocks ERW-1. ERW-1 and ERW-2 block ERW-4, and ERW-4 blocks the demo. The demo needs `CORE_EVENTS_ORGS` and `WORKFLOW_UNATTENDED_ORGS` for the pilot org. Each flip is the `enforcement-flip` act.
+
+## 16. Workflow parity with n8n (WS-FO, D241, 2026-11-30)
+
+**Status: SPECIFIED, 2026-11-30 (FO-25, task 4440).** Nothing of this section is built. The plan that orders it is `front_office_apps.md` §5 and its Rungs 5 and 9 (WS-FO, epic task 4425). That plan holds the full parity table against n8n. This section holds the rows that the table names as new, and the scope of tasks 4403, 4404 and 4405.
+
+**Anchor.** `origin/main` at `adddd7cfbb`, read on 2026-11-30. Each path below exists on that commit, unless the text says "planned".
+
+### 16.1 The rule stays
+
+1. **One engine.** The graph compiles to MAF (ADR-028, D6, §1.4). Parity means the same capabilities, not the same product. No n8n, no worker daemon and no second runtime.
+2. **One palette.** Each new node type joins the one palette and the one catalog of the gateway. WF-CLEAN (task 3256, PRs 2301 and 2312) and the WFC rows of `ai_studio.md` §14 own that palette. A new node type (FO-W1, tasks 4403 and 4404) lands after WF-CLEAN merges its palette. FO-W2, FO-W3 and FO-W4 add settings to nodes that exist, so they do not wait.
+3. **One match.** The event trigger already matches a payload in `event_trigger_matches` (`routes/workflows/triggers.py`, the STU-E3 `filter`). It fails closed, it compares text, and an empty value never matches. FO-W1 and OTW-1 reuse that comparison, and add no second grammar (§16.2 item 4).
+4. **One resume path.** `service.resume_run` resumes each paused run, and its conditional update (`status = 'pending'`) is the one claim. A new pause kind extends it, and adds no second claim.
+5. **No autonomous outward write** (§1.4). A retry, a test run and an MCP step keep the approval gates of §3.2.
+
+### 16.2 FO-W1: wait for one event, with a deadline (FO-58, task 4472, HIGH)
+
+**The need.** The clinic holds a slot while the patient pays. The run must wait for the event of that one booking, and take another branch when the hold ends (`front_office_apps.md` §2.1a).
+
+1. **The node.** A new node type `wait_event`. Its settings are `source`, `event_type`, `match` and `deadline`. The pair `source` and `event_type` must be a row of `EVENT_TOPICS` (`routes/workflows/catalog.py`). `match` maps payload keys to values, and a value may be a `{{ref}}`. The run resolves each ref when it pauses. A ref that resolves empty fails the node. `deadline` is a duration or a `{{ref}}` to a time, at most `MAX_WAIT_SECONDS` (30 days, `engine/handlers.py`).
+2. **Two branches.** The node has two outputs: `event` and `timeout`. The `event` branch gets the payload as `{{<node>.event}}`.
+3. **The store.** The pause is a row of `workflow_run_pauses`, which has `organization_id` with FORCE RLS. Its reason is `event`. An expand-only migration widens `workflow_run_pauses_reason_check`, as `427_workflow_pause_task.sql` did. It adds three nullable columns: `event_source_type` (the pair as one text), `match` (JSONB) and `expires_at`. It adds one index on `(reason, status, event_source_type)`. It adds no table.
+4. **The match.** FO-58 moves the comparison of `event_trigger_matches` into one function. That function serves the trigger, FO-W1 and OTW-1. A missing key or an empty value is no match. A `wait_event` match takes any payload key. So the function takes the allowed keys as an input. `RECORD_FILTER_KEYS` stays the list for a record trigger.
+5. **The resume.** `dispatch_event` (`routes/workflows/triggers.py`) reads the pending event pauses of the bound org for its source and event type. For each pause that matches, it calls `service.resume_run` with the outcome `event` and the payload. `resume_run` gains that outcome, and `_gate_pause` and `execute_workflow` (`engine/runner.py`) gain an event gate. The update of `resume_run` claims the pause, so two matching events resume one run, and a replay resumes nothing.
+6. **The checks of a start apply to a resume.** A resume applies `_author_may_hear` (`triggers.py`), as the start path does. It also applies the hold-out of FO-63 (`ai_studio.md` §19.11.8).
+7. **The timeout.** `scan_due_waits` (`routes/workflows/scheduler.py`) adds a second query: `reason = 'event'`, `status = 'pending'` and `expires_at <= now()`. For each row, it calls `resume_run` with the outcome `timeout`. A late event finds no pending pause, and it does nothing.
+8. **The org.** `dispatch_event` reads only the org that the event binds, through `current_tenant()` (H-328 part (c)). It never takes an org from the payload. The wait scan acts only for an org that `WORKFLOW_UNATTENDED_ORGS` lists. So `_long_wait_nodes` (`service.py`) lists `wait_event` too. The manual door (`runs.py`) and the F13 door then refuse it in an org off the flag.
+9. **The payload is untrusted data.** A payload value never picks a run. Only the stored `match` of the run decides.
+10. **The topics.** `EVENT_TOPICS` holds the `projects` and `people` topics today. The payment topics come with O10 and O13 (FO-26, FO-27). So the R8 test of FO-58 uses a core event, such as a task status change. The Rung 5 demo needs FO-26 and FO-27, and FO-58 does not.
+11. **OTW-1 does not block FO-58.** OTW-1 (task 3012) has no code on `main`. OTW-1 starts a run from a trigger. FO-W1 resumes a paused run. They share only the match function of item 4.
+
+**Done when.** A matching event takes the `event` branch once. A second matching event and a replay do nothing. At the deadline the run takes the `timeout` branch, and a late event does nothing. A missing key and an empty value give no match. An event of org B resumes no pause of org A (R8).
+
+### 16.3 FO-W2: a retry policy for each node (FO-59, task 4473, HIGH)
+
+**The need.** A provider or a message API fails for a moment. Today a failed node fails the run (§13.3).
+
+1. **The setting.** A node may hold `retry`, with three values. `count` is 1 to 5. `backoff` is `fixed` or `exponential`. `base_seconds` is 1 to 60. With no `retry`, nothing changes.
+2. **Only a node that is safe to repeat.** At launch, a tool is safe when its `WorkflowToolSpec` reads `read_only=True` (`routes/workflows/tools.py`). A broker write (`propose` and `submit`) is never safe. A second try makes a second proposal. Publish refuses a `retry` on any other node with a 422 that names the node.
+3. **Never retried.** An approval, a human step, a wait, a `wait_event` and an agent node.
+4. **Inside the node budget.** The loop of tries runs inside the `asyncio.wait_for` of the node (`engine/runner.py`). Publish refuses a policy whose worst case passes the timeout of the node. For example, five exponential tries from 60 seconds pass the 120 seconds of `tool`.
+5. **The history.** `node_results` keys on the node id, so the result of the node gains an `attempts` list. Each item holds its number, its error and its time.
+6. **No wait for task 4405.** A node in flight fails at a restart today for each node (§3.3a). A retry does not change that.
+
+**Done when.** A read-only tool retries with backoff, up to its count, and the result lists each try. Publish refuses a `retry` on a write and a policy that passes the node timeout.
+
+### 16.4 FO-W3: a timeout for one node (FO-60, task 4474, STANDARD)
+
+1. **The setting.** A node may hold `timeout_seconds`, from 1 to the ceiling of its type. The ceiling is `NODE_TIMEOUTS` of its type, or `DEFAULT_NODE_TIMEOUT` (60 seconds) for a type with no row (`engine/handlers.py`).
+2. **Publish refuses a value above the ceiling** with a 422 that names the ceiling. The check goes in `compile_graph` (`engine/graph.py`), beside the check of the wait maximum.
+3. **The run uses it.** The runner takes the setting in place of `NODE_TIMEOUTS.get(...)` (`engine/runner.py`).
+4. **At the timeout,** the node fails as a node fails today. When the error path of task 4404 lands, the node takes its error branch.
+5. **No migration.** The setting lives in the graph of the version.
+
+**Done when.** A node stops at its own timeout. Publish refuses a value above the ceiling with a 422 that names the ceiling.
+
+### 16.5 FO-W4: pinned data and a run again from stored input (FO-61, task 4475, STANDARD)
+
+**The need.** The clinic tests the whole flow before it goes live, with no message and no charge to a real person.
+
+1. **A pin.** A builder pins the output of a node: from a past run, or as typed JSON. The pin lives in the node data of the draft graph (`workflows.graph`). A pin is at most 64 KiB.
+2. **Publish removes each pin.** Neither `workflow_versions.serialized` nor `workflow_versions.graph` holds a pin.
+3. **A pin from a run waits for C9.** C9 (FO-8, task 1417) is not built, so a run output can hold a clinic value in clear. Until C9 lands, a pin from a run is refused in an org that has a `clinical` object (`ai_studio.md` §19.11.2). A typed pin is allowed.
+4. **The safe test mode.** A test run takes `mode: "safe"`. In this mode a pinned node does not run, and its pin flows on.
+5. **The stub set.** In safe mode, these nodes do not run. A tool does not run when its `WorkflowToolSpec` reads `open_world=True` or `read_only=False`. An agent node, each `notify.*` tool, each MCP node, `pm_task`, `pm_lifecycle` and `studio_write` do not run either. Each one gives its pin, or an empty output marked `test_stub`. So a safe test run sends nothing outside and writes no record.
+6. **The current test run stays.** "Test" of F5 still runs each node for real (`routes/workflows/runs.py`). The safe mode is a second button.
+7. **The run mode.** An expand-only migration adds a nullable column `run_mode` to `workflow_runs`. A null reads as today's mode.
+8. **Run again.** On a past run, "Run again" starts a safe test run with the stored `trigger_payload` of that run. A run again from one node waits for the node inputs of U3 (§13.3).
+
+**Done when.** A builder pins data on a node and runs again from the stored input. A safe test run calls no handler of the stub set. A published version holds no pin.
+
+### 16.6 FO-62: the host allow list of `http.request` (task 4476, HIGH, Rung 9)
+
+**The decision.** D241.10 (Q4): keep `http.request`, and restrict it to an allow list of hosts for each org. An authenticated call goes through an API connection (D228).
+
+1. **Today.** `http.request` (`routes/workflows/tools.py`) calls any public host. `_assert_public_host` refuses a private, loopback, link-local or reserved address. It follows no redirect. Its handler gets no org.
+2. **The list.** A new table holds the hosts of each org, with FORCE RLS and the tenant DEFAULT (R5). Its columns are `organization_id`, `host`, `added_by` and `added_at`. A host is a lower-case DNS name with no port and no wildcard. An IP address is refused.
+3. **Who edits it.** An admin edits the list in the workflow settings of the Admin app. The routes are `GET` and `PUT /workflows/settings/http-hosts`. The read needs `require_admin_user` (`routes/admin/_common.py`). The write also needs `admin:settings:manage`.
+4. **The org reaches the handler.** `_tool_runner` (`service.py`) passes the run's org to `http.request`, as it does for `notify.activity`. A call with no org cannot read a per-org flag, so it is refused once the flag lists any org. Since H-328 part (c), each start door passes an org.
+5. **The check.** For an org on the flag, the handler refuses each host off the list, after the public-host check. An empty list refuses every host. The error names the host and says that an admin can add it.
+6. **The flag.** `WORKFLOW_HTTP_ALLOWLIST_ORGS`, a per-org flag in `packages/acb_common/acb_common/flag_registry.py`, default empty. An org off the flag keeps the behaviour of today. A flip is the `enforcement-flip` act.
+7. **No stored credential.** The list holds hosts only. §13.4 still refuses a `call_api` node with stored headers.
+8. **The contract later.** When the flag is on for every org, a later release removes the flag.
+
+**Done when.** For an org on the flag, a call to a host off the list fails with a reason, and an empty list refuses each host. A host on the list works, with no stored credential. A member with no admin right gets 403 on the write. An org never reads the list of another org (R8).
+
+### 16.7 The scope of tasks 4403, 4404 and 4405
+
+**Task 4403 (WFC-GAP-1), HIGH: an MCP tool step and an API operation step.**
+
+1. **The MCP step.** The builder picks a connected MCP server of the org and one of its tools. The inspector shows the input schema of the tool as typed fields (F3a, `engine/tool_args.py`). A `{{ref}}` works in each field.
+2. **The write gate.** A tool without the MCP annotation `readOnlyHint: true` goes through the approval node.
+3. **The API operation step.** It runs one reviewed operation of an API connection (`api_connections.md`, D228). The same approval gate applies to an operation that is not a read.
+4. **No credential in the graph.** The credential stays in the connection of the org.
+5. **Depends on.** B1b-4 (task 3374, in flight). B1b-4 has no row in `ai_studio.md` §14 yet, so 4403 is not dispatchable until that row lands. WF-CLEAN (task 3256) also comes first.
+6. **Done when.** A read tool runs in a test run and shows its output. A write tool pauses for approval. Publish refuses a node whose server or connection is gone. The list of servers is the org's only (R8).
+
+**Task 4404 (WFC-GAP-2): five logic nodes, one pull request each, in this order.**
+
+| Node | Tier | Done when |
+|---|---|---|
+| Switch | STANDARD | The done-when of U2 (§13.3) |
+| Loop over items | STANDARD | The done-when of §8.3c. A loop stops at its cap of items and of time |
+| Merge | STANDARD | The done-when of the fan-in of §8.3b |
+| Sub-workflow step | HIGH | It starts a published workflow of the same org through the F13 entry point, so the approval gates bind the same. A depth over 3 is refused. A child run does not count toward the cap of 2 runs of its parent workflow (`service.py`), so a parent never waits on its own cap. A workflow of another org is refused (R8) |
+| Error path | STANDARD | A failed node with an error branch takes it, with `{{error}}`. A failed node with no error branch fails the run as today |
+
+Each node compiles to MAF. If MAF cannot express a node, its pull request says so and grows the platform. Each node waits for WF-CLEAN (task 3256).
+
+**Task 4405 (WFC-GAP-3), HIGH: durable runs. The audit comes first.**
+
+1. **The audit.** Read §8.4 again against the durable job queue of `gateway/jobs/` (`queue.py`, `worker.py`). A resume already replays stored outputs through `precomputed` (`engine/runner.py`), so the audit starts from that path. The audit rewrites §8.4 and §3.3a with its finding. Only the audit is dispatchable now.
+2. **The build, after the audit.** A run is a durable job, and each completed node is recorded. A restarted gateway resumes a run from its last completed node, with no repeated side effect. The caps stay (`service.py`, 8 runs at once, 2 for each workflow).
+3. **The block.** BO-20b slice 2 and the owner flip of `INGESTION_CONSUMER` (§8.4), unless the audit shows that `gateway/jobs/` suffices.
+4. **Not on the demo path.** No WS-FO demo needs 4405.
+5. **Done when.** A run killed in the middle resumes after a restart, and does not repeat the write of a completed node. The startup sweep no longer fails a run that can resume (R8).
+
+### 16.8 Slices, rungs and verification
+
+| Row | Rung | Tier | Gate | Task | Verification |
+|---|---|---|---|---|---|
+| FO-25 (this section) | 5 | LOW | AGENT-SAFE | 4440 | `timeout 300 uv run pytest tests/unit/test_doc_names_resolve.py tests/unit/test_decision_ids.py -q` |
+| FO-58 (FO-W1) | 5 | HIGH | AGENT-SAFE. `WORKFLOW_UNATTENDED_ORGS` is owner-only | 4472 | `timeout 600 uv run pytest tests/unit/test_workflows_wait_event_r8.py -q` |
+| FO-59 (FO-W2) | 5 | HIGH | AGENT-SAFE | 4473 | `timeout 600 uv run pytest tests/unit/test_workflows_node_retry.py -q` |
+| FO-60 (FO-W3) | 5 | STANDARD | AGENT-SAFE | 4474 | `timeout 600 uv run pytest tests/unit/test_workflows_node_timeout.py -q` |
+| FO-61 (FO-W4) | 5 | STANDARD | AGENT-SAFE | 4475 | `timeout 600 uv run pytest tests/unit/test_workflows_pinned_data.py -q` |
+| FO-62 | 9 | HIGH | AGENT-SAFE. The flag flip is `enforcement-flip` | 4476 | `timeout 600 uv run pytest tests/unit/test_workflows_http_allow_list_r8.py -q` |
+| WFC-GAP-1 | Later | HIGH | AGENT-SAFE, after B1b-4 has a row | 4403 | `timeout 600 uv run pytest tests/unit/test_workflows_mcp_step_r8.py -q` (planned) |
+| WFC-GAP-2 | Later | STANDARD, the sub-workflow step HIGH | AGENT-SAFE | 4404 | `timeout 600 uv run pytest tests/unit/test_workflows_logic_nodes.py -q` (planned), and `tests/unit/test_workflows_subworkflow_r8.py` (planned) for the sub-workflow step |
+| WFC-GAP-3 | Later | HIGH | AGENT-SAFE audit and build. `INGESTION_CONSUMER` is OWNER-GATE (§8.4) | 4405 | `timeout 600 uv run pytest tests/unit/test_workflows_durable_runs_r8.py -q` (planned) |
+
+Each R8 file needs the database first: `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`. Each build slice also runs `uv run ruff check` and `uv run mypy` on the files it changes.
+
+**The rungs.** The plan puts tasks 4403, 4404 and 4405 on no rung, so this section reads "Later". The ladder of the plan places them.
+
+**The demos (R10).** Rung 5 (task 4460): a test patient holds a slot and pays in test mode. The hold uses FO-W1 on the payment event of FO-26 and FO-27. The clinic tests the flow first with the safe test mode of FO-W4. Rung 9 (task 4464): lead capture calls an outside host only from the allow list of the org.
+
+**Fences (R7).** Each planned file above fails when its rule breaks. The one-engine rule and the one-palette rule stay advisory. The reviewer of each slice checks them.
+
+**Migrations (R6, R1).** FO-58 widens a check and adds three nullable columns and one index. FO-61 adds one nullable column. FO-62 adds one table. Each builder books its number at build time (`~/lanes/reserve_migration.sh`).
+
+**The shell.** This section adds no app and no nav entry. `/workflows` keeps its place.
 
 ## Board record (2026-08-09) — moved from work_plan.md §2
 

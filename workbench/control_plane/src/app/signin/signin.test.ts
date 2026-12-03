@@ -631,3 +631,27 @@ describe("the email OTP provider ships dark and rides the one session (CP-2d)", 
     expect(form).toContain('from "@/components/ui/Input"');
   });
 });
+
+// ── AROH-5 (task 4242): an unverified Google address is refused ─────────────
+//
+// The rule runs in `lib/googleEmailVerified.test.ts`. These pin that the
+// `signIn` callback calls it, before the resolve gate, with the provider of
+// THIS sign-in, and that the refusal has copy.
+describe("the Google email_verified check (AROH-5)", () => {
+  it("runs in signIn before the resolve gate", () => {
+    const signIn = callbackBody(authSrc, "signIn");
+    const check = signIn.indexOf(
+      "refusesUnverifiedGoogleEmail(process.env, account?.provider, profile)",
+    );
+    const gate = signIn.indexOf("process.env.CUSTOMER_CONSOLE_RESOLVE_ENABLED");
+    expect(check).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(gate);
+    expect(signIn).toContain('return "/signin?error=EmailUnverified";');
+  });
+
+  it("has copy for its refusal", () => {
+    const copy = signInErrorMessage("EmailUnverified");
+    expect(copy).toBeTruthy();
+    expect(copy).toContain("Google");
+  });
+});

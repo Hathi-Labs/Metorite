@@ -53,12 +53,14 @@ describe("the lines of the draft", () => {
     expect(line).toMatchObject({ text: "This app needs Zoho CRM.", href: `/crm?return=${BACK}` });
   });
 
-  it("a member who may not connect sees one sentence and no button", () => {
+  it("a member who may not connect sees one sentence and Ask an admin, never Connect", () => {
     const [line] = connectLines([row({ canConnect: false })], PKG);
     expect(line).toEqual({
       kind: "ask",
       row: row({ canConnect: false }),
       text: "An admin must connect Zoho CRM. Ask one, then come back.",
+      pkg: PKG,
+      asked: false,
     });
     expect("href" in line).toBe(false);
   });
@@ -273,8 +275,8 @@ describe("the read", () => {
       ],
     });
     expect(rows).toEqual([
-      { name: "zoho", label: "Zoho CRM", met: true, checkable: true, setupHref: "/crm", canConnect: false, as: "member", reason: "ok" },
-      { name: "mcp:tally", label: "mcp:tally", met: false, checkable: true, setupHref: null, canConnect: false, as: "member", reason: "missing" },
+      { name: "zoho", label: "Zoho CRM", met: true, checkable: true, setupHref: "/crm", canConnect: false, as: "member", reason: "ok", asked: false },
+      { name: "mcp:tally", label: "mcp:tally", met: false, checkable: true, setupHref: null, canConnect: false, as: "member", reason: "missing", asked: false },
     ]);
     expect(parseConnections({ connections: [{ name: "mailbox", checkable: false }] })[0].checkable).toBe(false);
     expect(parseConnections(null)).toEqual([]);

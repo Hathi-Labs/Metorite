@@ -115,6 +115,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user, require_permission
 from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
+from gateway import xlsx_export
 from gateway.csv_export import csv_cell, csv_document, csv_lines
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
@@ -421,10 +422,12 @@ async def read_filtered(
 
 
 async def _export(
-    entity: Entity, params: ExportParams, user: Any = None,
+    entity: Entity, params: ExportParams, user: Any = None, fmt: str = "csv",
 ) -> Response:
-    """The caller's current filter, as a CSV file. One implementation, four
-    entities — the shape ``records._list`` uses for the same reason."""
+    """The caller's current filter, as a CSV file, or with *fmt* ``xlsx`` as
+    an Excel file (task 4139). One implementation, four entities — the shape
+    ``records._list`` uses for the same reason. Both formats hold the same
+    columns and the same rows."""
     async with _tenant_session() as db:
         exported = await read_filtered(db, entity, params, user)
         extra = await custom_columns(db, entity)
@@ -437,6 +440,18 @@ async def _export(
         c for c in COLUMNS[entity.slug]
         if c[0] not in empty or not _blank_in_each(entity, c[0], exported)
     )
+    if fmt == "xlsx":
+        # Task 4139: the same header and rows, through the one XLSX writer.
+        return xlsx_export.list_workbook(
+            [header for _, header in columns] + [c.label for c in extra],
+            [
+                [_cell(entity, key, row) for key, _ in columns]
+                + [custom_cell((row.get("custom") or {}).get(c.key), c.options)
+                   for c in extra]
+                for row in exported
+            ],
+            filename=f"crm-{entity.slug}.xlsx", sheet=entity.slug.capitalize(),
+        )
     return Response(
         content=csv_document(
             [header for _, header in columns] + [c.label for c in extra],
@@ -506,6 +521,42 @@ async def export_organizations_csv(
     return await _export(ORGANIZATIONS, params, user)
 
 
+# Task 4139: the same four exports as Excel files. The filters, the cap and
+# the refusal are the CSV's, because both call `_export`.
+
+
+@router.get("/export/leads.xlsx")
+async def export_leads_xlsx(
+    params: ExportParams = Depends(),
+    user: UserContext = Depends(get_current_user),
+) -> Response:
+    return await _export(LEADS, params, user, fmt="xlsx")
+
+
+@router.get("/export/deals.xlsx")
+async def export_deals_xlsx(
+    params: ExportParams = Depends(),
+    user: UserContext = Depends(get_current_user),
+) -> Response:
+    return await _export(DEALS, params, user, fmt="xlsx")
+
+
+@router.get("/export/contacts.xlsx")
+async def export_contacts_xlsx(
+    params: ExportParams = Depends(),
+    user: UserContext = Depends(get_current_user),
+) -> Response:
+    return await _export(CONTACTS, params, user, fmt="xlsx")
+
+
+@router.get("/export/organizations.xlsx")
+async def export_organizations_xlsx(
+    params: ExportParams = Depends(),
+    user: UserContext = Depends(get_current_user),
+) -> Response:
+    return await _export(ORGANIZATIONS, params, user, fmt="xlsx")
+
+
 # ── The whole CRM as one ZIP (CRM-X0) ───────────────────────────────────────
 
 #: ``(file in the ZIP, table)``, in the order the files are written.
@@ -517,6 +568,15 @@ ZIP_ENTITIES: tuple[tuple[str, str], ...] = (
     ("activities.csv", "crm_activities"),
     ("module_records.csv", "crm_module_records"),
 )
+
+#: MIR-1b (``crm_connectors.md`` §4.8): the rows of a table that the ZIP
+#: leaves out. The Salesforce mirror is not the CRM's, and a CRM admin may
+#: hold no grant of the Salesforce connection (§4.7). The literal matches
+#: ``crm_sync.salesforce_mirror.EXT_SOURCE``. Fence:
+#: ``tests/unit/test_salesforce_mirror_r8.py``.
+ZIP_KEEP: dict[str, str] = {
+    "crm_module_records": "ext_source IS DISTINCT FROM 'salesforce'",
+}
 
 #: Rows read at a time. The memory of one request holds one page of one table.
 ZIP_PAGE_ROWS = 1000
@@ -567,6 +627,8 @@ async def _pages(db: Any, table: str, org: str) -> AsyncIterator[list[Any]]:
     after: str | None = None
     while True:
         where = "organization_id = CAST(:o AS uuid)"
+        if table in ZIP_KEEP:
+            where += f" AND {ZIP_KEEP[table]}"
         params: dict[str, Any] = {"o": org, "n": ZIP_PAGE_ROWS}
         if after is not None:
             where += " AND id > CAST(:after AS uuid)"
@@ -638,12 +700,22 @@ HANDLERS = {
     "organizations": export_organizations_csv,
 }
 
+#: Task 4139: slug → the Excel twin of each handler above.
+XLSX_HANDLERS = {
+    "leads": export_leads_xlsx,
+    "deals": export_deals_xlsx,
+    "contacts": export_contacts_xlsx,
+    "organizations": export_organizations_xlsx,
+}
+
 
 __all__ = [
     "COLUMNS",
     "HANDLERS",
     "MAX_EXPORT_ROWS",
+    "XLSX_HANDLERS",
     "ZIP_ENTITIES",
+    "ZIP_KEEP",
     "ZIP_PAGE_ROWS",
     "ExportParams",
     "zip_stream",

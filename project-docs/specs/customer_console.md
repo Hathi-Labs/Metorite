@@ -996,6 +996,24 @@ logs it. Under this spec the Router returns **400** for a non-tier model id. Sil
 coercion was correct for a personal application where the operator was the user; it
 is wrong for a platform, where it hides a misconfigured agent behind a bill.
 
+**A schema has a size budget (task 4367, BUILT).** The Router counts the JSON
+size of each tool schema and each response schema, with each `$ref` resolved.
+The cap is 1,000,000 bytes for one request. Above the cap, `POST
+/v1/chat/completions` answers 400 after the gates and before any provider
+call. The 400 names the rule and the cap, and quotes nothing from the request.
+It writes no usage row, and it gives the credit hold back.
+
+The count runs once, on a worker thread, and never on the event loop. It reads
+the schema as Bedrock sees it and as Gemini sees it after its passes. A count
+that fails refuses the request.
+
+The count is a prediction, and the bound is the guarantee. `main` replaces
+each litellm resolver of a `$ref` at each binding with a bounded copy. These
+are `unpack_defs` and OCI's `resolve_oci_schema_refs`. Each
+expansion runs with a byte budget and is measured, and past the cap no body
+is sent. `customer_console/schema_budget.py` holds both, and
+`tests/unit/test_router_schema_budget.py` is the fence.
+
 ### 4.3 Identity and attribution
 
 The **organization key resolves the tenant**; headers only refine attribution
@@ -8140,6 +8158,8 @@ and D56 is what turns it into design.
 | `client.py` `_TIER_ALIAS_MAP` (`:86`) | — | **REFACTOR to a cache**, exactly as D32.7 and CP-5 already specify: the Router publishes tier capabilities, this becomes a cache of that, not truth |
 | `context.py` · `guardrails.py` · `prompt_cache.py` · `message_compress.py` · `tool_output.py` | — | **UNTOUCHED** — request-shaping, not model administration |
 
+🆕 **2026-11-22 (task 625):** task 625 removed `configure_litellm` from `key_store.py`. Each direct call takes its key per call (D58.2), so no stored key is a process global now. With BYOK off, each call sends the platform key. With BYOK on, the bound organization's stored key wins. The env file never holds an organization's key. §6 (f) stays open for the `/v1` door (task 569).
+
 #### (d) The tenant database
 
 | Object | Today | Disposition |
@@ -8676,6 +8696,8 @@ customer to shape it, and guessing produces the wrong ceiling.
 §31 VOX-1, task 2261) is the first tenant caller of this door. VOX-2 (task 2262)
 adds a native Sarvam call beside the litellm path, because litellm 1.103.0 has
 no Sarvam transcription. §31 owns both slices.
+
+**Vendor body cap (task 2452).** The two native STT handlers read a vendor reply through `vendor_body.post_capped`. It stops at 1 MB. It asks for `Accept-Encoding: identity` and refuses a compressed reply unread, because a compressed body has no safe size. Each refusal is a retryable upstream error, so the chain moves on. The native decide handlers do not use this cap yet.
 
 ✅ **BUILT on 2026-08-31, on branch `ws-31-h46-transcribe`.** The route is
 `main.py::audio_transcriptions`, and all ten clauses below hold.
@@ -10480,6 +10502,13 @@ The streaming default in `src/lib/feed.ts:247` is an inline expression,
   A try does, because the operator needs them to fix a key. The Console removes
   every credential it read and any text shaped like a key, and it cuts the text
   to 300 characters. The status still goes through `_upstream_refusal`.
+  Since task 2428, `_try_provider_text` removes the key plain, URL-encoded,
+  form-encoded and JSON-escaped. It also removes a base64 run that holds the
+  key at any offset, as in a Basic header. A letters-only key under 8
+  characters stays where a letter touches both of its ends, so "tabcdef" stays
+  readable. The scrub does not find a double encoding, lowercase hex, or base64
+  of an encoded key. It also misses base64 broken across lines, and a short
+  key that a vendor joins to letters on both ends.
 - **The `MATRIX` rows are `admin`, with no elevation window.** `_PROBES` in
   `test_operator_roles.py` and `NOT_COMMERCIAL` in `test_customer_console_catalog.py`
   gained both routes. The suite is `test_customer_console_try_voice.py`.
@@ -11799,6 +11828,18 @@ survives (BYOK, flag-off, Console-unreachable), and `configure_litellm`'s proces
 injection is untouched. What changes is narrower and worth having: **the path we serve
 production traffic on stops being the one that cannot name its tenant.** Recorded here so
 the two statements are not read as contradicting each other.
+
+🆕 **2026-11-22 (task 625):** task 625 removed `configure_litellm`, and the local path
+takes its key per call (D58.2). With BYOK off, that key is the platform key. With BYOK
+on, it is the bound organization's stored key. §6 (f) stays open, because the `/v1` door
+still binds no tenant (task 569).
+
+🆕 **2026-11-30 (task 4382, H-43b):** the first-boot seed is gone. It copied the
+operator's env keys into the store of the sole organization. With BYOK on, that copy
+won over a rotated platform key. The Models page also showed a key that the
+organization never brought. `provider_key` keeps a miss for
+60 s per `(org, provider)`. Fences: `tests/unit/test_llm_call_credentials.py` and
+`tests/unit/test_provider_key_r8.py`.
 
 ### 6B.7 Failure semantics — decided now (D57.7)
 

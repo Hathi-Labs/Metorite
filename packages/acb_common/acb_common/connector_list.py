@@ -19,6 +19,11 @@ PATH = Path(__file__).with_name("connector_list.json")
 SIGNIN_KINDS = ("one_click", "admin_consent", "key", "mcp_address")
 SCOPES = ("org", "member")
 
+#: INT-UX (``integrations_console.md`` §3.10.3): how a catalog MCP server signs
+#: in. ``oauth`` registers the client itself, ``oauth_own_app`` needs the
+#: company's own app, and ``key`` takes a header key.
+MCP_SIGNINS = ("oauth", "oauth_own_app", "key")
+
 #: API-5 (``api_connections.md`` §2.12). The ONE switch of an API connection
 #: (an ``api:`` row): ``chat_reads`` says whether a chat tool reads it. Each
 #: ``api:`` row carries it, and no other row does. While it is false, the
@@ -32,6 +37,17 @@ def connector_rows() -> tuple[dict[str, Any], ...]:
     """Every row of the list, in file order."""
     doc = json.loads(PATH.read_text(encoding="utf-8"))
     return tuple(doc["rows"])
+
+
+@lru_cache(maxsize=1)
+def mcp_catalog() -> tuple[dict[str, Any], ...]:
+    """The MCP server cards of the console, in file order (§3.10.3).
+
+    It is data of the one curated list, never a second registry. A connection
+    still lives in the one connection registry (§3.2).
+    """
+    doc = json.loads(PATH.read_text(encoding="utf-8"))
+    return tuple(doc["mcp_catalog"])
 
 
 def connector(provider_id: str) -> dict[str, Any] | None:

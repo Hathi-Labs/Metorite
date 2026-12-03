@@ -24,6 +24,25 @@ WS-43t2 (the session store, migration 228) is built and dark
 (2026-10-08). D86 paused it and D92 restarted it. Every other slice is
 spec only.**
 
+**Task 3850 gates the load-time install of declared deps (built 2026-11-29,
+§7.9).** Only an agent in the platform `apps/agents` tree installs them. Any
+other agent repo that declares deps does not load, and that includes each
+GitHub repo. A skill repo that declares deps is skipped, and its agent loads
+without it. The loader still imports the `agents.py` of a tenant repo in the
+gateway. Only the root `metorite` run gets the self-heal install (tasks
+3848 and 3856), and the install takes wheels only (task 4375).
+
+**Task 4375 is built (2026-11-30, §7.9).** The self-heal install takes
+wheels only, so no `setup.py` runs on the host. The load-time install reads
+the dep files of the first-party source, not of the copy that the gate read.
+A run that withholds the shell tools also loses a platform host shell tool
+under another name. The pack count does not hold an own shell tool.
+
+**Task 4619 is built (2026-11-30, §7.9).** A covered run also loses an own
+tool that wraps a host shell callable under any name. A covered tenant run
+gets no host `install_dependency`. A fault of the record of the host
+callables logs a line, and the test of identity still refuses.
+
 **WS-43h (app-builder on the MAF harness, task 2280) is built and dark
 (2026-11-08).** With `app_builder:<org>` in `MAF_CODING_SCOPE`, the factory
 builds a MAF harness agent on the one factory of `code_task`. Every other
@@ -31,6 +50,15 @@ org keeps the Copilot agent until WS-43j. The block of WS-43h records what is
 true. On 2026-11-08 the owner told the team in chat to finish the removal,
 because Metorite will not use the Copilot SDK. Task 2464 is built
 (2026-11-09): the T2 build refuses an import of a file outside the app dir.
+
+**Task 3848 is built (2026-11-21).** The D85 tool half now reaches two
+more host paths (§7.9). A run that withholds the shell tools does not get the
+dependency self-heal. An agent's own tool with a shell tool name leaves that
+run too.
+
+**Task 3856 is built (2026-11-22).** A covered run does not get the host
+dependency self-heal (§7.9). The text of WS-43e no longer says that a
+personal agent reaches the MAF path.
 
 **WS-43g1 (task 4009) merged, and it is dark** (`d2bffe963`, PR 2887,
 2026-11-27). It holds the egress proxy, the grant and the host firewall
@@ -1430,17 +1458,120 @@ owner kept delegation (§16.3).
   which no tenant run reaches.
 - The Copilot CLI's file tools on task-manager and app-builder. They run no
   command, and the write and read checks above contain them.
-- The executor's dependency self-heal calls `install_dependency` directly
-  when a tool import fails (`executor.py`, `executor.tool_dep_selfheal`). The
-  model does not choose that package. Its error text no longer tells an
-  agent without the tool to call it.
+- The loader installs the declared deps of a first-party source only (task
+  3850). The owner decided on 2026-11-22: "Count only the platform
+  apps/agents tree as first party. Refuse GitHub repos with deps until SBX."
+  `loader.first_party_source` is the one test. A `local_path` is first party
+  when its resolved path is a directory strictly inside the platform
+  `apps/agents`. A GitHub repo is never first party, also one of
+  `github_org`. Any other source that declares deps raises
+  `AgentDepsRefused`, and startup logs and skips it. A first-party copy whose
+  dep files changed installs nothing and still loads. Fence:
+  `tests/unit/test_agent_deps_first_party.py`.
 - The risk block of the addendum names every annotated tool, so it still
   names `code_task` and `run_script`. That list classifies risk, and it does
   not describe the coding skill.
 - The skills catalog (`GET /integrations/skills`) resolves a scope with no
   withheld names, so it still shows the coding family for apis-config.
-- A tool that an agent ships itself under one of these names. The seam
-  controls injected tools only, and no in-repo agent ships one.
+
+**Two more host paths (task 3848 on 2026-11-21, task 3856 on 2026-11-22).**
+
+- **The dependency self-heal.** When a tool import fails, the executor
+  installed the missing module on the host for every run. Now it asks
+  `executor._run_may_install_dependency`. That function reads the
+  `shell_tools_withheld` binding and the bound `agent_name`. It lets the
+  executor install only when the binding is an explicit `False` and
+  `_d85_leaves_alone` is true for the name. Only the root `metorite` agent
+  passes. A run in scope installs nothing, a personal one too (D129).
+- **A covered run (task 3856).** A cover (D130) binds `False`, but it
+  installs nothing on the host either. Its `install_dependency` must go to
+  the broker, and WS-43f builds that route. A frame with no binding, no
+  agent name, or a fault of the reader installs nothing too. The executor
+  logs `executor.tool_dep_selfheal_refused`, and the tool result tells the
+  model to ask an admin. The error text reads the same function.
+- **An agent's own tool with a shell tool name.** `_drop_withheld` filters
+  the injected tools only. `_tool_injection._drop_own_shell_tools` now takes
+  a withheld name out of each slot of `_tool_pool_slots`, whatever its
+  identity, and logs `executor.own_shell_tool_refused`. The slots are
+  `default_options["tools"]`, `tools`, `_tools` and the legacy Copilot
+  `_default_options["tools"]`. A list changes in place. A tuple, which a
+  `GitHubCopilotAgent` keeps and sends to its session, is bound again. A
+  slot that cannot change fails the run. One case stays: a
+  `run_command` that is the platform's own callable, because the broker
+  runs it (app-builder's harness, §7.8). An agent's own `run_command` goes.
+- `list_integrations` names `run_script` or `code_task` only to a run that
+  holds one (`write_artifact.run_holds_tool`). Its description names neither.
+
+**Task 4375 (2026-11-30) closes four gaps that the reviews of tasks 3850 and
+3856 found.**
+
+- **Wheels only for the self-heal.** `dep_tools.install_dependency` builds its
+  uv command with `only_binary=True`, so it carries `--only-binary :all:`. An
+  sdist runs its `setup.py` when uv builds it, and a wheel only unpacks. No
+  first-party agent declares a dep that needs a source build.
+- **The install reads what the gate read.** The gate compares the dep files
+  of the working copy with the first-party source. No lock holds the copy
+  after that. So `_install_agent_deps` reads the dep files of the source
+  (`dep_dir`). A write to the copy after the gate does not reach uv. The
+  source is read-only to the gateway only on the production unit, where BH-2
+  sets `ProtectSystem=strict`. The BH-2 rollback drop-in
+  (`acb-gateway-90-bh2-off.conf`) sets `ProtectSystem=no`, and a dev box has
+  no unit. There, the gateway can write the source too (task 4619).
+- **A renamed host shell tool.** `_tool_injection._own_shell_refusal` also
+  refuses an own tool of any name whose callable is a platform host shell
+  callable (`egress._platform_owned`). So `tool(install_dependency,
+  name="add_pkg")` leaves a withheld run. The test records the three host
+  callables first. So it also sees them on the first run of a process.
+- **The pack count.** `_pack_base_names` applies the same refusal to the own
+  pools, so an own `run_script` takes no place in the base count.
+
+What these do not reach, and who owns it:
+
+- MCP tools and the tools of a context provider are in no slot of
+  `_tool_pool_slots`.
+- A repo's stdio MCP server runs as a process on the host. SBX owns it.
+- The loader imports the `agents.py` of a tenant repo in the gateway. SBX
+  owns it.
+- The identity test does not see an own tool that wraps a host shell
+  callable in one of these shapes. The test of the name still applies, and SBX
+  closes each of them:
+  - a new function that calls the host callable
+  - a callable object, which is a class with `__call__`
+  - a Copilot SDK tool, which keeps its callable in `.handler`
+  - a `functools.partial` inside another wrapper (the test sees a bare
+    partial through `.func`)
+  - a repo that loads its own copy of `acb_skills.code_tools` by file path
+
+**Task 4619 (2026-11-30) closes three more gaps.**
+
+- **A covered run.** A cover empties `_withheld_shell_tools`, and the broker
+  takes a shell tool by its name only. So an own `tool(run_script,
+  name="runner")` stayed in a covered run and ran on the host. Now the
+  identity test of `_own_shell_refusal` holds for each run that
+  `_d85_leaves_alone` does not leave alone, a covered run too. The broker's
+  own `run_command` is no host callable, so it stays. The platform injects
+  its `run_script` and `code_task` after the drop, so they stay too.
+- **No host install in a covered run.** `_host_install_withheld` withholds
+  the injected `install_dependency` from each run but the root `metorite`
+  run. That is the rule of `executor._run_may_install_dependency`. The scope,
+  the skill bodies and the pack count read the same answer
+  (`_injection_withheld_shell`). The `shell_tools_withheld` binding does not
+  change.
+- **A fault of the record.** A fault in `_register_host_shell_callables`, or
+  an `acb_skills.egress` that does not import, logs
+  `executor.host_shell_record_failed` once in a process. Then the test
+  imports each host callable on its own, and compares each own tool with
+  the callables that load. For a callable that does not load, it refuses
+  each own tool with that name. A process that cannot import a callable
+  cannot give it to a repo, so the other own tools stay, `crm_*` too. The
+  platform tools come after the drop, so they stay.
+
+⚠️ **What a covered run still runs on the host.** Task 4619 does not move
+the injected `run_script` to the broker. It does not move `code_task` on
+the Copilot path either, which is a run with no `code_task` engine scope,
+app-builder for example. In a covered run, both still run ON THE HOST.
+WS-43f done-when 1 must route them to the broker before
+`lifts_shell_block` becomes true for any target.
 
 **Fence.** WS43-F23, `tests/unit/test_shared_agent_shell_tools.py`.
 
@@ -1997,7 +2128,7 @@ a full disk. The reaper stops idle containers.
 | WS43-F20 | `tests/unit/test_native_session_persistence.py` | §15.9. A case of §15.9 fails: the two-turn probe, org A's session for org B, agent X's session for agent Y in the same org and thread, one thread's session for another, a duplicated history, a stale session after a regenerate, an agent switch, an edited or deleted message or a new clearance, stored system context or memory, a session left after the chat is deleted, a session for a run with no thread or a delegated run, or the flag OFF that changes today's behaviour |
 | WS43-F21 | `tests/unit/test_projects_sandbox_tools.py` | §16.3. The projects-assistant factory gives the sandbox tools to an organization that the scope does not name, attaches them to a shared agent object, or gives back `code_task`, `run_script` or `install_dependency` when `covers()` is true. WS-43u: the system text of a covered run lacks the sandbox section, or a run without `run_command` reads it |
 | WS43-F22 | `tests/unit/test_run_data_hygiene.py` | §16.3. A run-data dir lies under the tenant dir, shows in the container of another thread, outlives its run, reaches the blob store, `agent-data/` or `skills/`, or survives the startup sweep. Or a member of the same organization, with another session or another thread, can list or read the sandbox output folder of a thread, through the workspace routes or from that thread's container |
-| WS43-F23 | `tests/unit/test_shared_agent_shell_tools.py` | §7.9, D85. A shared agent gets a `SHELL_TOOLS` member with no cover, or a shell tool goes from a personal agent. A cover in one organization reaches another, or a run with no org gets a cover. The addendum or the skill bodies name a withheld tool, or the no-match fallback restores one. An executor call site passes no `agent_config`. The Copilot permission handler approves a shell request of a shared agent in any mode, with any factory handler, or under a cover, or refuses one of a personal agent. A frame with no flag allows the shell, or an artifact-context site binds no `shell_tools_withheld` or `host_shell_refused`. A sub-agent takes its parent's answer. Tier 2 drops `--deny-tool shell`. A CLI write or read outside the workspace is approved. A Metorite session loads file hooks. The task-manager probe refuses a `my_tasks_*` tool |
+| WS43-F23 | `tests/unit/test_shared_agent_shell_tools.py` | §7.9, D85. A shared or personal agent gets a `SHELL_TOOLS` member with no cover (D129), or a shell tool goes from the root `metorite` agent. A cover in one organization reaches another, or a run with no org gets a cover. The addendum or the skill bodies name a withheld tool, or the no-match fallback restores one. An executor call site passes no `agent_config`. The Copilot permission handler approves a shell request of a shared or personal agent in any mode, with any factory handler, or under a cover. A frame with no flag allows the shell, or an artifact-context site binds no `shell_tools_withheld` or `host_shell_refused`. A sub-agent takes its parent's answer. Tier 2 drops `--deny-tool shell`. A CLI write or read outside the workspace is approved. A Metorite session loads file hooks. The task-manager probe refuses a `my_tasks_*` tool. A withheld run installs a missing module, or an unbound frame lets it. A covered run installs a module on the host (task 3856). A withheld run keeps an own tool named like a shell tool, or app-builder loses the broker's `run_command`. A covered tenant run keeps an own host shell callable under any name, or gets the host `install_dependency` (task 4619). A fault of the record of the host callables fails open |
 | WS43-F24 | `tests/unit/test_delegation_no_egress.py` | §16.3, H-236. A run that a covered run delegates to, at any depth, gets an egress tool in its request or runs one, on the MAF path or the Copilot path. A child, its payload or a bad value clears `no_egress`. A health probe clears it. The delegation of an uncovered parent changes at all. A real egress tool loses `open_world`, or a new one joins with no review. A run site binds no `no_egress`, or a run boundary passes no answer to the injection. The follow-up: a tool of another repo that borrows a delegation name stays or runs, the control trusts a foreign wrapper of a platform tool, or a chain tool loses its trust. A module outside `acb_skills` and `orchestrator` registers a platform callable. The unmount save has its own fence, `workbench/control_plane/src/lib/chatMemorySave.test.ts` |
 | WS43-F26 | `tests/unit/test_data_engine.py` | §7.10, WS-43y1. On the host Python, the engine misses a header, total or type rule on its fixture. It accepts a second statement, or a query that reads a file, attaches, copies, installs, loads or sets. A cap fails to set `truncated`, or a zip or XML bomb reaches the parse. The DuckDB pin of the host lock and the image lock differ. Its `sandbox_docker` half runs each verb in the image as uid 1000, with no network |
 | WS43-F27 | `tests/unit/test_data_tools.py` | §7.10, WS-43y2. A tool runs with no cover, puts text from the model in the command, stages bytes outside the run-data dir, or reads an attachment of another member. A dataset id of another thread resolves. An answer lacks a field of the envelope or its token markers, or passes 16,000 characters. A dataset outlives its lifetime or its chat, or a restart deletes one inside its lifetime |
@@ -2757,12 +2888,13 @@ gave GO-NARROWED. These facts change or add to the text above:
   flags of `apps/durability.py` go to WS-43h, because its scope names both.
   Middleware 2 (the Gemini 3 thought signature) waits on a WS-43a finding,
   and it belongs in the Router adapter.
-- **Who reaches the MAF path.** D85 withholds `code_task` from a shared agent
-  until `covers()` is true, and `covers()` stays false for this target until
-  WS-43f. So today the MAF path reaches a personal agent only. A run with no
-  store key, such as the root `metorite` agent, gets the clear error of
-  done-when 3. The session also refuses a tenant dir (`o:<org>`) by itself.
-  The `code_task` container mounts its dir whole and read-write, and a tenant
+- **Who reaches the MAF path.** D85 withholds `code_task` from every agent
+  but the root `metorite` agent, until `covers()` is true for it. D129 (task
+  808) put a personal agent in scope too. `covers()` stays false for this
+  target until WS-43f. So today only the root agent holds `code_task`. Its
+  run has no store key, so it gets the clear error of done-when 3. The
+  session also refuses a tenant dir (`o:<org>`) by itself.
+  The `code_task` container mounts its dir whole and read-write. A tenant
   dir holds every thread's files and every member's skills. WS-43f must give
   this target the thread and skill covers of `projects` before it lifts that
   refusal.
@@ -2796,9 +2928,10 @@ gave GO-NARROWED. These facts change or add to the text above:
   between them.
 - **A carry-over for WS-43f.** The sweep after a command does not skip a
   name that starts with a dot. So a container can write
-  `agent-data/skills/<name>/.metorite-author`, and the sweep mirrors it. A
-  personal agent has one member, so no harm follows today. Before WS-43f
-  covers a shared agent, the sweep must refuse that marker (review P2-4).
+  `agent-data/skills/<name>/.metorite-author`, and the sweep mirrors it. D85
+  and D129 withhold `code_task` from every agent but the root agent, and the
+  root run stops at done-when 3. So no harm follows today. Before WS-43f
+  covers an agent, the sweep must refuse that marker (review P2-4).
 - **The `code_task` docstring is not changed.** It says that the session can
   edit and commit a built-in skill. That is true only on the Copilot path.
   The MAF path has no clone and no host commit.
@@ -2811,9 +2944,13 @@ gave GO-NARROWED. These facts change or add to the text above:
 **Done when:**
 
 1. For an agent that `covers()` names, `run_script` runs its script through
-   `broker.exec()`, with no credential and no network.
+   `broker.exec()`, with no credential and no network. Its `code_task` takes
+   the MAF path in the broker. It never takes the Copilot path on the host
+   (task 4619).
 2. For the same agent, `install_dependency` installs into the thread's
    `.local` in the container, and the gateway's interpreter does not change.
+   `_host_install_withheld` gives a covered run the broker's
+   `install_dependency` (task 4619).
 3. An agent that declares an integration is not covered, and its
    `run_script` stays on the host (§7.7).
 4. `covers()` returns `True` only when the four conditions of §7.7 hold, and
@@ -2932,7 +3069,7 @@ WS-43g to an agent-safe first slice. It ships dark.
   - WS-43g2: the network of each run, the live `request_network_access`
     and the approval card (done-when 4 to 6, and 10 to 14).
   - WS-43g3: the firewall script applied in CI (done-when 8).
-  - The proxy baked into the image, and egress on `docker-remote`.
+  - The proxy baked into the image, and egress on `docker-remote`. Owner: SBX-15b2 for the `tools` target (`agent_sandbox.md` §12.10).
   - Each flag flip and each act on a box.
 - Fences: WS43-F5 and WS43-F9 are new. WS43-F2 gains the egress flags.
 - Done-when 1, 2, 3 and 9 hold for WS-43g1. Done-when 7 holds for the grant
@@ -5528,6 +5665,19 @@ in the structured branch of WS-43t1, and before each save of WS-43t2.
 runs with the cap, over two strategies in this order:
 `ToolResultCompactionStrategy`, then `SlidingWindowStrategy`.
 
+**A cut fold keeps each frame whole** (task 3849). The store uses
+`FramedToolResultCompactionStrategy`, a subclass of
+`ToolResultCompactionStrategy`. MAF cuts a fold at 4,096 characters. When that
+cut leaves an untrusted block open, `acb_skills.untrusted.close_cut_blocks`
+writes its END line inside the cap, or cuts back to the last point that fits
+(task 4423). It
+drops a split marker only when it is a part of a marker of a label of
+`untrusted.FRAME_LABELS`. Each other cut fold with no open block stays MAF's
+fold, byte for byte. A fold that it changes never ends in `<`. Each load
+also sends each cut fold of the stored session through the same close
+(`repair_stored_folds`, task 4423). So a fold that a save before task 3849
+stored gives no open block. Fence: `test_fold_keeps_frames_whole.py`.
+
 **A byte backstop.** If `session_json` is still larger than
 `maf_session_max_bytes` (default 2 MiB) after the compaction, the store
 refuses the save and logs it. The next turn uses the text history.
@@ -6680,7 +6830,8 @@ acceptance, fence and risk tier. The risk follows the item.
      control. It runs under the member's own access (D130 rule 1).
   2. Each surface picks a profile. `code` has a repo workspace.
      `tool_builder` (SBX) writes one tool, smoke-tests it and stores it only
-     after a good run. `app_builder` serves the App Workshop. `agent_builder`
+     after a good run. (D245.8) A Studio build of the same session writes the
+     module into the draft of a package after the good run. `app_builder` serves the App Workshop. `agent_builder`
      serves the Agent Workshop and writes an agent's manifest and skills.
      Self-mutation uses a profile too. A profile only narrows tools and paths.
      It never adds a loop.

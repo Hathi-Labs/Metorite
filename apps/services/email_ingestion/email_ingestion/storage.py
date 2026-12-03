@@ -42,8 +42,9 @@ This module is the ONE owner of the rules below. Do not copy them:
   first, before any delete (G3). :func:`remove_older_chunk` then deletes the
   ``email_executed_rules`` rows of up to 1,000 messages, and then those
   messages. It returns the threads of the messages that it deleted. The
-  attachment rows and the embeddings cascade. The rules, the learned
-  patterns, the rule guidance, the senders, the contacts and the Mem0
+  attachment rows, the embeddings and the ``email_insights`` rows cascade
+  (migration 231 gives ``message_id`` ``ON DELETE CASCADE``). The rules,
+  the learned patterns, the rule guidance, the senders, the contacts and the Mem0
   memories stay. No Mem0 key names one mail. The last steps are
   :func:`delete_empty_thread_status`, :func:`delete_orphan_ai_drafts` (G5),
   the meter and :func:`end_limit_phase` (G4).

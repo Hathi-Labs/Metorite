@@ -36,6 +36,10 @@ What this proves:
 7. SBX-4b2 (task 4049): ``set_gap_outcome`` moves a row from ``no_match``
    only, and once. Org B cannot read or move a gap of org A.
    ``has_build_row`` counts the ``build`` row of the gap in the bound org only.
+8. SBX-5b3 (task 4294, §12.6 done-when 10): ``packages_store.persist_tool``
+   writes the package, version 1 with its files, and the move of the gap to
+   ``built`` with the package id, in one transaction. When the gap does not
+   move, nothing stays.
 
 Mutation (R7), red here: replace ``packages_store.list_summaries`` in
 ``search_visible`` with a read of ``apps`` with no owner filter -> case 4
@@ -800,6 +804,98 @@ def test_has_build_row_reads_the_build_row_of_the_gap_in_the_bound_org(runs_worl
         return got
 
     assert _run(w, go) == [False, False, False, True, True, False]
+
+
+# ── SBX-5b3: the persist of a built tool (§12.6 decisions 3 and 18) ──────
+
+
+def _tool_files() -> dict[str, str]:
+    from tests.unit.test_user_tool_build import package_files
+
+    return {name: data.decode("utf-8") for name, data in package_files().items()}
+
+
+def test_a_persisted_build_moves_the_gap_to_built(runs_world) -> None:
+    """SBX-5b done-when 10 (§12.6 decisions 3 and 18, D9), as the
+    NOBYPASSRLS role. ``persist_tool`` writes a private package of the
+    member, version 1 with the five files and their hash, and the move of
+    the gap from ``no_match`` to ``built`` with the package id, in one
+    transaction. A gap that left ``no_match``, or a gap of another org,
+    does not move: the store raises, the transaction rolls back, and no
+    package and no version stay. ``built`` with no package id raises.
+
+    Mutation: move the gap in its own session before the create, or catch
+    the refusal of the move inside ``persist_tool`` -> red."""
+    from acb_skills import user_tool_build as ute
+    from gateway.studio import packages_store as store
+
+    w = runs_world
+    files = _tool_files()
+
+    async def persist(org: str, gap: str, member: str = ANA) -> Any:
+        manifest = ute.tool_manifest(gap, NEED, "Count the leave requests.", {})
+        async with tenant_session(org) as db:
+            return await store.persist_tool(db, member, gap_id=gap, manifest=manifest,
+                                            files=files, catalog={})
+
+    async def go() -> tuple[Any, ...]:
+        gap = await _record(w.a, ANA, w.chat_ana)
+        declined = await _record(w.a, ANA, w.chat_ana, outcome="declined")
+        other_org = await _record(w.a, ANA, w.chat_ana)
+        assert gap and declined and other_org
+        package, version = await persist(w.a, gap)
+        refused = []
+        for org, target, member in ((w.a, declined, ANA), (w.b, other_org, ZED),
+                                    (w.a, gap, ANA)):
+            try:
+                await persist(org, target, member)
+                refused.append(False)
+            except store.ToolPersistRefused:
+                refused.append(True)
+        with pytest.raises(gaps_store.ToolGapError):
+            async with tenant_session(w.a) as db:
+                await gaps_store.set_gap_outcome(db, other_org, "built")
+        return gap, declined, other_org, package, version, refused
+
+    gap, declined, other_org, package, version, refused = _run(w, go)
+    try:
+        assert refused == [True, True, True]
+        assert version.version == 1 and version.package_id == package.id
+        with w.p.admin_engine.connect() as c:
+            row = c.execute(text(
+                "SELECT outcome, app_id::text FROM tool_gaps WHERE id = CAST(:i AS uuid)"),
+                {"i": gap}).one()
+            app = c.execute(text(
+                "SELECT owner_email, visibility, status, live_version, format,"
+                " organization_id::text, manifest->'runtime' FROM apps"
+                " WHERE id = CAST(:i AS uuid)"), {"i": package.id}).one()
+            ver = c.execute(text(
+                "SELECT version, files, files_sha256 FROM app_versions"
+                " WHERE app_id = CAST(:i AS uuid)"), {"i": package.id}).all()
+            left = c.execute(text(
+                "SELECT count(*) FROM apps WHERE owner_email IN (:a, :z)"
+                " AND slug LIKE 'tool-%'"), {"a": ANA, "z": ZED}).scalar()
+        assert tuple(row) == ("built", package.id)
+        assert tuple(app) == (ANA, "private", "live", 1, "manifest", w.a,
+                              {"kind": "sandbox", "packages": {}})
+        [(number, stored, sha)] = ver
+        assert number == 1 and stored == files
+        assert sha == store.check_files(files)[1] == ute.files_sha256(files)
+        assert left == 1, "the refused persists left no package"
+        assert _outcome_of(w, declined) == "declined"
+        assert _outcome_of(w, other_org) == "no_match"
+    finally:
+        with w.p.admin_engine.begin() as c:
+            ids = [str(r[0]) for r in c.execute(text(
+                "SELECT id FROM apps WHERE owner_email IN (:a, :z) AND slug LIKE 'tool-%'"),
+                {"a": ANA, "z": ZED}).all()]
+            for table in ("app_audit", "app_versions"):
+                c.execute(text(f"DELETE FROM {table} WHERE app_id = ANY(CAST(:ids AS uuid[]))"),
+                          {"ids": ids})
+            c.execute(text("DELETE FROM apps WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                      {"ids": ids})
+            c.execute(text("DELETE FROM tool_gaps WHERE member_email LIKE :e"),
+                      {"e": _EMAIL_LIKE})
 
 
 # ── The CI guard ──────────────────────────────────────────────────────────

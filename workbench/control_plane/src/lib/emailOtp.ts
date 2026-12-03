@@ -31,6 +31,7 @@
  * executed fence in `emailOtp.test.ts`.
  */
 import type { Adapter, AdapterAccount, AdapterUser } from "next-auth/adapters";
+import { productName } from "@/lib/brand";
 
 /** Auth.js's built-in id for the Resend email provider — the id `auth.ts` registers and `signIn(id)` calls. */
 export const EMAIL_OTP_PROVIDER_ID = "resend" as const;
@@ -209,12 +210,12 @@ export function otpEmail(
   maxAgeS: number = DEFAULT_OTP_MAX_AGE_S,
 ): { subject: string; text: string; html: string } {
   const minutes = Math.max(1, Math.round(maxAgeS / 60));
-  const subject = "Your Metorite sign-in code";
+  const subject = `Your ${productName()} sign-in code`;
   const text =
-    `Your Metorite sign-in code is ${code}.\n\n` +
+    `Your ${productName()} sign-in code is ${code}.\n\n` +
     `It expires in ${minutes} minutes. If you did not try to sign in, ignore this email.`;
   const html =
-    `<div><p>Your Metorite sign-in code is:</p>` +
+    `<div><p>Your ${productName()} sign-in code is:</p>` +
     `<p style="font-size:28px;font-weight:700;letter-spacing:6px">${code}</p>` +
     `<p>It expires in ${minutes} minutes. ` +
     `If you did not try to sign in, you can ignore this email.</p></div>`;

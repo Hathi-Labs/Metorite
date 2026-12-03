@@ -9,6 +9,7 @@
  * ⚠️ No canvas draws more than `CARDS_MAX` agent cards. Past that it folds, and
  * each fold says what it holds.
  */
+import { ENDED_LANE } from "./agentMap";
 import {
   type LensCounts,
   type LensGroup,
@@ -77,6 +78,68 @@ export function isActive(s: Pick<LensSession, "state">): boolean {
   return DEFAULT_STATES.includes(s.state);
 }
 
+/**
+ * AMR-5c. Why the canvas draws words and no map. `empty`: no agent in the
+ * scope. `no-match`: Find matches none. `idle` (decision G6): under Active no
+ * agent works, and no session is selected. `null`: the map draws.
+ */
+export function blankCanvas(
+  inScope: readonly LensSession[],
+  view: { mode: MapMode; find: string; selected: string | null; nameOf: (email: string) => string },
+): "empty" | "no-match" | "idle" | null {
+  if (inScope.length === 0) return "empty";
+  if (view.find.trim()) return inScope.some((s) => matchesFind(s, view.find, view.nameOf(s.person))) ? null : "no-match";
+  return view.mode === "active" && view.selected === null && !inScope.some(isActive) ? "idle" : null;
+}
+
+/**
+ * AMR-10 (task 4228). A session leaves the canvas when it ended, or when it has
+ * been quiet for longer than this. It mirrors `MAP_ENDED_WINDOW_S` of the
+ * summary read (`agent_summary.py`): the read keeps an ended session for 24
+ * hours, and the map folds a quiet one after the same time.
+ */
+export const ENDED_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * True for a session of the ended fold: Done (the read sends it for 24 hours
+ * after its last run ended), or Idle with no event for `ENDED_AFTER_MS`. A
+ * Failed session keeps its card, because it needs a person (decision G3), and
+ * the read drops it after 24 hours. An Idle session with no time keeps its card.
+ */
+export function isEnded(s: Pick<LensSession, "state" | "lastAt">, nowMs: number): boolean {
+  if (s.state === "done") return true;
+  if (s.state !== "idle") return false;
+  const at = Date.parse(s.lastAt ?? "");
+  return !Number.isNaN(at) && nowMs - at > ENDED_AFTER_MS;
+}
+
+/**
+ * SW-107d. The ids of the sessions of the ended fold, of the sessions in scope.
+ * A Done or Failed session that dispatched a lane still at work does not fold,
+ * so the owner sees the orchestrator above the working lane. A lane is at work
+ * when its own state is not in `ENDED_LANE`. With no such lane, `isEnded` decides.
+ */
+export function endedIds(sessions: readonly LensSession[], nowMs: number): ReadonlySet<string> {
+  const byId = new Map(sessions.map((s) => [s.id, s]));
+  const holdsLane = (s: LensSession): boolean =>
+    s.dispatched.some((id) => {
+      const lane = byId.get(id);
+      return lane !== undefined && !ENDED_LANE.has(lane.ownState) && !isEnded(lane, nowMs);
+    });
+  return new Set(sessions.filter((s) => isEnded(s, nowMs) && !holdsLane(s)).map((s) => s.id));
+}
+
+/**
+ * The ended fold: one pill "Ended (N)" in the toolbar. Folded, these sessions
+ * draw no card and count in no "idle or done" node. Open, each draws a card
+ * under Active and under All. The pill counts outside the bound of
+ * `CARDS_MAX`. A find, a station filter and the selection ignore the fold.
+ */
+export interface EndedFold {
+  ids: ReadonlySet<string>;
+  open: boolean;
+}
+
 /** The cards that an open state node of one person shows, from `start`. */
 export interface MapWindow {
   person: string;
@@ -140,6 +203,19 @@ export interface PlanOptions extends MapView {
   me?: string;
   /** The selected session. It always draws. */
   pin: string | null;
+  /**
+   * AMR-9: the station filter, the ids of the cards that one station holds.
+   * Like a find, it shows each card it holds and ignores the folds. Both
+   * compose: a card draws when it matches the find AND the station holds it.
+   */
+  only?: ReadonlySet<string> | null;
+  /** AMR-10: the ended fold. Absent: no session folds as ended. */
+  ended?: EndedFold | null;
+}
+
+/** True while a find or a station filter narrows the map. Then the folds do not apply. */
+export function isFiltering(options: Pick<PlanOptions, "find" | "only">): boolean {
+  return Boolean(options.find.trim()) || Boolean(options.only);
 }
 
 /** One state node: the sessions of a state that draw no card. */
@@ -218,12 +294,18 @@ export function orderGroups(groups: readonly LensGroup[], starts?: ReadonlyMap<s
 
 function draftOf(person: LensPerson, options: PlanOptions): Draft | null {
   const { mode, find, nameOf, folds, restOpen, pin } = options;
-  const q = find.trim();
+  const only = options.only ?? null;
+  const q = isFiltering(options);
   const all = personSessions(person);
-  const matches = q ? all.filter((s) => matchesFind(s, q, nameOf(s.person))) : all;
+  const hit = (s: LensSession): boolean => matchesFind(s, find, nameOf(s.person)) && (!only || only.has(s.id));
+  const matches = q ? all.filter(hit) : all;
   if (q && matches.length === 0 && !all.some((s) => s.id === pin)) return null;
   const everyState = mode === "all" || restOpen.has(person.person);
-  const visible = (s: LensSession): boolean => s.id === pin || (q ? matches.includes(s) : everyState || isActive(s));
+  const ended = options.ended ?? null;
+  /** AMR-10: a session of the ended fold. It never counts in the "idle or done" node. */
+  const gone = (s: LensSession): boolean => ended !== null && ended.ids.has(s.id);
+  const visible = (s: LensSession): boolean =>
+    s.id === pin || (q ? matches.includes(s) : gone(s) ? ended!.open : everyState || isActive(s));
   const wanted: LensSession[] = [];
   const held = new Map<string, LensState>();
   const rankOf = (s: LensSession): LensState => held.get(s.id) ?? s.state;
@@ -247,8 +329,8 @@ function draftOf(person: LensPerson, options: PlanOptions): Draft | null {
     // An orchestrator with a lane to show draws too, whatever its own state.
     const asContext = orch !== null && (drawn.length > 0 || (folded && lanes.length > 0));
     if (orch && (visible(orch) || asContext)) wanted.push(orch);
-    if (!folded) quiet.push(...group.sessions.filter((s) => !isActive(s)));
-    if (orch && !isActive(orch) && !(asContext && !everyState)) quiet.push(orch);
+    if (!folded) quiet.push(...group.sessions.filter((s) => !isActive(s) && !gone(s)));
+    if (orch && !isActive(orch) && !gone(orch) && !(asContext && !everyState)) quiet.push(orch);
   }
   const override = folds.get(personNodeId(person.person));
   const hasPin = pin !== null && all.some((s) => s.id === pin);
@@ -432,7 +514,7 @@ function share(open: readonly Draft[], options: PlanOptions): Map<string, { show
 }
 
 /** The order of the people (decision G4): me, then Needs you, Failed and active counts. */
-function peopleOrder(model: LensModel, me: string): LensPerson[] {
+export function peopleOrder(model: LensModel, me: string): LensPerson[] {
   const mine = me.trim().toLowerCase();
   const rank = (p: LensPerson) => {
     const all = personSessions(p);
@@ -527,4 +609,33 @@ export function questionStops(model: LensModel, runIds: readonly string[]): stri
 /** The next stop, `by` steps from `at`, round the list. */
 export function stepStop(at: number, by: number, total: number): number {
   return total === 0 ? 0 : (((at + by) % total) + total) % total;
+}
+
+/* ── Idle work (IDLE-6c, task 4497, §3.12.21) ────────────────────────────── */
+
+/** The keys of `BOX_IDLE_KEYS` in `acb_auth/agent_oauth.py`: S1 to S7 and UNKNOWN. */
+export const IDLE_KEYS: readonly string[] = ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "UNKNOWN"];
+
+/** The half of the pill. */
+export const IDLE_WORK_WORD = "Idle work";
+export const idleWorkText = (count: number): string => `${IDLE_WORK_WORD} (${count})`;
+
+/**
+ * M: the sum of `would` over the keys of `IDLE_KEYS`, in the rows that are not
+ * offline. `did` is work that is done, so it does not count. A pair that does
+ * not read is zero. Returns `null` when there is no count to show: no read, no
+ * row, only offline rows, or a sum of zero. The view never shows "0".
+ */
+export function idleWorkTotal(machines: readonly { offline: boolean; idle_counts: Record<string, unknown> }[] | null | undefined): number | null {
+  if (!machines) return null;
+  let total = 0;
+  for (const m of machines) {
+    if (m.offline) continue;
+    for (const key of IDLE_KEYS) {
+      const pair = m.idle_counts?.[key];
+      const would = typeof pair === "object" && pair !== null ? (pair as Record<string, unknown>).would : null;
+      if (typeof would === "number" && Number.isFinite(would) && would > 0) total += would;
+    }
+  }
+  return total > 0 ? total : null;
 }

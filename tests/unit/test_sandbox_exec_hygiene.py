@@ -24,6 +24,7 @@ with the real bind mount of production.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
 import subprocess
@@ -34,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import structlog
 from orchestrator import sandbox_broker as sb
 
 from tests.unit._sandbox_broker_fakes import FakeDocker, bound_run, configure_env, until
@@ -188,6 +190,190 @@ async def test_a_failed_restart_raises_and_never_runs_on_the_host(
     with pytest.raises(sb.SandboxRefused, match="stopped"):
         await broker.exec(handle, "true", 5)
     assert len(docker.command_execs()) == 1
+
+
+class _RemovalRaceDocker(FakeDocker):
+    """Task 4003: the daemon removes a stopped ``--rm`` container by itself.
+
+    While the race container stays, ``rm -f`` answers "already in progress"
+    and ``run`` answers that the name is in use. A poll by id finds it
+    *polls_until_gone* times, then reports it gone. ``None`` never does.
+    """
+
+    def __init__(self, polls_until_gone: int | None) -> None:
+        super().__init__()
+        self.race_id = ""
+        self.polls_left = polls_until_gone
+        #: A fake broker clock. Each poll moves it by *poll_cost*, but never
+        #: past the timeout of that poll, as the real runner kills the CLI then.
+        self.clock: _FakeClock | None = None
+        self.poll_cost = 0.0
+        #: ``(clock, timeout)`` of each poll by id.
+        self.poll_log: list[tuple[float, float]] = []
+        #: A poll by id gives this rc with an empty stdout, when not 0.
+        self.poll_rc = 0
+        #: A poll by id waits on this event, when set.
+        self.block_poll: asyncio.Event | None = None
+
+    def _present(self) -> bool:
+        return bool(self.race_id) and (self.polls_left is None or self.polls_left >= 0)
+
+    async def run(self, args: Any, *, timeout: float) -> sb.DockerResult:
+        argv = list(args)
+        if not self._present():
+            return await super().run(argv, timeout=timeout)
+        if argv[:2] == ["rm", "-f"] and self.race_id in argv[2:]:
+            self.calls.append(argv)
+            return sb.DockerResult(
+                1, "", "Error response from daemon: removal of container "
+                f"{self.race_id} is already in progress",
+            )
+        if argv[:2] == ["ps", "-aq"] and f"id={self.race_id}" in argv:
+            self.calls.append(argv)
+            if self.clock is not None:
+                self.poll_log.append((self.clock.now, timeout))
+                self.clock.now += min(self.poll_cost, timeout)
+            if self.block_poll is not None:
+                await self.block_poll.wait()
+            if self.poll_rc:
+                return sb.DockerResult(self.poll_rc, "", "error during connect: EOF")
+            if self.polls_left is not None:
+                self.polls_left -= 1
+                if self.polls_left < 0:
+                    return sb.DockerResult(0, "", "")
+            return sb.DockerResult(0, f"{self.race_id}\n", "")
+        if argv[0] == "run":
+            self.calls.append(argv)
+            return sb.DockerResult(
+                125, "", "docker: Error response from daemon: Conflict. The container "
+                "name is already in use",
+            )
+        if argv[0] == "inspect":
+            self.calls.append(argv)
+            labels = json.dumps({sb.LABEL_ORG: ORG, sb.LABEL_AGENT: "agent-x"})
+            return sb.DockerResult(0, f"{self.race_id}|{labels}", "")
+        return await super().run(argv, timeout=timeout)
+
+    def polls(self) -> list[list[str]]:
+        return [c for c in self.calls if c[:2] == ["ps", "-aq"] and f"id={self.race_id}" in c]
+
+
+class _FakeClock:
+    """The broker clock seam, moved only by the fake Docker."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _watch_removal(
+    monkeypatch: pytest.MonkeyPatch, broker: sb.SandboxBroker,
+) -> list[list[str]]:
+    """Record each orphan note, and give ``capture_logs`` a fresh logger proxy."""
+    noted: list[list[str]] = []
+    monkeypatch.setattr(broker, "_note_orphans", lambda ids: noted.append(list(ids)))
+    monkeypatch.setattr(sb, "_log", structlog.get_logger("orchestrator.sandbox_broker"))
+    monkeypatch.setattr(sb, "_REMOVAL_POLL_SECONDS", 0.0)
+    return noted
+
+
+async def test_a_removal_already_in_progress_waits_and_the_restart_starts_clean(
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, Any],
+) -> None:
+    """Task 4003: ``rm -f`` races the ``--rm`` removal of a killed container.
+
+    CI runs 45787602947 and 46361052510 failed so: the broker noted an orphan,
+    and the next ``docker run`` hit the name that the old container held.
+    """
+    docker = _RemovalRaceDocker(polls_until_gone=1)
+    broker = sb.SandboxBroker(docker=docker)  # type: ignore[arg-type]
+    noted = _watch_removal(monkeypatch, broker)
+    handle = await _acquire(broker)
+    docker.race_id = handle.container_id
+    docker.stream_results.append(_stream(1, err="Error response from daemon: is not running"))
+    with structlog.testing.capture_logs() as logs:
+        result = await broker.exec(handle, "true", 5)
+    assert result.restarted and result.message == sb.RESTART_MESSAGE
+    assert handle.container_id and handle.container_id != docker.race_id
+    assert len(docker.polls()) == 2, "the broker must poll until the daemon reports it gone"
+    assert noted == [], "a container that the daemon removed is not an orphan"
+    assert not [x for x in logs if x["event"] == "sandbox_broker.remove_failed"]
+    assert not [x for x in logs if x["event"] == "sandbox_broker.start_failed"]
+    assert (await broker.exec(handle, "echo hello", 5)).exit_code == 0
+
+
+def _stuck_removal(
+    monkeypatch: pytest.MonkeyPatch, *, poll_cost: float,
+) -> tuple[sb.SandboxBroker, _RemovalRaceDocker, _FakeClock, list[list[str]]]:
+    """A broker on a fake clock, and a container that the daemon never removes."""
+    clock = _FakeClock()
+    docker = _RemovalRaceDocker(polls_until_gone=None)
+    docker.clock, docker.poll_cost, docker.race_id = clock, poll_cost, "cid-stuck"
+    broker = sb.SandboxBroker(docker=docker, clock=clock)  # type: ignore[arg-type]
+    noted = _watch_removal(monkeypatch, broker)
+    return broker, docker, clock, noted
+
+
+async def test_a_removal_that_never_ends_is_an_orphan_after_the_deadline(
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, Any],
+) -> None:
+    broker, docker, clock, noted = _stuck_removal(monkeypatch, poll_cost=1.0)
+    began = clock.now
+    with structlog.testing.capture_logs() as logs:
+        await broker._remove_container("cid-stuck", "")
+    assert docker.polls(), "the wait must poll by id"
+    assert all("name=" not in a for c in docker.polls() for a in c), "never poll by name"
+    assert clock.now - began == pytest.approx(sb._REMOVAL_WAIT_SECONDS)
+    assert noted == [["cid-stuck"]]
+    failed = [x for x in logs if x["event"] == "sandbox_broker.remove_failed"]
+    assert len(failed) == 1 and failed[0]["ids"] == ["cid-stuck"]
+
+
+async def test_a_slow_poll_never_carries_the_wait_past_the_deadline(
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, Any],
+) -> None:
+    """Task 4003: on ssh:// each poll is a new connection, and it can be slow.
+
+    The wait holds the start gate, on remote the one global lock. So each poll
+    gets only the time that is left, and the wait ends at the deadline.
+    """
+    broker, docker, clock, noted = _stuck_removal(monkeypatch, poll_cost=sb._SMALL_TIMEOUT_SECONDS)
+    deadline = clock.now + sb._REMOVAL_WAIT_SECONDS
+    await broker._remove_container("cid-stuck", "")
+    assert docker.poll_log, "the wait must poll at least once"
+    for at, timeout in docker.poll_log:
+        assert 0 < timeout <= deadline - at, f"a poll at {at} asked for {timeout} s"
+    assert clock.now <= deadline + 1e-9, "the wait ran past _REMOVAL_WAIT_SECONDS"
+    assert noted == [["cid-stuck"]]
+
+
+async def test_a_poll_that_fails_is_not_a_gone_container(
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, Any],
+) -> None:
+    """Task 4003: an empty stdout with ``rc != 0`` is no answer, so it is never gone."""
+    broker, docker, _clock, noted = _stuck_removal(monkeypatch, poll_cost=1.0)
+    docker.poll_rc = 1
+    with structlog.testing.capture_logs() as logs:
+        await broker._remove_container("cid-stuck", "")
+    assert docker.polls(), "the wait must poll by id"
+    assert noted == [["cid-stuck"]], "a failed poll must leave the container an orphan"
+    assert [x for x in logs if x["event"] == "sandbox_broker.remove_failed"]
+
+
+async def test_a_cancel_during_the_wait_keeps_the_orphan_record(
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, Any],
+) -> None:
+    """Task 4003: a cancel must not drop the record that the reaper needs."""
+    broker, docker, _clock, noted = _stuck_removal(monkeypatch, poll_cost=0.0)
+    docker.block_poll = asyncio.Event()
+    task = asyncio.create_task(broker._remove_container("cid-stuck", ""))
+    await until(lambda: bool(docker.polls()), "the wait must poll by id")
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert noted == [["cid-stuck"]]
 
 
 async def test_a_host_side_timeout_counts_as_a_kill(

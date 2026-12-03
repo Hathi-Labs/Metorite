@@ -49,9 +49,11 @@ from tests.unit.test_mcp_edge_protocol import (  # noqa: F401 — fixtures
     ORG,
     P_TEAM,
     T_ONE,
+    V2026,
     _lookup,
     _post,
     _rpc,
+    _rpc26,
     _tool,
     armed,
     gateway,
@@ -473,3 +475,40 @@ class TestThePlaybookResources:
         direct = (await _tool("get_task", {"task_id": T_ONE}))["structuredContent"]
         content = (await _read(f"metorite://task/{T_ONE}"))["result"]["contents"]
         assert json.loads(content[0]["text"]) == direct
+
+
+class TestTheNotFoundCodeByRevision:
+    """EA-3c-4 (spec §5.3a P8). A resource that is not found is -32602 for a
+    2026-07-28 request, and -32002 for the older revisions.
+
+    Mutation (R7): give the 2025 path ``-32602`` in ``E/mcp.py``
+    ``_resources_method`` -> ``test_a_2025_request_keeps_32002`` goes red.
+    """
+
+    UNKNOWN = "metorite://nothing/at-all"
+
+    async def test_a_2025_request_keeps_32002(self, on):
+        r = await _post(_rpc("resources/read", {"uri": self.UNKNOWN}))
+        assert r.json()["error"] == {"code": -32002, "message": "Resource not found"}
+
+    async def test_a_2026_request_gets_32602(self, on, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_mcp_2026_enabled", True)
+        r = await _post(_rpc26("resources/read", {"uri": self.UNKNOWN}), version=V2026)
+        assert r.status_code == 200, r.text
+        assert r.json()["error"] == {"code": -32602, "message": "Resource not found"}
+
+    async def test_a_2026_hidden_task_gets_32602_too(self, on, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_mcp_2026_enabled", True)
+        r = await _post(_rpc26("resources/read", {"uri": f"metorite://task/{ABSENT}"}),
+                        version=V2026)
+        assert r.json()["error"]["code"] == -32602
+
+    async def test_with_the_flag_off_a_2025_request_keeps_32002(self, on):
+        assert get_settings().agent_mcp_2026_enabled is False
+        error = (await _read(self.UNKNOWN))["error"]
+        assert error["code"] == -32002
+
+    def test_the_capability_constant_is_named(self):
+        from agent_edge import mcp
+
+        assert mcp.MISSING_CLIENT_CAPABILITY == -32021

@@ -40,7 +40,9 @@ export function AgentsCanvas({
 }) {
   const phone = usePhone();
   const lenses = useAgentLensesOn();
-  if (read.kind === "error") {
+  // AMR-7: with the lenses on, the error view is AgentLenses' own, so the
+  // Active or All switch stays and a failed tree never traps the member.
+  if (read.kind === "error" && !lenses) {
     return (
       <section aria-label="Agents on this project" data-agents-canvas="" className="flex flex-col gap-2 p-3">
         <p role="alert" data-agent-map-error="" className="text-sm text-foreground">

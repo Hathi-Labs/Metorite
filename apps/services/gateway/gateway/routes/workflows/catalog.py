@@ -1,9 +1,20 @@
 """The node palette catalog — served, never hard-coded (spec F3, D7).
 
-Agents come from the live agent registry (the same one ``/agent/run``
-resolves against), integrations from ``acb_skills``'s registry with a live
-availability probe, tools from the workflow tool registry, modules from the
-org module library. The palette can only offer what the platform has.
+Integrations come from ``acb_skills``'s registry with a live availability
+probe, tools from the workflow tool registry, modules from the org module
+library. The palette can only offer what the platform has.
+
+**One AI step (WFC-2, D223, ``ai_studio.md`` §14).** The palette, the
+search and the Copilot offer ONE agent step, "Ask Mira": the ``orchestrator``
+agent of the live registry, under a member label. No specialist and no dynamic
+agent is offered.
+
+**The retired assistants leave the workflows (WFC-5, D242 item 6a).** A
+workflow ACCEPTS Ask Mira and the org's own dynamic agents
+(``known_agent_names()``), and no name of ``retired_agent_names()``. Validate,
+Save, publish and a draft run refuse such a node with ``retired_agent``, and
+a run of a stored version fails that step (``service._agent_runner``).
+Fence: ``tests/unit/test_workflows_catalog_offer.py``.
 """
 
 from __future__ import annotations
@@ -11,10 +22,24 @@ from __future__ import annotations
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import branded
 from fastapi import Depends
 from gateway.routes.workflows.core import _log, _tenant_session, iso, router
 from gateway.routes.workflows.tools import list_tools
 from sqlalchemy import text
+
+#: The one agent that a workflow offers (WFC-2). The runtime name stays
+#: ``orchestrator``, so a node runs the same agent as before. The member sees
+#: the label only.
+ASK_MIRA_AGENT = "orchestrator"
+ASK_MIRA_LABEL = "Ask Mira"
+#: Member words. No product name of another vendor, and no model or tier name.
+ASK_MIRA_DESCRIPTION = branded(
+    "Give Mira, the Metorite assistant, a message about the data of this run. "
+    "Mira can sort, sum up, decide or draft text. The answer goes to the next step."
+)
+#: The agent names that a member or the Copilot may put in a NEW node.
+OFFERED_AGENTS = frozenset({ASK_MIRA_AGENT})
 
 #: Static metadata for the non-capability node types (Logic / Output).
 NODE_TYPE_META = [
@@ -27,8 +52,8 @@ NODE_TYPE_META = [
     {
         "type": "agent",
         "category": "agent",
-        "label": "Agent",
-        "description": "Run a registered Metorite agent with a message.",
+        "label": ASK_MIRA_LABEL,
+        "description": ASK_MIRA_DESCRIPTION,
     },
     {
         "type": "tool",
@@ -169,12 +194,36 @@ CONDITION_OPS = [
 ]
 
 
+def retired_agent_names() -> frozenset[str]:
+    """The names that a workflow refuses: ``_AGENT_REGISTRY`` less
+    ``OFFERED_AGENTS`` (WFC-5, owner 2026-11-30).
+
+    Derived, never copied. A dynamic agent of the org is never in it. The
+    import is NOT failure-tolerant: a caller that cannot read the registry
+    must refuse the node, never run it. The inspector's copy is
+    ``RETIRED_AGENT_NAMES`` in the workflows ``types.ts``. Fence:
+    ``tests/unit/test_workflows_catalog_offer.py``.
+    """
+    from gateway.routes.agent import _AGENT_REGISTRY
+
+    registry = frozenset(str(a.get("name")) for a in _AGENT_REGISTRY if a.get("name"))
+    return registry - OFFERED_AGENTS
+
+
 def known_agent_names() -> set[str]:
-    """Every runnable agent name (static registry + dynamic), best-effort.
+    """The agent names that a workflow ACCEPTS: Ask Mira and the org's own
+    dynamic agents, with no retired name (WFC-5).
+
+    Accept is not offer: the palette and the Copilot still offer Ask Mira
+    only (WFC-2). The retired names go AFTER the union, so a dynamic agent
+    named like a retired one cannot add it back.
 
     Import is deferred and failure-tolerant: catalog and publish validation
-    degrade to skipping the agent-existence check rather than breaking.
+    degrade to skipping the agent-existence check rather than breaking. When
+    the registry does not load, the answer is empty, so no agent validates.
     """
+    from gateway.routes.workflows.engine.graph import is_retired_agent
+
     names: set[str] = set()
     try:
         from gateway.routes.agent import _AGENT_REGISTRY
@@ -188,42 +237,51 @@ def known_agent_names() -> set[str]:
         names.update(str(a.get("name")) for a in _load_dynamic_agents() if a.get("name"))
     except Exception:
         pass
-    return names
+    try:
+        retired = retired_agent_names()
+    except Exception as exc:
+        _log.warning("workflows.retired_agents_unknown", error=str(exc)[:120])
+        return set()
+    return {name for name in names if not is_retired_agent(name, retired)}
 
 
 def _agent_entries() -> list[dict[str, Any]]:
-    entries: list[dict[str, Any]] = []
+    """The agents that a workflow OFFERS: Ask Mira only (WFC-2).
+
+    The entry needs the live registry, so the palette never offers an agent
+    that the runtime cannot resolve. A specialist of ``_AGENT_REGISTRY`` and
+    each dynamic agent stay out of the offer. A dynamic agent stays in
+    ``known_agent_names()``, and a specialist does not (WFC-5). The text of a
+    dynamic agent is member-written, so it never reaches the palette, the
+    search or the Copilot prompt.
+    """
     try:
         from gateway.routes.agent import _AGENT_REGISTRY
 
-        for agent in _AGENT_REGISTRY:
-            entries.append(
-                {
-                    "name": agent.get("name"),
-                    "description": agent.get("description", ""),
-                    "tags": agent.get("tags", []),
-                    "integrations": agent.get("integrations", []),
-                }
-            )
+        registered = {str(a.get("name")) for a in _AGENT_REGISTRY if a.get("name")}
     except Exception as exc:
         _log.warning("workflows.catalog_agents_failed", error=str(exc)[:120])
-    try:
-        from gateway.routes.agent import _load_dynamic_agents
+        return []
+    return [
+        {
+            "name": name,
+            "label": ASK_MIRA_LABEL,
+            "description": ASK_MIRA_DESCRIPTION,
+            "tags": [],
+            "integrations": [],
+        }
+        for name in sorted(OFFERED_AGENTS & registered)
+    ]
 
-        seen = {e["name"] for e in entries}
-        for agent in _load_dynamic_agents():
-            if agent.get("name") and agent["name"] not in seen:
-                entries.append(
-                    {
-                        "name": agent.get("name"),
-                        "description": agent.get("description", ""),
-                        "tags": agent.get("tags", []),
-                        "integrations": agent.get("integrations", []),
-                    }
-                )
-    except Exception:
-        pass
-    return entries
+
+def _offered_integrations() -> list[dict[str, Any]]:
+    """The integration rows that the palette and the search show (owner Q7).
+
+    A row with no registered action has nothing to put on the canvas, so the
+    offer hides it. The data seam stays whole: ``_integration_entries`` keeps
+    every registered service, and a row comes back when an action names it.
+    """
+    return [row for row in _integration_entries() if row["actions"]]
 
 
 def _integration_entries() -> list[dict[str, Any]]:
@@ -292,7 +350,7 @@ async def get_catalog(
         "condition_ops": CONDITION_OPS,
         "event_topics": EVENT_TOPICS,
         "agents": _agent_entries(),
-        "integrations": _integration_entries(),
+        "integrations": _offered_integrations(),
         "tools": [_tool_entry(s) for s in list_tools()],
         "modules": [
             {

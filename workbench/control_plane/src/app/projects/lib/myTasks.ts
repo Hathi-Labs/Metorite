@@ -29,6 +29,7 @@ import { STATUS_CATEGORIES, categoryLabel, landingLane } from "@/lib/statusCateg
 import type { NodeSummary, StatusRow, TaskRow, ThroughputReport } from "./api";
 import type { PositionWrite } from "./board";
 import type { TaskGroup } from "./grouping";
+import { productName } from "@/lib/brand";
 
 // ── The tabs ────────────────────────────────────────────────────────────────
 
@@ -291,7 +292,7 @@ export function chipRowsWithSet<T extends ChipRow & { id: string }>(
 
 /** The line of a failed read of the Today set (CC-2 fix round 2). */
 export const TODAY_SET_FAILED =
-  "Metorite could not load all of today's tasks. The tasks assigned to you show below.";
+  `${productName()} could not load all of today's tasks. The tasks assigned to you show below.`;
 
 /** What the Today chip still waits for, or lost, from the read of the set. */
 export interface TodaySetGap {

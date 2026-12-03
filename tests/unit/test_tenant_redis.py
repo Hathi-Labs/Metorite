@@ -190,6 +190,7 @@ def test_key_carries_the_tenant_prefix() -> None:
     [
         "activity", "cost", "room", "presence", "stream", "active",
         "runactor", "runsource", "runfloor", "control", "ctrl-ack", "steer",
+        "steer-stopped",
     ],
 )
 def test_every_existing_namespace_round_trips_prefixed(namespace: str) -> None:
@@ -723,6 +724,89 @@ async def _each_zset_command_one(client: TenantRedis, name: str, k: Any) -> None
 
 
 # ---------------------------------------------------------------------------
+# 5e. The list and rename commands of the steer store (task 4348).
+# ---------------------------------------------------------------------------
+#
+# ``orchestrator.steer`` takes its pending steers with a RENAME to a
+# temporary key, then trims and removes list items. A RENAME names TWO keys,
+# so the wrapper checks that both belong to one org before it sends anything.
+
+
+class _ListRecorder:
+    """Records each list and rename command that reaches redis-py."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def ltrim(self, name: str, start: int, end: int) -> bool:
+        self.calls.append(("ltrim", (name, start, end)))
+        return True
+
+    async def lrem(self, name: str, count: int, value: Any) -> int:
+        self.calls.append(("lrem", (name, count, value)))
+        return 1
+
+    async def rename(self, src: str, dst: str) -> bool:
+        self.calls.append(("rename", (src, dst)))
+        return True
+
+
+async def test_ltrim_lrem_and_rename_send_only_prefixed_keys() -> None:
+    fake = _ListRecorder()
+    client = TenantRedis(fake)
+    with organization_scope(ORG_A):
+        k = key("steer", "t1")
+        tmp = key("steer", "t1", "taking", "abcd1234")
+        await client.ltrim(k, -20, -1)
+        await client.lrem(k, 1, "item")
+        await client.rename(k, tmp)
+    prefix = f"{KEY_ROOT}:{ORG_A}:steer:t1"
+    assert fake.calls == [
+        ("ltrim", (prefix, -20, -1)),
+        ("lrem", (prefix, 1, "item")),
+        ("rename", (prefix, f"{prefix}:taking:abcd1234")),
+    ]
+
+
+async def test_rename_refuses_two_keys_of_different_orgs() -> None:
+    """The acceptance of task 4348: a rename never moves one tenant's value
+    into the key space of another, whichever org is bound."""
+    fake = _ListRecorder()
+    client = TenantRedis(fake)
+    with organization_scope(ORG_A):
+        mine = key("steer", "t1")
+    with organization_scope(ORG_B):
+        theirs = key("steer", "t1")
+    for bound in (ORG_A, ORG_B):
+        with organization_scope(bound):
+            with pytest.raises(TenantMismatch, match="two organizations"):
+                await client.rename(mine, theirs)
+            with pytest.raises(TenantMismatch, match="two organizations"):
+                await client.rename(theirs, mine)
+    assert fake.calls == [], "a key reached redis-py before the refusal"
+
+
+async def test_ltrim_lrem_and_rename_refuse_a_raw_string_and_an_unbound_call() -> None:
+    fake = _ListRecorder()
+    client = TenantRedis(fake)
+    with organization_scope(ORG_A):
+        k = key("steer", "t1")
+        with pytest.raises(TypeError, match="TenantKey"):
+            await client.ltrim("cc:steer:t1", 0, -1)
+        with pytest.raises(TypeError, match="TenantKey"):
+            await client.lrem("cc:steer:t1", 1, "x")
+        with pytest.raises(TypeError, match="TenantKey"):
+            await client.rename(k, "cc:steer:t1:taking:x")
+        with pytest.raises(TypeError, match="TenantKey"):
+            await client.rename("cc:steer:t1", k)
+    with pytest.raises(TenantNotBound):
+        await client.ltrim(k, 0, -1)
+    with pytest.raises(TenantNotBound):
+        await client.rename(k, k)
+    assert fake.calls == []
+
+
+# ---------------------------------------------------------------------------
 # 6. The ratchet — a direct redis client outside the wrapper fails the build.
 # ---------------------------------------------------------------------------
 #
@@ -755,8 +839,6 @@ _ALLOWED_DIRECT_REDIS: dict[str, str] = {
     "apps/services/orchestrator/orchestrator/stream_relay.py":
         "FOLLOW-UP: cc:stream, cc:active, cc:runactor, cc:runsource, cc:runfloor, "
         "cc:control, cc:ctrl-ack — 31 key call sites, the largest conversion",
-    "apps/services/gateway/gateway/room_stream.py":
-        "FOLLOW-UP: cc:room:{tid} stream + cc:presence:{tid} hash",
     "apps/services/ingestion/ingestion/queue.py":
         "FOLLOW-UP: ingestion:{clickup,zoho,gmail,dlq} streams (sync client)",
     "apps/services/ingestion/ingestion/consumer.py":
@@ -847,8 +929,8 @@ def test_allowlist_entries_say_why() -> None:
 #
 # The import ratchet above catches a module that opens its own connection. It
 # does NOT catch a module that builds an untenanted key and hands it to someone
-# else's client — which is exactly what ``steer.py`` does today (``cc:steer``
-# keys, ``stream_relay``'s client), and what ``chat.py`` did with its
+# else's client — which is what ``steer.py`` did with its ``cc:steer`` keys
+# until task 4348 moved them to the wrapper, and what ``chat.py`` did with its
 # ``cc:active:*`` SCAN until that leak was closed (``liveruns`` index,
 # test_active_sessions_tenant.py). Those are the same leak with an extra hop,
 # so they get their own ratchet and their own follow-up entries.
@@ -863,11 +945,6 @@ _ALLOWED_CC_LITERALS: dict[str, str] = {
         "The '_' lead is not a legal org id, so no tenant key can equal it",
     "apps/services/orchestrator/orchestrator/stream_relay.py":
         "FOLLOW-UP: seven PREFIX constants (:53, :54, :65, :71, :76, :557, :558)",
-    "apps/services/orchestrator/orchestrator/steer.py":
-        "FOLLOW-UP: STEER_PREFIX (:55); borrows stream_relay's client, so the "
-        "import ratchet cannot see it",
-    "apps/services/gateway/gateway/room_stream.py":
-        "FOLLOW-UP: ROOM_STREAM_PREFIX / PRESENCE_PREFIX (:39-40)",
     # Incident 2026-10-09. Four keys belong to a PROCESS, not to a tenant: its
     # heartbeat, the set of processes, the sweep's claim, and the runs one
     # process holds. That last hash, cc:instance-runs:{id}, DOES hold the org

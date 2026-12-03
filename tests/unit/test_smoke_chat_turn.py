@@ -565,3 +565,48 @@ def test_the_turn_fits_inside_its_bound(turn) -> None:
     turn_s = int(re.search(r'^SMOKE_TURN_S="\$\{SMOKE_TURN_S:-(\d+)\}"', sh, re.M).group(1))
     assert turn_s == turn.TURN_S
     assert worst < turn_s, "the module must report before the shell kills it"
+
+
+
+# ── Task 4104: a turn that never reached the model gives its count back ─────
+
+
+def test_a_refused_stream_open_gives_the_count_back(turn, capsys) -> None:
+    """The 11-27 turn: the Console answered 403 at the open, so no model call
+    ran. Its count would block every later turn of the month (F1)."""
+    Path(turn._test_state).write_text(json.dumps({"month": "2026-11", "turns": 0}),
+                                      encoding="utf-8")
+    fake = Fake(status=403)
+    assert _run(turn, fake, _on(turn)) == 1  # T2 still fails the smoke
+    out = capsys.readouterr().out
+    assert "the count is given back: 0 turns this month" in out
+    assert _state(turn)["turns"] == 0
+
+
+def test_a_stream_open_with_no_status_keeps_its_count(turn) -> None:
+    """A status of 0 is a timeout or a lost connection. The gateway may have
+    started the model, so the turn keeps its count."""
+    Path(turn._test_state).write_text(json.dumps({"month": "2026-11", "turns": 0}),
+                                      encoding="utf-8")
+    assert _run(turn, Fake(status=0), _on(turn)) == 1
+    assert _state(turn)["turns"] == 1
+
+
+def test_a_stream_that_opened_keeps_its_count(turn) -> None:
+    """A 200 stream may have called the model before it broke, so it counts."""
+    fake = Fake(frames=[b'data: {"type":"error","message":"boom"}\n'])
+    _run(turn, fake, _on(turn))
+    assert _state(turn)["turns"] == 1
+
+
+def test_a_good_turn_keeps_its_count(turn) -> None:
+    fake = Fake()
+    assert _run(turn, fake, _on(turn)) == 0
+    assert _state(turn)["turns"] == 1
+
+
+def test_the_give_back_never_goes_below_zero(turn) -> None:
+    Path(turn._test_state).write_text(json.dumps({"month": "2026-11", "turns": 0}),
+                                      encoding="utf-8")
+    assert "not given back" in turn.give_back_turn(turn._test_state, "2026-11")
+    assert _state(turn)["turns"] == 0

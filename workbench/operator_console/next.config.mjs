@@ -10,6 +10,10 @@ const nextConfig = {
   // which is what makes "shares tables, never routes" a deployment boundary
   // rather than a guard (D35.2).
   reactStrictMode: true,
+  // AROH-3 (task 4240): the brand of this build, from the one setting
+  // `BRAND`. Next inlines it at `next build`. Unset means Metorite
+  // (`src/lib/brand.ts`).
+  env: { NEXT_PUBLIC_BRAND: process.env.BRAND ?? process.env.NEXT_PUBLIC_BRAND ?? "" },
 };
 
 export default nextConfig;

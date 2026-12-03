@@ -85,11 +85,14 @@ class CaptureFromEmailResponse(BaseModel):
 #                  through the SAME persist path the one-click endpoint uses.
 
 class SimilarTaskModel(BaseModel):
+    """One row of the "you may already have this" list. The rows come from
+    ``routes/projects/similar.find_my_similar_tasks`` (SF-2b), which holds
+    the keys (``MINE_KEYS``) and the reasons (``MINE_REASONS``)."""
     id: str
     title: str
     disposition: str
     reason: str            # "same-thread" | "similar-title"
-    score: float = 0.0     # title similarity 0..1 ("" for same-thread)
+    score: float = 0.0     # 1.0 for a thread hit, else the title overlap 0..1
 
 
 class CaptureDraftModel(BaseModel):
@@ -471,35 +474,6 @@ async def _draft_due(db: Any, uid: str, raw: str) -> datetime | None:
 
 # ── Shared machinery (used by the one-click endpoint AND the popup steps) ─────
 
-_STOPWORDS = {
-    "the", "a", "an", "to", "for", "of", "and", "or", "on", "in", "with",
-    "re", "fwd", "fw", "please", "pls", "email", "from", "about", "your",
-    "our", "my", "this", "that", "is", "are", "be", "get", "need", "needs",
-}
-
-
-def _title_tokens(text_val: str) -> set[str]:
-    """Lowercased, stopword-stripped word set for fuzzy title comparison.
-    Reply prefixes are already noise; the stopword list drops the filler that
-    'Email from X: …' style titles share so the overlap reflects real subject
-    words, not scaffolding."""
-    words = re.findall(r"[a-z0-9]+", (text_val or "").lower())
-    return {w for w in words if len(w) > 2 and w not in _STOPWORDS}
-
-
-def _title_similarity(a: str, b: str) -> float:
-    """Jaccard overlap of the two titles' significant tokens (0..1). Cheap,
-    dependency-free (no pg_trgm), and good enough to flag near-duplicate asks
-    like 'Approve vendor quote' vs 'Review the vendor quote'."""
-    ta, tb = _title_tokens(a), _title_tokens(b)
-    if not ta or not tb:
-        return 0.0
-    return len(ta & tb) / len(ta | tb)
-
-
-_SIMILAR_TITLE_THRESHOLD = 0.5
-_SIMILAR_MAX = 4
-
 
 async def _load_email(db: Any, uid: str, account_id: str, email_id: str) -> Any:
     """Owner-checked email fetch THROUGH the mailbox (see the endpoint note).
@@ -523,47 +497,6 @@ async def _find_existing_capture(db: Any, uid: str, email_id: str) -> Any:
     """The OPEN item already captured from THIS exact email, or None
     (idempotency by origin->>'email_id')."""
     return await item_source().find_by_origin(db, uid, "email_id", str(email_id))
-
-
-async def _find_similar_tasks(
-    db: Any, uid: str, thread_id: str, this_email_id: str, draft_title: str,
-) -> list[SimilarTaskModel]:
-    """"You may already have this" — flags OPEN items that are either captured
-    from the SAME email thread (a different message in the conversation) or
-    whose title is fuzzily similar to the drafted one. Thread hits rank first;
-    title hits are ordered by score. Bounded to a handful of rows."""
-    out: list[SimilarTaskModel] = []
-    seen: set[str] = set()
-
-    src = item_source()
-    if thread_id:
-        rows = await src.items_by_origin(
-            db, uid, "thread_id", str(thread_id),
-            exclude_email_id=str(this_email_id), limit=_SIMILAR_MAX)
-        for r in rows:
-            item = _row_to_item(r)
-            seen.add(item.id)
-            out.append(SimilarTaskModel(
-                id=item.id, title=item.title, disposition=item.disposition,
-                reason="same-thread", score=1.0))
-
-    # Fuzzy title match over the user's other OPEN items. Capture is a
-    # low-frequency action, so scanning open titles in Python is fine and keeps
-    # us off a pg_trgm migration.
-    rows = await src.open_items(db, uid, 400)
-    scored: list[tuple[float, Any]] = []
-    for r in rows:
-        if str(r.id) in seen:
-            continue
-        score = _title_similarity(draft_title, r.title or "")
-        if score >= _SIMILAR_TITLE_THRESHOLD:
-            scored.append((score, r))
-    scored.sort(key=lambda s: s[0], reverse=True)
-    for score, r in scored[:_SIMILAR_MAX]:
-        out.append(SimilarTaskModel(
-            id=str(r.id), title=r.title or "", disposition=r.disposition,
-            reason="similar-title", score=round(score, 2)))
-    return out
 
 
 async def _route_and_persist(
@@ -835,8 +768,12 @@ async def preview_capture_from_email(
             disposition="INBOX", next_action="", assignee_name="",
             due_at="", defer_until="", context="")
 
-        similar = await _find_similar_tasks(
-            db, uid, str(email.thread_id or ""), str(email.id), draft.title)
+        # SF-2b: the one module of similar tasks, its read of the own lens.
+        from gateway.routes.projects import similar as similar_read
+        similar = [SimilarTaskModel(**row) for row in
+                   await similar_read.find_my_similar_tasks(
+                       db, uid, thread_id=str(email.thread_id or ""),
+                       exclude_email_id=str(email.id), title=draft.title)]
 
         return CapturePreviewResponse(
             already_captured=already, draft=draft, similar=similar,
@@ -1352,8 +1289,11 @@ async def detect_commitment_from_reply(
             energy=detected.get("energy", ""),
             time_estimate_mins=detected.get("time_estimate_mins"),
             subtasks=detected.get("subtasks", []) or [])
-        similar = await _find_similar_tasks(
-            db, uid, req.thread_id, "", draft.title)
+        from gateway.routes.projects import similar as similar_read
+        similar = [SimilarTaskModel(**row) for row in
+                   await similar_read.find_my_similar_tasks(
+                       db, uid, thread_id=req.thread_id, exclude_email_id="",
+                       title=draft.title)]
         return DetectCommitmentResponse(
             is_commitment=True, draft=draft, similar=similar, used_llm=True)
 

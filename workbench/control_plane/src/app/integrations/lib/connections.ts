@@ -17,6 +17,7 @@ import { safeStudioReturn } from "@/lib/studio/returnPath";
 import { relativeTime } from "@/lib/taskCard";
 
 import { apiDisconnectCopy } from "./apiConnect";
+import { productName } from "@/lib/brand";
 
 export type ConnectionKind = "oauth" | "mailbox" | "whatsapp" | "mcp" | "api_key";
 /** WS-STU I8a: a calendar row and a Drive row name their own app (`_SETUP_HREF` of the gateway). */
@@ -184,6 +185,28 @@ export function consoleAccess(access: Access): ConsoleAccess {
 
 // ── The side panel ────────────────────────────────────────────────────────
 
+/**
+ * The words of the button that opens a row's `setup_href`. No page sends a
+ * member into the WhatsApp app (D241.18, QW-4). The gateway sends the owner of
+ * a number to the API keys view, so the button names that act.
+ */
+export function openAppLabel(app: OwningApp): string {
+  return app === "whatsapp" ? "Disconnect in API keys" : `Open in ${APP_LABEL[app]}`;
+}
+
+/**
+ * Who manages a member connection. A WhatsApp number names no app (D241.18).
+ * The owner of a number, `viewer`, reads "You" and not the own address.
+ */
+export function managesLine(row: Pick<Connection, "owner" | "owning_app">, viewer = ""): string {
+  const who = row.owner || "The owner";
+  if (row.owning_app === "whatsapp") {
+    const mine = Boolean(viewer) && row.owner?.toLowerCase() === viewer.toLowerCase();
+    return mine ? "You manage this connection." : `${who} manages this connection.`;
+  }
+  return `${who} manages this connection in ${APP_LABEL[row.owning_app]}.`;
+}
+
 export interface PanelPlan {
   /** "Open in CRM". Null when the row has no `setup_href`, or the console owns it. */
   openLabel: string | null;
@@ -230,26 +253,26 @@ export function reconnectHref(row: Connection): string | null {
   return row.setup_href;
 }
 
-export function panelPlan(row: Connection, canManage: boolean): PanelPlan {
-  const app = APP_LABEL[row.owning_app];
+export function panelPlan(row: Connection, canManage: boolean, viewer = ""): PanelPlan {
   const connect = mcpConnect(row, canManage);
   const switches = row.kind === "mcp" && mcpName(row) !== null ? (canManage ? "edit" : "view") : null;
   // MCP-C2 review (P2): the gateway refuses the key on an OAuth row, so the
   // tick there is disabled, with a line that says why.
   const oauth = switches !== null && mcpActsThroughOAuth(row);
   return {
-    openLabel: row.setup_href && row.owning_app !== "integrations" ? `Open in ${app}` : null,
+    openLabel: row.setup_href && row.owning_app !== "integrations" ? openAppLabel(row.owning_app) : null,
     href: row.setup_href,
     // An MCP consent replaces the link: it would only open this page again.
-    reconnect: Boolean(row.setup_href) && row.status === "needs_reconnect" && connect === null,
+    // A WhatsApp row offers no "Connect again": no page connects one (D241.18).
+    reconnect:
+      Boolean(row.setup_href) && row.status === "needs_reconnect" && connect === null && row.owning_app !== "whatsapp",
     reconnectHref: reconnectHref(row),
     disconnect: canManage && row.can_disconnect,
     test: canManage && row.kind === "mcp" && mcpName(row) !== null,
     alwaysConfirm: switches,
     readOnlyKey: oauth ? "view" : switches,
     readOnlyKeyNote: oauth ? READ_ONLY_KEY_OAUTH_NOTE : null,
-    memberNote:
-      row.scope === "member" ? `${row.owner || "The owner"} manages this connection in ${app}.` : null,
+    memberNote: row.scope === "member" ? managesLine(row, viewer) : null,
     connect,
     actsAs: actsAsLine(row),
   };
@@ -331,7 +354,7 @@ export function connectDialogCopy(
     body:
       // The provider's sign-in can sit on another host (GitHub, Slack), so
       // the words do not name a host for it.
-      `Metorite opens the provider's sign-in page for ${host}. Sign in there with your own account.\n\n` +
+      `${productName()} opens the provider's sign-in page for ${host}. Sign in there with your own account.\n\n` +
       `Then this connection acts as ${who} at ${host}. ` +
       `The agents of every member in your organization use it as ${who}.${change}`,
     note: alwaysConfirm
@@ -344,20 +367,33 @@ export function connectDialogCopy(
   };
 }
 
+/** IN-8e: the refusals that mean this server needs the company's own app. */
+export const OWN_APP_NEEDED = new Set(["no_registration", "registration_failed"]);
+
 const START_ERROR_TEXT: Record<string, string> = {
-  no_registration: "This server does not let Metorite register as a client.",
+  no_registration:
+    `This server does not let ${productName()} register as a client. ` +
+    "It needs your company's own app.",
   pkce_unsupported: "This server does not support a safe sign-in (PKCE S256).",
-  discovery_failed: "Metorite cannot find the sign-in of this server.",
+  discovery_failed: `${productName()} cannot find the sign-in of this server.`,
   no_auth_server: "This server names no sign-in server.",
   issuer_mismatch: "The sign-in server of this server does not give its own name.",
   resource_mismatch: "The sign-in data of this server names another server.",
-  registration_failed: "This server refused the registration of Metorite.",
-  refused: "Metorite cannot reach this address. Use a public https URL.",
+  registration_failed:
+    `This server refused the registration of ${productName()}. ` +
+    "It needs your company's own app.",
+  // IN-8e: the refusals of the admin's own client (§3.6.12).
+  bad_client: "The client ID or the secret is not valid. Use printable characters with no space.",
+  client_changed:
+    "The sign-in of this server changed, so the stored app does not apply. Check the app, " +
+    "or disconnect and connect again.",
+  client_secret_required: "This server needs the client secret of your app.",
+  refused: `${productName()} cannot reach this address. Use a public https URL.`,
   insecure_endpoint: "The sign-in of this server is not on https.",
   unreachable: "The server did not answer.",
   no_server: "This server is gone. Refresh the list.",
-  signing_unavailable: "Metorite cannot start a sign-in now. Try again later.",
-  pending_unavailable: "Metorite cannot start a sign-in now. Try again later.",
+  signing_unavailable: `${productName()} cannot start a sign-in now. Try again later.`,
+  pending_unavailable: `${productName()} cannot start a sign-in now. Try again later.`,
   not_available: "MCP sign-in is not on for your organization.",
 };
 
@@ -374,15 +410,93 @@ function ownText(table: Record<string, string>, code: string | null | undefined)
   return table[code];
 }
 
+// ── IN-8e: the admin's own client (§3.6.12) ──────────────────────────────
+//
+// A server that refuses registration, such as Salesforce, takes the client
+// that the admin made there. The gateway answers the form only while
+// `MCP_OAUTH_OWN_CLIENT_ORGS` holds the org, else 404 and nothing draws.
+
+/** The form of the admin's own client, as the gateway answers it. Never a secret. */
+export interface McpOAuthClient {
+  redirectUri: string;
+  clientId: string;
+  hasSecret: boolean;
+  tokenHost: string;
+  error: string;
+}
+
+/** What the admin typed into the form. */
+export interface OwnAppInput {
+  clientId: string;
+  secret: string;
+}
+
+/** The body of the start: the three keys that the gateway reads. */
+export interface OwnClientBody {
+  client_id: string;
+  client_secret: string;
+  token_host: string;
+}
+
+/** The form from a gateway answer, or null when the answer is not one. */
+export function parseMcpOAuthClient(raw: unknown): McpOAuthClient | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.redirect_uri !== "string" || !r.redirect_uri.startsWith("https://")) return null;
+  const text = (v: unknown) => (typeof v === "string" ? v : "");
+  return {
+    redirectUri: r.redirect_uri,
+    clientId: text(r.client_id),
+    hasSecret: r.has_secret === true,
+    tokenHost: text(r.token_host),
+    error: text(r.error),
+  };
+}
+
+/**
+ * The body of the start, or null for a start with no body. An empty client
+ * ID sends no body: the gateway then uses the stored client, or registers.
+ * The token host is the one the form named, so the admin sees where the
+ * secret goes before it goes there.
+ */
+export function ownClientBody(form: McpOAuthClient | null, input: OwnAppInput): OwnClientBody | null {
+  const clientId = input.clientId.trim();
+  // Review of #3216: with no token host the form's discovery failed, and the
+  // gateway would answer `client_changed`. So send no body: the start then
+  // names the real fault of discovery.
+  if (!form || !clientId || !form.tokenHost) return null;
+  return { client_id: clientId, client_secret: input.secret.trim(), token_host: form.tokenHost };
+}
+
+/** The words of the "Use your own app" section of the Connect dialog. */
+export function ownAppCopy(form: McpOAuthClient): {
+  label: string;
+  intro: string;
+  secretPlaceholder: string;
+  goesTo: string;
+} {
+  return {
+    label: "Use your own app",
+    intro:
+      `Some servers, such as Salesforce, do not let ${productName()} register. ` +
+      "Make an app at the provider, give it this redirect URI, then enter its client ID and secret here.",
+    secretPlaceholder: form.hasSecret ? "Stored. Leave empty to keep it." : "Client secret",
+    goesTo: form.tokenHost
+      ? `The secret goes only to ${form.tokenHost}.`
+      : `${productName()} cannot find the sign-in of this server now, so it does not send your app. ` +
+        "Check the server URL, then try again.",
+  };
+}
+
 /** A line for a refused start. An unknown code still gets a sentence. */
 export function startErrorMessage(code: string | null | undefined): string {
-  return ownText(START_ERROR_TEXT, code) ?? "Metorite cannot start the sign-in.";
+  return ownText(START_ERROR_TEXT, code) ?? `${productName()} cannot start the sign-in.`;
 }
 
 const RETURN_ERROR_TEXT: Record<string, string> = {
   access_denied: "The sign-in was cancelled at the provider.",
   invalid_state: "The sign-in expired or came from another session. Try again.",
-  invalid_issuer: "The sign-in came back from the wrong server, so Metorite refused it.",
+  invalid_issuer: `The sign-in came back from the wrong server, so ${productName()} refused it.`,
   server_gone: "The server changed during the sign-in. Nothing was saved.",
   exchange_failed: "The provider refused the sign-in code.",
 };
@@ -480,8 +594,8 @@ export function disconnectCopy(row: Connection): ConfirmCopy {
     return {
       title: "Disconnect GitHub?",
       body:
-        "Metorite stops reading pull requests and checks. The links on tasks stay. " +
-        "If the Metorite App is installed, it stays installed at GitHub until you uninstall it there.",
+        `${productName()} stops reading pull requests and checks. The links on tasks stay. ` +
+        `If the ${productName()} App is installed, it stays installed at GitHub until you uninstall it there.`,
       confirmLabel: "Disconnect",
     };
   }
@@ -527,7 +641,7 @@ export function mcpDescription(row: Connection): string {
 }
 
 export const ALWAYS_CONFIRM_HELP =
-  "With this off, the Metorite chat runs each tool of this server without asking. " +
+  `With this off, the ${productName()} chat runs each tool of this server without asking. ` +
   "With this on, each tool waits for a member to approve it.";
 
 /** The switch of an MCP row. `null` on a row that is not an MCP server. */
@@ -604,7 +718,7 @@ export function switchesSavedText(s: McpSwitches): string {
   // MCP-NC1: with the switch off, a member's chat in Metorite asks before no
   // tool, and WhatsApp runs only the tools that the server marks as read-only.
   if (s.read_only_key) return "New chats, WhatsApp too, will run every tool of this server without asking.";
-  return "New chats in Metorite will run every tool of this server without asking. WhatsApp will run only its read-only tools.";
+  return `New chats in ${productName()} will run every tool of this server without asking. WhatsApp will run only its read-only tools.`;
 }
 
 /**
@@ -787,10 +901,11 @@ export function refusalText(body: unknown, status: number): string {
 export function disconnectFailure(
   err: { code?: string; setupHref?: string; message?: string } | null,
   row: Pick<Connection, "owner" | "owning_app" | "setup_href">,
+  viewer = "",
 ): { title: string; href: string | null } {
   if (err?.code === "member_connection") {
     return {
-      title: `${row.owner || "The owner"} manages this connection in ${APP_LABEL[row.owning_app]}.`,
+      title: managesLine(row, viewer),
       href: err.setupHref || row.setup_href,
     };
   }
@@ -809,20 +924,27 @@ export function rowLabel(row: Pick<Connection, "id" | "kind" | "provider" | "lab
 }
 
 const TEST_TEXT: Record<string, string> = {
-  url_refused: "Metorite cannot reach this address. Use a public https URL.",
+  url_refused: `${productName()} cannot reach this address. Use a public https URL.`,
   timeout: "The server did not answer in time.",
-  connect_failed: "Metorite cannot connect to the server.",
-  unauthorized: "The server refused the stored header.",
+  connect_failed: `${productName()} cannot connect to the server.`,
+  unauthorized: "The server refused the stored header or sign-in.",
   server_error: "The server returned an error.",
+  // Task 4625: the Test is a real MCP handshake.
+  not_mcp: "The address answered, but not as an MCP server. Check the URL.",
+  too_large: "The server's answer is too large to read.",
+  redirect: "The server redirects. Use its final URL.",
   no_url: "This server has no URL.",
-  stdio_unsupported: "Metorite cannot test a stdio server.",
+  stdio_unsupported: `${productName()} cannot test a stdio server.`,
   // WS-54 IN-8a: the stored OAuth token of the server has ended.
   token_expired: "The sign-in to this server has expired. Connect it again.",
 };
 
 /** The toast line of an MCP test. A code never reaches the screen. */
-export function testMessage(r: { ok: boolean; error: string | null }): string {
-  if (r.ok) return "The server answered.";
+export function testMessage(r: { ok: boolean; error: string | null; tools?: number | null }): string {
+  if (r.ok) {
+    if (typeof r.tools !== "number") return "The server answered.";
+    return `The server answered with ${r.tools} tool${r.tools === 1 ? "" : "s"}.`;
+  }
   return TEST_TEXT[r.error ?? ""] ?? "The test failed.";
 }
 
@@ -848,6 +970,15 @@ export function appOwnedTile(service: string): (typeof APP_OWNED_TILES)[string] 
   return Object.prototype.hasOwnProperty.call(APP_OWNED_TILES, service)
     ? APP_OWNED_TILES[service]
     : undefined;
+}
+
+/**
+ * Whether the API keys view draws the tile of `service`. No app offers a person
+ * a new WhatsApp connection (D241.14, QW-4). So the WhatsApp tile draws only
+ * while the member holds a connected number, and its panel only disconnects.
+ */
+export function tileDrawn(service: string, configured: boolean): boolean {
+  return service !== "whatsapp" || configured;
 }
 
 const LIVE: ReadonlySet<ConnectionStatus> = new Set(["connected", "configured"]);

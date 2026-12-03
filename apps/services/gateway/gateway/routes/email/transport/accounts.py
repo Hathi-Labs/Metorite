@@ -14,6 +14,7 @@ from typing import Any
 from uuid import uuid4
 
 from acb_auth import UserContext, get_current_user, require_permission
+from acb_common.brand import branded, product_name
 from email_ingestion.auth_failure import needs_reconnect
 from email_ingestion.storage import storage_limit_bytes
 from fastapi import Depends, HTTPException, status
@@ -481,7 +482,7 @@ async def _guard_imap_login(org: str, member: str) -> Callable[[], Awaitable[Non
         _log.warning("email.imap_login_guard_unavailable", error=type(exc).__name__)
         raise HTTPException(
             status_code=503,
-            detail="Metorite cannot test a mailbox login now. Try again soon.") from None
+            detail=branded("Metorite cannot test a mailbox login now. Try again soon.")) from None
 
     async def _release() -> None:
         try:
@@ -513,7 +514,7 @@ async def _verify_imap_login(
     except TimeoutError:
         raise HTTPException(
             status_code=429,
-            detail="Metorite is testing many mailboxes now. Try again in a minute.",
+            detail=branded("Metorite is testing many mailboxes now. Try again in a minute."),
         ) from None
     try:
         release = await _guard_imap_login(org, member)
@@ -532,7 +533,7 @@ async def _verify_imap_login(
                 _log.info("email.imap_host_refused", which=name, host=h[:100])
                 raise HTTPException(
                     status_code=422,
-                    detail=f"Metorite cannot connect to {h[:100]}. Use the public address of your mail server.",
+                    detail=f"{product_name()} cannot connect to {h[:100]}. Use the public address of your mail server.",
                 ) from None
         try:
             await IMAPProvider(dict(credentials)).verify_login(_IMAP_LOGIN_TIMEOUT)
@@ -548,7 +549,7 @@ async def _verify_imap_login(
                       error=type(exc).__name__)
             raise HTTPException(
                 status_code=502,
-                detail=f"Metorite could not reach {host}:{port}.",
+                detail=f"{product_name()} could not reach {host}:{port}.",
             ) from None
     finally:
         _imap_login_slots.release()

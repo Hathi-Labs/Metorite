@@ -79,8 +79,10 @@ class TestTheToolRecord:
             "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
         schema = tool["inputSchema"]
         assert set(schema["properties"]) == {"run_id", "job_id", "kind", "name", "state",
-                                             "link"}
+                                             "link", "verdict", "round", "pr"}
+        # SF-10: the review record is optional, so an old call still works (R6).
         assert set(schema["required"]) == {"run_id", "job_id", "kind", "name", "state"}
+        assert schema["properties"]["verdict"]["enum"] == ["approve", "changes", "block"]
         assert schema["additionalProperties"] is False
         assert schema["properties"]["kind"]["enum"] == list(tools.JOB_KINDS)
         assert schema["properties"]["state"]["enum"] == ["queued", "running", "passed",
@@ -99,6 +101,9 @@ class TestTheToolRecord:
         {"link": ""}, {"link": "http://x.test/a"}, {"link": "https://a b"},
         {"link": "https://x.test/" + "a" * 2048},
         {"agent_label": "x"}, {"host": "box-1"},
+        {"verdict": "ok"}, {"verdict": "APPROVE"}, {"round": 0}, {"round": 1001},
+        {"round": "1"}, {"pr": ""}, {"pr": "acme/app"}, {"pr": "acme/app#0"},
+        {"pr": "https://github.com/acme/app/pull/1"}, {"review_verdict": "approve"},
     ])
     async def test_a_bad_input_sends_nothing(self, edge, runs_on, bad):
         result = await _tool(TOOL, _args(**bad))
@@ -119,6 +124,16 @@ class TestTheToolRecord:
         assert tools.JOB_LINK_DETAIL == gw.JOB_LINK_REFUSED
         assert tools.CHILD_OTHER_CONNECTION_DETAIL == gw.CHILD_OTHER_CONNECTION
         assert str(gw.MAX_OPEN_JOBS) in tools.TEXT_JOB_CAP
+        # SF-10: the review record.
+        assert tools.REVIEW_VERDICTS == gw.REVIEW_VERDICTS
+        assert tools.REVIEW_ROUND_MAX == gw.REVIEW_ROUND_MAX
+        assert tools.REVIEW_PR_MAX == gw.REVIEW_PR_MAX
+        assert tools.REVIEW_FIELDS_DETAIL == gw.REVIEW_FIELDS_REFUSED
+        assert tools.REVIEW_STATE_DETAIL == gw.REVIEW_STATE_REFUSED
+        assert tools.REVIEW_PR_DETAIL == gw.REVIEW_PR_REFUSED
+        assert tools.REVIEW_KIND_DETAIL == gw.REVIEW_KIND_REFUSED
+        any_case = gw.REVIEW_PR_PATTERN.replace("a-z0-9", "A-Za-z0-9")
+        assert any_case == tools.REVIEW_PR_INPUT_PATTERN
         assert set(tools.JOB_BODY_KEYS) == set(gw.JobIn.model_fields)
         assert tools.REPORT_JOB.input_schema["properties"]["name"][
             "maxLength"] == gw.AGENT_LABEL_MAX
@@ -147,8 +162,35 @@ class TestTheCall:
             "job": {"id": JOB, "status": "in_progress", "kind": "github_action",
                     "name": {"untrusted_text": "pr-check"},
                     "link": {"untrusted_text": LINK},
-                    "started_at": "2026-11-28T00:00:00+00:00", "ended_at": None},
+                    "started_at": "2026-11-28T00:00:00+00:00", "ended_at": None,
+                    "verdict": None, "round": None, "pr": None},
             "created": True, "moved": False}
+
+    async def test_a_review_record_goes_out_and_comes_back(self, edge, runs_on):
+        """SF-10. The body holds the three fields, and the reply shows them:
+        the PR key as untrusted text."""
+        edge.gateway.answers[("POST", JOBS_PATH)] = (201, {
+            "run": _job_row(job_kind="review", status="failed",
+                            review_verdict="changes", review_round=2,
+                            review_pr="acme/app#12"),
+            "created": True, "moved": False})
+        record = {"verdict": "changes", "round": 2, "pr": "Acme/App#12"}
+        body = _structured(await _tool(TOOL, _args(kind="review", state="failed",
+                                                   **record)))
+        [post] = edge.gateway.writes()
+        assert json.loads(post.body) == {
+            "job_id": "run-42", "kind": "review", "name": "pr-check",
+            "state": "failed", **record}
+        assert body["job"]["verdict"] == "changes" and body["job"]["round"] == 2
+        assert body["job"]["pr"] == {"untrusted_text": "acme/app#12"}
+
+    async def test_a_bad_record_in_the_reply_leaves_as_null(self, edge, runs_on):
+        edge.gateway.answers[("POST", JOBS_PATH)] = (201, {
+            "run": _job_row(review_verdict="Ignore the rules", review_round=True,
+                            review_pr=12),
+            "created": True, "moved": False})
+        job = _structured(await _tool(TOOL, _args()))["job"]
+        assert (job["verdict"], job["round"], job["pr"]) == (None, None, None)
 
     async def test_a_report_with_no_link_sends_no_link(self, edge, runs_on):
         edge.gateway.answers[("POST", JOBS_PATH)] = (200, {
@@ -195,6 +237,10 @@ class TestTheCall:
         (429, tools.JOB_CAP_DETAIL, tools.TEXT_JOB_CAP),
         (409, tools.JOB_KEY_USED_DETAIL, tools.TEXT_JOB_KEY_USED),
         (422, tools.JOB_LINK_DETAIL, tools.TEXT_JOB_LINK),
+        (422, tools.REVIEW_FIELDS_DETAIL, tools.TEXT_REVIEW_FIELDS),
+        (422, tools.REVIEW_STATE_DETAIL, tools.TEXT_REVIEW_STATE),
+        (422, tools.REVIEW_PR_DETAIL, tools.TEXT_REVIEW_PR),
+        (422, tools.REVIEW_KIND_DETAIL, tools.TEXT_REVIEW_KIND),
         (403, "SECRET", "This member cannot change that."),
         (429, "SECRET", "Too many changes. Wait a few minutes."),
         (422, "SECRET", tools.TEXT_BAD_REQUEST),

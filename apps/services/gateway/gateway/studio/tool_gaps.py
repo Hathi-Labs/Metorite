@@ -18,6 +18,13 @@ reads one row with :func:`read_gap`. :func:`set_gap_outcome` moves a row from
 refuses each other move. ``tests/unit/test_user_tool_registry.py`` holds its
 R8 case.
 
+**The move to built (SBX-5b3, task 4294, §12.6 decisions 3 and 18).**
+:func:`set_gap_outcome` also moves a row from ``no_match`` to ``built``, and
+only with the id of the new package. That move sets ``app_id`` in the same
+UPDATE. Only ``packages_store.persist_tool`` calls it, in the transaction
+that creates the package and its version 1. A call for ``built`` with no
+package id raises :class:`ToolGapError` (``outcome``).
+
 **The text of a row.** ``need`` is the query of the model, 1 to
 :data:`NEED_MAX` characters, and it stays in the tenant. Each other column
 holds an id, a category key or a fixed word. :func:`record_gap` checks each
@@ -53,9 +60,13 @@ ANSWERS: tuple[str, ...] = ("tool", "compose", "none", "unsure")
 OUTCOMES: tuple[str, ...] = (
     "existing", "reuse", "compose", "no_match", "unsure", "declined", "built", "build_failed",
 )
-#: The outcomes that :func:`set_gap_outcome` may write (§12.4 decision 14).
-#: SBX-5 writes ``built``, so it is not here.
+#: The outcomes that :func:`set_gap_outcome` may write with no package id
+#: (§12.4 decision 14). ``built`` needs the id of the package, so it is not
+#: here (:data:`BUILT`).
 BUILD_OUTCOMES: tuple[str, ...] = ("declined", "build_failed")
+#: The outcome of a persisted build (§12.6 decision 3). Only
+#: ``packages_store.persist_tool`` writes it, with the package id.
+BUILT = "built"
 #: The one outcome that :func:`set_gap_outcome` moves a row from.
 MOVE_FROM = "no_match"
 #: The longest need, in characters.
@@ -121,6 +132,15 @@ _READ_SQL = (
 #: statement, so no read comes between the check and the write.
 _MOVE_SQL = (
     "UPDATE tool_gaps SET outcome = :outcome "
+    f"WHERE id = CAST(:id AS uuid) AND organization_id = {_BOUND_ORG} "
+    f"AND outcome = '{MOVE_FROM}' "
+    "RETURNING CAST(id AS text)"
+)
+
+#: The move to ``built`` (SBX-5b3). It sets the package id in the same
+#: statement, and the WHERE holds the old outcome, as :data:`_MOVE_SQL` does.
+_MOVE_BUILT_SQL = (
+    f"UPDATE tool_gaps SET outcome = '{BUILT}', app_id = CAST(:app AS uuid) "
     f"WHERE id = CAST(:id AS uuid) AND organization_id = {_BOUND_ORG} "
     f"AND outcome = '{MOVE_FROM}' "
     "RETURNING CAST(id AS text)"
@@ -278,17 +298,33 @@ async def read_gap(db: Any, gap_id: str) -> GapRecord | None:
                      created_at=row[6])
 
 
-async def set_gap_outcome(db: Any, gap_id: str, outcome: str) -> bool:
+async def set_gap_outcome(db: Any, gap_id: str, outcome: str, *,
+                          app_id: str | None = None) -> bool:
     """Move the row *gap_id* of the bound org from ``no_match`` to *outcome*.
     True when a row moved.
 
     *db* is a session that the caller opened with ``tenant_session()``. An
     *outcome* that is not in :data:`BUILD_OUTCOMES`, or a *gap_id* that is
     not a UUID, raises :class:`ToolGapError` before any statement. A row in
-    another outcome, a row of another org, or no row gives False."""
+    another outcome, a row of another org, or no row gives False.
+
+    *outcome* :data:`BUILT` needs *app_id*, the UUID of the new package, and
+    the UPDATE writes it to ``app_id`` (SBX-5b3). ``built`` with no
+    *app_id* raises ``outcome``. An *app_id* with another outcome, or one
+    that is not a UUID, raises ``app_id``."""
+    gid = _gap_uuid(gap_id)
+    if outcome == BUILT and app_id is not None:
+        app = _gap_uuid(app_id)
+        if app is None:
+            raise ToolGapError("app_id")
+        if gid is None:
+            raise ToolGapError("id")
+        row = (await db.execute(text(_MOVE_BUILT_SQL), {"id": gid, "app": app})).first()
+        return row is not None
     if outcome not in BUILD_OUTCOMES:
         raise ToolGapError("outcome")
-    gid = _gap_uuid(gap_id)
+    if app_id is not None:
+        raise ToolGapError("app_id")
     if gid is None:
         raise ToolGapError("id")
     row = (await db.execute(text(_MOVE_SQL), {"id": gid, "outcome": outcome})).first()

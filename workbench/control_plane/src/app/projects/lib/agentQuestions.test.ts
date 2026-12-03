@@ -38,6 +38,7 @@ import {
   readOnlyLine,
   runLine,
   tabLabel,
+  asksLine,
   whyTag,
 } from "./agentQuestions";
 
@@ -134,6 +135,14 @@ describe("the wire", () => {
     expect(row.can_answer).toBe(true);
   });
 
+  it("keeps the asked_you reason, and the card says Asks you only for it (AP-16)", () => {
+    const row = questionsPage({ rows: [wire({ why: "asked_you" })] }).rows[0];
+    expect(row.why).toBe("asked_you");
+    expect(asksLine(row.why)).toBe("Asks you");
+    expect(asksLine("created")).toBeNull();
+    expect(asksLine(null)).toBeNull();
+  });
+
   it("treats a missing can_answer as false", () => {
     const raw = wire();
     delete (raw as Record<string, unknown>).can_answer;
@@ -205,6 +214,7 @@ describe("the query", () => {
 
 describe("the row words", () => {
   it("tags why the reader sees a row", () => {
+    expect(whyTag("asked_you")).toBe("The agent asked you");
     expect(whyTag("created")).toBe("You created this task");
     expect(whyTag("assigned")).toBe("Assigned to you");
     expect(whyTag("my_agent")).toBe("Your agent asked");

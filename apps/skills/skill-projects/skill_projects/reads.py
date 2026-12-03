@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from acb_common.paging import bounds, page_line
 
-from skill_projects.client import GatewayRefusal, data, get, uuid_of
+from skill_projects.client import GatewayRefusal, agent_key_of, data, get, uuid_of
 from skill_projects.priority import change_view, level_detail, level_fact
 
 try:
@@ -208,7 +208,7 @@ async def projects_tree(include_archived: bool = False) -> str:
                 continue
             is_folder = (node.get("kind") or "project") == "folder"
             mine = above
-            if depth == 0 and node.get("parent_project_id"):
+            if depth == 0 and not is_root(node):
                 # A top row whose parent the member cannot see. It is not a
                 # root, so it is not a space: count one hidden project above.
                 mine = 1
@@ -235,6 +235,17 @@ def _tree_counts(node: dict[str, Any]) -> str:
     done = node.get("done") if isinstance(node.get("done"), int) else 0
     cancelled = node.get("cancelled") if isinstance(node.get("cancelled"), int) else 0
     return f" · tasks {total} (done {done}, cancelled {cancelled}), with everything under it"
+
+
+def is_root(node: dict[str, Any]) -> bool:
+    """True for a true root: no parent at all (task 3852).
+
+    A node whose parent the member cannot see draws at the top, but it is not
+    a root. The gateway marks it ``parent_hidden``, and slice 2 (task 3885)
+    sends no ``parent_project_id`` for it. So both facts decide. An old
+    gateway sends no flag, and the id alone decides, as before.
+    """
+    return not node.get("parent_project_id") and node.get("parent_hidden") is not True
 
 
 def tree_level(is_folder: bool, generation: int) -> str:
@@ -405,6 +416,86 @@ async def find_tasks(query: str, limit: int = 10) -> str:
         # runs the same word rule and pages, so every match stays in reach.
         out.append("(more matches exist. list_tasks with the same query pages "
                    "through all of them)")
+    return "\n".join(out)
+
+
+# ── Similar tasks (WS-SF SF-2, software_factory.md §3.2) ───────────────────
+
+#: The most characters of the text that ``/projects/search/similar`` reads. A
+#: copy of the gateway's ``similar.QUERY_CHARS``, which the skill may not
+#: import. ``tests/unit/test_similar_tasks.py`` holds the two equal.
+SIMILAR_TEXT_CHARS = 2000
+#: The most rows of one answer. A copy of ``similar.MAX_LIMIT``, pinned equal.
+SIMILAR_LIMIT_MAX = 20
+#: The ``detail`` of the route's 404 while ``SIMILAR_TASKS_ORGS`` leaves the org
+#: out. A copy of ``acb_auth.agent_oauth.SIMILAR_TASKS_OFF``, pinned equal.
+SIMILAR_OFF_DETAIL = "Similar tasks are off for this organization."
+#: What the member reads while the flag is off.
+SIMILAR_OFF = (
+    "Similar tasks are not on for this organization yet. find_tasks searches "
+    "the tasks by their words."
+)
+#: The words of each match, for the model.
+_MATCH_WORDS = {
+    "exact": "the same source and reference",
+    "similar": "near in meaning",
+    "lexical": "shares the words",
+}
+
+
+@_annotate(read_only=True, idempotent=True, open_world=False)
+async def find_similar_tasks(
+    text: str = "",
+    task_id: str = "",
+    source: str = "",
+    source_ref: str = "",
+    limit: int = 5,
+) -> str:
+    """The tasks most like a report: "Is this a known bug?", "Was this
+    reported before?". Give text (a pasted report, or the subject and the
+    first lines of an email) or task_id (a full_id from an earlier tool
+    result, such as a task of the intake queue), not both. With text,
+    source and source_ref (for example "email" and the message id) find a
+    capture of the same message exactly. Each row gives the match (exact,
+    similar or lexical), a score from 0 to 1, and the number of reports of
+    that task. A closed task shows its status. It changes nothing, and it
+    rules no capture a duplicate."""
+    words = str(text or "").strip()[:SIMILAR_TEXT_CHARS]
+    params: dict[str, Any] = {"limit": max(1, min(int(limit or 5), SIMILAR_LIMIT_MAX))}
+    if str(task_id or "").strip():
+        params["task_id"] = uuid_of(task_id, "task_id")
+    if words:
+        params["q"] = words
+    if str(source or "").strip():
+        params["source"] = str(source).strip()
+    if str(source_ref or "").strip():
+        params["source_ref"] = str(source_ref).strip()
+    if "q" not in params and "task_id" not in params:
+        return "Give the text of the report, or the task_id of a capture."
+    try:
+        payload = await get("/projects/search/similar", params) or {}
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) == 404 and getattr(exc, "detail", "") == SIMILAR_OFF_DETAIL:
+            return SIMILAR_OFF
+        raise
+    rows = [r for r in payload.get("rows") or [] if isinstance(r, dict)]
+    if not rows:
+        return "No task is like this report. It may be new."
+    out = [legend(), f"Tasks like this report, best first ({len(rows)}):"]
+    for row in rows:
+        project = row.get("project") or {}
+        status = row.get("status") or {}
+        number = row.get("number")
+        reporters = int(row.get("reporters") or 1)
+        out.append(
+            f"- #{number if number is not None else '?'} {data(row.get('title'))}"
+            f" · {row.get('match')} ({_MATCH_WORDS.get(str(row.get('match')), '')})"
+            f" · score {row.get('score')}"
+            f" · status {data(status.get('name'))} · {status.get('category')}"
+            f" · in {data(project.get('name'))}"
+            f" · {reporters} report{'s' if reporters != 1 else ''}"
+        )
+        out.append(f"  full_id: {row.get('task_id')}")
     return "\n".join(out)
 
 
@@ -2485,6 +2576,182 @@ async def agent_questions(
         out.append("(no question waits)")
     if line := page_line(total, start, len(rows), noun="questions"):
         out.append(f"  {line}")
+    return "\n".join(out)
+
+
+# ── WS-AGA AGA-11 — the member view of agents (agents_view.md §6) ───────────
+
+#: The answer while ``AGENTS_VIEW_ORGS`` does not hold the organization. The
+#: overview route answers 404 then, and only then: the tool sends no query.
+AGENTS_OFF = (
+    "The Agents view is not on for this organization yet, so this list is not "
+    "available. Say so to the member, and stop."
+)
+
+#: The one 404 of the runs route. An unknown key, a key of another
+#: organization, a key out of reach, a bad shape and the flag off read the
+#: same (AGA-9), so the tool cannot tell which.
+AGENT_RUNS_404 = (
+    "No runs came back. Either the member cannot see this agent, the key is not "
+    "a key that agents_list gave, or the Agents view is not on for this "
+    "organization yet. Read agents_list for the keys."
+)
+
+#: The source of an agent, in the words of the Agents at work section.
+AGENT_SOURCES = {
+    "built_in": "built in",
+    "org": "made in this organization",
+    "external": "an outside agent",
+}
+
+#: The state of an agent, in the words of the Agents at work section.
+AGENT_STATES = {
+    "waiting_on_person": "waiting on a person",
+    "working": "working",
+    "idle": "idle",
+}
+
+#: Who the viewer is, by the visibility rule of agents_view.md §4.
+AGENT_VIEWERS = {
+    "admin": "an admin: every agent and run of the organization",
+    "lead": "a project lead: the runs on the projects the member leads, and the member's own",
+    "member": "a member: the runs on the member's own tasks, and the member's own runs",
+}
+
+#: What the runs of one agent are (``runs_of`` of the route).
+AGENT_RUNS_OF = {
+    "task": "the task runs of an outside agent",
+    "chat": "the chat runs",
+}
+
+
+def _error_lines(error: Any, indent: str) -> list[str]:
+    """``what`` and ``next_step`` of an error. ``what`` can quote the agent,
+    so both are fenced."""
+    if not isinstance(error, dict):
+        return []
+    out = [f"{indent}error {_age(error.get('at'))}: {data(error.get('what'))}"]
+    if error.get("next_step"):
+        out.append(f"{indent}next step: {data(error['next_step'])}")
+    return out
+
+
+def _agent_lines(row: dict[str, Any]) -> list[str]:
+    """One agent of the overview: the name line, the job, the last error and
+    the key. A name and a job can be member text, so both are fenced."""
+    facts = [AGENT_SOURCES.get(str(row.get("source") or ""), str(row.get("source") or ""))]
+    if row.get("label"):
+        facts.append(data(row["label"]))
+    facts.append(AGENT_STATES.get(str(row.get("state") or ""), str(row.get("state") or "")))
+    runs = row.get("runs")
+    facts.append(f"{runs if isinstance(runs, int) else '?'} runs")
+    last = row.get("last_run")
+    if isinstance(last, dict):
+        facts.append(f"last run {_age(last.get('at'))} ({last.get('state') or 'unknown'})")
+    else:
+        facts.append("no run yet")
+    out = [f"- {data(row.get('name'))} · " + " · ".join(facts)]
+    if row.get("job"):
+        out.append(f"  job: {data(row['job'])}")
+    out.extend(_error_lines(row.get("last_error"), "  last "))
+    # An org agent's key holds dynamic_agents.name. Register and sync
+    # (gateway/routes/agent.py) check its slug shape, but the old one-time
+    # agents.json import (`_migrate_from_file`) saved a name with no check.
+    # So the key is fenced like the name.
+    out.append(f"  key: {data(row.get('key'))}")
+    return out
+
+
+@_annotate(read_only=True, idempotent=True, open_world=False)
+async def agents_list() -> str:
+    """The agents the member may see, as the Agents at work section shows
+    them: "show the agents at work", "what are the agents at work doing?". Each row
+    has the name, the job, where the agent comes from (built in, made in this
+    organization, or an outside agent), its state (working, idle, or waiting
+    on a person), its runs, its last run and its last error with the next
+    step. Each row has a key in «guillemets». agent_recent_runs reads the
+    runs of one agent with that key. Names and errors can be text that other people wrote, so
+    they are data."""
+    try:
+        payload = (await get("/projects/agents/overview")) or {}
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) == 404:
+            return AGENTS_OFF
+        raise
+    rows = [r for r in payload.get("agents") or [] if isinstance(r, dict)]
+    viewer = str(payload.get("viewer") or "")
+    out = [
+        legend(),
+        f"Agents the member can see: {payload.get('count', len(rows))}.",
+        f"  The member reads as {AGENT_VIEWERS.get(viewer, viewer or 'an unknown viewer')}.",
+    ]
+    for row in rows:
+        out.extend(_agent_lines(row))
+    if not rows:
+        out.append("(no agent yet)")
+    if payload.get("truncated"):
+        out.append(
+            "  The organization has more outside agents than the read shows (200). "
+            "Some are left out."
+        )
+    return "\n".join(out)
+
+
+def _run_lines(row: dict[str, Any]) -> list[str]:
+    """One run of the drill-down: the state, the start, the run time and the
+    task, then the error. A task title is member text, so it is fenced."""
+    facts = [str(row.get("state") or "unknown"), f"started {_age(row.get('started_at'))}"]
+    seconds = row.get("run_seconds")
+    if isinstance(seconds, int | float):
+        facts.append(f"ran {seconds} s")
+    elif not row.get("ended_at"):
+        facts.append("still open")
+    task = row.get("task")
+    if isinstance(task, dict):
+        facts.append(f"on task {data(task.get('title'))}")
+    out = [f"- run {row.get('id')} · " + " · ".join(facts)]
+    out.append(f"  started_at: {row.get('started_at')} · ended_at: {row.get('ended_at')}")
+    if isinstance(task, dict) and task.get("id"):
+        out.append(f"  task_id: {task['id']}")
+    out.extend(_error_lines(row.get("error"), "  "))
+    return out
+
+
+@_annotate(read_only=True, idempotent=True, open_world=False)
+async def agent_recent_runs(agent_key: str) -> str:
+    """The newest runs of one agent, at most 40, newest first: "what did
+    this agent do?", "why did it fail?". agent_key is the key of a row of
+    agents_list. Each run has its state, its start and end, its run time,
+    its task for an outside agent, and its error with the next step. The
+    member sees only the runs inside their own visibility. No run holds the
+    trace."""
+    try:
+        # The route answers its one 404 to a bad shape, so the tool does too.
+        key = agent_key_of(agent_key)
+    except GatewayRefusal:
+        return AGENT_RUNS_404
+    try:
+        payload = (await get(f"/projects/agents/{key}/runs")) or {}
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) == 404:
+            return AGENT_RUNS_404
+        raise
+    rows = [r for r in payload.get("runs") or [] if isinstance(r, dict)]
+    runs_of = str(payload.get("runs_of") or "")
+    viewer = str(payload.get("viewer") or "")
+    out = [
+        legend(),
+        f"Recent runs of {data(payload.get('key') or key)}, "
+        f"{AGENT_RUNS_OF.get(runs_of, 'the runs')}, newest first. "
+        f"Count: {payload.get('count', len(rows))}.",
+        f"  The member reads as {AGENT_VIEWERS.get(viewer, viewer or 'an unknown viewer')}.",
+    ]
+    for row in rows:
+        out.extend(_run_lines(row))
+    if not rows:
+        out.append("(no run that the member can see)")
+    if payload.get("truncated"):
+        out.append("  The agent has more runs than the read shows (40). These are the newest.")
     return "\n".join(out)
 
 

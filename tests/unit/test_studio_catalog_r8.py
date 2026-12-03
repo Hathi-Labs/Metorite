@@ -251,7 +251,7 @@ def pworld(promoted, monkeypatch):  # noqa: F811
     async def make(org, member, objects, n=0):
         async with tenant_session(org) as db:
             made = await packages_store.create_package(
-                db, member, _manifest(f"{w.mid}-{n}", wf["a"], wf["b"], objects))
+                db, member, _manifest(f"{w.mid}-{n}", wf["a"], wf["b"], objects), author=packages_store.NO_HISTORY)
         return made.id
 
     w.make = make
@@ -334,10 +334,41 @@ def test_r8_the_app_filter_narrows_to_one_package(pworld):
     rows = _list(pworld, pworld.a, ANA, app=pworld.p2)
     assert {r["app"] for r in rows} == {pworld.p2}
     # The five record verbs, the aggregate (STU-D4b), the tree (STU-D18-2a) and the history (C4a-2).
+    # D13c: with STUDIO_DOCUMENTS_ORGS off (the default) no render row, so still 8.
     assert len([r for r in rows if r["id"].startswith("object:")]) == 8
     # The package of another member and of org B give nothing.
     assert _list(pworld, pworld.a, ANA, app=pworld.p_ben) == []
     assert _list(pworld, pworld.a, ANA, app=pworld.p_b) == []
+
+
+def test_r8_with_the_documents_flag_the_render_row_shows_for_that_org_only(pworld, monkeypatch):
+    """D13c. With ``STUDIO_DOCUMENTS_ORGS`` off (the default), no row names a
+    render: the object rows stay 8, and a declared render action is left out.
+    With the flag on for org A, org A sees ``object:<name>.render`` (class B)
+    and the declared action, and org B still sees neither. Mutation: drop the
+    switch from ``actions.package_rows``, and the first block goes red."""
+    from acb_common.db import tenant_session
+    from gateway.studio import packages_store
+
+    manifest = _manifest(f"{pworld.mid}-5", pworld.wf["a"], pworld.wf["b"], ["items"])
+    manifest["actions"].append({"id": "slip", "uses": "object:items.render"})
+
+    async def make():
+        async with tenant_session(pworld.a) as db:
+            return (await packages_store.create_package(db, ANA, manifest, author=packages_store.NO_HISTORY)).id
+
+    pid = _go(pworld, make)
+    off = {r["id"] for r in _list(pworld, pworld.a, ANA, app=pid)}
+    assert "object:items.render" not in off and "slip" not in off
+    assert len([i for i in off if i.startswith("object:")]) == 8
+    monkeypatch.setattr(get_settings(), "studio_documents_orgs", pworld.a)
+    on = {r["id"]: r for r in _list(pworld, pworld.a, ANA, app=pid)}
+    assert on["object:items.render"]["class"] == "B"
+    assert (on["slip"]["uses"], on["slip"]["class"]) == ("object:items.render", "B")
+    assert len([i for i in on if i.startswith("object:")]) == 9
+    b = _list(pworld, pworld.b, ANA, app=pworld.p_b)
+    assert not any(r["id"].endswith(".render") for r in b)
+    assert len([r for r in b if r["id"].startswith("object:")]) == 8
 
 
 def test_r8_the_catalog_rows_hold_no_package_row(pworld):

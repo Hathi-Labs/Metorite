@@ -365,12 +365,12 @@ authority: the route still checks the member's own access.
 | Agent runs | `waiting_agent_requests` (BUILT, OP-6e). The other `PLANNED` tools wait for EA-12e | The chat lists the waiting requests and links each to its task card. It answers none (D-OP-13, OP-6e) |
 | Stays X | view state, positions, delta, raw bytes, `/projects/nodes`, `/search/refs`, `/vocabulary` | These are client plumbing or a second door to a read the chat has. There is no act to give |
 | Stays X | the import wizard, the Calendar planner routes | The import needs the review grid. The Calendar app owns the planner. Both have a door in their own app |
-| Stays X | the six `/my/...` doors of My Tasks (project, batch capture, organize, checklist, purge, lanes), `GET /vocabulary/{kind}/{id}/impact`, `POST /tasks/{id}/agent-delete`, `POST /nodes/{id}/sequences/{name}/reserve` and `POST /reservations/{id}/mark` | The chat gives the same acts through `create_personal_task`, `update_task`, `add_subtasks` and `delete_task`. The impact count belongs to the admin screen. The agent-delete door is for an outside agent (EA3-51, pinned by `test_mcp_edge_coverage.py`). So is the reserve door (SW-27a): an agent reserves a number, and SW-27b gives it the MCP tool. So is the mark door (SW-27c1): the agent of the run marks its number |
+| Stays X | the six `/my/...` doors of My Tasks (project, batch capture, organize, checklist, purge, lanes), `GET /vocabulary/{kind}/{id}/impact`, `POST /tasks/{id}/agent-delete`, `POST /nodes/{id}/sequences/{name}/reserve` and `POST /reservations/{id}/mark` | The chat gives the same acts through `create_personal_task`, `update_task`, `add_subtasks` and `delete_task`. The impact count belongs to the admin screen. The agent-delete door is for an outside agent (EA3-51, pinned by `test_mcp_edge_coverage.py`). So is the reserve door (SW-27a): an agent reserves a number, and SW-27b gives it the MCP tool. So is the mark door (SW-27c1): the agent of the run marks its number. The release of a session of the Agents map (`POST /agents/sessions/{id}/release`, SW-62 item 4) is a member act in the map dock. SW-62 item 5 gives the chat its tool. The stage times read (`GET /analytics/stage-times`, SF-9) feeds the flow figures of the Agents map only (`software_factory.md` §5.2) |
 
 `tests/unit/test_projects_chat_x_pin.py` pins the whole list. It names the 29
 routes that stay class X. OP-11 added `GET /projects/my/summary` to the
 plumbing group, because `my_work` and `list_tasks` read the same tasks. Its
-list of pending OP-6 routes is empty since OP-6d. A second list names a route whose chat tool a later slice builds. PJP-6a (2026-11-08) put `GET /projects/plan/analysis`, the read route of the one plan engine, on it. SP-12 gave that route the chat tool `get_plan` and moved it to class A, so the second list was empty again. Since PKG-14a (2026-11-08) the second list holds `GET` and `PUT` on `/projects/tasks/{task_id}/package-fields`. These routes are the door of the package extension values (`package_host.md` §8.3). PKG-14b gives them a chat tool.
+list of pending OP-6 routes is empty since OP-6d. A second list names a route whose chat tool a later slice builds. PJP-6a (2026-11-08) put `GET /projects/plan/analysis`, the read route of the one plan engine, on it. SP-12 gave that route the chat tool `get_plan` and moved it to class A, so the second list was empty again. Since PKG-14a (2026-11-08) the second list holds `GET` and `PUT` on `/projects/tasks/{task_id}/package-fields`. These routes are the door of the package extension values (`package_host.md` §8.3). PKG-14b gives them a chat tool. Since SF-4d the second list also holds `GET /projects/intake/verdicts` (`software_factory.md` §3.4.1). SF-5b gives it a chat tool.
 
 ---
 
@@ -1710,7 +1710,7 @@ Each fence is advisory until its slice builds.
 
 ## 9e. The project header: the title, one plain line, and About (2026-11-27)
 
-**Status: PLANNED, nothing built. ORD-0 (task 4069) wrote this section.** PR 2915 dropped it, and ORD-0b (task 4161) landed it on 2026-11-28. HDR-1 is rung 1 of the ladder in `project_management_app.md` §13.9.5.
+**Status: HDR-1 is built on branch hdr1-header-mt-0e18ffaf (task 4072). HDR-2 is not built. ORD-0 (task 4069) wrote this section.** PR 2915 dropped it, and ORD-0b (task 4161) landed it on 2026-11-28. HDR-1 is rung 1 of the ladder in `project_management_app.md` §13.9.5.
 
 ### 9e.1 The owner's ask
 
@@ -1752,11 +1752,12 @@ The sketch shows the layout. Its counts are examples.
    - It removes the Markdown marks.
    - It keeps the first sentence. Under 40 characters, it adds the next sentence.
    - It keeps at most 160 characters. A longer line stops at the end of a word, with "…".
+   - When no paragraph is left, the line is the text of the first heading, with its marks removed and the same cut. "More" shows when anything else follows. An empty description gives no line.
 4. **More opens About.** When the description holds more than the line, "More" ends the line. It opens **About this project**: a popover on a desktop and a sheet on a phone. About draws the whole description with `MarkdownBody`.
 5. **The facts follow the line.** "12 sub-projects" replaces "Includes 12 subprojects" at the end of the summary line, after a dot.
 6. **No description, no second line.** The header then shows the title only. HDR-2 adds "Add a description" for a member who may edit the project.
 7. **One attention control.** The badge and the lens button become one button, "36 need attention". It is pressed while the lens is open, and it hides when the count is 0.
-8. **The phone.** Below 640 px the summary line hides. A tap on the title opens About.
+8. **The phone.** On a real phone (below 768 px, `isMobile`) the page draws the compact `AppTopBar` and no header. The title in that bar opens About as a sheet. In a narrow desktop pane (below 640 px), the summary line hides. A tap on the title opens About.
 9. **The one look.** The title, the line and About take their colours and sizes from `globals.css` and the tokens of `DESIGN_SYSTEM.md`. They add no colour of their own.
 
 **The real descriptions are the test.** The rule must give a useful line for the two long briefs on the board:
@@ -1770,7 +1771,7 @@ The sketch shows the layout. Its counts are examples.
 
 | Slice | Task | Scope | Done when | Risk |
 |---|---|---|---|---|
-| **HDR-1** | 4072 | Rules 1 to 5 and 7 to 9, and HDR-Q1 (§9e.5). `lib/projectSummary.ts` is new, with its test | Metorite Application shows its full title and the line of the table above. More opens the whole description. The attention count shows once. The header shows no Agents button while the Agents tab shows. `visual-review` passes at four widths, in light mode, at compact density and under a changed accent. The owner sees the captures on the task before the merge (D145), because the owner asked for this look | STANDARD UI |
+| **HDR-1** | 4072 | **Built** (branch hdr1-header-mt-0e18ffaf). Rules 1 to 5 and 7 to 9, and HDR-Q1 (§9e.5). `lib/projectSummary.ts` is new, with its test | Metorite Application shows its full title and the line of the table above. More opens the whole description. The attention count shows once. The header shows no Agents button while the Agents tab shows. `visual-review` passes at four widths, in light mode, at compact density and under a changed accent. The owner sees the captures on the task before the merge (D145), because the owner asked for this look | STANDARD UI |
 | **HDR-2** | 4073 | Rule 6. Edit in About for a member who may edit the project, through the existing project update route | A member who may edit sees "Add a description" and Edit. A member who only reads sees neither. No new route | STANDARD UI |
 
 HDR-2 depends on HDR-1. The demo of HDR-1 is task 4074.
@@ -1779,7 +1780,7 @@ HDR-2 depends on HDR-1. The demo of HDR-1 is task 4074.
 
 | # | Question | Decision |
 |---|---|---|
-| HDR-Q1 | The header has an Agents button (the lens Agents at work) beside the Agents tab (the map). Must the button leave the header while the Agents tab shows? | **Yes. Decided by the owner on 2026-11-28, in Claude Code chat ("go ahead with your recommendations").** One name opens one place. HDR-1 builds it, because HDR-1 already changes `headerTools`. Where the Agents tab does not show, the button stays |
+| HDR-Q1 | The header has an Agents button (the lens Agents at work) beside the Agents tab (the map). Must the button leave the header while the Agents tab shows? | **Yes. Decided by the owner on 2026-11-28, in Claude Code chat ("go ahead with your recommendations").** One name opens one place. HDR-1 builds it, because HDR-1 already changes `headerTools`. Where the Agents tab does not show, the button stays. AMR-21 (task 4379, 2026-11-30) keeps this rule. Whether the button goes where the tab does not show is an open question for metorite-78 (`agent_coordination.md` §3.12.22) |
 
 ### 9e.6 Fences
 

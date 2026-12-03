@@ -565,7 +565,9 @@ async def _say_consumer(say_queue, stop: asyncio.Event) -> None:
     while not stop.is_set():
         try:
             text = await asyncio.wait_for(say_queue.get(), timeout=1.0)
-        except TimeoutError:
+        # The worker image runs Python 3.10, where asyncio.TimeoutError is not
+        # the builtin TimeoutError. Catch the asyncio name (task 4126 repair).
+        except asyncio.TimeoutError:  # noqa: UP041
             continue
         except Exception:
             return

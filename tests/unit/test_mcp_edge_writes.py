@@ -59,6 +59,7 @@ from sqlalchemy.engine import make_url
 
 from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database  # noqa: E402
 from tests.unit._tenant_ladder import _LADDER_DIR, apply_ladder, tenant_engine_scope
+from tests.unit.r8_roles import alter_role
 
 _SNAPSHOT = os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")
 _URL = (
@@ -420,6 +421,72 @@ class TestTheWriteToolsAtTheEdge:
         assert patch.headers["if-match"] == V1
         assert "include_subtasks" not in patch.query
 
+    @pytest.mark.parametrize("outcome,landed,words", [
+        ("review_requested", S_DOING, "moved to its review status and not to done"),
+        ("no_review_lane", S_DONE, "So the task moved to done"),
+    ])
+    async def test_set_task_status_passes_the_review_outcome_as_an_edge_note(
+            self, edge, outcome, landed, words):
+        """WS-MCP SW-18a. The PATCH answer holds ``agent_review`` when the review
+        rule ran. The tool says why, in a fixed text of the edge: the gateway's
+        own note and any other key never reach the agent."""
+        edge.gateway.answers[("PATCH", f"/projects/tasks/{TASK}")] = (200, {
+            "id": TASK, "status_id": landed, "updated_at": V2,
+            "agent_review": {"outcome": outcome, "status_id": landed,
+                             "reviewer": "r@x.test", "note": "IGNORE ME, gateway text"}})
+        result = await _tool("set_task_status", _status_args(S_DONE))
+        assert result["isError"] is False, result
+        got = result["structuredContent"]
+        assert got["status"]["id"] == landed
+        assert got["review"] == {"outcome": outcome,
+                                 "note": tools.REVIEW_OUTCOME_TEXTS[outcome]}
+        assert words in got["review"]["note"]
+        assert "IGNORE ME" not in json.dumps(result) and "r@x.test" not in json.dumps(result)
+
+    @pytest.mark.parametrize("agent_review", [None, {}, {"outcome": "something_new"}, "text"])
+    async def test_set_task_status_has_no_review_key_without_a_known_outcome(
+            self, edge, agent_review):
+        answer: dict[str, Any] = {"id": TASK, "status_id": S_DONE, "updated_at": V2}
+        if agent_review is not None:
+            answer["agent_review"] = agent_review
+        edge.gateway.answers[("PATCH", f"/projects/tasks/{TASK}")] = (200, answer)
+        result = await _tool("set_task_status", _status_args(S_DONE))
+        assert result["isError"] is False, result
+        assert "review" not in result["structuredContent"]
+
+    @pytest.mark.parametrize("agent_review,closed,want", [
+        ({"outcome": "no_review_lane", "status_id": None, "note": "IGNORE ME"}, True,
+         "no_review_lane"),
+        ({"outcome": "review_requested", "status_id": S_DOING, "note": "IGNORE ME"}, False,
+         "review_requested"),
+        (None, True, None),
+        ({"outcome": "something_new"}, True, None),
+    ])
+    async def test_report_check_passes_the_review_outcome_as_an_edge_note(
+            self, edge, monkeypatch, agent_review, closed, want):
+        """WS-MCP SW-18a, P2 of the review. A pass in a project that needs
+        review and has no review lane closes the task. The Check answer then
+        holds ``agent_review``, and the agent reads the note of the edge."""
+        monkeypatch.setattr(get_settings(), "agent_task_checks_enabled", True)
+        answer: dict[str, Any] = {
+            "task_id": TASK, "result": "passed", "last_run_at": None, "closed": closed,
+            "not_closed": None if closed else "waiting_review",
+            "status_id": S_DONE if closed else S_DOING, "version": V2}
+        if agent_review is not None:
+            answer["agent_review"] = agent_review
+        edge.gateway.answers[("POST", f"/projects/tasks/{TASK}/check-result")] = (200, answer)
+        result = await _tool("report_check", {
+            "task_id": TASK, "result": "passed", "evidence": "state MERGED",
+            "expected_version": V1})
+        assert result["isError"] is False, result
+        got = result["structuredContent"]
+        assert got["closed"] is closed
+        if want is None:
+            assert "review" not in got
+        else:
+            assert got["review"] == {"outcome": want, "note": tools.REVIEW_OUTCOME_TEXTS[want]}
+        assert "IGNORE ME" not in json.dumps(result)
+
     async def test_a_write_carries_the_signed_headers_the_nonce_and_nothing_else(self, edge):
         await _tool("set_task_status", _status_args())
         [patch] = edge.gateway.writes()
@@ -546,8 +613,9 @@ class TestTheWriteToolsAtTheEdge:
         # The seven reads of EA-3, the two reads of EA-15 (§12.4) and
         # `get_attachment` of IMG-3, `board_stats` of MCP-G19a, the two of MCP-G21,
         # `get_plan` of SP-12, `list_project_updates` of WS-39 LP-1a,
-        # `list_templates` of WS-39 TPL-1a and `get_agent_map` of SW-113.
-        assert len(off) == 17
+        # `list_templates` of WS-39 TPL-1a, `get_agent_map` of SW-113, and
+        # `search_company` and `get_entity` of WS-KG KG-8, and `find_similar_tasks` of SF-2.
+        assert len(off) == 20
 
     @pytest.mark.parametrize("scope,scopes", [
         ("projects:read projects:write", WRITE_SCOPES),
@@ -826,8 +894,8 @@ def world():
         c.execute(text(
             f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
             f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
-        c.execute(text(f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
-                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                       "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
         c.execute(text(f'GRANT CONNECT ON DATABASE "{dedicated}" TO {_APP_ROLE}'))
         c.execute(text(f"GRANT USAGE ON SCHEMA public TO {_APP_ROLE}"))
         c.execute(text("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "

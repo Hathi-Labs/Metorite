@@ -43,6 +43,7 @@ from gateway.calendar_sync.provider import (
     AccountIdentity,
     CalendarInfo,
     CursorExpired,
+    METORITE_CALENDAR_NAME,
     NeedsReconnect,
     OutEvent,
     OutResult,
@@ -210,7 +211,7 @@ def _out_body(event: OutEvent) -> dict[str, Any]:
     if event.location:
         body["location"] = event.location
     if event.task_url:
-        body["source"] = {"title": "Metorite", "url": event.task_url}
+        body["source"] = {"title": METORITE_CALENDAR_NAME, "url": event.task_url}
     if event.start_date and event.end_date:
         body["start"] = {"date": event.start_date.isoformat()}
         body["end"] = {"date": event.end_date.isoformat()}

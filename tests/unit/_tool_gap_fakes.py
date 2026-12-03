@@ -77,6 +77,11 @@ class World:
     records: list[dict[str, Any]] = field(default_factory=list)
     steps: list[str] = field(default_factory=list)
     logs: Logs = field(default_factory=Logs)
+    #: SBX-5b4: what ``packages_store.runnable_tool_files`` gives, by (member,
+    #: package id). A missing key reads as no package of the member.
+    tool_files: dict[tuple[str, str], Any] = field(default_factory=dict)
+    #: Each read of ``runnable_tool_files``: (member, package id, sessions open).
+    tool_reads: list[tuple[str, str, int]] = field(default_factory=list)
 
 
 def knowledge_row(name: str, title: str) -> dict[str, Any]:
@@ -91,7 +96,7 @@ def install(monkeypatch: Any, **given: Any) -> World:
     from acb_skills import decide_tools
     from acb_skills.system_one import Answer
     from gateway.routes.studio import actions
-    from gateway.studio import package_search
+    from gateway.studio import package_search, packages_store
     from gateway.studio import tool_gaps as gaps_store
     from orchestrator import _tool_injection as ti
     from orchestrator import executor as ex
@@ -151,6 +156,11 @@ def install(monkeypatch: Any, **given: Any) -> World:
         world.records.append(kwargs)
         return world.record_result
 
+    async def _tool_files(db: Any, member: str, package_id: str) -> Any:
+        world.tool_reads.append((member, package_id, world.sessions_open))
+        return world.tool_files.get((member, package_id))
+
+    monkeypatch.setattr(packages_store, "runnable_tool_files", _tool_files)
     monkeypatch.setattr(ti, "_studio_member_open", _open)
     monkeypatch.setattr(ex, "_verified_run_member", lambda: MEMBER)
     monkeypatch.setattr(iap, "member_features", _features)

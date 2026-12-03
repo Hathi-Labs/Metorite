@@ -127,8 +127,8 @@ export default function WaitingPage() {
               For you
             </h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              Every agent question, decision, request and held write that waits on your answer,
-              oldest first.
+              Every agent question, decision, question from a person, request and held write that
+              waits on your answer, oldest first.
             </p>
 
             {/* One live region, always mounted, so a screen reader hears what
@@ -144,8 +144,8 @@ export default function WaitingPage() {
               )}
               {page.off && page.view === "list" && (
                 <p className="mt-4 text-xs text-muted-foreground">
-                  Decisions, chat questions, app requests and held writes show here when Waiting is
-                  on for your organization.
+                  Decisions, questions from people, chat questions, app requests and held writes show
+                  here when Waiting is on for your organization.
                 </p>
               )}
             </div>
@@ -176,8 +176,8 @@ export default function WaitingPage() {
               <div className="mt-4 rounded-lg border border-border bg-card/50 px-4 py-8 text-center">
                 <p className="text-sm text-muted-foreground">Nothing waits on you.</p>
                 <p className="mt-1 text-xs text-muted-foreground/70">
-                  An agent question, a decision, a request or a held write shows here when it needs
-                  your answer.
+                  An agent question, a decision, a question from a person, a request or a held write
+                  shows here when it needs your answer.
                 </p>
               </div>
             )}

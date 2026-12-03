@@ -349,3 +349,32 @@ describe("mergePageQuery and the hidden columns", () => {
   });
 });
 
+
+/**
+ * STU-LY-7b: `period` is a key that the page owns, as `hide` is (task 4115).
+ * Mutation: take `key === "period"` out of `OWNED`. The first test turns red, because the second merge keeps two keys.
+ * Mutation: take `period: undefined` out of `setPage`. The third test turns red.
+ */
+describe("mergePageQuery and the period of a dashboard", () => {
+  const base = decodePageState("");
+  it("replaces `period` on each merge, and keeps a foreign key", () => {
+    const one = mergePageQuery("pkg=abc", { ...base, period: "7d" });
+    const two = mergePageQuery(one, { ...base, period: "30d" });
+    const q = new URLSearchParams(two);
+    expect(q.getAll("period")).toEqual(["30d"]);
+    expect(q.get("pkg")).toBe("abc");
+    expect(decodePageState(two).period).toBe("30d");
+  });
+  it("drops `period` for all time", () => {
+    const one = mergePageQuery("pkg=abc", { ...base, period: "90d" });
+    expect(new URLSearchParams(mergePageQuery(one, base)).has("period")).toBe(false);
+  });
+  it("leaves out the period on another page, and Back gives it again", () => {
+    hist.reset("/studio/package-preview?pkg=abc&period=7d");
+    expect(mount().state.period).toBe("7d");
+    mount().setPage("list");
+    expect(hist.url).not.toContain("period=");
+    hist.back();
+    expect(mount().state.period).toBe("7d");
+  });
+});

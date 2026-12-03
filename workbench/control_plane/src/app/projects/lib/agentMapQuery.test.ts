@@ -20,4 +20,10 @@ describe("agentMapQuery (SW-112)", () => {
   it("leaves project_id out for an empty id", () => {
     expect(agentMapQuery({ projectId: "" })).toBe("shape=map");
   });
+
+  it("reads the whole tree with detail=tree (AMR-7)", () => {
+    const id = "0b1c2d3e-0000-4000-8000-000000000001";
+    expect(agentMapQuery({ tree: true })).toBe("shape=map&detail=tree");
+    expect(agentMapQuery({ tree: true, projectId: id })).toBe(`shape=map&project_id=${id}&detail=tree`);
+  });
 });

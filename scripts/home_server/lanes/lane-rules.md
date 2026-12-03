@@ -22,9 +22,29 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
    - Refuse OWNER-GATE work (`work_plan.md` §6).
    - Send your place with each `claim_task`: `agent_label` is your lane name,
      `host` is the machine, `host_kind` is `computer`, `server` or `cloud`, and
-     `model` is your model. Send a value only when you know it. While Remote
-     Control is on, build `external_link` from `CLAUDE_CODE_BRIDGE_SESSION_ID`
-     as `https://claude.ai/code/<id>`. The map of agents shows these values.
+     `model` is your model. Send as `host` the name of the session notice
+     ("Your machine is ..."). That is `METORITE_HOST` of
+     `~/.config/metorite/machine.env`. Send as `agent_label` your lane name
+     exactly, the name in `keeper-lanes.txt`. The Agents map matches these two
+     names to the Claude limit of the machine (`agent_coordination.md`
+     §3.12.20). A different name only loses the mark. `role` is your role: `orchestrator`, `builder`,
+     `verifier`, `reviewer` or `merger`. Send a value only when you know it.
+     While Remote Control is on, build `external_link` from
+     `CLAUDE_CODE_BRIDGE_SESSION_ID` as `https://claude.ai/code/<id>`. The map
+     of agents shows these values.
+   - An orchestrator sends `role: orchestrator` on its claim. It holds one
+     coordination run, and keeps that run open while one of its lanes runs.
+     It names that run id in each hand-off. Before a quiet stretch it posts
+     `waiting` on `agent`. It does not finish its run while a lane runs.
+   - Before the hand-off, an orchestrator calls `dispatch_task` for each task
+     that it gives out, with the lane's `agent_label` when it knows it. So the
+     link exists when a lane forgets `dispatched_by`. The claim of the lane
+     takes the link from that record when the label matches, or when the record
+     has no label and the lane sends no `dispatched_by`. The tool works only
+     where the organization turned on dispatch records. Where it is off, the
+     tool is not listed, and the lane still needs `dispatched_by`.
+   - A lane that gets a run id in its hand-off sends it as `dispatched_by` on
+     each claim and each start. It keeps the id in its note header.
 2. **Read the whole task.** After `claim_task`, call `get_task_context`. Read
    the description and EVERY comment. When the task has more than 20
    comments, read the older ones with `get_task_timeline` (kind comments).
@@ -44,6 +64,8 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
    a decision, a D145 preview or a flag flip, you MUST call `ask_on_task`. A
    thought or a comment that says "waits on the owner" does NOT reach the
    owner. Then take your next task.
+   - When a decision belongs to another person, set `for` on `ask_on_task` to
+     that person's email (AP-16, D239).
    - A preview question names the pull request, what changed, where to click,
      and the visual-review result in words. The owner cannot open a localhost
      address on this box, so do not send one.
@@ -61,6 +83,14 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
 8. **Post progress on your task at least once a minute**
    (`post_agent_activity`), as CLAUDE.md requires. Metorite is the source of
    truth for progress.
+   Before each wait, send `waiting` with `ref` when you know who holds the
+   work. Send one key: `run_id`, `job` (from `report_job`), `member` or
+   `question`. The map then names the holder (SW-117).
+   When you claim a task, keep the run id that the claim gives. Put
+   `METORITE_RUN_ID=<run id>` before each run of `scripts/ci_local.sh`,
+   `scripts/gh_checks.sh <PR>` and `scripts/hand_over.sh`. The Bash tool keeps
+   no export from one call to the next. Each script then shows its job under
+   your run on the map (SW-116b). With no run id, a script reports nothing.
 9. **Keep going.** After each slice that you merge or hand to lane-merge, take
    the next free task in your lane. Stop only when your lane has no free
    AGENT-SAFE task, or at an account usage limit. Before you stop, release or
@@ -96,6 +126,12 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
       in your terminal. Nobody reads a background session's terminal.
     - `release_task`, with a comment of what is done, what is left and the
       next step.
+
+    Each handoff of `release_task` or `finish_agent_run` names who takes the
+    work. Send `handoff.to` with one key: `run_id`, `lane` (a session label of
+    your member, such as `lane-merge`) or `member`. The map then draws the
+    handoff (SW-118). When nobody takes the work yet, send `lane` with the
+    lane that owns the next step.
 13. **Each slice follows CLAUDE.md §4.** Preview the change to the owner with
     `ask_on_task`. Then run the gate: `ci_local` or GitHub pr-check on the
     same SHA, then `premerge.sh`. Then merge. Production takes `main` at the
@@ -114,8 +150,8 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
       to a queue or a log by hand.
     - Comment on the task: "Handed to lane-merge: <pull request URL>. Verify:
       <result>. Review: <result>. Only GitHub checks remain." Then call
-      `release_task`. Lane-merge claims the task, merges it, and moves it to
-      Done.
+      `release_task` with `handoff.to` set to `{"lane": "lane-merge"}`.
+      Lane-merge claims the task, merges it, and moves it to Done.
     - Keep the worktree. Lane-merge runs `premerge.sh` in it and removes it
       after the merge.
     - Then take your next task. Do not wait for the merge.

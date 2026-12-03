@@ -55,7 +55,10 @@ export function layoutAct(m: unknown, fn: (typed: StudioManifest) => StudioManif
 
 // ── The count guard ─────────────────────────────────────────────────────────
 
-const cellsOfPage = (page: Obj): Obj[] => [...list(page.cells), ...list(page.tabs).flatMap((t) => list(t.cells))];
+// A2 reads the cells of the sections too (`_check_nav`, STU-AF7), so a page of sections keeps its count.
+const cellsOfPage = (page: Obj): Obj[] => [
+  ...list(page.cells), ...list(page.tabs).flatMap((t) => list(t.cells)), ...list(page.sections).flatMap((x) => list(x.cells)),
+];
 
 /** True when the page holds a view of a counted block in its cells, in any tab, or in `side`. */
 function pageCountable(m: Obj, page: Obj): boolean {
@@ -150,6 +153,8 @@ export function addTab(m: unknown, pageId: string, title: string): unknown {
   const shown = clean(title);
   if (!shown) return m;
   if (hasTabs(at.page) && hasCells(at.page)) return m;
+  // STU-AF7e: a page of sections takes no tabs. `sectionsPageWhy` gives the sentence.
+  if (Array.isArray(at.page.sections) && at.page.sections.length > 0) return m;
   const taken = new Set(list(at.page.tabs).map((t) => str(t.id)));
   let id = nameFrom(shown, taken, "tab", "-");
   if (!DASHED.test(id)) id = nameFrom("tab", taken, "tab", "-");

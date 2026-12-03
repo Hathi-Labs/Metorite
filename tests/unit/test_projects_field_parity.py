@@ -313,6 +313,12 @@ _BASE: dict[str, dict[str, Any]] = {
     "close_cycle": {"cycle_id": tw.ACTIVE_CYCLE},
     # WS-ALN ALN-2a: a decision of the member. The answer key is the witness.
     "answer_decision": {"decision_id": tw.DECISION_ID},
+    # WS-AP AP-10a: a person ask on the task of the write fence. The addressee
+    # and the question are the witnesses of their own fields.
+    "ask_person": {"task_id": tw.LIVE, "addressee": "priya@x.io",
+                   "question": "Is the drawing final?"},
+    # The withdraw with no ask_id reads the asks of the task first.
+    "withdraw_ask": {"task_id": tw.LIVE},
     # WS-64 OP-6d: the report is the one of the write fence.
     "add_report_recipient": {"report_id": UUID},
     "set_report_schedule": {"report_id": UUID},
@@ -337,6 +343,14 @@ _BASE: dict[str, dict[str, Any]] = {
     "export_tasks": {},
     "find_conflicts": {},
     "find_tasks": {"query": "extruder"},
+    # WS-SF SF-2: a text search. The task_id witness is a call of its own (_CALL).
+    "find_similar_tasks": {"text": "Pump leaks at plant 7"},
+    # WS-SF SF-5b: the verdict read of one item, and the card of its verdict.
+    "triage_verdict": {"task_id": UUID},
+    "check_known_bug": {"task_id": UUID},
+    # WS-AGA AGA-11: the agents at work, and the runs of one agent.
+    "agents_list": {},
+    "agent_recent_runs": {"agent_key": "external:mcp:abc"},
     "fit_for_task": {"title": "Weld the frame"},
     "intake_queue": {},
     "link_tasks": {"task_id": UUID, "other_task_id": OTHER},
@@ -382,11 +396,17 @@ _BASE: dict[str, dict[str, Any]] = {
     # WS-39 TPL-1a: the fake org holds one template, `UUID`.
     "save_as_template": {"project_id": UUID, "name": "Office move"},
     "create_project_from_template": {"template_id": UUID, "parent_id": UUID},
+    # SF-7a: the fake project `UUID` has no repository, so the tool links.
+    "set_project_github_repo": {"project_id": UUID},
     # SW-43c: the fake run of `UUID` holds the member's live answer. A witness
     # names the argument that picks the route: `withdraw`, `option` or `answer`.
     "change_agent_answer": {"task_id": UUID},
 }
 _SAMPLE: dict[str, Any] = {
+    # SF-7a: a repository of the installation, as owner/name.
+    "repository": "acme/widgets",
+    # WS-SF SF-2: the text of a report, for `find_similar_tasks`.
+    "text": "Pump leaks at plant 7",
     # WS-55 EA-18d: the arguments of `agent_questions`.
     "scope": "everyone",
     "sort": "newest",
@@ -526,6 +546,17 @@ _SAMPLE: dict[str, Any] = {
 _ROW_SAMPLE: dict[str, Any] = {"name": "Spike", "is_epic": "yes"}
 #: The whole call, where the base call takes another branch of the tool.
 _CALL: dict[tuple[str, str, str], dict[str, Any]] = {
+    # WS-AP AP-10a: the choices and the due date of a person ask.
+    ("POST", "/projects/tasks/{task_id}/asks", "choices"): {
+        "task_id": tw.LIVE, "addressee": "priya@x.io", "question": "Which one?",
+        "choices": [{"key": "a", "label": "A"}, {"key": "b", "label": "B"}],
+    },
+    ("POST", "/projects/tasks/{task_id}/asks", "due_at"): {
+        "task_id": tw.LIVE, "addressee": "priya@x.io", "question": "Is it final?",
+        "due_at": "2030-01-01T10:00:00+00:00",
+    },
+    # WS-SF SF-2: a search by a task names no text.
+    ("GET", "/projects/search/similar", "task_id"): {"task_id": UUID},
     # D-OP-10 (OP-7): the card sends the ids that the member ticked. One of
     # the three offered: since ARC-2b a full set sends the flag instead.
     ("DELETE", "/projects/tasks/{task_id}", "delete_subtask_ids"): {

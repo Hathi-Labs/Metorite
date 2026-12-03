@@ -21,6 +21,8 @@ What this proves, with fakes at each seam (``tests/unit/_tool_gap_fakes.py``):
    holds the gap id, and no other answer holds it. ``set_gap_outcome`` takes
    ``declined`` or ``build_failed`` only, in one guarded UPDATE. A bad id
    runs no statement. The R8 half is ``test_user_tool_registry.py``.
+8. SBX-5b4 (task 4295, §12.6 done-when 35): for a ``pkg:`` pick of a stored
+   tool of the member, the reuse sentence names ``run_tool`` and the id.
 
 Mutations (R7), each red here: map ``compose`` to ``no_match`` in
 ``decide_outcome``; call the hook when ``ranked`` is not empty; drop the
@@ -492,6 +494,67 @@ def test_the_no_match_sentence_takes_a_uuid_only() -> None:
         assert gap not in tgp.sentence(decision, ["tool:x"], ["knowledge.search"], gap_id=gap)
 
 
+# ── SBX-5b4: the reuse sentence of a stored tool (§12.6 decision 17) ──────
+
+
+def _live(**over: Any) -> Any:
+    from gateway.studio.packages_store import RunnableToolFiles
+
+    values: dict[str, Any] = {"package_id": PKG, "status": "live", "paused": False,
+                              "version": 1, "files": {"main.py": "x"},
+                              "files_sha256": "a" * 64}
+    values.update(over)
+    return RunnableToolFiles(**values)
+
+
+@pytest.mark.parametrize("case", ["stored", "no_files", "no_version", "paused", "archived",
+                                  "other_member", "not_reuse", "not_in_request"])
+async def test_reuse_of_a_stored_tool_names_run_tool(monkeypatch, case) -> None:
+    """SBX-5b done-when 35 (§12.6 decision 17). For a ``pkg:`` pick whose
+    package is a stored tool of the member (live, not paused, not archived,
+    and its live version has files), the reuse sentence names ``run_tool``
+    and the ``pkg:`` id, and no word of the need. The read runs in the
+    session of the record (step h), with the member of the run. Each other
+    package keeps ``SAY_REUSE``, and a pick that is not a reuse reads no
+    package. A request with no ``run_tool`` (fix round P2) keeps
+    ``SAY_REUSE`` and reads no package. The read runs after the gap row,
+    in its own session.
+
+    Mutations: give ``SAY_RUN`` for a package with no files, or read the
+    package with a member that is not of the run, or give ``SAY_RUN`` with
+    no ``run_tool`` in the request -> red."""
+    stored = {"stored": _live(), "no_files": _live(files=None, files_sha256=None),
+              "no_version": _live(version=None, files=None, files_sha256=None),
+              "paused": _live(paused=True), "archived": _live(status="archived"),
+              "other_member": None, "not_reuse": _live(), "not_in_request": _live()}[case]
+    pick = "none" if case == "not_reuse" else f"pkg:{PKG}"
+    world = fk.install(monkeypatch, hits=[fk.hit(PKG)],
+                       picks={"answer": (pick, 0.95), "category": ("documents", 0.95)})
+    if stored is not None:
+        world.tool_files[(fk.MEMBER, PKG)] = stored
+    else:
+        world.tool_files[("other@gaps.test", PKG)] = _live()
+    live = [] if case == "not_in_request" else _tools(["run_tool"])
+    with fk.in_run():
+        told = await tgp.gap_hook(fk.NEED, live)
+    assert told
+    if case in ("not_reuse", "not_in_request"):
+        assert world.tool_reads == []
+        assert "run_tool" not in told
+        if case == "not_in_request":
+            assert told == tgp.SAY_REUSE.format(ref=f"pkg:{PKG}")
+        return
+    assert world.tool_reads == [(fk.MEMBER, PKG, 1)], "one read, in its own session"
+    assert world.steps[-1] == "record" and world.opened == 3, "after the record session"
+    assert fk.NEED not in told
+    if case == "stored":
+        assert told == tgp.SAY_RUN.format(ref=f"pkg:{PKG}")
+        assert "run_tool" in told and f"pkg:{PKG}" in told
+    else:
+        assert told == tgp.SAY_REUSE.format(ref=f"pkg:{PKG}")
+        assert "run_tool" not in told
+
+
 class _Db:
     """A session that records each statement and answers one row or none."""
 
@@ -559,6 +622,7 @@ async def test_has_build_row_refuses_an_id_that_is_not_a_uuid() -> None:
 from tests.unit.test_user_tool_build import (  # noqa: E402
     BRIEF,
     GAP,
+    INPUTS,
     chat,  # noqa: F401  (a fixture)
     engine,  # noqa: F401  (a fixture)
     gap_row,
@@ -614,7 +678,7 @@ async def test_build_tool_refuses_each_bad_gap(chat, case) -> None:  # noqa: F81
         gap = GAP
     else:
         gap = _bad_gap(w, case)
-    told = await w.ute.build_tool(gap, ["crm:read"], BRIEF)
+    told = await w.ute.build_tool(gap, ["crm:read"], BRIEF, INPUTS)
     assert not any(c[0] == "acquire" for c in w.broker.calls), case
     assert w.sessions == []
     if case == "no_card":
@@ -628,7 +692,7 @@ async def test_build_tool_refuses_each_bad_gap(chat, case) -> None:  # noqa: F81
 @pytest.mark.parametrize("scopes", [[], ["crm:write"], ["crm:read"] * 9, "crm:read", [7]])
 async def test_build_tool_refuses_bad_scopes_before_any_read(chat, scopes) -> None:  # noqa: F811
     w = chat
-    told = await w.ute.build_tool(GAP, scopes, BRIEF)
+    told = await w.ute.build_tool(GAP, scopes, BRIEF, INPUTS)
     assert told.startswith("build_tool refused: read_scopes")
     assert w.reads == 0 and w.cards == []
 
@@ -637,8 +701,9 @@ async def test_build_tool_refuses_bad_scopes_before_any_read(chat, scopes) -> No
                                   "value_fault"])
 async def test_the_build_moves_the_gap_outcome(chat, case, monkeypatch) -> None:  # noqa: F811
     """§12.4 done-when 33. A refused card sets ``declined``. A build that
-    started and did not pass sets ``build_failed``. A pass leaves
-    ``no_match``. A build that never started (busy) leaves the gap open,
+    started and did not pass sets ``build_failed``. A pass with a good first
+    run makes no move here: ``persist_tool`` moves the gap to ``built``
+    (SBX-5b3). A build that never started (busy) leaves the gap open,
     because no build row holds it. ``set_gap_outcome`` refuses each other
     move (the R8 half is ``test_user_tool_registry.py``).
 
@@ -675,7 +740,7 @@ async def test_the_build_moves_the_gap_outcome(chat, case, monkeypatch) -> None:
         async def busy() -> Any:
             raise sb.SandboxBusy("busy")
         monkeypatch.setattr(w.broker, "acquire_tool", busy)
-    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF)
+    told = await w.ute.build_tool(GAP, ["crm:read"], BRIEF, INPUTS)
     expect = {"declined": ["declined"], "failed": ["build_failed"],
               "rounds": ["build_failed"], "fault": ["build_failed"],
               "value_fault": ["build_failed"], "passed": [],
@@ -690,3 +755,47 @@ async def test_the_build_moves_the_gap_outcome(chat, case, monkeypatch) -> None:
     for other in ("existing", "reuse", "compose", "no_match", "unsure", "built"):
         with pytest.raises(gaps_store.ToolGapError):
             await _REAL_SET_GAP_OUTCOME(_Db(("x",)), GAP, other)
+
+
+async def test_a_fault_of_the_stored_tool_read_keeps_the_gap_row(monkeypatch) -> None:
+    """SBX-5b4 fix round, P3 (verifier F3). The read of the stored tool runs
+    in its own session after the gap row. A fault of it reads as not
+    runnable: the answer is ``SAY_REUSE``, the gap row stays, and the line
+    names the error class only.
+
+    Mutation: read the package inside the session of ``record_gap``, or let
+    the fault escape -> red."""
+    from gateway.studio import packages_store
+
+    world = fk.install(monkeypatch, hits=[fk.hit(PKG)],
+                       picks={"answer": (f"pkg:{PKG}", 0.95), "category": ("documents", 0.95)})
+    opened_at_read: list[int] = []
+
+    async def broken(db: Any, member: str, package_id: str) -> Any:
+        opened_at_read.append(world.opened)
+        raise ConnectionError("the database is down at " + package_id)
+
+    monkeypatch.setattr(packages_store, "runnable_tool_files", broken)
+    with fk.in_run():
+        told = await tgp.gap_hook(fk.NEED, _tools(["run_tool"]))
+    assert told == tgp.SAY_REUSE.format(ref=f"pkg:{PKG}")
+    assert len(world.records) == 1 and world.records[0]["outcome"] == "reuse"
+    assert opened_at_read == [3], "the read opens its own session after the record"
+    [line] = world.logs.events(tgp.RUNNABLE_FAILED)
+    assert line == {"error": "ConnectionError"}
+
+
+def test_an_mcp_tool_named_run_tool_is_not_run_tool() -> None:
+    """A tool of an MCP server named ``run_tool`` does not open ``SAY_RUN``:
+    the package id and the member's inputs never go to another party's tool
+    (verify finding of SBX-5b4, f8784cb397). Mutation: drop the MCP check in
+    ``run_tool_in`` -> red."""
+    from types import SimpleNamespace
+
+    from orchestrator.tool_gap_path import run_tool_in
+
+    mcp_tool = SimpleNamespace(name="run_tool", additional_properties={"_mcp_is_tool": True})
+    assert run_tool_in([mcp_tool]) is False
+    platform_tool = SimpleNamespace(name="run_tool", additional_properties={})
+    assert run_tool_in([platform_tool]) is True
+    assert run_tool_in([mcp_tool, platform_tool]) is True

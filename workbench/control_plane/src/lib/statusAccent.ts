@@ -569,10 +569,34 @@ export const AGENT_MARKS: Record<string, string> = {
   [AGENT_DONE_KEY]: "bg-success/50",
 };
 
+/**
+ * AMR-5c (task 4162): the border of a working card of the Agents map. It is
+ * still, and it takes the accent of the working mark (`AGENT_MARKS.working`).
+ * It is 2 px, as each agent edge is, so a change of state never moves a card.
+ */
+export const AGENT_WORKING_BORDER = "border-2 border-primary";
+
 /** The fill of the mark of a state. An unknown state reads as idle. */
 export function agentMarkFill(value?: string | null): string {
   const key = value?.trim().toLowerCase();
   return (key && Object.hasOwn(AGENT_MARKS, key) && AGENT_MARKS[key]) || AGENT_MARKS.stale;
+}
+
+/**
+ * AMR-9: the stroke of a baton line of the Agents map, by agent state. Tokens
+ * only. A late baton reads as `awaiting` (amber), a stuck one as `failed`
+ * (red). Any other state draws the neutral line of the map.
+ */
+export const AGENT_LINES: Record<string, string> = {
+  awaiting: "var(--warning)",
+  failed: "var(--destructive)",
+};
+
+/** The stroke of a baton line. An unknown or calm state is the neutral line. */
+export function agentLineStroke(value?: string | null): string {
+  const key = value?.trim().toLowerCase();
+  return (key && Object.hasOwn(AGENT_LINES, key) && AGENT_LINES[key]) ||
+    "color-mix(in srgb, var(--muted-foreground) 70%, transparent)";
 }
 
 /** How an agent state draws, or `null` when the value is not one. */
@@ -581,11 +605,60 @@ export function agentStateVisual(value?: string | null): AgentStateVisual | null
   return (key && AGENT_STATES[key]) || null;
 }
 
+/**
+ * LIMIT-1c (`agent_coordination.md` §3.12.20): a run or a session that waits
+ * on the Claude limit of its machine. It is a mark beside the agent state,
+ * never a state of `AGENT_STATES`. Red, because only a person can fix it. The
+ * glyph and the words say it too.
+ */
+export const AGENT_PAUSED_LIMIT: AgentStateVisual = { hue: "red", icon: "CirclePause" };
+
+/** The class pair (fill and ink) of the "Paused: limit" chip. */
+export function agentPausedLimitChip(): string {
+  return ACCENTS[AGENT_PAUSED_LIMIT.hue].chip;
+}
+
 /** The pill's class pair (fill and ink) for an agent state. Unknown is gray. */
 export function agentStateChip(value?: string | null): string {
   const visual = agentStateVisual(value);
   const accent = ACCENTS[visual ? visual.hue : "gray"];
   return visual?.muted ? `${accent.soft} ${accent.text}` : accent.chip;
+}
+
+/* ── Process flow state (STU-D8, `ai_studio.md` §5.1) ───────────────────────
+ *
+ * The Process flow block shows where a workflow run stands. A step and a run each
+ * read as one of these words, and this is the one place such a word becomes a hue.
+ * The glyph and the word say the state too, so colour is never the only signal.
+ */
+
+export type FlowState = "idle" | "queued" | "running" | "ok" | "failed" | "skipped" | "waiting";
+
+export interface FlowStateVisual {
+  hue: AccentHue;
+  /** The plain word for a person, never the raw status of the engine. */
+  word: string;
+  /** Lucide name for `<Icon name=… />`. */
+  icon: string;
+  /** Draw the gray `soft`+`text` pair, not the chip. */
+  muted?: boolean;
+}
+
+export const FLOW_STATES: Record<FlowState, FlowStateVisual> = {
+  idle: { hue: "gray", word: "Not run", icon: "Circle", muted: true },
+  queued: { hue: "gray", word: "Queued", icon: "CircleDashed" },
+  running: { hue: "blue", word: "Running", icon: "Loader2" },
+  ok: { hue: "green", word: "Done", icon: "CircleCheck" },
+  failed: { hue: "red", word: "Failed", icon: "CircleAlert" },
+  skipped: { hue: "gray", word: "Skipped", icon: "CircleSlash", muted: true },
+  waiting: { hue: "amber", word: "Waiting", icon: "CirclePause" },
+};
+
+/** The pill's class pair (fill and ink) for a flow state. */
+export function flowStateChip(state: FlowState): string {
+  const visual = FLOW_STATES[state];
+  const accent = ACCENTS[visual.hue];
+  return visual.muted ? `${accent.soft} ${accent.text}` : accent.chip;
 }
 
 /* ── Pull request chip (WS-55 EA-13d, `external_agent_access.md` §12.2 item 2) ──

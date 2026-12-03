@@ -218,6 +218,7 @@ def _cases() -> list[tuple[str, str, dict]]:
             A._PURGE_MEMBERSHIP_SQL,
             {"email": WHO, "org": NOWHERE},
         ),
+        ("access._ORG_ID_BY_SLUG_SQL", A._ORG_ID_BY_SLUG_SQL, {"slug": "no-such-org"}),
         ("access._ORG_OWNER_SQL", A._ORG_OWNER_SQL, {"slug": "no-such-org"}),
         ("access._MEMBERSHIP_SQL", A._MEMBERSHIP_SQL, {"email": WHO}),
         ("access._MEMBERSHIP_IDENTITY_SQL", A._MEMBERSHIP_IDENTITY_SQL, {"email": WHO}),

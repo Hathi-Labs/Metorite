@@ -27,6 +27,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from acb_auth import UserContext, get_current_user, require_feature_router
+from acb_common.brand import branded
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
@@ -126,8 +127,8 @@ class TellMeBody(BaseModel):
 #: What the assistant says for each state of ``POST /reach/tell-me``.
 TELL_ME_ANSWERS = {
     "sent": "Sent to your WhatsApp in about a minute.",
-    "waits": ("It waits for your next WhatsApp message to Metorite "
-              "(WhatsApp's 24-hour rule)."),
+    "waits": (branded("It waits for your next WhatsApp message to Metorite "
+              "(WhatsApp's 24-hour rule).")),
     "no_link": ("Your WhatsApp is not linked yet. Link it in My Profile, "
                 "then ask again."),
     "off": "Reach is not on for you yet.",

@@ -82,6 +82,7 @@ from skill_projects.reads import (
     _names_of,
     _task_line,
     for_the_model,
+    is_root,
 )
 from skill_projects.refusals import REFUSED
 from skill_projects.writes import (
@@ -755,6 +756,16 @@ def _spread(others: list[dict[str, Any]], moving: str, index: int) -> list[tuple
     return [(nid, step * (i + 1)) for i, nid in enumerate(order)]
 
 
+#: Task 3852. A node under a parent that the member cannot see. The gateway
+#: refuses its move to the top level with words of its own. The chat says
+#: so before the card, and it never names the parent (§14.9 rule 4).
+HIDDEN_PARENT_REFUSAL = (
+    "Its parent is not visible to you, so it cannot move to the top level, and "
+    "the order of its siblings cannot be read. Move it into a team space you "
+    "can see first, then move it to the top level."
+)
+
+
 def _plan_place(
     rows: list[dict[str, Any]], pid: str, parent_id: str | None, word: str, sibling: str
 ) -> tuple[float, list[tuple[str, float]], str] | str | None:
@@ -768,8 +779,8 @@ def _plan_place(
         # Only the true roots. The tree shows a node whose parent the member
         # cannot see as a root (tree.py `get_tree`). A spread that wrote
         # `parent_project_id: null` for it would make it a space (review
-        # round 1).
-        siblings = [n for n in rows if n.get("parent_project_id") is None]
+        # round 1). Task 3852: the flag marks it, also with no parent id.
+        siblings = [n for n in rows if is_root(n)]
     else:
         parent = _find_node(rows, parent_id)
         if parent is None:
@@ -881,13 +892,18 @@ async def _move_target(
     the refusal. A reorder keeps the node's own parent."""
     parent: dict[str, Any] | None = None
     parent_id = ""
+    # Task 3852. A node under a hidden parent keeps that parent. A move to the
+    # top level and a reorder would both post `parent_project_id: null`, and
+    # the gateway reads that as a real re-parent to the top level.
+    if not parent_project_id.strip() and node.get("parent_hidden") is True:
+        return HIDDEN_PARENT_REFUSAL
     if parent_project_id.strip():
         parent_id, parent = await _node(parent_project_id)
         if parent_id == pid:
             return "A project cannot be moved under itself."
         if not word and str(parent.get("id")) == str(node.get("parent_project_id")):
             return f"{data(node.get('name'))} is already under {data(parent.get('name'))}."
-    elif not reorder and node.get("parent_project_id") is None:
+    elif not reorder and is_root(node):
         return f"{data(node.get('name'))} is already a space."
     rows = ((await get("/projects/tree")) or {}).get("rows") or []
     if not reorder:
@@ -2222,7 +2238,7 @@ async def _revoke_warnings(
     rows = grants.get("rows") or []
     others = [g for g in rows if str(g.get("id")) != str(row.get("id"))]
     clauses = []
-    if not others and not node.get("parent_project_id"):
+    if not others and is_root(node):
         clauses.append(LAST_GRANT_CLAUSE)
     if (
         row.get("yours") is True
@@ -2685,6 +2701,12 @@ ANSWER_READ = "The agent already has your answer. Send a comment instead."
 #: SW-43b. The second step of a costly option on the run card (``agentRuns.ts``
 #: ``ARE_YOU_SURE``). A pin test holds the copy.
 ARE_YOU_SURE = "Are you sure?"
+#: SW-120. The tool text when the live answer is the answer of the person
+#: that the question named (``for``), not the member's.
+ANSWER_NOT_YOURS = (
+    "The answer on {name} came from the person that the question named, not from you."
+    " Only that person's answer stands."
+)
 #: The tool text when the new answer is the answer that already stands.
 ANSWER_SAME = "That is already your answer. Nothing was changed."
 #: The tool text when one call both takes the answer back and gives a new one.
@@ -2746,6 +2768,21 @@ def _option_list(options: list[dict[str, Any]]) -> str:
     return ", ".join(f"{data(o.get('label'))} (id {data(o.get('id'))})" for o in options)
 
 
+async def _answered_by_another(run: dict[str, Any], me: str) -> bool:
+    """SW-120. True when the live answer of *run* is a prompt of another
+    person: the person that the question named in ``for``. That answer is the
+    run's answer, and only its author's words stand, so the member's tool
+    says so and never says "the agent already has your answer"."""
+    rid = uuid_of(run.get("id"), "run_id")
+    aid = str((run.get("answer") or {}).get("id") or "").lower()
+    got = (await get(f"/projects/agent-runs/{rid}")) or {}
+    for act in got.get("activities") or []:
+        if isinstance(act, dict) and str(act.get("id")).lower() == aid:
+            by = str(act.get("actor") or "").strip().lower()
+            return bool(by) and by != me
+    return False
+
+
 async def _live_answer(task_id: str) -> _LiveAnswer | str:
     """The member's live answer on *task_id*, or the one sentence that says
     why no change can go. Every call here is a read, and a read of a member
@@ -2773,6 +2810,8 @@ async def _live_answer(task_id: str) -> _LiveAnswer | str:
         )
     run = next((r for r in mine if r["answer"].get("changeable") is True), None)
     if run is None:
+        if await _answered_by_another(mine[0], me):
+            return f"{REFUSED} {ANSWER_NOT_YOURS.format(name=name)} Nothing was changed."
         return f"{REFUSED} {ANSWER_READ} Nothing was changed."
     rid = uuid_of(run.get("id"), "run_id")
     aid = uuid_of(run["answer"].get("id"), "answer_id")
@@ -2979,6 +3018,192 @@ async def change_agent_answer(
         return _change_refusal(exc)
     tid = uuid_of(live.task_id, "task_id")
     return f"{card.receipt}\n  link: /projects?task={tid}\n  full_id: {tid}"
+
+
+# ── One person asks one person (WS-AP AP-10a, waiting_on_me.md §7.2) ─────────
+
+#: What the member reads when either wait flag is off (the routes answer 404).
+WAITS_OFF = "Waiting asks are not on for this organization."
+
+
+def _ask_refusal(exc: GatewayRefusal) -> str:
+    """One plain sentence for a refused ask or withdraw. It holds no number
+    (V6, ALN-Q5). The tool reads the status and the route's words, because
+    the client keeps the message and not the error code."""
+    status = getattr(exc, "status", None)
+    said = str(getattr(exc, "detail", "") or "").lower()
+    if status == 404 and said.strip() == "not found":
+        return WAITS_OFF
+    if status == 403:
+        return f"{REFUSED} A person must ask. Nothing was changed."
+    if status == 404 and said.strip() == "ask not found":
+        return f"{REFUSED} The ask is not yours, or it is already gone. Nothing was changed."
+    if status == 404:
+        return f"{REFUSED} The task was not found, or it is hidden from you. Nothing was changed."
+    if status == 422 and "cannot open" in said:
+        return (
+            f"{REFUSED} This person cannot open the task. Share the project with "
+            "them first. Nothing was changed."
+        )
+    if status == 422 and "yourself" in said:
+        return f"{REFUSED} The addressee is you. Ask another person. Nothing was changed."
+    if status == 409 and "already wait" in said:
+        return f"{REFUSED} You already wait on this person here. Nothing was changed."
+    if status == 409:
+        return f"{REFUSED} The ask is already closed. Nothing was changed."
+    if status == 429:
+        return f"{REFUSED} You asked enough people today. Try again tomorrow. Nothing was changed."
+    if status == 422:
+        words = "".join(ch for ch in said if not ch.isdigit())
+        return f"{REFUSED} The server did not accept the ask: {data(words)}. Nothing was changed."
+    raise exc
+
+
+async def _asks_of_task(task: str) -> dict[str, Any] | str:
+    """The asks read of one task, or one sentence for the member. The flag
+    guards answer 404 "Not Found" and a missing task answers "Task not found".
+    No ``asks`` key means that WAITING_ORGS is off."""
+    try:
+        got = (await get("/projects/decisions", params={"task_id": task})) or {}
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) != 404:
+            raise
+        if str(getattr(exc, "detail", "") or "").strip().lower() == "task not found":
+            return f"{REFUSED} The task was not found, or it is hidden from you. Nothing was changed."
+        return WAITS_OFF
+    return got if "asks" in got else WAITS_OFF
+
+
+@_annotate(read_only=False, destructive=True, idempotent=False, open_world=False)
+async def ask_person(
+    task_id: str,
+    addressee: str,
+    question: str,
+    choices: list[dict[str, str]] | None = None,
+    due_at: str | None = None,
+) -> str:
+    """Ask one member a question about one task. ONE task per call. The
+    addressee is an email, never a name: find the email with people_for. The
+    question is plain words. choices is nothing, or two to three {key, label}
+    rows. due_at is an ISO time with a zone. A run that no person watches
+    cannot ask, and the tool refuses it before any card. The card shows the
+    addressee, the question, each choice, the due date and the task. Only the
+    addressee reads the question while the ask is open. Other readers of the
+    task see only that the member waits on that person. An answer puts the
+    question and the answer on the task as a comment. The server takes the
+    asker from the session, and it refuses a person who cannot open the task."""
+    if no_person_present():
+        return f"{REFUSED} {NO_PERSON_TEXT} Nothing was changed."
+    if _many(task_id):
+        return f"ask_person {ONE_ACT.replace('id', 'task_id')}"
+    task = uuid_of(task_id, "task_id")
+    who = str(addressee or "").strip()
+    words = str(question or "").strip()
+    if not who or not words:
+        return "ask_person needs an addressee and a question. Nothing was done."
+    if "@" not in who:
+        # AP-10a review: a name or a guess reaches the server as an address,
+        # and its refusal ("share the project") sends the member the wrong way.
+        return (
+            "ask_person needs the email of the addressee, not a name. Find the "
+            "email with people_for, then ask again. Nothing was done."
+        )
+    probe = await _asks_of_task(task)
+    if isinstance(probe, str):
+        return probe
+    try:
+        title = data(((await get(f"/projects/tasks/{task}")) or {}).get("title"))
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) == 404:
+            return f"{REFUSED} The task was not found, or it is hidden from you. Nothing was changed."
+        raise
+    # AP-Q5 (owner, 2026-11-29): the question stays with the two parties until
+    # an answer. The answer then puts the question and the answer on the task.
+    impact = (
+        "Only this person reads your question now. Other readers of the task see "
+        "that you wait on them. When they answer, the question and the answer go "
+        "on the task as a comment. The person gets 1 bell row and can answer or "
+        "say it is not them"
+    )
+    # AP-10a review: the card shows all that the addressee gets. A picked
+    # label goes on the task in the answer comment, so the member sees it here.
+    shown: dict[str, Any] = {"person": data(who), "question": data(words)}
+    if choices:
+        shown["options"] = ", ".join(
+            data(c.get("label") if isinstance(c, dict) else c) for c in choices
+        )
+    if due_at:
+        shown["due"] = data(due_at)
+    shown["task"] = title
+    if not await _confirm(
+        title="Ask this person?",
+        detail=f"{data(who)} · {title}",
+        context=_guard_card(impact, shown),
+    ):
+        return _not_confirmed()
+    body: dict[str, Any] = {"addressee": who, "question": words}
+    if choices:
+        body["choices"] = choices
+    if due_at:
+        body["due_at"] = str(due_at)
+    try:
+        await post(f"/projects/tasks/{task}/asks", body)
+    except GatewayRefusal as exc:
+        return _ask_refusal(exc)
+    return f"Asked {data(who)} about {title}.{chr(10)}  task_id: {task}"
+
+
+@_annotate(read_only=False, destructive=True, idempotent=True, open_world=False)
+async def withdraw_ask(task_id: str, ask_id: str | None = None) -> str:
+    """Withdraw one open ask of the member on ONE task. The tool reads the
+    asks of the member on the task. With no ask_id and one open ask, it takes
+    that ask. With several, it lists them, and the member says which, so call
+    it again with an ask_id. A run that no person watches cannot withdraw, and
+    the tool refuses it before any card. The card shows the task and the
+    addressee. The server refuses an ask that is not yours or that is closed."""
+    if no_person_present():
+        return f"{REFUSED} {NO_PERSON_TEXT} Nothing was changed."
+    if _many(task_id) or (ask_id and _many(ask_id)):
+        return f"withdraw_ask {ONE_ACT.replace('id', 'task_id and ask_id')}"
+    task = uuid_of(task_id, "task_id")
+    aid = uuid_of(ask_id, "ask_id") if ask_id else ""
+    got = await _asks_of_task(task)
+    if isinstance(got, str):
+        return got
+    asks = got.get("asks") or []
+    if not aid:
+        if not asks:
+            return "You have no open ask on this task. Nothing was changed."
+        if len(asks) > 1:
+            rows = chr(10).join(
+                f"  ask_id: {a.get('id')} · {data(a.get('decider'))}" for a in asks
+            )
+            return f"You have {len(asks)} open asks on this task. Call again with one ask_id:{chr(10)}{rows}"
+        aid = str(asks[0].get("id") or "").lower()
+    row = next((a for a in asks if str(a.get("id") or "").lower() == aid), None)
+    if row is None:
+        return f"{REFUSED} The ask is not yours, or it is already gone. Nothing was changed."
+    try:
+        title = data(((await get(f"/projects/tasks/{task}")) or {}).get("title"))
+    except GatewayRefusal:
+        title = f"task {task}"
+    aid = uuid_of(row.get("id"), "ask_id")
+    person = data(row.get("decider"))
+    if not await _confirm(
+        title="Withdraw this ask?",
+        detail=f"{person} · {title}",
+        context=_guard_card(
+            "1 open ask closes. You no longer wait on this person. Their bell row "
+            "closes. Nothing goes on the task",
+            {"person": person, "task": title},
+        ),
+    ):
+        return _not_confirmed()
+    try:
+        await post(f"/projects/asks/{aid}/withdraw")
+    except GatewayRefusal as exc:
+        return _ask_refusal(exc)
+    return f"Withdrew the ask.{chr(10)}  ask_id: {aid}"
 
 
 # ── Who gets a report, and when (WS-64 OP-6d, D-OP-9) ───────────────────────
@@ -3264,6 +3489,8 @@ __all__ = [  # noqa: RUF022 — grouped by what they act on
     "delete_project_update",
     "answer_decision",
     "change_agent_answer",
+    "ask_person",
+    "withdraw_ask",
     "add_report_recipient",
     "remove_report_recipient",
     "set_report_schedule",
@@ -3385,9 +3612,12 @@ async def create_project_from_template(
     """Make a new project from a template (WS-39 TPL-1a). ONE template per
     call. template_id comes from list_templates. parent_id is the space, the
     folder or the project to make the new project in. A space holds no
-    tasks, so the template always makes a project. The new project gets the
-    template's statuses, and its starter tasks and subtasks with their dates:
-    start_date (YYYY-MM-DD, today when left out) plus the days of each task.
+    tasks, so the template always makes a project. When the statuses that
+    the new project inherits differ from the template's, a member who may
+    change status settings gets a copy of the template's statuses. Else each
+    task takes the inherited lane of its stage. The project gets the starter
+    tasks and subtasks with their dates: start_date (YYYY-MM-DD, today when
+    left out) plus the days of each task.
     A task type, field or tag that the space lacks is added to the whole
     space. name is the project name, the template's name when left out."""
     if _many(template_id) or _many(parent_id):

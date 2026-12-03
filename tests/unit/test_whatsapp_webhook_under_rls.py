@@ -55,6 +55,7 @@ from acb_common import get_settings
 from fastapi import FastAPI, HTTPException
 from sqlalchemy import create_engine, text
 
+from tests.unit import _definer_lookups as definer_mig
 from tests.unit._tenant_ladder import tenant_engine_scope
 
 # ``promoted`` and ``app_engine`` are fixtures used by name, so the import is
@@ -80,6 +81,7 @@ def _migration() -> Path:
         p for p in sorted((_ROOT / "infra" / "postgres").glob("*.sql"))
         if "FUNCTION public.wa_account_for_phone_number_id"
         in p.read_text(encoding="utf-8")
+        and not definer_mig.is_definer_migration(p)
     ]
     assert len(hits) == 1, f"expected one WA-C1 migration, found {hits}"
     return hits[0]
@@ -577,6 +579,9 @@ def test_only_the_app_role_may_run_the_resolver(granted):
         with c.connection.dbapi_connection.cursor() as cur:
             cur.execute(_migration().read_text(encoding="utf-8"))
         c.connection.dbapi_connection.commit()
+    # The old file put its old guard back on a lookup that acb_definer owns.
+    # The ladder runs 550 after it, so the replay does too (AROH-1c).
+    definer_mig.reapply(granted.admin_engine)
     with granted.admin_engine.connect() as c:
         public = c.execute(text(
             f"SELECT has_function_privilege('public', '{_FN}', 'EXECUTE')"

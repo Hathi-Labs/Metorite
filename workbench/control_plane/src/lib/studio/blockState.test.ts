@@ -40,6 +40,13 @@ describe("blockStateCopy", () => {
     expect(blockStateCopy("empty", w).action).toBe("New visit");
     expect(blockStateCopy("empty", { noun: "visits" }).action).toBeUndefined();
   });
+  it("says All clear for an empty queue, with no action, and still names a filtered empty", () => {
+    const q = blockStateCopy("empty", { noun: "requests", create: "request", allClear: true });
+    expect(q.message).toBe("All clear.");
+    expect(q.hint).toBe("No requests wait here.");
+    expect(q.action).toBeUndefined();
+    expect(blockStateCopy("filtered", { noun: "requests", allClear: true }).action).toBe("Clear filters");
+  });
   it("offers Clear filters on a filtered empty", () => {
     expect(blockStateCopy("filtered", w).action).toBe("Clear filters");
   });
@@ -67,6 +74,15 @@ describe("blockStateCopy", () => {
     expect(blockStateCopy("no-permission", { ...w, askWho: "an admin" }).hint).toBe("Ask an admin for access.");
     expect(blockStateCopy("no-permission", w).hint).toContain("owner");
     expect(blockStateCopy("no-permission", w).action).toBeUndefined();
+  });
+});
+
+describe("blockStateCopy under a period (STU-LY-7b, rule 5)", () => {
+  it("an empty block says that the period holds nothing, not 'yet'", () => {
+    const copy = blockStateCopy("empty", { noun: "visits", create: "visit", period: "the last 7 days" });
+    expect(copy.message).toBe("No visits in the last 7 days.");
+    expect(copy.action).toBeUndefined();
+    expect(blockStateCopy("empty", { noun: "visits", period: null }).message).toBe("No visits yet.");
   });
 });
 

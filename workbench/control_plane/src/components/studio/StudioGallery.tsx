@@ -22,9 +22,9 @@ import { TaskCardShell, TaskCardTitle } from "@/components/TaskCardShell";
 import { BoardError, CardValue } from "@/components/studio/StudioBoard";
 import EntityPill from "@/components/ui/EntityPill";
 import { statusAccent } from "@/lib/statusAccent";
-import { displayValue, labelOf } from "@/lib/studio/blocks";
+import { type RelationNames, displayValue, labelOf } from "@/lib/studio/blocks";
 import { recordsOf, rowId } from "@/lib/studio/boardModel";
-import { moreLine, type FileAddress, type Row } from "@/lib/studio/dataDoor";
+import { moreLine, rowsMeta, type FileAddress, type Row } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import {
   EVERY_CARD, cardKey, coverSrc, markSeen, parseGallery, statusInput, type GalleryConfig, type Seen,
@@ -34,9 +34,11 @@ import {
 const AHEAD = "240px 0px";
 
 /** One card field. A status draws as its chip. Each other field draws as on a Board card. */
-function GalleryValue({ field, value, status }: { field: FieldSpec; value: unknown; status: boolean }) {
+function GalleryValue({ field, value, status, names }: {
+  field: FieldSpec; value: unknown; status: boolean; names?: RelationNames;
+}) {
   const input = status ? statusInput(field, value) : null;
-  if (!input) return <CardValue field={field} value={value} />;
+  if (!input) return <CardValue field={field} value={value} names={names} />;
   return (
     <span title={labelOf(field)} className="inline-flex min-w-0 max-w-full items-center">
       <EntityPill fit kind="status" label={input.name} accent={statusAccent(input)} />
@@ -63,7 +65,7 @@ function Cover({ src }: { src: string | null }) {
  * the ref of each card. Exported for its test, which draws it with a set of seen keys.
  */
 export function GalleryGrid({
-  config, rows, seen, address, watch, more = null,
+  config, rows, seen, address, watch, more = null, names,
 }: {
   config: GalleryConfig;
   rows: readonly Row[];
@@ -71,6 +73,8 @@ export function GalleryGrid({
   address: FileAddress | null;
   watch?: (el: HTMLElement | null) => void;
   more?: string | null;
+  /** The names of the linked records of the read (REL-R2). */
+  names?: RelationNames;
 }) {
   return (
     <div className="space-y-2">
@@ -80,7 +84,7 @@ export function GalleryGrid({
           {rows.map((row, at) => {
             const key = cardKey(row, at);
             const id = rowId(row);
-            const title = config.titleField ? displayValue(config.titleField, row[config.titleField.key]) : "";
+            const title = config.titleField ? displayValue(config.titleField, row[config.titleField.key], names) : "";
             return (
               <li key={key} ref={watch} data-gallery-key={key} className="list-none">
                 {/* A gallery tile has no done state and no keyboard cursor, so both are false. */}
@@ -98,7 +102,8 @@ export function GalleryGrid({
                   {config.cardFields.length > 0 ? (
                     <div className="flex flex-col gap-1">
                       {config.cardFields.map((f) => (
-                        <GalleryValue key={f.key} field={f} value={row[f.key]} status={f === config.statusField} />
+                        <GalleryValue key={f.key} field={f} value={row[f.key]} status={f === config.statusField}
+                          names={names} />
                       ))}
                     </div>
                   ) : null}
@@ -162,7 +167,8 @@ function GalleryView({ config, rows: given, address }: { config: GalleryConfig; 
   // Records only, once, for every use below.
   const rows = useMemo(() => recordsOf(given) as Row[], [given]);
   const { seen, watch } = useSeenCards();
-  return <GalleryGrid config={config} rows={rows} seen={seen} address={address} watch={watch} more={more} />;
+  return <GalleryGrid config={config} rows={rows} seen={seen} address={address} watch={watch} more={more}
+    names={rowsMeta(given)?.names} />;
 }
 
 export function StudioGallery({ data, rows, address }: { data: unknown; rows: Row[]; address: FileAddress | null }) {

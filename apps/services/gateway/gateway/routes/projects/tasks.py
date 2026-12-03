@@ -30,11 +30,19 @@ from typing import Annotated, Any, Literal, NoReturn
 from acb_auth import UserContext, get_current_user
 from acb_auth.agent_oauth import ACTOR_VIA_PATTERN, PROJECTS_WRITE, client_label
 from acb_common import get_logger
+from acb_common.brand import branded
 from acb_common.priority import importance_for
 from fastapi import Depends, Header, HTTPException, Query
-from gateway.align.trigger import enqueue_check
+from gateway.align.trigger import enqueue_check, enqueue_triage
+from gateway.connections.github_app import github_app_org_allowed
 from gateway.db import current_tenant
+from gateway.github_writeback import on_claim as writeback_on_claim
 from gateway.routes.projects.agent_dispatch import MEMBER_KEY, assigning_member
+from gateway.routes.projects.agent_review import (
+    attach_review_outcome,
+    review_target,
+    settle_review,
+)
 from gateway.routes.projects.authority import (
     assert_may_delete_task,
     assert_may_move_task,
@@ -154,6 +162,7 @@ from gateway.routes.projects.filters import (
     attach_parent_context,
     attach_relation_counts,
     build_task_filters,
+    hide_run_parents,
     holder_sql,
     task_closed_sql,
     unheld_clause,
@@ -167,19 +176,25 @@ from gateway.routes.projects.landing import (
 )
 from gateway.routes.projects.mine import attach_my_overlay, check_scope, mine_scope
 from gateway.routes.projects.notifications import (
+    deliverable,
     excerpt_of,
     grant_holders,
     new_mentions,
     notify,
+    task_audience,
 )
 from gateway.routes.projects.relations import (
     DIRECTED_TYPES,
+    LINK_TYPES,
+    MAX_NOTE_CHARS,
+    NOTE_TYPES,
     assert_no_block_cycle,
     canonical_task_id,
     delete_task_link,
-    insert_task_link,
+    insert_task_link_row,
 )
 from gateway.routes.projects.tags import apply_task_tags
+from gateway.routes.projects.task_vectors import enqueue_embed
 from gateway.routes.projects.team_scope import TeamScope, resolve_team_scope
 from gateway.routes.projects.text_links import link_from_text, saved_texts
 from gateway.routes.projects.watchers import ensure_watchers
@@ -199,7 +214,7 @@ _TRACKED_TASK_FIELDS: tuple[str, ...] = (
     "check_text",
 )
 
-_LINK_TYPES: tuple[str, ...] = ("blocks", "relates_to", "duplicates")
+_LINK_TYPES: tuple[str, ...] = LINK_TYPES
 
 #: WS-55 EA-6d (spec `external_agent_access.md` §9.2). The body keys that a
 #: signed agent write may send, by route. The MCP edge sends no other key, and
@@ -530,6 +545,8 @@ class TaskCreateIn(TaskIn):
 class LinkIn(BaseModel):
     target_task_id: str
     link_type: str = "relates_to"
+    #: SW-25. The short note of an `affects` or `relates_to` link.
+    note: str | None = None
 
 
 class DeleteResponse(BaseModel):
@@ -671,6 +688,41 @@ def cycle_filter_clauses(cycle: str | None, user: UserContext) -> list[str]:
             detail=f"Unknown cycle filter. One of: {list(CYCLE_FILTERS)}.",
         )
     return [NO_OPEN_CYCLE_SQL]
+
+
+def check_issue_filter(from_issues: bool, project_id: str | None, user: UserContext) -> bool:
+    """True when the read takes the Issues filter (SF-7a, task 4380,
+    ``software_factory.md`` §4.2.1). Only the value ``True`` asks for it,
+    because other code calls ``list_tasks`` with its defaults.
+
+    The flag comes first: while the GitHub App is off for the session's org, the
+    filter answers 404 as each project link route does. Then the filter needs a
+    project, because it reads the repo that links to that project. Like
+    ``cycle``, it is NOT in ``build_task_filters``: a link can change, so a
+    saved view cannot pin it.
+    """
+    if from_issues is not True:
+        return False
+    if not github_app_org_allowed(getattr(user, "organization_id", None)):
+        raise HTTPException(status_code=404, detail="Not Found")
+    if not project_id:
+        raise HTTPException(status_code=422, detail="from_issues needs project_id.")
+    return True
+
+
+async def _with_issue_filter(
+    db: Any, vis: Any, project_id: str | None, wanted: bool,
+    clauses: list[str], params: dict[str, Any],
+) -> tuple[list[str], dict[str, Any]]:
+    """*clauses* and *params*, with the Issues filter when *wanted*. The scope
+    ANDs them beside the visibility clause, so the filter only narrows."""
+    if not wanted:
+        return clauses, params
+    # The import is here because `github_issues` imports this package.
+    from gateway.github_issues import issue_filter
+
+    more, extra = await issue_filter(db, vis.organization_id, str(project_id))
+    return [*clauses, *more], {**params, **extra}
 
 
 async def _task_scope(
@@ -863,6 +915,10 @@ async def list_tasks(
     # WS-39 T-1. A team slug or `all` (`team_scope.py`). A slug narrows the
     # read to the projects of one team of the caller. Dark behind TEAMS_ORGS.
     team: str | None = None,
+    # SF-7a (§4.2.1). With `project_id`: only the tasks that came from the
+    # GitHub repository that links to that project (`check_issue_filter`).
+    # Dark behind `GITHUB_APP_ENABLED` and `GITHUB_APP_ORGS`.
+    from_issues: bool = False,
 ) -> TaskListResponse:
     """The one task-list endpoint every surface reads through.
 
@@ -907,6 +963,8 @@ async def list_tasks(
     )
     # WS-39 SP-3a. ANDed beside the visibility clause, so it only narrows.
     agent_clauses = [*agent_clauses, *cycle_filter_clauses(cycle, user)]
+    # SF-7a. A dark org gets its 404 before any read.
+    issues_only = check_issue_filter(from_issues, project_id, user)
 
     mine = check_scope(scope)
     if type_name is not None and len(type_name) > MAX_TYPE_NAME:
@@ -929,6 +987,9 @@ async def list_tasks(
 
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
+        agent_clauses, agent_params = await _with_issue_filter(
+            db, vis, project_id, issues_only, agent_clauses, agent_params,
+        )
         walk_cte, walk_join, where, params = await _task_scope(
             db, user, vis,
             project_id=project_id, include_subtree=include_subtree,
@@ -1265,6 +1326,14 @@ async def get_task(
             result["cycle"] = await cycles.task_open_cycle(db, vis, row.id)
         # SP-8a — the contract of an epic, or null (§13.3).
         result["epic_contract"] = await epic_contract_of(db, row)
+        # SW-119 — where the work is: stage, stage_since and stage_link. Dark
+        # behind AGENT_MAP_ORGS, the flag of the map read.
+        from gateway.routes.projects.work_stage import attach_work_stage
+
+        await attach_work_stage(db, [result],
+                                organization_id=getattr(user, "organization_id", None))
+        # H-444 gap 4: for a dispatched run, a parent out of reach shows no id.
+        await hide_run_parents(db, vis, [result])
         return result
 
 
@@ -1534,6 +1603,11 @@ async def create_task_in(
     # Fence: `test_the_seam_*` in `test_align_trigger.py`.
     if align and not getattr(target, "personal_owner", None):
         await enqueue_check(db, task_id, current_tenant(), row=row, known_team=True)
+    # WS-SF SF-1 (`software_factory.md` §3.1). The vector job, in THIS
+    # transaction. A bulk creator (`align` False) leaves it to the reconcile.
+    # Fence: `test_task_vectors.py`.
+    if align:
+        await enqueue_embed(db, task_id, current_tenant(), row=row)
     return CreatedTask(row=row, assigned=assigned)
 
 
@@ -1690,6 +1764,11 @@ async def patch_task(
                 )
         moved = None
         cascade = None
+        # WS-MCP SW-18a. A signed agent's done in a project that needs review
+        # lands in the review lane of the task's set. With no such lane the
+        # move goes to done, and the answer says so. A person is never
+        # redirected (`agent_review.redirect_for`).
+        review, new_status = await review_target(db, user, before, new_status)
         if new_status is not None and str(new_status) != str(before.status_id):
             moved = await apply_status_transition(
                 db, after, str(new_status), created_by=actor(user),
@@ -1710,6 +1789,10 @@ async def patch_task(
                 cascade = await complete_subtree(
                     db, vis, task_id, by=actor(user),
                 )
+
+        # SW-18a. The redirect starts the wait, and any other move ends one.
+        # Inside this transaction, and the row is read again for its version.
+        after = await settle_review(db, user, task_id, before, review, moved, after)
 
         if values or moved is not None:
             # WS-27v — editing a task subscribes the editor (idempotent). Only
@@ -1739,6 +1822,13 @@ async def patch_task(
         # project, because no row here says whether the task is personal.
         # Fence: `test_align_trigger.py`.
         await enqueue_check(db, task_id, current_tenant(), row=after, before=before)
+        # WS-SF SF-1. Given `before`, nothing happens unless the title, the
+        # description, the status or the type changed. Fence: `test_task_vectors.py`.
+        await enqueue_embed(db, task_id, current_tenant(), row=after, before=before)
+        # WS-SF SF-3b. Given `before`, nothing happens unless the checked text
+        # changed. The read of the pending intake row runs only after the gate.
+        # Fence: `test_alignment_findings.py`.
+        await enqueue_triage(db, task_id, current_tenant(), row=after, before=before)
 
         result = row_to_dict(after, TaskModel)
         # WS-55 EA-12c — the pill survives an edit. The client merges this
@@ -1746,6 +1836,11 @@ async def patch_task(
         await attach_agent_state(db, [result])
         # SW-23 — the Check survives an edit too. No key while the flag is off.
         await attach_check(db, [result])
+        # SW-18a — what the review rule did with an agent's done, only when it
+        # ran: the review lane and its reviewer, or the note of no lane.
+        attach_review_outcome(result, review)
+        # H-444 gap 4: for a dispatched run, a parent out of reach shows no id.
+        await hide_run_parents(db, vis, [result])
         if include_subtasks:
             result["subtasks_completed"] = len(cascade.ids) if cascade else 0
             result["subtask_changes"] = cascade.changes if cascade else []
@@ -2062,6 +2157,9 @@ async def move_task_in(
     # `test_align_trigger.py`.
     if promoted:
         await enqueue_check(db, task_id, current_tenant(), row=row, known_team=True)
+    # WS-SF SF-1. A move can remap the status and the type, so each move
+    # enqueues the vector job. Fence: `test_task_vectors.py`.
+    await enqueue_embed(db, task_id, current_tenant(), row=row)
 
     result = row_to_dict(row, TaskModel)
     result["notified"] = notified["notified"]
@@ -2445,7 +2543,7 @@ def _agent_delete_via(user: UserContext) -> str:
     if agent is None:
         raise HTTPException(
             status_code=403,
-            detail="Only an agent uses this route. A member deletes a task in Metorite.",
+            detail=branded("Only an agent uses this route. A member deletes a task in Metorite."),
         )
     via = str(getattr(agent, "actor_via", "") or "")
     if not (via.startswith("mcp:") and ACTOR_VIA_PATTERN.fullmatch(via)):
@@ -2578,6 +2676,9 @@ async def archive_task_in(
         row = await update_row(
             db, "pm_tasks", task_id, {"archived_at": now()},
         )
+        # WS-SF SF-1. An archive closes the vector row (its 90 days start).
+        # Fence: `test_task_vectors.py`.
+        await enqueue_embed(db, task_id, current_tenant(), row=row)
         await record_activity(
             db, activity_type="system", created_by=actor(user),
             task_id=task_id,
@@ -2734,6 +2835,9 @@ async def unarchive_task(
             "archived_at": None,
             **({"merged_into_task_id": None} if merged_away else {}),
         })
+        # WS-SF SF-1. An unarchive opens the vector row again. Fence:
+        # `test_task_vectors.py`.
+        await enqueue_embed(db, task_id, current_tenant(), row=row)
         await record_activity(
             db, activity_type="system", created_by=actor(user),
             task_id=task_id,
@@ -3044,8 +3148,10 @@ class ClaimIn(BaseModel):
     and a person's body that names one is 422. SW-104: ``host``, ``model``
     and ``host_kind`` name the machine and the model of the session, by the
     same rule and the same bounds as ``StartIn``. SW-107: ``dispatched_by``
-    names the run that dispatched the session, by the same rule. The tenant
-    and the member never come from this body (R5)."""
+    names the run that dispatched the session, by the same rule. SW-59a:
+    ``role`` is the role of the session, one of ``agent_runs.AGENT_RUN_ROLES``,
+    by the same rule. Display data only. The tenant and the member never come
+    from this body (R5)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -3059,6 +3165,7 @@ class ClaimIn(BaseModel):
     dispatched_by: str | None = Field(
         default=None,
         pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+    role: Literal["orchestrator", "builder", "verifier", "reviewer", "merger"] | None = None
 
 
 #: SW-63 (agent_coordination.md §5.10). The most subtask ids a claim lists.
@@ -3151,8 +3258,10 @@ async def claim_task(
     link = agent_runs.check_run_link(payload.external_link)
     # SW-7b: the display label of the agent's session. A person's is 422.
     label = agent_runs.agent_label_of(user, payload.agent_label)
-    # SW-104: its machine, its kind and its model. A person's is 422.
-    place = agent_runs.agent_place_of(user, payload.host, payload.model, payload.host_kind)
+    # SW-104: its machine, its kind and its model. SW-59a: and its role.
+    # A person's is 422.
+    place = agent_runs.agent_place_of(user, payload.host, payload.model, payload.host_kind,
+                                      payload.role)
     # SW-107: the run that dispatched it. A person's is 422.
     dispatched_by = agent_runs.dispatched_by_of(user, payload.dispatched_by)
     async with _tenant_session() as db:
@@ -3211,9 +3320,15 @@ async def claim_task(
         # UPDATE writes only the claim's own run, and its foreign key check
         # takes a KEY SHARE lock on the dispatcher row. That lock waits on a
         # delete and on a run write that holds the dispatcher row FOR UPDATE
-        # (`_lock_run`). Such a write locks only its own run and its task, so
-        # it never waits on the claim, and no cycle forms.
-        dropped = await agent_runs.set_run_dispatcher(db, run_id, dispatched_by)
+        # (`_lock_run`). A run write locks only its own run and its task.
+        # SW-108b-2: a dispatch record of the task may give the dispatcher.
+        # The lock order is the own run, then KEY SHARE NOWAIT on the
+        # dispatcher run, then the record FOR UPDATE, then the task row (step
+        # 3). The claim never waits on the dispatcher run: a run that another
+        # transaction holds gives 55P03, and the claim takes no record. A
+        # lock error in the pick rolls back to its savepoint.
+        dropped = await agent_runs.resolve_run_dispatcher(db, user, vis, task_id, run_id,
+                                                          dispatched_by)
 
         # 3. The row lock, and the row as the lock read it (fix round 1).
         # Two claims serialise here, and the second one sees the new
@@ -3259,6 +3374,11 @@ async def claim_task(
             moved = await apply_status_transition(
                 db, task, str(lane.id), created_by=actor(user),
             )
+        # SF-8b: the In progress write-back, only for a claim that moved the
+        # task. A person's and an agent's claim post the same (decision B).
+        # The hook asks the gate first and enqueues in a savepoint.
+        if moved is not None:
+            await writeback_on_claim(db, current_tenant(), task_id)
 
         notified = await notify(
             db, recipients=added, kind="assigned",
@@ -3309,6 +3429,41 @@ async def claim_task(
 
 # ── Links ───────────────────────────────────────────────────────────────────
 
+def _link_note(payload: LinkIn) -> str | None:
+    """The note of a link, trimmed, or None (SW-25). 422 for a note that the
+    type does not take, one that is too long, and an `affects` with none."""
+    note = (payload.note or "").strip() or None
+    if note is not None and payload.link_type not in NOTE_TYPES:
+        raise HTTPException(
+            status_code=422,
+            detail="Only an affects or relates_to link takes a note.")
+    if note is not None and len(note) > MAX_NOTE_CHARS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"A link note holds at most {MAX_NOTE_CHARS} characters.")
+    if note is None and payload.link_type == "affects":
+        raise HTTPException(status_code=422, detail="An affects link needs a note.")
+    return note
+
+
+async def _bell_for_affects(
+    db: Any, source_id: str, target_id: str, note: str | None, by: str,
+) -> None:
+    """The bell for a new affects note: the people of the target task (SW-25).
+
+    The audience is the task's assignees and watchers, as a comment has it.
+    ``notify`` drops the actor and every agent. A person who cannot see the
+    SOURCE task too hears nothing, because the note comes from that task and
+    the panel hides it from them in the same way.
+    """
+    audience = await task_audience(db, target_id)
+    from_source = await deliverable(db, audience, source_id) if audience else []
+    await notify(
+        db, recipients=from_source, kind="comment", task_id=target_id,
+        actor_id=by, excerpt=excerpt_of(f"Affects note: {note}"),
+    )
+
+
 @router.post("/tasks/{task_id}/links", status_code=201)
 async def create_link(
     task_id: str, payload: LinkIn,
@@ -3324,6 +3479,7 @@ async def create_link(
         raise HTTPException(
             status_code=422, detail="A task cannot be linked to itself.",
         )
+    note = _link_note(payload)
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         source = await load_visible_task(db, vis, task_id)
@@ -3341,10 +3497,13 @@ async def create_link(
             await assert_no_block_cycle(db, task_id, str(payload.target_task_id))
         # The ONE insert, shared with the links from text (TR-5): the row,
         # the `link` activity on the source and the bump of the target.
-        link_id = await insert_task_link(
+        link_id, news = await insert_task_link_row(
             db, task_id, str(payload.target_task_id), payload.link_type,
-            by=actor(user),
+            by=actor(user), note=note,
         )
+        if news and payload.link_type == "affects":
+            await _bell_for_affects(
+                db, task_id, str(payload.target_task_id), note, actor(user))
         return {
             "id": link_id, "source_task_id": task_id,
             "target_task_id": str(payload.target_task_id),

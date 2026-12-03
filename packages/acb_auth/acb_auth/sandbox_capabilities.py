@@ -12,8 +12,8 @@ header value, with the organization, the member, the run, the thread, the
 phase, the version and the scopes of one step.
 
 **The one store.** This module is the ONE writer and the ONE reader of the
-table: :func:`mint`, :func:`revoke`, :func:`revoke_step`, :func:`sweep` and
-:func:`lookup`. The table is RLS-EXEMPT, because the door reads a row before
+table: :func:`mint`, :func:`revoke`, :func:`revoke_step`, :func:`sweep`,
+:func:`lookup`, the mark in :func:`count_refusal` and :func:`refusal_marked`. The table is RLS-EXEMPT, because the door reads a row before
 it knows the tenant. So each act opens the one UNBOUND session of
 ``agent_tokens`` and binds no tenant. :func:`lookup` returns the row's
 organization, and the door binds it after its checks.
@@ -38,6 +38,11 @@ one of :data:`COUNTED_REFUSALS`. The middleware then calls
 :func:`count_refusal` before it forwards the status of the refusal.
 :func:`door_counts` reads the call count and the refusal count of one token.
 
+**The mark of a lost count (SBX-5b1, decision 10 of §12.6).** When the
+Redis INCR of a refusal fails, :func:`count_refusal` sets
+``refusal_count_lost`` on the row (migration 536). :func:`refusal_marked`
+reads the mark of the rows of one run, revoked rows included.
+
 **The writes (SBX-3a, §12.5 decisions 4 and 6).** :func:`mint` takes a write
 scope of :data:`SANDBOX_WRITE_SCOPES` in the ``run`` phase only, and only with
 an app id and a version. A write reaches a route only through the batch route
@@ -53,6 +58,7 @@ header value or a query value. Fence: ``tests/unit/test_sandbox_door_log_lines.p
 """
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import functools
 import hashlib
@@ -224,6 +230,36 @@ UPDATE sandbox_capabilities
 RETURNING thread_id
 """
 
+#: The mark of a lost refusal count (§12.6 decision 10). It is keyed on the
+#: hash and the org of the row that :func:`lookup` read. It does not filter
+#: on the revoke or the expiry: a refusal of a live row is the fact, and the
+#: row can end in the same second.
+_MARK_SQL = """
+UPDATE sandbox_capabilities
+   SET refusal_count_lost = true
+ WHERE token_sha256 = :hash
+   AND organization_id = CAST(:org AS uuid)
+"""
+
+#: The longest wait of the mark write, in milliseconds and in seconds. The
+#: wait happens only after a Redis fault (§12.6 decision 10).
+MARK_TIMEOUT_MS = 2000
+_MARK_TIMEOUT_S = MARK_TIMEOUT_MS / 1000
+
+_MARK_LIMIT_SQL = f"SET LOCAL statement_timeout = '{MARK_TIMEOUT_MS}ms'"
+
+#: The reader of the mark: is ANY row of one run of one org marked? It reads
+#: revoked and expired rows too, because the run ends each capability before
+#: the persist reads the mark. The sweep deletes a row 1 day after its end.
+_MARKED_SQL = """
+SELECT EXISTS (
+    SELECT 1 FROM sandbox_capabilities
+     WHERE organization_id = CAST(:org AS uuid)
+       AND run_id = :run_id
+       AND refusal_count_lost
+)
+"""
+
 _SWEEP_SQL = """
 DELETE FROM sandbox_capabilities
  WHERE expires_at < now() - interval '1 day'
@@ -271,8 +307,15 @@ async def mint(*, org: str, member: str, run_id: str, thread_id: str,
     ``expires_at`` in the INSERT, so the CHECK of migration 503 holds when the
     two clocks differ.
     """
+    from acb_common.settings import RUN_AGENT  # type: ignore[import-untyped]
     from sqlalchemy import text
 
+    # H-444 gap 4: a sandbox calls the gateway with its capability (branch 00),
+    # not with the run's `X-Run-Agent`. So the run gate would not see it, and
+    # the sandbox would read with the member's reach. A dispatched run mints
+    # no capability.
+    if RUN_AGENT.get():
+        raise ValueError("a dispatched agent run mints no sandbox capability")
     if isinstance(ttl_s, bool) or not isinstance(ttl_s, int) or not 1 <= ttl_s <= MAX_TTL_S:
         raise ValueError(f"ttl_s must be 1 to {MAX_TTL_S} seconds")
     if phase not in PHASES:
@@ -626,7 +669,13 @@ async def count_refusal(holder: DoorCall) -> None:
     Redis wrapper bound to the ROW's org. Its life is the life of the call
     counter. It runs once for each record, and only for a record that
     :func:`log_door_call` marked. A Redis failure loses this one count and
-    logs the class of the error only. SBX-5 closes that residual."""
+    logs the class of the error only.
+
+    **The mark (SBX-5b1, §12.6 decision 10).** After a Redis failure, it sets
+    ``refusal_count_lost`` on the row of the token (:func:`_mark_lost_count`).
+    :func:`refusal_marked` reads that mark, so a lost count never reads as 0.
+    It never raises: the middleware calls it inside ``send``, and a raise
+    there turns the 403 of the refusal into a 500."""
     if not holder.refused or holder.refusal_counted or not holder.token_sha256:
         return
     holder.refusal_counted = True
@@ -640,6 +689,60 @@ async def count_refusal(holder: DoorCall) -> None:
             await pipe.execute()
     except Exception as exc:
         _log.warning("sandbox.door_refusal_count_failed", error=type(exc).__name__)
+        await _mark_lost_count(holder, type(exc).__name__)
+
+
+async def _mark_lost_count(holder: DoorCall, count_error: str) -> None:
+    """Set ``refusal_count_lost`` on the row of the token of *holder*.
+
+    The write uses the one UNBOUND session of ``agent_tokens``, as
+    :func:`revoke` does, because the table is RLS-exempt and the middleware
+    has no tenant session. It is keyed on the hash and the org that
+    :func:`lookup` noted on the record, never on a value of the request.
+    The statement has a limit of :data:`MARK_TIMEOUT_MS`, and the whole call
+    has the same limit. It catches every exception. A failed mark writes the
+    line ``sandbox.door_refusal_mark_failed`` with the org and the two error
+    classes. The line holds no token, no hash and no error text."""
+    from sqlalchemy import text
+
+    async def _work(session: Any) -> None:
+        await session.execute(text(_MARK_LIMIT_SQL))
+        await session.execute(text(_MARK_SQL), {
+            "hash": holder.token_sha256, "org": holder.token_org})
+
+    try:
+        await asyncio.wait_for(agent_tokens._run(_work), timeout=_MARK_TIMEOUT_S)
+    except Exception as exc:
+        _log.warning("sandbox.door_refusal_mark_failed", org=holder.token_org or None,
+                     error=count_error, mark_error=type(exc).__name__)
+
+
+async def refusal_marked(org: str, run_id: str) -> bool:
+    """True when a capability of the run *run_id* of *org* carries the mark of
+    a lost refusal count (§12.6 decision 10).
+
+    It reads every row of the run: the live, the revoked and the expired
+    ones. A persist calls it after the run ends each capability. The read
+    uses the one UNBOUND session of ``agent_tokens``, and the org is in the
+    WHERE. A read error raises, and the caller refuses the persist on it.
+
+    ⚠️ R5e: *org* and *run_id* come from the run binding, never from tool
+    input or a request. Raises ``ValueError`` for an *org* that is not a
+    UUID and for an empty *run_id*, before any SQL."""
+    from sqlalchemy import text
+
+    org_id = _canonical_uuid(org)
+    if org_id is None:
+        raise ValueError("org is not a UUID")
+    run = (run_id or "").strip() if isinstance(run_id, str) else ""
+    if not run:
+        raise ValueError("run_id is required")
+
+    async def _work(session: Any) -> Any:
+        return (await session.execute(text(_MARKED_SQL), {
+            "org": org_id, "run_id": run})).scalar()
+
+    return bool(await agent_tokens._run(_work))
 
 
 @dataclass(frozen=True, slots=True)
@@ -697,6 +800,7 @@ __all__ = [
     "CALLS_NAMESPACE",
     "CALL_CAP",
     "COUNTED_REFUSALS",
+    "MARK_TIMEOUT_MS",
     "MAX_TTL_S",
     "NOT_RUN",
     "PAGE_CAP",
@@ -727,6 +831,7 @@ __all__ = [
     "mint",
     "open_door_call",
     "page_within_cap",
+    "refusal_marked",
     "revoke",
     "revoke_step",
     "sweep",

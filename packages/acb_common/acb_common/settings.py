@@ -2,6 +2,11 @@
 from __future__ import annotations
 
 import os
+import re
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -45,6 +50,13 @@ class Settings(FlagRegistry):
     # Fence: `test_acb_env_defaults_to_prod` in tests/unit/test_smoke.py.
     acb_env: Literal["dev", "staging", "prod"] = "prod"
     log_level: str = "INFO"
+
+    # The brand (AROH-3, task 4240): `metorite` (the default) or `aroh`. An
+    # empty or unknown value reads as Metorite. Read it through
+    # `acb_common.brand.current_brand()`, never here. A change needs a
+    # restart: the flag reload does not re-read it. Fence:
+    # tests/unit/test_brand_layer.py.
+    brand: str = "metorite"
 
     # Postgres
     database_url: str = Field(
@@ -151,6 +163,20 @@ class Settings(FlagRegistry):
     # Fence: tests/unit/test_secret_startup_check.py. In that file,
     # `test_the_mode_has_one_reader` fails when another module reads the mode.
     secret_startup_check: str = "shadow"
+
+    # Task 691 (H-281, WS-49 BH-1): what the import gate of an agent's
+    # `agents.py` does with a process spawn that is off the env allowlist
+    # (`acb_skills.wrapper_env`). `shadow` (the default) leaves the function
+    # as it is and logs `loader.wrapper_would_refuse` with the path, the
+    # function, the line and the reason. `enforce` turns the function off,
+    # and a module-level spawn fails the load. Both modes upgrade the old
+    # auto-sync template shapes. Any other value reads as `shadow`, with a
+    # warning. The one reader is `agent_env_gate_mode` below. A unit reads it
+    # through the cached settings, so a change needs a restart
+    # (`docs/flag_reload.md`). A flip to `enforce` is the grant
+    # `enforcement-flip`, and only after the shadow lines have been read.
+    # Fence: tests/unit/test_old_wrapper_upgrade.py.
+    agent_env_gate: str = "shadow"
 
     # The pool of the sync `acb_graph` engine. It counts against the SAME
     # pooler budget as the async pool above (see the note there).
@@ -1345,6 +1371,20 @@ class Settings(FlagRegistry):
     # only a task URL on this host, so a staging URL never links in production.
     app_public_url: str = "https://app.metorite.com"
 
+    # ── The release record (WS-MCP SW-72, agent_coordination.md row SW-72) ──
+    #
+    # OPERATOR settings in the pattern of GH-1. They live in /opt/acb/app/.env,
+    # and the `app-env` entry of scripts/secrets.sh pushes them. In v1 each box
+    # serves ONE org: `release_record_org` is the org of every record, and the
+    # route never takes the org from the body. `release_record_secret` is the
+    # HMAC key of X-Metorite-Signature on `POST /releases`. The deploy workflow
+    # holds the same key as the secret METORITE_RELEASE_KEY. With either value
+    # empty, the route answers 404 and checks nothing. The names start with
+    # RELEASE_, a platform prefix of `env_guard`, so no tenant write can set
+    # one. Fence: tests/unit/test_release_events_r8.py.
+    release_record_secret: str = ""
+    release_record_org: str = ""
+
     github_org: str = "FracktalWorks"         # org that owns agent-* and skill-* repos
     # Persistent clone root for agent workspaces + generated artifacts.
     # MUST NOT live under /tmp: systemd-tmpfiles wipes /tmp on every reboot,
@@ -1922,6 +1962,16 @@ class Settings(FlagRegistry):
     # `acb_auth.agent_oauth.task_checks_enabled` is the one reader. 🔴 A flip
     # on a box is gate `enforcement-flip`.
     agent_task_checks_enabled: bool = False
+    # SW-18a (spec agent_coordination.md SW-18a): a person accepts agent work
+    # before it is done. Default OFF. While it is false, the approve route
+    # (`POST /projects/tasks/{id}/agent-review`) answers 404, and an agent's
+    # move to done goes to done as before, whatever the policy
+    # `review_required` says. The setting is that key of the policy store,
+    # behind `AGENT_POLICY_ORGS` (SW-94, owner 2026-11-26). The edge reads it
+    # too, for the review sentences of two tool texts, so both units need the
+    # same value. `acb_auth.agent_oauth.agent_review_enabled` is the one
+    # reader. 🔴 A flip on a box is gate `enforcement-flip`.
+    agent_review_enabled: bool = False
     # SW-7 (spec §12.5): MCP sessions at the edge. Default OFF. While it is
     # false, `initialize` answers no `Mcp-Session-Id`, an id that a client
     # still sends is read as no session (never a 404), and no
@@ -1929,6 +1979,14 @@ class Settings(FlagRegistry):
     # Only the edge reads it. `acb_auth.agent_oauth.mcp_sessions_enabled` is
     # the one reader. 🔴 A flip on a box is gate `enforcement-flip`.
     agent_mcp_sessions_enabled: bool = False
+    # EA-3c-1 (external_agent_access.md §5.3a, §12.5a): the MCP revision
+    # `2026-07-28` at the edge. Default OFF. While it is false, the edge
+    # answers each byte as before: `server/discover` gets `-32601`, a
+    # `2026-07-28` header gets 400 `-32600`, and `initialize` never answers
+    # `2026-07-28`. Only the edge reads it.
+    # `acb_auth.agent_oauth.mcp_2026_enabled` is the one reader. 🔴 A flip on
+    # a box is gate `enforcement-flip`, after the two-terminal Claude Code test of EA-3c-5.
+    agent_mcp_2026_enabled: bool = False
     # EA-19b (external_agent_access.md §10.9, D-EA-5): box tokens, the one
     # access token of a headless agent box, with no refresh token. Default
     # OFF. While it is false, the edge bearer check and the connection read
@@ -2146,6 +2204,104 @@ def internal_service_token() -> str:
         return ""
 
 
+#: H-444 gap 5 (D-PM-9, ``project_management_app.md`` §6.4). The agent of a
+#: dispatched run, or ``""``. ONE binder: ``agent_dispatch._run_and_record``
+#: binds it with :func:`run_agent_scope` around its ``run_agent`` call. While
+#: it is bound, :func:`internal_auth_headers` adds :data:`RUN_AGENT_HEADER`,
+#: so each gateway call of the run names the agent. Gap 4 reuses this name.
+RUN_AGENT: ContextVar[str] = ContextVar("acb_run_agent", default="")
+
+#: The header of :data:`RUN_AGENT`. ⚠️ It must NOT start with ``X-Agent-``:
+#: ``acb_auth.deps`` routes each such header to branch 0, the signed request
+#: of an outside agent. Only branch 1a reads this header, and only when the
+#: internal bearer checks (``UserContext.run_agent``).
+RUN_AGENT_HEADER = "X-Run-Agent"
+
+#: A valid agent name of the signal: lower case, with no ``:`` and no space,
+#: and 64 characters at most. That is the registry rule
+#: (``acb_skills.agent_registry_tools.AGENT_NAME_PATTERN``), so each name that
+#: the registry takes works. The dispatch sink lowers the name of each
+#: ``agent:`` assignee. ``gateway/routes/projects/core.DISPATCH_VIA_PATTERN``
+#: holds ``dispatch:<name>`` for this length. A name outside it is no signal,
+#: and :func:`run_agent_scope` logs a WARNING for it.
+RUN_AGENT_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+
+
+def run_agent_name(value: object) -> str:
+    """*value* when it is a valid agent name (:data:`RUN_AGENT_PATTERN`), else ``""``.
+
+    The sender and the gateway both check with this one rule. It does not
+    change case or strip a space: a value that is not exact is no signal.
+    """
+    if not isinstance(value, str):
+        return ""
+    return value if RUN_AGENT_PATTERN.fullmatch(value) else ""
+
+
+#: H-444 gap 4 (``project_management_app.md`` §6.4). The task of a
+#: dispatched run, or ``""``. The same binder as :data:`RUN_AGENT`:
+#: :func:`run_agent_scope`, with its *task_id*. The gateway limits the reads
+#: of the run to this task and to the project tree of this task.
+RUN_TASK: ContextVar[str] = ContextVar("acb_run_task", default="")
+
+#: The header of :data:`RUN_TASK`. :func:`internal_auth_headers` sends it
+#: only beside :data:`RUN_AGENT_HEADER`, so only with the bearer. Only branch
+#: 1a reads it (``UserContext.run_task``), and only with a valid agent name.
+RUN_TASK_HEADER = "X-Run-Task"
+
+
+def run_task_id(value: object) -> str:
+    """*value* as a UUID in lower case when it is a valid UUID, else ``""``.
+
+    The sender and the gateway both check with this one rule. A value with a
+    space, braces or another form is no signal.
+    """
+    if not isinstance(value, str) or len(value) != 36:
+        return ""
+    try:
+        parsed = str(uuid.UUID(value))
+    except ValueError:
+        return ""
+    return parsed if parsed == value.lower() else ""
+
+
+@contextmanager
+def run_agent_scope(agent: str, task_id: str | None = None) -> Iterator[None]:
+    """Bind :data:`RUN_AGENT` to *agent* for the block, then restore it.
+
+    A name that is not valid binds ``""``, so the block sends no header. That
+    is never silent: it logs ``run_agent.name_refused`` at WARNING, because
+    the run's writes then show the member and not the agent.
+
+    H-444 gap 4: *task_id* binds :data:`RUN_TASK` for the block too. ``None``
+    keeps the task that is bound, so a child of a run reads what its parent
+    reads. A value that is not a valid UUID binds ``""`` and logs
+    ``run_agent.task_refused`` at WARNING. The gateway then shows the run
+    nothing.
+    """
+    # Imported here: the package imports this module first.
+    from acb_common import get_logger
+
+    name = run_agent_name(agent)
+    if not name:
+        get_logger("acb_common.run_agent").warning(
+            "run_agent.name_refused", agent=str(agent)[:80],
+            rule=RUN_AGENT_PATTERN.pattern,
+        )
+    task = RUN_TASK.get() if task_id is None else run_task_id(task_id)
+    if task_id is not None and not task:
+        get_logger("acb_common.run_agent").warning(
+            "run_agent.task_refused", task_id=str(task_id)[:80],
+        )
+    token = RUN_AGENT.set(name)
+    task_token = RUN_TASK.set(task)
+    try:
+        yield
+    finally:
+        RUN_TASK.reset(task_token)
+        RUN_AGENT.reset(token)
+
+
 def internal_auth_headers() -> dict[str, str]:
     """The ``Authorization`` header of an internal call, or ``{}``.
 
@@ -2153,9 +2309,23 @@ def internal_auth_headers() -> dict[str, str]:
     header value, and httpx raises ``LocalProtocolError`` before the request
     leaves. With no header the gateway answers a clean 401. A caller spreads
     this into its headers: ``{**internal_auth_headers(), ...}``.
+
+    H-444 gap 5: inside :func:`run_agent_scope`, the headers also carry
+    :data:`RUN_AGENT_HEADER`. The gateway reads it only with the bearer, so
+    it goes only with the bearer. Gap 4 adds :data:`RUN_TASK_HEADER` beside
+    it, when a task is bound.
     """
     tok = internal_service_token()
-    return {"Authorization": f"Bearer {tok}"} if tok else {}
+    if not tok:
+        return {}
+    headers = {"Authorization": f"Bearer {tok}"}
+    agent = RUN_AGENT.get()
+    if agent:
+        headers[RUN_AGENT_HEADER] = agent
+        task = RUN_TASK.get()
+        if task:
+            headers[RUN_TASK_HEADER] = task
+    return headers
 
 
 #: The modes of ``CRM_ANSWER_CHECK`` (WS-53 CRM-Q29).
@@ -2233,6 +2403,36 @@ def secret_startup_check_mode(settings: Settings | None = None) -> str:
         return "shadow"
     mode = raw.strip().lower()
     return mode if mode in SECRET_STARTUP_CHECK_MODES else "shadow"
+
+
+#: The modes of ``AGENT_ENV_GATE`` (task 691).
+AGENT_ENV_GATE_MODES: tuple[str, ...] = ("shadow", "enforce")
+_agent_env_gate_warned: set[str] = set()
+
+
+def agent_env_gate_mode(settings: Settings | None = None) -> str:
+    """The ONE reader of ``AGENT_ENV_GATE``: ``shadow`` or ``enforce``.
+
+    Any other value, and a settings load that fails, read as ``shadow``, so a
+    typo never turns a tool off. An unknown value logs one warning.
+    """
+    try:
+        source = settings if settings is not None else get_settings()
+        raw = str(getattr(source, "agent_env_gate", "shadow") or "shadow")
+    except Exception:  # a broken settings load never turns the refusal on
+        return "shadow"
+    mode = raw.strip().lower()
+    if mode in AGENT_ENV_GATE_MODES:
+        return mode
+    if raw not in _agent_env_gate_warned:
+        _agent_env_gate_warned.add(raw)
+        from acb_common import get_logger  # a late import: no cycle at import time
+
+        get_logger(__name__).warning(
+            "settings.agent_env_gate_unknown", value=raw[:40], used="shadow",
+            hint="AGENT_ENV_GATE takes shadow or enforce.",
+        )
+    return "shadow"
 
 
 #: The modes of ``TOOL_RESULT_SPILL`` (CTX-1).

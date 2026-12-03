@@ -82,15 +82,21 @@ DO \$\$ BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '$app_role') THEN CREATE ROLE "$app_role"; END IF;
 END \$\$;
 \\getenv app_pw_scram APP_PW_SCRAM
-ALTER ROLE "$app_role" WITH LOGIN PASSWORD :'app_pw_scram' NOCREATEDB NOCREATEROLE INHERIT;
+ALTER ROLE "$app_role" WITH LOGIN PASSWORD :'app_pw_scram' NOCREATEDB NOCREATEROLE INHERIT CONNECTION LIMIT -1 VALID UNTIL 'infinity';
 GRANT CONNECT ON DATABASE "$db" TO "$app_role";
 GRANT USAGE ON SCHEMA public TO "$app_role";
 SQL
 unset APP_PW_SCRAM
-# FORCE RLS binds only a role that is not SUPERUSER and not BYPASSRLS.
-[ "$(qv -c "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = '$app_role'")" = f ] \
-  || fail "$app_role is SUPERUSER or BYPASSRLS, so RLS would not bind the gateway. Stop."
-note "$app_role: not SUPERUSER, not BYPASSRLS. OK."
+# FORCE RLS binds only a role that is not SUPERUSER and not BYPASSRLS. Only
+# a role with REPLICATION may name REPLICATION in ALTER ROLE, and the Cloud SQL
+# owner has none, so the SELECT checks that attribute too.
+[ "$(qv -c "SELECT rolsuper OR rolbypassrls OR rolreplication FROM pg_roles WHERE rolname = '$app_role'")" = f ] \
+  || fail "$app_role is SUPERUSER, BYPASSRLS or REPLICATION. The gateway role may have none of them. Stop."
+# A role that an R8 run left behind may hold a membership. A member gets the
+# rights of the other role, so the app role must be a member of none.
+[ "$(qv -c "SELECT count(*) FROM pg_auth_members WHERE member = '$app_role'::regrole")" = 0 ] \
+  || fail "$app_role is a member of another role. Drop the role, as the user that made it, and boot again."
+note "$app_role: not SUPERUSER, not BYPASSRLS, not REPLICATION, a member of no role. OK."
 
 say "3. The base schema"
 tables="$(qv -c "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'")"

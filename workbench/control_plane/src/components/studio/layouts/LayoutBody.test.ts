@@ -44,8 +44,8 @@ describe("LayoutBody", () => {
     expect(draw("table_workspace", { main: [] })).toContain("no table to show");
   });
   it("says that a preset of a later slice is not drawn yet", () => {
-    const html = draw("work_queue", { list: ["b"], detail: ["d"] });
-    expect(html).toContain('data-layout-pending="work_queue"');
+    const html = draw("list_detail", { list: ["b"], detail: ["d"] });
+    expect(html).toContain('data-layout-pending="list_detail"');
     expect(html).not.toContain("data-view");
   });
   it("draws the main region of a board in a labelled section", () => {
@@ -74,11 +74,31 @@ describe("LayoutBody", () => {
     expect(draw("board", { main: [] })).toContain("no board to show");
   });
   it("draws only the presets that a slice built", () => {
-    expect([...DRAWN_LAYOUTS]).toEqual(["table_workspace", "board", "dashboard"]);
+    expect([...DRAWN_LAYOUTS]).toEqual(["table_workspace", "board", "dashboard", "work_queue", "approval_queue", "app_home"]);
   });
   it("adds no colour and no pixel size", () => {
     const src = readFileSync(join(__dirname, "LayoutBody.tsx"), "utf-8");
     expect(src).not.toMatch(/#[0-9a-fA-F]{3,8}\b|\b(?:bg|text|border)-(?:red|green|blue|amber|yellow|gray|slate)-|\b\d+px\b/);
+  });
+});
+
+describe("the queue", () => {
+  for (const layout of ["work_queue", "approval_queue"] as const) {
+    it(`${layout} draws the list before the item, 35 and 65 percent when the page is wide`, () => {
+      const html = draw(layout, { list: ["l"], detail: ["d"] });
+      expect(html).toContain(`data-layout="${layout}"`);
+      expect(html.indexOf('data-view="l"')).toBeLessThan(html.indexOf('data-view="d"'));
+      expect(html).toContain("@container");
+      expect(html).toContain("grid-cols-1");
+      expect(html).toContain("@4xl:grid-cols-[minmax(0,35fr)_minmax(0,65fr)]");
+      // "Back to the list" of the item finds the list by this mark and gives it the focus.
+      expect(html).toMatch(/data-queue-region="list" tabindex="-1"/);
+      expect(html).toContain('data-queue-region="item"');
+    });
+  }
+  it("draws the list alone when no item region is named, and says so with no list", () => {
+    expect(draw("work_queue", { list: ["l"] })).toContain('data-view="l"');
+    expect(draw("work_queue", {})).toContain("no list to show");
   });
 });
 
@@ -106,6 +126,14 @@ describe("the dashboard", () => {
   it("says so when there is no stat", () => {
     expect(draw("dashboard", { charts: ["c1"] })).toContain("no stat to show");
   });
+  it("draws the header control above the stats, when the frame gives one (STU-LY-7b)", () => {
+    const withHeader = renderToStaticMarkup(createElement(LayoutBody, {
+      layout: "dashboard", regions: { kpis: ["k1"] }, renderView: (id) => createElement("div", { "data-view": id }, id),
+      titleOf: (id) => id, layoutHeader: createElement("div", { "data-dashboard-period": "" }, "Period"),
+    }));
+    expect(withHeader.indexOf("data-dashboard-period")).toBeLessThan(withHeader.indexOf("data-dashboard-kpis"));
+    expect(draw("dashboard", { kpis: ["k1"] })).not.toContain("data-dashboard-period");
+  });
 });
 
 describe("the frame", () => {
@@ -127,15 +155,77 @@ describe("the frame", () => {
   it("passes retryable to the shared state and draws no list bar over a dashboard", () => {
     expect(frame).toContain("retryable={canRetryRead(rows.error)}");
     expect(frame).toContain('forbidden={refusal === "forbidden"} signedOut={refusal === "sign-in"}');
-    expect(frame).toContain('if (built.page.layout === "dashboard") return null;');
+    expect(frame).toContain(`built.page.layout === "dashboard" || built.page.layout === "app_home"`);
+  });
+  it("draws a queue list as All clear when it is empty", () => {
+    expect(frame).toContain('preset === "work_queue" || preset === "approval_queue"');
+    expect(frame).toContain("built.page.regions.list?.[0]");
+    expect(frame).toContain("allClear={queue}");
+    expect(frame).toMatch(/function LayoutList[\s\S]*allClear=\{allClear\}/);
   });
   it("gives each stat and chart tile of a dashboard its own state", () => {
     expect(frame).toContain('preset === "dashboard"');
     expect(frame).toContain('view?.block === "stat" || view?.block === "chart"');
     expect(frame).toMatch(/<LayoutList[^>]*tile shape="tile"/);
   });
+  it("draws the period control and cuts each tile source by it, and links a tile to its list (STU-LY-7b)", () => {
+    expect(frame).toContain("data-dashboard-period");
+    expect(frame).toContain("periodNode(model.node, periodRange(");
+    expect(frame).toContain("dashboardPeriod(tiles)");
+    expect(frame).toContain("tileTarget(");
+    expect(frame).toContain("Open the list");
+  });
   it("gives the worklist of a dashboard the same shared states and Retry", () => {
-    expect(frame).toContain('preset === "dashboard" && src && built.page.regions.worklist?.includes(id)');
+    expect(frame).toContain('const tiled = preset === "dashboard" || preset === "app_home";');
+    expect(frame).toContain("tiled && src && built.page.regions.worklist?.includes(id)");
     expect(frame).toMatch(/<LayoutList[^>]*tile shape="rows"/);
   });
 });
+
+describe("App Home (LOOK-1)", () => {
+  const home = (regions: Record<string, string[]>, greeting?: string) =>
+    renderToStaticMarkup(createElement(LayoutBody, {
+      layout: "app_home", regions, greeting, renderView: (id) => createElement("div", { "data-view": id }, id),
+      titleOf: (id) => `Title ${id}`,
+    }));
+  it("is drawn, and draws the greeting before the numbers, the work and the recent rows", () => {
+    expect(DRAWN_LAYOUTS).toContain("app_home");
+    const html = home({ kpis: ["a", "b"], worklist: ["w"], recent: ["r"] }, "Good morning, Mira.");
+    const at = (t: string) => html.indexOf(t);
+    expect(at("data-home-greeting")).toBeLessThan(at("data-home-kpis"));
+    expect(at("data-home-kpis")).toBeLessThan(at("data-home-worklist"));
+    expect(at("data-home-worklist")).toBeLessThan(at("data-home-recent"));
+    expect(html).toContain("Needs you");
+    expect(html).toContain("Recent");
+  });
+  it("is valid with a greeting alone, and draws no empty part", () => {
+    const html = home({}, "Good morning.");
+    expect(html).toContain("Good morning.");
+    expect(html).not.toContain("data-home-kpis");
+    expect(html).not.toContain("data-home-worklist");
+  });
+  it("asks the member to add a number or a list when it has no part, with or without a greeting", () => {
+    expect(home({}, "Good morning.")).toContain("data-home-empty");
+    expect(home({})).toContain("data-home-empty");
+    expect(home({ kpis: ["a"] })).not.toContain("data-home-empty");
+  });
+  it("gives the page no list bar, as for a dashboard", () => {
+    const src = readFileSync(join(__dirname, "../../../app/studio/package-preview/AppFrame.tsx"), "utf-8");
+    expect(src).toMatch(/layout === "dashboard" \|\| built\.page\.layout === "app_home"\) return null/);
+  });
+  it("gives each number, Needs you and Recent the shared states, and an empty Needs you says All clear", () => {
+    const frame = readFileSync(join(__dirname, "../../../app/studio/package-preview/AppFrame.tsx"), "utf-8");
+    expect(frame).toContain('tiled && src && (view?.block === "stat" || view?.block === "chart")');
+    expect(frame).toContain("allClear={home && !built.page.regions.recent?.includes(id)}");
+    expect(frame).toContain("pluralOf(object.label || object.name)");
+    expect(frame).toContain('preset === "app_home" && src && built.page.regions.recent?.includes(id)');
+  });
+  it("puts 2 numbers per row, and 4 when the page (not the window) is wide, and a long number takes 2", () => {
+    const html = home({ kpis: ["a"] });
+    expect(html).toMatch(/data-layout="app_home"[^>]*@container/);
+    expect(html).toMatch(/data-home-kpis[^>]*grid-cols-2[^>]*@3xl:grid-cols-4/);
+    expect(html).not.toMatch(/data-home-kpis[^>]*sm:grid-cols-4/);
+    expect(html).toContain("has-[[data-stat-wide]]:col-span-2");
+  });
+});
+
