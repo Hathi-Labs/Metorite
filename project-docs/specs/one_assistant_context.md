@@ -3723,7 +3723,7 @@ The token budget binds first when packs cost many tokens for each tool (`calenda
 
 **Can the top tier hold every tool? No.** Every pack costs about 93,600 tokens, so the prompt reaches about 136,000.
 - The window of Sonnet 5.5 holds it (1M at standard price [S10]), but the DeepSeek step of the chain may not.
-- Its cost with the cache off is about USD 0.27 for each Sonnet request. CS-2 says that 0 of 1,766 Claude requests read the cache, and its flag `CUSTOMER_CONSOLE_PROMPT_CACHE` is off.
+- Its cost with the cache off is about USD 0.27 for each Sonnet request. CS-2 said that 0 of 1,766 Claude requests read the cache. Since 2026-12-02 the cache marks are on by default (task 4961), but they cover only the system block and the tools. A larger tool array is still a full cache write each time it changes.
 - Accuracy falls with the count. Anthropic says that selection "degrades once you exceed 30–50 available tools" [S1]. OpenAI advises fewer than 20 functions at the start of a turn [S6]. RAG-MCP measured 43.13 percent with retrieval against 13.62 percent with every tool [S8]. Our own measure stops at 110.
 - So the index (about 1,000 tokens) and a silent load keep the reach to all 359 tools. A turn pays only for the packs that it uses.
 
