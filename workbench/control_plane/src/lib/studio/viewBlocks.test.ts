@@ -490,7 +490,8 @@ describe("mapView: the row actions of a table (STU task 4849)", () => {
   });
 
   it("drops a row action whose arg names no field of the object, or is not row.<field>", () => {
-    for (const args of [{ visit: "row.nope" }, { visit: "id" }, { Visit: "row.id" }, {}]) {
+    const bad: Record<string, string>[] = [{ visit: "row.nope" }, { visit: "id" }, { Visit: "row.id" }, {}];
+    for (const args of bad) {
       expect(rowActionsOf(mapView(table([{ ...close, args }]), ctx({ actions: WITH_LOGIC })))).toBeUndefined();
     }
   });
