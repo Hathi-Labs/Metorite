@@ -156,7 +156,9 @@ vm_metadata() {  # SQL_IP [REF]
   [ -z "$AROH_DEMO_EMAIL" ] || m="$m,aroh-demo-email=$AROH_DEMO_EMAIL"
   [ -z "$AROH_SEED" ] || m="$m,aroh-seed=$AROH_SEED"
   [ -z "$AROH_DEPLOYMENT_LABEL" ] || m="$m,aroh-deployment-label=$AROH_DEPLOYMENT_LABEL"
-  [ -z "$AROH_EMAIL_OTP" ] || m="$m,aroh-email-otp=$AROH_EMAIL_OTP"
+  # Always written: `configure` merges keys (add-metadata) and never removes
+  # one, so a key left out would keep an old `on` (AROH-8, task 5001).
+  m="$m,aroh-email-otp=${AROH_EMAIL_OTP:-off}"
   printf '%s' "$m"
 }
 

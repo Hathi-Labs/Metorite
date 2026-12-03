@@ -951,13 +951,16 @@ def test_a_setting_in_the_shell_never_reaches_the_metadata(tmp_path: Path, conf:
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @pytest.mark.parametrize("conf", ["gcp.prod.conf", "gcp.conf"])
-def test_email_sign_in_switch_is_not_in_the_metadata_by_default(tmp_path: Path, conf: str):
+def test_email_sign_in_switch_is_off_in_the_metadata_by_default(tmp_path: Path, conf: str):
     """AROH-8 (task 5001). Neither settings file turns email sign-in on, and
-    an exported AROH_EMAIL_OTP never reaches the metadata."""
+    an exported AROH_EMAIL_OTP never reaches the metadata. The key is always
+    written: add-metadata never removes a key, so an absent key would keep
+    an old `on` after a revert (review finding P2)."""
     bin_dir = _fake_gcloud(tmp_path)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
            "AROH_EMAIL_OTP": "on"}
     r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
                        encoding="utf-8", env=env, timeout=60)
     assert r.returncode == 0, r.stderr
-    assert "aroh-email-otp" not in r.stdout
+    out = r.stdout.replace("\\,", ",")
+    assert "aroh-email-otp=off" in out and "aroh-email-otp=on" not in out
