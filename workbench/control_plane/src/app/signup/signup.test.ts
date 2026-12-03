@@ -280,12 +280,18 @@ describe("a signed-in visitor can change the address", () => {
   // above the card. The address and the way to change it sit inside the card,
   // before the form, as a bordered button, never a ghost one.
   it("shows the address and the change inside the card, before the form", () => {
-    const card = form.indexOf('className="rounded-lg border border-border bg-card p-8"');
+    // AROH-8 (task 4947): the card's content is the `body` constant, which
+    // the classic card and the refresh card both render.
+    const body = form.indexOf("const body = (");
     const address = form.indexOf('data-testid="signup-address"');
     const firstField = form.indexOf("<Input");
-    expect(card).toBeGreaterThan(-1);
-    expect(address).toBeGreaterThan(card);
+    expect(body).toBeGreaterThan(-1);
+    expect(address).toBeGreaterThan(body);
     expect(address).toBeLessThan(firstField);
+    const card = form.indexOf('className="rounded-lg border border-border bg-card p-8"');
+    expect(card).toBeGreaterThan(-1);
+    expect(form.indexOf("{body}", card)).toBeGreaterThan(card);
+    expect(form).toContain('<div className="[&>*:first-child]:mt-0">{body}</div>');
     expect(form).toContain("Owner of the new organization");
   });
 

@@ -2195,6 +2195,9 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
         # CIV-14k: the Approvals page asks for the task facts. The chat reads
         # each task itself.
         "with_task": "G23",
+        # SW-122: the runs that wait on a named person, by the rule of For
+        # me. The MCP edge tool `list_agent_runs` sends it.
+        "waiting_on": "G23",
     },
     # SW-125: `order` (oldest or newest) is a read field like `after`. The
     # MCP edge tool `get_agent_run` sends it. The chat has no run tool yet.

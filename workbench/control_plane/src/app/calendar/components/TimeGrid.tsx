@@ -390,7 +390,13 @@ export function TimeGrid({
   };
 
   return (
-    <div className="min-w-fit">
+    <>
+    {/* `isolate`: the whole grid is one stacking context. Its sticky header is
+        z-10, the same layer as the app top bar. Without this, the header and the
+        all-day row paint over the Calendar settings panel, which hangs from the
+        bar. The context menus stay OUTSIDE it, so their z-80 beats the rail
+        and the top bar. */}
+    <div className="isolate min-w-fit">
       {/* Column headers (week). The grid body below is its own stacking
           context (`relative z-0`), so no pin, now line or block in it can
           draw over this header when the grid scrolls under it. */}
@@ -1230,6 +1236,7 @@ export function TimeGrid({
           );
         })}
       </div>
+    </div>
 
       {/* block context menu (right-click / long-press) */}
       {ctx &&
@@ -1369,6 +1376,6 @@ export function TimeGrid({
           ]}
         />
       )}
-    </div>
+    </>
   );
 }

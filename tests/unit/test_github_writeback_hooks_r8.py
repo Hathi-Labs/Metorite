@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import random
 import uuid
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -252,6 +253,58 @@ async def test_a_release_record_enqueues_one_live_job(w) -> None:
     again = await _post(w, _raw(body))
     assert again.status_code == 200, again.text
     assert _jobs(w) == []
+
+
+async def test_a_release_of_130_issues_ends_with_130_live_comments(w, monkeypatch) -> None:
+    """SF-8d: past the cap, an issue waits for a later batch. None is lost."""
+    from gateway import github_sync
+    from gateway import github_writeback as wb
+    from gateway.jobs import worker
+
+    first, repo_id, _ = _linked(w, w.p.org_a, number=1)
+    tasks = [first]
+    for number in range(2, 131):
+        task = b.task(w.p, w.p.org_a, ADMIN_A, w.proj_a, category="todo")
+        _exec(w.p, "INSERT INTO pm_github_issues (organization_id, repo_id, issue_number, "
+                   "task_id, issue_updated_at, state, seen_hash, written_hash) VALUES "
+                   "(CAST(:o AS uuid), :r, :n, CAST(:t AS uuid), now(), 'open', 'h', 'h')",
+              o=w.p.org_a, r=repo_id, n=number, t=task)
+        tasks.append(task)
+    for task in tasks:
+        b.ref(w.p, w.p.org_a, task, 603, "merged", merged="now() - interval '1 hour'")
+    got = await _post(w, _raw(_body(w, pr_refs=[f"{b.REPO}#603"])))
+    assert got.status_code == 201, got.text
+    assert len(_jobs(w)) == 130
+
+    posted: list[int] = []
+
+    async def _installation(org: str) -> int:
+        return INSTALLATION
+
+    async def _none(*a: Any) -> None:
+        return None
+
+    async def _post_comment(installation: int, repo: Any, issue: int, body: str) -> int:
+        posted.append(issue)
+        return 10_000 + issue
+
+    monkeypatch.setattr(github_sync, "installation_of_org", _installation)
+    monkeypatch.setattr(wb, "_find_marked", _none)
+    monkeypatch.setattr(wb, "_post", _post_comment)
+    monkeypatch.setattr(wb, "_close", _none)
+
+    async def _drain(at: datetime) -> None:
+        for _ in range(200):
+            if await worker.run_one(w.p.org_a, at) is None:
+                return
+        raise AssertionError("the queue did not drain")
+
+    now = datetime.now(UTC) + timedelta(minutes=1)
+    async with tenant_engine_scope(w.p.app_url.render_as_string(hide_password=False)):
+        await _drain(now)
+        assert len(posted) == wb.MAX_LIVE_JOBS
+        await _drain(now + wb.LIVE_BATCH_GAP)
+    assert sorted(posted) == list(range(1, 131))
 
 
 async def test_a_release_ref_of_a_repo_not_opted_in_gets_nothing(w) -> None:

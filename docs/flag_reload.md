@@ -170,6 +170,13 @@ needs `ASSISTANT_PROFILE_CARD_WRITES_ORGS` for the org. Its one reader is
 `acb_common.assistant_profile.concerns_for`. A reload applies a change. The
 flip stays OWNER-GATE (`enforcement-flip`).
 
+`CALENDAR_INVITES_ORGS` turns on invites from a connected inbox
+(`calendar_events_reminders.md` §8.4, CE-16 and CE-17). For each listed org, a
+mailed invite shows, and one event with one iCalendar UID shows once. `*` lists
+every org, and the default is empty. Empty shows no mailed invite and runs no
+match. Its one reader is `gateway.calendar_sync.flags.invites_allowed`. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
 (`chat_failure_modes.md` §6 row HRD-10a). For each listed org, `update_task`
 sends the `updated_at` of the read that the card shows as `If-Match`. A task
@@ -893,6 +900,18 @@ Its one reader is `gateway.routes.shell.state.learn_allowed`, and each feed
 read asks it. The read cache keys on the flag, so a flip misses at once. A
 reload applies a change. The flip is `enforcement-flip`, and it waits for the
 owner preview (D218).
+
+`NOTES_AUTO_DISPATCH_ORGS` turns on the background dispatch of Notes action
+items for each listed org (`note_taker_app.md`, task 4778 slice B2). After
+notes generation, the confident drafts of a meeting dispatch in the org of
+the meeting, under RLS. An email item becomes a mailbox draft only, and the
+hold of task 4829 still applies.
+
+`*` lists every org in `NOTES_AUTO_DISPATCH_ORGS`, and the default is
+empty. Empty means `auto_dispatch` returns `flag: off` and reads no item.
+Its one reader is `gateway.routes.notes.dispatch.auto_dispatch_allowed`. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`),
+after the owner preview.
 
 `OPS_APPS_ORGS` turns on the listings of the Operations apps
 (`operations_apps.md` §11 and §13, OPM-1). For each listed org,
