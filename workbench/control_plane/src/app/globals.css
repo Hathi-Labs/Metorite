@@ -3705,7 +3705,10 @@ html:not(.light) .rf-pic-light {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   grid-template-areas: "icon label" "count count" "note note" "act act";
-  align-items: center;
+  /* The note row takes the spare height, so the head and the number sit at
+     the same height in each tile, and the act sits at the bottom. */
+  grid-template-rows: auto auto 1fr auto;
+  align-items: start;
   gap: 0.75rem 0.875rem;
   padding: 1.5rem;
   border: 1px solid var(--rf-card-line);
@@ -3730,6 +3733,7 @@ html:not(.light) .rf-pic-light {
 }
 .rf-tile-label {
   grid-area: label;
+  align-self: center;
   font-size: 1rem;
   font-weight: 600;
   color: var(--rf-ink);
@@ -3750,6 +3754,7 @@ html:not(.light) .rf-pic-light {
 .rf-tile-act {
   grid-area: act;
   justify-self: start;
+  align-self: end;
   gap: 0.25rem;
   font-size: 0.9375rem;
   font-weight: 600;
@@ -3781,6 +3786,7 @@ html:not(.light) .rf-pic-light {
     position: relative;
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "icon" "count" "label";
+    grid-template-rows: auto;
     gap: 0.25rem;
     padding: 0.75rem;
     border-radius: calc(var(--radius) * 1.5);
