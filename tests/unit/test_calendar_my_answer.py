@@ -54,7 +54,7 @@ async def _second_account(w: Any) -> str:
 
     async with tenant_engine_scope(_dsn(w.p)), tenant_session(w.org) as db:
         conn = await store.save_credential(
-            db, w.org, "microsoft_calendar", OWNING_APP,
+            db, w.org, "outlook_calendar", OWNING_APP,
             cred(provider_meta={"account_email": "ana@other.test", "account_id": "a2"}),
             connected_by=ANA, scope_kind=store.SCOPE_MEMBER, member_email=ANA,
             scopes=google.SCOPES)
