@@ -87,7 +87,8 @@ MIN_PAGE_SIZE = 10
 EVENT_FIELDS = (
     "nextPageToken,nextSyncToken,items(id,etag,updated,status,htmlLink,summary,"
     "description,location,start,end,transparency,eventType,recurringEventId,iCalUID,"
-    "originalStartTime,hangoutLink,conferenceData/entryPoints(entryPointType,uri))")
+    "originalStartTime,hangoutLink,conferenceData/entryPoints(entryPointType,uri),"
+    "attendees(self,responseStatus))")
 #: A safety stop: 100 pages of up to 100 events in one read.
 MAX_PAGES = 100
 
@@ -117,6 +118,17 @@ def grant_refusal(cred: SourceCredential) -> str | None:
 
 
 # ── Mapping ─────────────────────────────────────────────────────────────────
+
+_RSVP = {"needsAction": "needs_action", "accepted": "accepted",
+         "tentative": "tentative", "declined": "declined"}
+
+
+def _my_rsvp(item: Mapping[str, Any]) -> str | None:
+    """The answer of the connected account, from its own attendee row."""
+    for who in item.get("attendees") or ():
+        if isinstance(who, Mapping) and who.get("self") is True:
+            return _RSVP.get(str(who.get("responseStatus")))
+    return None
 
 
 def _utc(value: str) -> datetime:
@@ -177,6 +189,7 @@ def map_event(item: Mapping[str, Any]) -> RemoteEvent | None:
         external_series_id=_text(item.get("recurringEventId"), 1024),
         updated=_updated(item.get("updated")),
         ical_uid=norm_uid(item.get("iCalUID")),
+        my_rsvp=_my_rsvp(item),
     )
     original = item.get("originalStartTime")
     instance = common["external_series_id"] is not None
