@@ -271,7 +271,9 @@ The OPM-1e audit (2026-12-01) found three gaps in the shared Studio view blocks.
 
 WS-STU built the form part on 2026-12-02 (task 4848, `ai_studio.md` row D32). A form that submits to a logic action takes `inputs`, a `lines` group and a `when` on an input. It sends a client `key`.
 
-WS-STU built the row button on 2026-12-03 (task 4849, `ai_studio.md` row D33). A table view takes `row_actions`. Each one runs a declared action, with each arg bound to a field of the row as `row.<field>`. An action that can write asks first. For the ledger, the arg `reverses` takes `row.posting_id`. OPM-1e-2 (task 4729) adds the Reverse button to `operations.json`.
+WS-STU built the row button on 2026-12-03 (task 4849, `ai_studio.md` row D33). A table view takes `row_actions`. Each one runs a declared action, with each arg bound to a field of the row as `row.<field>`. An action that can write asks first.
+
+For the ledger, the arg `reverses` takes `row.posting_id`, and `fixed` sends `kind: "reversal"`. The Reverse button needs both, because `ops_post_stock` takes a reversal only with that kind. OPM-1e-2 (task 4729) adds the Reverse button to `operations.json`.
 
 ### 5.8 Opening stock
 

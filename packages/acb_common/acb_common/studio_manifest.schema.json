@@ -985,6 +985,28 @@
           "title": "Confirm",
           "type": "boolean"
         },
+        "fixed": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "maxProperties": 4,
+          "title": "Fixed",
+          "type": "object"
+        },
         "label": {
           "maxLength": 120,
           "minLength": 1,

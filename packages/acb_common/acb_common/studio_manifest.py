@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -182,7 +183,7 @@ _FORMULA_TYPE_MESSAGE = (
 RESERVED_BLOCKS: dict[str, str] = {"code": "L1", "custom": "L1", "customUi": "L1"}
 
 #: Subtrees that hold member data, not structure. The reserved-key scan skips them.
-_DATA_KEYS = frozenset({"set", "where", "when", "args"})
+_DATA_KEYS = frozenset({"set", "where", "when", "args", "fixed"})
 
 _NAME = NAME_PATTERN
 #: OPM-1a. The name of one logic module, as ``logic:<name>`` and the object
@@ -496,6 +497,17 @@ class LinesDef(_Strict):
 #: holds the same numbers.
 MAX_ROW_ACTIONS = 3
 MAX_ROW_ARGS = 8
+#: STU task 4849. The most constant body values of one row action, and the
+#: longest text constant. `manifest.ts` holds the same numbers.
+MAX_ROW_FIXED = 4
+MAX_FIXED_CHARS = 80
+#: STU task 4849. Body names that no row action sends, in `args` or `fixed`.
+#: The door takes the tenant and the member from the session, never the body,
+#: and `key` is the client key of a logic form.
+ROW_RESERVED_NAMES: frozenset[str] = frozenset({
+    FORM_KEY, "org", "org_id", "organization_id", "tenant", "tenant_id",
+    "member", "member_email", "user", "user_id", "actor", "email",
+})
 #: STU task 4849. The one shape of a row action arg: ``row.<field>``. The
 #: button sends the value of that field of the row that the member sees.
 ROW_BINDING_RE = re.compile(rf"row\.({_NAME})")
@@ -510,6 +522,10 @@ class RowActionDef(_Strict):
     label: str = Field(min_length=1, max_length=MAX_LABEL_CHARS, pattern=r"\S")
     #: Arg name to ``row.<field>``. `_check_row_actions` checks each one.
     args: dict[str, str] = Field(default_factory=dict, max_length=MAX_ROW_ARGS)
+    #: STU task 4849. Constant body values, such as ``kind: "reversal"``. The
+    #: body is these values with the bound args over them.
+    fixed: dict[str, Annotated[str, Field(max_length=MAX_FIXED_CHARS)] | bool | int | float] = Field(
+        default_factory=dict, max_length=MAX_ROW_FIXED)
     #: The button asks before it runs. An action that writes must set it.
     confirm: bool = False
 
@@ -994,6 +1010,22 @@ def _connection_union_error(loc: list[Any], typ: str, out: list[ManifestError]) 
     return False
 
 
+_FIXED_TYPE_MESSAGE = (f"A constant is text of at most {MAX_FIXED_CHARS} characters, "
+                       "a number, true or false.")
+
+
+def _fixed_union_error(loc: list[Any], out: list[ManifestError]) -> bool:
+    """STU task 4849. A value of ``row_actions[].fixed`` is a union. Pydantic
+    gives one error for each branch, with the branch tag in the path. This gives
+    one error for the value, at ``fixed.<name>``."""
+    if len(loc) < 6 or loc[0] != "views" or loc[2] != "row_actions" or loc[4] != "fixed":
+        return False
+    path = _path(loc[:6])
+    if not any(e.path == path for e in out):
+        out.append(_err(path, _FIXED_TYPE_MESSAGE))
+    return True
+
+
 def _type_message(loc: list[Any], val: Any) -> tuple[str, int]:
     """The refusal of an unknown ``type``, and its word cap. STU task 4848: an own
     input of a logic form (``views[].inputs`` or ``views[].lines``) takes the
@@ -1024,6 +1056,8 @@ def _structure_errors(exc: ValidationError, skip: set[str]) -> list[ManifestErro
         # not part of the path, and the text branch adds no second error.
         loc = [x for x in e["loc"] if x != "ConnectionNeed"]
         if _connection_union_error(loc, e["type"], out):
+            continue
+        if _fixed_union_error(loc, out):
             continue
         path = _path(loc)
         last = loc[-1] if loc else ""
@@ -1271,6 +1305,34 @@ def _row_action_writes(uses: str, catalog: Mapping[str, str] | None) -> bool:
     return action_class(uses, catalog or {}) != "A"
 
 
+def _row_name_ok(path: str, name: str, out: list[ManifestError]) -> bool:
+    """STU task 4849. A body name of a row action: the name grammar, and not a
+    name of :data:`ROW_RESERVED_NAMES`."""
+    if not re.fullmatch(_NAME, name):
+        out.append(_err(path, "A body name is lower case letters, digits and underscores."
+                        + _got(name)))
+        return False
+    if name in ROW_RESERVED_NAMES:
+        out.append(_err(path, "The door takes this name from the session or the form. "
+                        "A row action cannot send it." + _got(name)))
+        return False
+    return True
+
+
+def _check_row_fixed(rp: str, ra: RowActionDef, out: list[ManifestError]) -> None:
+    """STU task 4849. Each constant of ``fixed`` has a good name that ``args``
+    does not also bind. A float must be finite."""
+    for name, value in ra.fixed.items():
+        fp = f"{rp}.fixed"
+        if not _row_name_ok(fp, name, out):
+            continue
+        if name in ra.args:
+            out.append(_err(f"{fp}.{name}", "This name is in `args` and in `fixed`. "
+                            "Keep it in one of them."))
+        elif isinstance(value, float) and not math.isfinite(value):
+            out.append(_err(f"{fp}.{name}", "A constant number must be finite."))
+
+
 def _check_row_actions(vi: int, v: ViewDef, objects: dict[str, set[str]],
                        uses_by_id: Mapping[str, str], catalog: Mapping[str, str] | None,
                        out: list[ManifestError]) -> None:
@@ -1297,14 +1359,13 @@ def _check_row_actions(vi: int, v: ViewDef, objects: dict[str, set[str]],
         elif not ra.confirm and _row_action_writes(uses, catalog):
             out.append(_err(f"{rp}.confirm", "This action can write, so its row button asks "
                             "first. Set `confirm` to true." + _got(ra.action)))
+        _check_row_fixed(rp, ra, out)
         if not ra.args:
             out.append(_err(f"{rp}.args", "A row action binds at least one arg to a field "
                             "of the row, as row.<field>."))
         for arg, binding in ra.args.items():
             ap = f"{rp}.args"
-            if not re.fullmatch(_NAME, arg):
-                out.append(_err(ap, "An arg name is lower case letters, digits and "
-                                "underscores." + _got(arg)))
+            if not _row_name_ok(ap, arg, out):
                 continue
             m = ROW_BINDING_RE.fullmatch(binding)
             if m is None:

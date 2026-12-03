@@ -10,7 +10,7 @@
  * - An action that can write asks first, also when a manifest forgot `confirm`.
  * - The args come from the row that the member sees. A run never comes from a read.
  */
-import type { ViewDef } from "./manifest";
+import { MAX_FIXED_CHARS, MAX_ROW_FIXED, ROW_RESERVED_NAMES, type ViewDef } from "./manifest";
 import type { DeclaredAction } from "./realDoor";
 import type { Row } from "./dataDoor";
 
@@ -20,11 +20,33 @@ export interface RowAction {
   label: string;
   /** Arg name to row field. */
   args: Record<string, string>;
+  /** Constant body values. The bound args go over them, and no name is in both. */
+  fixed: Record<string, Fixed>;
   /** The button asks before it runs. */
   confirm: boolean;
 }
 
+type Fixed = string | number | boolean;
 const NAME = /^[a-z][a-z0-9_]{0,47}$/;
+const RESERVED: ReadonlySet<string> = new Set(ROW_RESERVED_NAMES);
+/** A body name that a row action may send. */
+const bodyName = (name: string) => NAME.test(name) && !RESERVED.has(name);
+
+/** The constants of one row action, or null when one cannot be read or collides with an arg. */
+function constants(raw: unknown, args: Readonly<Record<string, string>>): Record<string, Fixed> | null {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== "object" || Array.isArray(raw)) return null;
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length > MAX_ROW_FIXED) return null;
+  const out: Record<string, Fixed> = {};
+  for (const [name, v] of entries) {
+    const ok = typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v))
+      || (typeof v === "string" && v.length <= MAX_FIXED_CHARS);
+    if (!bodyName(name) || name in args || !ok) return null;
+    out[name] = v as Fixed;
+  }
+  return out;
+}
 const BINDING = /^row\.([a-z][a-z0-9_]{0,47})$/;
 /** The object ops of class A (`OBJECT_OP_CLASSES` of `studio_manifest.py`). Each other op writes. */
 const READ_OBJECT_OP = /^object:[a-z][a-z0-9_]{0,47}\.(?:list|get|aggregate|tree|history)$/;
@@ -42,7 +64,7 @@ function bindings(raw: unknown, fields: ReadonlySet<string>): Record<string, str
   const out: Record<string, string> = {};
   for (const [arg, binding] of Object.entries(raw as Record<string, unknown>)) {
     const m = typeof binding === "string" ? BINDING.exec(binding) : null;
-    if (!NAME.test(arg) || !m || (m[1] !== "id" && !fields.has(m[1]))) return null;
+    if (!bodyName(arg) || !m || (m[1] !== "id" && !fields.has(m[1]))) return null;
     out[arg] = m[1];
   }
   return Object.keys(out).length > 0 ? out : null;
@@ -65,8 +87,9 @@ export function rowActionsFor(
     const declared = ctx.actions.find((a) => a.id === def.action);
     const label = typeof def.label === "string" ? def.label.trim() : "";
     const args = bindings(def.args, keys);
-    if (!declared || !label || !args) continue;
-    out.push({ action: declared.id, label, args, confirm: def.confirm === true || rowActionWrites(declared.uses) });
+    const fixed = args ? constants(def.fixed, args) : null;
+    if (!declared || !label || !args || !fixed) continue;
+    out.push({ action: declared.id, label, args, fixed, confirm: def.confirm === true || rowActionWrites(declared.uses) });
   }
   return out;
 }
@@ -80,15 +103,21 @@ export function parseRowActions(raw: unknown): RowAction[] {
     if (typeof o.action !== "string" || typeof o.label !== "string" || !o.label.trim()) return [];
     const args = o.args && typeof o.args === "object" && !Array.isArray(o.args) ? o.args as Record<string, unknown> : null;
     if (!args) return [];
-    const clean = Object.entries(args).filter((e): e is [string, string] => NAME.test(e[0]) && typeof e[1] === "string");
+    const clean = Object.entries(args).filter((e): e is [string, string] => bodyName(e[0]) && typeof e[1] === "string");
     if (clean.length === 0) return [];
-    return [{ action: o.action, label: o.label, args: Object.fromEntries(clean), confirm: o.confirm !== false }];
+    const bound = Object.fromEntries(clean);
+    const fixed = constants(o.fixed, bound);
+    if (!fixed) return [];
+    return [{ action: o.action, label: o.label, args: bound, fixed, confirm: o.confirm !== false }];
   });
 }
 
-/** The body of one run: each arg takes the value of its field in `row`. A missing value is null. */
+/**
+ * The body of one run: the constants, then each arg with the value of its field in `row`. A
+ * missing value is null.
+ */
 export function rowArgs(spec: RowAction, row: Row): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
+  const out: Record<string, unknown> = { ...(spec.fixed ?? {}) };
   for (const [arg, field] of Object.entries(spec.args)) out[arg] = row[field] ?? null;
   return out;
 }

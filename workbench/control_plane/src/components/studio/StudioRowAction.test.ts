@@ -10,6 +10,7 @@
  * with the values of the row" turns red.
  * Mutation 3: show `ACTION_FAILED` in place of the door's words. "a refusal shows the message" turns red.
  * Mutation 4: drop `rowEnd={rowEnd}` from `StudioTable`. "draws one button on each row" turns red.
+ * Mutation 5: drop `...(spec.fixed ?? {})` from `rowArgs`. "a Reverse button sends exactly" turns red.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -24,7 +25,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import GenerativeUINode from "@/components/GenerativeUINode";
-import StudioTable from "@/components/studio/StudioTable";
+import StudioTable, { rowSubject } from "@/components/studio/StudioTable";
 import { clearAll, put } from "@/lib/dataCache";
 import { tableBlock } from "@/lib/studio/blocks";
 import { StudioDataContext } from "@/lib/studio/dataContext";
@@ -41,7 +42,9 @@ function fakeDoor(run: Run, scope = "t:rows"): StudioDataDoor & { run: ReturnTyp
   return { scope, read: async () => [], run: vi.fn(run) };
 }
 
-const REVERSE: RowAction = { action: "reverse", label: "Reverse", args: { reverses: "posting_id" }, confirm: true };
+const REVERSE: RowAction = { action: "reverse", label: "Reverse", args: { reverses: "posting_id" }, fixed: {}, confirm: true };
+/** The ledger shape of task 4729: a constant kind, and the posting id of the row. */
+const REVERSAL: RowAction = { action: "post_stock", label: "Reverse", args: { reverses: "posting_id" }, fixed: { kind: "reversal" }, confirm: true };
 const FIELDS: FieldSpec[] = [
   { key: "item", type: "text", label: "Item" },
   { key: "qty", type: "number", label: "Qty" },
@@ -61,10 +64,19 @@ describe("the model", () => {
 
   it("reads the row actions of a node and asks first unless the node says no", () => {
     expect(parseRowActions([{ action: "a", label: "Go", args: { x: "id" } }]))
-      .toEqual([{ action: "a", label: "Go", args: { x: "id" }, confirm: true }]);
+      .toEqual([{ action: "a", label: "Go", args: { x: "id" }, fixed: {}, confirm: true }]);
     expect(parseRowActions([{ action: "a", label: "Go", args: { x: "id" }, confirm: false }])[0].confirm).toBe(false);
     expect(parseRowActions([{ action: "a", label: " ", args: { x: "id" } }, { action: "a", label: "Go" }, "x", null])).toEqual([]);
     expect(parseRowActions(undefined)).toEqual([]);
+  });
+
+  it("sends the constants with the bound args, and drops a node whose constant collides or is reserved", () => {
+    expect(rowArgs(REVERSAL, ROWS[0])).toEqual({ kind: "reversal", reverses: "p-1" });
+    const read = parseRowActions([{ action: "post_stock", label: "Reverse", args: { reverses: "posting_id" }, fixed: { kind: "reversal" } }]);
+    expect(read[0].fixed).toEqual({ kind: "reversal" });
+    expect(parseRowActions([{ action: "a", label: "Go", args: { x: "id" }, fixed: { x: 1 } }])).toEqual([]);
+    expect(parseRowActions([{ action: "a", label: "Go", args: { x: "id" }, fixed: { org_id: "o" } }])).toEqual([]);
+    expect(parseRowActions([{ action: "a", label: "Go", args: { x: "id" }, fixed: { k: ["no"] } }])).toEqual([]);
   });
 
   it("counts a logic module and an object write as writes, and an object read as a read", () => {
@@ -111,6 +123,15 @@ describe("the ask-first run", () => {
     expect(flow.getState().error).not.toBe(ACTION_FAILED);
   });
 
+  it("a Reverse button sends exactly {kind: reversal, reverses: <the posting of the row>}", async () => {
+    const door = fakeDoor(async () => ({ ok: true }));
+    const flow = createAskFlow(door, REVERSAL.action, rowArgs(REVERSAL, ROWS[1]));
+    flow.ask();
+    await flow.confirm();
+    expect(door.run).toHaveBeenCalledTimes(1);
+    expect(door.run.mock.calls[0]).toEqual(["post_stock", { kind: "reversal", reverses: "p-2" }]);
+  });
+
   it("a rule refusal shows the rule and its own sentence", async () => {
     const door = fakeDoor(async () => ({
       ok: false, message: "Stock would go below zero.", data: { rule: "no_negative", message: "Stock would go below zero." },
@@ -132,6 +153,12 @@ describe("the Table", () => {
     expect((html.match(/data-row-action="reverse"/g) ?? []).length).toBe(ROWS.length);
     expect(html).toContain(">Reverse<");
     expect(door.run).not.toHaveBeenCalled();
+  });
+
+  it("names the row in the question: the first text field, else the id", () => {
+    expect(rowSubject(FIELDS, ROWS[0])).toBe("Bolt");
+    expect(rowSubject(FIELDS, { id: "e9", item: " ", qty: 1 })).toBe("e9");
+    expect(rowSubject([{ key: "qty", type: "number", label: "Qty" }], ROWS[1])).toBe("e2");
   });
 
   it("draws a known read with no question as the typed action button", () => {

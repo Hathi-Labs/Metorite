@@ -39,6 +39,18 @@ export function updateOf(source: StudioSource | null): string | null {
   return m ? `${m[1]}.update` : null;
 }
 
+/**
+ * The words that name a row in the question of a row action (STU task 4849): the first text
+ * field of the table with a value, else the id of the record.
+ */
+export function rowSubject(fields: readonly FieldSpec[], row: Row): string | null {
+  for (const f of fields) {
+    const v = row[f.key];
+    if (f.type === "text" && !f.many && typeof v === "string" && v.trim()) return v.trim();
+  }
+  return row.id === undefined || row.id === null ? null : String(row.id);
+}
+
 export interface StudioTableProps {
   /** The `data` of the node: `fields`, `title`, `filterable`, `editable`, `computed`. */
   data: Record<string, unknown>;
@@ -106,10 +118,11 @@ export default function StudioTable({ data, rows, door, source }: StudioTablePro
       render: (id) => {
         const row = readById.get(id);
         if (!row) return null;
-        return rowActions.map((a) => <StudioRowAction key={a.action + a.label} door={door} spec={a} row={row} />);
+        const subject = rowSubject(fields, row);
+        return rowActions.map((a) => <StudioRowAction key={a.action + a.label} door={door} spec={a} row={row} subject={subject} />);
       },
     };
-  }, [rowActions, readById, door]);
+  }, [rowActions, readById, door, fields]);
 
   // `shownRows` is a new list, so the names of the linked records come from the read rows.
   const grid = useMemo(() => gridData(data, shownRows, rowsMeta(rows)?.names), [data, shownRows, rows]);

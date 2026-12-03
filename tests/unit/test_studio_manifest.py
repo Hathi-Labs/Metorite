@@ -2484,3 +2484,40 @@ def test_row_actions_are_capped_and_strict() -> None:
     for e in validate_manifest(_ledger({**_REVERSE, "args": {"reverses": "row.nope"},
                                         "confirm": False})):
         assert words(e.message) <= 25, e.message
+
+
+# --- STU task 4849, round 2: constant body values of a row action -------------
+
+_REVERSAL = {"action": "reverse", "label": "Reverse", "args": {"reverses": "row.posting_id"},
+             "fixed": {"kind": "reversal"}, "confirm": True}
+
+
+def test_a_row_action_sends_constants_with_its_bound_args() -> None:
+    """The ledger shape: `kind: "reversal"` is a constant, `reverses` comes from the row."""
+    assert validate_manifest(_ledger(_REVERSAL)) == []
+    mixed = {**_REVERSAL, "fixed": {"kind": "reversal", "n": 2, "dry": False, "rate": 1.5}}
+    assert validate_manifest(_ledger(mixed)) == []
+
+
+def test_a_name_in_args_and_in_fixed_is_refused() -> None:
+    """Mutation: drop the `name in ra.args` check -> red."""
+    d = _ledger({**_REVERSAL, "fixed": {"reverses": "x"}})
+    one(d, "$.views[0].row_actions[0].fixed.reverses", contains="in `args` and in `fixed`")
+
+
+def test_fixed_is_capped_typed_and_named() -> None:
+    five = _ledger({**_REVERSAL, "fixed": {f"c{i}": "x" for i in range(5)}})
+    one(five, "$.views[0].row_actions[0].fixed", contains="at most 4")
+    for bad in ("x" * 81, [1], {"a": 1}, None):
+        one(_ledger({**_REVERSAL, "fixed": {"kind": bad}}),
+            "$.views[0].row_actions[0].fixed.kind", contains="A constant is text")
+    one(_ledger({**_REVERSAL, "fixed": {"Kind": "x"}}), "$.views[0].row_actions[0].fixed",
+        contains="lower case")
+
+
+def test_a_row_action_never_sends_a_tenant_a_member_or_the_form_key() -> None:
+    for name in ("key", "org_id", "organization_id", "tenant_id", "member_email", "user_id"):
+        one(_ledger({**_REVERSAL, "fixed": {name: "x"}}), "$.views[0].row_actions[0].fixed",
+            contains="from the session")
+        one(_ledger({**_REVERSAL, "args": {**_REVERSAL["args"], name: "row.id"}}),
+            "$.views[0].row_actions[0].args", contains="from the session")

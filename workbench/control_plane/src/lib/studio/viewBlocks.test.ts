@@ -472,7 +472,16 @@ describe("mapView: the row actions of a table (STU task 4849)", () => {
 
   it("puts each row action of the view on the table, with its args bound to row fields", () => {
     const m = mapView(table([close]), ctx({ actions: WITH_LOGIC }));
-    expect(rowActionsOf(m)).toEqual([{ action: "close", label: "Close", args: { visit: "id", note: "notes" }, confirm: true }]);
+    expect(rowActionsOf(m)).toEqual([{ action: "close", label: "Close", args: { visit: "id", note: "notes" }, fixed: {}, confirm: true }]);
+  });
+
+  it("carries the constants of a row action, and drops one that collides with an arg or is reserved", () => {
+    const m = mapView(table([{ ...close, fixed: { kind: "reversal" } }]), ctx({ actions: WITH_LOGIC }));
+    expect(rowActionsOf(m)).toMatchObject([{ fixed: { kind: "reversal" } }]);
+    const bad: Record<string, string>[] = [{ visit: "x" }, { key: "k" }, { tenant_id: "t" }];
+    for (const fixed of bad) {
+      expect(rowActionsOf(mapView(table([{ ...close, fixed }]), ctx({ actions: WITH_LOGIC })))).toBeUndefined();
+    }
   });
 
   it("hides the buttons from a viewer", () => {

@@ -145,6 +145,7 @@ NO_REACH: dict[str, str] = {
     "RowActionDef.label": "display text",
     "RowActionDef.args": "values of a row that the member reads, sent only through the counted action",
     "RowActionDef.confirm": "the button asks before it runs, inside the app",
+    "RowActionDef.fixed": "constant values of the manifest, sent only through the counted action",
     "Card.title": "a field of a counted read",
     "Card.meta": "fields of a counted read",
     "PageDef.id": "layout", "PageDef.title": "layout", "PageDef.cols": "layout",
@@ -210,7 +211,8 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "target": "none", "inputs": "none", "lines": "none", "row_actions": "sends",
     },
     # STU task 4849: a row button names an action, as `ViewDef.actions` does.
-    "RowActionDef": {"action": "sends", "label": "none", "args": "none", "confirm": "none"},
+    "RowActionDef": {"action": "sends", "label": "none", "args": "none", "fixed": "none",
+                     "confirm": "none"},
     # STU task 4848: the own inputs of a form of a logic action.
     "FormInputDef": {"key": "none", "type": "none", "label": "none", "required": "none",
                      "options": "none", "to": "none", "when": "none"},
