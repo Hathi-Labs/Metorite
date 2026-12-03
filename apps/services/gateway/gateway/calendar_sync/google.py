@@ -39,6 +39,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from acb_common.ical import norm_uid, recurrence_id_date, recurrence_id_timed
+from acb_common.invite import address
 
 from gateway.calendar_sync.http import CalendarHttp, Http
 from gateway.calendar_sync.provider import (
@@ -86,7 +87,7 @@ MIN_PAGE_SIZE = 10
 #: Only the fields the mapper reads, so a page is small.
 EVENT_FIELDS = (
     "nextPageToken,nextSyncToken,items(id,etag,updated,status,htmlLink,summary,"
-    "description,location,start,end,transparency,eventType,recurringEventId,iCalUID,"
+    "description,location,start,end,transparency,eventType,recurringEventId,iCalUID,organizer(email),"
     "originalStartTime,hangoutLink,conferenceData/entryPoints(entryPointType,uri),"
     "attendees(self,responseStatus))")
 #: A safety stop: 100 pages of up to 100 events in one read.
@@ -189,6 +190,8 @@ def map_event(item: Mapping[str, Any]) -> RemoteEvent | None:
         external_series_id=_text(item.get("recurringEventId"), 1024),
         updated=_updated(item.get("updated")),
         ical_uid=norm_uid(item.get("iCalUID")),
+        organizer_email=address((item.get("organizer") or {}).get("email")
+                                if isinstance(item.get("organizer"), Mapping) else None),
         my_rsvp=_my_rsvp(item),
     )
     original = item.get("originalStartTime")
