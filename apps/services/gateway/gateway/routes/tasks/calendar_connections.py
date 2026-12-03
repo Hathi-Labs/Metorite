@@ -29,6 +29,7 @@ the row lock that a sync takes before it writes. It sends no revoke (see
 
 from __future__ import annotations
 
+import asyncio
 import re
 import uuid
 from dataclasses import replace
@@ -442,7 +443,12 @@ _WRITE_SCOPE = "calendars.readwrite"
 
 #: The meetings with an answer in flight in THIS worker, so a double press
 #: sends one reply.
-_answering: set[tuple[str, str]] = set()
+_answering: set[tuple[str, str, str]] = set()
+
+#: How long an answer waits for the read that follows it. The web proxy stops
+#: at 30 seconds, so a slow full read must not turn a sent answer into "unknown".
+_READ_WAIT_S = 8.0
+_reads: set[asyncio.Task[Any]] = set()
 
 
 async def _answerable(db: Any, org: str, me: str, entry_id: str) -> Any:
@@ -465,7 +471,7 @@ async def answer_meeting(
     """
     org, me = _scope(user)
     eid = _connection_id(entry_id)  # a bad id is the same 404
-    key = (org, eid)
+    key = (org, me, eid)
     if key in _answering:
         raise HTTPException(status_code=409, detail="in_progress")
     _answering.add(key)
@@ -507,7 +513,11 @@ async def _answer(org: str, me: str, entry_id: str, answer: str) -> dict[str, st
         raise HTTPException(status_code=502, detail="refused") from None
     await _store_answer(org, me, entry_id, conn, answer)
     # The title look (tentative) and a removed meeting change only by a read.
-    await engine.sync_connection(org, cid, prov)
+    # The read goes on after the wait, and the answer does not depend on it.
+    task = asyncio.create_task(engine.sync_connection(org, cid, prov))
+    _reads.add(task)
+    task.add_done_callback(_reads.discard)
+    await asyncio.wait({task}, timeout=_READ_WAIT_S)
     return {"status": sent, "answer": answer}
 
 

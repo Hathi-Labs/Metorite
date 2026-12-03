@@ -284,9 +284,12 @@ class OutlookProvider:
         """
         action = RSVP_ACTIONS[answer]
         url = f"{g.GRAPH_BASE}/me/events/{quote(external_id, safe='')}"
-        event = await self._graph(
-            "GET", f"{url}?$select=isOrganizer,isCancelled,responseRequested,"
-                   "responseStatus,type", cred)
+        try:
+            event = await self._graph(
+                "GET", f"{url}?$select=isOrganizer,isCancelled,responseRequested,"
+                       "responseStatus,type", cred)
+        except CursorExpired:  # a 410: the meeting is gone
+            raise ProviderError("not_found") from None
         if not isinstance(event, Mapping):
             raise ProviderError("not_found")
         status = event.get("responseStatus")
@@ -304,9 +307,9 @@ class OutlookProvider:
                 "POST", f"{url}/{action}",
                 body={"sendResponse": event.get("responseRequested") is not False},
                 headers=g.read_headers(cred.access_token))
-        except ProviderError as exc:
-            if exc.code == "guard_refused":
-                raise  # the request never left
+        except ProviderError:
+            # The guard gives one word for a refusal before the send and for a
+            # timeout or a redirect after it. So every failure here is unknown.
             raise RsvpUnknown() from None
         code = reply.status_code
         if code in (200, 202, 204):

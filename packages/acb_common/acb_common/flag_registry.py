@@ -2127,6 +2127,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     app_owner_root_orgs
     app_requests_orgs
     assistant_chat_summary_orgs
+    calendar_rsvp_orgs
     chat_continue_orgs
     chat_packs_batch_orgs
     chat_paste_frame_orgs

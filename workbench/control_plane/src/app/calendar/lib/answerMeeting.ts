@@ -27,6 +27,8 @@ const LINES: Record<string, string> = {
   in_progress: "Your answer is on its way.",
   busy: "Outlook is busy. Try again in a minute.",
   unknown: UNKNOWN_LINE,
+  // The gateway has no Microsoft app, so nothing left.
+  outlook_not_configured: FAILED_LINE,
 };
 
 export type AnswerOutcome = { kind: "ok" } | { kind: "error"; message: string };

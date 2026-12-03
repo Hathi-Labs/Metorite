@@ -127,17 +127,23 @@ async def test_a_meeting_that_takes_no_answer_gets_no_reply(over: dict, code: st
 
 
 class _Dead(FakeHttp):
+    def __init__(self, code: str = "transport") -> None:
+        super().__init__()
+        self.code = code
+
     async def send_json(self, method: str, url: str, **kw: Any) -> Any:
         self.calls.append((method, url, None, kw.get("body")))
-        raise ProviderError("transport")
+        raise ProviderError(self.code)
 
 
 @pytest.mark.asyncio
 async def test_a_reply_with_no_known_result_is_unknown_and_goes_once() -> None:
-    dead = _Dead().on("GET", EVENT, live())
-    with pytest.raises(outlook.RsvpUnknown):
-        await prov(dead).respond(cred(), "EV1", "accepted")
-    assert len(posts(dead)) == 1
+    # "guard_refused" is also the guard's word for a timeout AFTER the send.
+    for code in ("transport", "guard_refused"):
+        dead = _Dead(code).on("GET", EVENT, live())
+        with pytest.raises(outlook.RsvpUnknown):
+            await prov(dead).respond(cred(), "EV1", "accepted")
+        assert len(posts(dead)) == 1
     for status in (500, 503, 504):
         http = graph(reply=answer({}, status))
         with pytest.raises(outlook.RsvpUnknown):
@@ -159,6 +165,36 @@ async def test_a_hostile_event_id_stays_one_path_part() -> None:
     http = FakeHttp().on("GET", "/me/events/a%2F..%2Fb%3Fc", live()).on(
         "POST", "/me/events/a%2F..%2Fb%3Fc/accept", answer(None, 202))
     assert await prov(http).respond(cred(), "a/../b?c", "accepted") == "sent"
+
+
+@pytest.mark.asyncio
+async def test_a_slow_reply_through_the_real_guard_is_unknown(monkeypatch) -> None:
+    """The real door: ``CalendarHttp`` and ``outbound_guard``, with the send
+    stubbed to refuse as its total timeout does."""
+    from gateway import outbound_guard
+    from gateway.calendar_sync.http import CalendarHttp
+
+    sent: list[str] = []
+
+    async def guard(method: str, url: str, **kw: Any) -> Any:
+        sent.append(method)
+        if method == "GET":
+            return live()
+        raise outbound_guard.OutboundRefused("graph.microsoft.com", "timeout")
+
+    monkeypatch.setattr(outbound_guard, "request_https", guard)
+    door = CalendarHttp(outlook.OUTLOOK_HOSTS)
+    with pytest.raises(outlook.RsvpUnknown):
+        await prov(door).respond(cred(), "EV1", "accepted")
+    assert sent == ["GET", "POST"]
+
+
+@pytest.mark.asyncio
+async def test_a_meeting_that_is_gone_gets_no_reply() -> None:
+    http = graph(answer({}, 410))
+    with pytest.raises(ProviderError) as err:
+        await prov(http).respond(cred(), "EV1", "accepted")
+    assert err.value.code == "not_found" and posts(http) == []
 
 
 # ── R8: the route ──────────────────────────────────────────────────────────
