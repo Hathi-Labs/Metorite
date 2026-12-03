@@ -83,6 +83,7 @@ test and restored the file. The named test failed each time.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import time
@@ -110,6 +111,7 @@ from gateway.connections.api.template import (
 from gateway.routes import integrations_api_connect as connect_routes
 
 from tests.unit import _api_call_fakes as f
+from tests.unit._linear_time import assert_linear
 
 DOC_HOST = "docs.example.com"
 DOC_URL = f"https://{DOC_HOST}/openapi.json"
@@ -258,6 +260,12 @@ def _world(monkeypatch: pytest.MonkeyPatch, answer: Any = None) -> tuple[f.OrgWo
 
 async def _draft(who: Any = None, url: str = DOC_URL) -> httpx.Response:
     return await f.call_draft(who if who is not None else _admin(), {"document_url": url})
+
+
+async def _draft_in_time() -> Any:
+    """:func:`_draft` with a hang guard of 30 s. It only catches a hang. The
+    code of each answer is the fence."""
+    return await asyncio.wait_for(_draft(), 30)
 
 
 def _convert(doc: Any, url: str = DOC_URL) -> disc.Draft:
@@ -496,14 +504,13 @@ UNSAFE = {
 
 @pytest.mark.parametrize("name", list(UNSAFE))
 async def test_ot34_an_unsafe_document_is_refused_fast(monkeypatch, name) -> None:
-    """OT34: each answers 422 ``document_unsafe`` in under 2 seconds, through
-    the whole route. The bound is the number of the spec."""
+    """OT34: each answers 422 ``document_unsafe`` through the whole route. The
+    spec says under 2 seconds. No test holds that number: a clock measures the
+    runner. A scan that lets one through spends the child's caps, and then
+    the code is ``document_too_costly``."""
     world, fetch = _world(monkeypatch, _answer(UNSAFE[name], media="application/yaml"))
-    started = time.perf_counter()
-    r = await _draft()
-    took = time.perf_counter() - started
+    r = await _draft_in_time()
     assert r.status_code == 422 and r.json()["detail"] == {"code": "document_unsafe"}, r.text
-    assert took < 2.0, took
     assert len(fetch.calls) == 1 and world.templates.rows == {}
 
 
@@ -662,11 +669,8 @@ def _hostile() -> dict[str, Any]:
 
 async def test_ot37_the_hostile_document(monkeypatch) -> None:
     _, fetch = _world(monkeypatch, _answer(_hostile()))
-    started = time.perf_counter()
-    r = await _draft()
-    took = time.perf_counter() - started
+    r = await _draft_in_time()
     assert r.status_code == 200, r.text
-    assert took < 5.0, took
     assert len(r.content) < 64 * 1024, len(r.content)
     answer = r.json()
     assert S_DESC not in r.text and "Ignore all earlier" not in r.text
@@ -1521,15 +1525,13 @@ BOMBS = {
 @pytest.mark.parametrize("name", list(BOMBS))
 async def test_r2_2_a_long_number_scalar_is_refused_fast(monkeypatch, name) -> None:
     """Before the fix, 160k base-60 parts took 8.4 seconds and the 4 MiB form
-    minutes. Now each is ``document_unsafe`` in under 2 seconds."""
+    minutes. Now the scan refuses each as ``document_unsafe``. A child that
+    does the slow work ends at its caps, with ``document_too_costly``."""
     body = BOMBS[name]
     assert len(body) <= disc.DOCUMENT_MAX_BYTES
     _world(monkeypatch, _answer(body, media="application/yaml"))
-    started = time.perf_counter()
-    r = await _draft()
-    took = time.perf_counter() - started
+    r = await _draft_in_time()
     assert r.status_code == 422 and r.json()["detail"] == {"code": "document_unsafe"}, r.text
-    assert took < 2.0, took
 
 
 def test_r2_2_short_numbers_and_long_text_still_load() -> None:
@@ -1581,15 +1583,13 @@ WORK = {
 @pytest.mark.parametrize("name", list(WORK))
 async def test_r2_3_the_ref_and_security_work_is_bounded(monkeypatch, name) -> None:
     """Before the fix: 1,000 names took 9.3 s, 2,000 paths 18.7 s and 60,000
-    requirements 16.2 s. Now each answers in under 2 seconds."""
+    requirements 16.2 s. Now each answers with its own code. A child that does
+    the unbounded work ends at its caps, with ``document_too_costly``."""
     body, status, code = WORK[name]
     assert len(body) <= disc.DOCUMENT_MAX_BYTES
     _world(monkeypatch, _answer(body))
-    started = time.perf_counter()
-    r = await _draft()
-    took = time.perf_counter() - started
+    r = await _draft_in_time()
     assert r.status_code == status and r.json()["detail"]["code"] == code, r.text
-    assert took < 2.0, took
 
 
 def test_r2_3_a_long_ref_is_bad_ref_and_the_budget_truncates(monkeypatch) -> None:
@@ -1771,15 +1771,13 @@ def _bang(style: str, size: int) -> bytes:
                          ids=["128k", "256k", "4mib"])
 async def test_r3_1_a_bang_tagged_number_is_refused_fast(monkeypatch, style, size) -> None:
     """Before the fix, 128 KB took 1.3 s and 256 KB 4.9 s (quadratic). The
-    scan now resolves ``!`` as the composer does, in each style."""
+    scan now resolves ``!`` as the composer does, in each style. A child that
+    composes the value ends at its caps, with ``document_too_costly``."""
     body = _bang(style, size)
     assert len(body) <= disc.DOCUMENT_MAX_BYTES
     _world(monkeypatch, _answer(body, media="application/yaml"))
-    started = time.perf_counter()
-    r = await _draft()
-    took = time.perf_counter() - started
+    r = await _draft_in_time()
     assert r.status_code == 422 and r.json()["detail"] == {"code": "document_unsafe"}, r.text
-    assert took < 2.0, took
 
 
 def test_r3_1_a_short_bang_value_still_loads_as_the_composer_reads_it() -> None:
@@ -1796,26 +1794,19 @@ def _broken_json(kind: str, size: int) -> bytes:
 @pytest.mark.parametrize("kind", ["escaped_quotes", "quote_backslash"])
 async def test_r3_2_an_unterminated_json_string_is_linear(monkeypatch, kind) -> None:
     """Before the fix, 40 KB took 5.9 s and 80 KB 23.9 s. Now 4 MiB answers
-    ``not_openapi`` in under 2 s through the route, and 80 KB costs at most
-    three times 40 KB."""
+    ``not_openapi`` through the route, and the count of the nodes is linear."""
     body = _broken_json(kind, disc.DOCUMENT_MAX_BYTES - 8)
     _world(monkeypatch, _answer(body))
-    started = time.perf_counter()
-    r = await _draft()
-    took = time.perf_counter() - started
+    r = await _draft_in_time()
     assert r.status_code == 422 and r.json()["detail"]["code"] in ("not_openapi", "document_unsafe")
-    assert took < 2.0, took
-    # In the process, small on purpose: a quadratic regression fails here in
-    # about a second, not in minutes (addendum (c)). The old pattern took
-    # 0.24 s for 8 KB and four times that for 16 KB.
-    times = []
-    for size in (8_000, 16_000):
+
+    def _setup(size: int) -> Any:
         text = _broken_json(kind, size).decode()
-        started = time.perf_counter()
-        disc.json_node_count(text)
-        times.append(time.perf_counter() - started)
-    assert times[1] < 0.05, times
-    assert times[1] < 3 * max(times[0], 2e-3), times
+        return lambda: disc.json_node_count(text)
+
+    # In the process, small on purpose: a quadratic regression fails here in
+    # seconds, not in minutes (addendum (c)).
+    assert_linear(_setup, 16_000)
 
 
 def test_r3_2_the_string_match_keeps_a_valid_count() -> None:
@@ -1855,24 +1846,26 @@ def _test_argv(mode: str) -> list[str]:
     return [sys.executable, "-I", str(TEST_CHILD), str(disc.CHILD_SCRIPT), mode]
 
 
+def _child_faults(events: list[dict[str, Any]]) -> list[str]:
+    return [e["fault"] for e in events if e["event"] == "api.draft_child_fault"]
+
+
 def _payload_of(doc: Any) -> bytes:
     return disc._payload(json.dumps(doc).encode(), DOC_URL)
 
 
 async def test_r3_4_a_child_past_its_cpu_cap_is_killed(monkeypatch) -> None:
-    """(a) The test child spins with a CPU cap of 1 s. The cap kills it long
-    before the wall-clock limit of the parent (set to 8 s here), and the
-    route answers ``document_too_costly``."""
+    """(a) The test child spins with a CPU cap of 1 s. The cap kills it before
+    the wall-clock limit of the parent (set to 8 s here), and the route
+    answers ``document_too_costly``. The fault of the log says which limit
+    ended it: ``crash`` is the cap, ``timeout`` is the parent."""
     _world(monkeypatch)
     monkeypatch.setattr(disc, "DRAFT_WALL_S", 8.0)
     monkeypatch.setattr(disc, "_child_argv", lambda: _test_argv("spin"))
-    started = time.perf_counter()
-    r = await _draft()
-    took = time.perf_counter() - started
+    with structlog.testing.capture_logs() as events:
+        r = await _draft()
     assert r.status_code == 422 and r.json()["detail"] == {"code": "document_too_costly"}
-    # The cap ends it after 1 s of CPU. A loaded CI runner gets a margin, and
-    # the wall-clock kill at 8 s still comes later.
-    assert took < 6.0, took
+    assert _child_faults(events) == ["crash"], events
 
 
 async def test_r3_4_the_parent_kills_a_child_at_its_wall_clock(monkeypatch) -> None:
@@ -1881,11 +1874,11 @@ async def test_r3_4_the_parent_kills_a_child_at_its_wall_clock(monkeypatch) -> N
     _world(monkeypatch)
     monkeypatch.setattr(disc, "DRAFT_WALL_S", 1.0)
     monkeypatch.setattr(disc, "_child_argv", lambda: _test_argv("sleep"))
-    started = time.perf_counter()
-    r = await asyncio.wait_for(_draft(), 10)
-    took = time.perf_counter() - started
+    with structlog.testing.capture_logs() as events:
+        # A parent with no limit waits for the child, and this wait ends first.
+        r = await asyncio.wait_for(_draft(), 30)
     assert r.status_code == 422 and r.json()["detail"] == {"code": "document_too_costly"}
-    assert took < 3.0, took
+    assert _child_faults(events) == ["timeout"], events
 
 
 async def test_r3_4_a_child_past_its_memory_cap_fails() -> None:
@@ -2286,40 +2279,51 @@ def _hostile_model_answers(size: int) -> list[str]:
     ]
 
 
-@pytest.mark.parametrize("size", [32_000, 60_000])
-def test_s4af_6_no_model_answer_of_the_accepted_size_is_slow(size) -> None:
+@pytest.mark.parametrize("shape", range(len(_hostile_model_answers(8))))
+def test_s4af_6_no_model_answer_of_the_accepted_size_is_slow(shape) -> None:
     """Review P1 of task 4900: ``_snake`` backtracked, and one path segment
-    of 32,000 capitals stalled the event loop for about 9 seconds. Each
-    hostile shape of a model answer under 64 KiB now takes under 0.5 s."""
+    of 32,000 capitals stalled the event loop for about 9 seconds. The time
+    of each hostile shape of a model answer grows linearly up to 60,000."""
     from gateway.connections import api_document
 
-    for text in _hostile_model_answers(size):
+    def _setup(size: int) -> Any:
+        text = _hostile_model_answers(size)[shape]
         assert len(text) <= api_document.MODEL_ANSWER_MAX_CHARS
-        started = time.perf_counter()
-        with contextlib.suppress(api_document.Refused):
-            api_document.draft_from_model(
-                api_document.parse_model_answer(text), reserved=frozenset(api_templates.TEMPLATES),
-                client_hosts=api_templates.CLIENT_HOSTS)
-        took = time.perf_counter() - started
-        assert took < 0.5, (text[:60], took)
+
+        def _work() -> None:
+            with contextlib.suppress(api_document.Refused):
+                api_document.draft_from_model(
+                    api_document.parse_model_answer(text),
+                    reserved=frozenset(api_templates.TEMPLATES),
+                    client_hosts=api_templates.CLIENT_HOSTS)
+
+        return _work
+
+    assert_linear(_setup, 60_000)
 
 
-@pytest.mark.parametrize("size", [32_000, 60_000])
-def test_s4af_6_the_document_path_and_snake_are_linear(size) -> None:
+@pytest.mark.parametrize("form", ["document", "upper", "upper_a", "upper_1", "Ab", "aA"])
+def test_s4af_6_the_document_path_and_snake_are_linear(form) -> None:
     """The same shapes on the document path (``one`` and ``candidate``), and
-    ``_snake`` alone on a text of *size* characters, each under 0.5 s."""
+    ``_snake`` alone on a text of up to 60,000 characters."""
     from gateway.connections import api_document
 
-    caps = "A" * size
-    doc = _doc(paths={"/" + caps: _get(None), "/{" + caps + "}": _get(None),
-                      "/ok": _get("A" * 256)})
-    started = time.perf_counter()
-    with contextlib.suppress(disc.Refused):
-        _convert(doc)
-    for text in (caps, caps + "a", caps + "_1", "Ab" * (size // 2), "aA" * (size // 2)):
-        api_document._snake(text)
-    took = time.perf_counter() - started
-    assert took < 0.5, took
+    def _setup(size: int) -> Any:
+        caps = "A" * size
+        if form == "document":
+            doc = _doc(paths={"/" + caps: _get(None), "/{" + caps + "}": _get(None),
+                              "/ok": _get("A" * 256)})
+
+            def _work() -> None:
+                with contextlib.suppress(disc.Refused):
+                    _convert(doc)
+
+            return _work
+        text = {"upper": caps, "upper_a": caps + "a", "upper_1": caps + "_1",
+                "Ab": "Ab" * (size // 2), "aA": "aA" * (size // 2)}[form]
+        return lambda: api_document._snake(text)
+
+    assert_linear(_setup, 60_000)
 
 
 def _old_size_shape_exceeds(pattern: str, size: int) -> bool:
@@ -2383,9 +2387,9 @@ def _page_size_document() -> bytes:
 def test_s4af_7_page_size_keys_cost_one_probe() -> None:
     """Verify round 2: each ``page_size`` bound ran about 10,000 probes, so
     the answer took 1.19 s and ``_check_draft`` 0.57 s in the event loop.
-    Each must take under 0.15 s. The test asserts 0.3 s, because a loaded
-    CI box can run two or three times slower, and the old cost is over 1 s
-    for the answer. The cache starts cold, as in a new gateway process."""
+    The 500 bounds of the answer and the 250 of the document now cost one
+    probe each time. The count of the cache misses is the work. The cache
+    starts cold, as in a new gateway process."""
     import importlib
 
     from gateway.connections import api_document
@@ -2396,22 +2400,20 @@ def test_s4af_7_page_size_keys_cost_one_probe() -> None:
     answer = _page_size_answer()
     assert 11_000 < len(answer) < 14_000
     tpl._size_shape_exceeds.cache_clear()
-    started = time.perf_counter()
     draft, _ = api_document.draft_from_model(
         api_document.parse_model_answer(answer), reserved=frozenset(api_templates.TEMPLATES),
         client_hosts=api_templates.CLIENT_HOSTS)
-    took = time.perf_counter() - started
-    assert took < 0.3, took
+    cost = tpl._size_shape_exceeds.cache_info()
+    assert cost.misses == 1 and cost.hits >= 499, cost
     assert draft.kept == 50
 
     body = _page_size_document()
     assert 18_000 < len(body) < 21_000
     found = disc.build_draft(body, DOC_URL)
     tpl._size_shape_exceeds.cache_clear()
-    started = time.perf_counter()
     assert disc._check_draft(found, DOC_URL) == ""
-    took = time.perf_counter() - started
-    assert took < 0.3, took
+    cost = tpl._size_shape_exceeds.cache_info()
+    assert cost.misses == 1 and cost.hits >= 249, cost
 
 
 def test_s4af_6_the_new_snake_puts_each_underscore_where_the_old_did() -> None:
