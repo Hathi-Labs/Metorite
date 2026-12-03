@@ -46,7 +46,7 @@ _KEEP = ", ".join(
 #: CE-17. The identity of the event across sources. A copy of a provider event
 #: takes the new value, and a Metorite row keeps its own. A null never clears a
 #: stored value.
-_IDENTITY = ("ical_uid", "recurrence_id")
+_IDENTITY = ("ical_uid", "recurrence_id", "organizer_email")
 _KEEP_IDENTITY = ", ".join(
     f"{c} = CASE WHEN calendar_entries.kind = 'external' "
     f"THEN COALESCE(EXCLUDED.{c}, calendar_entries.{c}) "
@@ -62,11 +62,11 @@ _UPSERT_SQL = (
     "notes, location, starts_at, ends_at, start_date, end_date, tz, status, "
     "busy, conference_url, source, connection_id, external_id, etag, "
     "external_url, external_series_id, original_start, original_start_date, "
-    "ical_uid, recurrence_id) "
+    "ical_uid, recurrence_id, organizer_email) "
     "VALUES (CAST(:org AS uuid), :owner, 'external', :title, :notes, :location, "
     ":starts_at, :ends_at, :start_date, :end_date, :tz, :status, :busy, "
     ":conference_url, :source, CAST(:conn AS uuid), :external_id, :etag, :url, "
-    ":series, :original_start, :original_start_date, :ical_uid, :recurrence_id) "
+    ":series, :original_start, :original_start_date, :ical_uid, :recurrence_id, :organizer_email) "
     "ON CONFLICT (organization_id, connection_id, external_id) "
     "WHERE connection_id IS NOT NULL AND external_id IS NOT NULL DO UPDATE SET "
     f"{_KEEP}, {_KEEP_IDENTITY}, etag = EXCLUDED.etag, external_url = EXCLUDED.external_url, "
@@ -79,7 +79,7 @@ _DELETE_SQL = (
     "DELETE FROM calendar_entries WHERE organization_id = CAST(:org AS uuid) "
     "AND connection_id = CAST(:conn AS uuid) AND kind = 'external' "
     "AND external_id = :external_id "
-    "RETURNING owner_email, ical_uid, recurrence_id, external_series_id")
+    "RETURNING owner_email, ical_uid, recurrence_id, external_series_id, organizer_email")
 
 #: CE-17, behind ``CALENDAR_INVITES_ORGS``. The provider deleted an event, so
 #: the mailed invite of the same event must not come back as a live one. It
@@ -91,14 +91,17 @@ _DELETE_SQL = (
 #: instance with no known original start, which names no one invite.
 _SERIES_INVITE = "i.recurrence IS NOT NULL AND i.recurrence_id IS NULL"
 _CANCEL_INVITE_SQL = (
-    "UPDATE calendar_entries i SET status = 'cancelled', updated_at = now() "
+    "UPDATE calendar_entries i SET status = 'cancelled', updated_at = now(), "
+    "cancelled_at = COALESCE(i.cancelled_at, now()) "
     "WHERE i.organization_id = CAST(:org AS uuid) AND i.owner_email = :owner "
     "AND i.kind = 'invite' AND i.ical_uid = :uid AND i.status <> 'cancelled' "
+    "AND i.organizer_email = :organizer "
     f"AND (({_SERIES_INVITE}) OR (CAST(:one AS boolean) "
     "AND i.recurrence_id IS NOT DISTINCT FROM CAST(:rid AS text))) "
     "AND NOT EXISTS (SELECT 1 FROM calendar_entries s "
     "WHERE s.organization_id = i.organization_id AND s.owner_email = i.owner_email "
     "AND s.ical_uid = i.ical_uid AND s.connection_id IS NOT NULL "
+    "AND s.organizer_email = i.organizer_email "
     f"AND (({_SERIES_INVITE}) OR s.recurrence_id IS NOT DISTINCT FROM i.recurrence_id))")
 
 _PRUNE_SQL = (
@@ -163,6 +166,7 @@ async def apply_changes(
             "original_start": ev.original_start,
             "original_start_date": ev.original_start_date,
             "ical_uid": ev.ical_uid, "recurrence_id": ev.recurrence_id,
+            "organizer_email": ev.organizer_email,
         })).first()
         if row is None:
             continue  # same etag: nothing to do
@@ -180,6 +184,6 @@ async def apply_changes(
         if old.ical_uid:
             await db.execute(text(_CANCEL_INVITE_SQL), {
                 "org": org, "owner": old.owner_email, "uid": old.ical_uid,
-                "rid": old.recurrence_id,
+                "rid": old.recurrence_id, "organizer": old.organizer_email,
                 "one": bool(old.recurrence_id) or not old.external_series_id})
     return WriteStats(added, updated, removed, skipped)

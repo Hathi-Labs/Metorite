@@ -506,9 +506,13 @@ def _same_event(a: str, b: str) -> str:
 
 def _invite_of(invite: str, synced: str) -> str:
     """True when the synced row *synced* is the event of the invite *invite*.
+    Both name the same organizer (CE-16a). A stranger who knows a UID can put
+    an event with it in an account, but then the organizer differs, and both
+    show.
     An invite for a whole series (a rule and no RECURRENCE-ID) is the event of
     every synced instance with its UID."""
     return (
+        f"{invite}.organizer_email = {synced}.organizer_email AND "
         f"(({invite}.recurrence IS NOT NULL AND {invite}.recurrence_id IS NULL "
         f"AND {invite}.ical_uid = {synced}.ical_uid) "
         f"OR (({invite}.recurrence IS NULL OR {invite}.recurrence_id IS NOT NULL) "
@@ -553,6 +557,14 @@ _LINKED_MAIL = (
 )
 
 
+#: A mailed invite of a stranger waits in "New invites", and never on the grid
+#: or in the chat (rule 8). A cancelled invite shows struck for 24 hours.
+_ON_THE_GRID = (
+    "NOT (e.kind = 'invite' AND (e.invite_list IS NOT DISTINCT FROM 'new' "
+    "OR (e.status = 'cancelled' AND e.cancelled_at < now() - interval '24 hours')))"
+)
+
+
 def _read_sql(invites: bool) -> str:
     """The window read. With the invites flag off, no mailed entry shows and no
     match runs."""
@@ -561,7 +573,8 @@ def _read_sql(invites: bool) -> str:
         return sql + " WHERE e.kind <> 'invite'" + _ORDER_SQL
     sql = sql.replace(
         "SELECT e.*, ", f"SELECT e.*, {_LINKED_MAIL} AS linked_mail_id, ", 1)
-    return sql + f" WHERE {_NOT_SHADOWED_INVITE} AND {_NOT_SECOND_COPY}" + _ORDER_SQL
+    where = " AND ".join((_ON_THE_GRID, _NOT_SHADOWED_INVITE, _NOT_SECOND_COPY))
+    return sql + " WHERE " + where + _ORDER_SQL
 
 
 def _with_mail(data: dict[str, Any], row: Any) -> dict[str, Any]:

@@ -1,0 +1,189 @@
+"""The writer of a mailed invite (WS-CAL CE-16a).
+
+Spec: ``project-docs/specs/calendar_events_reminders.md`` §8.4 rules 1, 2, 4
+and 8. :func:`apply_invite` takes one parsed invite
+(``acb_common.invite.parse_invite``) and writes at most one private ``invite``
+entry of one member. **No mail path calls it yet.** CE-16b and CE-16c do.
+
+**Identity (R5).** The caller gives the organization of its own session and the
+id of the mailbox. The owner, the address and the shared mark come from the
+``email_accounts`` row, read in this transaction. No field of the mail ever
+names the owner.
+
+**Who may change an invite.** Only mail from the organizer that the entry
+keeps. A sender can forge a From line, and Metorite reads no
+``Authentication-Results`` yet, so the flip waits for that question.
+
+**A stranger** (rule 8) is a sender or an organizer that the stored data does
+not know: not a member of the organization, not a contact that a person added,
+and not an address that the member wrote to. The answer is stored when the
+invite arrives.
+
+Fence: ``tests/unit/test_calendar_mail_invites.py``.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from acb_common.invite import Invite, address
+from sqlalchemy import text
+
+from gateway.calendar_sync.flags import invites_allowed
+from gateway.calendar_sync.provider import clean_title
+
+#: Mail in these folders makes no invite: the member's own, or unwanted.
+SKIPPED_FOLDERS = frozenset({"SENT", "DRAFT", "DRAFTS", "TRASH", "JUNK", "SPAM"})
+
+_ACCOUNT_SQL = (
+    "SELECT lower(user_id) AS owner, lower(email_address) AS address, "
+    "shared_since IS NOT NULL AS shared FROM email_accounts "
+    "WHERE id = CAST(:account AS uuid) AND organization_id = CAST(:org AS uuid)")
+
+
+def _recipients(column: str) -> str:
+    return (f"CASE WHEN jsonb_typeof(g.{column}) = 'array' "
+            f"THEN g.{column} ELSE '[]'::jsonb END")
+
+
+#: One row, true when the stored data knows the address.
+_KNOWN_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM app_user u "
+    "WHERE u.organization_id = CAST(:org AS uuid) AND lower(u.email) = :who "
+    "AND u.status IS DISTINCT FROM 'removed') "
+    "OR EXISTS (SELECT 1 FROM crm_contacts c "
+    "WHERE c.organization_id = CAST(:org AS uuid) AND lower(c.email) = :who "
+    "AND c.source IN ('manual', 'import')) "
+    # A `signature` contact comes from received mail, so a stranger makes one.
+    "OR EXISTS (SELECT 1 FROM email_contacts k "
+    "JOIN email_accounts m ON m.id = k.account_id "
+    "WHERE m.organization_id = CAST(:org AS uuid) AND lower(m.user_id) = :owner "
+    "AND m.shared_since IS NULL AND lower(k.email) = :who "
+    "AND (k.source IN ('user', 'import') OR cardinality(k.manual_fields) > 0)) "
+    "OR EXISTS (SELECT 1 FROM email_messages g "
+    "JOIN email_accounts m ON m.id = g.account_id "
+    "WHERE m.organization_id = CAST(:org AS uuid) AND lower(m.user_id) = :owner "
+    "AND m.shared_since IS NULL AND upper(g.folder) = 'SENT' "
+    "AND EXISTS (SELECT 1 FROM jsonb_array_elements("
+    f"{_recipients('to_addresses')} || {_recipients('cc_addresses')} "
+    f"|| {_recipients('bcc_addresses')}) x WHERE lower(x->>'email') = :who)) AS known")
+
+#: The entries of one invite. A cancel of a whole series takes each instance.
+_FIND_SQL = (
+    "SELECT id, organizer_email, ical_sequence, ical_dtstamp, recurrence_id "
+    "FROM calendar_entries WHERE organization_id = CAST(:org AS uuid) "
+    "AND owner_email = :owner AND kind = 'invite' AND ical_uid = :uid "
+    "AND (recurrence_id IS NOT DISTINCT FROM CAST(:rid AS text) "
+    "OR CAST(:every AS boolean)) ORDER BY id FOR UPDATE")
+
+_FIELDS = ("title", "notes", "location", "starts_at", "ends_at", "start_date",
+           "end_date", "tz", "recurrence", "conference_url")
+
+_INSERT_SQL = (
+    "INSERT INTO calendar_entries (organization_id, owner_email, kind, source, "
+    f"{', '.join(_FIELDS)}, status, cancelled_at, ical_uid, recurrence_id, "
+    "organizer_email, ical_sequence, ical_dtstamp, invite_list, "
+    "mail_message_id, mail_account_id) "
+    "VALUES (CAST(:org AS uuid), :owner, 'invite', 'email', "
+    f"{', '.join(':' + f for f in _FIELDS)}, :status, "
+    "CASE WHEN :status = 'cancelled' THEN now() END, :uid, :rid, :organizer, "
+    ":sequence, :stamp, :list, CAST(:message AS uuid), CAST(:account AS uuid)) "
+    "ON CONFLICT DO NOTHING RETURNING id")
+
+_UPDATE_SQL = (
+    f"UPDATE calendar_entries SET {', '.join(f'{f} = :{f}' for f in _FIELDS)}, "
+    "status = 'confirmed', cancelled_at = NULL, ical_sequence = :sequence, "
+    "ical_dtstamp = :stamp, mail_message_id = CAST(:message AS uuid), "
+    "mail_account_id = CAST(:account AS uuid), updated_at = now() "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = :id")
+
+_CANCEL_SQL = (
+    "UPDATE calendar_entries SET status = 'cancelled', "
+    "cancelled_at = COALESCE(cancelled_at, now()), ical_sequence = :sequence, "
+    "ical_dtstamp = :stamp, updated_at = now() "
+    "WHERE organization_id = CAST(:org AS uuid) AND id = :id")
+
+_ATTENDEE_SQL = (
+    "INSERT INTO calendar_entry_attendees "
+    "(organization_id, entry_id, member_email, email, role, rsvp) "
+    "VALUES (CAST(:org AS uuid), :entry, :member, :email, :role, 'needs_action') "
+    "ON CONFLICT DO NOTHING")
+
+
+def _newer(invite: Invite, row: Any) -> bool:
+    """A higher SEQUENCE wins. In one SEQUENCE, a newer DTSTAMP wins."""
+    stored = row.ical_sequence or 0
+    if invite.sequence != stored:
+        return invite.sequence > stored
+    return invite.stamp is not None and (
+        row.ical_dtstamp is None or invite.stamp > row.ical_dtstamp)
+
+
+async def _known(db: Any, org: str, owner: str, mailbox: str, who: str) -> bool:
+    if who in (owner, mailbox):
+        return True
+    row = (await db.execute(text(_KNOWN_SQL), {
+        "org": org, "owner": owner, "who": who})).one()
+    return bool(row.known)
+
+
+async def apply_invite(
+    db: Any, org: str, account_id: str, invite: Invite, *,
+    message_id: str | None, from_email: str | None, folder: str,
+) -> str:
+    """Write *invite*, which came in one mail of one mailbox. The answer is a
+    word for the log: ``off``, ``skipped``, ``refused``, ``unchanged``,
+    ``added``, ``updated`` or ``cancelled``. The caller commits."""
+    if not invites_allowed(org):
+        return "off"
+    if (folder or "").strip().upper() in SKIPPED_FOLDERS:
+        return "skipped"
+    box = (await db.execute(text(_ACCOUNT_SQL), {"account": account_id, "org": org})).first()
+    # A shared mailbox adds no event to the calendar of any member (rule 1).
+    if box is None or box.shared or not box.owner or box.address not in invite.attendees:
+        return "skipped"
+    sender = address(from_email)
+    if sender is None:
+        return "skipped"
+    cancel = invite.method == "CANCEL"
+    rows = (await db.execute(text(_FIND_SQL), {
+        "org": org, "owner": box.owner, "uid": invite.uid, "rid": invite.recurrence_id,
+        "every": cancel and invite.recurrence_id is None})).fetchall()
+    if rows:
+        mine = [r for r in rows
+                if r.organizer_email == sender and invite.organizer in (None, sender)]
+        if not mine:
+            return "refused"
+        fresh = [r for r in mine if _newer(invite, r)]
+        for row in fresh:
+            params: dict[str, Any] = {
+                "org": org, "id": row.id, "sequence": invite.sequence, "stamp": invite.stamp}
+            if not cancel:
+                params |= _values(invite) | {"message": message_id, "account": account_id}
+            await db.execute(text(_CANCEL_SQL if cancel else _UPDATE_SQL), params)
+        if not fresh:
+            return "unchanged"
+        return "cancelled" if cancel else "updated"
+    organizer = invite.organizer or sender
+    known = (await _known(db, org, box.owner, box.address, sender)
+             and await _known(db, org, box.owner, box.address, organizer))
+    made = (await db.execute(text(_INSERT_SQL), _values(invite) | {
+        "org": org, "owner": box.owner, "status": "cancelled" if cancel else "confirmed",
+        "uid": invite.uid, "rid": invite.recurrence_id, "organizer": organizer,
+        "sequence": invite.sequence, "stamp": invite.stamp,
+        "list": "grid" if known else "new",
+        "message": message_id, "account": account_id})).first()
+    if made is None:
+        return "unchanged"  # another read of the same mail wrote it first
+    await db.execute(text(_ATTENDEE_SQL), {
+        "org": org, "entry": made.id, "member": box.owner, "email": None, "role": "attendee"})
+    if organizer not in (box.owner, box.address):
+        await db.execute(text(_ATTENDEE_SQL), {
+            "org": org, "entry": made.id, "member": None, "email": organizer,
+            "role": "organizer"})
+    return "cancelled" if cancel else "added"
+
+
+def _values(invite: Invite) -> dict[str, Any]:
+    out = {f: getattr(invite, f) for f in _FIELDS}
+    out["title"] = clean_title(invite.title or None)
+    return out

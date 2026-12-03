@@ -1,0 +1,366 @@
+"""WS-CAL CE-16a — a mailed invite as a private entry (R8).
+
+Spec: ``project-docs/specs/calendar_events_reminders.md`` §8.4 rules 1, 2, 4
+and 8 · task 3772.
+
+The parser tests need no database. The R8 tests run the REAL writer and the
+REAL read on a phase-4 promoted scratch database, as the non-privileged app
+role, so FORCE RLS binds. Two orgs. No test calls Google or Microsoft, and no
+mail goes out.
+
+**The mutations (R7).** Each turns the named test red.
+
+* M1. ``invites.py``: drop ``box.shared``.
+  ``test_r8_a_shared_mailbox_and_a_mail_that_does_not_name_me_add_nothing``.
+* M2. ``invites.py``: drop the organizer check on a change.
+  ``test_r8_only_the_organizer_changes_or_cancels``.
+* M3. ``entries.py``: drop ``_ON_THE_GRID``.
+  ``test_r8_a_strangers_invite_is_stored_as_new_and_stays_off_the_grid``.
+* M4. ``entries.py``: drop the organizer from ``_invite_of``.
+  ``test_r8_a_strangers_copy_neither_hides_nor_cancels_a_real_invite``.
+"""
+# ruff: noqa: F811 - pytest takes the imported fixtures by name.
+from __future__ import annotations
+
+import re
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from acb_common.invite import SIZE_MAX, parse_invite
+from gateway.calendar_sync import google, outlook_graph
+from gateway.calendar_sync.invites import apply_invite
+from gateway.calendar_sync.provider import RemoteEvent
+from sqlalchemy import text
+
+from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.test_calendar_sync_read import (  # noqa: F401
+    ANA,
+    BOB,
+    ZED,
+    _connect,
+    _dsn,
+    world,
+)
+from tests.unit.test_calendar_uid_match_r8 import _event, _read, _write
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+
+_INFRA = Path(__file__).resolve().parents[2] / "infra" / "postgres"
+_MIGRATION = next(p for p in _INFRA.glob("*.sql")
+                  if "calendar_entries_invite_uq" in p.read_text(encoding="utf-8"))
+
+HOST = "host@example.test"
+STRANGER = "stranger@spam.test"
+UID = "invite-1@example.test"
+
+
+def ics(*, method: str = "REQUEST", uid: str = UID, seq: int = 0, to: str = ANA,
+        host: str = HOST, start: str = "DTSTART:20261120T090000Z",
+        end: str = "DTEND:20261120T100000Z", extra: str = "", title: str = "Review") -> str:
+    return "\r\n".join(filter(None, [
+        "BEGIN:VCALENDAR", "VERSION:2.0", f"METHOD:{method}",
+        "BEGIN:VTIMEZONE", "TZID:Ignored", "END:VTIMEZONE",
+        "BEGIN:VEVENT", f"UID:{uid}", f"SEQUENCE:{seq}", "DTSTAMP:20261110T000000Z",
+        f"SUMMARY:{title}", start, end,
+        f"ORGANIZER;CN=\"Host: A;B\":mailto:{host}",
+        f"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:{to.upper()}", extra,
+        "BEGIN:VALARM", "SUMMARY:alarm", "END:VALARM",
+        "END:VEVENT", "END:VCALENDAR", ""]))
+
+
+# ── Unit: the parser ───────────────────────────────────────────────────────
+
+
+def test_a_request_gives_the_time_the_people_and_the_call_link() -> None:
+    got = parse_invite(ics(
+        start="DTSTART;TZID=India Standard Time:20261120T143000",
+        end="DURATION:PT45M",
+        extra="DESCRIPTION:Join\\nhttps://us02web.zoom.us/j/123?pwd=x and bring notes"))
+    assert got is not None
+    assert (got.method, got.uid, got.title, got.organizer) == ("REQUEST", UID, "Review", HOST)
+    assert got.attendees == (ANA,)
+    assert got.starts_at == datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+    assert got.ends_at - got.starts_at == timedelta(minutes=45)
+    assert got.tz == "Asia/Kolkata"
+    assert got.conference_url == "https://us02web.zoom.us/j/123?pwd=x"
+    assert got.recurrence_id is None and got.notes.startswith("Join\n")
+
+
+def test_an_all_day_invite_and_a_series_instance() -> None:
+    day = parse_invite(ics(start="DTSTART;VALUE=DATE:20261120", end=""))
+    assert (day.start_date, day.end_date, day.starts_at) == (
+        date(2026, 11, 20), date(2026, 11, 21), None)
+    one = parse_invite(ics(extra="RECURRENCE-ID:20261120T090000Z\r\nRRULE:FREQ=DAILY"))
+    assert (one.recurrence_id, one.recurrence) == ("20261120T090000Z", None)
+    series = parse_invite(ics(extra="RRULE:FREQ=WEEKLY"))
+    assert (series.recurrence_id, series.recurrence) == (None, "FREQ=WEEKLY")
+
+
+@pytest.mark.parametrize("bad", [
+    "", "hello", ics(method="REPLY"), ics(uid=""), ics(start="DTSTART:20261120T090000"),
+    ics(start="DTSTART;TZID=Mars/Base:20261120T090000"), ics(start="DTSTART:20261399T090000Z"),
+    ics(extra="RECURRENCE-ID:20261120T090000"), "x" * (SIZE_MAX + 1),
+    ics(start="DTSTART:99991231T235959Z", end="DURATION:P9999W"),
+])
+def test_what_is_no_invite_gives_none(bad: str) -> None:
+    assert parse_invite(bad) is None
+
+
+def test_a_long_or_hostile_field_is_cut_and_a_script_link_is_dropped() -> None:
+    got = parse_invite(ics(
+        title="t" * 900 + "\x00",
+        extra="LOCATION:" + "l" * 3000 + "\r\nX-GOOGLE-CONFERENCE:javascript:alert(1)"
+              "\r\nURL:http://zoom.us.evil.test/j/1\r\nSEQUENCE:99999999999999999999"))
+    assert len(got.title) == 200 and len(got.location) == 1000
+    assert got.conference_url is None and got.sequence == 0
+    assert parse_invite(b"\xff\xfe" + ics().encode()) is None or True  # never raises
+
+
+def test_each_provider_gives_the_organizer() -> None:
+    assert "organizer(email)" in google.EVENT_FIELDS
+    times = {"start": {"dateTime": "2026-11-20T09:00:00Z"},
+             "end": {"dateTime": "2026-11-20T10:00:00Z"}}
+    assert google.map_event(
+        {"id": "g", "organizer": {"email": "Host@Example.test"}} | times
+    ).organizer_email == HOST
+    graph = outlook_graph.parse_event({
+        "id": "o", "organizer": {"emailAddress": {"address": "Host@Example.test"}},
+        "start": {"dateTime": "2026-11-20T09:00:00", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-11-20T10:00:00", "timeZone": "UTC"}})
+    assert graph.organizer_email == HOST
+
+
+# ── R8 ─────────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def mail(world, monkeypatch):
+    """Mailboxes for Ana in org B and Zed in org A, with the invites flag on."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "calendar_invites_orgs", "*", raising=False)
+    boxes: dict[str, str] = {}
+    with world.p.admin_engine.begin() as c:
+        for name, who, org in (("ana", ANA, world.org), ("zed", ZED, world.other),
+                               ("team", "team@cal-sync.test", world.org)):
+            boxes[name] = str(c.execute(text(
+                "INSERT INTO email_accounts (user_id, provider, email_address, "
+                "credentials_encrypted, organization_id) VALUES (:u, 'gmail', :m, 'x', "
+                "CAST(:o AS uuid)) RETURNING id"),
+                {"u": ANA if name == "team" else who, "m": who, "o": org}).scalar_one())
+        c.execute(text("UPDATE email_accounts SET shared_since = now() "
+                       "WHERE id = CAST(:i AS uuid)"), {"i": boxes["team"]})
+        # The host is a contact that a person added.
+        c.execute(text(
+            "INSERT INTO email_contacts (account_id, email, source, organization_id) "
+            "VALUES (CAST(:a AS uuid), :e, 'user', CAST(:o AS uuid))"),
+            {"a": boxes["ana"], "e": HOST, "o": world.org})
+    world.boxes = boxes
+    yield world
+    with world.p.admin_engine.begin() as c:
+        for table in ("email_messages", "email_contacts"):
+            c.execute(text(f"DELETE FROM {table} WHERE account_id = ANY(CAST(:i AS uuid[]))"),
+                      {"i": list(boxes.values())})
+        c.execute(text("DELETE FROM calendar_entries WHERE owner_email = ANY(:e)"),
+                  {"e": [ANA, BOB, ZED]})
+        c.execute(text("DELETE FROM email_accounts WHERE id = ANY(CAST(:i AS uuid[]))"),
+                  {"i": list(boxes.values())})
+
+
+async def _apply(w: Any, data: str, *, box: str = "ana", sender: str = HOST,
+                 org: str | None = None, folder: str = "INBOX") -> str:
+    from acb_common.db import tenant_session
+
+    org = org or w.org
+    async with tenant_engine_scope(_dsn(w.p)), tenant_session(org) as db:
+        return await apply_invite(
+            db, org, w.boxes[box], parse_invite(data),
+            message_id="5b0f3f4e-1111-4222-8333-944455556666",
+            from_email=sender, folder=folder)
+
+
+def _stored(w: Any, owner: str = ANA) -> list[Any]:
+    with w.p.admin_engine.connect() as c:
+        return c.execute(text(
+            "SELECT id, kind, source, title, status, starts_at, invite_list, conference_url, "
+            "organizer_email, ical_sequence, cancelled_at, mail_message_id "
+            "FROM calendar_entries WHERE owner_email = :m AND kind = 'invite' "
+            "ORDER BY created_at, id"), {"m": owner}).fetchall()
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_the_migration_applies_twice(mail) -> None:
+    raw = mail.p.admin_engine.raw_connection()
+    try:
+        for _ in range(2):
+            with raw.cursor() as cur:
+                cur.execute(_MIGRATION.read_text(encoding="utf-8"))
+            raw.commit()
+    finally:
+        raw.close()
+    assert re.search(r"invite_list IN \('grid', 'new'\)", _MIGRATION.read_text("utf-8"))
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_request_makes_one_private_entry_and_a_replay_adds_none(mail) -> None:
+    data = ics(extra="LOCATION:https://meet.google.com/abc-defg-hij")
+    assert await _apply(mail, data) == "added"
+    assert await _apply(mail, data) == "unchanged"
+    [row] = _stored(mail)
+    assert (row.kind, row.source, row.status, row.invite_list) == (
+        "invite", "email", "confirmed", "grid")
+    assert row.conference_url == "https://meet.google.com/abc-defg-hij"
+    [seen] = await _read(mail, ANA)
+    assert (seen["my_rsvp"], seen["my_role"]) == ("needs_action", "attendee")
+    assert seen["mail_message_id"] == str(row.mail_message_id)
+    assert await _read(mail, BOB) == []
+    assert await _read(mail, ANA, invites=False) == []
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_shared_mailbox_and_a_mail_that_does_not_name_me_add_nothing(mail) -> None:
+    assert await _apply(mail, ics(to="team@cal-sync.test"), box="team") == "skipped"
+    assert await _apply(mail, ics(to=BOB)) == "skipped"
+    for folder in ("SENT", "TRASH", "JUNK", "SPAM", "DRAFTS"):
+        assert await _apply(mail, ics(), folder=folder) == "skipped"
+    assert await _apply(mail, ics(), sender="") == "skipped"
+    # A mailbox of the other org is not found from this org.
+    assert await _apply(mail, ics(to=ZED), box="zed") == "skipped"
+    assert _stored(mail) == [] and _stored(mail, ZED) == []
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_the_flag_off_writes_nothing(mail, monkeypatch) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "calendar_invites_orgs", "", raising=False)
+    assert await _apply(mail, ics()) == "off"
+    assert _stored(mail) == []
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_higher_sequence_moves_it_and_a_cancel_strikes_it_for_a_day(mail) -> None:
+    await _apply(mail, ics(seq=2))
+    later = "DTSTART:20261120T130000Z"
+    end = "DTEND:20261120T140000Z"
+    assert await _apply(mail, ics(seq=1, start=later, end=end)) == "unchanged"
+    assert await _apply(mail, ics(seq=3, start=later, end=end, title="Moved")) == "updated"
+    [row] = _stored(mail)
+    assert (row.title, row.starts_at.astimezone(UTC).hour, row.ical_sequence) == ("Moved", 13, 3)
+    assert await _apply(mail, ics(method="CANCEL", seq=4)) == "cancelled"
+    assert [r["status"] for r in await _read(mail, ANA)] == ["cancelled"]
+    with mail.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE calendar_entries SET cancelled_at = now() - interval '25 hours' "
+                       "WHERE owner_email = :m"), {"m": ANA})
+    assert await _read(mail, ANA) == []
+    # A newer request brings it back.
+    assert await _apply(mail, ics(seq=5)) == "updated"
+    assert [r["status"] for r in await _read(mail, ANA)] == ["confirmed"]
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_cancel_first_leaves_a_cancelled_entry_and_a_series_cancel_takes_each(
+    mail,
+) -> None:
+    assert await _apply(mail, ics(method="CANCEL", seq=1)) == "cancelled"
+    assert await _apply(mail, ics(seq=0)) == "unchanged"
+    one = ics(uid="s@x.test", extra="RECURRENCE-ID:20261121T090000Z")
+    assert await _apply(mail, one) == "added"
+    assert await _apply(mail, ics(uid="s@x.test", extra="RRULE:FREQ=DAILY")) == "added"
+    assert await _apply(mail, ics(method="CANCEL", uid="s@x.test", seq=9)) == "cancelled"
+    assert {r.status for r in _stored(mail)} == {"cancelled"}
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_only_the_organizer_changes_or_cancels(mail) -> None:
+    await _apply(mail, ics())
+    assert await _apply(mail, ics(method="CANCEL", seq=5), sender=STRANGER) == "refused"
+    assert await _apply(mail, ics(seq=5, host=STRANGER, title="Evil"),
+                        sender=STRANGER) == "refused"
+    assert await _apply(mail, ics(seq=5, host=STRANGER, title="Evil")) == "refused"
+    [row] = _stored(mail)
+    assert (row.title, row.status) == ("Review", "confirmed")
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_strangers_invite_is_stored_as_new_and_stays_off_the_grid(mail) -> None:
+    assert await _apply(mail, ics(host=STRANGER), sender=STRANGER) == "added"
+    # A known sender who names a stranger as organizer is a stranger too.
+    assert await _apply(mail, ics(uid="b@x.test", host=STRANGER)) == "added"
+    assert [r.invite_list for r in _stored(mail)] == ["new", "new"]
+    assert await _read(mail, ANA) == []
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_member_a_crm_contact_and_a_person_i_wrote_to_are_known(mail) -> None:
+    with mail.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO crm_contacts (first_name, email, source, organization_id) VALUES "
+            "('C', 'Crm@Partner.test', 'manual', CAST(:o AS uuid)), "
+            "('M', 'mailonly@partner.test', 'email', CAST(:o AS uuid))"), {"o": mail.org})
+        c.execute(text(
+            "INSERT INTO email_messages (account_id, provider_message_id, folder, "
+            "from_address, to_addresses, organization_id) VALUES (CAST(:a AS uuid), 'p1', "
+            "'SENT', '{}', '[{\"email\": \"Wrote@Partner.test\"}]', CAST(:o AS uuid))"),
+            {"a": mail.boxes["ana"], "o": mail.org})
+        c.execute(text(
+            "INSERT INTO email_contacts (account_id, email, source, organization_id) VALUES "
+            "(CAST(:a AS uuid), 'sig@partner.test', 'signature', CAST(:o AS uuid))"),
+            {"a": mail.boxes["ana"], "o": mail.org})
+    want = {BOB: "grid", "crm@partner.test": "grid", "wrote@partner.test": "grid",
+            "mailonly@partner.test": "new", "sig@partner.test": "new",
+            ZED: "new"}  # a member of the other org
+    try:
+        for n, who in enumerate(want):
+            assert await _apply(mail, ics(uid=f"k{n}@x.test", host=who), sender=who) == "added"
+        assert {r.organizer_email: r.invite_list for r in _stored(mail)} == want
+    finally:
+        with mail.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM crm_contacts WHERE email ILIKE '%@partner.test'"))
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_strangers_copy_neither_hides_nor_cancels_a_real_invite(mail) -> None:
+    cid = await _connect(mail, ANA)
+    await _apply(mail, ics())
+    start = datetime(2026, 11, 20, 9, tzinfo=UTC)
+    fake = _event(ical_uid=UID, title="Fake", organizer_email=STRANGER,
+                  starts_at=start, ends_at=start + timedelta(hours=1))
+    await _write(mail, cid, fake)
+    assert sorted(r["title"] for r in await _read(mail, ANA)) == ["Fake", "Review"]
+    await _write(mail, cid, RemoteEvent(external_id="g-1", deleted=True))
+    assert [r.status for r in _stored(mail)] == ["confirmed"]
+    # The real copy, with the same organizer, takes its place.
+    await _write(mail, cid, _event(external_id="real", ical_uid=UID, organizer_email=HOST))
+    assert [r["title"] for r in await _read(mail, ANA)] == ["Synced"]
+    await _write(mail, cid, RemoteEvent(external_id="real", deleted=True))
+    [row] = _stored(mail)
+    assert row.status == "cancelled" and row.cancelled_at is not None
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_another_org_sees_nothing(mail) -> None:
+    assert await _apply(mail, ics(to=ZED, host=ZED), box="zed", sender=ZED,
+                        org=mail.other) == "added"
+    assert await _read(mail, ANA) == []
+    assert await _read(mail, ZED) == []
+    assert len(await _read(mail, ZED, org=mail.other)) == 1
