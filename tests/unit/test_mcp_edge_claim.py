@@ -1577,12 +1577,17 @@ class TestAClaimOfADeadConnection:
     The mutations (R7). ``G`` is ``apps/services/gateway/gateway/routes/projects``.
 
     * O-M4996a. ``G/agent_runs.py`` ``_gate_task``: no check of the caller's
-      own connection (``_refuse_dead_connection``). All six tests. In the two
-      tests of a late revoke, the insert writes no row, but the second gate
-      then returns None, and the claim answers 200.
+      own connection (``_refuse_dead_connection``). The first six tests. In
+      the two tests of a late revoke, the insert writes no row, but the
+      second gate then returns None, and the claim answers 200.
+    * O-M4996a2. Repair round 1: the check runs only before a takeover and
+      before ``return None``, not before ``task_held``.
+      ``test_a_dead_connection_gets_the_401_and_not_task_held`` (409).
     * O-M4996b. ``G/agent_runs.py`` ``_INSERT_RUN_SQL``: no live arm, a
       ``WHERE true``. ``test_a_revoke_after_the_gate_opens_no_run`` and
       ``test_a_revoke_before_the_takeover_keeps_the_other_run_open``.
+    * O-M4996c. ``G/agent_runs.py`` ``start_agent_run`` binds ``"own": None``.
+      ``test_a_revoke_after_the_gate_opens_no_run_on_start`` (201).
     """
 
     pytestmark = _DB_GATE
@@ -1713,5 +1718,66 @@ class TestAClaimOfADeadConnection:
         [start] = await _together(live, (
             "POST", f"/projects/tasks/{task}/agent-runs",
             {"idempotency_key": _race_key("dead-start", 0)}, name, None))
+        assert start.status_code == 401, start.text
+        assert _runs(live, task) == []
+
+    async def test_a_dead_connection_gets_the_401_and_not_task_held(self, live, monkeypatch):
+        """Repair round 1 (P3). Another member's live run holds the task. The
+        caller's connection dies after the sign-in. The claim gets the 401 of
+        a dead connection, not ``task_held``, and the other run stays as it
+        was."""
+        from gateway.routes.projects import agent_runs
+
+        name = "dead-vs-live-holder"
+        cid = _new_connection(live, name)
+        task = _task(live, live.team, live.s.todo, "dead connection, live holder")
+        held = str(live.seeder.one(
+            "INSERT INTO pm_agent_runs (organization_id, task_id, member_email, client_via,"
+            " status, started_by, started_at, last_activity_at, last_agent_activity_at)"
+            " VALUES (CAST(:o AS uuid), CAST(:t AS uuid), :m, :via, 'in_progress', :via,"
+            " now(), now(), now()) RETURNING id",
+            o=live.org, t=task, m=OTHER, via=R8_VIA))
+        [before] = _runs(live, task)
+        real = agent_runs._gate_task
+
+        async def kill_then_gate(db, task_id, me, **kw):
+            if kw.get("connection") == cid:
+                _kill(live, cid, "revoked")
+            return await real(db, task_id, me, **kw)
+
+        monkeypatch.setattr(agent_runs, "_gate_task", kill_then_gate)
+        [claim] = await _together(live, _claim_as(name, task))
+        assert claim.status_code == 401, claim.text
+        assert claim.json()["detail"] == "Authentication required"
+        [after] = _runs(live, task)
+        assert str(after.id) == held
+        assert (after.status, after.member_email, after.last_activity_at, after.ended_at) == (
+            before.status, before.member_email, before.last_activity_at, before.ended_at)
+        assert _run_activities(live, task) == 0
+        assert _assignees(live, task) == []
+
+    async def test_a_revoke_after_the_gate_opens_no_run_on_start(self, live, monkeypatch):
+        """Repair round 1 (P3). ``start_agent_run``: the revoke commits after
+        the gate said "free" and before the insert. The insert's live arm
+        writes no row, and the second gate answers 401.
+
+        Mutation O-M4996c: ``start_agent_run`` binds ``"own": None``. The
+        start then answers 201 with a run on the dead connection."""
+        from gateway.routes.projects import agent_runs
+
+        name = "dead-start-after-gate"
+        cid = _new_connection(live, name)
+        task = _task(live, live.team, live.s.todo, "revoke after the gate on start")
+        real = agent_runs._session_place
+
+        async def kill_then_place(db, user, place, *, via, child=False):
+            if agent_runs._agent_connection(user) == cid:
+                _kill(live, cid, "revoked")
+            return await real(db, user, place, via=via, child=child)
+
+        monkeypatch.setattr(agent_runs, "_session_place", kill_then_place)
+        [start] = await _together(live, (
+            "POST", f"/projects/tasks/{task}/agent-runs",
+            {"idempotency_key": _race_key("dead-start-after", 0)}, name, None))
         assert start.status_code == 401, start.text
         assert _runs(live, task) == []

@@ -3054,7 +3054,9 @@ async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
       it.
     * Task 4996: an AGENT caller whose own connection is revoked or expired
       gets the 401 of branch 0 (:func:`_refuse_dead_connection`). The gate
-      checks right before a takeover and right before it returns None. The
+      checks after each holder read, before it returns None, a 409 or a
+      takeover. So a live holder of another member gives the 401 too, not
+      ``task_held``. The
       own-run read skips a run of a dead connection, so the caller's own run
       reads as a free holder. Without the check, the gate took that run
       over. :data:`_INSERT_RUN_SQL` reads the connection too, so a revoke
@@ -3077,8 +3079,9 @@ async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
         holder = (await db.execute(
             text(_HOLDER_SQL), {"tid": task_id, "open": list(AGENT_RUN_OPEN_STATUSES)},
         )).fetchone()
+        # Task 4996: a dead own connection gets the 401 in each branch below.
+        await _refuse_dead_connection(db, connection)
         if holder is None:
-            await _refuse_dead_connection(db, connection)  # task 4996
             return None
         if not _free(holder):
             own = await _own_run(db, args, session)  # task 4994
@@ -3086,7 +3089,6 @@ async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
                 return own
             raise _task_held(holder, me=me, via=via, connection=connection,
                              session=session)
-        await _refuse_dead_connection(db, connection)  # task 4996
         if await _take_over(db, holder, me=me, via=via):
             return None
     raise HTTPException(status_code=409, detail="Try the call again.")
