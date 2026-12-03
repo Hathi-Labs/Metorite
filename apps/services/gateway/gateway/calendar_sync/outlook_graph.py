@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from acb_common.brand import current_brand
 from acb_common.ical import norm_uid, recurrence_id_date, recurrence_id_timed
+from acb_common.invite import address
 from gateway.calendar_sync.provider import RemoteEvent, OutEvent, clean_title
 
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
@@ -191,6 +192,12 @@ def _parse_updated(value: Any) -> Optional[datetime]:
         return None
 
 
+def _organizer(ev: Mapping[str, Any]) -> str | None:
+    holder = ev.get("organizer")
+    mail = holder.get("emailAddress") if isinstance(holder, Mapping) else None
+    return address(mail.get("address")) if isinstance(mail, Mapping) else None
+
+
 def parse_event(ev: Mapping[str, Any]) -> Optional[RemoteEvent]:
     """Map one Graph event to column values, or None when it is unusable.
 
@@ -264,6 +271,7 @@ def parse_event(ev: Mapping[str, Any]) -> Optional[RemoteEvent]:
         original_start_date=original_start_date,
         ical_uid=ical_uid,
         recurrence_id=recurrence_id,
+        organizer_email=_organizer(ev),
         my_rsvp=_my_rsvp(ev),
         etag=ev.get("@odata.etag") if isinstance(ev.get("@odata.etag"), str) else None,
         url=ev.get("webLink") if isinstance(ev.get("webLink"), str) else None,
