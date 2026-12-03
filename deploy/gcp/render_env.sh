@@ -92,6 +92,11 @@ case "$AROH_BRAND" in aroh|metorite) ;; *) fail "AROH_BRAND in gcp.conf must be 
 # Each checked value is read into a plain variable first: a `fail` inside a
 # command substitution of `declare -A var=(...)` does not stop the script.
 sql_ip="$(sql_host)"
+# Email sign-in (AROH-8, task 5001): ON only when the metadata says `on`. A
+# missing key is OFF. md_key stops the render on an unclear answer, so a
+# metadata blip never turns the switch on or off by accident.
+email_otp="$(md_key instance/attributes/aroh-email-otp)" || exit 1
+case "${email_otp:-off}" in on) email_otp=true ;; off) email_otp=false ;; *) fail "aroh-email-otp must be on or off" ;; esac
 label="$(deployment_label)"
 declare -A var=(
   [APP_URL]="https://app.$base"
@@ -106,6 +111,8 @@ declare -A var=(
   [DEMO_EMAIL]="$demo_email"
   [BRAND]="$AROH_BRAND"
   [DEPLOYMENT_LABEL]="$label"
+  [EMAIL_OTP_ENABLED]="$email_otp"
+  [EMAIL_OTP_FROM]="no-reply@$base"
 )
 
 # render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.

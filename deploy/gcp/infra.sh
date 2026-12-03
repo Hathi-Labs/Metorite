@@ -66,8 +66,10 @@ AROH_BASE_HOST="${AROH_BASE_HOST:-}"
 AROH_DEMO_EMAIL="${AROH_DEMO_EMAIL:-}"
 AROH_SEED="${AROH_SEED:-}"
 AROH_DEPLOYMENT_LABEL="${AROH_DEPLOYMENT_LABEL:-}"
+AROH_EMAIL_OTP="${AROH_EMAIL_OTP:-}"
 [[ "$AROH_SQL_ADDRESS_PREFIX" =~ ^10\.[0-9]{1,3}\.$ ]] || fail "AROH_SQL_ADDRESS_PREFIX must look like 10.41."
 case "$AROH_SEED" in ""|demo|none) ;; *) fail "AROH_SEED must be demo or none" ;; esac
+case "$AROH_EMAIL_OTP" in ""|on|off) ;; *) fail "AROH_EMAIL_OTP must be on or off" ;; esac
 
 cmd="${1:-plan}"
 shift || true
@@ -154,6 +156,7 @@ vm_metadata() {  # SQL_IP [REF]
   [ -z "$AROH_DEMO_EMAIL" ] || m="$m,aroh-demo-email=$AROH_DEMO_EMAIL"
   [ -z "$AROH_SEED" ] || m="$m,aroh-seed=$AROH_SEED"
   [ -z "$AROH_DEPLOYMENT_LABEL" ] || m="$m,aroh-deployment-label=$AROH_DEPLOYMENT_LABEL"
+  [ -z "$AROH_EMAIL_OTP" ] || m="$m,aroh-email-otp=$AROH_EMAIL_OTP"
   printf '%s' "$m"
 }
 
@@ -373,6 +376,9 @@ SECRETS=(
   "sql-server-ca:sqlca"
   "auth-google-id:operator"
   "auth-google-secret:operator"
+  "auth-microsoft-id:operator"
+  "auth-microsoft-secret:operator"
+  "resend-api-key:operator"
   "operator-google-id:operator"
   "operator-google-secret:operator"
 )
