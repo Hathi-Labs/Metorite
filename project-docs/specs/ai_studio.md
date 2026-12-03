@@ -1105,6 +1105,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **STU-Q15a** | 🔨 BUILT, dark (2026-11-06) | HIGH | AGENT-SAFE | [row](ai_studio_rows/STU-Q15a.md) |
 | **B6** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6.md) |
 | **B6a** | 🔨 BUILT, dark (2026-11-13, task 1413) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6a.md) |
+| **B6b** | 🔨 BUILT, dark (2026-12-02, task 1413) | HIGH | AGENT-SAFE | [row](ai_studio_rows/B6b.md) |
 | **B7** | 🔨 BUILT, dark (2026-11-13, task 1414) | STD | AGENT-SAFE | [row](ai_studio_rows/B7.md) |
 | **B8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B8.md) |
 | **B9** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/B9.md) |

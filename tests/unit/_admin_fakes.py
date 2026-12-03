@@ -289,6 +289,9 @@ class _FakeDB:
         #: WS-63 PZ-33a: the clears of the chat summaries by a purge, with
         #: the address each one names.
         self.summary_clears: list[tuple[str, str]] = []
+        #: WS-STU B6b: the reads of the installs that run as the leaver, with
+        #: the address each one names.
+        self.run_as_reads: list[tuple[str, str]] = []
         #: Audit calls, in order, as ``(action, target)``. Ordered because the
         #: purge must record BEFORE it commits, and a set cannot show that.
         self.audit: list[tuple[str, str]] = []
@@ -957,6 +960,14 @@ class _FakeDB:
         if s.startswith("UPDATE chat_session AS s SET member_summary"):
             self.summary_clears.append((s, str(p.get("member") or "")))
             return _Rows([], rowcount=0)
+
+        # WS-STU B6b: a purge reads the installs whose `run_as` names the
+        # member. The fake records the read and answers no install, so no
+        # clear runs here. The clear, its lock and its audit rows are proven
+        # on a real Postgres in `test_studio_run_as_r8.py` (R8).
+        if "FROM package_install" in s and "run_as = :member" in s:
+            self.run_as_reads.append((s, str(p.get("member") or "")))
+            return _Rows([])
 
         raise AssertionError(f"unhandled SQL in fake: {s}")
 
