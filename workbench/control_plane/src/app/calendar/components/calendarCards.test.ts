@@ -69,4 +69,12 @@ describe("the grid and the app top bar", () => {
     expect(grid).toContain('<div className="isolate min-w-fit">');
     expect(grid).toContain('<div className="sticky top-0 z-10 bg-background">');
   });
+
+  it("keeps the context menus outside that stacking context", () => {
+    // Inside it, their z-80 would lose to the rail cards and the top bar.
+    const closed = grid.indexOf("{/* block context menu");
+    const root = grid.indexOf('<div className="isolate min-w-fit">');
+    expect(grid.slice(closed - 40, closed)).toMatch(/<\/div>\n {4}<\/div>\n\n\s*$/);
+    expect(grid.indexOf("<ContextMenu", root)).toBeGreaterThan(closed);
+  });
 });
