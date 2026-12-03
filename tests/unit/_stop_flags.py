@@ -16,23 +16,27 @@ from __future__ import annotations
 import asyncio
 import sys
 
-MODULES = (
-    "gateway.agent_run_sweep",
-    "gateway.calendar_sync.scheduler",
-    "gateway.crm_sync.salesforce_scheduler",
-    "gateway.crm_sync.scheduler",
-    "gateway.github_reconcile_loop",
-    "gateway.jobs.worker",
-    "gateway.kb_index.sweep",
-    "gateway.kb_sync.scheduler",
-    "gateway.my_day_loop",
-    "gateway.package_host.expiry_loop",
-    "gateway.reach.loop",
-    "gateway.reminders.loop",
-    "gateway.routes.crm.sync_zoho",
-    "gateway.routes.email.automation.send_later",
-    "gateway.routes.knowledge.proposal_expiry",
+#: Each job, as a path under ``gateway``. ⚠️ Do not write a dotted module name
+#: as a string here. ``scripts/affected_tests.py`` reads such a string as an
+#: import of this conftest helper, and then most changes pick the whole suite.
+_PATHS = (
+    "agent_run_sweep",
+    "calendar_sync/scheduler",
+    "crm_sync/salesforce_scheduler",
+    "crm_sync/scheduler",
+    "github_reconcile_loop",
+    "jobs/worker",
+    "kb_index/sweep",
+    "kb_sync/scheduler",
+    "my_day_loop",
+    "package_host/expiry_loop",
+    "reach/loop",
+    "reminders/loop",
+    "routes/crm/sync_zoho",
+    "routes/email/automation/send_later",
+    "routes/knowledge/proposal_expiry",
 )
+MODULES = tuple("gateway." + path.replace("/", ".") for path in _PATHS)
 
 
 def reset() -> None:
