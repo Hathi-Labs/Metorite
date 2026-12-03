@@ -175,7 +175,7 @@ def test_with_no_org_a_steer_writes_nothing_and_never_raises(raw, monkeypatch, o
         steer._log, "warning", lambda event, **_k: logged.append(event),
     )
 
-    async def _dispatch(_tid: str, _cmd: dict[str, Any]) -> bool:
+    async def _dispatch(_tid: str, _cmd: dict[str, Any], **_k) -> bool:
         return True
 
     from orchestrator import stream_relay
