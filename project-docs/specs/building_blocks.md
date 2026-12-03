@@ -107,7 +107,7 @@ An app ships one manifest. `package_host.md` §3.1 owns the envelope. Each secti
 2. **An action has one class.** A is a read. B is a write that the app can undo. C is hard to undo. X is on neither door.
 3. **Each act in the app has a chat twin** (V `acb_skills/chat_parity.py`, fence `test_chat_parity.py`).
 4. **The app joins the shell through its manifest.** It mounts no palette, bell or dock (fence `src/lib/shell/seams.test.ts`, V).
-5. **The app reads other apps through their seams.** It never copies their rows. It never writes its own visibility predicate.
+5. **The app reads other apps through their seams.** It never copies their rows (amended by D247, see `work_plan.md` §3). It never writes its own visibility predicate.
 6. **A new need becomes a contribution point.** It never becomes a second manifest or a second registry.
 7. **One capability set (D207.8).** A standard app that ships with Metorite and an app from the marketplace use the same manifest, blocks and doors. A standard app gets no private API, table or hook. A company customizes both with the same overlay and both take updates through the same merge.
 
@@ -368,7 +368,7 @@ Each epic writes its owning spec in its first slice. Until then this table and t
 
 The graph, memory and the meaning model form ONE layer in five parts: records,
 identity, links, timeline, and meaning and memory. The apps keep the records.
-The graph is the index that joins the parts, and it copies no record.
+The graph is the index that joins the parts, and it copies no record (amended by D247, see `work_plan.md` §3).
 `knowledge_graph.md` §13 owns the layer: its write path, its read path, its
 visibility rule, the traces of the demos and what each member gains. The owner
 accepted its three open parts on 2026-11-28 (D236).
