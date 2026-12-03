@@ -115,6 +115,18 @@ _OWN_MASTERS_SQL = (
     "WHERE organization_id = CAST(:org AS uuid) AND connection_id = CAST(:conn AS uuid) "
     "AND kind = 'event' AND external_id = ANY(:ids)")
 
+#: CE-18. The member's own answer at the provider, as the member's seat on the
+#: copy. The owner comes from the connection row, never from the provider.
+_ANSWER_SQL = (
+    "INSERT INTO calendar_entry_attendees "
+    "(organization_id, entry_id, member_email, role, rsvp) "
+    "VALUES (CAST(:org AS uuid), :entry, :owner, 'attendee', :rsvp) "
+    "ON CONFLICT (entry_id, (COALESCE(member_email, email))) "
+    "DO UPDATE SET rsvp = EXCLUDED.rsvp")
+_NO_ANSWER_SQL = (
+    "DELETE FROM calendar_entry_attendees WHERE organization_id = CAST(:org AS uuid) "
+    "AND entry_id = :entry AND member_email = :owner")
+
 OnMatched = Callable[[Any, str, RemoteEvent], Awaitable[None]]
 
 
@@ -174,10 +186,15 @@ async def apply_changes(
         if row.kind == "event":
             if on_matched is not None:
                 await on_matched(db, str(row.id), ev)
-        elif row.inserted:
-            added += 1
         else:
-            updated += 1
+            added += row.inserted
+            updated += not row.inserted
+            if ev.my_rsvp:
+                await db.execute(text(_ANSWER_SQL), {
+                    "org": org, "entry": row.id, "owner": owner, "rsvp": ev.my_rsvp})
+            elif not row.inserted:
+                await db.execute(text(_NO_ANSWER_SQL), {
+                    "org": org, "entry": row.id, "owner": owner})
     if result.full:
         removed += (await db.execute(text(_PRUNE_SQL), {
             "org": org, "conn": conn.id, "seen": seen})).rowcount or 0

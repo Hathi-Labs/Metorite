@@ -88,7 +88,8 @@ MIN_PAGE_SIZE = 10
 EVENT_FIELDS = (
     "nextPageToken,nextSyncToken,items(id,etag,updated,status,htmlLink,summary,"
     "description,location,start,end,transparency,eventType,recurringEventId,iCalUID,organizer(email),"
-    "originalStartTime,hangoutLink,conferenceData/entryPoints(entryPointType,uri))")
+    "originalStartTime,hangoutLink,conferenceData/entryPoints(entryPointType,uri),"
+    "attendees(self,responseStatus))")
 #: A safety stop: 100 pages of up to 100 events in one read.
 MAX_PAGES = 100
 
@@ -118,6 +119,17 @@ def grant_refusal(cred: SourceCredential) -> str | None:
 
 
 # ── Mapping ─────────────────────────────────────────────────────────────────
+
+_RSVP = {"needsAction": "needs_action", "accepted": "accepted",
+         "tentative": "tentative", "declined": "declined"}
+
+
+def _my_rsvp(item: Mapping[str, Any]) -> str | None:
+    """The answer of the connected account, from its own attendee row."""
+    for who in item.get("attendees") or ():
+        if isinstance(who, Mapping) and who.get("self") is True:
+            return _RSVP.get(str(who.get("responseStatus")))
+    return None
 
 
 def _utc(value: str) -> datetime:
@@ -180,6 +192,7 @@ def map_event(item: Mapping[str, Any]) -> RemoteEvent | None:
         ical_uid=norm_uid(item.get("iCalUID")),
         organizer_email=address((item.get("organizer") or {}).get("email")
                                 if isinstance(item.get("organizer"), Mapping) else None),
+        my_rsvp=_my_rsvp(item),
     )
     original = item.get("originalStartTime")
     instance = common["external_series_id"] is not None
@@ -356,7 +369,10 @@ class GoogleCalendar:
     ) -> SyncResult:
         cal = quote(calendar_id, safe="") if calendar_id else "primary"
         base: dict[str, str] = {
-            "singleEvents": "true", "showDeleted": "true", "fields": EVENT_FIELDS}
+            "singleEvents": "true", "showDeleted": "true", "fields": EVENT_FIELDS,
+            # CE-18. With more guests than this, Google sends only my own row,
+            # so a big meeting never pushes a page past the size cap.
+            "maxAttendees": "1"}
         if cursor:
             base["syncToken"] = cursor
         else:
