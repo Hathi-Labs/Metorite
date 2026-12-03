@@ -492,6 +492,28 @@ class LinesDef(_Strict):
     max: int = Field(ge=1, le=MAX_FORM_LINES)
 
 
+#: STU task 4849. The caps of the row actions of a table view. `manifest.ts`
+#: holds the same numbers.
+MAX_ROW_ACTIONS = 3
+MAX_ROW_ARGS = 8
+#: STU task 4849. The one shape of a row action arg: ``row.<field>``. The
+#: button sends the value of that field of the row that the member sees.
+ROW_BINDING_RE = re.compile(rf"row\.({_NAME})")
+
+
+class RowActionDef(_Strict):
+    """STU task 4849. A button on each row of a table view. It runs the declared
+    action ``action`` with each arg bound to a field of the row.
+    `_check_row_actions` holds the rules."""
+
+    action: str = Field(pattern=rf"^{OP_PATTERN}$")
+    label: str = Field(min_length=1, max_length=MAX_LABEL_CHARS, pattern=r"\S")
+    #: Arg name to ``row.<field>``. `_check_row_actions` checks each one.
+    args: dict[str, str] = Field(default_factory=dict, max_length=MAX_ROW_ARGS)
+    #: The button asks before it runs. An action that writes must set it.
+    confirm: bool = False
+
+
 class ViewDef(_Strict):
     id: str = Field(pattern=rf"^{_DASHED}$")
     block: Literal[
@@ -519,6 +541,9 @@ class ViewDef(_Strict):
     #: is a logic action. `_check_form_inputs` allows them on such a form only.
     inputs: list[FormInputDef] = Field(default_factory=list, max_length=MAX_FORM_INPUTS)
     lines: LinesDef | None = None
+    #: STU task 4849. A button on each row of a table view. `actions` stays a
+    #: list of action ids, so this key is new and optional.
+    row_actions: list[RowActionDef] = Field(default_factory=list, max_length=MAX_ROW_ACTIONS)
 
 
 #: The caps of the page shape (STU-D11a). `pageModel.ts` holds the same numbers, and
@@ -1236,6 +1261,60 @@ def _check_form_inputs(vi: int, v: ViewDef, uses_by_id: Mapping[str, str],
         _check_input_group(f"{p}.lines.fields", v.lines.fields, v.inputs, objects, out)
 
 
+def _row_action_writes(uses: str, catalog: Mapping[str, str] | None) -> bool:
+    """STU task 4849. True unless the action is known to be a read (class A). A
+    logic module writes. With no catalog, the class of a door op is unknown, so
+    it counts as a write."""
+    ref = parse_uses(uses)
+    if ref is not None and ref.source == "logic":
+        return True
+    return action_class(uses, catalog or {}) != "A"
+
+
+def _check_row_actions(vi: int, v: ViewDef, objects: dict[str, set[str]],
+                       uses_by_id: Mapping[str, str], catalog: Mapping[str, str] | None,
+                       out: list[ManifestError]) -> None:
+    """STU task 4849. A row action sits on a table view of an object. It names a
+    declared action, binds each arg to ``row.<field>`` of that object, and asks
+    first when its action writes. The client sends the value from the row that
+    the member sees, and the door still checks each run."""
+    if not v.row_actions:
+        return
+    p = f"$.views[{vi}].row_actions"
+    if v.block != "table":
+        out.append(_err(p, "Row actions sit on a table view. Remove them, or use a table view."))
+        return
+    obj = v.object or (v.source.object if v.source else None)
+    if obj is None:
+        out.append(_err(p, "A row action needs a table that names an object of this app."))
+        return
+    fields = objects.get(obj)
+    for i, ra in enumerate(v.row_actions):
+        rp = f"{p}[{i}]"
+        uses = uses_by_id.get(ra.action)
+        if uses is None:
+            _undeclared(f"{rp}.action", "Action", ra.action, "`actions`", out)
+        elif not ra.confirm and _row_action_writes(uses, catalog):
+            out.append(_err(f"{rp}.confirm", "This action can write, so its row button asks "
+                            "first. Set `confirm` to true." + _got(ra.action)))
+        if not ra.args:
+            out.append(_err(f"{rp}.args", "A row action binds at least one arg to a field "
+                            "of the row, as row.<field>."))
+        for arg, binding in ra.args.items():
+            ap = f"{rp}.args"
+            if not re.fullmatch(_NAME, arg):
+                out.append(_err(ap, "An arg name is lower case letters, digits and "
+                                "underscores." + _got(arg)))
+                continue
+            m = ROW_BINDING_RE.fullmatch(binding)
+            if m is None:
+                out.append(_err(f"{ap}.{arg}", "An arg of a row action is row.<field>, a field "
+                                "of the row." + _got(binding)))
+            elif fields is not None and m.group(1) != "id" and m.group(1) not in fields:
+                out.append(_err(f"{ap}.{arg}", f"Field `{_short(m.group(1))}` is not a field "
+                                f"of object `{_short(obj)}`."))
+
+
 def _check_view_source(
     vi: int,
     v: ViewDef,
@@ -1848,6 +1927,7 @@ def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None,
         _check_view(vi, v, objects, action_ids, out)
         _check_view_source(vi, v, uses_by_id, catalog, out)
         _check_form_inputs(vi, v, uses_by_id, objects, out)
+        _check_row_actions(vi, v, objects, uses_by_id, catalog, out)
     _check_pages(m, {v.id for v in m.views}, out)
     _check_nav(m, out)
     _check_links(m, objects, catalog, out)

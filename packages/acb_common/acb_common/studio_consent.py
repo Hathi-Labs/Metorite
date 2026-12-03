@@ -140,6 +140,11 @@ NO_REACH: dict[str, str] = {
     "LinesDef.label": "display text",
     "LinesDef.fields": "the inputs of each row, sent only through the counted submit action",
     "LinesDef.max": "a cap on the rows that a member adds, inside the app",
+    # STU task 4849: a row button runs a declared action, which `actions` counts.
+    # Its args carry values of a row that the member already reads.
+    "RowActionDef.label": "display text",
+    "RowActionDef.args": "values of a row that the member reads, sent only through the counted action",
+    "RowActionDef.confirm": "the button asks before it runs, inside the app",
     "Card.title": "a field of a counted read",
     "Card.meta": "fields of a counted read",
     "PageDef.id": "layout", "PageDef.title": "layout", "PageDef.cols": "layout",
@@ -202,8 +207,10 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "object": "reads", "fields": "none", "submit": "sends", "group_by": "none",
         "card": "none", "start": "none", "end": "none", "columns": "none",
         "sort": "none", "actions": "sends", "text": "none", "icon": "none",
-        "target": "none", "inputs": "none", "lines": "none",
+        "target": "none", "inputs": "none", "lines": "none", "row_actions": "sends",
     },
+    # STU task 4849: a row button names an action, as `ViewDef.actions` does.
+    "RowActionDef": {"action": "sends", "label": "none", "args": "none", "confirm": "none"},
     # STU task 4848: the own inputs of a form of a logic action.
     "FormInputDef": {"key": "none", "type": "none", "label": "none", "required": "none",
                      "options": "none", "to": "none", "when": "none"},
@@ -416,7 +423,9 @@ def _fill(m: Mapping[str, Any], sink: _Sink) -> set[str]:
         sink.read(view.get("object"))
         source = view.get("source") if isinstance(view.get("source"), Mapping) else {}
         sink.read(source.get("object"))
-        for name in (source.get("action"), view.get("submit"), *_list(view, "actions")):
+        rows = [ra.get("action") if isinstance(ra, Mapping) else ra
+                for ra in _list(view, "row_actions")]
+        for name in (source.get("action"), view.get("submit"), *_list(view, "actions"), *rows):
             sink.ref(name, action_ids)
     skill = _map(m, "skill")
     for name in _list(skill, "actions"):

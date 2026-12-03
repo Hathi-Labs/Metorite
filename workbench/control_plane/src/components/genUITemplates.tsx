@@ -1687,13 +1687,23 @@ export interface GridEdit {
 }
 
 /**
+ * The end of a row of a Studio Table (STU task 4849): the row action buttons. A grid with no
+ * `rowEnd` draws as it always did. `label` names the column for a screen reader.
+ */
+export interface GridRowEnd {
+  label: string;
+  /** The controls of the row, or null to draw nothing. */
+  render(rowId: string): React.ReactNode | null;
+}
+
+/**
  * The `dataGrid` template. It draws a table where the box is wide enough,
  * and stacked rows where it is not (`lib/dataGridLayout.ts`). `layout` fixes
  * one of the two, for a test. The data may also carry `kinds`, one card kind
  * per column (`task_dataset` sends them). Without them, each column takes
  * the kind of its card label.
  */
-export function DataGrid({ data, layout, edit, nested }: { data: Data; layout?: GridLayout; edit?: GridEdit; nested?: boolean }) {
+export function DataGrid({ data, layout, edit, nested, rowEnd }: { data: Data; layout?: GridLayout; edit?: GridEdit; nested?: boolean; rowEnd?: GridRowEnd }) {
   const kinds = Array.isArray(data.kinds)
     ? data.kinds.map((k) => (typeof k === "string" ? k : undefined))
     : undefined;
@@ -1830,6 +1840,11 @@ export function DataGrid({ data, layout, edit, nested }: { data: Data; layout?: 
                     ))}
                   </div>
                 )}
+                {rowEnd && str(r.id) ? (
+                  <div data-row-end="" style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
+                    {rowEnd.render(str(r.id))}
+                  </div>
+                ) : null}
               </div>
             );
           })}
@@ -1850,6 +1865,12 @@ export function DataGrid({ data, layout, edit, nested }: { data: Data; layout?: 
                       {c.label}{sort && sortable && sort.col === c.index ? (sort.dir === 1 ? " ↑" : " ↓") : ""}
                     </th>
                   ))}
+                  {rowEnd && (
+                    <th style={{ ...MUTED, padding: "4px 6px", borderBottom: "1px solid var(--border)", position: "sticky",
+                      top: 0, zIndex: 1, background: "var(--card)" }}>
+                      <span className="sr-only">{rowEnd.label}</span>
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -1866,10 +1887,15 @@ export function DataGrid({ data, layout, edit, nested }: { data: Data; layout?: 
                         </td>
                       );
                     })}
+                    {rowEnd && (
+                      <td data-row-end="" style={{ ...CELL, padding: "5px 6px", verticalAlign: "top", whiteSpace: "nowrap", textAlign: "right" }}>
+                        {str(r.id) ? rowEnd.render(str(r.id)) : null}
+                      </td>
+                    )}
                   </tr>
                 ))}
                 {sorted.length === 0 && (
-                  <tr><td colSpan={Math.max(1, shown.length)} style={{ ...MUTED, padding: 8 }}>{query ? "No rows match." : "No rows."}</td></tr>
+                  <tr><td colSpan={Math.max(1, shown.length + (rowEnd ? 1 : 0))} style={{ ...MUTED, padding: 8 }}>{query ? "No rows match." : "No rows."}</td></tr>
                 )}
               </tbody>
             </table>

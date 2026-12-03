@@ -16,6 +16,7 @@ import {
   checkValue, minorDigits, quantityFlag, ratingRange,
 } from "./fieldCheck";
 import type { FieldType } from "./manifest";
+import type { RowAction } from "./rowAction";
 
 /** What a control holds: text, a tick, a list of picks, or the parts of a compound field. */
 export type Draft = string | boolean | string[] | { [part: string]: string };
@@ -339,8 +340,10 @@ export function tableBlock(
   /**
    * `editable` turns on the inline edit of a cell (STU-D2b). `computed` names
    * the fields that a formula or a roll-up fills, and these never edit.
+   * `rowActions` draws a button on each row (STU task 4849). `rowAction.ts` gives only the ones
+   * that the member may run.
    */
-  opts?: { editable?: boolean; computed?: readonly string[]; openBase?: string },
+  opts?: { editable?: boolean; computed?: readonly string[]; openBase?: string; rowActions?: readonly RowAction[] },
 ): { type: "template"; props: Record<string, unknown> } {
   return {
     type: "template",
@@ -352,6 +355,7 @@ export function tableBlock(
         // The record link of a row (STU-AF5): the grid appends the id of the record.
         ...(opts?.openBase ? { openBase: opts.openBase } : {}),
         ...(opts?.editable ? { editable: true, computed: [...(opts.computed ?? [])] } : {}),
+        ...(opts?.rowActions?.length ? { rowActions: opts.rowActions.map((a) => ({ ...a, args: { ...a.args } })) } : {}),
       },
     },
   };

@@ -302,6 +302,22 @@ def test_a_skill_a_view_a_shell_and_a_trigger_that_name_an_object_count() -> Non
     assert widens(new, moved) == ["Adds or changes the app workflow `w`."]
 
 
+def test_a_row_action_counts_its_action_and_its_args_add_no_reach() -> None:
+    """STU task 4849. A row button names an action as `ViewDef.actions` does. A
+    declared id is counted through `actions`, so the button adds no reach. A name
+    that is no id is sorted by its `uses` grammar, so it still shows (fail closed).
+    Mutation: drop `*rows` from the `_fill` loop, and the second half turns red."""
+    table = {"id": "t", "block": "table", "object": "order",
+             "row_actions": [{"action": "order_delete", "label": "Remove",
+                              "args": {"id": "row.id"}, "confirm": True}]}
+    declared = _m(views=[table])
+    assert validate_manifest(declared) == []
+    assert widens(_m(), declared) == []
+    raw = _m(views=[{**table, "row_actions": [{"action": "object:note.delete", "label": "Remove",
+                                               "args": {"id": "row.id"}, "confirm": True}]}])
+    assert {"object": "note", "ops": ["delete"]} in consent(raw)["writes"]
+
+
 def test_a_link_a_grant_change_knowledge_and_a_hook_widen() -> None:
     linked = _m(objects=[
         {"name": "order", "access": [{"role": "clerk", "read": "all"}],
@@ -380,6 +396,7 @@ _NONE_FIELDS = {
     "FormInputDef.label", "FormInputDef.required", "FormInputDef.options", "FormInputDef.to",
     "FormInputDef.when", "FormWhen.field", "FormWhen.values", "LinesDef.key", "LinesDef.label",
     "LinesDef.fields", "LinesDef.max",
+    "RowActionDef.label", "RowActionDef.args", "RowActionDef.confirm",
     "PageDef.id", "PageDef.title", "PageDef.cols", "PageDef.tabs", "PageDef.cells",
     "PageDef.side", "PageDef.layout", "PageDef.regions", "PageDef.header", "PageDef.sections",
     "HeaderDef.text", "HeaderDef.count", "HeaderCount.object", "HeaderCount.label",
