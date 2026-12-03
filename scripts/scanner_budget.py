@@ -13,8 +13,9 @@ refresh that first gives it a cost over the budget records it in
 
 CIV-4e-1c (task 4671): the budget follows the speed of the run. pytest-xdist
 makes each test slower, and so does a slow runner. ``ANCHOR_FILE`` holds fixed
-file costs from serial FULL runs of merged PRs. ``durations_basis`` is the
-median ratio, cost in ``.test_durations`` over anchor cost, of the anchor
+file costs from xdist FULL runs of merged PRs. So every cost, ``BUDGET_S``
+included, is in xdist seconds (CIV-4e-1d, task 4905). ``durations_basis`` is
+the median ratio, cost in ``.test_durations`` over anchor cost, of the anchor
 files. It reads nothing but those two files, so it holds no state. Noise and a
 hand edit cannot add up from one refresh to the next. Both rules compare a cost
 with the limit times the basis. So a uniform slowdown flags no file, and a file
@@ -44,10 +45,13 @@ if str(ROOT / "scripts") not in sys.path:
 
 import affected_tests  # noqa: E402
 
-BUDGET_S = 30.0
+#: CIV-4e-1d. In seconds of an xdist -n 4 FULL run, the unit of the anchor. The
+#: old limit was 30 s of a serial run. The xdist runs of 2026-12-02 read 1.68
+#: times slower, so 50 s keeps the same limit (30 x 1.68).
+BUDGET_S = 50.0
 #: A listed file must leave the list only below this cost. The margin
 #: absorbs the normal drift between two timing refreshes.
-LEAVE_BELOW_S = 20.0
+LEAVE_BELOW_S = 34.0
 #: The file that holds ``OVER_BUDGET``.
 TEST_FILE = "tests/unit/test_scanner_budget.py"
 #: CIV-4e-1c. The fixed anchor of the run speed. ``--anchor`` writes it.
@@ -68,9 +72,9 @@ PROBE_MIN_S = 5.0
 #: The anchor of 2026-12-01 holds 387 files.
 PROBE_MIN_FILES = 100
 #: A raw median outside this band is not a run speed. It is a broken run, a
-#: broken hand edit or an old anchor. On 2026-12-01 the serial runs gave 0.97 to
-#: 1.12, the xdist run 1.35, and the old .test_durations 0.78.
-BASIS_BAND = (0.6, 3.0)
+#: broken hand edit or an old anchor. On 2026-12-02 five xdist runs read 0.88 to
+#: 1.00 against the xdist anchor. A serial run reads about 0.6.
+BASIS_BAND = (0.5, 3.0)
 #: ADVISORY (R7: the refresh prints a line, and nothing fails). The basis
 #: follows the growth of the suite as well as the run speed. So the refresh PR
 #: body says ``RE-ANCHOR DUE`` when the raw basis leaves this band, or when
@@ -143,7 +147,7 @@ def load_anchor(root: Path = ROOT) -> dict[str, float]:
 
 
 def make_anchor(runs: list[dict[str, float]]) -> dict[str, float]:
-    """The anchor of some serial FULL runs: the median cost of each file that
+    """The anchor of some xdist FULL runs: the median cost of each file that
     is in every run, for each median of ``PROBE_MIN_S`` or more."""
     costs = [file_costs(r) for r in runs]
     common = set.intersection(*(set(c) for c in costs))
@@ -271,7 +275,7 @@ def body_block(
 
 def main(argv: list[str] | None = None) -> int:
     """``--anchor RUN.json ...`` writes ``ANCHOR_FILE`` from the
-    ``test_durations.json`` of serial FULL runs of merged PRs. Name the runs
+    ``test_durations.json`` of xdist FULL runs of merged PRs. Name the runs
     in ``--source``."""
     p = argparse.ArgumentParser(description="CIV-4e-1c: write the scanner budget anchor")
     p.add_argument("--anchor", nargs="+", required=True, type=Path, help="test_durations.json files")

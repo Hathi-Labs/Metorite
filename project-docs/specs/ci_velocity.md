@@ -899,6 +899,18 @@ more. The target of about 3x stays a target. This slice does not meet it.
 - The rule needs no worker count. A uniform slowdown flags no scanner. A file
   that grew more than the run as a whole still crosses.
 
+**CIV-4e-1d: the xdist anchor (BUILT 2026-12-03, task 4905).** This block
+replaces the numbers of the rule above.
+
+- The anchor holds the median of 5 xdist FULL runs of merged PRs (3314, 3428,
+  3411, 3494 and 3505). It holds 593 files.
+- Every cost is now in xdist seconds. So `BUDGET_S` is 50 and `LEAVE_BELOW_S`
+  is 34. The old 30 and 20 were serial seconds, and xdist read 1.68 times
+  slower. The limit on `.test_durations` stays about the same (50.5 s before).
+- `BASIS_BAND` is 0.5 to 3.0, so a serial run (about 0.6) still gives a basis.
+- The five runs read 0.88 to 1.00 against the new anchor. One slow or fast
+  runner can still print `RE-ANCHOR DUE` for a day.
+
 *Why a fixed anchor (fix round).* The first build multiplied a stored basis by
 the slowdown of each run against the file before it. It picked the probe files
 by their old cost, so noisy files pulled the ratio low. The verifier measured
