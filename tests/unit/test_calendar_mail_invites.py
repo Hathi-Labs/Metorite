@@ -12,8 +12,8 @@ mail goes out.
 
 * M1. ``invites.py``: drop ``box.shared``.
   ``test_r8_a_shared_mailbox_and_a_mail_that_does_not_name_me_add_nothing``.
-* M2. ``invites.py``: drop the organizer check on a change.
-  ``test_r8_only_the_organizer_changes_or_cancels``.
+* M2. ``invites.py``: drop ``organizer_email = :sender`` from ``_FIND_SQL``.
+  ``test_r8_only_the_sender_changes_or_cancels``.
 * M3. ``entries.py``: drop ``_ON_THE_GRID``.
   ``test_r8_a_strangers_invite_is_stored_as_new_and_stays_off_the_grid``.
 * M4. ``entries.py``: drop the organizer from ``_invite_of``.
@@ -122,6 +122,15 @@ def test_a_long_or_hostile_field_is_cut_and_a_script_link_is_dropped() -> None:
     assert len(got.title) == 200 and len(got.location) == 1000
     assert got.conference_url is None and got.sequence == 0
     assert parse_invite(b"\xff\xfe" + ics().encode()) is None or True  # never raises
+
+
+def test_a_big_meeting_keeps_the_member_and_a_lookalike_host_is_no_call_link() -> None:
+    many = "\r\n".join(f"ATTENDEE:mailto:p{n}@x.test" for n in range(300))
+    got = parse_invite(ics(to="late@x.test", extra=many).replace("late@x.test".upper(), "z@x.test")
+                       .replace("ATTENDEE:mailto:p299@x.test", f"ATTENDEE:mailto:{ANA}"))
+    assert ANA in got.attendees and len(got.attendees) == 301
+    for host in ("teams.m\u0131crosoft.com", "teams.l\u0131ve.com", "u\u017f02web.zoom.us"):
+        assert parse_invite(ics(extra=f"LOCATION:https://{host}/l/x")).conference_url is None
 
 
 def test_each_provider_gives_the_organizer() -> None:
@@ -287,14 +296,53 @@ async def test_r8_a_cancel_first_leaves_a_cancelled_entry_and_a_series_cancel_ta
 
 @pytest.mark.asyncio
 @_DB_GATE
-async def test_r8_only_the_organizer_changes_or_cancels(mail) -> None:
+async def test_r8_only_the_sender_changes_or_cancels(mail) -> None:
     await _apply(mail, ics())
     assert await _apply(mail, ics(method="CANCEL", seq=5), sender=STRANGER) == "refused"
     assert await _apply(mail, ics(seq=5, host=STRANGER, title="Evil"),
-                        sender=STRANGER) == "refused"
-    assert await _apply(mail, ics(seq=5, host=STRANGER, title="Evil")) == "refused"
-    [row] = _stored(mail)
-    assert (row.title, row.status) == ("Review", "confirmed")
+                        sender=STRANGER) == "added"
+    real = [r for r in _stored(mail) if r.organizer_email == HOST]
+    assert [(r.title, r.status) for r in real] == [("Review", "confirmed")]
+    assert [r["title"] for r in await _read(mail, ANA)] == ["Review"]
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+@pytest.mark.parametrize(("claimed", "seq"), [(HOST, 0), (HOST, 2**31 - 1), (STRANGER, 0)])
+async def test_r8_a_stranger_who_knows_the_uid_never_hides_the_real_invite(
+    mail, claimed, seq,
+) -> None:
+    for extra in ("", "RECURRENCE-ID:20261121T090000Z"):
+        fake = ics(host=claimed, seq=seq, title="Fake", extra=extra)
+        assert await _apply(mail, fake, sender=STRANGER) == "added"
+        assert await _apply(mail, ics(extra=extra)) == "added"
+        assert await _apply(mail, ics(seq=3, title="Real", extra=extra)) == "updated"
+    assert [r["title"] for r in await _read(mail, ANA)] == ["Real", "Real"]
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_series_cancel_takes_a_date_with_a_higher_number(mail) -> None:
+    one = "RECURRENCE-ID:20261121T090000Z"
+    await _apply(mail, ics(extra="RRULE:FREQ=DAILY"))
+    await _apply(mail, ics(seq=3, extra=one))
+    assert await _apply(mail, ics(method="CANCEL", seq=1)) == "cancelled"
+    assert sorted((r.status, r.ical_sequence) for r in _stored(mail)) == [
+        ("cancelled", 1), ("cancelled", 3)]
+    # An old mail brings nothing back, as a changed date or as a new one.
+    assert await _apply(mail, ics(seq=3, extra=one)) == "unchanged"
+    assert await _apply(mail, ics(extra="RECURRENCE-ID:20261128T090000Z")) == "unchanged"
+    assert await _apply(mail, ics(method="CANCEL", seq=1)) == "unchanged"
+
+
+@pytest.mark.asyncio
+@_DB_GATE
+async def test_r8_a_cancel_with_no_time_strikes_the_entry(mail) -> None:
+    bare = ics(method="CANCEL", seq=1, start="", end="")
+    assert await _apply(mail, bare) == "skipped"
+    await _apply(mail, ics())
+    assert await _apply(mail, bare) == "cancelled"
+    assert [r.status for r in _stored(mail)] == ["cancelled"]
 
 
 @pytest.mark.asyncio

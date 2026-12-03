@@ -36,14 +36,16 @@ ALTER TABLE calendar_entries
     ADD CONSTRAINT calendar_entries_invite_list
     CHECK (invite_list IS NULL OR invite_list IN ('grid', 'new'));
 
--- One entry for one invite of a member: one UID, and one instance of it.
+-- One entry for one invite of a member: one UID, one instance of it and one
+-- sender. A second sender with the same UID makes its own entry, so it never
+-- blocks the first.
 CREATE UNIQUE INDEX IF NOT EXISTS calendar_entries_invite_uq
     ON calendar_entries (organization_id, owner_email, ical_uid,
-                         (COALESCE(recurrence_id, '')))
+                         (COALESCE(recurrence_id, '')), organizer_email)
     WHERE kind = 'invite' AND ical_uid IS NOT NULL;
 
 COMMENT ON COLUMN calendar_entries.organizer_email IS
-    'The organizer of the event, lower case, from the invite or the provider (CE-16a).';
+    'Synced copy: the organizer from the provider. Mailed invite: the sender, who alone changes it (CE-16a).';
 COMMENT ON COLUMN calendar_entries.ical_sequence IS
     'The SEQUENCE of the mailed invite. A higher one changes the entry.';
 COMMENT ON COLUMN calendar_entries.ical_dtstamp IS

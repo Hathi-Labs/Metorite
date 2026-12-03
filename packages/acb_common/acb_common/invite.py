@@ -26,7 +26,6 @@ from acb_common.pg_text import storable
 
 SIZE_MAX = 256 * 1024
 LINE_MAX = 5000
-ATTENDEES_MAX = 200
 TITLE_MAX = 200
 NOTES_MAX = 20000
 LOCATION_MAX = 1000
@@ -47,7 +46,8 @@ _DURATION = re.compile(
 @dataclass(frozen=True)
 class Invite:
     """One invite. A timed invite has ``starts_at`` and ``ends_at`` (UTC). An
-    all-day invite has ``start_date`` and an EXCLUSIVE ``end_date``."""
+    all-day invite has ``start_date`` and an EXCLUSIVE ``end_date``. Only a
+    CANCEL may have neither."""
 
     method: str  # "REQUEST" or "CANCEL"
     uid: str
@@ -214,7 +214,8 @@ def _call_url(first: dict[str, _Prop]) -> str | None:
     for name in ("LOCATION", "URL", "DESCRIPTION"):
         prop = first.get(name)
         found = _CALL.search(_unescape(prop.value)) if prop else None
-        if found:
+        # Ignore-case lets a dotless i pass as i, so a lookalike host is not ASCII.
+        if found and found.group(0).split("/")[2].isascii():
             return str(storable(found.group(0)[:URL_MAX]))
     return None
 
@@ -238,20 +239,17 @@ def parse_invite(data: str | bytes) -> Invite | None:
         first.setdefault(prop.name, prop)
     uid = norm_uid(first["UID"].value) if "UID" in first else None
     times = _times(first)
-    if uid is None or times is None:
-        return None
+    if uid is None or (times is None and (method != "CANCEL" or "DTSTART" in first)):
+        return None  # a CANCEL may name no time (RFC 5546)
     instance = first.get("RECURRENCE-ID")
     recurrence_id = None
     if instance is not None:
         recurrence_id = recurrence_id_from_ical(instance.value, instance.params.get("TZID"))
         if recurrence_id is None:
             return None  # an instance that names no instance never passes as single
-    attendees: list[str] = []
-    for prop in event:
-        if prop.name == "ATTENDEE" and len(attendees) < ATTENDEES_MAX:
-            found = address(prop.value)
-            if found and found not in attendees:
-                attendees.append(found)
+    # LINE_MAX bounds the count. A smaller cap would drop the member of a big meeting.
+    attendees = dict.fromkeys(
+        found for p in event if p.name == "ATTENDEE" and (found := address(p.value)))
     sequence = first["SEQUENCE"].value.strip() if "SEQUENCE" in first else "0"
     stamp = _when(first.get("DTSTAMP"))
     rule = first.get("RRULE")
@@ -270,5 +268,5 @@ def parse_invite(data: str | bytes) -> Invite | None:
         recurrence=(str(storable(rule.value.strip()))[:RULE_MAX] or None)
         if rule and instance is None else None,
         recurrence_id=recurrence_id,
-        **times,  # type: ignore[arg-type]
+        **(times or {}),  # type: ignore[arg-type]
     )
