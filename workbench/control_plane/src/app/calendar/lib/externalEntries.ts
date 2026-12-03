@@ -39,6 +39,10 @@ export interface ExternalView {
   free: boolean;
   /** `status` tentative: a dashed border. */
   tentative: boolean;
+  /** My answer is open or "maybe": dashed with a light fill (CE-18). */
+  pending: boolean;
+  /** I declined it. Hidden until "Show declined" is on. */
+  declined: boolean;
   location: string | null;
   conferenceUrl: string | null;
   externalUrl: string | null;
@@ -74,6 +78,8 @@ export function readExternal(value: unknown): ExternalView | null {
     title: str(v.title) ?? "Busy",
     free: v.busy === false,
     tentative: v.status === "tentative",
+    pending: v.my_rsvp === "needs_action" || v.my_rsvp === "tentative",
+    declined: v.my_rsvp === "declined",
     location: str(v.location),
     conferenceUrl: str(v.conference_url),
     externalUrl: str(v.external_url),
@@ -108,6 +114,18 @@ function compareViews(a: ExternalView, b: ExternalView): number {
   if (a.allDay !== b.allDay) return a.allDay ? -1 : 1;
   if (a.allDay) return a.startDate.localeCompare(b.startDate) || a.title.localeCompare(b.title);
   return a.startMs - b.startMs || a.endMs - b.endMs || a.title.localeCompare(b.title);
+}
+
+/** The entries to draw: a declined one only when `showDeclined` is on. */
+export function shownViews(views: ExternalView[], showDeclined: boolean): ExternalView[] {
+  return showDeclined || !views.some((v) => v.declined) ? views : views.filter((v) => !v.declined);
+}
+
+/** The words of the toggle, or null when nothing is declined. */
+export function declinedWords(views: readonly ExternalView[], showDeclined: boolean): string | null {
+  const n = views.filter((v) => v.declined).length;
+  if (!n) return null;
+  return showDeclined ? "Hide declined events" : `Show declined (${n})`;
 }
 
 // ── Timed: the day columns ───────────────────────────────────────────────────
@@ -287,6 +305,8 @@ export interface ExternalChip {
   time: string;
   free: boolean;
   tentative: boolean;
+  pending: boolean;
+  declined: boolean;
 }
 
 /** The chips of one Month cell: all-day first, then by start. */
@@ -298,6 +318,8 @@ export function externalChips(views: readonly ExternalView[], day: Date, zone: s
     time: "",
     free: v.free,
     tentative: v.tentative,
+    pending: v.pending,
+    declined: v.declined,
   }));
   for (const { entry } of segmentsForDay(views, day, zone)) {
     chips.push({
@@ -306,6 +328,8 @@ export function externalChips(views: readonly ExternalView[], day: Date, zone: s
       time: clockText(entry.startMs, zone),
       free: entry.free,
       tentative: entry.tentative,
+      pending: entry.pending,
+      declined: entry.declined,
     });
   }
   return chips;
@@ -372,7 +396,15 @@ export function sheetFacts(v: ExternalView, zone: string): SheetFacts {
     zone: v.allDay ? null : zone,
     location: v.location,
     joinUrl: safeHttps(v.conferenceUrl),
-    note: v.free ? "Shown as free." : v.tentative ? "Not confirmed yet." : null,
+    note: v.declined
+      ? "You declined this."
+      : v.pending
+        ? "You have not accepted this yet."
+        : v.free
+          ? "Shown as free."
+          : v.tentative
+            ? "Not confirmed yet."
+            : null,
     source: `From ${p.name}, read only.`,
     openLabel: p.open,
     openUrl: safeHttps(v.externalUrl),

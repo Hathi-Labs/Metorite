@@ -526,10 +526,20 @@ _NOT_SHADOWED_INVITE = (
 )
 
 #: Google and Outlook may both hold one meeting. One copy shows: a live copy
-#: before a cancelled one, then a fixed order. Two rows of ONE account are the
+#: before a cancelled one, then the copy that I answered best (CE-18), then a
+#: fixed order. Two rows of ONE account are the
 #: provider's own two events, so both stay. The two copies must also start
 #: together. A stranger who knows a UID can put an event with it in one
 #: account, and one account may not hold a move yet. In each case both show.
+def _answer_rank(row: str) -> str:
+    """0 for an accept or no question, up to 3 for a decline."""
+    return (
+        "COALESCE((SELECT CASE y.rsvp WHEN 'accepted' THEN 0 WHEN 'tentative' THEN 1 "
+        "WHEN 'needs_action' THEN 2 ELSE 3 END FROM calendar_entry_attendees y "
+        f"WHERE y.organization_id = {row}.organization_id AND y.entry_id = {row}.id "
+        "AND y.member_email = :me), 0)")
+
+
 _NOT_SECOND_COPY = (
     "NOT (e.kind = 'external' AND e.owner_email = :me AND e.ical_uid IS NOT NULL "
     "AND EXISTS (SELECT 1 FROM calendar_entries t "
@@ -538,8 +548,8 @@ _NOT_SECOND_COPY = (
     "AND t.connection_id <> e.connection_id "
     "AND t.starts_at IS NOT DISTINCT FROM e.starts_at "
     "AND t.start_date IS NOT DISTINCT FROM e.start_date "
-    "AND (t.status = 'cancelled', t.source, t.connection_id) "
-    "< (e.status = 'cancelled', e.source, e.connection_id)))"
+    f"AND (t.status = 'cancelled', {_answer_rank('t')}, t.source, t.connection_id) "
+    f"< (e.status = 'cancelled', {_answer_rank('e')}, e.source, e.connection_id)))"
 )
 
 #: The mail of the invite, on the synced copy that took its place. Only on my

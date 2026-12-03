@@ -104,6 +104,16 @@ def _parse_dt(value: Mapping[str, Any] | None) -> Optional[datetime]:
     return parsed.astimezone(timezone.utc)
 
 
+#: ``organizer`` and ``none`` ask the member for no answer.
+_RSVP = {"notResponded": "needs_action", "accepted": "accepted",
+         "tentativelyAccepted": "tentative", "declined": "declined"}
+
+
+def _my_rsvp(ev: Mapping[str, Any]) -> str | None:
+    answer = ev.get("responseStatus")
+    return _RSVP.get(str(answer.get("response"))) if isinstance(answer, Mapping) else None
+
+
 def _status_and_busy(ev: Mapping[str, Any]) -> tuple[str, bool]:
     if ev.get("isCancelled") is True:
         status = "cancelled"
@@ -249,6 +259,7 @@ def parse_event(ev: Mapping[str, Any]) -> Optional[RemoteEvent]:
         original_start_date=original_start_date,
         ical_uid=ical_uid,
         recurrence_id=recurrence_id,
+        my_rsvp=_my_rsvp(ev),
         etag=ev.get("@odata.etag") if isinstance(ev.get("@odata.etag"), str) else None,
         url=ev.get("webLink") if isinstance(ev.get("webLink"), str) else None,
     )

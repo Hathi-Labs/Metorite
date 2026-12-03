@@ -108,6 +108,9 @@ class RemoteEvent:
     original_start: datetime | None = None
     original_start_date: date | None = None
     deleted: bool = False
+    #: The member's own answer: ``needs_action``, ``accepted``, ``tentative`` or
+    #: ``declined``. ``None`` when the event asks the member for none (CE-18).
+    my_rsvp: str | None = None
     updated: datetime | None = None  # provider last-change instant, UTC aware
     #: CE-17: the iCalendar UID and, for an instance of a series, its original
     #: start, both in the normal form of ``acb_common.ical``.

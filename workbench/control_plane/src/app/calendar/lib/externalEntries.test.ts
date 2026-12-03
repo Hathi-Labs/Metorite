@@ -5,7 +5,9 @@ import {
   addDateDays,
   allDayOnDate,
   allDayRow,
+  declinedWords,
   externalChips,
+  shownViews,
   externalViews,
   laneSegments,
   splitByTasks,
@@ -70,6 +72,37 @@ describe("what the grid draws", () => {
   });
   it("reads no entries from a missing key", () => {
     expect(externalViews(undefined)).toEqual([]);
+  });
+});
+
+describe("my answer (CE-18)", () => {
+  const all = externalViews([
+    row({ id: "a", my_rsvp: "accepted" }),
+    row({ id: "n", my_rsvp: "needs_action" }),
+    row({ id: "t", my_rsvp: "tentative" }),
+    row({ id: "d", my_rsvp: "declined" }),
+    row({ id: "x", my_rsvp: null }),
+  ]);
+  const ids = (v: ExternalView[]) => v.map((x) => x.id).sort();
+  it("marks an open and a maybe answer as pending", () => {
+    expect(ids(all.filter((v) => v.pending))).toEqual(["n", "t"]);
+    expect(ids(all.filter((v) => v.declined))).toEqual(["d"]);
+  });
+  it("hides a declined event until Show declined is on", () => {
+    expect(ids(shownViews(all, false))).toEqual(["a", "n", "t", "x"]);
+    expect(ids(shownViews(all, true))).toEqual(["a", "d", "n", "t", "x"]);
+    expect(declinedWords(all, false)).toBe("Show declined (1)");
+    expect(declinedWords(all, true)).toBe("Hide declined events");
+    expect(declinedWords(shownViews(all, false), false)).toBeNull();
+  });
+  it("says so in the sheet", () => {
+    expect(sheetFacts(view({ my_rsvp: "needs_action" }), "UTC").note).toBe("You have not accepted this yet.");
+    expect(sheetFacts(view({ my_rsvp: "declined" }), "UTC").note).toBe("You declined this.");
+    expect(sheetFacts(view({ my_rsvp: "accepted" }), "UTC").note).toBeNull();
+  });
+  it("carries the answer to a Month chip", () => {
+    const [chip] = externalChips([view({ my_rsvp: "tentative" })], day(2026, 11, 12), "UTC");
+    expect([chip.pending, chip.declined]).toEqual([true, false]);
   });
 });
 
