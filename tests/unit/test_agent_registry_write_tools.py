@@ -729,7 +729,7 @@ async def test_the_same_name_shows_no_card(gw: WriteGateway, card: Card) -> None
 
 @pytest.mark.parametrize("name", [
     "Sales​Bot", "Sales‮Bot", "Sales\nBot", "Sales\tBot",
-    OPENAI_KEY, f"bot {GH_TOKEN}", "password=hunter2abc", "api_key: zzzzzzzz",
+    OPENAI_KEY, pytest.param(f"bot {GH_TOKEN}", id="bot-with-github-token"), "password=hunter2abc", "api_key: zzzzzzzz",
     "a" * (ar.MAX_DISPLAY_NAME_CHARS + 1), "Sales «Bot»", "»", "«",
 ])
 async def test_a_bad_name_shows_no_card_and_sends_nothing(gw: WriteGateway, card: Card,
