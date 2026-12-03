@@ -3,7 +3,8 @@
 Spec: ``project-docs/specs/calendar_events_reminders.md`` §8.4 rules 1, 2, 4
 and 8. :func:`apply_invite` takes one parsed invite
 (``acb_common.invite.parse_invite``) and writes at most one private ``invite``
-entry of one member. **No mail path calls it yet.** CE-16b and CE-16c do.
+entry of one member. Gmail mail reaches it through :func:`apply_mail_invite` (CE-16b). CE-16c adds
+Outlook.
 
 **Identity (R5).** The caller gives the organization of its own session and the
 id of the mailbox. The owner, the address and the shared mark come from the
@@ -28,9 +29,10 @@ Fence: ``tests/unit/test_calendar_mail_invites.py``.
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from acb_common.invite import Invite, address
+from acb_common.invite import Invite, address, parse_invite
 from sqlalchemy import text
 
 from gateway.calendar_sync.flags import invites_allowed
@@ -137,10 +139,13 @@ async def _known(db: Any, org: str, owner: str, mailbox: str, who: str) -> bool:
 async def apply_invite(
     db: Any, org: str, account_id: str, invite: Invite, *,
     message_id: str | None, from_email: str | None, folder: str,
+    new_only_ahead: bool = False,
 ) -> str:
     """Write *invite*, which came in one mail of one mailbox. The answer is a
     word for the log: ``off``, ``skipped``, ``unchanged``,
-    ``added``, ``updated`` or ``cancelled``. The caller commits."""
+    ``added``, ``updated`` or ``cancelled``. The caller commits.
+    ``new_only_ahead`` makes no NEW row for a meeting that is over. A change or
+    a cancel of a stored row still applies."""
     if not invites_allowed(org):
         return "off"
     if (folder or "").strip().upper() in SKIPPED_FOLDERS:
@@ -155,7 +160,8 @@ async def apply_invite(
     # The second turn runs only after another read of the same mail inserted
     # first. It then finds that row, so a newer version is not lost.
     for _ in range(2):
-        word = await _write(db, org, box, account_id, invite, sender, message_id)
+        word = await _write(db, org, box, account_id, invite, sender, message_id,
+                            new_only_ahead)
         if word is not None:
             return word
     return "unchanged"
@@ -163,13 +169,14 @@ async def apply_invite(
 
 async def _write(
     db: Any, org: str, box: Any, account_id: str, invite: Invite, sender: str,
-    message_id: str | None,
+    message_id: str | None, new_only_ahead: bool,
 ) -> str | None:
     """One try. ``None`` means that an insert met a row of another read."""
     cancel = invite.method == "CANCEL"
     who = {"org": org, "owner": box.owner, "uid": invite.uid, "sender": sender}
     rows = (await db.execute(text(_FIND_SQL), who)).fetchall()
     exact = next((r for r in rows if r.recurrence_id == invite.recurrence_id), None)
+    hit: list[Any] = []
     if exact is not None:
         if not _newer(invite, exact):
             return "unchanged"
@@ -193,6 +200,8 @@ async def _write(
             return "cancelled"
         if invite.starts_at is None and invite.start_date is None:
             return "cancelled" if hit else "skipped"  # no time, so no row to make
+    if new_only_ahead and _is_over(invite):
+        return "cancelled" if cancel and hit else "skipped"
     made = await _insert(db, org, box, account_id, invite, sender, message_id)
     if made is None:
         return None
@@ -224,6 +233,36 @@ async def _insert(
             "org": org, "entry": made.id, "member": None, "email": organizer,
             "role": "organizer"})
     return made
+
+
+def _is_over(invite: Invite) -> bool:
+    """True for one meeting that has ended. A series is never over here, and an
+    invite with no time is not."""
+    if invite.recurrence:
+        return False
+    now = datetime.now(UTC)
+    if invite.starts_at is not None:
+        return (invite.ends_at or invite.starts_at) <= now
+    if invite.start_date is None:
+        return False
+    # ``end_date`` is the day after. One more day covers each time zone.
+    last = invite.end_date or invite.start_date + timedelta(days=1)
+    return last + timedelta(days=1) <= now.date()
+
+
+async def apply_mail_invite(
+    db: Any, org: str, account_id: str, data: str, *,
+    message_id: str, from_email: str | None, folder: str,
+) -> str:
+    """The post-sync hook of ``email_ingestion`` (CE-16b): the text of the
+    calendar part of one mail. An old mail of an import makes no row for a
+    meeting that is over. The caller commits."""
+    invite = parse_invite(data)
+    if invite is None:
+        return "skipped"
+    return await apply_invite(
+        db, org, account_id, invite, message_id=message_id,
+        from_email=from_email, folder=folder, new_only_ahead=True)
 
 
 def _values(invite: Invite) -> dict[str, Any]:
