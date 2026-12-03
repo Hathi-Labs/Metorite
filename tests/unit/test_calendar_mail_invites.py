@@ -140,7 +140,8 @@ def test_a_named_call_link_must_be_a_known_service(name: str) -> None:
     for bad in ("http://evil.test/login", "https://evil.test/x",
                 "http://meet.google.com/abc", "https://zoom.us.evil.test/j/1",
                 "https://teams.m\u0131crosoft.com/l/x", good + "\x01",
-                good + '"><script>', "https://zoom.us/" + "a" * 1600):
+                good + '"><script>', "https://zoom.us/" + "a" * 1600,
+                good + "\x9b31m", good + "\u202eexe"):
         assert parse_invite(ics(extra=f"{name}:{bad}")).conference_url is None, bad
 
 

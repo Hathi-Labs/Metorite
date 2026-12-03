@@ -35,10 +35,12 @@ _SEQUENCE_MAX = 2**31 - 1
 
 _ADDRESS = re.compile(r"[^\s@<>,;\"]{1,64}@[^\s@<>,;\"]{1,190}\Z")
 #: A join link of a known meeting service. No other link is a call link.
+#: ``re.ASCII``: no lookalike letter folds into a host or a path, and the path
+#: is printable ASCII, so no control or direction character is part of a link.
 _CALL = re.compile(
     r"https://(?:[a-z0-9-]{1,63}\.){0,4}"
     r"(?:zoom\.us|meet\.google\.com|teams\.microsoft\.com|teams\.live\.com)"
-    r"/[^\s<>\"'\x00-\x1f\x7f]{0,1500}", re.IGNORECASE)
+    r"/[!#-&(-;=?-~]{0,1500}", re.IGNORECASE | re.ASCII)
 _DURATION = re.compile(
     r"\+?P(?:(\d{1,4})W)?(?:(\d{1,5})D)?(?:T(?:(\d{1,5})H)?(?:(\d{1,6})M)?(?:(\d{1,7})S)?)?\Z")
 
@@ -209,19 +211,14 @@ def _call_url(first: dict[str, _Prop]) -> str | None:
     for name in ("X-GOOGLE-CONFERENCE", "X-MICROSOFT-SKYPETEAMSMEETINGURL"):
         prop = first.get(name)
         found = _CALL.fullmatch(prop.value.strip()) if prop else None
-        if found and _ascii_host(found.group(0)):
-            return str(storable(found.group(0)[:URL_MAX]))
+        if found:
+            return found.group(0)[:URL_MAX]
     for name in ("LOCATION", "URL", "DESCRIPTION"):
         prop = first.get(name)
         found = _CALL.search(_unescape(prop.value)) if prop else None
-        if found and _ascii_host(found.group(0)):
-            return str(storable(found.group(0)[:URL_MAX]))
+        if found:
+            return found.group(0)[:URL_MAX]
     return None
-
-
-def _ascii_host(link: str) -> bool:
-    """Ignore-case lets a dotless i pass as i, so a lookalike host is not ASCII."""
-    return link.split("/")[2].isascii()
 
 
 def parse_invite(data: str | bytes) -> Invite | None:

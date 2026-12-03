@@ -1923,7 +1923,7 @@ The grid draws an open or a "maybe" answer dashed with the `--external-pending` 
 - What a disconnect of the mailbox does to its invites.
 - The actions of the "New invites" list (CE-16d), and a real Graph invite reply (CE-16c).
 - A repeating invite shows only its first start until CE-8.
-- The known-address read has no folder index on `email_messages`. So each invite from a stranger reads all the sent mail of the owner.
+- No index serves `upper(folder)` in the known-address read. So each invite from a stranger can read all the mail of the owner.
 - A title keeps the escape and the right-to-left override characters. CE-16d must clean them before the screen draws them.
 - CE-16b and CE-16c must send a folder name in the list above. `outbox`, `junkemail`, `deleteditems` and `bin` are not in that list.
 
